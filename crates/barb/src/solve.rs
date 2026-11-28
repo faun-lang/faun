@@ -648,6 +648,28 @@ fn replay(written: &[(usize, Bounds, bool)], terms: &mut [Bounds], matched: &mut
     }
 }
 
+/// How a term works its value out, where an answer narrowed later says
+/// something of its operands: see [`FunctionWalk::backward`].
+fn defined_by(term: &Term) -> Option<Defined> {
+    match &term.kind {
+        Kind::Call {
+            operation: Some(op),
+            args,
+            ..
+        } if args.len() == 2 => Some(Defined::Operation(*op, args[0], args[1])),
+        // A sequence's number is its length: what is left after
+        // dropping some is the length less as many, so a rest
+        // found not empty was dropped fewer than the length.
+        Kind::Call {
+            sequence: Some(SequenceOperation::Drop),
+            args,
+            ..
+        } if args.len() == 2 => Some(Defined::Operation(Operation::Monus, args[0], args[1])),
+        Kind::Copy(from) => Some(Defined::Copy(*from)),
+        _ => None,
+    }
+}
+
 /// Every term of `block`, however deep, each before what its arms hold.
 fn visit(block: &Block, each: &mut impl FnMut(&Term)) {
     for statement in &block.statements {
@@ -1671,15 +1693,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             self.push(held, place);
             self.implied.push(implied);
             self.records.push(record);
-            self.defined.push(match &term.kind {
-                Kind::Call {
-                    operation: Some(op),
-                    args,
-                    ..
-                } if args.len() == 2 => Some(Defined::Operation(*op, args[0], args[1])),
-                Kind::Copy(from) => Some(Defined::Copy(*from)),
-                _ => None,
-            });
+            self.defined.push(defined_by(term));
             self.exact.push(exact);
             self.relate(level, term);
             let held = self.state.values[level];
@@ -2426,6 +2440,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
             built.take(record);
             if told {
                 self.gather(&mut implications, found, answered, &outer, level);
+                // What the arm answers, as the value the match binds at
+                // `level`, beside what it said of the values before.
+                if let Some((_, said)) = implications.last_mut() {
+                    said.extend(self.answered_as(&arm.body.tail, level));
+                }
             }
             self.state.values.truncate(level);
             self.state.places.truncate(level);
@@ -2483,6 +2502,34 @@ impl<D: Domain> FunctionWalk<'_, D> {
             let mut both = said.clone();
             both.extend(inner.iter().filter(|said| before(said)));
             implications.push((tags, both));
+        }
+    }
+
+    /// How what `tail` answers stands to the values before `level`, as the
+    /// value at `level`: the value it copies, or that and a number known
+    /// outright.
+    fn answered_as(&self, tail: &Term, level: usize) -> Vec<Said> {
+        let equal = |of: Var, more: Bound| {
+            vec![
+                Said::Holds(Constraint::difference(level, of, more)),
+                Said::Holds(Constraint::difference(of, level, -more)),
+            ]
+        };
+        match &tail.kind {
+            Kind::Copy(from) if *from < level => equal(*from, 0),
+            Kind::Call {
+                operation: Some(Operation::Add),
+                args,
+                ..
+            } if args.len() == 2 => {
+                let known = |at: Var| self.exact[at].and_then(|exact| Bound::try_from(exact).ok());
+                match (args[0], args[1]) {
+                    (a, b) if a < level && known(b).is_some() => equal(a, known(b).unwrap_or(0)),
+                    (a, b) if b < level && known(a).is_some() => equal(b, known(a).unwrap_or(0)),
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -2594,6 +2641,48 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     Some(chosen.map_or_else(|| said.clone(), |chosen| join_said(&chosen, said)));
             }
         }
+        if !chosen.is_some_and(|said| self.apply(&said)) {
+            return false;
+        }
+        // What a comparison found says of what it compared: of a value
+        // some arms of a match answered, only the arms it leaves.
+        if let Some(Defined::Operation(
+            Operation::LessThan { .. } | Operation::Equals { .. },
+            a,
+            b,
+        )) = self.defined[on]
+        {
+            return self.left_by(a) && self.left_by(b);
+        }
+        true
+    }
+
+    /// Hold of `value` what the arms of the match it was answered by say,
+    /// of only the arms whose saying can hold with what holds now: where
+    /// what one says cannot hold, it was not the arm taken. Answers whether
+    /// any arm can have been.
+    fn left_by(&mut self, value: Var) -> bool {
+        let Some(arms) = self.implied[value].clone() else {
+            return true;
+        };
+        // Only arms saying how their answer stands to what came before
+        // tell arms apart by a comparison.
+        if !arms
+            .iter()
+            .any(|(_, said)| said.iter().any(|said| matches!(said, Said::Holds(c) if c.variables().0 == value || c.variables().1 == value)))
+        {
+            return true;
+        }
+        let saved = self.state.clone();
+        let mut chosen: Option<Vec<Said>> = None;
+        for (answered, said) in arms.iter() {
+            self.state.clone_from(&saved);
+            if self.narrow(value, *answered) && self.apply(said) {
+                chosen =
+                    Some(chosen.map_or_else(|| said.clone(), |chosen| join_said(&chosen, said)));
+            }
+        }
+        self.state = saved;
         chosen.is_some_and(|said| self.apply(&said))
     }
 

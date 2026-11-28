@@ -253,7 +253,7 @@ pub(super) fn extract(
                         program,
                         recognised,
                         assumed,
-                        told: told(program, body, params.len()),
+                        told: told(program, body, params.len(), &recognised.operations),
                         sites: params.len(),
                         known: vec![None; params.len()],
                         elements: vec![None; params.len()],
@@ -721,16 +721,19 @@ impl Constants<'_> {
 }
 
 /// What a known value is as a number: a natural itself, a tag its number, a
-/// sequence its length; anything for a record.
+/// sequence its length; anything for a record or a wrapper.
 pub(super) fn constant_bounds(program: &Program, value: super::Constant<'_>) -> Bounds {
     let value = super::single_field_constant(program, value);
     match value.view() {
         super::ConstantView::Natural(number) => number.try_u64().map_or(Bounds::ANY, Bounds::at),
+        // A tag its number, as one built is: a type of bare tags, or one
+        // told apart by its tag whatever its constructors carry.
         super::ConstantView::Constructor(ctor)
             if program
                 .ctors(value.owner())
                 .iter()
-                .all(|c| program.types_of(c.fields).is_empty()) =>
+                .all(|c| program.types_of(c.fields).is_empty())
+                || matches!(shape(program, value.owner()), Shape::Tagged) =>
         {
             Bounds::at(u64::from(program.tag(ctor.constructor())))
         }
@@ -744,12 +747,21 @@ pub(super) fn constant_bounds(program: &Program, value: super::Constant<'_>) -> 
 /// The matches of a body whose answer is matched again on its tag, where
 /// what each tag says of the values before it is worth gathering: a match
 /// whose answer is bound and matched later as a tag, or handed through a
-/// binding or as the last term of an arm of one that is.
-fn told(program: &Program, body: Body, params: usize) -> HashSet<ExprId> {
+/// binding or as the last term of an arm of one that is; and one whose
+/// answer a comparison so matched compares, where what each arm says can
+/// tell which arms the comparison leaves.
+fn told(
+    program: &Program,
+    body: Body,
+    params: usize,
+    operations: &[Option<Operation>],
+) -> HashSet<ExprId> {
     let mut found = Told {
         program,
+        operations,
         scope: vec![None; params],
         aliases: HashMap::default(),
+        compared: HashMap::default(),
         wanted: Vec::new(),
     };
     found.body(body);
@@ -760,6 +772,11 @@ fn told(program: &Program, body: Body, params: usize) -> HashSet<ExprId> {
         }
         match program.expr(expr) {
             Expr::Atom(_) => found.wanted.extend(found.aliases.get(&expr)),
+            Expr::Call(..) => {
+                found
+                    .wanted
+                    .extend(found.compared.get(&expr).into_iter().flatten());
+            }
             Expr::Match(_, arms) => {
                 found
                     .wanted
@@ -773,14 +790,33 @@ fn told(program: &Program, body: Body, params: usize) -> HashSet<ExprId> {
 
 struct Told<'a> {
     program: &'a Program,
+    operations: &'a [Option<Operation>],
     /// The binding each level in scope is, where it is one.
     scope: Vec<Option<ExprId>>,
     /// The binding each atom read as a term names, where it names one.
     aliases: HashMap<ExprId, ExprId>,
+    /// The bindings each comparison compares, where they are bindings.
+    compared: HashMap<ExprId, Vec<ExprId>>,
     wanted: Vec<ExprId>,
 }
 
 impl Told<'_> {
+    /// Note what a comparison compares, where it is one.
+    fn call(&mut self, id: ExprId, callee: FnId, args: super::model::Range) {
+        if matches!(
+            self.operations.get(callee.index()).copied().flatten(),
+            Some(Operation::LessThan { .. } | Operation::Equals { .. })
+        ) {
+            let bindings = self
+                .program
+                .atoms(args)
+                .iter()
+                .filter_map(|atom| self.scope[atom.0.index()])
+                .collect();
+            self.compared.insert(id, bindings);
+        }
+    }
+
     fn body(&mut self, body: Body) {
         let level = self.scope.len();
         for &binding in self.program.bindings(body.bindings) {
@@ -798,6 +834,7 @@ impl Told<'_> {
                     self.aliases.insert(id, binding);
                 }
             }
+            Expr::Call(callee, args) => self.call(id, callee, args),
             Expr::Match(scrutinee, arms) => {
                 let arms = self.program.arms(arms);
                 if let Some(arm) = arms.first() {

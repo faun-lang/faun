@@ -86,6 +86,52 @@ fn a_position_below_a_length_is_a_word() {
 }
 
 #[test]
+fn a_symbol_found_in_a_table_is_a_word() {
+    // `bases.get(symbol + 1).ok_or(value + 1) <= value` holds only where
+    // the get found an element: had it found none, the default would be
+    // more than `value`. So the symbol handed on is below the table's
+    // length.
+    as_cheap(
+        "table-symbol",
+        3,
+        r"
+        bases : List(Nat)
+        bases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+
+        symbol_of : (Nat, Nat) -> Nat
+        symbol_of(value, symbol) if bases.get(symbol + 1).ok_or(value + 1) <= value -> symbol_of(value, symbol + 1)
+        symbol_of(_, symbol) -> symbol
+
+        step : (List(U8), Nat, Nat) -> Nat
+        step(input, at, total) -> (
+          if at >= input.len() return total
+          step(input, at + 1, total + symbol_of(input.get(at).ok_or(0).to_nat() * 20, 0))
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, 0)
+        ",
+        r"
+        bases : List(Nat)
+        bases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+
+        symbol_of : (Nat, U64) -> Nat
+        symbol_of(value, symbol) if bases.get((symbol + 1).to_nat()).ok_or(value + 1) <= value -> symbol_of(value, symbol + 1)
+        symbol_of(_, symbol) -> symbol.to_nat()
+
+        step : (List(U8), Nat, Nat) -> Nat
+        step(input, at, total) -> (
+          if at >= input.len() return total
+          step(input, at + 1, total + symbol_of(input.get(at).ok_or(0).to_nat() * 20, U64.of_nat(0)))
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, 0)
+        ",
+    );
+}
+
+#[test]
 fn a_count_below_a_constant_joined_by_and_is_a_word() {
     // `count < 16 & ...` is a `Bool` worked out by a match: its `True` says
     // the first comparison held, so the count handed on is below 17.
