@@ -34,6 +34,13 @@ pub(crate) fn encode(program: &Allocated) -> Code {
                 asm.mov_sext_imm32(dst, value);
             }
             Inst::MoveImmediate64 { dst, value } => asm.mov_imm64(dst, value),
+            Inst::LoadIndexed {
+                width,
+                dst,
+                base,
+                index,
+                displacement,
+            } => asm.load_indexed(width, dst, (base, index), displacement),
             Inst::Load {
                 width,
                 dst,
@@ -441,6 +448,60 @@ impl RawEncoder {
         } else {
             self.at(&[0x89], src, base, disp);
         }
+    }
+
+    /// `dst = [base + index + disp]`, zero-extended from a narrower width as
+    /// [`Self::load_byte`] and the rest are.
+    fn load_indexed(&mut self, width: MemoryWidth, dst: Reg, (base, index): (Reg, Reg), disp: i32) {
+        self.step();
+        match width {
+            MemoryWidth::Byte => self.indexed(&[0x0F, 0xB6], true, dst, (base, index), disp),
+            MemoryWidth::Bits16 => self.indexed(&[0x0F, 0xB7], true, dst, (base, index), disp),
+            MemoryWidth::Bits32 if dst.is_xmm() => {
+                self.emit(&[0x66]);
+                self.indexed(&[0x0F, 0x6E], false, dst, (base, index), disp);
+            }
+            MemoryWidth::Bits32 => self.indexed(&[0x8B], false, dst, (base, index), disp),
+            MemoryWidth::Word if dst.is_xmm() => {
+                self.emit(&[0xF3]);
+                self.indexed(&[0x0F, 0x7E], false, dst, (base, index), disp);
+            }
+            MemoryWidth::Word => self.indexed(&[0x8B], true, dst, (base, index), disp),
+        }
+    }
+
+    /// An operation on `reg` and `[base + index + disp]`, through a `SIB`
+    /// byte; `wide` asks for `REX.W`.
+    fn indexed(
+        &mut self,
+        opcode: &[u8],
+        wide: bool,
+        reg: Reg,
+        (base, index): (Reg, Reg),
+        disp: i32,
+    ) {
+        let rex = (u8::from(wide) << 3)
+            | (u8::from(reg.extended()) << 2)
+            | (u8::from(index.extended()) << 1)
+            | u8::from(base.extended());
+        if rex != 0 {
+            self.emit(&[0x40 | rex]);
+        }
+        self.emit(opcode);
+        // A base of `rbp` or `r13` has no form without a displacement.
+        let bytes = disp.to_le_bytes();
+        let (mode, displacement) = if disp == 0 && base.low() != 5 {
+            (0b00, &bytes[..0])
+        } else if i8::try_from(disp).is_ok() {
+            (0b01, &bytes[..1])
+        } else {
+            (0b10, &bytes[..])
+        };
+        self.emit(&[
+            (mode << 6) | (reg.low() << 3) | 0b100,
+            (index.low() << 3) | base.low(),
+        ]);
+        self.emit(displacement);
     }
 
     /// The low byte, zero-extended on the way in.
@@ -933,6 +994,32 @@ mod tests {
         let mut instructions = AllocatedBuilder::default();
         build(&mut instructions);
         encode(&instructions.finish().unwrap()).bytes
+    }
+
+    /// A load adding its index: `movzbq 0x38(%rax,%r10,1),%rax`, `mov
+    /// 0x38(%rdi,%r10,1),%rdx`, and a base of `r13`, which has no form
+    /// without a displacement.
+    #[test]
+    fn an_indexed_load_adds_its_index_through_a_sib_byte() {
+        let load = |width, dst, base, index, disp| {
+            encoded(|a| a.load_indexed(width, dst, (base, index), disp))
+        };
+        assert_eq!(
+            load(MemoryWidth::Byte, Reg::Rax, Reg::Rax, Reg::R10, 0x38),
+            [0x4A, 0x0F, 0xB6, 0x44, 0x10, 0x38]
+        );
+        assert_eq!(
+            load(MemoryWidth::Word, Reg::Rdx, Reg::Rdi, Reg::R10, 0x38),
+            [0x4A, 0x8B, 0x54, 0x17, 0x38]
+        );
+        assert_eq!(
+            load(MemoryWidth::Byte, Reg::Rax, Reg::R13, Reg::Rcx, 0),
+            [0x49, 0x0F, 0xB6, 0x44, 0x0D, 0x00]
+        );
+        assert_eq!(
+            load(MemoryWidth::Bits32, Reg::Rax, Reg::Rbx, Reg::Rcx, 0x100),
+            [0x8B, 0x84, 0x0B, 0x00, 0x01, 0x00, 0x00]
+        );
     }
 
     #[test]
