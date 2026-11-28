@@ -19,6 +19,17 @@ const CASES: &[(&str, &str, u32)] = &[
         2,
     ),
     ("append", "xs.append(9).get(5).ok_or(0)", 9),
+    // Dropped past its end, a list is empty wherever it starts.
+    (
+        "drop past the end",
+        "xs.drop(7).len() + xs.drop(7).append(9).get(0).ok_or(0) * 10 + xs.drop(9).concat([4]).len() * 100",
+        190,
+    ),
+    (
+        "taken and dropped past the end",
+        "xs.drop(6).take(3).len() + xs.drop(6).drop(2).len() * 10 + xs.drop(5).append(7).append(8).get(1).ok_or(0) * 20",
+        160,
+    ),
     (
         "concat",
         "xs.concat([7, 8]).get(6).ok_or(0) + xs.concat([7, 8]).len() * 10",

@@ -3335,7 +3335,21 @@ impl Lowering<'_> {
             .expect("a dropped sequence is carried")
             .values();
         let (buffer, first, len) = (values[0], values[1], values[2]);
-        let skipped = Self::skipped(b, Self::scalar(locals, count), (len, None));
+        let count = Self::scalar(locals, count);
+        // A count a word holds: what is left is the length less the count,
+        // stopping at nought, and it starts that much further on. Where
+        // nothing is left where it starts says nothing, as nothing is read
+        // there, so it needs no holding to the length.
+        if !matches!(b.class(count), Class::Natural) {
+            let count = met(b, count, Class::Word);
+            let later = b.binary(Binary::Add, first, count);
+            let rest = b.binary_at(Class::Word, Binary::Monus, len, count);
+            return Held::Flat {
+                leaves: sequence_run(),
+                values: [buffer, later, rest].as_slice().into(),
+            };
+        }
+        let skipped = Self::skipped(b, count, (len, None));
         let later = b.binary(Binary::Add, first, skipped);
         let rest = b.binary_at(Class::Word, Binary::Sub, len, skipped);
         Held::Flat {

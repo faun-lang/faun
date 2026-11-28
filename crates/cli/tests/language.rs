@@ -1440,6 +1440,27 @@ fn programs_answer_what_they_say() {
     }
 }
 
+/// A list dropped past its end is empty, and grows as an empty list does,
+/// whether or not anything else holds what it was dropped from.
+#[test]
+fn a_list_dropped_past_its_end_grows_from_nothing() {
+    let package = Package::new(
+        "dropped-past-the-end",
+        r"
+        import std.host {Host}
+
+        main! : Host -> []
+        main!(host) -> (
+          big = List.range(100 + host.args.len()).map(|n| n % 7)
+          ys = big.drop(110).append(9).append(3)
+          zs = [1, 2, 3].drop(4).concat([5, 6])
+          host.exit!(U8.wrap(ys.len() * 10 + ys.get(1).ok_or(0) + zs.get(1).ok_or(0) * 100))
+        )
+        ",
+    );
+    assert_eq!(package.run(), (20 + 3 + 600) % 256);
+}
+
 #[test]
 fn wrapping_uses_a_library_types_natural_projection() {
     let package = Package::new(
