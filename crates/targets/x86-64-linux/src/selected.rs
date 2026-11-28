@@ -906,8 +906,9 @@ impl Selected {
             | Opcode::ReadByte
             | Opcode::LoadIncoming
             | Opcode::LoadOutgoing => 0,
-            Opcode::Load
-            | Opcode::Convert
+            // A load's address is one value, or a sum of two.
+            Opcode::Load => uses.clamp(1, 2),
+            Opcode::Convert
             | Opcode::CountBits
             | Opcode::Shift
             | Opcode::Exit
@@ -1482,8 +1483,89 @@ struct Flow {
     leave: Option<BlockId>,
 }
 
+/// Loads whose address is a sum of two values and nothing else reads that
+/// sum: the load is given the two, and adds them itself, so the sum is
+/// never held anywhere. An address is a word converted to one, which takes
+/// nothing, so a conversion only that load reads goes the same way.
+struct Indexed {
+    /// Each such load's address, and the two it is the sum of.
+    loads: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
+    /// The sums and conversions the loads take in, never selected.
+    taken: rustc_hash::FxHashSet<ValueId>,
+}
+
+impl Indexed {
+    fn of(source: &Program) -> Self {
+        let uses = source.use_counts();
+        let once = |value: ValueId| uses[value.index()] == 1;
+        let (sums, converted, addresses) = Self::read(source);
+        let mut found = Self {
+            loads: rustc_hash::FxHashMap::default(),
+            taken: rustc_hash::FxHashSet::default(),
+        };
+        for address in addresses {
+            if !once(address) {
+                continue;
+            }
+            let Some(&sum) = converted.get(&address) else {
+                continue;
+            };
+            let Some(&added) = sums.get(&sum).filter(|_| once(sum)) else {
+                continue;
+            };
+            found.loads.insert(address, added);
+            found.taken.extend([sum, address]);
+        }
+        found
+    }
+
+    /// Every sum of two values, every word converted to an address, and
+    /// every address a load reads.
+    #[expect(clippy::type_complexity, reason = "the three things read in one walk")]
+    fn read(
+        source: &Program,
+    ) -> (
+        rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
+        rustc_hash::FxHashMap<ValueId, ValueId>,
+        Vec<ValueId>,
+    ) {
+        let mut sums = rustc_hash::FxHashMap::default();
+        let mut converted = rustc_hash::FxHashMap::default();
+        let mut addresses = Vec::new();
+        for function in source.functions() {
+            let Some(body) = function.body() else {
+                continue;
+            };
+            for (op, results) in source.walk_within(body) {
+                match (op, results) {
+                    (
+                        &SourceOp::Binary {
+                            op: Binary::Add,
+                            left,
+                            right,
+                        },
+                        &[sum],
+                    ) => {
+                        sums.insert(sum, (left, right));
+                    }
+                    (&SourceOp::Convert { value }, &[address])
+                        if source.class(address) == Class::Address =>
+                    {
+                        converted.insert(address, value);
+                    }
+                    (&SourceOp::Load { address, .. }, _) => addresses.push(address),
+                    _ => {}
+                }
+            }
+        }
+        (sums, converted, addresses)
+    }
+}
+
 struct Selector<'a> {
     source: &'a Program,
+    /// Sums only a load reads, as its address: see [`Indexed`].
+    indexed: Indexed,
     widths: Vec<u16>,
     rotates: rotates::Plan,
     /// Conversions an enclosing comparison has already bounded.
@@ -1525,6 +1607,7 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
     narrow_constants(source, &mut widths);
     let mut selector = Selector {
         source,
+        indexed: Indexed::of(source),
         widths,
         whole: faun_core::ir::conversions_taking_nothing(source),
         rotates: rotates::Plan::new(source),
@@ -1728,7 +1811,7 @@ impl Selector<'_> {
         let source = self.source;
         for (op, results) in source.walk(region) {
             if let [result] = *results {
-                if self.rotates.omitted.contains(&result) {
+                if self.rotates.omitted.contains(&result) || self.indexed.taken.contains(&result) {
                     continue;
                 }
                 if let Some(&rotate) = self.rotates.roots.get(&result) {
@@ -1839,13 +1922,20 @@ impl Selector<'_> {
                     width,
                     address,
                     offset,
-                } => self.emit(
-                    block,
-                    Opcode::Load,
-                    results.first().copied(),
-                    &[address],
-                    Immediate::Memory { width, offset },
-                ),
+                } => {
+                    let (base, index) = match self.indexed.loads.get(&address) {
+                        Some(&(base, index)) => (base, Some(index)),
+                        None => (address, None),
+                    };
+                    let operands: Vec<ValueId> = std::iter::once(base).chain(index).collect();
+                    self.emit(
+                        block,
+                        Opcode::Load,
+                        results.first().copied(),
+                        &operands,
+                        Immediate::Memory { width, offset },
+                    );
+                }
                 SourceOp::Store {
                     width,
                     address,

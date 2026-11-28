@@ -1070,6 +1070,17 @@ impl<'a> Lowering<'a> {
                     self.asm.set_if(condition, result);
                 }
             }
+            // A second operand is an index the address is the sum of.
+            (Opcode::Load, Immediate::Memory { width, offset })
+                if self.selected.operands[inst.operands.range()].len() == 2 =>
+            {
+                self.asm.load_indexed(
+                    memory_width(width),
+                    result()?,
+                    (reg(0)?, reg(1)?),
+                    displacement(offset)?,
+                );
+            }
             (Opcode::Load, Immediate::Memory { width, offset }) => self.asm.load(
                 memory_width(width),
                 result()?,

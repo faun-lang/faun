@@ -232,6 +232,15 @@ pub(crate) enum Inst {
         base: Reg,
         displacement: i32,
     },
+    /// `dst = [base + index + displacement]`: a load whose address is a
+    /// sum, worked out by the load itself.
+    LoadIndexed {
+        width: MemoryWidth,
+        dst: Reg,
+        base: Reg,
+        index: Reg,
+        displacement: i32,
+    },
     Store {
         width: MemoryWidth,
         src: Reg,
@@ -409,6 +418,19 @@ impl Inst {
                 width, dst, base, ..
             } => {
                 !base.is_xmm()
+                    && (!dst.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
+            }
+            // `rsp` names no index.
+            Self::LoadIndexed {
+                width,
+                dst,
+                base,
+                index,
+                ..
+            } => {
+                !base.is_xmm()
+                    && !index.is_xmm()
+                    && index != Reg::Rsp
                     && (!dst.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
             }
             Self::Store {
@@ -618,6 +640,22 @@ impl AllocatedBuilder {
 
     pub(crate) fn mov_imm64(&mut self, dst: Reg, value: u64) {
         self.push(Inst::MoveImmediate64 { dst, value });
+    }
+
+    pub(crate) fn load_indexed(
+        &mut self,
+        width: MemoryWidth,
+        dst: Reg,
+        (base, index): (Reg, Reg),
+        displacement: i32,
+    ) {
+        self.push(Inst::LoadIndexed {
+            width,
+            dst,
+            base,
+            index,
+            displacement,
+        });
     }
 
     pub(crate) fn load(&mut self, width: MemoryWidth, dst: Reg, base: Reg, displacement: i32) {
