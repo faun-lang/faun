@@ -148,9 +148,12 @@ the bytes come from, so the method names only what it answers.
   count)` through `Built::Read`, as entropy is. Answering a 64-bit word
   directly would need `split.rs` to split an external routine's result on a
   32-bit target, which it leaves alone. Measured on x86-64 over a million
-  reads: 251 ns each, against 228 ns for C's raw `clock_gettime` syscall, so
-  the buffer costs about 10%. C through the vDSO takes 16.5 ns, fifteen times
-  less than any syscall: reading the vDSO from the auxiliary vector is the
+  reads: 211 ns each, level with C's raw `clock_gettime` syscall (228 to
+  266 ns across runs), and 78 cycles of the program's own work a read
+  against C's 132. The buffer's allocation is a few percent of that; the
+  bytes are read where they lie, by index, since taking and reversing them
+  first cost four times the instructions. C through the vDSO takes 16.5 ns,
+  a tenth of any syscall: reading the vDSO from the auxiliary vector is the
   change that would matter, not the buffer.
 - **WASI writes the time only to eight aligned bytes**, which a list's are
   not, so the target reads it into its own aligned scratch cells and copies.
