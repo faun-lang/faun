@@ -185,9 +185,12 @@ literal_symbol(input, at) -> (
 
 InflateError = [BadBlock, BadSymbol, BadDistance]
 
-# The block's symbols from `at` to its end, appended to `out`.
+# The block's symbols from `at` to its end, appended to `out`. A stream
+# read further than its last byte's bits is corrupt: past the end every
+# bit reads nought, so no well formed stream gets there.
 symbols : (List(U8), Nat, List(U8)) -> Result(List(U8), InflateError)
 symbols(input, at, out) -> (
+  if at > input.len() * 8 + 64 return Err(BadBlock)
   (symbol, after) = literal_symbol(input, at)
   if symbol < 256 return symbols(input, after, out.append(U8.of_nat(symbol)))
   if symbol == 256 return Ok(out)
