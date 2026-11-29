@@ -347,7 +347,10 @@ impl rewrite::Pass for Simplify {
                 relation: Relation::Equal,
                 left,
                 right,
-            } => self.at_most(rebuild, b, left, right, results[0]),
+            } => {
+                self.natural_at_most(rebuild, b, (left, right), results[0])
+                    || self.at_most(rebuild, b, left, right, results[0])
+            }
             _ => false,
         }
     }
@@ -870,6 +873,52 @@ impl Simplify {
                 };
                 fits.then_some(number)
             })
+    }
+
+    /// `value - bound == 0` for a natural and a bound known before the
+    /// program runs: a natural's difference stops at nought too, and a
+    /// natural reaches every number, so it is nought exactly where the value
+    /// is below the bound and one. A pattern `Succ(Succ(_))` asks this of
+    /// what the first `Succ` took apart.
+    fn natural_at_most(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        (left, right): (ValueId, ValueId),
+        result: ValueId,
+    ) -> bool {
+        let Some((
+            Op::Binary {
+                op: Binary::Sub,
+                left: value,
+                right: bound,
+            },
+            Class::Natural,
+            _,
+        )) = self.wrote.0[left.index()]
+        else {
+            return false;
+        };
+        let next = self
+            .natural_number(bound)
+            .and_then(|bound| bound.checked_add(1));
+        let (Some(next), Some(0)) = (next, self.natural_number(right)) else {
+            return false;
+        };
+        let next = b.constant(Class::Natural, next);
+        let less = b.compare(Relation::Less, rebuild.value(value), next);
+        rebuild.stands_for(result, less);
+        true
+    }
+
+    /// The number a natural known before the program runs is: one written
+    /// as a natural, or a word's number made one.
+    fn natural_number(&self, value: ValueId) -> Option<u64> {
+        match self.wrote.0[value.index()]? {
+            (Op::Constant { value }, Class::Natural, _) => Some(value),
+            (Op::Convert { value: from }, Class::Natural, _) => self.number(from),
+            _ => None,
+        }
     }
 
     /// An address a known number past another, as that other and an offset
