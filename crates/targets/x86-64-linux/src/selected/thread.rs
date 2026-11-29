@@ -66,7 +66,8 @@ impl Selector<'_> {
             let moved = match terminator {
                 Terminator::Jump { target, args } => self
                     .walk(block, target, args, &numbers, &outside)
-                    .map(|(target, args)| Terminator::Jump { target, args }),
+                    .map(|(target, args)| Terminator::Jump { target, args })
+                    .or_else(|| self.branched(target, args, &outside)),
                 Terminator::Branch {
                     condition,
                     allowed,
@@ -102,6 +103,52 @@ impl Selector<'_> {
         if changed {
             self.drop_unreached();
         }
+    }
+
+    /// A jump carrying `args` to `target`, a block that does nothing but
+    /// branch on one of what it is handed, as that branch itself, asked
+    /// where the jump was: a condition worked out before the jump is then
+    /// tested where it is worked out, and no number is handed over to be
+    /// tested again. What the branch hands on is what it would have, with
+    /// each of the block's parameters the jump's argument for it.
+    fn branched(&mut self, target: BlockId, args: Range, outside: &[bool]) -> Option<Terminator> {
+        let block = &self.blocks[target];
+        let Some(Terminator::Branch {
+            condition,
+            allowed,
+            then_target,
+            then_args,
+            else_target,
+            else_args,
+        }) = block.terminator
+        else {
+            return None;
+        };
+        let read_outside = |param: &VReg| outside.get(param.index()).copied().unwrap_or(true);
+        if !block.instructions.is_empty() || block.params.iter().any(read_outside) {
+            return None;
+        }
+        let handed: HashMap<VReg, VReg> = block
+            .params
+            .iter()
+            .copied()
+            .zip(self.operands[args.range()].iter().copied())
+            .collect();
+        let condition = *handed.get(&condition)?;
+        let [then_values, else_values] = [then_args, else_args].map(|edge| {
+            let edge = &self.operands[edge.range()];
+            edge.iter()
+                .map(|value| *handed.get(value).unwrap_or(value))
+                .collect::<Vec<_>>()
+        });
+        Some(Terminator::Branch {
+            condition,
+            allowed,
+            then_target,
+            then_args: append(&mut self.operands, &then_values),
+            else_target,
+            else_args: append(&mut self.operands, &else_values),
+        })
     }
 
     /// The number each value written by a constant is.

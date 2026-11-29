@@ -120,8 +120,7 @@ impl Claims {
     pub(super) fn claim(self, b: &mut Builder<'_>, kind: ValueId, value: ValueId) {
         let natural = number(b, NATURAL);
         let is_natural = b.compare(Relation::Equal, kind, natural);
-        let small = Self::small(b, value);
-        let immediate = b.binary(Binary::Mul, is_natural, small);
+        let immediate = b.both(is_natural, |b| Self::small(b, value));
         b.unless(immediate, |b| {
             // A natural's handle names its object one past it; any
             // other claim is the object's address itself.
