@@ -48,6 +48,7 @@ pub fn optimize(program: &mut Program) {
     super::fuse::fuse(program);
     super::head::heads(program);
     super::inplace::in_place(program);
+    super::sink::sink(program);
     super::normalize::simplify(program);
     super::indexed::positions(program);
     super::unbuilt::constructions(program);

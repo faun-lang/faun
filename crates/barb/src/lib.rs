@@ -139,6 +139,7 @@ mod ranges;
 mod rotation;
 mod rules;
 mod sequence;
+mod sink;
 mod solve;
 mod specialize;
 mod split;
