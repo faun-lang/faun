@@ -723,6 +723,7 @@ impl Simplify {
     /// `value ∸ bound == 0`, for a bound known before the program runs, as
     /// `value < bound + 1`: where the value could be that next number, so
     /// that it is held at least as wide as the number it is compared with.
+    /// For a bound worked out as the program runs, see [`Self::not_below`].
     fn at_most(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -747,7 +748,7 @@ impl Simplify {
             return false;
         };
         let Some(next) = self.number(bound).and_then(|bound| bound.checked_add(1)) else {
-            return false;
+            return self.not_below(rebuild, b, (value, bound), (left, result));
         };
         let reaches = match rebuild.source().class(value) {
             Class::Word => self
@@ -770,6 +771,71 @@ impl Simplify {
         );
         let less = b.compare(Relation::Less, rebuild.value(value), next);
         rebuild.stands_for(result, less);
+        true
+    }
+
+    /// The value and bound of `value ∸ bound == 0`, where that is
+    /// `condition`, nothing else reads it or the difference, and both are
+    /// words.
+    fn left_nothing(&self, source: &Program, condition: ValueId) -> Option<(ValueId, ValueId)> {
+        let (
+            Op::Compare {
+                relation: Relation::Equal,
+                left: difference,
+                right,
+            },
+            _,
+            _,
+        ) = self.wrote.0[condition.index()]?
+        else {
+            return None;
+        };
+        let (
+            Op::Binary {
+                op: Binary::Monus,
+                left: value,
+                right: bound,
+            },
+            _,
+            _,
+        ) = self.wrote.0[difference.index()]?
+        else {
+            return None;
+        };
+        let in_a_word = |at: ValueId| match source.class(at) {
+            Class::Word => true,
+            class => class.facts().is_some_and(|facts| facts.high.is_some()),
+        };
+        (self.number(right) == Some(0)
+            && self.uses[condition.index()] == 1
+            && self.uses[difference.index()] == 1
+            && in_a_word(value)
+            && in_a_word(bound))
+        .then_some((value, bound))
+    }
+
+    /// `value ∸ bound == 0` for a bound worked out as the program runs, both
+    /// words: `bound < value` not holding. Only where nothing else reads the
+    /// difference, which then goes, so that one comparison stands for a
+    /// subtraction and a test rather than beside them.
+    fn not_below(
+        &self,
+        rebuild: &rewrite::Rebuild<'_>,
+        b: &mut Builder,
+        (value, bound): (ValueId, ValueId),
+        (difference, result): (ValueId, ValueId),
+    ) -> bool {
+        let in_a_word = |at: ValueId| match rebuild.source().class(at) {
+            Class::Word => true,
+            class => class.facts().is_some_and(|facts| facts.high.is_some()),
+        };
+        if self.uses[difference.index()] != 1 || !in_a_word(value) || !in_a_word(bound) {
+            return false;
+        }
+        let below = b.compare(Relation::Less, rebuild.value(bound), rebuild.value(value));
+        let nought = b.constant(Class::Held(Bounds::at(0)), 0);
+        let no_more = b.compare(Relation::Equal, below, nought);
+        rebuild.stands_for(result, no_more);
         true
     }
 
@@ -1488,6 +1554,18 @@ impl Simplify {
         arms: [RegionId; 2],
         results: &[ValueId],
     ) -> bool {
+        // Whether nothing is left of a difference read only here is
+        // whether the one taken away is not below the other: the branch
+        // asks that, the arms the other way round, and the comparison is
+        // all its condition is.
+        if let Some((value, bound)) = self.left_nothing(rebuild.source(), condition) {
+            let below = b.compare(Relation::Less, rebuild.value(bound), rebuild.value(value));
+            let fresh = rebuild.if_(b, below, results, arms[1], arms[0], self);
+            for (&was, now) in results.iter().zip(fresh) {
+                rebuild.stands_for(was, now);
+            }
+            return true;
+        }
         let Some((test, swapped)) = self.wrote.asks(rebuild.source(), condition) else {
             return self.threading(rebuild, b, condition, arms, results);
         };
