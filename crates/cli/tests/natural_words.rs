@@ -132,6 +132,47 @@ fn a_symbol_found_in_a_table_is_a_word() {
 }
 
 #[test]
+fn two_lookups_compared_build_nothing_to_compare() {
+    // `input.get(a) == input.get(b)` answers two `Result`s and compares
+    // them; worked out where each is taken apart, nothing is built, and it
+    // costs what comparing the two bytes found costs.
+    as_cheap(
+        "lookups-compared",
+        3,
+        r"
+        agree : (List(U8), Nat, Nat, Nat) -> Nat
+        agree(input, a, count, most) if count < most & input.get(a + count) == input.get(count) ->
+          agree(input, a, count + 1, most)
+        agree(_, _, count, _) -> count
+
+        step : (List(U8), Nat, Nat) -> Nat
+        step(input, at, total) -> (
+          if at >= input.len() return total
+          step(input, at + 1, total + agree(input, at, 0, (input.len() - at).min(8)))
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, 0)
+        ",
+        r"
+        agree : (List(U8), Nat, Nat, Nat) -> Nat
+        agree(input, a, count, most) if count < most & input.get(a + count).ok_or(0) == input.get(count).ok_or(0) ->
+          agree(input, a, count + 1, most)
+        agree(_, _, count, _) -> count
+
+        step : (List(U8), Nat, Nat) -> Nat
+        step(input, at, total) -> (
+          if at >= input.len() return total
+          step(input, at + 1, total + agree(input, at, 0, (input.len() - at).min(8)))
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, 0)
+        ",
+    );
+}
+
+#[test]
 fn a_count_below_a_constant_joined_by_and_is_a_word() {
     // `count < 16 & ...` is a `Bool` worked out by a match: its `True` says
     // the first comparison held, so the count handed on is below 17.
