@@ -528,6 +528,20 @@ fn check_classes(source: &Program, config: Config) -> Result<(), String> {
 
 /// The helper a natural operation calls: one dividing by a word where the
 /// divisor is known to be one.
+/// The factor of a product known before the program runs, and the other,
+/// where one of the two is a word-sized constant.
+fn constant_factor(
+    divisors: &BTreeMap<ValueId, Word>,
+    left: ValueId,
+    right: ValueId,
+) -> Option<(ValueId, u64)> {
+    match (divisors.get(&left), divisors.get(&right)) {
+        (_, Some(&Word::Constant(factor))) => Some((left, factor)),
+        (Some(&Word::Constant(factor)), _) => Some((right, factor)),
+        _ => None,
+    }
+}
+
 fn helper_for(op: Binary, right: ValueId, divisors: &BTreeMap<ValueId, Word>) -> Helper {
     match op {
         Binary::Div if divisors.contains_key(&right) => Helper::DivWord,
@@ -1199,6 +1213,10 @@ impl Pass<'_> {
                 Binary::Add => self.library.inline(b, Inline::Add, v(left), v(right)),
                 Binary::Sub | Binary::Monus => {
                     self.library.inline(b, Inline::Monus, v(left), v(right))
+                }
+                Binary::Mul if let Some(scaled) = constant_factor(&self.divisors, left, right) => {
+                    self.library
+                        .scaled(b, (v(left), v(right)), (v(scaled.0), scaled.1))
                 }
                 Binary::ShiftUp | Binary::ShiftDown => {
                     let function = self.library.require(helper_for(op, right, &self.divisors));

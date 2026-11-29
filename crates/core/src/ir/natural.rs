@@ -456,6 +456,49 @@ impl Library {
         })[0]
     }
 
+    /// `a * c` for two naturals, one of which, `other`, is multiplied by a
+    /// number `factor` known before the program runs: where `other` is an
+    /// immediate no more than a word's top over `factor`, its word times
+    /// `factor` holds the product, and anything else is left to the helper.
+    ///
+    /// An immediate holds twice its number, so that word times `factor`
+    /// holds twice the product; and it fits a word exactly where the word is
+    /// no more than the top over `factor`, which is one comparison.
+    pub(super) fn scaled(
+        &self,
+        b: &mut Builder<'_>,
+        (a, c): (ValueId, ValueId),
+        (other, factor): (ValueId, u64),
+    ) -> ValueId {
+        let helper = self.require(Helper::Mul);
+        if !self.inline_small || factor == 0 {
+            return b.call_one(helper, &[a, c]);
+        }
+        let top = (self.half - 1) * 2 + 1;
+        // An object's word is read as a number too, and whatever it says,
+        // the helper is asked: one test and one call for both.
+        let x = b.convert(W, other);
+        let most = b.constant(W, top / factor);
+        let over = lt(b, most, x);
+        let named = is_object(b, other);
+        let named = b.convert(W, named);
+        let slow = add(b, named, over);
+        b.if_(
+            slow,
+            &[A],
+            |b| {
+                let out = b.call_one(helper, &[a, c]);
+                b.yield_(&[out]);
+            },
+            |b| {
+                let by = b.constant(W, factor);
+                let product = b.binary(Binary::Mul, x, by);
+                let held = b.convert(A, product);
+                b.yield_(&[held]);
+            },
+        )[0]
+    }
+
     /// Whether `a` is equal to or less than `c`, as `relation` asks, for two
     /// naturals: nought or one. Two immediates are ordered as the words
     /// holding them are, so where both are, the question is one comparison
