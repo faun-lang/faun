@@ -5,6 +5,7 @@
 //! identity until register allocation lowers the CFG to
 //! [`super::machine::Allocated`].
 
+mod constants;
 mod register_allocate;
 mod rotates;
 mod thread;
@@ -1688,6 +1689,7 @@ impl Selector<'_> {
 
     fn finish(mut self) -> Result<Selected, String> {
         self.thread();
+        self.rematerialize();
         self.sink_conditions();
         let mut order = Vec::new();
         let mut block_params = Vec::new();
