@@ -193,7 +193,7 @@ Monotonic : [Monotonic].(
   now! : Monotonic -> Instant
   now!(clock) -> (
     (time, _) = clock_fill!(clock, 1, 8)
-    Instant(little_endian(time))
+    Instant(little_endian(time, 0))
   )
 )
 

@@ -62,10 +62,20 @@ Instant : [Instant(U64)].(
   expect Instant(U64.of_nat(2000)).since(Instant(U64.of_nat(5000))) == Duration.of_micros(-3)
 )
 
-# The number up to eight bytes write, the least significant first.
-little_endian : List(U8) -> U64
-little_endian(bytes) -> bytes.take(8).reverse().fold(U64.zero, |value, byte| (value << 8) | U64.of_u8(byte))
-expect little_endian([1, 2]) == 0x0201
+# The number the eight bytes from `at` write, the least significant first,
+# each read where it lies: a byte past the end reads as nought.
+little_endian : (List(U8), Nat) -> U64
+little_endian(bytes, at) -> U64.of_le_bytes(
+  bytes.get(at).ok_or(0),
+  bytes.get(at + 1).ok_or(0),
+  bytes.get(at + 2).ok_or(0),
+  bytes.get(at + 3).ok_or(0),
+  bytes.get(at + 4).ok_or(0),
+  bytes.get(at + 5).ok_or(0),
+  bytes.get(at + 6).ok_or(0),
+  bytes.get(at + 7).ok_or(0)
+)
+expect little_endian([9, 1, 2], 1) == 0x0201
 
 # What a read answers, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.

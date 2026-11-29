@@ -201,7 +201,7 @@ Monotonic : [Monotonic].(
 # each a little-endian word, as nanoseconds. `CLOCK_MONOTONIC` cannot fail
 # to be read, but a read that did would leave no bytes, and nought.
 nanoseconds : List(U8) -> U64
-nanoseconds(time) -> little_endian(time.take(8)) * 1000000000 + little_endian(time.drop(8))
+nanoseconds(time) -> little_endian(time, 0) * 1000000000 + little_endian(time, 8)
 expect nanoseconds([2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0]) == 2000000005
 
 # What Linux names an open stream by. Only this module makes one, so no
