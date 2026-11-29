@@ -1270,8 +1270,7 @@ impl Storage {
             both_small(b, a, c, |b, x, y| {
                 let bound = number(b, root);
                 let low_x = lt(b, x, bound);
-                let low_y = lt(b, y, bound);
-                let both = b.binary(Binary::Mul, low_x, low_y);
+                let both = b.both(low_x, |b| lt(b, y, bound));
                 b.leave_if(both, |b| {
                     let product = b.binary(Binary::Mul, x, y);
                     let held = small_word(b, product);
