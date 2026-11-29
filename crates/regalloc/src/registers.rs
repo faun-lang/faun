@@ -177,6 +177,10 @@ fn allocate_recording<R: Register>(
     Ok((liveness, allocation, states))
 }
 
+/// How far ahead a read is soon enough to bring a value back for at a
+/// block's start: see [`Allocator::starts`].
+const SOON: u32 = 64;
+
 /// The blocks each block reaches.
 #[must_use]
 pub const fn successors<R: Copy>(terminator: Terminator<R>) -> [Option<BlockId>; 2] {
@@ -1169,6 +1173,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             return Vec::new();
         };
         let held = |value: VReg| state.location(value);
+        let ways_in: Vec<_> = allocated.map(|(_, state, _)| state).collect();
         let block = self.code.blocks[layout.block];
         let params = &self.code.block_params[block.params.range()];
         let mut handed: Vec<_> = self
@@ -1176,7 +1181,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .live(layout.entry)
             .iter()
             .filter(|value| !params.contains(value))
-            .filter_map(|value| Some((value, held(value)?)))
+            .filter_map(|value| Some((value, self.starts(layout, &ways_in, value, held(value)?))))
             .collect();
         let specs = &self.code.block_param_specs[block.params.range()];
         for ((&param, &arg), spec) in params
@@ -1196,6 +1201,34 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
         }
         handed
+    }
+
+    /// Where `value`, which the way in a block starts from left at `left`,
+    /// starts it: in memory where another way in left it there and the
+    /// block does not read it soon. Brought back into a register on
+    /// that way only to wait, it would be brought back for nothing; where
+    /// it is read it comes back then.
+    fn starts(
+        &self,
+        layout: &BlockPoints,
+        ways_in: &[PointState<'_, R>],
+        value: VReg,
+        left: Location<R>,
+    ) -> Location<R> {
+        let soon = self
+            .distances
+            .next(self.liveness, layout.block, layout.entry, value)
+            < SOON;
+        if soon || matches!(left, Location::Spill(_)) {
+            return left;
+        }
+        ways_in
+            .iter()
+            .find_map(|way| match way.location(value) {
+                Some(slot @ Location::Spill(_)) => Some(slot),
+                _ => None,
+            })
+            .unwrap_or(left)
     }
 
     fn allocate_entry(&mut self, layout: &BlockPoints) -> Result<(), String> {
