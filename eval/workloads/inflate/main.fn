@@ -157,7 +157,7 @@ compress(input) -> (
 
 # The bit at `at`, counting from the first byte's least significant.
 bit : (List(U8), Nat) -> Nat
-bit(input, at) -> byte(input, at / 8).shift_right(at % 8) % 2
+bit(input, at) -> (byte(input, at >> 3) >> (at & 7)) & 1
 
 # `count` bits from `at`, the first the least significant.
 bits : (List(U8), Nat, Nat) -> Nat
