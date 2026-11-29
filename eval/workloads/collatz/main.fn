@@ -3,16 +3,19 @@
 
 import std.host {Host}
 
-# How many steps take `n` to 1, counted on from `count`.
-steps : (Nat, Nat) -> Nat
-steps(1, count) -> count
+# How many steps take `n` to 1, counted on from `count`. Whether every
+# chain stays bounded is the Collatz conjecture, so no bound on `n` can be
+# proved, nor on how many steps it takes. A chain from below 100,000 stays
+# below 2^32, so both are 64-bit words, as the C twin's are.
+steps : (U64, U64) -> U64
+steps(n, count) if n == 1 -> count
 steps(n, count) if n % 2 == 0 -> steps(n / 2, count + 1)
 steps(n, count) -> steps(3 * n + 1, count + 1)
 
 # The start with the most steps and how many it takes; the first of equals.
 longest : Nat -> (Nat, Nat)
 longest(limit) -> List.range(limit).drop(1).fold((1, 0), |(best, most), start| (
-  count = steps(start, 0)
+  count = steps(U64.of_nat(start), 0).to_nat()
   if count > most then (start, count) else (best, most)
 ))
 
