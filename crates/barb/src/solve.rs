@@ -1293,6 +1293,7 @@ fn walk<D: Domain>(
         implied: vec![None; count],
         records: entry.records.iter().map(Shape::record).collect(),
         answered_record: None,
+        taken_apart: Vec::new(),
         answers: &held.answered,
         defined: vec![None; count],
         answered_implied: None,
@@ -1648,6 +1649,9 @@ struct FunctionWalk<'a, D> {
     records: Vec<Option<Rc<Record>>>,
     /// The record of what the term last worked out, where it has one.
     answered_record: Option<Rc<Record>>,
+    /// Each value an arm in scope took apart: its constructor and the
+    /// values its fields were bound to.
+    taken_apart: Vec<(Var, usize, Vec<Var>)>,
     /// What each definition's answer was built as.
     answers: &'a [Shape],
     /// How each value was worked out, where from operands a narrowed
@@ -1966,7 +1970,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         match &term.kind {
             Kind::Copy(from) => {
                 self.answered_implied.clone_from(&self.implied[*from]);
-                self.answered_record.clone_from(&self.records[*from]);
+                self.answered_record = self.record_of(*from);
                 self.state.values[*from]
             }
             Kind::Const {
@@ -2138,10 +2142,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 }
             }
         }
-        let records = atoms
-            .iter()
-            .map(|&atom| self.records[atom].clone())
-            .collect();
+        let records = atoms.iter().map(|&atom| self.record_of(atom)).collect();
         Handed {
             values,
             records,
@@ -2265,6 +2266,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             implied: vec![None; count],
             records: entry.records.iter().map(Shape::record).collect(),
             answered_record: None,
+            taken_apart: Vec::new(),
             answers: self.answers,
             defined: vec![None; count],
             answered_implied: None,
@@ -2324,10 +2326,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let unknown: Vec<bool> = values.iter().map(|held| held.is_nothing()).collect();
         let relates = D::RELATES && self.layouts[called].relates_parameters(atoms.len());
         let relations = relates.then(|| self.related(atoms, &values));
-        let records = atoms
-            .iter()
-            .map(|&atom| self.records[atom].clone())
-            .collect();
+        let records = atoms.iter().map(|&atom| self.record_of(atom)).collect();
         Handed {
             values,
             records,
@@ -2469,6 +2468,23 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.records.truncate(level);
         self.defined.truncate(level);
         self.exact.truncate(level);
+        self.taken_apart
+            .retain(|(_, _, fields)| fields.iter().all(|&field| field < level));
+    }
+
+    /// What `value` was built as: where an arm in scope took it apart, its
+    /// constructor with what each field holds now, which narrowing since
+    /// may have learned more of than the record it came with says.
+    fn record_of(&self, value: Var) -> Option<Rc<Record>> {
+        let Some((_, ctor, fields)) = self.taken_apart.iter().rev().find(|(on, ..)| *on == value)
+        else {
+            return self.records[value].clone();
+        };
+        let held = fields
+            .iter()
+            .map(|&field| self.state.values[field])
+            .collect();
+        Some(Rc::new(Record::of(*ctor, held)))
     }
 
     /// Add what the arm just walked, answering `found`, says of the values
@@ -2690,7 +2706,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// any other what was built into its slot, below its tag count where
     /// its type is a run of bare tags.
     fn bind_fields(&mut self, on: Var, arm: &Arm, whole: Bounds, rest: Bounds) {
-        let record = self.records[on].clone();
+        let record = self.record_of(on);
+        let first = self.state.values.len();
         let built = record.as_ref().and_then(|record| record.fields(arm.ctor));
         for (at, &(site, field)) in arm.fields.iter().enumerate() {
             let held = match field {
@@ -2719,6 +2736,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
             };
             let place = self.layout().place(site);
             self.push(held, place);
+        }
+        // A record's fields, taken apart here, say what it is while the arm
+        // is in scope.
+        let slots = arm
+            .fields
+            .iter()
+            .all(|(_, field)| matches!(field, Field::Slot { .. }));
+        if slots && !arm.fields.is_empty() {
+            let fields = (first..first + arm.fields.len()).collect();
+            self.taken_apart.push((on, arm.ctor, fields));
         }
     }
 }

@@ -173,6 +173,55 @@ fn two_lookups_compared_build_nothing_to_compare() {
 }
 
 #[test]
+fn a_record_answered_whole_past_a_guard_keeps_what_the_guard_said() {
+    // `flush(writer) -> writer` is reached only where `count >= 8` failed,
+    // so the writer it answers has a count below 8, as one rebuilt from
+    // its fields does, and what is shifted by it is a word.
+    as_cheap(
+        "record-past-a-guard",
+        3,
+        r"
+        Writer = {bits: Nat, count: Nat, total: Nat}
+
+        flush : Writer -> Writer
+        flush({bits, count, total}) if count >= 8 -> flush({bits: bits / 256, count: count - 8, total: total + bits % 256})
+        flush(writer) -> writer
+
+        put : (Writer, Nat) -> Writer
+        put({bits, count, total}, value) -> flush({bits: bits % 256 + value.shift_left(count), count: count + 3, total})
+
+        step : (List(U8), Nat, Writer) -> Nat
+        step(input, at, writer) -> (
+          if at >= input.len() return writer.total
+          step(input, at + 1, put(writer, input.get(at).ok_or(0).to_nat() % 8))
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, {bits: 0, count: 0, total: 0})
+        ",
+        r"
+        Writer = {bits: Nat, count: Nat, total: Nat}
+
+        flush : Writer -> Writer
+        flush({bits, count, total}) if count >= 8 -> flush({bits: bits / 256, count: count - 8, total: total + bits % 256})
+        flush({bits, count, total}) -> {bits, count, total}
+
+        put : (Writer, Nat) -> Writer
+        put({bits, count, total}, value) -> flush({bits: bits % 256 + value.shift_left(count), count: count + 3, total})
+
+        step : (List(U8), Nat, Writer) -> Nat
+        step(input, at, writer) -> (
+          if at >= input.len() return writer.total
+          step(input, at + 1, put(writer, input.get(at).ok_or(0).to_nat() % 8))
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, {bits: 0, count: 0, total: 0})
+        ",
+    );
+}
+
+#[test]
 fn a_count_below_a_constant_joined_by_and_is_a_word() {
     // `count < 16 & ...` is a `Bool` worked out by a match: its `True` says
     // the first comparison held, so the count handed on is below 17.
