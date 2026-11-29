@@ -488,6 +488,28 @@ impl Builder<'_> {
         self.push(op, results)
     }
 
+    /// One where `first` holds and then what `second` works out holds,
+    /// nought otherwise: `second` is asked only where `first` holds, so a
+    /// target tests the two in turn and writes no number for either.
+    pub fn both(
+        &mut self,
+        first: ValueId,
+        second: impl FnOnce(&mut Builder) -> ValueId,
+    ) -> ValueId {
+        self.if_(
+            first,
+            &[Class::Word],
+            |b| {
+                let second = second(b);
+                b.yield_(&[second]);
+            },
+            |b| {
+                let nought = b.constant(Class::Word, 0);
+                b.yield_(&[nought]);
+            },
+        )[0]
+    }
+
     /// Do `then` where `condition` holds, and nothing where it does not.
     pub fn when(&mut self, condition: ValueId, then: impl FnOnce(&mut Builder)) {
         self.if_(
