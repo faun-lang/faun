@@ -162,9 +162,10 @@ impl Library {
         // grew, and the sequence ends the new buffer.
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
         let alone = b.compare(Relation::Equal, refs, one);
-        let zero = number(b, 0);
-        let before = b.compare(Relation::Less, zero, start);
-        let both = b.binary(Binary::Mul, alone, before);
+        let both = b.both(alone, |b| {
+            let zero = number(b, 0);
+            b.compare(Relation::Less, zero, start)
+        });
         let answer = b.if_(
             both,
             &[A, W],
@@ -423,12 +424,13 @@ impl Library {
             // the sequence was copied to the start of a new buffer.
             let refs = b.load(Width::Word, buffer, Offset::Words(1));
             let alone = b.compare(Relation::Equal, refs, one);
-            let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
-            let end = b.binary(Binary::Add, start, len);
-            let past = b.binary(Binary::Add, end, one);
-            let short = b.compare(Relation::Less, capacity, past);
-            let fits = b.binary(Binary::Sub, one, short);
-            let both = b.binary(Binary::Mul, alone, fits);
+            let both = b.both(alone, |b| {
+                let capacity = b.load(Width::Word, buffer, Offset::Words(CAPACITY));
+                let end = b.binary(Binary::Add, start, len);
+                let past = b.binary(Binary::Add, end, one);
+                let short = b.compare(Relation::Less, capacity, past);
+                b.binary(Binary::Sub, one, short)
+            });
             let answer = b.if_(
                 both,
                 &[A, W],
@@ -1155,9 +1157,10 @@ fn define_reserve(
         let refs = b.load(Width::Word, object, Offset::Words(1));
         let one = number(b, 1);
         let alone = b.compare(Relation::Equal, refs, one);
-        let zero = number(b, 0);
-        let before = b.compare(Relation::Less, zero, start);
-        let both = b.binary(Binary::Mul, alone, before);
+        let both = b.both(alone, |b| {
+            let zero = number(b, 0);
+            b.compare(Relation::Less, zero, start)
+        });
         let answer = b.if_(
             both,
             &[A],
@@ -1237,9 +1240,10 @@ fn define_room(
         let one = number(b, 1);
         let refs = b.load(Width::Word, target, Offset::Words(1));
         let alone = b.compare(Relation::Equal, refs, one);
-        let short = b.compare(Relation::Less, start, count);
-        let room = b.binary(Binary::Sub, one, short);
-        let both = b.binary(Binary::Mul, alone, room);
+        let both = b.both(alone, |b| {
+            let short = b.compare(Relation::Less, start, count);
+            b.binary(Binary::Sub, one, short)
+        });
         b.leave_if(both, |b| {
             let first = b.binary(Binary::Sub, start, count);
             if descriptor.is_some() {
@@ -1275,12 +1279,13 @@ fn define_after(
         let one = number(b, 1);
         let refs = b.load(Width::Word, object, Offset::Words(1));
         let alone = b.compare(Relation::Equal, refs, one);
-        let capacity = b.load(Width::Word, object, Offset::Words(CAPACITY));
         let end = b.binary(Binary::Add, start, len);
         let past = b.binary(Binary::Add, end, count);
-        let short = b.compare(Relation::Less, capacity, past);
-        let room = b.binary(Binary::Sub, one, short);
-        let both = b.binary(Binary::Mul, alone, room);
+        let both = b.both(alone, |b| {
+            let capacity = b.load(Width::Word, object, Offset::Words(CAPACITY));
+            let short = b.compare(Relation::Less, capacity, past);
+            b.binary(Binary::Sub, one, short)
+        });
         b.leave_if(both, |b| {
             if descriptor.is_some() {
                 runtime.claim_slots(b, object, (end, past));
@@ -1511,9 +1516,10 @@ fn one_natural(b: &mut Builder<'_>, descriptor: ValueId) -> ValueId {
     let kind = b.load(Width::Word, descriptor, Offset::Words(2));
     let one = number(b, 1);
     let alone = b.compare(Relation::Equal, count, one);
-    let natural = number(b, NATURAL);
-    let of_natural = b.compare(Relation::Equal, kind, natural);
-    b.binary(Binary::Mul, alone, of_natural)
+    b.both(alone, |b| {
+        let natural = number(b, NATURAL);
+        b.compare(Relation::Equal, kind, natural)
+    })
 }
 
 /// Do `each` with where each element from `from` up to `to` lies, as
