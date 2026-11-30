@@ -1,0 +1,208 @@
+//! A comparison an enclosing branch has already answered.
+//!
+//! Lowering a guard asks `at < len` to choose an arm, and an operation in
+//! that arm, written once for every caller, asks again whether `at` is
+//! within `len` before it reads or writes there. In the arm the guard
+//! chose, the answer is known: a value is what it is wherever it is read,
+//! so what a branch found of two values holds everywhere under it, a loop
+//! going round under it included.
+//!
+//! So each comparison is answered where a branch it sits under compared
+//! the same two values: `a < b` holding says `a < b`, and that `b < a` and
+//! `a == b` do not; `a < b` failing says it fails; `a == b` holding says
+//! both orders fail; and `a == b` failing says it fails. A branch whose
+//! condition is answered so is the arm it takes, and what that arm only
+//! hands on, worked out before the branch, is what the branch answers.
+//!
+//! The same for a difference that stops at nought: where a branch above
+//! it found what is taken off no more than what it is taken from -- `a <
+//! b` failing, or `b < a` holding, or `a < c` failing for a number `c` at
+//! least what is taken off -- it never stops, and is a plain difference.
+
+use super::super::{Binary, Exit, Op, Program, RegionId, Relation, ValueId};
+
+/// What one branch found: that `relation` of `left` and `right` holds, or
+/// fails.
+#[derive(Clone, Copy)]
+struct Found {
+    relation: Relation,
+    left: ValueId,
+    right: ValueId,
+    holds: bool,
+}
+
+/// What the branches above each instruction answered of it.
+pub(super) struct Guarded {
+    /// Each comparison's answer, by the value it writes.
+    pub answers: Vec<Option<u64>>,
+    /// Whether each difference stopping at nought never stops, by the value
+    /// it writes.
+    pub never_stops: Vec<bool>,
+}
+
+/// What the branches above each comparison and each difference stopping at
+/// nought answered of it.
+pub(super) fn implied(program: &Program) -> Guarded {
+    let mut walk = Walk {
+        program,
+        answers: vec![None; program.values_count()],
+        never_stops: vec![false; program.values_count()],
+        constants: vec![None; program.values_count()],
+        same: (0..program.values_count()).map(ValueId::at).collect(),
+        comparisons: vec![None; program.values_count()],
+        found: Vec::new(),
+    };
+    for function in program.functions() {
+        if let Some(body) = function.body() {
+            walk.region(body);
+        }
+    }
+    Guarded {
+        answers: walk.answers,
+        never_stops: walk.never_stops,
+    }
+}
+
+struct Walk<'a> {
+    program: &'a Program,
+    answers: Vec<Option<u64>>,
+    never_stops: Vec<bool>,
+    /// The number each value is, where it is written as one.
+    constants: Vec<Option<u64>>,
+    /// What each value is known to be the same as: a branch's answer where
+    /// the arm it takes only hands on what was there before it.
+    same: Vec<ValueId>,
+    comparisons: Vec<Option<(Relation, ValueId, ValueId)>>,
+    /// What the branches enclosing the walk found.
+    found: Vec<Found>,
+}
+
+impl Walk<'_> {
+    fn region(&mut self, region: RegionId) {
+        let program = self.program;
+        for (op, results) in program.walk(region) {
+            match *op {
+                Op::Compare {
+                    relation: relation @ (Relation::Less | Relation::Equal),
+                    left,
+                    right,
+                } => {
+                    let (left, right) = (self.same[left.index()], self.same[right.index()]);
+                    self.comparisons[results[0].index()] = Some((relation, left, right));
+                    self.answers[results[0].index()] = self.answer(relation, left, right);
+                }
+                Op::Constant { value } => self.constants[results[0].index()] = Some(value),
+                // A conversion keeps the number it converts: its class is a
+                // fit requirement, not a wrapping type.
+                Op::Convert { value } => {
+                    self.same[results[0].index()] = self.same[value.index()];
+                    self.constants[results[0].index()] = self.constants[value.index()];
+                }
+                Op::Binary {
+                    op: Binary::Monus,
+                    left,
+                    right,
+                } => {
+                    let (left, right) = (self.same[left.index()], self.same[right.index()]);
+                    self.never_stops[results[0].index()] = self.no_less(left, right);
+                }
+                Op::If {
+                    condition,
+                    then_region,
+                    else_region,
+                } => self.branch(condition, [then_region, else_region], results),
+                Op::Loop { body, .. } => self.region(body),
+                _ => {}
+            }
+        }
+    }
+
+    fn branch(&mut self, condition: ValueId, arms: [RegionId; 2], results: &[ValueId]) {
+        let compared = self.comparisons[condition.index()];
+        for (arm, holds) in arms.into_iter().zip([true, false]) {
+            let depth = self.found.len();
+            if let Some((relation, left, right)) = compared {
+                self.found.push(Found {
+                    relation,
+                    left,
+                    right,
+                    holds,
+                });
+            }
+            self.region(arm);
+            self.found.truncate(depth);
+        }
+        // A branch answered already is the arm it takes, and where that arm
+        // writes nothing and hands on what was there, so is what it answers.
+        let Some(answer) = self.answers[condition.index()] else {
+            return;
+        };
+        let arm = arms[usize::from(answer == 0)];
+        let region = self.program.region(arm);
+        let Some(terminator) = region.terminator else {
+            return;
+        };
+        if terminator.exit != Exit::Yield || self.program.walk(arm).next().is_some() {
+            return;
+        }
+        let yielded = self.program.values(terminator.values);
+        if yielded.len() != results.len() {
+            return;
+        }
+        for (&result, &value) in results.iter().zip(yielded) {
+            if self.program.class(value).fits(self.program.class(result)) {
+                self.same[result.index()] = self.same[value.index()];
+            }
+        }
+    }
+
+    /// Whether a branch enclosing the walk found `left` no less than
+    /// `right`.
+    fn no_less(&self, left: ValueId, right: ValueId) -> bool {
+        let taken = self.constants[right.index()];
+        self.found.iter().any(|found| {
+            match (found.relation, found.holds) {
+                // `left < x` failing: `left` is at least `x`.
+                (Relation::Less, false) if found.left == left => {
+                    found.right == right
+                        || taken
+                            .zip(self.constants[found.right.index()])
+                            .is_some_and(|(taken, x)| taken <= x)
+                }
+                // `x < left` holding: `left` is more than `x`.
+                (Relation::Less, true) if found.right == left => {
+                    found.left == right
+                        || taken
+                            .zip(self.constants[found.left.index()])
+                            .is_some_and(|(taken, x)| taken <= x)
+                }
+                (Relation::Equal, true) => {
+                    (found.left == left && found.right == right)
+                        || (found.left == right && found.right == left)
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// What a branch enclosing the walk says `relation` of `left` and
+    /// `right` is.
+    fn answer(&self, relation: Relation, left: ValueId, right: ValueId) -> Option<u64> {
+        self.found.iter().rev().find_map(|found| {
+            let same = found.left == left && found.right == right;
+            let swapped = found.left == right && found.right == left;
+            let either = same || swapped;
+            let answer = match (found.relation, relation) {
+                (Relation::Less, Relation::Less) if same => Some(found.holds),
+                (Relation::Equal, Relation::Equal) if either => Some(found.holds),
+                (Relation::Less | Relation::Equal, Relation::Less | Relation::Equal)
+                    if found.holds && either =>
+                {
+                    Some(false)
+                }
+                _ => None,
+            };
+            answer.map(u64::from)
+        })
+    }
+}
