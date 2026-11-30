@@ -24,12 +24,16 @@ Slot(k, v) : [Filled(k, v), Removed].(
 )
 
 # A persistent map keyed by hash. Entries live in a list in insertion order
-# and an index of buckets points into it by position, so every observation
-# is in insertion order and the hash decides only where a key is looked up.
-# The index doubles above a 3/4 load, and removed entries are compacted away
-# when it does. The map carries the seed every key's hashing starts from,
-# which is the one thing `seeded` changes.
-Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(List((U64, Nat))), size: Nat}.(
+# and an index points into it by position, so every observation is in
+# insertion order and the hash decides only where a key is looked up. The
+# index is open addressed: each place holds a slot's position and one, or
+# nought where it is free, and a key is looked for from the place its hash
+# names, a place at a time, until its slot or a free place. A removed
+# entry's place still names its slot, which holds no key, so a lookup goes
+# past it. The index doubles once three quarters of it name slots, and
+# removed entries are compacted away when it does. The map carries the seed
+# every key's hashing starts from, which is the one thing `seeded` changes.
+Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The empty map.
   empty : Map(k, v)
   empty = seeded(0)
@@ -40,7 +44,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(List((U64, Nat))), 
   # every way a program can see; a seed drawn from the host as an effect is
   # what makes a table's collisions unforeseeable to whoever chose its keys.
   seeded : U64 -> Map(k, v)
-  seeded(seed) -> Map({seed: seed, slots: [], index: List.repeat([], 16), size: 0})
+  seeded(seed) -> Map({seed: seed, slots: [], index: List.repeat(0, 16), size: 0})
   expect Map.seeded(7).insert("a", 1) == Map.empty.insert("a", 1)
 
   # Whether `map` has no entries.
@@ -97,18 +101,12 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(List((U64, Nat))), 
   remove(map, key) -> (
     Map({seed, slots, index, size}) = map
     slot_of(seed, index, slots, key) is Ok(position) else return map
-    digest = digest_of(seed, key)
-    bucket = bucket_of(digest, index.len())
-    entries = index.get(bucket).ok_or([]).filter(|(_, at)| at != position)
-    Map({
-      seed: seed,
-      slots: slots.put(position, Removed),
-      index: index.put(bucket, entries),
-      size: size - 1,
-    })
+    Map({seed: seed, slots: slots.put(position, Removed), index: index, size: size - 1})
   )
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
+  expect List.range(100).fold(Map.empty, |map, n| map.insert(n, n).remove(n)).insert(5, 1).to_list() == [(5, 1)]
+  expect Map.of_list(List.range(200).map(|n| (n, n * 2))).remove(7).get(150) == Ok(300)
 
   # The entries of `map` in insertion order.
   to_list : Map(k, v) -> List((k, v))
@@ -209,19 +207,27 @@ digest_of(seed, key) -> mixer_finish(key.hash_into(mixer_seeded(seed)))
 bucket_of : (U64, Nat) -> Nat
 bucket_of(digest, room) -> digest.to_nat() % room
 
-# The position of `key`'s slot: `Ok` when a bucket entry carries its digest
-# and the slot there holds an equal key; otherwise `Err(Missing)`.
-slot_of : (U64, List(List((U64, Nat))), List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Hashable(k)
+# The position of `key`'s slot: `Ok` when a place from the one its hash
+# names, before a free one, names a slot holding an equal key; otherwise
+# `Err(Missing)`.
+slot_of : (U64, List(U64), List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Hashable(k)
 slot_of(seed, index, slots, key) -> (
-  digest = digest_of(seed, key)
-  position_in(index.get(bucket_of(digest, index.len())).ok_or([]), digest, slots, key)
+  room = index.len()
+  position_in(index, room, bucket_of(digest_of(seed, key), room), slots, key)
 )
 
-position_in : (List((U64, Nat)), U64, List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Equatable(k)
-position_in([], _, _, _) -> Err(Missing)
-position_in([(found, position), *_], digest, slots, key)
-  if found == digest & holds(slots.get(position).ok_or(Removed), key) -> Ok(position)
-position_in([_, *rest], digest, slots, key) -> position_in(rest, digest, slots, key)
+# A quarter of the index at least is free, so a lookup reaches a free place.
+position_in : (List(U64), Nat, Nat, List(Slot(k, v)), k) -> Result(Nat, [Missing]) where Equatable(k)
+position_in(index, room, at, slots, key) -> (
+  named = index.get(at).ok_or(0).to_nat()
+  if named == 0 return Err(Missing)
+  if holds(slots.get(named - 1).ok_or(Removed), key) return Ok(named - 1)
+  position_in(index, room, (at + 1) % room, slots, key)
+)
+
+# The first free place of `index`, of `room` places, from `at` on.
+free_from : (List(U64), Nat, Nat) -> Nat
+free_from(index, room, at) -> if index.get(at).ok_or(0) == 0 then at else free_from(index, room, (at + 1) % room)
 
 holds : (Slot(k, v), k) -> Bool where Equatable(k)
 holds(Filled(found, _), key) -> found == key
@@ -250,40 +256,38 @@ filled(Filled(key, value)) -> [(key, value)]
 filled(Removed) -> []
 
 # An insert lands on the key's existing slot or opens a new one at the end,
-# growing the index when it is three quarters full.
+# naming it at the first free place from its own, and grows the index once
+# three quarters of it name slots.
 #
 # A position a key was found at, and a bucket a digest names, are below the
 # length of the list they index, so each `set` here answers `Ok`; its
 # fallback is empty rather than the list itself, so the list is held once
 # and a `set` writes it where it lies.
-replaced : (Result(Nat, [Missing]), U64, List(Slot(k, v)), List(List((U64, Nat))), Nat, k, v) -> Map(k, v) where
+replaced : (Result(Nat, [Missing]), U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
 replaced(Ok(position), seed, slots, index, size, key, value) ->
   Map({seed: seed, slots: slots.put(position, Filled(key, value)), index: index, size: size})
 replaced(Err(_), seed, slots, index, size, key, value) -> (
   position = slots.len()
-  digest = digest_of(seed, key)
-  bucket = bucket_of(digest, index.len())
-  entries = index.get(bucket).ok_or([])
   resized(
     Map({
       seed: seed,
       slots: slots.append(Filled(key, value)),
-      index: index.put(bucket, [(digest, position), *entries]),
+      index: placed(index, index.len(), digest_of(seed, key), position),
       size: size + 1,
     }),
   )
 )
 
-# Past three quarters full, the index doubles and every live entry is
-# placed again; removed slots are dropped on the way, so positions are
-# renumbered from the compacted list. Where none was removed the slots stay
+# Once three quarters of the index name slots, removed ones among them, the
+# index doubles and every live entry is placed again; removed slots are
+# dropped on the way, so positions are renumbered from the compacted list. Where none was removed the slots stay
 # as they are, and the index is built by walking them, counting positions.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
-resized(Map({seed, slots, index, size})) if index.len() * 3 < size * 4 -> (
+resized(Map({seed, slots, index, size})) if index.len() * 3 < slots.len() * 4 -> (
   live = if slots.len() == size then slots else slots.filter(is_filled)
   room = index.len() * 2
-  Map({seed: seed, slots: live, index: indexed(live, 0, List.repeat([], room), room, seed), size: size})
+  Map({seed: seed, slots: live, index: indexed(live, 0, List.repeat(0, room), room, seed), size: size})
 )
 resized(map) -> map
 
@@ -291,17 +295,16 @@ is_filled : Slot(k, v) -> Bool
 is_filled(Filled(_, _)) -> True
 is_filled(Removed) -> False
 
-# Each filled slot from `position` on placed in `index`, of `room` buckets.
-indexed : (List(Slot(k, v)), Nat, List(List((U64, Nat))), Nat, U64) -> List(List((U64, Nat))) where
+# Each filled slot from `position` on placed in `index`, of `room` places.
+indexed : (List(Slot(k, v)), Nat, List(U64), Nat, U64) -> List(U64) where
   k.hash_into : (k, Mixer) -> Mixer
 indexed([], _, index, _, _) -> index
 indexed([Filled(key, _), *rest], position, index, room, seed) ->
   indexed(rest, position + 1, placed(index, room, digest_of(seed, key), position), room, seed)
 indexed([Removed, *rest], position, index, room, seed) -> indexed(rest, position + 1, index, room, seed)
 
-placed : (List(List((U64, Nat))), Nat, U64, Nat) -> List(List((U64, Nat)))
-placed(index, room, digest, position) -> (
-  bucket = bucket_of(digest, room)
-  held = index.get(bucket).ok_or([])
-  index.put(bucket, [(digest, position), *held])
-)
+# `index`, of `room` places, naming the slot at `position` at the first
+# free place from the one `digest` names.
+placed : (List(U64), Nat, U64, Nat) -> List(U64)
+placed(index, room, digest, position) ->
+  index.put(free_from(index, room, bucket_of(digest, room)), U64.of_nat(position + 1))
