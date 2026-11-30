@@ -38,6 +38,10 @@ use super::{InlineLimits, Program};
 /// Cleanup rebuilds the term pools: discard saved expression IDs and body or
 /// range handles. Declaration and constant IDs are preserved.
 pub fn optimize(program: &mut Program) {
+    // What the entry never reaches, as the expectations beside an
+    // application, is not worked on: worked out before the program runs,
+    // an expectation's example can cost more than everything else.
+    super::sweep::sweep(program);
     super::canonical(program);
     super::floats::recognise(program);
     super::structural(program);
