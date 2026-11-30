@@ -551,8 +551,7 @@ fn test_platform() -> Platform {
         "grow",
         "random_fill!",
         "random!",
-        "clock_fill!",
-        "clock!",
+        "clock_now!",
     ];
     Platform::new("x86_64-linux", names.map(routine))
 }

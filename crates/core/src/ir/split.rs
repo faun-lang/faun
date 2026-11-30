@@ -14,8 +14,11 @@
 //! words and the bits between them. A quotient and a remainder, which are
 //! rare this wide, go through a natural and back.
 //!
-//! The logical entry and external routines keep their signatures: a target
-//! hands the entry what fits its word, and a routine reads what it reads.
+//! The logical entry and external routines keep their parameters: a target
+//! hands the entry what fits its word, and a routine reads what it reads. A
+//! routine answering a number wider than a word answers it as words, the
+//! least significant first, as anything else here holds one: a 64-bit clock
+//! reading on a 32-bit machine is two words, which its target fills.
 
 use num_bigint::BigUint;
 
@@ -107,8 +110,9 @@ fn carried(b: &mut Builder, op: Binary, x: &[ValueId], y: &[ValueId]) -> Vec<Val
     out
 }
 
-/// Every declaration, with each defined function's wide parameters and
-/// results as their words. The pools are written afresh.
+/// Every declaration, with each defined function's wide parameters, and
+/// every function's wide results, as their words. The pools are written
+/// afresh.
 fn declarations(source: &Program, widths: Widths) -> Declarations {
     let mut declared = Declarations::of(source);
     declared.signature.clear();
@@ -135,11 +139,7 @@ fn declarations(source: &Program, widths: Widths) -> Declarations {
         function.parameters = append_range(&mut declared.parameters, &names);
         if let super::Returns::Values(returns) = function.returns {
             let returns = source.signature(returns);
-            let returns = if splits {
-                widths.expanded(returns)
-            } else {
-                returns.to_vec()
-            };
+            let returns = widths.expanded(returns);
             function.returns =
                 super::Returns::Values(append_range(&mut declared.signature, &returns));
         }
@@ -785,6 +785,26 @@ impl Split {
         })
     }
 
+    /// Whether a call is rebuilt in words: every call to a defined
+    /// function, and a call to a routine answering something wider than a
+    /// word, which is handed nothing that wide.
+    fn splits_call(
+        &self,
+        rebuild: &Rebuild<'_>,
+        (function, args): (FunctionId, Range),
+        wide_result: bool,
+    ) -> bool {
+        let source = rebuild.source();
+        if source.function(function).external().is_none() {
+            return true;
+        }
+        assert!(
+            !wide_result || !source.values(args).iter().any(|&v| self.wide(rebuild, v)),
+            "a routine is handed nothing wider than a word"
+        );
+        wide_result
+    }
+
     fn call(
         &mut self,
         rebuild: &Rebuild<'_>,
@@ -881,7 +901,9 @@ impl rewrite::Pass for Split {
                 self.loop_(rebuild, b, (initial, body), results);
                 return true;
             }
-            Op::Call { function, args } if source.function(function).external().is_none() => {
+            Op::Call { function, args }
+                if self.splits_call(rebuild, (function, args), wide_result) =>
+            {
                 self.call(rebuild, b, (function, args), results);
                 return true;
             }

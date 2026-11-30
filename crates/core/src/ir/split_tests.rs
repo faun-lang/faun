@@ -320,3 +320,127 @@ fn halving(b: &mut Builder, start: [ValueId; 2], (wide, twice): (Class, Function
         b.continue_(&[next, n]);
     })[0]
 }
+
+/// A routine answering one 64-bit number, in as many words as `words`.
+struct Answering {
+    value: u64,
+    words: usize,
+    word_bits: u16,
+}
+
+impl evaluate::Host for Answering {
+    fn call(
+        &mut self,
+        name: &str,
+        _: &[BigUint],
+        _: &mut evaluate::Memory<'_>,
+    ) -> Result<evaluate::HostResult, evaluate::Error> {
+        assert_eq!(name, "clock_now!");
+        let mask = (1u128 << self.word_bits) - 1;
+        Ok(evaluate::HostResult::Return(
+            (0..self.words)
+                .map(|at| {
+                    BigUint::from(
+                        (u128::from(self.value) >> (at * usize::from(self.word_bits))) & mask,
+                    )
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// A routine answering a number wider than the word answers it as words,
+/// the least significant first, and its declaration says so; what it is
+/// handed is not split. A program adding one to what it answered answers
+/// the same whole and split.
+#[test]
+fn a_routine_answers_a_wide_number_in_words() {
+    let wide = Class::fixed(64);
+    let (p, routine, main) = one_after_the_clock(wide);
+    let value = 0x0123_4567_89ab_cdef;
+    let whole = run_with(
+        &p,
+        main,
+        64,
+        &mut Answering {
+            value,
+            words: 1,
+            word_bits: 64,
+        },
+    );
+    assert_eq!(whole, vec![BigUint::from(value + 1)]);
+    for word_bits in [16, 32] {
+        let split = split(&p, word_bits);
+        super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
+        let declared = split.function(routine);
+        assert_eq!(split.signature(declared.params), &[Class::Word]);
+        let words = usize::from(64 / word_bits);
+        assert_eq!(
+            split.signature(declared.returns.classes()),
+            vec![Class::Word; words]
+        );
+        let answered = run_with(
+            &split,
+            main,
+            word_bits,
+            &mut Answering {
+                value,
+                words,
+                word_bits,
+            },
+        );
+        assert_eq!(
+            joined(&answered, &[wide], word_bits),
+            whole,
+            "{word_bits} bits"
+        );
+    }
+}
+
+/// A program whose `test` answers one more than `clock_now!`, which answers
+/// a number of `wide`: the program, the routine, and `test`.
+fn one_after_the_clock(wide: Class) -> (Program, FunctionId, FunctionId) {
+    let (mut p, entry) = Program::new("main");
+    p.define(entry, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    let routine = p.external(
+        "clock_now!",
+        &[Class::Word],
+        super::Returns::Values(&[wide]),
+    );
+    let test = p.declare("test", &[], &[wide]);
+    p.define(test, |b, _| {
+        let id = b.constant(Class::Word, 1);
+        let time = b.call_one(routine, &[id]);
+        let one = b.constant(wide, 1);
+        let later = b.binary(Binary::Add, time, one);
+        b.ret(&[later]);
+    });
+    super::validate(&p).unwrap();
+    (p, routine, test)
+}
+
+fn run_with(
+    p: &Program,
+    entry: FunctionId,
+    word_bits: u16,
+    host: &mut impl evaluate::Host,
+) -> Vec<BigUint> {
+    evaluate::evaluate(
+        p,
+        entry,
+        &[],
+        evaluate::Config {
+            word_bits,
+            fuel: 10_000_000,
+            ..evaluate::Config::default()
+        },
+        host,
+    )
+    .expect("an evaluation")
+    .returned()
+    .expect("an answer")
+    .to_vec()
+}

@@ -176,8 +176,8 @@ pub(crate) enum Opcode {
     /// Bytes from the kernel's generator to where they are to lie: how
     /// many came, or `-errno`.
     Random,
-    /// A clock read to where its `timespec` is to lie: the count of bytes
-    /// it was handed, or `-errno`.
+    /// A clock read, by the number Linux names it by: its time, in
+    /// nanoseconds.
     Clock,
     Exit,
     Grow,
@@ -224,9 +224,10 @@ impl Opcode {
     /// answers, where the operand is read there.
     const fn syscall_operand(self, at: usize) -> Option<Reg> {
         match (self, at) {
-            (Self::Write | Self::OpenAt, 0)
-            | (Self::WriteFd | Self::ReadFd | Self::Random | Self::Clock, 1) => Some(Reg::Rsi),
-            (Self::Write, 1) | (Self::WriteFd | Self::ReadFd | Self::Clock, 2) => Some(Reg::Rdx),
+            (Self::Write | Self::OpenAt, 0) | (Self::WriteFd | Self::ReadFd | Self::Random, 1) => {
+                Some(Reg::Rsi)
+            }
+            (Self::Write, 1) | (Self::WriteFd | Self::ReadFd, 2) => Some(Reg::Rdx),
             (Self::WriteFd | Self::ReadFd | Self::CloseFd | Self::Random | Self::Clock, 0) => {
                 Some(Reg::Rdi)
             }
@@ -352,6 +353,7 @@ impl Opcode {
             | Self::ReadByte => {
                 let scratch = match self {
                     Self::Random => RegSet::of(&[Reg::Rdx]),
+                    Self::Clock => RegSet::of(&[Reg::Rsi]),
                     Self::Write => RegSet::of(&[Reg::Rax, Reg::Rdi]),
                     Self::OpenAt => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10]),
                     Self::Exit => RegSet::of(&[Reg::Rax]),
@@ -922,6 +924,7 @@ impl Selected {
             | Opcode::Exit
             | Opcode::Grow
             | Opcode::CloseFd
+            | Opcode::Clock
             | Opcode::StoreIncoming
             | Opcode::StoreOutgoing => 1,
             Opcode::RotateLeft => match inst.immediate {
@@ -949,7 +952,7 @@ impl Selected {
             | Opcode::Store
             | Opcode::Random
             | Opcode::Write => 2,
-            Opcode::WriteFd | Opcode::ReadFd | Opcode::Clock => 3,
+            Opcode::WriteFd | Opcode::ReadFd => 3,
             Opcode::OpenAt => 4,
             Opcode::Call => uses,
         };
@@ -2018,7 +2021,7 @@ impl Selector<'_> {
                             "open_at!" => Opcode::OpenAt,
                             "fd_close!" => Opcode::CloseFd,
                             "random!" => Opcode::Random,
-                            "clock!" => Opcode::Clock,
+                            "clock_now!" => Opcode::Clock,
                             "exit!" => Opcode::Exit,
                             "grow" => Opcode::Grow,
                             "read_byte!" => Opcode::ReadByte,
