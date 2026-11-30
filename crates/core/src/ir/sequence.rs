@@ -284,12 +284,7 @@ impl Library {
         (from, from_start, count): (ValueId, ValueId, ValueId),
     ) -> [ValueId; 2] {
         let copies = self.copies.expect("growing by a sequence copies one");
-        let zero = number(b, 0);
-        let one = number(b, 1);
-        let nothing = b.compare(Relation::Equal, len, zero);
-        let refs = b.load(Width::Word, from, Offset::Words(1));
-        let alone = b.compare(Relation::Equal, refs, one);
-        let turned = b.binary(Binary::Mul, nothing, alone);
+        let turned = in_place(b, (buffer, start, len), (from, from_start, count));
         let joined = b.if_(
             turned,
             &[A, W],
@@ -940,6 +935,45 @@ fn greater(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
 }
 
 /// The lesser of two words.
+/// Whether `count` elements from `from_start` of `from`, reversed before the
+/// `len` from `start` of `buffer`, are turned round where they lie: where
+/// the other is empty and nothing else holds `from`, or where they are the
+/// very elements in front of the other in the same buffer, which nothing
+/// but the two holds, as a list's own front turned round before its rest
+/// is: `p.take(n).reverse().concat(p.drop(n))`.
+fn in_place(
+    b: &mut Builder<'_>,
+    (buffer, start, len): (ValueId, ValueId, ValueId),
+    (from, from_start, count): (ValueId, ValueId, ValueId),
+) -> ValueId {
+    let zero = number(b, 0);
+    let nothing = b.compare(Relation::Equal, len, zero);
+    b.if_(
+        nothing,
+        &[W],
+        |b| {
+            let refs = b.load(Width::Word, from, Offset::Words(1));
+            let one = number(b, 1);
+            let alone = b.compare(Relation::Equal, refs, one);
+            b.yield_(&[alone]);
+        },
+        |b| {
+            let (held, other) = (b.convert(W, from), b.convert(W, buffer));
+            let same = b.compare(Relation::Equal, held, other);
+            let ahead = b.both(same, |b| {
+                let past = b.binary(Binary::Add, from_start, count);
+                let adjoining = b.compare(Relation::Equal, past, start);
+                b.both(adjoining, |b| {
+                    let refs = b.load(Width::Word, from, Offset::Words(1));
+                    let two = number(b, 2);
+                    b.compare(Relation::Equal, refs, two)
+                })
+            });
+            b.yield_(&[ahead]);
+        },
+    )[0]
+}
+
 fn lesser(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
     let less = b.compare(Relation::Less, left, right);
     b.if_(less, &[W], |b| b.yield_(&[left]), |b| b.yield_(&[right]))[0]
