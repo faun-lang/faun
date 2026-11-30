@@ -1755,6 +1755,7 @@ fn asks_with_authority(
 fn assumed(program: &barb::Program, routines: &Routines) -> barb::Assumed {
     let mut assumed = barb::Assumed {
         floats: routines.floats(),
+        word: routines.word(),
         ..barb::Assumed::default()
     };
     for (id, function) in program.function_ids().zip(program.functions()) {

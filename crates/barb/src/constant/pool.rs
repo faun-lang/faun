@@ -84,6 +84,13 @@ impl ConstantPool {
         }))
     }
 
+    /// The constant `id` holds, held as a value of `owner`: a type built
+    /// as its own is, constructor for constructor, so it is encoded alike.
+    pub(crate) fn retyped(&mut self, id: ConstId, owner: TypeId) -> ConstId {
+        let bytes = self.bytes(id).to_vec();
+        self.hold(owner, |out| out.extend_from_slice(&bytes))
+    }
+
     pub(crate) fn intern_held(&mut self, value: &Held) -> ConstId {
         self.hold(value.owner(), |out| out.extend_from_slice(value.encoded()))
     }

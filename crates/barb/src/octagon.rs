@@ -744,12 +744,11 @@ impl Domain for Zone {
     }
 }
 
-/// No relations: intervals alone, for testing what relations earn.
-#[cfg(test)]
+/// No relations: intervals alone, for testing what relations earn, and for
+/// a question only of how wide values are, which they answer sooner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Intervals;
 
-#[cfg(test)]
 impl Domain for Intervals {
     const RELATES: bool = false;
     fn top(_: usize) -> Self {
