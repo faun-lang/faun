@@ -1214,10 +1214,12 @@ impl<'a> Lowering<'a> {
                     } else {
                         self.asm.alu(Alu::Add, dst, right, 64);
                     }
+                } else if self.is_unique_constant(source) && self.asm.fold_add3(dst, left, right) {
+                    // Taken back, even where it was written where the sum
+                    // goes, the number displaces the other operand.
+                    self.forget(right);
                 } else if dst == right {
                     self.asm.alu(Alu::Add, dst, left, 64);
-                } else if self.is_unique_constant(source) && self.asm.fold_add3(dst, left, right) {
-                    self.forget(right);
                 } else {
                     self.asm.add3(dst, left, Some(right), 0);
                 }
