@@ -357,7 +357,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # shorter than `size`, and one empty window at each place, the end
   # included, where `size` is nought.
   windows : (List(a), Nat) -> List(List(a))
-  windows(values, size) -> windows_into(values, size, [])
+  windows(values, size) -> List.range(values.len() + 1 - size).map(|at| values.drop(at).take(size))
   expect [1, 2, 3].windows(2) == [[1, 2], [2, 3]]
   expect [1].windows(2) == []
   expect [1, 2].windows(0) == [[], [], []]
@@ -499,16 +499,6 @@ enumerate_from([], _) -> []
 enumerate_from([head, *tail], at) -> [(at, head), *enumerate_from(tail, at + 1)]
 
 # Once a window is short, every later one is too, so the walk ends there.
-windows_into : (List(a), Nat, List(List(a))) -> List(List(a))
-windows_into(values is [_, *tail], size, built) -> (
-  window = List.take(values, size)
-  if window.len() == size
-    then windows_into(tail, size, [window, *built])
-    else reverse_into(built, [])
-)
-windows_into([], 0, built) -> reverse_into(built, [[]])
-windows_into([], _, built) -> reverse_into(built, [])
-
 # Sort each half and merge them. Past the first two clauses a list holds two
 # or more, so each half is shorter than it.
 merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
