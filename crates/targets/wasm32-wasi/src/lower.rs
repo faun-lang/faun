@@ -716,6 +716,9 @@ impl Lowering<'_> {
                         self.monus(*left, *right, results[0]);
                         return;
                     }
+                    Binary::MulHigh => {
+                        unreachable!("a high product is asked only of a target saying it has one")
+                    }
                     Binary::Mul => {
                         self.push(*left);
                         self.push(*right);

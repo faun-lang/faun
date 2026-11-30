@@ -83,6 +83,11 @@ impl Target for X86_64Linux {
         true
     }
 
+    /// `mul` answers a word times a word in two.
+    fn multiplies_wide(&self) -> bool {
+        true
+    }
+
     /// The counts of zeros are `bsf` and `bsr` at the baseline, with a jump
     /// for nought; a count of ones is `popcnt`, past it, so only where
     /// the target's extensions say, none by default.

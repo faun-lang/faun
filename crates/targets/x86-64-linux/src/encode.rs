@@ -116,6 +116,7 @@ pub(crate) fn encode(program: &Allocated) -> Code {
                 right,
             } => asm.float(float, dst, left, right),
             Inst::Divide(width) => asm.divide(width),
+            Inst::MultiplyWide => asm.multiply_wide(),
             Inst::Syscall => asm.fixed(&[0x0F, 0x05]),
             Inst::Halt => asm.fixed(&[0xF4]),
             Inst::LoadStack { dst, displacement } => asm.slot(0x8B, dst, displacement),
@@ -803,6 +804,12 @@ impl RawEncoder {
         self.emit(&[if wide { 0xF2 } else { 0xF3 }]);
         self.rex(false, Some(dst), source);
         self.emit(&[0x0F, opcode, modrm(dst, source)]);
+    }
+
+    /// `mul rcx`: the unsigned product of RAX and RCX, high in RDX.
+    fn multiply_wide(&mut self) {
+        self.step();
+        self.emit(&[0x48, 0xF7, 0xE1]);
     }
 
     /// Unsigned quotient in (E)AX and remainder in (E)DX.

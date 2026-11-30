@@ -320,6 +320,9 @@ pub(crate) enum Inst {
         plus: i32,
     },
     Divide(RegisterWidth),
+    /// The product of `rax` and `rcx`, its high word in `rdx` and its low
+    /// in `rax`.
+    MultiplyWide,
     /// Scalar SSE2 over allocated XMM registers. Binary operations tie
     /// their result to the left input; sqrt has independent operands.
     FloatCompare {
@@ -480,6 +483,7 @@ impl Inst {
             | Self::CloseFrame { .. }
             | Self::PushImmediate(_)
             | Self::Divide(_)
+            | Self::MultiplyWide
             | Self::Syscall
             | Self::Halt
             | Self::Call { .. }
@@ -768,6 +772,10 @@ impl AllocatedBuilder {
 
     pub(crate) fn divide(&mut self, width: RegisterWidth) {
         self.push(Inst::Divide(width));
+    }
+
+    pub(crate) fn multiply_wide(&mut self) {
+        self.push(Inst::MultiplyWide);
     }
 
     pub(crate) fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
