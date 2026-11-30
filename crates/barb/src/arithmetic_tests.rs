@@ -1106,3 +1106,65 @@ fn octagons_prove_at_least_what_zones_and_intervals_do() {
         assert!(proves_at_least(&octagons, &solve::<Intervals>(&numeric)));
     }
 }
+
+/// A list built a push at a time, however many, is no longer than any list
+/// can be; so a count taken up a step for each element of it, walking it,
+/// is no more than that and where it started. Only where a word holds that
+/// with room to spare: elsewhere such a count is held as a natural is.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a list grown without bound, a walk counting it, and the entry"
+)]
+fn a_count_walking_a_list_built_without_bound_is_bounded_by_the_longest_list() {
+    let mut library = fixture::Library::new();
+    let one = library.number(1);
+    let (nat, zero, add) = (library.nat, library.zero, library.add);
+    let p = &mut library.program;
+    let list = p.declare_type("List");
+    p.define_type(list, &[("Cons", &[nat, list]), ("Nil", &[])]);
+    let (cons, nil) = (p.ctor_at(list, 0), p.ctor_at(list, 1));
+    let grow = p.declare("grow", &[nat, list], list);
+    p.define(grow, |b, args| {
+        b.match_(args[0], nat, |b, ctor, fields| {
+            if ctor == zero {
+                return args[1];
+            }
+            let longer = b.con(cons, &[fields[0], args[1]]);
+            b.call(grow, &[fields[0], longer])
+        })
+    });
+    let walk = p.declare("walk", &[list, nat], nat);
+    p.define(walk, |b, args| {
+        b.match_(args[0], list, |b, ctor, fields| {
+            if ctor == nil {
+                return args[1];
+            }
+            let one = b.known(one);
+            let further = b.call(add, &[args[1], one]);
+            b.call(walk, &[fields[1], further])
+        })
+    });
+    let entry = p.declare("entry", &[nat], nat);
+    p.define(entry, |b, args| {
+        let empty = b.con(nil, &[]);
+        let built = b.call(grow, &[args[0], empty]);
+        let one = b.known(one);
+        b.call(walk, &[built, one])
+    });
+    p.set_entry(entry);
+    let assumed = Assumed {
+        length: Some(Bounds {
+            low: 0,
+            high: Some(1000),
+        }),
+        // A word holds what is worked out of such a length.
+        handed_length: Some(Bounds {
+            low: 0,
+            high: Some(1000),
+        }),
+        ..Assumed::default()
+    };
+    let facts = library.program.assuming(&assumed);
+    assert_eq!(facts.takes(walk)[1].high, Some(1001));
+}
