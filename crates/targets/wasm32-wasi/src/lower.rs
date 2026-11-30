@@ -52,7 +52,6 @@ const I32_LOAD16_U: u8 = 0x2F;
 const I32_STORE16: u8 = 0x3B;
 /// The loads and the stores, a byte, two, and a word wide.
 /// Eight bytes, the second operand to where the first says.
-const I64_LOAD: u8 = 0x29;
 const I64_STORE: u8 = 0x37;
 const LOADS: [u8; 3] = [I32_LOAD8_U, I32_LOAD16_U, I32_LOAD];
 const STORES: [u8; 3] = [I32_STORE8, I32_STORE16, I32_STORE];
@@ -397,7 +396,7 @@ impl Plan {
                 Some("open_at!") => Some("path_open"),
                 Some("fd_close!") => Some("fd_close"),
                 Some("random!") => Some("random_get"),
-                Some("clock!") => Some("clock_time_get"),
+                Some("clock_now!") => Some("clock_time_get"),
                 _ => None,
             };
             if let Some(import) = wanted
@@ -1088,7 +1087,7 @@ impl Lowering<'_> {
             "open_at!" => self.open_at(args, results[0]),
             "fd_close!" => self.close_fd(args[0], results[0]),
             "random!" => self.random(args, results[0]),
-            "clock!" => self.clock(args, results[0]),
+            "clock_now!" => self.clock(args[0], results),
             "write!" => self.write_stdout(args),
             "exit!" => self.leave(args[0], position),
             "read_byte!" => self.read_byte(results[0]),
@@ -1229,16 +1228,23 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// Read a clock, by WASI's number for it, as nanoseconds into the eight
-    /// bytes where it is handed: how many, which is all of them, or
-    /// `-errno`. The precision asked is a nanosecond, the finest there is.
+    /// Read a clock, by WASI's number for it, as nanoseconds: 64 bits,
+    /// answered as two words, the less significant first. The precision
+    /// asked is a nanosecond, the finest there is.
     ///
-    /// WASI writes the time only where eight bytes are aligned, which a
-    /// list's bytes need not be, so it is written to the cells at
-    /// [`NWRITTEN`] and [`ARGC`], which together are eight aligned bytes
-    /// neither is using while the clock is read, and copied from there.
-    fn clock(&mut self, args: &[ValueId], result: ValueId) {
-        self.push(args[0]);
+    /// WASI writes the time only where eight bytes are aligned, so it is
+    /// written to the cells at [`NWRITTEN`] and [`ARGC`], which together are
+    /// eight aligned bytes neither is using while the clock is read, and read
+    /// from there a word at a time. They are noughts first, so a clock WASI
+    /// could not read is nought.
+    fn clock(&mut self, id: ValueId, results: &[ValueId]) {
+        self.constant_i32(NWRITTEN);
+        self.constant_i32(0);
+        self.body.byte(I64_EXTEND_I32_U);
+        self.body.byte(I64_STORE);
+        self.body.uleb(3);
+        self.body.uleb(0);
+        self.push(id);
         self.constant_i32(1);
         self.body.byte(I64_EXTEND_I32_U);
         self.constant_i32(NWRITTEN);
@@ -1246,28 +1252,16 @@ impl Lowering<'_> {
             .import("clock_time_get")
             .expect("a clock read imports clock_time_get");
         self.call(clock_time_get);
-        self.set(result);
-        self.push(result);
-        self.constant_i32(0);
-        self.body.byte(I32_EQ);
-        self.body.byte(IF);
-        self.body.byte(I32);
-        self.open();
-        self.push(args[1]);
-        self.constant_i32(NWRITTEN);
-        self.body.byte(I64_LOAD);
-        self.body.uleb(3);
-        self.body.uleb(0);
-        self.body.byte(I64_STORE);
-        self.body.uleb(0);
-        self.body.uleb(0);
-        self.push(args[2]);
-        self.body.byte(ELSE);
-        self.constant_i32(0);
-        self.push(result);
-        self.body.byte(I32_SUB);
-        self.close();
-        self.set(result);
+        self.body.byte(DROP); // The errno: the noughts say it.
+        for (at, &result) in results.iter().enumerate() {
+            self.constant_i32(NWRITTEN);
+            self.access(
+                Width::Word,
+                Offset::Bytes(4 * len32(at).cast_signed()),
+                LOADS,
+            );
+            self.set(result);
+        }
     }
 
     /// What a call reporting through [`NWRITTEN`] answered, from the errno

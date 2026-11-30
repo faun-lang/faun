@@ -23,6 +23,7 @@ const SYS_OPENAT2: u64 = 437;
 const SYS_GETRANDOM: u64 = 318;
 /// A clock's time, as a `timespec` where a program says.
 const SYS_CLOCK_GETTIME: u64 = 228;
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
 /// A name is read from where the program runs.
 const AT_FDCWD: u64 = (-100i64).cast_unsigned();
 /// A name reaching above where it is read from, by `..`, from the root, or
@@ -1174,20 +1175,22 @@ impl<'a> Lowering<'a> {
                 self.forget(dst);
             }
             (Opcode::Clock, Immediate::None) => {
-                // The kernel answers nought for a clock read, and a read
-                // answers how many bytes it filled: the count it was handed,
-                // still in `rdx`, which the kernel leaves as it was, where
-                // the kernel answered nought, and `-errno` where it did not.
-                // Without a branch: a mask of every bit where it answered
-                // nought, and of none where it did not, keeps the count or
-                // drops it.
+                // A `timespec` of noughts on the stack, which the kernel
+                // writes the time into: its seconds, then its nanoseconds,
+                // each a word, answered as nanoseconds. A clock the kernel
+                // could not read leaves the noughts, and nought.
+                self.materialize(Reg::Rax, 0);
+                self.asm.push_reg(Reg::Rax);
+                self.asm.push_reg(Reg::Rax);
+                self.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
                 self.materialize(Reg::Rax, SYS_CLOCK_GETTIME);
                 self.asm.syscall();
                 self.forget_call_clobbers();
-                self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-                self.asm.set_if(Condition::NotEqual, Reg::Rcx);
-                self.asm.alu_immediate(Alu::Subtract, Reg::Rcx, 1, 64);
-                self.asm.alu(Alu::And, Reg::Rcx, Reg::Rdx, 64);
+                self.forget(Reg::Rsi);
+                self.asm.pop(Reg::Rax);
+                self.materialize(Reg::Rcx, NANOS_PER_SECOND);
+                self.asm.multiply(Reg::Rax, Reg::Rcx);
+                self.asm.pop(Reg::Rcx);
                 self.asm.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
                 self.forget(Reg::Rcx);
                 let dst = result()?;
