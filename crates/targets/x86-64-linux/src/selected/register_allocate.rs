@@ -57,7 +57,7 @@ pub(super) fn allocate(
     selected: &Selected,
     entry: FunctionId,
     favour: faun_core::targets::Favour,
-    frame_pointers: bool,
+    (frame_pointers, vdso): (bool, Option<faun_core::ir::DataId>),
 ) -> Result<Allocated, String> {
     let code = selected.code(frame_pointers);
     let (liveness, allocation) = registers::allocate(&code)?;
@@ -65,7 +65,7 @@ pub(super) fn allocate(
         selected,
         &liveness,
         &allocation,
-        (entry, favour, frame_pointers),
+        (entry, favour, frame_pointers, vdso),
     )
 }
 
