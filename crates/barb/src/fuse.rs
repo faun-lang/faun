@@ -819,13 +819,19 @@ impl Fusion<'_> {
         }
     }
 
+    /// Whether `id` is recognized as putting one sequence before another.
+    fn prepends(&self, id: FnId) -> bool {
+        self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Prepend))
+    }
+
     /// Whether `id` is recognized as reversing one sequence onto another.
     fn reversal(&self, id: FnId) -> bool {
         self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::ReverseOnto))
     }
 
     /// Whether a reversal onto nothing is read once, by another reversal
-    /// later in the same body, as what it reverses.
+    /// later in the same body, as what it reverses, or by a sequence put
+    /// before another, as the first.
     fn reversed_twice(&self, call: &Deferred, body: Body, base: usize, level: usize) -> bool {
         let Some(onto) = walk::bound(self.program, body, base, call.written[1].0.index()) else {
             return false;
@@ -844,7 +850,8 @@ impl Fusion<'_> {
             let Expr::Call(callee, args) = self.program.expr(id) else {
                 return false;
             };
-            self.reversal(callee) && self.program.atoms(args)[0].0.index() == level
+            (self.reversal(callee) || self.prepends(callee))
+                && self.program.atoms(args)[0].0.index() == level
         })
     }
 
@@ -1014,6 +1021,17 @@ impl Fusion<'_> {
             && let Some(made) = deferred.remove(&written[0].0.index())
         {
             return self.prepended(callee, &made, written, args);
+        }
+        // A sequence reversed onto nothing and put before another is the
+        // first reversed onto the other.
+        if self.prepends(callee)
+            && let Some(made) = deferred.remove(&written[0].0.index())
+        {
+            return Deferred {
+                callee: made.callee,
+                written: vec![made.written[0], written[1]],
+                args: vec![made.args[0], args[1]],
+            };
         }
         let Some(Consumer { list: taken }) = self.consumer(callee) else {
             return plain;

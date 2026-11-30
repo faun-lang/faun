@@ -270,7 +270,9 @@ pub enum Op {
     /// another: `operands` are the other's buffer, start and length, then the
     /// one's. Answers a buffer and where in it the joined sequence starts.
     /// Takes a claim to both buffers: where the other is empty and nothing
-    /// else holds the one's, it is turned round where it lies; otherwise
+    /// else holds the one's, it is turned round where it lies, and so it is
+    /// where the one is the run just in front of the other in a buffer the
+    /// two alone hold; otherwise
     /// the other's, where nothing else holds it and it has room in front,
     /// is written in place, and each element copied out of the one's is
     /// claimed again. Both hold elements of `shape`.

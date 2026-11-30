@@ -1998,6 +1998,42 @@ fn a_list_reversed_twice_is_prepended() {
     }
 }
 
+/// A list reversed onto nothing and read once, as the first of two put one
+/// before the other, is never built: it is reversed onto the second.
+#[test]
+fn a_list_reversed_then_put_first_is_reversed_onto_the_other() {
+    let (mut p, w) = walks();
+    let join = super::sequence::write_prepend(&mut p, w.list, w.reverse);
+    let joined = p.declare("joined", &[w.list, w.list], w.nat);
+    p.define(joined, |b, args| {
+        let empty = b.con(w.nil, &[]);
+        let reversed = b.call(w.reverse, &[args[0], empty]);
+        let both = b.call(join, &[reversed, args[1]]);
+        let zero = b.con(w.zero, &[]);
+        b.call(w.index_over, &[both, zero, zero])
+    });
+    super::fixture::enter(&mut p, &[joined]);
+    validate(&p).unwrap();
+    let original = p.clone();
+    super::fuse::fuse(&mut p);
+    validate(&p).unwrap();
+    assert_eq!(
+        callees(&p, joined),
+        [w.index_over, w.reverse],
+        "{}",
+        p.render()
+    );
+    for (left, right) in [(&[][..], &[][..]), (&[0, 0, 3], &[5]), (&[0], &[0, 0, 2])] {
+        let args = vec![w.list_of(&original, left), w.list_of(&original, right)];
+        let expected = run(&original, joined, args.clone(), &mut vec![]);
+        assert_eq!(
+            run(&p, joined, args, &mut vec![]),
+            expected,
+            "{left:?} {right:?}"
+        );
+    }
+}
+
 /// `tree(n, k)`: the leaves of a tree of depth `n`, numbered from `k`, the
 /// left half's before the right's: `2^n` of them, built by joining what the
 /// two halves answer. With `effect`, each leaf is handed to it first.
