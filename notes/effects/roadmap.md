@@ -153,13 +153,20 @@ the bytes come from, so the method names only what it answers.
   `clock_time_get` writes eight aligned bytes into the target's scratch
   cells, which WASI requires and a list's bytes are not, and each word is
   loaded from there.
-- **Measured** on x86-64 over a million reads: 205 ns each, against 206 ns
-  for C making the same syscall, and 20 instructions and 44 cycles of the
-  program's own work a read against C's 4 and 37. The first version filled a
-  16-byte list and parsed it: 312 instructions, and 1318 before its bytes
-  were read by index rather than taken and reversed. C through the vDSO
-  takes 16.5 ns, a tenth of any syscall: reading the vDSO from the auxiliary
-  vector is what is left.
+- **x86-64 reads the clock through the vDSO.** A program reading a clock
+  finds `__vdso_clock_gettime` before anything moves the stack: past the
+  arguments and the environment to the auxiliary vector's
+  `AT_SYSINFO_EHDR`, then through the vDSO's program headers, dynamic
+  segment, hash table and symbols. Where it lies goes in a word of the
+  program's globals, which a read calls through with the stack aligned to
+  sixteen bytes, as the C convention asks; where the kernel mapped no vDSO
+  or it has no such symbol, the word is nought and a read makes the
+  syscall. A program reading no clock has neither the word nor the search.
+- **Measured** on x86-64 over a million reads: 16 ns each through the vDSO,
+  against 15.1 ns for C through glibc's, and 205 ns through the syscall,
+  which C's raw syscall matches at 206 ns. The syscall's way is 20
+  instructions of the program's own work, against 312 when a read filled a
+  16-byte list and parsed it, and 1318 before its bytes were read by index.
 - **Still to come:** `Monotonic.sleep!` against a deadline, an opaque value
   for a benchmark to time work that an optimizer may not move past a read,
   and `Clock.now!` answering a `Timestamp`.

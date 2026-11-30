@@ -383,6 +383,11 @@ pub(crate) enum Inst {
     Call {
         target: Label,
     },
+    /// A call to where a register says: code the program did not write,
+    /// which keeps to the C convention.
+    CallRegister {
+        target: Reg,
+    },
     Return,
     Jump {
         condition: Option<Condition>,
@@ -452,7 +457,7 @@ impl Inst {
             | Self::AluImmediate { dst, .. }
             | Self::SetIf { dst, .. }
             | Self::LoadDataAddress { dst, .. } => !dst.is_xmm(),
-            Self::PushRegister { src } => !src.is_xmm(),
+            Self::PushRegister { src } | Self::CallRegister { target: src } => !src.is_xmm(),
             Self::Multiply { dst, src }
             | Self::BitScan { dst, src, .. }
             | Self::PopCount { dst, src, .. }
@@ -1029,6 +1034,10 @@ impl AllocatedBuilder {
 
     pub(crate) fn load_data_address(&mut self, dst: Reg, data: DataId) {
         self.push(Inst::LoadDataAddress { dst, data });
+    }
+
+    pub(crate) fn call_register(&mut self, target: Reg) {
+        self.push(Inst::CallRegister { target });
     }
 
     pub(crate) fn call(&mut self, target: Label) {

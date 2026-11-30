@@ -24,6 +24,28 @@ const SYS_GETRANDOM: u64 = 318;
 /// A clock's time, as a `timespec` where a program says.
 const SYS_CLOCK_GETTIME: u64 = 228;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
+/// Where the auxiliary vector says the vDSO's ELF header lies.
+const AT_SYSINFO_EHDR: i32 = 33;
+/// An ELF header's offset of its program headers, and their count.
+const ELF_PHOFF: i32 = 0x20;
+const ELF_PHNUM: i32 = 0x38;
+/// A program header: its size, its type's loadable and dynamic segments,
+/// and where in it its offset in the file and its address are.
+const PHDR_BYTES: i32 = 56;
+const PT_LOAD: i32 = 1;
+const PT_DYNAMIC: i32 = 2;
+const PHDR_OFFSET: i32 = 8;
+const PHDR_VADDR: i32 = 16;
+/// The dynamic segment's tags for the hash table, names and symbols.
+const DT_HASH: i32 = 4;
+const DT_STRTAB: i32 = 5;
+const DT_SYMTAB: i32 = 6;
+/// A symbol: its size, and where in it its section and value are.
+const SYM_BYTES: i32 = 24;
+const SYM_SHNDX: i32 = 6;
+const SYM_VALUE: i32 = 8;
+/// The symbol a clock read calls, without the nought ending it.
+const VDSO_CLOCK_GETTIME: &[u8; 20] = b"__vdso_clock_gettime";
 /// A name is read from where the program runs.
 const AT_FDCWD: u64 = (-100i64).cast_unsigned();
 /// A name reaching above where it is read from, by `..`, from the root, or
@@ -82,10 +104,11 @@ pub(super) fn lower(
     selected: &Selected,
     liveness: &Liveness,
     allocation: &Allocation,
-    (entry, favour, frame_pointers): (FunctionId, Favour, bool),
+    (entry, favour, frame_pointers, vdso): (FunctionId, Favour, bool, Option<DataId>),
 ) -> Result<Allocated, String> {
     let mut lowering = Lowering::new(selected, liveness, allocation);
     lowering.frame_pointers = frame_pointers;
+    lowering.vdso = vdso;
     lowering.run(entry, favour)
 }
 
@@ -104,6 +127,10 @@ struct Lowering<'a> {
     /// starts a program with `rbp` nought, which ends the chain, and the
     /// entry never holds anything else there.
     frame_pointers: bool,
+    /// The global the start writes the vDSO's `clock_gettime` into, or
+    /// nought where there is none, and a clock read calls it from, where
+    /// the program reads a clock: see [`Lowering::find_vdso_clock`].
+    vdso: Option<DataId>,
     /// How many bytes the program's start leaves on the stack above the
     /// entry's frame, below the count of arguments.
     started: u32,
@@ -196,6 +223,7 @@ impl<'a> Lowering<'a> {
             known: [None; 32],
             argument_count_in_rbx: false,
             frame_pointers: false,
+            vdso: None,
             started: 0,
             pending_condition: None,
             exit_epilogue: None,
@@ -222,6 +250,7 @@ impl<'a> Lowering<'a> {
             Favour::Speed => self.open_blocks(entry),
             Favour::Size => vec![true; self.selected.blocks.len()],
         };
+        self.find_vdso_clock();
         self.report_stack_overflow();
         self.ignore_broken_pipes();
         // The function each block starts, where it starts one.
@@ -264,6 +293,220 @@ impl<'a> Lowering<'a> {
             self.asm.syscall();
         }
         self.asm.finish()
+    }
+
+    /// Before anything moves the stack in a program reading a clock, find
+    /// the vDSO's `clock_gettime`, which reads a clock without entering the
+    /// kernel, and write where it lies into [`Lowering::vdso`]'s word, or
+    /// leave that nought, so each read makes the syscall as before.
+    ///
+    /// The kernel maps the vDSO as an ELF image and says where in the
+    /// auxiliary vector, `AT_SYSINFO_EHDR`, past the arguments and the
+    /// environment on the stack it starts a program with. Its first
+    /// loadable segment says how far its addresses are from where it lies;
+    /// its dynamic segment says where its symbols, their names and their
+    /// hash table are, whose count of chains is how many symbols there are;
+    /// and `__vdso_clock_gettime` is the defined symbol of that name. A
+    /// vDSO without any of these, and a kernel that maps none, leave the
+    /// word nought. Nothing is live yet, so any register may be written.
+    fn find_vdso_clock(&mut self) {
+        let Some(slot) = self.vdso else {
+            return;
+        };
+        if !self.uses_any(&[Opcode::Clock]) {
+            return;
+        }
+        self.known.fill(None);
+        let done = self.asm.label();
+        // The environment, past the count, the arguments and their nought.
+        self.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 0);
+        self.asm.shift(ShiftDirection::Left, Reg::Rax, 3, 64);
+        self.asm.add3(Reg::Rcx, Reg::Rsp, Some(Reg::Rax), 16);
+        let environment = self.asm.label();
+        self.asm.bind(environment);
+        self.asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
+        self.asm.alu_immediate(Alu::Add, Reg::Rcx, 8, 64);
+        self.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
+        self.asm.jump_if(Condition::NotEqual, environment);
+        // The auxiliary vector's pairs, to `AT_SYSINFO_EHDR` or its end.
+        let auxiliary = self.asm.label();
+        let found = self.asm.label();
+        self.asm.bind(auxiliary);
+        self.asm.load(MemoryWidth::Word, Reg::Rdx, Reg::Rcx, 0);
+        self.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
+        self.asm.jump_if(Condition::Equal, done);
+        self.asm
+            .alu_immediate(Alu::Compare, Reg::Rdx, AT_SYSINFO_EHDR, 64);
+        self.asm.jump_if(Condition::Equal, found);
+        self.asm.alu_immediate(Alu::Add, Reg::Rcx, 16, 64);
+        self.asm.jump(auxiliary);
+        self.asm.bind(found);
+        self.asm.load(MemoryWidth::Word, Reg::Rdi, Reg::Rcx, 8);
+        self.vdso_dynamic(done);
+        self.vdso_symbol(slot, done);
+        self.asm.bind(done);
+        self.known.fill(None);
+    }
+
+    /// From the vDSO's ELF header in `rdi`, how far its addresses are from
+    /// where it lies, in `r8`, and its dynamic segment, in `r9`; or `done`
+    /// where it has none.
+    fn vdso_dynamic(&mut self, done: Label) {
+        self.asm
+            .load(MemoryWidth::Word, Reg::Rsi, Reg::Rdi, ELF_PHOFF);
+        self.asm.alu(Alu::Add, Reg::Rsi, Reg::Rdi, 64);
+        self.asm
+            .load(MemoryWidth::Bits16, Reg::Rdx, Reg::Rdi, ELF_PHNUM);
+        self.asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
+        self.asm.xor_self(Reg::R9);
+        let header = self.asm.label();
+        let next = self.asm.label();
+        let headers_done = self.asm.label();
+        let not_loaded = self.asm.label();
+        self.asm.bind(header);
+        self.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
+        self.asm.jump_if(Condition::Equal, headers_done);
+        self.asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rsi, 0);
+        self.asm.alu_immediate(Alu::Compare, Reg::Rax, PT_LOAD, 64);
+        self.asm.jump_if(Condition::NotEqual, not_loaded);
+        // Where it lies, and its offset, less its address: the first
+        // loadable segment's, which the rest keep to.
+        self.asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
+        self.asm
+            .load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_OFFSET);
+        self.asm.alu(Alu::Add, Reg::R8, Reg::R10, 64);
+        self.asm
+            .load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_VADDR);
+        self.asm.alu(Alu::Subtract, Reg::R8, Reg::R10, 64);
+        self.asm.jump(next);
+        self.asm.bind(not_loaded);
+        self.asm
+            .alu_immediate(Alu::Compare, Reg::Rax, PT_DYNAMIC, 64);
+        self.asm.jump_if(Condition::NotEqual, next);
+        self.asm
+            .load(MemoryWidth::Word, Reg::R9, Reg::Rsi, PHDR_VADDR);
+        self.asm.bind(next);
+        self.asm.alu_immediate(Alu::Add, Reg::Rsi, PHDR_BYTES, 64);
+        self.asm.alu_immediate(Alu::Subtract, Reg::Rdx, 1, 64);
+        self.asm.jump(header);
+        self.asm.bind(headers_done);
+        self.asm.alu(Alu::Test, Reg::R9, Reg::R9, 64);
+        self.asm.jump_if(Condition::Equal, done);
+        self.asm.alu(Alu::Add, Reg::R9, Reg::R8, 64);
+    }
+
+    /// From the vDSO's dynamic segment in `r9` and how far its addresses
+    /// are from where it lies in `r8`, where `__vdso_clock_gettime` lies,
+    /// written to `slot`; or `done` where it is not there.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the dynamic segment's tables, then the symbols, step by step"
+    )]
+    fn vdso_symbol(&mut self, slot: DataId, done: Label) {
+        // The names in `r10`, the symbols in `r11`, the hash table in `rdx`.
+        for reg in [Reg::R10, Reg::R11, Reg::Rdx] {
+            self.asm.xor_self(reg);
+        }
+        let entry = self.asm.label();
+        let entries_done = self.asm.label();
+        self.asm.bind(entry);
+        self.asm.load(MemoryWidth::Word, Reg::Rax, Reg::R9, 0);
+        self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+        self.asm.jump_if(Condition::Equal, entries_done);
+        for (tag, reg) in [
+            (DT_STRTAB, Reg::R10),
+            (DT_SYMTAB, Reg::R11),
+            (DT_HASH, Reg::Rdx),
+        ] {
+            let other = self.asm.label();
+            self.asm.alu_immediate(Alu::Compare, Reg::Rax, tag, 64);
+            self.asm.jump_if(Condition::NotEqual, other);
+            self.asm.load(MemoryWidth::Word, reg, Reg::R9, 8);
+            self.asm.bind(other);
+        }
+        self.asm.alu_immediate(Alu::Add, Reg::R9, 16, 64);
+        self.asm.jump(entry);
+        self.asm.bind(entries_done);
+        for reg in [Reg::R10, Reg::R11, Reg::Rdx] {
+            self.asm.alu(Alu::Test, reg, reg, 64);
+            self.asm.jump_if(Condition::Equal, done);
+            self.asm.alu(Alu::Add, reg, Reg::R8, 64);
+        }
+        // How many symbols: the hash table's count of chains.
+        self.asm.load(MemoryWidth::Bits32, Reg::Rdx, Reg::Rdx, 4);
+        let [first, second, third] = vdso_clock_name();
+        self.asm.mov_imm64(Reg::R12, first);
+        self.asm.mov_imm64(Reg::R13, second);
+        self.asm.mov_imm64(Reg::R14, third);
+        let symbol = self.asm.label();
+        let next = self.asm.label();
+        self.asm.bind(symbol);
+        self.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
+        self.asm.jump_if(Condition::Equal, done);
+        self.asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::R11, 0);
+        self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+        self.asm.jump_if(Condition::Equal, next);
+        self.asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
+        for (width, at, expected) in [
+            (MemoryWidth::Word, 0, Reg::R12),
+            (MemoryWidth::Word, 8, Reg::R13),
+            (MemoryWidth::Bits32, 16, Reg::R14),
+        ] {
+            self.asm.load(width, Reg::Rcx, Reg::Rax, at);
+            self.asm.alu(Alu::Compare, Reg::Rcx, expected, 64);
+            self.asm.jump_if(Condition::NotEqual, next);
+        }
+        // The name ends there, and the symbol is defined.
+        self.asm.load(MemoryWidth::Byte, Reg::Rcx, Reg::Rax, 20);
+        self.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
+        self.asm.jump_if(Condition::NotEqual, next);
+        self.asm
+            .load(MemoryWidth::Bits16, Reg::Rcx, Reg::R11, SYM_SHNDX);
+        self.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
+        self.asm.jump_if(Condition::Equal, next);
+        self.asm
+            .load(MemoryWidth::Word, Reg::Rax, Reg::R11, SYM_VALUE);
+        self.asm.alu(Alu::Add, Reg::Rax, Reg::R8, 64);
+        self.asm.load_data_address(Reg::Rcx, slot);
+        self.asm.store(MemoryWidth::Word, Reg::Rax, Reg::Rcx, 0);
+        self.asm.jump(done);
+        self.asm.bind(next);
+        self.asm.alu_immediate(Alu::Add, Reg::R11, SYM_BYTES, 64);
+        self.asm.alu_immediate(Alu::Subtract, Reg::Rdx, 1, 64);
+        self.asm.jump(symbol);
+    }
+
+    /// Read the clock `rdi` names through the vDSO's `clock_gettime`, where
+    /// the start wrote where it lies into `slot`, and go on at `joined`
+    /// with its nanoseconds in `rax`; where it wrote nought, go on past
+    /// this to the syscall. The call keeps to the C convention, which asks
+    /// the stack be aligned to sixteen bytes where it calls: the stack is
+    /// aligned, with where it was kept in `rbp`, which the call leaves
+    /// alone, and put back after.
+    fn vdso_clock(&mut self, slot: DataId, joined: Label) {
+        let kernel = self.asm.label();
+        self.load_data_address(Reg::Rax, slot);
+        self.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, 0);
+        self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+        self.asm.jump_if(Condition::Equal, kernel);
+        self.asm.push_reg(Reg::Rbp);
+        self.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
+        self.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+        self.asm.xor_self(Reg::Rcx);
+        self.asm.push_reg(Reg::Rcx);
+        self.asm.push_reg(Reg::Rcx);
+        self.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
+        self.asm.call_register(Reg::Rax);
+        self.asm.pop(Reg::Rax);
+        self.asm.mov_imm32(Reg::Rcx, 1_000_000_000);
+        self.asm.multiply(Reg::Rax, Reg::Rcx);
+        self.asm.pop(Reg::Rcx);
+        self.asm.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
+        self.asm.mov_reg(Reg::Rsp, Reg::Rbp, RegisterWidth::Word);
+        self.asm.pop(Reg::Rbp);
+        self.asm.jump(joined);
+        self.asm.bind(kernel);
+        self.known.fill(None);
     }
 
     /// Whether the program writes to a descriptor, which may be a pipe.
@@ -1178,7 +1421,14 @@ impl<'a> Lowering<'a> {
                 // A `timespec` of noughts on the stack, which the kernel
                 // writes the time into: its seconds, then its nanoseconds,
                 // each a word, answered as nanoseconds. A clock the kernel
-                // could not read leaves the noughts, and nought.
+                // could not read leaves the noughts, and nought. Where the
+                // start found the vDSO's `clock_gettime`, it is called
+                // instead, which reads the clock without entering the
+                // kernel and writes the same `timespec`.
+                let joined = self.asm.label();
+                if let Some(slot) = self.vdso {
+                    self.vdso_clock(slot, joined);
+                }
                 self.materialize(Reg::Rax, 0);
                 self.asm.push_reg(Reg::Rax);
                 self.asm.push_reg(Reg::Rax);
@@ -1192,7 +1442,8 @@ impl<'a> Lowering<'a> {
                 self.asm.multiply(Reg::Rax, Reg::Rcx);
                 self.asm.pop(Reg::Rcx);
                 self.asm.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
-                self.forget(Reg::Rcx);
+                self.asm.bind(joined);
+                self.known.fill(None);
                 let dst = result()?;
                 debug_assert_eq!(dst, Reg::Rax);
                 self.forget(dst);
@@ -1648,4 +1899,14 @@ fn displacement(offset: Offset) -> Result<i32, String> {
             .checked_mul(8)
             .ok_or_else(|| "x86 memory displacement overflows 32 bits".to_owned()),
     }
+}
+
+/// `__vdso_clock_gettime` as the words a name is compared by: eight bytes,
+/// eight more, and the last four.
+fn vdso_clock_name() -> [u64; 3] {
+    let (first, rest) = VDSO_CLOCK_GETTIME.split_at(8);
+    let (second, third) = rest.split_at(8);
+    let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
+    let last = u32::from_le_bytes(third.try_into().expect("four bytes"));
+    [word(first), word(second), u64::from(last)]
 }
