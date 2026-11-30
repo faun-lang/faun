@@ -49,8 +49,8 @@ Position : {
   turn: Color,
   castling: CastlingRights,
   en_passant: Result(Square, [NoEnPassant]),
-  halfmoves: Nat,
-  fullmoves: Nat,
+  halfmoves: U16,
+  fullmoves: U16,
 }.(
   # The position a game starts from.
   start : Position
@@ -88,7 +88,7 @@ Position : {
     )
     castling = CastlingRights.from_str(rights).err_as(InvalidCastling)?
     en_passant = if passing == "-" then Err(NoEnPassant) else Ok(Square.from_str(passing).err_as(InvalidEnPassant)?)
-    numbers = clocks.try_map(Nat.from_str).err_as(InvalidClock)?
+    numbers = clocks.try_map(clock).err_as(InvalidClock)?
     (halfmoves, fullmoves) = numbers is (
       [h, f] then (h, f)
       _ return Err(InvalidClock)
@@ -265,6 +265,15 @@ passed_over(board, turn, square) -> (
     & board.piece_at(start) == Err(Empty)
 )
 
+
+# A clock's count, as a FEN writes it: one a 16-bit word holds, which any
+# game's is.
+clock : Str -> Result(U16, [Malformed])
+clock(text) -> (
+  count = Nat.from_str(text)?
+  if count > 65535 return Err(Malformed)
+  Ok(U16.of_nat(count))
+)
 
 # Every move the side to move's pieces may make, before asking whether
 # each leaves its king attacked.
