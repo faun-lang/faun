@@ -130,13 +130,12 @@ fn lower_with(
 fn counted_walks(routines: &Routines) -> Option<barb::Counted> {
     let word = routines.word()?;
     let half = (1u64 << (word / 2)) - 1;
-    let most = routines
-        .length()
-        .high
-        .map_or(half, |length| length.min(half));
+    let longest = routines.length().high;
+    let most = longest.map_or(half, |length| length.min(half));
     Some(barb::Counted {
         most,
         lists: word >= 32,
+        longest,
     })
 }
 
@@ -296,6 +295,10 @@ enum Callee<'a> {
     /// Answered from how the sequence it is handed is held.
     Sequence(barb::SequenceOperation),
     Function(FunctionId),
+    /// Running out of room: what a walk building a list a step at a time
+    /// calls where it is handed more steps than a list could hold elements.
+    /// The routine it calls leaves as one allocation too large does.
+    TooLong(FunctionId),
     /// A loop called from one place, written there: nothing else calls it,
     /// so it need not be a function of its own. What it goes round with,
     /// and what it leaves with, at the classes a function would take them.
@@ -433,6 +436,7 @@ fn declare<'a>(
 ) -> Result<Vec<Callee<'a>>, String> {
     let (program, facts) = (demand.program, demand.facts);
     let mut callees = Vec::with_capacity(program.functions().len());
+    let mut too_long = None;
     let written = written_where_called(demand, entry);
     for (id, reached) in program.function_ids().zip(&demand.reached) {
         if id == entry {
@@ -494,6 +498,11 @@ fn declare<'a>(
             barb::Definition::External { symbol, .. } => {
                 // A provider may answer for several source declarations.
                 let outside = program.name(symbol);
+                if outside == barb::TOO_LONG {
+                    let fail = *too_long.get_or_insert_with(|| out_of_room(machine));
+                    callees.push(Callee::TooLong(fail));
+                    continue;
+                }
                 let Some(wanted) = routines.get(outside) else {
                     return Err(format!("nothing answers for `{name}`"));
                 };
@@ -540,6 +549,18 @@ fn declare<'a>(
         });
     }
     Ok(callees)
+}
+
+/// The routine a program calls where it has run out of room: it leaves with
+/// the status an allocation too large leaves with.
+fn out_of_room(machine: &mut Program) -> FunctionId {
+    let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
+    let fail = machine.declare_never("seq.too_long", &[]);
+    machine.define(fail, |b, _| {
+        let status = b.constant(Class::Word, 2);
+        b.call(exit, &[status]);
+    });
+    fail
 }
 
 /// Which loops are written where they are called rather than as functions
@@ -3284,6 +3305,10 @@ impl Lowering<'_> {
                     return Answer::Never;
                 }
                 (b.call(callee, &args), None)
+            }
+            &Callee::TooLong(fail) => {
+                b.call(fail, &[]);
+                return Answer::Never;
             }
             Callee::Unreachable => unreachable!("a lowered call must have been demanded"),
         };

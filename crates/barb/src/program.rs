@@ -242,7 +242,13 @@ impl Program {
         counted: Option<super::Counted>,
     ) -> (Cow<'_, Self>, Facts) {
         let program = counted
-            .and_then(|super::Counted { most, lists }| super::split::counted(self, most, lists))
+            .and_then(
+                |super::Counted {
+                     most,
+                     lists,
+                     longest,
+                 }| { super::split::counted(self, most, lists, longest) },
+            )
             .map_or(Cow::Borrowed(self), Cow::Owned);
         let facts = program.assuming(assumed);
         (program, facts)
