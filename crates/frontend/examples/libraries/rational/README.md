@@ -2,18 +2,11 @@
 
 Work with exact fractions using arbitrary-width numerators and denominators.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `rational` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    rational: "../src/rational"
-  }
-}
-
 import rational {Rational}
 
 expect Rational.of_parts(1, 2) + Rational.of_parts(1, 3) ==

@@ -2,18 +2,11 @@
 
 Read and write canonical Roman numerals from 1 through 3,999.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `roman` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    roman: "../src/roman"
-  }
-}
-
 import roman {RomanNumeral}
 
 expect RomanNumeral.from_nat(1994).map_ok(RomanNumeral.to_str) == Ok("MCMXCIV")

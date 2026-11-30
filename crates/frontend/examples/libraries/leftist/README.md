@@ -3,18 +3,11 @@
 Use a persistent min-heap with a merge operation for combining priority
 queues.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `leftist` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    leftist: "../src/leftist"
-  }
-}
-
 import leftist {Leftist}
 
 expect Leftist.empty.push(3, "later").merge(Leftist.empty.push(1, "now"))

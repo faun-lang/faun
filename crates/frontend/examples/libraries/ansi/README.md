@@ -3,18 +3,11 @@
 Build ANSI terminal styling and cursor controls without assembling escape
 sequences by hand.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `ansi` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    ansi: "../src/ansi"
-  }
-}
-
 import ansi {Ansi, Color, Style, Control}
 
 expect Ansi.escape(Control.cursor_up(3)).to_utf8() == [27, '[', '3', 'A']

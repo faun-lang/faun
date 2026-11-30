@@ -2,18 +2,11 @@
 
 Use a binary min-heap as a priority queue: the smallest key comes out first.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `heap` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    heap: "../src/heap"
-  }
-}
-
 import heap {Heap}
 
 expect Heap.of_list([(3, "later"), (1, "now")]).peek() == Ok((1, "now"))

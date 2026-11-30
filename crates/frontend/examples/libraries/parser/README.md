@@ -3,18 +3,11 @@
 Parse bytes with an explicit cursor, or apply the same sequence of reads to
 every chunk.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `parser` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    parser: "../src/parser"
-  }
-}
-
 import parser {Input}
 
 pair(text) -> Input.from_str(text).lines().nat()?.skip_byte('x')?.nat()?.finish()

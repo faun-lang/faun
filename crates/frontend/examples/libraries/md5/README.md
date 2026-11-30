@@ -2,18 +2,11 @@
 
 Compute an MD5 digest in one call or feed a message a piece at a time.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `md5` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    md5: "../src/md5"
-  }
-}
-
 import md5 {Md5, md5_hash}
 
 expect Str.hex(md5_hash("abc".to_utf8())) == "900150983cd24fb0d6963f7d28e17f72"

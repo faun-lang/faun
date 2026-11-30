@@ -3,18 +3,11 @@
 Compile small HTML templates into Faun source that can be type-checked with
 the rest of the application.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `template` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    template: "../src/template"
-  }
-}
-
 import template {compile_template}
 
 expect compile_template("page", "<p>{{ name }}</p>").is_ok()

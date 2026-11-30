@@ -2,18 +2,11 @@
 
 Reuse results of pure computations in a memo table you pass explicitly.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `memoize` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    memoize: "../src/memoize"
-  }
-}
-
 import memoize {Memo}
 
 expect (

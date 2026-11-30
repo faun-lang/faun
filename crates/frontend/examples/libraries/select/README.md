@@ -3,18 +3,11 @@
 Find ranked elements without sorting the whole list, or use the sibling
 sorting helpers.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `select` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    select: "../src/select"
-  }
-}
-
 import select {select, median, smallest}
 
 expect select([5, 1, 4, 2], 2) == Ok(4)

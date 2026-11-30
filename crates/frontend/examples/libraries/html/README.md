@@ -3,18 +3,11 @@
 Build HTML values with named element and attribute constructors and escape
 text on rendering.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `html` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    html: "../src/html"
-  }
-}
-
 import html {Html, Attribute}
 
 expect Html.div_with([Attribute.class("card")], [Html.text("A&B")]).render() ==

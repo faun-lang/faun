@@ -3,18 +3,11 @@
 Draw repeatable pseudorandom numbers, choose from a list or shuffle it with
 PCG32.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `random` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    random: "../src/random"
-  }
-}
-
 import random {Pcg32}
 
 expect (

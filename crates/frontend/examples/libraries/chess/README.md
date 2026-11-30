@@ -5,13 +5,9 @@ written as FEN, every legal move of a position, with castling, en passant
 and promotion, moves read from and written as UCI, and perft, the count
 that checks a move generator.
 
-```ruby ignore
-package {
-  uses: {
-    chess: "../src/chess"
-  }
-}
+The snippet assumes `chess` is declared in `package.uses`.
 
+```ruby ignore
 import chess {Position, Move, Square, perft}
 
 expect Position.start.legal_moves().len() == 20
@@ -242,12 +238,6 @@ e1g1: 1
 
 Nodes searched: 15
 ```
-
-## Using it
-
-Name the library's root in your package's `uses`, by its path from your
-package, as above. Published on its own, it would be named by the URL of
-its bundle, which `faun bundle src/chess.fn` makes.
 
 ## License
 

@@ -3,18 +3,11 @@
 Parse a command line into a typed record and generate help from the same
 option declarations.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `clap` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    clap: "../src/clap"
-  }
-}
-
 import clap {Args, Match}
 
 parse(argv) -> (

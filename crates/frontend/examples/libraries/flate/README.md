@@ -3,18 +3,11 @@
 Compress and decompress raw DEFLATE, zlib streams and basic gzip streams in
 memory.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `flate` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    flate: "../src/flate"
-  }
-}
-
 import flate {Level, deflate, inflate, zlib_compress, zlib_decompress}
 
 expect inflate(deflate("hello".to_utf8(), Level.default)) == Ok("hello".to_utf8())

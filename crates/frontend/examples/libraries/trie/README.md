@@ -3,18 +3,11 @@
 Store string keys and look up all keys under a prefix, or all stored prefixes
 of a string.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `trie` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    trie: "../src/trie"
-  }
-}
-
 import trie {Trie}
 
 expect (

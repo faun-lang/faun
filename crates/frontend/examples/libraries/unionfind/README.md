@@ -3,18 +3,11 @@
 Track connected components over a fixed range of integer IDs with a
 disjoint-set forest.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `unionfind` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    unionfind: "../src/unionfind"
-  }
-}
-
 import unionfind {UnionFind}
 
 expect UnionFind.of_count(4).union(0, 2).union(1, 3).groups() ==

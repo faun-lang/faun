@@ -3,18 +3,11 @@
 Build directed and undirected graphs and run walks, connectivity and
 shortest-path algorithms.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `graph` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    graph: "../src/graph"
-  }
-}
-
 import graph {DiGraph, bfs}
 
 expect bfs(DiGraph.from_edges(4, [(0, 1), (0, 2), (2, 3)]), 0) ==

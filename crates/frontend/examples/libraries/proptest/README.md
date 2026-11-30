@@ -3,19 +3,11 @@
 Test a property against reproducible generated inputs and shrink the first
 counterexample.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `proptest` and `random` are declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    proptest: "../src/proptest",
-    random: "../../random/src/random"
-  }
-}
-
 import proptest {Verdict, gen_nat, shrink_nat}
 import random {Pcg32}
 

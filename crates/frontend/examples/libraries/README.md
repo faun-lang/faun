@@ -1,9 +1,9 @@
 # Example libraries
 
-These Faun packages live alongside the compiler. Each library has a quick
-start or worked example and links to its API source. Use a library from a
-nearby package by naming its root in `package.uses`; the path is relative
-to the importing package.
+These Faun packages live alongside the compiler. Each README shows how to
+use its API and links to runnable programs in the checkout. The snippets
+assume the dependency is already named in `package.uses`. See
+[packages and imports](../../../../notes/forms/modules.md) for dependency setup.
 
 | Library                                  | What it does                                                                                             |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |

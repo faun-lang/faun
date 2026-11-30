@@ -2,18 +2,11 @@
 
 Generate permutations, combinations and Cartesian powers of a list.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `combinatorics` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    combinatorics: "../src/combinatorics"
-  }
-}
-
 import combinatorics {permutations, combinations}
 
 expect combinations([1, 2, 3], 2) == [[1, 2], [1, 3], [2, 3]]

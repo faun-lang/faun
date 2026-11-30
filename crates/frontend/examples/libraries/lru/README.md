@@ -3,18 +3,11 @@
 Keep a small, bounded cache and evict the least recently used entry when it
 fills.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `lru` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    lru: "../src/lru"
-  }
-}
-
 import lru {Lru}
 
 expect (

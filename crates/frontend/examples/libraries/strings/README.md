@@ -3,18 +3,11 @@
 Find patterns and compare sequences of bytes, Unicode scalars, or any
 equatable elements.
 
-## Quick start
+## Usage
 
-Save this as `examples/quickstart.fn` in this directory and run
-`faun test examples/quickstart.fn`.
+The snippet assumes `strings` is declared in `package.uses`.
 
 ```ruby ignore
-package {
-  uses: {
-    strings: "../src/strings"
-  }
-}
-
 import strings {find_all, occurrences, text_distance}
 
 expect find_all([1, 1, 1], [1, 1]) == [0, 1]
