@@ -23,33 +23,39 @@ ParserError : [
 )
 
 Input : List(U8).(
+  # Starts a cursor at the first byte.
   from : List(U8) -> Input
   from(bytes) -> Input(bytes)
 
+  # Starts a cursor over the string’s UTF-8 bytes.
   from_str : Str -> Input
   from_str(text) -> Input(text.to_utf8())
 
-  # `split` preserves every chunk. `lines` drops one final empty chunk so a
-  # process input may conventionally end in a newline.
+  # Splits on a byte delimiter, retaining empty chunks.
   split : (Input, U8) -> Inputs
   split(Input(bytes), separator) -> Inputs(parser_split(bytes, separator).map(Input))
 
+  # Splits on LF and drops one trailing empty chunk. Other bytes,
+  # including a carriage return, remain in the input.
   lines : Input -> Inputs
   lines(Input(bytes)) -> Inputs(parser_line_inputs(parser_split(bytes, '\n')))
 
-  # The expected byte must be present and equal; the guard proves it, and the
-  # empty and mismatched shapes fall through to the same refusal.
+  # Consumes the expected byte, or returns `ParserExpectedByte`
+  # if it is missing or differs.
   byte : (Input, U8) -> Result(Read(U8), ParserError)
   byte(Input([]), expected) -> Err(ParserExpectedByte(expected))
   byte(Input([found, *rest]), expected) if found.equals(expected) -> Ok(Read(found, Input(rest)))
   byte(Input([found, *]), expected) -> Err(ParserExpectedByte(expected))
 
+  # Reads a nonempty run of ASCII digits, leaving the next byte unread.
+  # Returns `ParserExpectedNat` if no digit starts the input.
   nat : Input -> Result(Read(Nat), ParserError)
   nat(Input(bytes)) -> parser_read_nat(bytes, 0, False)
 )
 
 # Chunks before their first value has been parsed.
 Inputs : List(Input).(
+  # Reads a value from each chunk, keeping the remainder of each.
   read : (Inputs, Input -> Result(Read(a), ParserError)) -> Result(Reads(a), ParserError)
   read(Inputs(inputs), parser) -> Ok(Reads(parser_inputs_read(inputs, parser)?))
 
@@ -60,9 +66,11 @@ Inputs : List(Input).(
 # One accumulated value and one remainder per chunk. Parsing another value
 # appends it to a left-nested tuple: `a`, then `(a b)`, then `((a b) c)`.
 Reads(a) : List((a, Input)).(
+  # Reads from each chunk’s remaining bytes and pairs the old and new values.
   read : (Reads(a), Input -> Result(Read(b), ParserError)) -> Result(Reads((a, b)), ParserError)
   read(Reads(reads), parser) -> Ok(Reads(parser_reads_read(reads, parser)?))
 
+  # Reads from each remainder and discards the newly read values.
   skip : (Reads(a), Input -> Result(Read(b), ParserError)) -> Result(Reads(a), ParserError)
   skip(Reads(reads), parser) -> Ok(Reads(parser_reads_skip(reads, parser)?))
 
@@ -72,10 +80,12 @@ Reads(a) : List((a, Input)).(
   skip_byte : (Reads(a), U8) -> Result(Reads(a), ParserError)
   skip_byte(reads, expected) -> skip(reads, |input| input.byte(expected))
 
+  # Transforms the accumulated value in each chunk, leaving remainders alone.
   map : (Reads(a), a -> b) -> Reads(b)
   map(Reads(reads), convert) -> Reads(parser_map_reads(reads, convert))
 
-  # Every chunk must be exhausted before its accumulated value is released.
+  # Returns the values in chunk order, or `ParserTrailingInput` if any
+  # chunk still has unread bytes.
   finish : Reads(a) -> Result(List(a), ParserError)
   finish(Reads(reads)) -> parser_finish_reads(reads)
 )
@@ -92,8 +102,8 @@ Read(a) : [Read(a, Input)].(
   skip_byte(read, expected) -> skip(read, |input| input.byte(expected))
 )
 
-# The one value must consume its whole input. The remainder is computed, not a
-# parameter, so a helper takes it into its head to decide accept or reject.
+# Parses one value and requires the parser to consume the entire string.
+# Returns `ParserTrailingInput` if the parser leaves any bytes.
 parse_all : (Str, Input -> Result(Read(a), ParserError)) -> Result(a, ParserError)
 parse_all(text, parser) -> (
   Read(value, Input(remaining)) = parser(Input(text.to_utf8()))?

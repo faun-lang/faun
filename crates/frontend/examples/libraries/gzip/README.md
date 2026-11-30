@@ -5,13 +5,9 @@ file, with the name, time and comment a file carries in its header, and a
 gzip file read back, every member of it, as `gunzip` reads one. What it
 writes `gzip -d` reads, and what `gzip` writes it reads.
 
-```ruby ignore
-package {
-  uses: {
-    gzip: "../src/gzip"
-  }
-}
+The snippet assumes `gzip` is declared in `package.uses`.
 
+```ruby ignore
 import gzip {compress, decompress, members, Header, Level}
 
 expect decompress(compress("hello".to_utf8(), Level.default)) == Ok("hello".to_utf8())
@@ -113,12 +109,6 @@ hello
 $ printf hello | faun run examples/gzip.fn -- --name hello.txt | faun run examples/gunzip.fn -- --list
 5 0 Unknown hello.txt -
 ```
-
-## Using it
-
-Name the library's root in your package's `uses`, by its path from your
-package, as above. Published on its own, it would be named by the URL of
-its bundle, which `faun bundle src/gzip.fn` makes.
 
 ## License
 

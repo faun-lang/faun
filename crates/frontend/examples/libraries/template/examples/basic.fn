@@ -1,6 +1,6 @@
 # Build-time frontend for the sibling template library. The process boundary
-# supplies a template on stdin and its generated `Html` function name as argv[0].
-# tools/ori-template.fish handles those details for normal use.
+# supplies a template on stdin and a function name as the first argument.
+# From this library: faun run examples/basic.fn page < examples/basic.html
 
 package {
   uses: {

@@ -17,7 +17,8 @@ Rational : {num: Int, den: Nat}.(
   one : Rational
   one = Rational({num: 1, den: 1})
 
-  # `num / den` in lowest terms; nought where `den` is.
+  # Returns `num / den` in lowest terms with a positive denominator.
+  # If `den` is zero, returns `Rational.zero`.
   of_parts : (Int, Int) -> Rational
   of_parts(num, den) -> (
     if den == 0 return zero

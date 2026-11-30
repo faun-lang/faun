@@ -35,7 +35,8 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
     (root, UnionFind({parent, size, sets}))
   )
 
-  # The root of `element`'s set, the forest left as it is.
+  # Returns the root without compressing the forest.
+  # An out-of-range element is returned unchanged.
   root : (UnionFind, Nat) -> Nat
   root(UnionFind({parent, *}), element) -> climbed(parent, element)
 
@@ -47,8 +48,9 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
     (left == right, forest)
   )
 
-  # The forest with the sets of `a` and `b` made one. Where they are one
-  # already, or either is past the end, nothing changes.
+  # Joins the sets of `a` and `b`, compressing the paths it follows.
+  # The groups stay the same if both IDs already share a root or either
+  # ID is out of range.
   union : (UnionFind, Nat, Nat) -> UnionFind
   union(forest, a, b) -> (
     (left, forest) = forest.find(a)
@@ -61,7 +63,8 @@ UnionFind : {parent: List(Nat), size: List(Nat), sets: Nat}.(
     UnionFind({parent: parent.put(child, top), size: size.put(top, small + large), sets: sets - 1})
   )
 
-  # How many elements share `element`'s set.
+  # Returns the size of the set containing `element`.
+  # An out-of-range ID is treated as a singleton and returns 1.
   size_of : (UnionFind, Nat) -> Nat
   size_of(forest, element) -> (
     UnionFind({size, *}) = forest

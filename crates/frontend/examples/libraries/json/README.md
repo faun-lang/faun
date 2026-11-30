@@ -5,13 +5,9 @@ into your own types or build one from them. Codecs are written out, a line a
 member, and nothing is derived; a type with its own `from_json` is found by
 its type wherever a member of it is read, so codecs compose.
 
-```ruby ignore
-package {
-  uses: {
-    json: "../src/json"
-  }
-}
+The snippet assumes `json` is declared in `package.uses`.
 
+```ruby ignore
 import json {Json, Decode, Fields}
 
 User : {name: Str, age: Nat, tags: List(Str)}.(
