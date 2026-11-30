@@ -171,7 +171,7 @@ pub use counting::{BitCount, Count, Counts};
 pub use facts::{Facts, Operation, SequenceOperation};
 pub use float_compare::FloatComparison;
 pub use rotation::Rotation;
-pub use split::Counted;
+pub use split::{Counted, TOO_LONG};
 pub use tree::TreeRole;
 
 pub(crate) use inline::InlineLimits;
