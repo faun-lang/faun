@@ -5,40 +5,63 @@
 # occur.
 #
 # This is the benchmark of a hash map under load: every place in the
-# sequence adds one to some run's count, for seven lengths of run.
+# sequence adds one to some run's count, for seven lengths of run. Each run
+# is keyed by its bases packed two bits apiece, rolled on a base at a time,
+# as the C twin keys them.
 #
 # What is read is standard input. What is printed is the game's own output.
 
 import std.host {Host}
 
-# The bases of the sequence named `>THREE`, in capitals.
-third : List(Str) -> List(U8)
+# The bases of the sequence named `>THREE`, each as its two bits, as the C
+# twin codes them: A, C, G and T are 0 to 3, read from the letter's low
+# three bits, so capitals and small letters alike.
+third : List(Str) -> List(U64)
 third(lines) -> lines.drop_while(|line| !line.starts_with(">THREE")).drop(1)
-  .flat_map(|line| line.to_utf8().map(|base| base.to_ascii_upper()))
+  .flat_map(|line| line.to_utf8().map(code))
 
-# How often each run of `k` bases occurs in `bases`.
-runs : (List(U8), Nat) -> Map(Str, Nat)
-runs(bases, k) -> Map.counted(bases.windows(k).map(|run| Str.from_ascii(run).ok_or("")))
+code : U8 -> U64
+code(base) -> [0, 0, 0, 1, 3, 0, 0, 2].get(base.to_nat() % 8).ok_or(0)
+
+# How often each run of `k` bases occurs in `codes`, each run keyed by its
+# bases' bits in a 64-bit word, the first the most significant, as the C
+# twin keys them: a key rolls on a base at a time, keeping its last `k`.
+runs : (List(U64), Nat) -> Map(U64, U32)
+runs(codes, k) -> (
+  mask = U64.of_nat(1).shift_left(2 * k) - 1
+  (_, _, counts) = codes.fold((U64.zero, 0, Map.empty), |(key, seen, counts), base| (
+    rolled = (key.shift_left(2) | base) & mask
+    if seen + 1 < k then (rolled, seen + 1, counts) else (rolled, seen + 1, counts.update_or(rolled, 0, |count| count + 1))
+  ))
+  counts
+)
+
+# The bases a key of `k` stands for, as letters.
+named : (U64, Nat) -> Str
+named(key, k) -> Str.from_ascii(List.range(k).map(|at| "ACGT".to_utf8().get((key.shift_right(2 * (k - 1 - at)) & 3).to_nat()).ok_or('A'))).ok_or("")
 
 # Each run of `k` bases by its share of all of them, the most frequent
 # first and runs as frequent in order.
-shares : (List(U8), Nat) -> List(Str)
-shares(bases, k) -> (
-  total = bases.len() - k + 1
-  runs(bases, k).to_list()
-    .sort_on(|(run, count)| (total - count, run))
-    .map(|(run, count)| "${run} ${(100.0 * F64.of_nat(count) / F64.of_nat(total)).to_fixed(3)}")
+shares : (List(U64), Nat) -> List(Str)
+shares(codes, k) -> (
+  total = codes.len() - k + 1
+  runs(codes, k).to_list()
+    .sort_on(|(key, count)| (total - count.to_nat(), key))
+    .map(|(key, count)| "${named(key, k)} ${(100.0 * F64.of_nat(count.to_nat()) / F64.of_nat(total)).to_fixed(3)}")
 )
 
-# How often `run` occurs in `bases`.
-occurrences : (List(U8), Str) -> Str
-occurrences(bases, run) -> "${runs(bases, run.len()).get(run).ok_or(0)}\t${run}"
+# How often `run` occurs in `codes`.
+occurrences : (List(U64), Str) -> Str
+occurrences(codes, run) -> (
+  key = run.to_utf8().fold(U64.zero, |key, base| key.shift_left(2) | code(base))
+  "${runs(codes, run.len()).get(key).ok_or(0)}\t${run}"
+)
 
 counted : List(Str) -> List(Str)
 counted(lines) -> (
-  bases = third(lines)
+  codes = third(lines)
   given = ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT", "GGTATTTTAATTTATAGT"]
-  shares(bases, 1).append("").concat(shares(bases, 2)).append("").concat(given.map(|run| occurrences(bases, run)))
+  shares(codes, 1).append("").concat(shares(codes, 2)).append("").concat(given.map(|run| occurrences(codes, run)))
 )
 
 expect counted([">THREE", "acgt", "ggta"]).take(5) == ["G 37.500", "A 25.000", "T 25.000", "C 12.500", ""]
