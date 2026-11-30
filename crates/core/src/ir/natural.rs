@@ -2010,21 +2010,6 @@ fn claiming(p: &mut Program, word: usize) -> FunctionId {
     f
 }
 
-/// Write nought to the first `len` digits of an object, for a routine that
-/// reads its output's digits before it has written them all.
-fn clear(b: &mut Builder<'_>, out: ValueId, len: ValueId, word: usize) {
-    let nil = number(b, 0);
-    let one = number(b, 1);
-    b.loop_(&[nil], &[], |b, state| {
-        let i = state[0];
-        let done = eq(b, i, len);
-        b.leave_if(done, |b| b.break_(&[]));
-        write_digit(b, out, i, nil, word);
-        let next = add(b, i, one);
-        b.continue_(&[next]);
-    });
-}
-
 /// Digit `i` of the object at `a`, or nought past its last: read where it
 /// is wanted rather than called for, as a sum or a difference reads one of
 /// each object every step.
@@ -2539,6 +2524,28 @@ fn monus(
     f
 }
 
+/// Digit `at` of `out` as the rows before wrote it, nought where `first`
+/// says none has.
+fn written(
+    b: &mut Builder<'_>,
+    first: ValueId,
+    (out, at): (ValueId, ValueId),
+    word: usize,
+) -> ValueId {
+    b.if_(
+        first,
+        &[W],
+        |b| {
+            let nought = number(b, 0);
+            b.yield_(&[nought]);
+        },
+        |b| {
+            let acc = read_digit(b, out, at, word);
+            b.yield_(&[acc]);
+        },
+    )[0]
+}
+
 fn multiply_row(p: &mut Program, word: usize) -> FunctionId {
     let row = declare(p, "nat.multiply_row", &[A, A, A, W], &[]);
     p.define(row, |b, args| {
@@ -2550,6 +2557,9 @@ fn multiply_row(p: &mut Program, word: usize) -> FunctionId {
         let len = length(b, c);
         let zero = number(b, 0);
         let one = number(b, 1);
+        // The first row writes what nothing has written yet; each after it
+        // adds into what the rows before it wrote.
+        let first = eq(b, i, zero);
         let carry = b.loop_(&[zero, zero], &[W], |b, state| {
             let j = state[0];
             let carry = state[1];
@@ -2557,7 +2567,7 @@ fn multiply_row(p: &mut Program, word: usize) -> FunctionId {
             b.leave_if(done, |b| b.break_(&[carry]));
             let y = read_digit(b, c, j, word);
             let at = add(b, i, j);
-            let acc = read_digit(b, out, at, word);
+            let acc = written(b, first, (out, at), word);
             // (B-1)(B-1) + (B-1) + (B-1) is B*B - 1: two digits, so the
             // high digit and what adding carried is one digit again.
             let (low, high) = mul_wide(b, x, y);
@@ -2612,8 +2622,6 @@ fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
         b.fail_if(huge, fail);
         let cap = add(b, la, lc);
         let out = b.call_one(alloc, &[cap]);
-        // Each row adds into what the rows before it wrote.
-        clear(b, out, cap, word);
         b.loop_(&[nil], &[], |b, state| {
             let i = state[0];
             let done = eq(b, i, la);
