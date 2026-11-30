@@ -240,6 +240,9 @@ pub(super) fn extract(
             let answer = match program.function(id).body() {
                 // Running out of room answers nothing: the program stops.
                 None if super::split::never_returns(program, id) => Answer::Known(Bounds::NOTHING),
+                None if super::split::as_length(program, id) => {
+                    Answer::Known(assumed.length.unwrap_or(Bounds::ANY))
+                }
                 None => {
                     let result = program.function(id).result;
                     Answer::Known(assumed.result(id).and(assumed.value(program, result)))
@@ -279,7 +282,11 @@ pub(super) fn extract(
         if entry == FnId::at(at) {
             outside.extend_from_slice(program.params(FnId::at(at)));
         }
-        if function.body().is_none() && !super::split::never_returns(program, FnId::at(at)) {
+        let here = FnId::at(at);
+        if function.body().is_none()
+            && !super::split::never_returns(program, here)
+            && !super::split::as_length(program, here)
+        {
             outside.push(function.result);
         }
     }

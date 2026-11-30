@@ -100,6 +100,8 @@ pub(super) fn pure(program: &Program, recognised: &Recognised) -> Vec<bool> {
         }
         let clean = round.iter().all(|&id| {
             recognised.answered(id)
+                // A number checked as a list's length does nothing else.
+                || super::split::as_length(program, id)
                 || (program.function(id).body().is_some()
                     && calls[id.index()]
                         .iter()

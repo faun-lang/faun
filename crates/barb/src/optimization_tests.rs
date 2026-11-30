@@ -1737,6 +1737,43 @@ fn a_walk_stopping_early_is_fused_where_it_builds_in_order() {
     }
 }
 
+/// A producer walking a number built a list that long: fused into what
+/// reads it, the list is built no more, and the number is handed to the
+/// fused walk through the declaration saying it was a list's length.
+#[test]
+fn a_number_walked_into_a_list_is_handed_on_as_a_length() {
+    let (mut p, w) = walks();
+    let prepend = super::sequence::write_prepend(&mut p, w.list, w.reverse);
+    let append = super::sequence::write_append(&mut p, w.list, w.nat, prepend);
+    let upto = p.declare("upto", &[w.nat, w.list], w.list);
+    p.define(upto, |b, args| {
+        b.match_(args[0], w.nat, |b, ctor, fields| {
+            if ctor == w.zero {
+                return args[1];
+            }
+            let more = b.call(append, &[args[1], fields[0]]);
+            b.call(upto, &[fields[0], more])
+        })
+    });
+    let summed = p.declare("summed", &[w.nat], w.nat);
+    p.define(summed, |b, args| {
+        let empty = b.con(w.nil, &[]);
+        let built = b.call(upto, &[args[0], empty]);
+        let zero = b.con(w.zero, &[]);
+        b.call(w.total, &[built, zero])
+    });
+    super::fixture::enter(&mut p, &[summed]);
+    validate(&p).unwrap();
+    super::fuse::fuse(&mut p);
+    validate(&p).unwrap();
+    let mut names: Vec<_> = callees(&p, summed)
+        .iter()
+        .map(|&f| p.name(p.function(f).name).to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, [super::split::AS_LENGTH, "upto+total"]);
+}
+
 /// A list read twice is built once and read twice: fusing it into one
 /// reader would leave the other nothing to read.
 #[test]

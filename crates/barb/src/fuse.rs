@@ -36,7 +36,9 @@ use rustc_hash::FxHashMap as HashMap;
 use super::copy::{self, Scope};
 use super::facts::Recognised;
 use super::walk;
-use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId};
+use super::{
+    Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId, TypeShape,
+};
 
 /// Fuse every producer read once by a consumer, in every body.
 pub(crate) fn fuse(program: &mut Program) {
@@ -48,6 +50,7 @@ pub(crate) fn fuse(program: &mut Program) {
         consumers: HashMap::default(),
         fused: HashMap::default(),
         prepends: HashMap::default(),
+        as_lengths: HashMap::default(),
         within: FnId::at(0),
         reading: Vec::new(),
         program,
@@ -140,6 +143,9 @@ struct Fusion<'a> {
     /// The definition putting one sequence of each type before another in
     /// order, found or written the first time it is wanted.
     prepends: HashMap<TypeId, FnId>,
+    /// For each type, the declaration a number a list was as long as is
+    /// handed through: see [`super::split::AS_LENGTH`].
+    as_lengths: HashMap<TypeId, FnId>,
     /// The definition whose body is being rewritten, and each in which a
     /// match was read as a walk of its own.
     within: FnId,
@@ -819,6 +825,43 @@ impl Fusion<'_> {
         }
     }
 
+    /// Where `producer` walks a number, from `list`, onto `acc`, the number
+    /// among `mapped`, which the walk fusing it is handed, handed through
+    /// [`super::split::AS_LENGTH`] in `scope`: the producer built a list
+    /// that long, which the program could hold; built no more, the number
+    /// is handed on as a list's length, which a target bounds.
+    fn checked_length(
+        &mut self,
+        producer: FnId,
+        (list, acc): (usize, usize),
+        mapped: &mut [Atom],
+        scope: &mut Scope,
+    ) {
+        let walks = self.program.params(producer)[list];
+        if !matches!(
+            super::type_shape(self.program, walks),
+            TypeShape::Natural { .. }
+        ) {
+            return;
+        }
+        let at = if list < acc { list } else { list - 1 };
+        let check = self.as_length(walks);
+        let held = self.program.terms.hold_atoms(std::iter::once(mapped[at]));
+        mapped[at] = copy::push(self.program, scope, Expr::Call(check, held));
+    }
+
+    /// The declaration a number of type `ty` a list was as long as is handed
+    /// through, declared the first time it is wanted.
+    fn as_length(&mut self, ty: TypeId) -> FnId {
+        if let Some(&id) = self.as_lengths.get(&ty) {
+            return id;
+        }
+        let id = self.program.declare(super::split::AS_LENGTH, &[ty], ty);
+        self.pure.push(true);
+        self.as_lengths.insert(ty, id);
+        id
+    }
+
     /// Whether `id` is recognized as putting one sequence before another.
     fn prepends(&self, id: FnId) -> bool {
         self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Prepend))
@@ -915,7 +958,7 @@ impl Fusion<'_> {
             };
             let (value, ty) = if let Some((callee, written)) = called {
                 let mapped: Vec<_> = written.iter().map(|a| locals[a.0.index()]).collect();
-                let call = self.fusing(callee, &written, &mapped, &mut deferred);
+                let call = self.fusing(callee, (&written, &mapped), &mut deferred, scope);
                 let value = if at < count && self.defers(&call, body, base, level) {
                     deferred.insert(level, call);
                     UNREAD
@@ -1008,9 +1051,9 @@ impl Fusion<'_> {
     fn fusing(
         &mut self,
         callee: FnId,
-        written: &[Atom],
-        args: &[Atom],
+        (written, args): (&[Atom], &[Atom]),
         deferred: &mut HashMap<usize, Deferred>,
+        scope: &mut Scope,
     ) -> Deferred {
         let plain = Deferred {
             callee,
@@ -1039,10 +1082,11 @@ impl Fusion<'_> {
         let Some(made) = deferred.remove(&written[taken].0.index()) else {
             return plain;
         };
-        let Producer { acc, .. } = self.producer(made.callee).expect("deferred producers are");
+        let Producer { acc, list } = self.producer(made.callee).expect("deferred producers are");
         let fused = self.fused(made.callee, callee);
         let written_args = but(&made.written, acc).chain(but(written, taken)).collect();
-        let mapped = but(&made.args, acc).chain(but(args, taken)).collect();
+        let mut mapped: Vec<Atom> = but(&made.args, acc).chain(but(args, taken)).collect();
+        self.checked_length(made.callee, (list, acc), &mut mapped, scope);
         // The fused walk may produce in turn, which it does where the
         // consumer did; it is asked again as it stands.
         self.producers.remove(&fused);
@@ -1100,12 +1144,12 @@ impl Fusion<'_> {
 /// but its length.
 fn walked(program: &Program, ty: TypeId) -> Option<(super::CtorId, super::CtorId, usize)> {
     match super::type_shape(program, ty) {
-        super::TypeShape::Natural {
+        TypeShape::Natural {
             empty,
             push,
             recursive,
         }
-        | super::TypeShape::Sequence {
+        | TypeShape::Sequence {
             empty,
             push,
             recursive,
