@@ -3,10 +3,13 @@
 //! into two.
 //!
 //! A natural's digits are multiplied a word by a word, and the runtime asks
-//! for the product's two words as a product at the word and its high word.
-//! A target with such an instruction answers both from it; one without has
-//! the high word worked out of the halves of each, a word holding any
-//! product of two halves.
+//! for the product's two words as its high word and then its product at the
+//! word. A target with such an instruction answers both from it; one without
+//! has the high word worked out of the halves of each, a word holding any
+//! product of two halves, which works out the low word too: a product of
+//! the same two words after it is that.
+
+use rustc_hash::FxHashMap as HashMap;
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Op, Program, ValueId};
@@ -27,26 +30,44 @@ pub fn expand_high_products(program: &Program, word_bits: u16) -> Program {
     if !asked {
         return program.clone();
     }
-    rewrite::rebuild(program, &mut Halves { word_bits })
+    rewrite::rebuild(
+        program,
+        &mut Halves {
+            word_bits,
+            lows: HashMap::default(),
+        },
+    )
 }
 
 struct Halves {
     word_bits: u16,
+    /// The low word each pair of words' high word worked out, by the pair
+    /// as rewritten.
+    lows: HashMap<(ValueId, ValueId), ValueId>,
 }
 
 impl Pass for Halves {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
-        let Op::Binary {
-            op: Binary::MulHigh,
-            left,
-            right,
-        } = op
-        else {
+        let Op::Binary { op, left, right } = op else {
             return false;
         };
         let (x, y) = (rebuild.value(left), rebuild.value(right));
-        let high = super::digits::high_of_halves(b, x, y, self.word_bits);
-        rebuild.stands_for(results[0], high);
-        true
+        match op {
+            Binary::MulHigh => {
+                let (low, high) = super::digits::mul_halves(b, x, y, self.word_bits);
+                self.lows.insert((x, y), low);
+                rebuild.stands_for(results[0], high);
+                true
+            }
+            // Only a product at the word is the low word.
+            Binary::Mul if b.class(x) == super::Class::Word && b.class(y) == super::Class::Word => {
+                let Some(&low) = self.lows.get(&(x, y)) else {
+                    return false;
+                };
+                rebuild.stands_for(results[0], low);
+                true
+            }
+            _ => false,
+        }
     }
 }
