@@ -313,12 +313,14 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
         let a = next();
         pairs.push((n(a), n(next())));
     }
-    // Several digits by several, at every word width.
-    for (long, short) in [(5, 2), (4, 3), (3, 2), (6, 4)] {
+    // Several digits by several, at every word width, each way round: a
+    // product's rows are one number's digits, whichever it is.
+    for (long, short) in [(5, 2), (4, 3), (3, 2), (6, 4), (7, 1)] {
         let mut wide =
             |count: usize| (0..count).fold(n(0), |held, _| (held << 64usize) + n(next()));
-        let a = wide(long);
-        pairs.push((a, wide(short)));
+        let (a, c) = (wide(long), wide(short));
+        pairs.push((c.clone(), a.clone()));
+        pairs.push((a, c));
     }
     pairs
 }
