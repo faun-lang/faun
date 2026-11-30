@@ -40,10 +40,17 @@ Duration : [Duration(Int)].(
   to_nanos(Duration(count)) -> count
   expect Duration.of_millis(3).to_nanos() == 3000000
 
-  # How many seconds, as the nearest `F64`: what a rate divides by.
+  # How many seconds, as the nearest `F64`: what a rate divides by. The
+  # nanoseconds are scaled exactly and rounded once, so neither a count
+  # past 2^53, about 104 days, nor one too large for an `F64` is rounded
+  # before it is divided.
   to_secs : Duration -> F64
-  to_secs(Duration(count)) -> F64.of_int(count) / 1000000000.0
+  to_secs(Duration(count)) if count.is_negative() -> F64.of_decimal(count.abs(), 9).neg()
+  to_secs(Duration(count)) -> F64.of_decimal(count.abs(), 9)
   expect Duration.of_millis(1500).to_secs() == 1.5
+  expect Duration.of_millis(-1500).to_secs() == -1.5
+  expect Duration.of_nanos(9007199254740995).to_secs() == 9007199.254740994
+  expect Duration.of_secs(Int.of_nat(10.pow(300))).to_secs() == 1.0e300
 
   add : (Duration, Duration) -> Duration
   add(Duration(a), Duration(b)) -> Duration(a + b)
