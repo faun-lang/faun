@@ -135,10 +135,11 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_int(4) == Ok(4)
   expect Nat.from_int(-2) == Err(Negative)
 
-  # `base` raised to the `exponent`-th power, modulo `modulus`, each
-  # product taken modulo as it is made, so no intermediate grows past it:
-  # `pow` then `%` would build `255 ^ 255`, a 2048-bit number, only to
-  # throw most of it away. By squaring, as `pow` goes.
+  # Raise `base` to `exponent` modulo `modulus`, reducing after each
+  # multiplication. For a positive modulus, the result is smaller than
+  # the modulus, and products before reduction are smaller than its square.
+  # A zero modulus leaves the power unreduced, as `% 0` leaves its input
+  # unchanged: `Nat.pow_mod(3, 4, 0)` is `81`.
   pow_mod : (Nat, Nat, Nat) -> Nat
   pow_mod(base, exponent, modulus) -> pow_mod_into(base % modulus, exponent, 1 % modulus, modulus)
   expect Nat.pow_mod(3, 200, 1000) == 1
