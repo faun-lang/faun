@@ -148,3 +148,51 @@ fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
         "the symbols held {tags} kB, the words {words} kB"
     );
 }
+
+/// Two lists of numbers that never meet: one of remainders by sixteen, and
+/// one holding a number past any word, each walked by the same fold.
+const APART: &str = r#"
+    small : Nat -> List(Nat)
+    small(n) -> List.range(n).map(|i| i % 16)
+
+    large : Nat -> List(Nat)
+    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
+
+    main!(host) -> (
+      n = 40 + host.args.len()
+      a = small(n)
+      b = large(n)
+      printed = host.println!("${a.fold(0, |s, x| s + x)} ${a.len()} ${b.fold(0, |s, x| s + x)}")
+      host.exit!(0)
+    )
+"#;
+
+/// Each list is held as its own elements say: the remainders as numbers
+/// below sixteen, however large the other list's numbers are, and each
+/// reads back what was written on every target.
+#[test]
+fn lists_that_never_meet_are_held_as_their_own_elements_say() {
+    let package = Package::new("element-layout-apart", APART);
+    let (status, expected) = run_file(&package.entry(), &[]);
+    assert_eq!(status, 0);
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let (status, written, said) =
+            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {said}");
+        assert_eq!(written, expected, "{target}");
+    }
+    let (status, machine, said) = faun(&["emit", "machine"], &package.entry(), &[], b"");
+    assert_eq!(status, Some(0), "{said}");
+    let layouts: Vec<&str> = machine
+        .lines()
+        .filter(|line| line.starts_with('s') && line.contains(" = ("))
+        .collect();
+    assert!(
+        layouts.iter().any(|line| line.ends_with("= (0..15)")),
+        "{layouts:?}"
+    );
+    assert!(
+        layouts.iter().any(|line| line.ends_with("= (natural)")),
+        "{layouts:?}"
+    );
+}
