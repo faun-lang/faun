@@ -1268,6 +1268,7 @@ fn walk<D: Domain>(
     }
     let body = match &numeric.functions[at].answer {
         Answer::Known(bounds) => return Some((*bounds, Found::default())),
+        Answer::Capped(cap) => return Some((state.values[0].and(*cap), Found::default())),
         Answer::Operation(op, tags) => {
             let answer = operation(*op, *tags, state.values[0], state.values[1]);
             return Some((answer, Found::default()));
@@ -2058,6 +2059,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let mut answer = match (operation_of, sequence_of) {
             (Some(op), _) => operation(op, tags, held[0], held[1]),
             (None, Some(op)) => self.sequence(op, &held),
+            // A number handed on as a list's length is no more than it was,
+            // nor than the cap.
+            (None, None) if let Answer::Capped(cap) = &self.numeric.functions[callee].answer => {
+                held[0].and(*cap)
+            }
             (None, None)
                 if float.is_none()
                     && let Some((answer, record)) = self.apart(callee, args, &held) =>

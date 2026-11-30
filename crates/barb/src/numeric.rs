@@ -75,6 +75,9 @@ pub(super) enum Answer {
     Body(Block),
     /// By what is assumed of it: a declaration, or a length.
     Known(Bounds),
+    /// As what it is handed, no more than these bounds allow: a number
+    /// handed on as a list's length.
+    Capped(Bounds),
     /// As the operation it was recognized as, a comparison answering the
     /// tags given.
     Operation(Operation, (u64, u64)),
@@ -241,7 +244,7 @@ pub(super) fn extract(
                 // Running out of room answers nothing: the program stops.
                 None if super::split::never_returns(program, id) => Answer::Known(Bounds::NOTHING),
                 None if super::split::as_length(program, id) => {
-                    Answer::Known(assumed.length.unwrap_or(Bounds::ANY))
+                    Answer::Capped(assumed.handed_length.unwrap_or(Bounds::ANY))
                 }
                 None => {
                     let result = program.function(id).result;
