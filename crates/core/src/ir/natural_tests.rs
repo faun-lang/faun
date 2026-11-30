@@ -527,6 +527,7 @@ fn model(op: Binary, a: &BigUint, c: &BigUint) -> BigUint {
         Binary::Or => a | c,
         Binary::Xor => a ^ c,
         Binary::ShiftUp | Binary::ShiftDown => unreachable!("a shift is never of a natural"),
+        Binary::MulHigh => unreachable!("a high product is never of a natural"),
     }
 }
 

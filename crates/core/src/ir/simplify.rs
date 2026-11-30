@@ -1060,6 +1060,7 @@ impl Simplify {
                     Binary::Sub => x.wrapping_sub(y),
                     Binary::Monus => x.saturating_sub(y),
                     Binary::Mul => x.wrapping_mul(y),
+                    Binary::MulHigh => high_word(x, y, bits)?,
                     Binary::Div => x.checked_div(y).unwrap_or(0),
                     Binary::Mod => x.checked_rem(y).unwrap_or(x),
                     Binary::And => x & y,
@@ -1078,6 +1079,7 @@ impl Simplify {
                 Binary::Sub => x.checked_sub(y)?,
                 Binary::Monus => x.saturating_sub(y),
                 Binary::Mul => x.checked_mul(y)?,
+                Binary::MulHigh => return None,
                 Binary::Div => x.checked_div(y).unwrap_or(0),
                 Binary::Mod => x.checked_rem(y).unwrap_or(x),
                 Binary::And => x & y,
@@ -1891,4 +1893,9 @@ fn every(source: &Program, region: RegionId) -> Vec<(Op, Vec<ValueId>)> {
         }
     }
     held
+}
+
+/// The high word of `x * y` on a word of `bits`.
+fn high_word(x: u64, y: u64, bits: u16) -> Option<u64> {
+    u64::try_from((u128::from(x) * u128::from(y)) >> bits).ok()
 }

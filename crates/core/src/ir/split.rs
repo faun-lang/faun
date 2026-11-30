@@ -24,7 +24,7 @@ use num_bigint::BigUint;
 
 use barb::index::append_range;
 
-use super::digits::{add_carry, mul_wide, sub_borrow};
+use super::digits::{add_carry, mul_halves, sub_borrow};
 use super::rewrite::{self, Declarations, Rebuild};
 use super::{
     Binary, Builder, Class, Direction, Exit, FunctionId, Op, Program, Range, Relation, ShapeId,
@@ -330,6 +330,7 @@ impl Split {
                 let x = self.words(rebuild, b, left, all);
                 self.divided(rebuild, b, (op, &x, right), (own, all))
             }
+            Binary::MulHigh => unreachable!("a high product is of words, never split"),
             Binary::ShiftUp | Binary::ShiftDown => {
                 unreachable!("a shift wider than a word is expanded before splitting")
             }
@@ -428,7 +429,7 @@ impl Split {
         for (i, &xi) in x.iter().enumerate() {
             let mut carry = zero;
             for (j, &yj) in y.iter().enumerate().take(n - i) {
-                let (low, high) = mul_wide(b, xi, yj, self.word_bits());
+                let (low, high) = mul_halves(b, xi, yj, self.word_bits());
                 let (sum, carried) = add_carry(b, out[i + j], low, carry);
                 out[i + j] = sum;
                 carry = b.binary(Binary::Add, high, carried);

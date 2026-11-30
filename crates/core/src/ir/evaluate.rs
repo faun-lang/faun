@@ -755,6 +755,7 @@ impl<H: Host> Machine<'_, H> {
         let value = match op {
             Binary::Add => left.add(right),
             Binary::Mul => self.multiply(class, &left, right)?,
+            Binary::MulHigh => left.mul(right).shr(self.config.word_bits),
             Binary::Div => {
                 if right.is_zero() {
                     Number::ZERO

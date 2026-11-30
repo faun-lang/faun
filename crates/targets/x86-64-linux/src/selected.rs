@@ -136,6 +136,8 @@ pub(crate) enum Opcode {
     /// zero where it borrowed.
     Monus,
     Multiply,
+    /// The high word of a product of two words: `rax` times `rcx`, in `rdx`.
+    MultiplyHigh,
     Divide,
     Modulo,
     And,
@@ -235,6 +237,25 @@ impl Opcode {
         }
     }
 
+    /// The register an operand of an arithmetic instruction must be in: a
+    /// dividend and a multiplicand in `rax`, and a divisor, multiplier or
+    /// worked-out distance in `rcx`.
+    const fn arithmetic_operand(self, use_at: usize) -> Option<Reg> {
+        match (self, use_at) {
+            (Self::Divide | Self::Modulo | Self::MultiplyHigh, 0) => Some(Reg::Rax),
+            (
+                Self::ShiftUp
+                | Self::ShiftDown
+                | Self::RotateLeft
+                | Self::Divide
+                | Self::Modulo
+                | Self::MultiplyHigh,
+                1,
+            ) => Some(Reg::Rcx),
+            _ => None,
+        }
+    }
+
     /// Where what it answers is left.
     const fn answered_in(self) -> Constraint {
         match self {
@@ -248,7 +269,7 @@ impl Opcode {
             | Self::Random
             | Self::Clock
             | Self::Grow => Constraint::Fixed(Reg::Rax),
-            Self::ReadByte => Constraint::Fixed(Reg::Rdx),
+            Self::ReadByte | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
             _ => Constraint::Any,
         }
     }
@@ -330,6 +351,10 @@ impl Opcode {
             },
             Self::Divide | Self::Modulo => Effects {
                 clobbers: RegSet::of(&[Reg::Rdx]),
+                ..arithmetic
+            },
+            Self::MultiplyHigh => Effects {
+                clobbers: RegSet::of(&[Reg::Rax]),
                 ..arithmetic
             },
             Self::Load | Self::LoadIncoming | Self::LoadOutgoing => Effects {
@@ -478,16 +503,7 @@ impl Inst {
                 Constraint::Tied(0)
             }
             op if op.in_place() && use_at == 0 && !self.answers_anywhere() => Constraint::Tied(0),
-            Opcode::Divide | Opcode::Modulo if use_at == 0 => Constraint::Fixed(Reg::Rax),
-            Opcode::ShiftUp
-            | Opcode::ShiftDown
-            | Opcode::RotateLeft
-            | Opcode::Divide
-            | Opcode::Modulo
-                if use_at == 1 =>
-            {
-                Constraint::Fixed(Reg::Rcx)
-            }
+            op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Call => abi_register(use_at).map(Constraint::Fixed)?,
             Opcode::Grow if use_at == 0 => Constraint::Fixed(Reg::Rsi),
             op if let Some(reg) = op.syscall_operand(use_at) => Constraint::Fixed(reg),
@@ -944,6 +960,7 @@ impl Selected {
             | Opcode::ShiftDown
             | Opcode::Monus
             | Opcode::Multiply
+            | Opcode::MultiplyHigh
             | Opcode::Divide
             | Opcode::Modulo
             | Opcode::Equal
@@ -1376,6 +1393,7 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
             | Opcode::ShiftDown
             | Opcode::Monus
             | Opcode::Multiply
+            | Opcode::MultiplyHigh
             | Opcode::Divide
             | Opcode::Modulo
             | Opcode::Shift
@@ -1419,6 +1437,7 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
                     | Opcode::ShiftDown
                     | Opcode::Monus
                     | Opcode::Multiply
+                    | Opcode::MultiplyHigh
                     | Opcode::Divide
                     | Opcode::Modulo
                     | Opcode::Equal
@@ -1904,6 +1923,7 @@ impl Selector<'_> {
                         Binary::Monus if !borrows() => Opcode::Subtract,
                         Binary::Monus => Opcode::Monus,
                         Binary::Mul => Opcode::Multiply,
+                        Binary::MulHigh => Opcode::MultiplyHigh,
                         Binary::Div => Opcode::Divide,
                         Binary::Mod => Opcode::Modulo,
                         Binary::And => Opcode::And,

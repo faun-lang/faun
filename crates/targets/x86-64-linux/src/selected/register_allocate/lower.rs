@@ -1296,6 +1296,13 @@ impl<'a> Lowering<'a> {
                 };
                 self.asm.float(float, result()?, reg(0)?, right);
             }
+            // `mul rcx`: the operands are in `rax` and `rcx`, and the high
+            // word, in `rdx`, is the answer.
+            (Opcode::MultiplyHigh, Immediate::Bits(_)) => {
+                self.asm.multiply_wide();
+                self.forget(Reg::Rax);
+                self.forget(Reg::Rdx);
+            }
             (Opcode::Divide | Opcode::Modulo, Immediate::Bits(_)) => {
                 let operands = &self.selected.operands[inst.operands.range()];
                 self.emit_division(inst.opcode == Opcode::Modulo, operands[0], operands[1]);

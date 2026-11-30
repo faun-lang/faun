@@ -225,6 +225,12 @@ pub trait Target: fmt::Debug {
         false
     }
 
+    /// Whether it multiplies two words into two in one instruction, so a
+    /// natural's digits are multiplied by it rather than by their halves.
+    fn multiplies_wide(&self) -> bool {
+        false
+    }
+
     /// Prepare once, then accept and emit that same scalar program.
     ///
     /// # Errors
@@ -364,6 +370,13 @@ fn prepare_counting<T: Target + ?Sized>(
             join_routines: speed && target.budget().carries(6, 2),
         },
     )?;
+    // The natural runtime multiplies digits a word by a word into two,
+    // which a target without such an instruction has written in halves.
+    let prepared = if target.multiplies_wide() {
+        prepared
+    } else {
+        crate::ir::expand_high_products(&prepared, target.word())
+    };
     // The natural runtime's shifts move digits by a worked-out distance
     // below the word, which a target shifting by a register takes as it
     // stands, and one shifting by known distances only a place at a time.

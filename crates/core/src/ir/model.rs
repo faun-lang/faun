@@ -105,6 +105,10 @@ pub enum Binary {
     /// Product. A fixed result is a fit requirement, not a modulus, except
     /// at a class that [wraps](Class::wraps).
     Mul,
+    /// The high word of the product of two words: what a word-wide product
+    /// carries past the word. Only of words, at a target that multiplies
+    /// two words into two; a natural's digits are multiplied with it.
+    MulHigh,
     /// Unsigned quotient, with `Div(x, 0) = 0`.
     Div,
     /// Unsigned remainder, with `Mod(x, 0) = x`.

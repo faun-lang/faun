@@ -537,6 +537,8 @@ fn binary_bits(op: super::Binary, l: Option<u32>, r: Option<u32>) -> Option<u32>
     match op {
         Binary::Add => l.zip(r).map(|(l, r)| l.max(r) + 1),
         Binary::Mul => l.zip(r).map(|(l, r)| l + r),
+        // A word's worth at most.
+        Binary::MulHigh => l.zip(r).map(|(l, r)| (l + r).min(64)),
         Binary::Sub | Binary::Monus | Binary::Div | Binary::ShiftDown => l,
         Binary::Mod => l.zip(r).map(|(l, r)| l.min(r)).or(l),
         Binary::And => match (l, r) {

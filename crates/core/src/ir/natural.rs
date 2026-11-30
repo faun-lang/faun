@@ -163,6 +163,7 @@ impl Helper {
             Binary::Xor => Self::Xor,
             Binary::ShiftUp => Self::ShiftUp,
             Binary::ShiftDown => Self::ShiftDown,
+            Binary::MulHigh => panic!("a high product is of words, not naturals"),
         }
     }
 }
@@ -1036,9 +1037,8 @@ impl Storage {
             .into_iter()
             .any(|h| needs.contains(h))
         {
-            let digit = digit_reader(p, self.word);
             if needs.contains(Helper::Add) {
-                let objects = addition(p, self, digit);
+                let objects = addition(p, self);
                 lib.insert(Helper::Add, self.sum(p, objects));
             }
             if [Helper::Sub, Helper::Div, Helper::Mod]
@@ -1046,7 +1046,7 @@ impl Storage {
                 .any(|h| needs.contains(h))
             {
                 let compare = compare.expect("subtraction and division compare digits");
-                self.append_subdivision(p, needs, lib, (digit, compare), divisions);
+                self.append_subdivision(p, needs, lib, compare, divisions);
             }
         }
     }
@@ -1091,10 +1091,10 @@ impl Storage {
         p: &mut Program,
         needs: Needs,
         lib: &mut Library,
-        (digit, compare): (FunctionId, FunctionId),
+        compare: FunctionId,
         divisions: Option<Divisions>,
     ) {
-        let subtract = subtracting(p, digit, self.trim, self.word);
+        let subtract = subtracting(p, self.trim, self.word);
         if needs.contains(Helper::Sub) {
             let objects = monus(p, self, compare, subtract);
             lib.insert(Helper::Sub, self.difference(p, objects));
@@ -2021,6 +2021,26 @@ fn clear(b: &mut Builder<'_>, out: ValueId, len: ValueId, word: usize) {
     });
 }
 
+/// Digit `i` of the object at `a`, or nought past its last: read where it
+/// is wanted rather than called for, as a sum or a difference reads one of
+/// each object every step.
+fn digit_or_zero(b: &mut Builder<'_>, a: ValueId, i: ValueId, word: usize) -> ValueId {
+    let len = length(b, a);
+    let inside = lt(b, i, len);
+    b.if_(
+        inside,
+        &[W],
+        |b| {
+            let digit = read_digit(b, a, i, word);
+            b.yield_(&[digit]);
+        },
+        |b| {
+            let zero = number(b, 0);
+            b.yield_(&[zero]);
+        },
+    )[0]
+}
+
 fn digit_reader(p: &mut Program, word: usize) -> FunctionId {
     let f = declare(p, "nat.digit", &[A, W], &[W]);
     p.define(f, |b, args| {
@@ -2168,7 +2188,7 @@ fn comparison(p: &mut Program, word: usize) -> FunctionId {
     f
 }
 
-fn addition(p: &mut Program, storage: Storage, digit: FunctionId) -> FunctionId {
+fn addition(p: &mut Program, storage: Storage) -> FunctionId {
     let Storage {
         alloc,
         finish,
@@ -2197,8 +2217,8 @@ fn addition(p: &mut Program, storage: Storage, digit: FunctionId) -> FunctionId 
             let carry = state[1];
             let done = eq(b, i, len);
             b.leave_if(done, |b| b.break_(&[carry]));
-            let x = b.call_one(digit, &[a, i]);
-            let y = b.call_one(digit, &[c, i]);
+            let x = digit_or_zero(b, a, i, word);
+            let y = digit_or_zero(b, c, i, word);
             let (sum, carry) = add_carry(b, x, y, carry);
             write_digit(b, out, i, sum, word);
             let next = add(b, i, one);
@@ -2446,7 +2466,7 @@ impl Moved {
 }
 
 // Mutates a unique scratch object, known >= the borrowed right operand.
-fn subtracting(p: &mut Program, digit: FunctionId, trim: FunctionId, word: usize) -> FunctionId {
+fn subtracting(p: &mut Program, trim: FunctionId, word: usize) -> FunctionId {
     let f = declare(p, "nat.subtract_into", &[A, A], &[]);
     p.define(f, |b, args| {
         let a = args[0];
@@ -2460,7 +2480,7 @@ fn subtracting(p: &mut Program, digit: FunctionId, trim: FunctionId, word: usize
             let done = eq(b, i, len);
             b.leave_if(done, |b| b.break_(&[]));
             let x = read_digit(b, a, i, word);
-            let y = b.call_one(digit, &[c, i]);
+            let y = digit_or_zero(b, c, i, word);
             let (low, borrow) = sub_borrow(b, x, y, borrow);
             write_digit(b, a, i, low, word);
             let next = add(b, i, one);
@@ -2536,7 +2556,7 @@ fn multiply_row(p: &mut Program, word: usize) -> FunctionId {
             let acc = read_digit(b, out, at, word);
             // (B-1)(B-1) + (B-1) + (B-1) is B*B - 1: two digits, so the
             // high digit and what adding carried is one digit again.
-            let (low, high) = mul_wide(b, x, y, word_bits(word));
+            let (low, high) = mul_wide(b, x, y);
             let (sum, carried) = add_carry(b, low, acc, carry);
             write_digit(b, out, at, sum, word);
             let next = add(b, j, one);
@@ -2715,7 +2735,7 @@ fn scaling(p: &mut Program, word: usize) -> FunctionId {
             let done = eq(b, i, len);
             b.leave_if(done, |b| b.break_(&[carry]));
             let x = read_digit(b, from, i, word);
-            let (low, high) = mul_wide(b, x, pow, word_bits(word));
+            let (low, high) = mul_wide(b, x, pow);
             let digit = add(b, low, carry);
             write_digit(b, to, i, digit, word);
             let next = add(b, i, one);
@@ -2782,7 +2802,7 @@ fn estimating(p: &mut Program, divide: FunctionId, word: usize) -> FunctionId {
         let v2 = read_digit(b, v, next, word);
         let at = sub(b, at, one);
         let u0 = read_digit(b, u, at, word);
-        let q = corrected(b, [q, r], (v1, v2, u0), word);
+        let q = corrected(b, [q, r], (v1, v2, u0));
         b.ret(&[q]);
     });
     f
@@ -2833,11 +2853,10 @@ fn corrected(
     b: &mut Builder<'_>,
     start: [ValueId; 2],
     (v1, v2, u0): (ValueId, ValueId, ValueId),
-    word: usize,
 ) -> ValueId {
     b.loop_(&start, &[W], |b, state| {
         let (q, r) = (state[0], state[1]);
-        let (low, high) = mul_wide(b, q, v2, word_bits(word));
+        let (low, high) = mul_wide(b, q, v2);
         let past = lt(b, r, high);
         let level = eq(b, high, r);
         let low_past = lt(b, u0, low);
@@ -2872,7 +2891,7 @@ fn multiplying_out(p: &mut Program, word: usize) -> FunctionId {
             let done = eq(b, i, n);
             b.leave_if(done, |b| b.break_(&[owed]));
             let y = read_digit(b, v, i, word);
-            let (low, high) = mul_wide(b, q, y, word_bits(word));
+            let (low, high) = mul_wide(b, q, y);
             let at = add(b, i, j);
             let x = read_digit(b, u, at, word);
             let (digit, borrowed) = sub_borrow(b, x, low, owed);
