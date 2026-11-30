@@ -104,6 +104,10 @@ impl Evaluator<'_> {
         fields: &[Held],
         budget: &mut Budget,
     ) -> Option<Evaluation> {
+        // A number handed on as a list's length is that number.
+        if super::split::as_length(self.program, called) {
+            return Some(Ok(fields[0].clone()));
+        }
         let function = self.program.function(called);
         if let Some(float) = function.float {
             if let Err(limit) = budget.spend(u64::try_from(fields.len()).unwrap_or(u64::MAX)) {

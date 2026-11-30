@@ -119,3 +119,26 @@ fn a_constant_that_folds_is_a_known_value() {
     assert_eq!((status, written.trim()), (0, expected.to_string().as_str()));
     assert_eq!(named(&optimized(&package), "squares"), (false, false));
 }
+
+/// A walk summing a range it counts, handed a known count, is worked out
+/// before the program runs: the range fused into its sum hands its count on
+/// as a list's length, which is the count, known as it is.
+#[test]
+fn a_walk_over_a_fused_range_handed_a_known_count_folds() {
+    let package = Package::new(
+        "range-length-folds",
+        r"
+        squares : (Nat, Nat) -> Nat
+        squares(0, total) -> total
+        squares(Succ(k), total) -> squares(k, total + List.range(k).map(|i| i * i).sum())
+
+        app : {stdin: List(U8), *} -> Str
+        app(_) -> squares(12, 0).to_str()
+
+        main!(host) -> host.run_stdin!(app)
+    ",
+    );
+    let (status, written, _) = run_counted(&package.entry(), b"");
+    assert_eq!((status, written.trim()), (0, "1210"));
+    assert_eq!(named(&optimized(&package), "squares"), (false, false));
+}
