@@ -16,7 +16,7 @@
 # A `File` is a resource: what opens one is the program's to close, once,
 # on every way it goes on, and nothing is asked of it afterwards.
 
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, little_endian, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
@@ -186,14 +186,14 @@ Entropy : [Entropy].(
 )
 
 # Where a program reads the monotonic clock, as moments to measure between.
-# Its number for the clock is 1, `CLOCK_MONOTONIC`, and a read fills the
-# target's own layout: eight bytes of nanoseconds.
+# Its number for the clock is 1, `CLOCK_MONOTONIC`, and the target answers
+# its time in nanoseconds.
 Monotonic : [Monotonic].(
   # The moment it is now, never earlier than one read before it.
   now! : Monotonic -> Instant
   now!(clock) -> (
-    (time, _) = clock_fill!(clock, 1, 8)
-    Instant(little_endian(time, 0))
+    nanoseconds = clock_now!(clock, 1)
+    Instant(nanoseconds)
   )
 )
 
@@ -211,7 +211,7 @@ fd_read! : (Fd, Nat) -> (List(U8), Nat)
 fd_open! : (Files, List(U8), Nat, Nat) -> Nat
 fd_close! : File -> Nat
 random_fill! : (Entropy, Nat) -> (List(U8), Nat)
-clock_fill! : (Monotonic, Nat, Nat) -> (List(U8), Nat)
+clock_now! : (Monotonic, Nat) -> U64
 
 # Exactly `count` more random bytes after `got`, drawing no more than 65536
 # at once and however few each draw answers. A draw that answers none where

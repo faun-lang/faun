@@ -92,8 +92,7 @@ pub const HOSTED: &[&str] = &[
     "argv",
     "random_fill!",
     "random!",
-    "clock_fill!",
-    "clock!",
+    "clock_now!",
 ];
 
 /// A machine, and everything below the IR that reaching it takes.
@@ -460,7 +459,7 @@ fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Resul
         if !classes_agree(program.signature(function.params), &routine.reads())
             || !classes_agree(
                 program.signature(function.returns.classes()),
-                routine.answers().as_slice(),
+                &in_words(routine.answers().as_slice(), word),
             )
             || matches!(function.returns, Returns::Never) == routine.comes_back()
         {
@@ -485,6 +484,18 @@ fn signature_classes(program: &Program) -> impl Iterator<Item = &Class> {
             .iter()
             .chain(program.signature(f.returns.classes()))
     })
+}
+
+/// `classes` as a machine of `word` bits holds them once split: a number
+/// wider than its word as that many words.
+fn in_words(classes: &[Class], word: u16) -> Vec<Class> {
+    classes
+        .iter()
+        .flat_map(|&class| match class.width() {
+            Some(bits) if bits > word => vec![Class::Word; usize::from(bits.div_ceil(word))],
+            _ => vec![class],
+        })
+        .collect()
 }
 
 // Environment discovery may refine a Word result to the target's fixed width.

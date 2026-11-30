@@ -6,7 +6,7 @@
 
 import bounds {Printable}
 
-export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, little_endian, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 
 # What a stream or a file moves.
 Bytes = List(U8)
@@ -61,21 +61,6 @@ Instant : [Instant(U64)].(
   expect Instant(U64.of_nat(5000)).since(Instant(U64.of_nat(2000))) == Duration.of_micros(3)
   expect Instant(U64.of_nat(2000)).since(Instant(U64.of_nat(5000))) == Duration.of_micros(-3)
 )
-
-# The number the eight bytes from `at` write, the least significant first,
-# each read where it lies: a byte past the end reads as nought.
-little_endian : (List(U8), Nat) -> U64
-little_endian(bytes, at) -> U64.of_le_bytes(
-  bytes.get(at).ok_or(0),
-  bytes.get(at + 1).ok_or(0),
-  bytes.get(at + 2).ok_or(0),
-  bytes.get(at + 3).ok_or(0),
-  bytes.get(at + 4).ok_or(0),
-  bytes.get(at + 5).ok_or(0),
-  bytes.get(at + 6).ok_or(0),
-  bytes.get(at + 7).ok_or(0)
-)
-expect little_endian([9, 1, 2], 1) == 0x0201
 
 # What a read answers, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.

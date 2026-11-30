@@ -144,19 +144,22 @@ the bytes come from, so the method names only what it answers.
   Haskell's `getMonotonicTimeNSec` and OCaml's `mtime` hold one; signed, as
   Go and Java do; or seconds and nanoseconds, as Rust does) can change with
   no program noticing.
-- **A read fills a buffer.** `clock_fill!` is built on `clock!(id, address,
-  count)` through `Built::Read`, as entropy is. Answering a 64-bit word
-  directly would need `split.rs` to split an external routine's result on a
-  32-bit target, which it leaves alone. Measured on x86-64 over a million
-  reads: 211 ns each, level with C's raw `clock_gettime` syscall (228 to
-  266 ns across runs), and 78 cycles of the program's own work a read
-  against C's 132. The buffer's allocation is a few percent of that; the
-  bytes are read where they lie, by index, since taking and reversing them
-  first cost four times the instructions. C through the vDSO takes 16.5 ns,
-  a tenth of any syscall: reading the vDSO from the auxiliary vector is the
-  change that would matter, not the buffer.
-- **WASI writes the time only to eight aligned bytes**, which a list's are
-  not, so the target reads it into its own aligned scratch cells and copies.
+- **A read answers its nanoseconds.** `clock_now!(id)` answers a 64-bit
+  number, which `split.rs` now splits for a routine as for any function: a
+  routine answering something wider than a word answers it as words, the
+  least significant first, and is still handed what it was. On x86-64 that
+  is one register: a `timespec` of noughts pushed, the syscall, then the
+  seconds popped, multiplied and the nanoseconds added. On WASI it is two:
+  `clock_time_get` writes eight aligned bytes into the target's scratch
+  cells, which WASI requires and a list's bytes are not, and each word is
+  loaded from there.
+- **Measured** on x86-64 over a million reads: 205 ns each, against 206 ns
+  for C making the same syscall, and 20 instructions and 44 cycles of the
+  program's own work a read against C's 4 and 37. The first version filled a
+  16-byte list and parsed it: 312 instructions, and 1318 before its bytes
+  were read by index rather than taken and reversed. C through the vDSO
+  takes 16.5 ns, a tenth of any syscall: reading the vDSO from the auxiliary
+  vector is what is left.
 - **Still to come:** `Monotonic.sleep!` against a deadline, an opaque value
   for a benchmark to time work that an optimizer may not move past a read,
   and `Clock.now!` answering a `Timestamp`.
