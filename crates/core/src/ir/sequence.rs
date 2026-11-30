@@ -934,7 +934,6 @@ fn greater(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
     b.if_(less, &[W], |b| b.yield_(&[right]), |b| b.yield_(&[left]))[0]
 }
 
-/// The lesser of two words.
 /// Whether `count` elements from `from_start` of `from`, reversed before the
 /// `len` from `start` of `buffer`, are turned round where they lie: where
 /// the other is empty and nothing else holds `from`, or where they are the
@@ -974,6 +973,7 @@ fn in_place(
     )[0]
 }
 
+/// The lesser of two words.
 fn lesser(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
     let less = b.compare(Relation::Less, left, right);
     b.if_(less, &[W], |b| b.yield_(&[left]), |b| b.yield_(&[right]))[0]
