@@ -277,22 +277,27 @@ replaced(Err(_), seed, slots, index, size, key, value) -> (
 
 # Past three quarters full, the index doubles and every live entry is
 # placed again; removed slots are dropped on the way, so positions are
-# renumbered from the compacted list.
+# renumbered from the compacted list. Where none was removed the slots stay
+# as they are, and the index is built by walking them, counting positions.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 resized(Map({seed, slots, index, size})) if index.len() * 3 < size * 4 -> (
-  live = slots.flat_map(filled)
+  live = if slots.len() == size then slots else slots.filter(is_filled)
   room = index.len() * 2
-  Map({
-    seed: seed,
-    slots: live.map(|(key, value)| Filled(key, value)),
-    index: live.enumerate().fold(
-      List.repeat([], room),
-      |built, (position, (key, _))| placed(built, room, digest_of(seed, key), position),
-    ),
-    size: size,
-  })
+  Map({seed: seed, slots: live, index: indexed(live, 0, List.repeat([], room), room, seed), size: size})
 )
 resized(map) -> map
+
+is_filled : Slot(k, v) -> Bool
+is_filled(Filled(_, _)) -> True
+is_filled(Removed) -> False
+
+# Each filled slot from `position` on placed in `index`, of `room` buckets.
+indexed : (List(Slot(k, v)), Nat, List(List((U64, Nat))), Nat, U64) -> List(List((U64, Nat))) where
+  k.hash_into : (k, Mixer) -> Mixer
+indexed([], _, index, _, _) -> index
+indexed([Filled(key, _), *rest], position, index, room, seed) ->
+  indexed(rest, position + 1, placed(index, room, digest_of(seed, key), position), room, seed)
+indexed([Removed, *rest], position, index, room, seed) -> indexed(rest, position + 1, index, room, seed)
 
 placed : (List(List((U64, Nat))), Nat, U64, Nat) -> List(List((U64, Nat)))
 placed(index, room, digest, position) -> (
