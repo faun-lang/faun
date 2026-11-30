@@ -299,6 +299,11 @@ enum Callee<'a> {
     /// calls where it is handed more steps than a list could hold elements.
     /// The routine it calls leaves as one allocation too large does.
     TooLong(FunctionId),
+    /// A number handed on as a list's length: itself, where it is no more
+    /// than the longest list a target holds, and running out of room, with
+    /// the routine `TooLong` calls, where it is. Itself alone where the
+    /// target says nothing of how long a list may be.
+    AsLength(Option<(u64, FunctionId)>),
     /// A loop called from one place, written there: nothing else calls it,
     /// so it need not be a function of its own. What it goes round with,
     /// and what it leaves with, at the classes a function would take them.
@@ -501,6 +506,13 @@ fn declare<'a>(
                 if outside == barb::TOO_LONG {
                     let fail = *too_long.get_or_insert_with(|| out_of_room(machine));
                     callees.push(Callee::TooLong(fail));
+                    continue;
+                }
+                if outside == barb::AS_LENGTH {
+                    let fail = *too_long.get_or_insert_with(|| out_of_room(machine));
+                    callees.push(Callee::AsLength(
+                        routines.length().high.map(|most| (most, fail)),
+                    ));
                     continue;
                 }
                 let Some(wanted) = routines.get(outside) else {
@@ -3305,6 +3317,27 @@ impl Lowering<'_> {
                     return Answer::Never;
                 }
                 (b.call(callee, &args), None)
+            }
+            &Callee::AsLength(checked) => {
+                let args = self.call_arguments(function, arguments, locals);
+                let number = args[0];
+                if let Some((most, fail)) = checked {
+                    let held = b.constant(Class::Word, most);
+                    let most = b.convert(Class::Natural, held);
+                    let wide = if b.class(number) == Class::Natural {
+                        number
+                    } else {
+                        b.convert(Class::Natural, number)
+                    };
+                    let past = b.compare(Relation::Less, most, wide);
+                    b.fail_if(past, fail);
+                }
+                let class = self.width(expr);
+                return Answer::Value(Held::One(if b.class(number) == class {
+                    number
+                } else {
+                    b.convert(class, number)
+                }));
             }
             &Callee::TooLong(fail) => {
                 b.call(fail, &[]);

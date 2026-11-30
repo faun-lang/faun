@@ -225,6 +225,25 @@ struct Walk {
 /// room, and analysis as answering nothing.
 pub const TOO_LONG: &str = "faun.too_long";
 
+/// What a list's length is handed through where the list is built no more.
+///
+/// Fusing a walk over `List.range(n)` into what reads it leaves no list of
+/// `n`, but the program could only have gone on where a list that long
+/// could be held, so the number is no more than the longest one.
+///
+/// Nothing defines it: analysis answers it as no more than the longest list
+/// a target holds, and lowering as the number, where it is no more than
+/// that, and as running out of room, as [`TOO_LONG`] does, where it is.
+pub const AS_LENGTH: &str = "faun.as_length";
+
+/// Whether `id` is [`AS_LENGTH`].
+pub(crate) fn as_length(program: &Program, id: FnId) -> bool {
+    match &program.function(id).definition {
+        super::Definition::External { symbol } => program.name(*symbol) == AS_LENGTH,
+        super::Definition::Body(_) => false,
+    }
+}
+
 /// Whether `id` is [`TOO_LONG`], which never answers: nothing it answers
 /// is ever held.
 pub(crate) fn never_returns(program: &Program, id: FnId) -> bool {
