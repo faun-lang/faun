@@ -109,7 +109,11 @@ impl Target for X86_64Linux {
         // A program written with its symbols is one to profile, so each
         // function keeps a frame pointer a profiler can walk the stack by.
         let frame_pointers = symbols == SymbolTable::Written;
-        let allocated = selected::select_and_allocate_favouring(program, favour, frame_pointers)
+        let with_slot = vdso_slot(program);
+        let (program, vdso) = with_slot
+            .as_ref()
+            .map_or((program, None), |(held, slot)| (held, Some(*slot)));
+        let allocated = selected::select_and_allocate_with(program, favour, frame_pointers, vdso)
             .expect("accepted machine IR has a valid x86 selected allocation");
         let code = encode::encode(&allocated);
         elf::image(&code, program, symbols)
@@ -119,6 +123,23 @@ impl Target for X86_64Linux {
     fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
         write_image(output, "", image, true)
     }
+}
+
+/// A program reading a clock, with a word of its globals for where the
+/// vDSO's `clock_gettime` lies, which its start writes, or nought where the
+/// kernel mapped no vDSO or it has none; a program reading no clock has no
+/// such word, and nothing at its start looks for one.
+fn vdso_slot(program: &Program) -> Option<(Program, DataId)> {
+    let reads_a_clock = program
+        .functions()
+        .iter()
+        .filter_map(faun_core::ir::Function::external)
+        .any(|symbol| program.name(symbol) == "clock_now!");
+    reads_a_clock.then(|| {
+        let mut held = program.clone();
+        let slot = held.global(&[0; 8]);
+        (held, slot)
+    })
 }
 
 /// Machine code whose data addresses are not resolved yet.

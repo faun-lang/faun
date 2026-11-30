@@ -340,20 +340,20 @@ impl Opcode {
                 memory: Access::Write,
                 ..Effects::PURE
             },
-            Self::Call => call,
+            // A clock read may call the vDSO's `clock_gettime`, which keeps
+            // to the C convention as any call does.
+            Self::Call | Self::Clock => call,
             Self::Write
             | Self::WriteFd
             | Self::ReadFd
             | Self::OpenAt
             | Self::CloseFd
             | Self::Random
-            | Self::Clock
             | Self::Exit
             | Self::Grow
             | Self::ReadByte => {
                 let scratch = match self {
                     Self::Random => RegSet::of(&[Reg::Rdx]),
-                    Self::Clock => RegSet::of(&[Reg::Rsi]),
                     Self::Write => RegSet::of(&[Reg::Rax, Reg::Rdi]),
                     Self::OpenAt => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10]),
                     Self::Exit => RegSet::of(&[Reg::Rax]),
@@ -1595,13 +1595,31 @@ pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Al
 }
 
 /// [`select_and_allocate`], favouring speed or size where they pull apart.
+#[cfg(test)]
 pub(crate) fn select_and_allocate_favouring(
     source: &Program,
     favour: faun_core::targets::Favour,
     frame_pointers: bool,
 ) -> Result<crate::machine::Allocated, String> {
+    select_and_allocate_with(source, favour, frame_pointers, None)
+}
+
+/// [`select_and_allocate_favouring`], with the global a clock read finds
+/// the vDSO's `clock_gettime` in, where the program has one: see
+/// [`crate::vdso_slot`].
+pub(crate) fn select_and_allocate_with(
+    source: &Program,
+    favour: faun_core::targets::Favour,
+    frame_pointers: bool,
+    vdso: Option<DataId>,
+) -> Result<crate::machine::Allocated, String> {
     let selected = select(source)?;
-    register_allocate::allocate(&selected, allocated(source.entry()), favour, frame_pointers)
+    register_allocate::allocate(
+        &selected,
+        allocated(source.entry()),
+        favour,
+        (frame_pointers, vdso),
+    )
 }
 
 #[expect(

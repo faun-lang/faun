@@ -146,6 +146,7 @@ pub(crate) fn encode(program: &Allocated) -> Code {
                 let hole = asm.call();
                 branches.push((hole, target));
             }
+            Inst::CallRegister { target } => asm.call_register(target),
             Inst::Return => asm.fixed(&[0xC3]),
             Inst::Jump { condition, target } => {
                 let hole = asm.branch(condition.map(condition_code));
@@ -397,6 +398,13 @@ impl RawEncoder {
         self.step();
         self.rex(false, None, src);
         self.emit(&[0x50 + src.low()]);
+    }
+
+    /// `call` through `target`: `FF /2`.
+    fn call_register(&mut self, target: Reg) {
+        self.step();
+        self.rex(false, None, target);
+        self.emit(&[0xFF, 0xD0 | target.low()]);
     }
 
     fn pop(&mut self, dst: Reg) {
