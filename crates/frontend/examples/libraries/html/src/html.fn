@@ -1,10 +1,12 @@
 # Safe-by-default HTML construction, inspired by Hasnep/roc-html's Node,
 # Attribute, and explicit unescaped-content API (UPL-licensed).
-# Dynamic text and attribute values are
-# escaped during rendering; only `Html.dangerously_raw` bypasses escaping.
-# Element and attribute constructors are methods so call sites stay qualified:
-# `Html.div_with([Attribute.class("card")] [Html.text(name)])`; the common
-# attribute-free case is the denser `Html.div([Html.text(name)])`.
+# Rendering escapes text and quoted attribute values. It does not validate
+# URL schemes or sanitize CSS or JavaScript. Use named constructors for
+# element and attribute names, or supply trusted names to the
+# `dangerously_*` builders.
+#
+# `Html.div_with([Attribute.class("card")], [Html.text(name)])` adds
+# attributes; `Html.div([Html.text(name)])` is the attribute-free form.
 
 package {}
 
@@ -37,9 +39,13 @@ Attribute : [
   classes : List(Str) -> Attribute
   classes(values) -> HtmlAttribute("class", values.join(" "))
 
+  # Sets the link URL. Rendering escapes the value but does not validate
+  # its scheme.
   href : Str -> Attribute
   href(value) -> HtmlAttribute("href", value)
 
+  # Sets the resource URL. Rendering escapes the value but does not
+  # validate its scheme.
   src : Str -> Attribute
   src(value) -> HtmlAttribute("src", value)
 
@@ -126,15 +132,19 @@ Html : [
   HtmlVoidElement(Str, List(Attribute)),
   HtmlFragment(List(Html))
 ].(
+  # Builds a text node escaped at rendering time.
   text : Str -> Html
   text(value) -> HtmlText(value)
 
+  # Renders the children in order without a wrapping element.
   fragment : List(Html) -> Html
   fragment(children) -> HtmlFragment(children)
 
+  # A fragment that renders to the empty string.
   empty : Html
   empty = HtmlFragment([])
 
+  # Inserts markup verbatim. Pass only trusted markup.
   dangerously_raw : Str -> Html
   dangerously_raw(value) -> HtmlRaw(value)
 
@@ -143,12 +153,17 @@ Html : [
   dangerously_element : (Str, List(Attribute), List(Html)) -> Html
   dangerously_element(name, attributes, children) -> HtmlElement(name, attributes, children)
 
+  # Builds a void element with a trusted, verbatim tag name.
+  # Attribute values are still escaped.
   dangerously_void_element : (Str, List(Attribute)) -> Html
   dangerously_void_element(name, attributes) -> HtmlVoidElement(name, attributes)
 
+  # Renders the node without adding a doctype.
   render : Html -> Str
   render(node) -> html_render(node)
 
+  # Prepends the HTML doctype to the rendered node.
+  # Does not add missing html, head, or body elements.
   render_document : Html -> Str
   render_document(node) -> "<!doctype html>".concat(html_render(node))
 

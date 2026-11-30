@@ -5,13 +5,9 @@ samples, and encoding an `Image` as a PNG file that decodes back to it
 exactly. Built on the [flate](../flate) library's zlib streams and the
 [crc](../crc) library's CRC-32.
 
-```ruby ignore
-package {
-  uses: {
-    png: "../src/png"
-  }
-}
+The snippet assumes `png` is declared in `package.uses`.
 
+```ruby ignore
 import png {Image, decode, encode, encode_with, read_info, Level}
 
 # An image is checked when it is made: its size, colour and pixels agree.
@@ -129,12 +125,6 @@ reverse, taking `-0` to `-9` and `--unfiltered`:
 $ faun run examples/topam.fn < fixtures/pngsuite/basn2c08.png > image.pam
 $ faun run examples/topng.fn -- -9 < image.pam > image.png
 ```
-
-## Using it
-
-Name the library's root in your package's `uses`, by its path from your
-package, as above. Published on its own, it would be named by the URL of
-its bundle, which `faun bundle src/png.fn` makes.
 
 ## License
 

@@ -5,13 +5,9 @@ message, answered for the whole message at once or fed in a piece at a
 time. A `Digest` is a type of its own, read as bytes or as the 64 hex
 digits `sha256sum` prints.
 
-```ruby ignore
-package {
-  uses: {
-    sha256: "../src/sha256"
-  }
-}
+The snippet assumes `sha256` is declared in `package.uses`.
 
+```ruby ignore
 import sha256 {Sha256, Digest, sha256}
 
 expect sha256("abc".to_utf8()).to_hex() == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -128,12 +124,6 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -
 [`examples/stream.fn`](examples/stream.fn) prints the same, reading its
 input 64 KiB at a time and feeding each piece to a `Sha256`, so a file
 of any size is hashed without holding it all.
-
-## Using it
-
-Name the library's root in your package's `uses`, by its path from your
-package, as above. Published on its own, it would be named by the URL of
-its bundle, which `faun bundle src/sha256.fn` makes.
 
 ## License
 

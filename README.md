@@ -65,6 +65,6 @@ support). For other hosts, choose `--target wasm32-wasi` or
 `--target mos6502-sim65`; `nix develop` includes their runners.
 
 [Language notes](notes/README.md) · [Standard library](crates/frontend/standard/README.md) ·
-[More examples](crates/frontend/examples) · [Helix highlighting](editors/tree-sitter-faun/README.md)
+[More examples](crates/frontend/examples) · [Example libraries](crates/frontend/examples/libraries) · [Helix highlighting](editors/tree-sitter-faun/README.md)
 
 [0BSD](LICENSE), except where a separate license is noted.

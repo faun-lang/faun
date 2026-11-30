@@ -1,10 +1,10 @@
 # Property-based testing: instead of asserting a function on hand-picked
 # inputs, state a law — "for all x, p(x)" — and hold it against many generated
 # ones. When a case fails, *shrinking* walks the counterexample down to a
-# smallest value that still fails: the boundary of the bug, not the random
-# noise that happened to find it.
+# smaller value that still fails. The result depends on the candidates the
+# shrinker produces and the budget; it need not be a global minimum.
 #
-# Three ingredients, all ordinary total functions:
+# Three ingredients, all supplied by the caller:
 #   a generator `Pcg32 -> (a Pcg32)` draws a value and threads the PCG state;
 #   a property  `a -> Bool` is the law under test;
 #   a shrinker  `a -> List(a)` proposes smaller candidates for a failing value.
@@ -25,8 +25,9 @@ import random {Pcg32}
 export {Verdict, gen_nat, gen_list, shrink_nat, shrink_list}
 
 Verdict(a) : [Passed, Falsified(a, a)].(
-  # Run `prop` against `trials` drawn values. The first failure is shrunk
-  # before it is reported: `Falsified(as_found smallest)`.
+  # Checks up to `trials` generated values and stops at the first failure.
+  # A failing verdict retains the original draw and the value reached by
+  # bounded shrinking. Use the same seed to repeat a run.
   forall : (Nat, Pcg32, Pcg32 -> (a, Pcg32), a -> Bool, a -> List(a)) -> Verdict(a)
   forall(0, state, gen, prop, shrink) -> Passed
   forall(Succ(rest), state, gen, prop, shrink) -> (

@@ -65,7 +65,8 @@ inflate_from(input, at) -> (
 )
 expect inflate_from([9, 1, 2, 0, 0xfd, 0xff, 'h', 'i', 7], 1) == Ok(("hi".to_utf8(), 8))
 
-# The bytes a zlib stream holds, its Adler-32 checked.
+# Decompresses a zlib stream and checks its Adler-32.
+# Returns `BadHeader` for a preset dictionary, which is not supported.
 zlib_decompress : List(U8) -> Result(List(U8), InflateError)
 zlib_decompress(input) -> (
   input is [cmf, flg, *] else return Err(Truncated)

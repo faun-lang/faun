@@ -28,7 +28,8 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   insert : (Trie(v), Str, v) -> Trie(v)
   insert(trie, key, value) -> inserted(trie, key.to_utf8(), value)
 
-  # The value under `key`.
+  # Returns the value under the exact key, or `Err(Missing)`.
+  # A stored key sharing the prefix does not count as a match.
   get : (Trie(v), Str) -> Result(v, [Missing])
   get(trie, key) -> (
     Trie({value, *}) = below(trie, key.to_utf8())?
@@ -42,7 +43,8 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
   remove : (Trie(v), Str) -> Trie(v)
   remove(trie, key) -> removed(trie, key.to_utf8())
 
-  # Every key beginning with `prefix`, with its value, in order.
+  # Lists keys beginning with `prefix` in UTF-8 byte order, with values.
+  # An empty prefix lists every key.
   with_prefix : (Trie(v), Str) -> List((Str, v))
   with_prefix(trie, prefix) -> (
     bytes = prefix.to_utf8()
@@ -57,7 +59,8 @@ Trie(v) : {value: Result(v, [Missing]), children: SortedMap(U8, Trie(v))}.(
     beginnings(trie, bytes, 0, []).reverse().map(|(length, value)| (key_of(bytes.take(length)), value))
   )
 
-  # The longest key that begins `text`, with its value.
+  # Returns the longest stored key that begins `text`, with its value.
+  # Returns `Err(Missing)` if no stored key matches, including the empty key.
   longest_prefix : (Trie(v), Str) -> Result((Str, v), [Missing])
   longest_prefix(trie, text) -> trie.prefixes(text).last().err_as(Missing)
 

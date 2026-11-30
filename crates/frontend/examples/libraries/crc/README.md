@@ -4,13 +4,9 @@ Checksums over bytes for Faun: CRC-32, as zlib, gzip, PNG and ZIP compute
 it, and Adler-32, as zlib's container ends with. Each is answered for a
 whole message at once, or folded in a piece at a time.
 
-```ruby ignore
-package {
-  uses: {
-    crc: "../src/crc"
-  }
-}
+The snippet assumes `crc` is declared in `package.uses`.
 
+```ruby ignore
 import crc {Crc32, Adler32, crc32, adler32}
 
 expect crc32("123456789".to_utf8()) == 0xcbf43926
@@ -73,12 +69,6 @@ $ printf 123456789 | faun run examples/basic.fn
 crc32 cbf43926
 adler32 091e01de
 ```
-
-## Using it
-
-Name the library's root in your package's `uses`, by its path from your
-package, as above. Published on its own, it would be named by the URL of
-its bundle, which `faun bundle src/crc.fn` makes.
 
 ## License
 

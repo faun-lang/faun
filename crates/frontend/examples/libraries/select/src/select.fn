@@ -8,10 +8,9 @@ package {}
 
 export {select, median, smallest, radix_sort, merge, dedup, inversions, is_sorted}
 
-# The element that would be at `k`, counting from nought, were the list
-# sorted: the middle element taken as the pivot, the rest parted into those
-# below it, those equal and those above, and only the part holding `k`
-# walked again. Linear on average, and a sorted list's pivots halve it.
+# Returns the element at zero-based rank `k` in sorted order.
+# Returns `Err(OutOfBounds)` if `k` is outside the list.
+# Quickselect partitions the input without sorting the whole list.
 select : (List(a), Nat) -> Result(a, [OutOfBounds]) where Ordered(a), Equatable(a)
 select(values, k) -> (
   pivot = values.get(values.len() / 2)?
@@ -22,8 +21,8 @@ select(values, k) -> (
   select(above, k - below.len() - equal.len())
 )
 
-# The middle element, the lower of the two middle ones where the length is
-# even.
+# Returns the middle element, or the lower middle for an even length.
+# Returns `Err(Empty)` if the list has no elements.
 median : List(a) -> Result(a, [Empty]) where Ordered(a), Equatable(a)
 median(values) -> select(values, (values.len() - 1) / 2).err_as(Empty)
 

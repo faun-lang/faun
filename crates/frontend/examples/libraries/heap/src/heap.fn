@@ -37,12 +37,12 @@ Heap(k, v) : List((k, v)).(
   push_all : (Heap(k, v), List((k, v))) -> Heap(k, v) where Ordered(k)
   push_all(heap, entries) -> entries.fold(heap, |grown, (key, value)| push(grown, key, value))
 
-  # The cheapest entry, without taking it off.
+  # Returns the minimum entry without removing it, or `Err(Empty)`.
   peek : Heap(k, v) -> Result((k, v), [Empty])
   peek(Heap(entries)) -> entries.first()
 
-  # The cheapest entry and the heap without it. Of entries at one key,
-  # which comes first is not said.
+  # Returns the minimum entry and the remaining heap, or `Err(Empty)`.
+  # The order of entries with equal keys is unspecified.
   pop : Heap(k, v) -> Result({key: k, value: v, rest: Heap(k, v)}, [Empty]) where Ordered(k)
   pop(Heap(entries)) -> (
     top = entries.first()?

@@ -12,9 +12,15 @@ package {}
 export {Memo}
 
 Memo(k, v) : Map(k, v).(
+  # A table with no recorded results.
   empty : Memo(k, v)
   empty = Memo(Map.empty)
 
+  # Returns the value under `key` and the table to use next.
+  # On a miss, invokes `compute` with the current table and `context`, then
+  # adds the value to the table that computation returns. On a hit it does
+  # not invoke `compute`; include everything that distinguishes results in
+  # `key`, since neither the context nor the computation is part of it.
   memoize : (Memo(k, v), k, c, (Memo(k, v), c) -> (v, Memo(k, v))) -> (v, Memo(k, v)) where Hashable(k)
   memoize(memo, key, context, compute) -> (
     Memo(entries) = memo

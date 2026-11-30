@@ -58,7 +58,7 @@ Pcg32 : U64.(
     (value, Pcg32(state * 0x5851f42d4c957f2d + 0x14057b7ef767814f))
   )
 
-  # A uniformly chosen element of `xs`, paired with the state after the draw
+  # An element chosen from `xs`, paired with the state after the draw
   # that chose it, or `Err(Empty)` when `xs` holds no element to choose. The
   # draw is one `next` reduced `mod xs.len()`, sharing the bias `shuffle`
   # documents, followed by one indexed read. No permutation stands behind
@@ -74,12 +74,12 @@ Pcg32 : U64.(
     Ok((picked, after))
   )
 
-  # Fisher–Yates: a uniform permutation of `xs`, and the generator state
+  # A Fisher–Yates permutation of `xs`, and the generator state
   # after the draws that chose it. The walk runs from the end: with `n`
-  # elements still unplaced, the last of them swaps with a uniform position
+  # elements still unplaced, the last of them swaps with a position
   # in `0..n`, and the walk continues on the `n - 1` before it. The draw is
-  # `mod n` of a 32-bit word, whose bias is below one part in eight million
-  # at any length the buffer representation supports.
+  # `mod n` of a 32-bit word. If `n` does not divide 2^32, some indices
+  # are more likely than others.
   shuffle : (Pcg32, List(a)) -> (List(a), Pcg32)
   shuffle(state, xs) -> walk(xs, xs.len(), state)
 )

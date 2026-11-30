@@ -21,6 +21,7 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
   empty : Nat -> Lru(k, v)
   empty(room) -> Lru({recent: [], room})
 
+  # Returns the number of entries currently stored.
   len : Lru(k, v) -> Nat
   len(Lru({recent, *})) -> List.len(recent)
 
@@ -28,8 +29,9 @@ Lru(k, v) : {recent: List((k, v)), room: Nat}.(
   keys : Lru(k, v) -> List(k)
   keys(Lru({recent, *})) -> recent.map(|(key, _)| key)
 
-  # The value under `key`, and the cache with that use remembered: a hit
-  # moves its entry to the front, and a miss leaves the order as it was.
+  # Returns the lookup result and the cache with that use remembered.
+  # Keep the returned cache to refresh a hit. A miss returns
+  # `Err(Missing)` and leaves the cache unchanged.
   get : (Lru(k, v), k) -> (Result(v, [Missing]), Lru(k, v)) where Equatable(k)
   get(Lru({recent, room}), key) -> (
     (found, remaining) = pluck(recent, key)
