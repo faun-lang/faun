@@ -509,10 +509,9 @@ fn declare<'a>(
                     continue;
                 }
                 if outside == barb::AS_LENGTH {
-                    let fail = *too_long.get_or_insert_with(|| out_of_room(machine));
-                    callees.push(Callee::AsLength(
-                        routines.length().high.map(|most| (most, fail)),
-                    ));
+                    let checked = handed_length(routines)
+                        .map(|most| (most, *too_long.get_or_insert_with(|| out_of_room(machine))));
+                    callees.push(Callee::AsLength(checked));
                     continue;
                 }
                 let Some(wanted) = routines.get(outside) else {
@@ -561,6 +560,19 @@ fn declare<'a>(
         });
     }
     Ok(callees)
+}
+
+/// The most a number handed on as a list's length is taken to be: the
+/// longest list the target holds, where what is worked out of one still fits
+/// a word with sixteen bits to spare, as a 47-bit length does a 64-bit word.
+/// Where a length is nearly a word, a product of one is wider than a word,
+/// worked out a word at a time, which costs more than a natural's arithmetic
+/// on the small numbers it mostly is; there a length is handed on as it is.
+fn handed_length(routines: &Routines) -> Option<u64> {
+    let word = routines.word()?;
+    let most = routines.length().high?;
+    let bits = u16::try_from(u64::BITS - most.leading_zeros()).ok()?;
+    (bits + 16 <= word).then_some(most)
 }
 
 /// The routine a program calls where it has run out of room: it leaves with
@@ -1775,6 +1787,10 @@ fn assumed(program: &barb::Program, routines: &Routines) -> barb::Assumed {
     }
     handed(program, routines, program.entry(), &mut assumed);
     assumed.length = Some(routines.length());
+    assumed.handed_length = handed_length(routines).map(|most| barb::Bounds {
+        low: 0,
+        high: Some(most),
+    });
     assumed
 }
 

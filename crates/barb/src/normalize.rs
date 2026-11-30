@@ -1423,6 +1423,13 @@ impl Rewrite<'_> {
     /// stay where they are, so nothing they evaluate is dropped.
     fn identity(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
+        // A number known before the program runs is no more than it is,
+        // handed on as a length or not.
+        if super::split::as_length(self.program, called)
+            && matches!(self.written_as(args[0]), Some(Expr::Static(_)))
+        {
+            return Some(Done(args[0]));
+        }
         if let Some(op) = self.recognised.sequences[called.index()] {
             return self.sequence_identity(op, called, args, scope).map(Done);
         }

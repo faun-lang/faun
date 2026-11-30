@@ -134,6 +134,12 @@ pub struct Assumed {
     pub fields: Vec<(CtorId, usize, Bounds)>,
     /// What any sequence's length can be, where anything says.
     pub length: Option<Bounds>,
+    /// What a number handed on as a list's length can be, where a target
+    /// says: see [`super::split::AS_LENGTH`]. A target says it only where
+    /// what is worked out of a length still fits a word with room to spare;
+    /// where a length is nearly a word, a product of one is wider than a
+    /// word, and worked out a word at a time rather than as a natural.
+    pub handed_length: Option<Bounds>,
     /// Whether a recognized float operation is answered by a machine rather
     /// than by its body. This selects native float lowering and range
     /// assumptions; semantic recognition still reads the operation.
