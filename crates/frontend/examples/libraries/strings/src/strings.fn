@@ -1,12 +1,11 @@
-# String algorithms over lists of anything comparable, and over text by its
-# characters: finding every place a pattern occurs, after Knuth, Morris
-# and Pratt, without going back over the text; the Z-array; the edit
-# distance between two sequences, Levenshtein's; and a longest common
+# String algorithms over lists of anything equatable, and UTF-8 text:
+# finding every place a pattern occurs, after Knuth, Morris
+# and Pratt; the Z-array; Levenshtein edit distance; and a longest common
 # subsequence.
 #
-# Each takes lists, so it serves bytes, characters, words or tokens alike.
-# `scalars` reads text as its characters, the Unicode scalars UTF-8
-# writes, for an edit distance counted the way a reader counts.
+# The generic algorithms take lists of bytes, scalars, words, or tokens.
+# For strings, `occurrences` returns byte offsets and `text_distance` counts
+# Unicode scalars, not grapheme clusters.
 
 package {}
 

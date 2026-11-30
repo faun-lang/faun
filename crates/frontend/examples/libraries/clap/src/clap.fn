@@ -76,6 +76,7 @@ Args : List(Str).(
   finish(Args(argv), matched) ->
     finish_match(argv, matched, rest_min(matched))
 
+  # Declares a long option by name, without the leading `--`.
   opt : (Args, Str) -> Opt
   opt(Args(argv), long) -> Opt(ArgSpec.new(argv, long))
 
@@ -89,21 +90,28 @@ Args : List(Str).(
 # is the terminal, so declaring an option reads as a sentence — named,
 # shortened, documented, parsed as, defaulted to.
 Opt : ArgSpec.(
+  # Adds a short spelling such as `"v"` for `-v`.
   short : (Opt, Str) -> Opt
   short(Opt(spec), name) -> Opt(spec.short(name))
 
+  # Uses the first letter of the long name as the short spelling.
   auto : Opt -> Opt
   auto(Opt(spec)) -> Opt(spec.auto())
 
+  # Sets the description shown in generated help.
   help : (Opt, Str) -> Opt
   help(Opt(spec), about) -> Opt(spec.help(about))
 
+  # Reads a flag without consuming a following value.
+  # Use `default(False)` if its absence should mean false.
   flag : Opt -> ParsedArg(Bool)
   flag(Opt(spec)) -> read_flag(spec)
 
+  # Reads the option value as a natural number. Non-numeric values fail.
   nat : Opt -> ParsedArg(Nat)
   nat(Opt(spec)) -> parse_custom(read_str(spec), Nat.from_str, "NAT")
 
+  # Reads the option value as text.
   str : Opt -> ParsedArg(Str)
   str(Opt(spec)) -> read_str(spec)
 
@@ -123,19 +131,21 @@ ParsedArg(a) : [
   Value(a, OptionDoc),
   Failed(Str, OptionDoc)
 ].(
+  # Requires an option to be present and valid.
   arg : ParsedArg(a) -> Match(a)
   arg(Absent(doc)) -> lost(doc, Required, missing(doc))
   arg(Value(found, doc)) -> won(doc, Required, found)
   arg(Failed(message, doc)) -> lost(doc, Required, message)
 
+  # Returns `Ok(value)` for a valid option or `Err(Missing)` for absence.
+  # An invalid supplied value still fails the outer parse.
   opt : ParsedArg(a) -> Match(Result(a, [Missing]))
   opt(Absent(doc)) -> won(doc, Optional, Err(Missing))
   opt(Value(found, doc)) -> won(doc, Optional, Ok(found))
   opt(Failed(message, doc)) -> lost(doc, Optional, message)
 
-  # The fallback is generic, and its help entry shows it — so defaulting an
-  # option obliges its type to say what the default looks like. A splice
-  # shows a string default as its text, unquoted.
+  # Uses `fallback` only when the option is absent.
+  # An invalid supplied value still fails. Generated help prints the fallback.
   default : (ParsedArg(a), a) -> Match(a) where Printable(a)
   default(Absent(doc), fallback) ->
     won(doc, Defaulted("${fallback}"), fallback)

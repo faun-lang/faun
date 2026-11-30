@@ -1,13 +1,13 @@
-# Compile small, type-checked text templates into ordinary Ori functions.
+# Compile small HTML templates into ordinary Faun functions.
 # Templates are data at build time: a shell wrapper supplies the file on stdin,
-# this library emits Ori source, and the generated function is checked together
+# this library emits Faun source, and the generated function is checked together
 # with the rest of the application.
 #
 # `{{ expression }}` turns an interpolated `Str` into escaped `Html`;
 # `{{{ expression }}}` inserts an existing `Html` value. `{% if expression %}`
 # and `{% for pattern in expression %}`
 # provide one-level conditional and list blocks. Expressions are intentionally
-# left as Ori source, so records, methods, and application types remain the
+# left as Faun source, so records, methods, and application types remain the
 # language's responsibility.
 
 package {}
@@ -88,8 +88,12 @@ TemplateListHeader : [TemplateListHeaderFound(List(U8), List(U8)), TemplateListH
 TemplateIfBody : [TemplateIfBody(List(U8), List(U8))]
 TemplateHtmlContext : [TemplateTextContext, TemplateTagContext, TemplateDoubleAttributeContext, TemplateSingleAttributeContext]
 
-# The name check is a computed condition, so a helper takes its result into its
-# head rather than an `if` in the body.
+# Generates Faun source for an HTML-producing function named `name`.
+#
+# Returns `TemplateError` for an invalid name, malformed template syntax,
+# or interpolation in an unsupported HTML context. Embedded expressions
+# and literal markup are trusted input. The Faun compiler checks the
+# generated source and its expressions in the application.
 compile_template : (Str, Str) -> Result(Str, TemplateError)
 compile_template(name, source) -> compile_template_checked(template_valid_name(name), name, source)
 

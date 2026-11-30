@@ -48,6 +48,8 @@ inclusive_picks : List(a) -> List((a, List(a)))
 inclusive_picks([]) -> []
 inclusive_picks([h, *t]) -> inclusive_picks(t).prepend((h, t.prepend(h)))
 
+# Generates selections of `length` elements. `repeats` allows reusing
+# positions; `inorder` restricts selection to input order.
 generate : (List(a), Nat, Bool, Bool) -> List(List(a))
 generate(_, Zero, _, _) -> [[]]
 generate(xs, Succ(remaining), repeats, inorder) ->
@@ -63,15 +65,21 @@ walk([(x, continue_from), *rest], remaining, repeats, inorder) ->
     .map(|selection| selection.prepend(x))
     .concat(walk(rest, remaining, repeats, inorder))
 
+# Returns ordered selections without reusing input positions.
+# Returns no selections if `length` exceeds the input length.
 permutations : (List(a), Nat) -> List(List(a))
 permutations(xs, length) -> generate(xs, length, False, False)
 
+# Returns the Cartesian power of the input, allowing each position to
+# be selected again.
 product : (List(a), Nat) -> List(List(a))
 product(xs, length) -> generate(xs, length, True, False)
 
+# Returns selections in input order without reusing positions.
 combinations : (List(a), Nat) -> List(List(a))
 combinations(xs, length) -> generate(xs, length, False, True)
 
+# Returns selections in input order, allowing a position to be reused.
 combinations_with_replacement : (List(a), Nat) -> List(List(a))
 combinations_with_replacement(xs, length) -> generate(xs, length, True, True)
 

@@ -8,15 +8,19 @@ package {}
 export {Ansi, Color, Style, Control}
 
 Ansi : [AnsiNamespace].(
-  # Render one CSI control sequence.
+  # Renders a control as an ANSI escape sequence.
+  # The terminal interprets it only when the caller writes it.
   escape : Control -> Str
   escape(control) -> ansi_csi(ansi_control_code(control))
 
-  # Prefix all styles in list order. Styles remain active until reset.
+  # Applies styles in list order before the text.
+  # No reset is appended. Add `Ansi.reset_style` after the text to stop
+  # styling later terminal output.
   style : (Str, List(Style)) -> Str
   style(text, styles) -> ansi_style(text, styles, "")
 
-  # Apply foreground and background colors, then restore terminal defaults.
+  # Applies foreground and background colors, then resets all styles.
+  # The reset restores defaults, not an earlier surrounding style.
   color : (Str, {fg: Color, bg: Color}) -> Str
   color(text, colors) -> ansi_style(
     text,

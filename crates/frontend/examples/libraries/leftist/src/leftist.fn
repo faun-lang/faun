@@ -27,7 +27,8 @@ Leftist(k, v) : [Empty, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
   len(Empty) -> 0
   len(Node(_, _, _, left, right)) -> 1 + left.len() + right.len()
 
-  # One heap of every entry of both.
+  # Combines two heaps, preserving all entries, including equal keys.
+  # Walks the two right spines and shares unchanged subtrees.
   merge : (Leftist(k, v), Leftist(k, v)) -> Leftist(k, v) where Ordered(k)
   merge(Empty, heap) -> heap
   merge(heap, Empty) -> heap
@@ -38,13 +39,13 @@ Leftist(k, v) : [Empty, Node(Nat, k, v, Leftist(k, v), Leftist(k, v))].(
   push : (Leftist(k, v), k, v) -> Leftist(k, v) where Ordered(k)
   push(heap, key, value) -> merge(heap, Node(1, key, value, Empty, Empty))
 
-  # The cheapest entry, without taking it off.
+  # Returns the minimum entry without removing it, or `Err(Empty)`.
   peek : Leftist(k, v) -> Result((k, v), [Empty])
   peek(Empty) -> Err(Empty)
   peek(Node(_, key, value, _, _)) -> Ok((key, value))
 
-  # The cheapest entry and the heap without it. Of entries at one key,
-  # which comes first is not said.
+  # Returns the minimum entry and the remaining heap, or `Err(Empty)`.
+  # The order of entries with equal keys is unspecified.
   pop : Leftist(k, v) -> Result({key: k, value: v, rest: Leftist(k, v)}, [Empty]) where Ordered(k)
   pop(Empty) -> Err(Empty)
   pop(Node(_, key, value, left, right)) -> Ok({key, value, rest: merge(left, right)})

@@ -16,6 +16,7 @@ md5_hash(message) -> Md5.empty.update(message).digest()
 
 # Incremental hashing keeps the chaining state and up to 63 pending bytes.
 Md5 : (State, List(U8), Nat).(
+  # The state before any bytes have been hashed.
   empty : Md5
   empty = (
     initial = (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476)
