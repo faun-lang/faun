@@ -1321,7 +1321,11 @@ impl Storage {
                 });
                 b.yield_(&[]);
             });
-            let out = self.through_digits(b, objects, a, c, &[]);
+            // A product's rows are the first number's digits, each a call,
+            // and a program writes a large number times a small one more
+            // often than the other way round: the second's digits are the
+            // rows, so that is a call or two of many steps.
+            let out = self.through_digits(b, objects, c, a, &[]);
             b.ret(&[out]);
         });
         f
