@@ -355,7 +355,9 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # Every run of `size` neighbours, first to last: none where the list is
   # shorter than `size`, and one empty window at each place, the end
-  # included, where `size` is nought.
+  # included, where `size` is nought. A window starts at each place from
+  # which `size` elements remain, and a natural's difference stops at
+  # nought, so a list too short has no place to start one.
   windows : (List(a), Nat) -> List(List(a))
   windows(values, size) -> List.range(values.len() + 1 - size).map(|at| values.drop(at).take(size))
   expect [1, 2, 3].windows(2) == [[1, 2], [2, 3]]

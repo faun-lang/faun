@@ -256,12 +256,8 @@ filled(Removed) -> []
 
 # An insert lands on the key's existing slot or opens a new one at the end,
 # naming it at the first free place from its own, and grows the index once
-# three quarters of it name slots.
-#
-# A position a key was found at, and a bucket a digest names, are below the
-# length of the list they index, so each `set` here answers `Ok`; its
-# fallback is empty rather than the list itself, so the list is held once
-# and a `set` writes it where it lies.
+# three quarters of it name slots. Each list is held once, so each `put`
+# writes it where it lies.
 replaced : (Result(Nat, [Missing]), U64, List(Slot(k, v)), List(U64), Nat, k, v) -> Map(k, v) where
   k.hash_into : (k, Mixer) -> Mixer
 replaced(Ok(position), seed, slots, index, size, key, value) ->
@@ -280,8 +276,9 @@ replaced(Err(_), seed, slots, index, size, key, value) -> (
 
 # Once three quarters of the index name slots, removed ones among them, the
 # index doubles and every live entry is placed again; removed slots are
-# dropped on the way, so positions are renumbered from the compacted list. Where none was removed the slots stay
-# as they are, and the index is built by walking them, counting positions.
+# dropped on the way, so positions are renumbered from the compacted list.
+# Where none was removed the slots stay as they are, and the index is built
+# by walking them, counting positions.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 resized(Map({seed, slots, index, size})) if index.len() * 3 < slots.len() * 4 -> (
   live = if slots.len() == size then slots else slots.filter(is_filled)
