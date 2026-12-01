@@ -583,7 +583,9 @@ fn exhaustion_halts_without_corrupting_the_heap() {
             [past_half(bits, 1)],
             "effects before OOM happen exactly once"
         );
-        assert_eq!(evaluation.globals.len(), 4 * word);
+        // The heap, then the two objects a product writes an immediate
+        // operand into.
+        assert_eq!(evaluation.globals.len(), 12 * word);
         assert_eq!(
             read_word(&evaluation.globals[..word]),
             u64::try_from(4 * word).unwrap()
