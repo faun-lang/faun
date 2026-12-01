@@ -966,6 +966,26 @@ impl AllocatedBuilder {
         });
     }
 
+    /// Nought below a register is the register not being nought. Where the
+    /// nought was the last thing written, for this comparison alone, a test
+    /// of the register stands where it was written, so a jump to either
+    /// lands on it, and the register it took is not needed. Answers whether
+    /// it did; the flags then say `NotEqual` where nought was below.
+    pub(crate) fn fold_nought_below(&mut self, nought: Reg, right: Reg, bits: u16) -> bool {
+        let len = self.code.insts().len();
+        if self.code.labelled_from(len) {
+            return false;
+        }
+        match self.code.insts().last() {
+            Some(&Inst::XorSelf { dst }) if dst == nought && nought != right => {
+                self.code.remove(len - 1);
+                self.alu(Alu::Test, right, right, bits);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Comparing an unsigned word to its high bit alone tests whether its sign bit is clear.
     /// The caller checks the comparison is the only use of the constant.
     /// A label on its move can enter the replacement test, but a label
@@ -1364,6 +1384,33 @@ mod tests {
             builder.finish().unwrap().instructions(),
             [Inst::MoveImmediate32 { .. }]
         ));
+    }
+
+    /// Nought below a register becomes a test of the register, the nought
+    /// written for it going, but not where a label after the nought would
+    /// skip the test or the register compared is the nought's own.
+    #[test]
+    fn nought_below_a_register_tests_the_register() {
+        let mut builder = AllocatedBuilder::default();
+        builder.xor_self(Reg::Rax);
+        assert!(builder.fold_nought_below(Reg::Rax, Reg::R15, 64));
+        builder.xor_self(Reg::Rax);
+        assert!(!builder.fold_nought_below(Reg::Rax, Reg::Rax, 64));
+        let after = builder.label();
+        builder.bind(after);
+        assert!(!builder.fold_nought_below(Reg::Rax, Reg::Rcx, 64));
+        assert_eq!(
+            builder.finish().unwrap().instructions(),
+            &[
+                Inst::Alu {
+                    op: Alu::Test,
+                    dst: Reg::R15,
+                    src: Reg::R15,
+                    bits: 64
+                },
+                Inst::XorSelf { dst: Reg::Rax },
+            ]
+        );
     }
 
     #[test]

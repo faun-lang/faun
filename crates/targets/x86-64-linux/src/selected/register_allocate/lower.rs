@@ -10,6 +10,7 @@ use crate::machine::{
 };
 use crate::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place};
 use crate::selected::{BlockId, Immediate, InstId, Opcode, Selected, Terminator, VReg};
+use barb::index::Range;
 use faun_core::ir::{DataId, Offset, Width};
 use faun_core::targets::Favour;
 use faun_regalloc::FunctionId;
@@ -184,16 +185,36 @@ impl Uses {
                 uses.definitions[result.index()].get_or_insert_with(|| InstId::at(at));
             }
         }
+        // Only what a block still holds counts: selection rewrites an
+        // instruction's or an edge's operands by appending new ones, and
+        // the old ones it leaves behind read nothing any more. Counted, a
+        // number with one reader would look shared and a condition only a
+        // branch tests would be written out as well.
+        let mut read = |range: Range| {
+            for &operand in &selected.operands[range.range()] {
+                uses.operands[operand.index()] += 1;
+            }
+        };
         for (id, block) in selected.blocks.iter_enumerated() {
             for &instruction in &selected.order[block.instructions.range()] {
                 uses.blocks[instruction.index()].get_or_insert(id);
+                read(selected.instructions[instruction].operands);
             }
-            if let Terminator::Branch { condition, .. } = block.terminator {
-                uses.branches[condition.index()] += 1;
+            match block.terminator {
+                Terminator::Jump { args, .. } => read(args),
+                Terminator::Branch {
+                    condition,
+                    then_args,
+                    else_args,
+                    ..
+                } => {
+                    uses.branches[condition.index()] += 1;
+                    read(then_args);
+                    read(else_args);
+                }
+                Terminator::Return { values, .. } => read(values),
+                Terminator::Halt => {}
             }
-        }
-        for &operand in &selected.operands {
-            uses.operands[operand.index()] += 1;
         }
         uses
     }
@@ -857,11 +878,18 @@ impl<'a> Lowering<'a> {
     fn compare(
         &mut self,
         op: Opcode,
-        left: Reg,
+        (left_value, left): (VReg, Reg),
         right: VReg,
         right_reg: Reg,
         bits: u16,
     ) -> Condition {
+        if op == Opcode::Below
+            && self.is_only_nought(left_value)
+            && self.asm.fold_nought_below(left, right_reg, bits)
+        {
+            self.forget(left);
+            return Condition::NotEqual;
+        }
         let unique = self.is_unique_constant(right);
         if unique && op == Opcode::Below && self.asm.fold_below_sign_bit(left, right_reg, bits) {
             self.forget(right_reg);
@@ -1341,8 +1369,9 @@ impl<'a> Lowering<'a> {
                     self.asm.float_compare(reg(0)?, reg(1)?, bits);
                     Condition::NotAbove
                 } else {
-                    let source = self.selected.operands[inst.operands.range()][1];
-                    self.compare(inst.opcode, reg(0)?, source, reg(1)?, bits)
+                    let operands = &self.selected.operands[inst.operands.range()];
+                    let (compared, source) = (operands[0], operands[1]);
+                    self.compare(inst.opcode, (compared, reg(0)?), source, reg(1)?, bits)
                 };
                 let result = result()?;
                 if self.is_branch_only_result(points, inst.result.expect("a compared result")) {
