@@ -177,6 +177,21 @@ fn predecessors<R: Register>(code: &Code<R>) -> Vec<Vec<BlockId>> {
     predecessors
 }
 
+/// Whether each block heads a loop: some edge the walk finds goes back to
+/// it.
+pub(super) fn loop_heads<R: Register>(code: &Code<R>) -> Vec<bool> {
+    let mut heads = vec![false; code.blocks.len()];
+    for (at, back) in walk(code).back.iter().enumerate() {
+        let targets = successors(code.blocks[BlockId::at(at)].terminator);
+        for (target, &back) in targets.iter().zip(back) {
+            if let (Some(target), true) = (target, back) {
+                heads[target.index()] = true;
+            }
+        }
+    }
+    heads
+}
+
 /// What walking depth first from each function's entry finds.
 struct Walk {
     /// For each block, which of its edges go back to a block the walk is
