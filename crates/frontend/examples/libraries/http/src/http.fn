@@ -146,7 +146,7 @@ before_spaces(_, _, end) -> end
 # Header names compare in lowercase; most come in lowercase or with only
 # their first letters raised, and a name with none raised is kept as it is.
 lowered : List(U8) -> List(U8)
-lowered(name) if name.any(|byte| byte.is_ascii_upper()) -> name.map(|byte| byte.is_ascii_upper().select(byte + 32, byte))
+lowered(name) if name.any(.is_ascii_upper()) -> name.map(|byte| byte.is_ascii_upper().select(byte + 32, byte))
 lowered(name) -> name
 
 lowercase : Str -> Str

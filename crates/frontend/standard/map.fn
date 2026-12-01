@@ -172,7 +172,7 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   grouped : (List(v), v -> k) -> Map(k, List(v)) where Hashable(k)
   grouped(values, key) -> (
     gathered = values.fold(empty, |table, value| update_or(table, key(value), [], |group| [value, *group]))
-    map_values(gathered, |group| group.reverse())
+    map_values(gathered, .reverse())
   )
   expect Map.grouped([1, 2, 3, 4, 5], |n| n % 2).to_list() == [(1, [1, 3, 5]), (0, [2, 4])]
 

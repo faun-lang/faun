@@ -78,7 +78,7 @@ Reads(a) : List((a, Input)).(
   nat(reads) -> read(reads, Input.nat)
 
   skip_byte : (Reads(a), U8) -> Result(Reads(a), ParserError)
-  skip_byte(reads, expected) -> skip(reads, |input| input.byte(expected))
+  skip_byte(reads, expected) -> skip(reads, .byte(expected))
 
   # Transforms the accumulated value in each chunk, leaving remainders alone.
   map : (Reads(a), a -> b) -> Reads(b)
@@ -99,7 +99,7 @@ Read(a) : [Read(a, Input)].(
   )
 
   skip_byte : (Read(a), U8) -> Result(Read(a), ParserError)
-  skip_byte(read, expected) -> skip(read, |input| input.byte(expected))
+  skip_byte(read, expected) -> skip(read, .byte(expected))
 )
 
 # Parses one value and requires the parser to consume the entire string.
@@ -184,7 +184,7 @@ to_nat_go([h, *t], value, seen) -> Err(NotADigit)
 
 parser_example_pair : Input -> Result(Read({left: Nat, right: Nat}), ParserError)
 parser_example_pair(input) -> (
-  Read(left, after_left) = input.nat()?.skip(|remaining| remaining.byte('x'))?
+  Read(left, after_left) = input.nat()?.skip(.byte('x'))?
   Read(right, rest) = after_left.nat()?
   Ok(Read({left, right}, rest))
 )

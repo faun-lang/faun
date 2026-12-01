@@ -52,7 +52,7 @@ Json : [
   to_str(Float(x)) if x.is_finite() -> x.to_str()
   to_str(Float(_)) -> "null"
   to_str(String(text)) -> render_string(text)
-  to_str(Array(values)) -> "[${values.map(|value| value.to_str()).join(",")}]"
+  to_str(Array(values)) -> "[${values.map(.to_str()).join(",")}]"
   to_str(Object(members)) -> "{${members.map(render_member).join(",")}}"
 
   # The tree as text for people: each element and member on a line of its
@@ -322,7 +322,7 @@ Fields : Result(List((Str, Json)), DecodeError).(
 
   # The member `name`, an array each element of which is read by `decode`.
   list : (Fields, Str, Json -> Decode(a)) -> Field(List(a))
-  list(fields, name, decode) -> field(fields, name, |value| value.array(decode))
+  list(fields, name, decode) -> field(fields, name, .array(decode))
 
   string : (Fields, Str) -> Field(Str)
   string(fields, name) -> field(fields, name, Json.string)
@@ -562,7 +562,7 @@ number_end(text) -> magnitude_end(text)
 
 magnitude_end : List(U8) -> Result({}, Stop)
 magnitude_end(['0', *rest]) -> integer_end(rest)
-magnitude_end(text is [first, *_]) if first.is_digit() -> integer_end(text.drop_while(|b| b.is_digit()))
+magnitude_end(text is [first, *_]) if first.is_digit() -> integer_end(text.drop_while(.is_digit()))
 magnitude_end(text) -> Err((InvalidNumber, text))
 
 # After the integer part: a digit here follows a leading zero, as in `01`.
@@ -578,7 +578,7 @@ fraction_end(text) -> whole(text)
 
 # What follows one digit or more.
 digits_end : List(U8) -> Result(List(U8), Stop)
-digits_end(text is [first, *_]) if first.is_digit() -> Ok(text.drop_while(|b| b.is_digit()))
+digits_end(text is [first, *_]) if first.is_digit() -> Ok(text.drop_while(.is_digit()))
 digits_end(text) -> Err((InvalidNumber, text))
 
 whole : List(U8) -> Result({}, Stop)

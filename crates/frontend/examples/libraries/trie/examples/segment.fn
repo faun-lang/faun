@@ -33,7 +33,7 @@ split_from(bytes, start, later) ->
   if Str.from_utf8(bytes.drop(start)) is Ok(rest) then (
     choices = dictionary.prefixes(rest).flat_map(|(word, _)|
       if later.get(word.len() - 1) is Ok(Ok(words)) then [[word, *words]] else [])
-    choices.sort_on(|words| words.len()).first().err_as(Unsplittable)
+    choices.sort_on(.len()).first().err_as(Unsplittable)
   ) else Err(Unsplittable)
 
 # Of splits as short, the one whose first word is shortest wins, since the

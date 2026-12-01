@@ -10,7 +10,7 @@ import std.host {Host}
 main! : Host -> []
 main!(host) -> (
   read = host.stdin.lines!()
-  words = SortedSet.of_list(read.ok_or([]).map(|line| line.trim()))
+  words = SortedSet.of_list(read.ok_or([]).map(.trim()))
   said = host.print_lines!(squares(words))
   host.exit!(0)
 )
@@ -38,7 +38,7 @@ thirds(word) -> (
 
 # The words that start with `prefix`, which a sorted set holds together.
 starting : (SortedSet(Str), Str) -> List(Str)
-starting(words, prefix) -> words.from(prefix).take_while(|word| word.starts_with(prefix))
+starting(words, prefix) -> words.from(prefix).take_while(.starts_with(prefix))
 
 expect squares(SortedSet.of_list(["abcdefghi", "defxyzjkl", "ghijklmno"])) == ["abcdefghi,defxyzjkl,ghijklmno"]
 expect squares(SortedSet.of_list(["abcdefghi", "defxyzzzz", "ghijklmno"])) == []

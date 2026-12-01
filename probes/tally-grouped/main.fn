@@ -5,7 +5,7 @@ package {}
 import std.host {Host}
 
 tallied : List(Nat) -> Map(Nat, Nat)
-tallied(keys) -> Map.grouped(keys, |key| key).map_values(|group| group.len())
+tallied(keys) -> Map.grouped(keys, |key| key).map_values(.len())
 
 main! : Host -> []
 main!(host) -> (

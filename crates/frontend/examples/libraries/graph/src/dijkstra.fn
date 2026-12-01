@@ -52,7 +52,7 @@ settling(graph, queue, settled) -> (
 Paths(e) : Settled(e).(
   # The least cost of a path to `target`.
   cost : (Paths(e), Nat) -> Result(e, [Unreachable])
-  cost(Paths(settled), target) -> settled.get(target).ok_or(Err(Unreachable)).map_ok(|step| step.cost)
+  cost(Paths(settled), target) -> settled.get(target).ok_or(Err(Unreachable)).map_ok(.cost)
 
   # The nodes of a cheapest path to `target`, from the source to `target`.
   path : (Paths(e), Nat) -> Result(List(Nat), [Unreachable])

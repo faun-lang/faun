@@ -100,7 +100,7 @@ draws : (Pcg32, List(a), Nat) -> Result(List(a), [Empty])
 draws(state, xs, 0) -> Ok([])
 draws(state, xs, Succ(rest)) -> (
   (picked, after) = state.choice(xs)?
-  draws(after, xs, rest).map_ok(|rest_drawn| rest_drawn.prepend(picked))
+  draws(after, xs, rest).map_ok(.prepend(picked))
 )
 
 random_take : (Pcg32, Nat) -> List(U32)

@@ -14,7 +14,7 @@ Edge = {from: Nat, to: Nat, weight: Nat}
 # The edges of a cheapest forest spanning `count` nodes, cheapest first.
 spanning : (Nat, List(Edge)) -> List(Edge)
 spanning(count, edges) -> (
-  (_, kept) = edges.sort_on(|edge| edge.weight).fold((UnionFind.of_count(count), []), |(forest, kept), edge| (
+  (_, kept) = edges.sort_on(.weight).fold((UnionFind.of_count(count), []), |(forest, kept), edge| (
     (joined, forest) = forest.same(edge.from, edge.to)
     if joined then (forest, kept) else (forest.union(edge.from, edge.to), [edge, *kept])
   ))
@@ -22,7 +22,7 @@ spanning(count, edges) -> (
 )
 
 total : List(Edge) -> Nat
-total(edges) -> edges.map(|edge| edge.weight).sum()
+total(edges) -> edges.map(.weight).sum()
 
 # Wikipedia's example graph, its seven nodes A to G as 0 to 6.
 example : List(Edge)

@@ -24,7 +24,7 @@ name : Nat -> Str
 name(node) -> people.get(node).ok_or(node.to_str())
 
 circles : List(List(Str))
-circles = components(friendships).map(|members| members.map(name))
+circles = components(friendships).map(.map(name))
 
 expect circles == [["Ada", "Bea", "Cy"], ["Dot", "Eli", "Fay"], ["Gus"]]
 # A friendship goes both ways: Fay befriended Dot, and Dot's circle has her.
