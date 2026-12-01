@@ -427,3 +427,77 @@ fn single_use_tied_copies_propagate_the_consumers_bank_to_loads() {
         );
     }
 }
+
+/// A value either bank could hold, made before a loop that needs both
+/// general registers and read only after it, waits in memory from the
+/// loop's head: the floating registers it could also go to are no room
+/// for what the loop makes, so it would otherwise be put out of the way
+/// inside the loop and brought back on the way round.
+#[test]
+#[expect(clippy::too_many_lines, reason = "one loop and its banks")]
+fn a_loop_short_of_one_bank_waits_out_what_it_never_reads() {
+    let mut code = code(3);
+    inst(
+        &mut code,
+        Some(0),
+        &[],
+        &[spec(RegSet(GP.0 | FP.0), Constraint::Any)],
+        RegSet::EMPTY,
+    );
+    inst(
+        &mut code,
+        Some(1),
+        &[],
+        &[spec(GP, Constraint::Any)],
+        RegSet::EMPTY,
+    );
+    block(
+        &mut code,
+        &[],
+        0,
+        2,
+        Terminator::Jump {
+            target: BlockId::at(1),
+            args: Range::EMPTY,
+        },
+    );
+    inst(
+        &mut code,
+        Some(2),
+        &[1],
+        &[spec(GP, Constraint::Any), spec(GP, Constraint::Any)],
+        RegSet::EMPTY,
+    );
+    block(
+        &mut code,
+        &[],
+        2,
+        3,
+        Terminator::Branch {
+            condition: VReg::at(2),
+            allowed: GP,
+            then_target: BlockId::at(1),
+            then_args: Range::EMPTY,
+            else_target: BlockId::at(2),
+            else_args: Range::EMPTY,
+        },
+    );
+    inst(
+        &mut code,
+        None,
+        &[0, 1],
+        &[spec(RegSet(GP.0 | FP.0), Constraint::Any); 2],
+        RegSet::EMPTY,
+    );
+    block(&mut code, &[], 3, 4, Terminator::Halt);
+    let (live, _, states) = allocate_recording(&code).unwrap();
+    let head = states.location(&live, live.blocks[1].entry, VReg::at(0));
+    assert!(
+        !matches!(head, Some(Location::Register(reg)) if GP.contains(reg)),
+        "{head:?}"
+    );
+    assert_eq!(
+        head,
+        states.location(&live, live.blocks[1].terminator, VReg::at(0))
+    );
+}
