@@ -247,6 +247,25 @@ pub(crate) enum Inst {
         base: Reg,
         displacement: i32,
     },
+    /// `[base + index + displacement] = src`: the mirror of
+    /// [`Self::LoadIndexed`].
+    StoreIndexed {
+        width: MemoryWidth,
+        src: Reg,
+        base: Reg,
+        index: Reg,
+        displacement: i32,
+    },
+    /// `[base + index + displacement] = immediate`, with or without an
+    /// index: a number stored with no register to hold it, sign-extended
+    /// to a word where a word is stored.
+    StoreImmediate {
+        width: MemoryWidth,
+        base: Reg,
+        index: Option<Reg>,
+        displacement: i32,
+        immediate: i32,
+    },
     Narrow {
         dst: Reg,
         bits: u16,
@@ -446,6 +465,21 @@ impl Inst {
             } => {
                 !base.is_xmm()
                     && (!src.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
+            }
+            Self::StoreIndexed {
+                width,
+                src,
+                base,
+                index,
+                ..
+            } => {
+                !base.is_xmm()
+                    && !index.is_xmm()
+                    && index != Reg::Rsp
+                    && (!src.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
+            }
+            Self::StoreImmediate { base, index, .. } => {
+                !base.is_xmm() && index.is_none_or(|index| !index.is_xmm() && index != Reg::Rsp)
             }
             Self::XorSelf { dst }
             | Self::Pop { dst }
@@ -673,6 +707,40 @@ impl AllocatedBuilder {
             dst,
             base,
             displacement,
+        });
+    }
+
+    pub(crate) fn store_indexed(
+        &mut self,
+        width: MemoryWidth,
+        src: Reg,
+        (base, index): (Reg, Reg),
+        displacement: i32,
+    ) {
+        self.push(Inst::StoreIndexed {
+            width,
+            src,
+            base,
+            index,
+            displacement,
+        });
+    }
+
+    /// What [`Self::fold_store_immediate`] leaves, written outright.
+    #[cfg(test)]
+    pub(crate) fn store_immediate(
+        &mut self,
+        width: MemoryWidth,
+        (base, index): (Reg, Option<Reg>),
+        displacement: i32,
+        immediate: i32,
+    ) {
+        self.push(Inst::StoreImmediate {
+            width,
+            base,
+            index,
+            displacement,
+            immediate,
         });
     }
 
@@ -1005,6 +1073,44 @@ impl AllocatedBuilder {
             dst,
             immediate,
             bits,
+        });
+        true
+    }
+
+    /// A number just written to `src` and then stored is stored itself,
+    /// where nothing jumps in between: one instruction, and no register.
+    /// Answers whether it was.
+    pub(crate) fn fold_store_immediate(
+        &mut self,
+        width: MemoryWidth,
+        src: Reg,
+        (base, index): (Reg, Option<Reg>),
+        displacement: i32,
+    ) -> bool {
+        let len = self.code.insts().len();
+        if len == 0 || self.code.labelled_from(len - 1) || src.is_xmm() {
+            return false;
+        }
+        let bits = match width {
+            MemoryWidth::Word => 64,
+            _ => 32,
+        };
+        let written = match self.code.insts().last() {
+            Some(&Inst::XorSelf { dst }) if dst == src => Some((1, 0)),
+            _ => written_constant(self.code.insts(), src, bits),
+        };
+        let Some((written, immediate)) = written else {
+            return false;
+        };
+        for at in (len - written..len).rev() {
+            self.code.remove(at);
+        }
+        self.push(Inst::StoreImmediate {
+            width,
+            base,
+            index,
+            displacement,
+            immediate,
         });
         true
     }

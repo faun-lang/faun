@@ -424,6 +424,80 @@ fn sum_then_its_operand(
     program
 }
 
+/// A store to an element of a buffer at an index adds the index itself, as
+/// a load does: `mov [base+index+8], value` and no sum held anywhere, and a
+/// number stored is stored as itself, with no register to hold it.
+#[test]
+fn a_store_at_an_index_adds_the_index_itself() {
+    use crate::machine::{Inst, MemoryWidth};
+    use faun_core::targets::Favour;
+    let program = TARGET.prepare(&stored_at_an_index()).unwrap();
+    let allocated =
+        crate::selected::select_and_allocate_favouring(&program, Favour::Speed, false).unwrap();
+    let code = allocated.instructions();
+    assert!(
+        code.iter().any(|inst| matches!(
+            inst,
+            Inst::StoreIndexed {
+                width: MemoryWidth::Word,
+                displacement: 8,
+                ..
+            }
+        )),
+        "{code:?}"
+    );
+    assert!(
+        code.iter().any(|inst| matches!(
+            inst,
+            Inst::StoreImmediate {
+                width: MemoryWidth::Byte,
+                index: Some(_),
+                immediate: 7,
+                ..
+            }
+        )),
+        "{code:?}"
+    );
+    assert_eq!(shared::status(&program), 0);
+}
+
+/// `put(buffer, at, value)` writes `value` a word past `at` bytes into
+/// `buffer`, and seven a byte past that; the program answers nought where
+/// both read back.
+fn stored_at_an_index() -> faun_core::ir::Program {
+    use faun_core::ir::{Binary, Class, Offset, Program, Relation, Width};
+    let (mut program, main) = Program::new("main");
+    let memory = program.global(&[0; 32]);
+    let put = program.declare("put", &[Class::Address, Class::Word, Class::Word], &[]);
+    program.define(put, |b, params| {
+        let base = b.convert(Class::Word, params[0]);
+        let sum = b.binary(Binary::Add, base, params[1]);
+        let address = b.convert(Class::Address, sum);
+        b.store(Width::Word, address, Offset::Bytes(8), params[2]);
+        let seven = b.constant(Class::Word, 7);
+        b.store(Width::Byte, address, Offset::Bytes(16), seven);
+        b.ret(&[]);
+    });
+    program.define(main, |b, _| {
+        let buffer = b.address_of(memory);
+        let at = b.constant(Class::Word, 4);
+        let value = b.constant(Class::Word, 0x1234_5678_9ABC);
+        b.call(put, &[buffer, at, value]);
+        let stored = b.load(Width::Word, buffer, Offset::Bytes(12));
+        let byte = b.load(Width::Byte, buffer, Offset::Bytes(20));
+        let seven = b.constant(Class::Word, 7);
+        let shifted = b.binary(Binary::Xor, byte, seven);
+        let wrong = b.binary(Binary::Xor, stored, value);
+        let either = b.binary(Binary::Or, wrong, shifted);
+        let zero = b.constant(Class::Word, 0);
+        let good = b.compare(Relation::Equal, either, zero);
+        let one = b.constant(Class::fixed(1), 1);
+        let bad = b.binary(Binary::Xor, good, one);
+        b.ret(&[bad]);
+    });
+    program
+}
+
 /// A condition kept as a number and branched on as well is branched on by
 /// the flags that set it, not tested again.
 #[test]

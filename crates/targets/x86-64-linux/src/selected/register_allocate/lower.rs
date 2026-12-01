@@ -1370,8 +1370,19 @@ impl<'a> Lowering<'a> {
                 displacement(offset)?,
             ),
             (Opcode::Store, Immediate::Memory { width, offset }) => {
-                self.asm
-                    .store(memory_width(width), reg(1)?, reg(0)?, displacement(offset)?);
+                // A third operand is an index the address is the sum of.
+                let operands = &self.selected.operands[inst.operands.range()];
+                let index = if operands.len() == 3 {
+                    Some(reg(2)?)
+                } else {
+                    None
+                };
+                self.emit_store(
+                    memory_width(width),
+                    (operands[1], reg(1)?),
+                    (reg(0)?, index),
+                    displacement(offset)?,
+                );
             }
             (
                 Opcode::LoadIncoming
@@ -1672,6 +1683,31 @@ impl<'a> Lowering<'a> {
                     32,
                 );
             }
+        }
+    }
+
+    /// `[base + index + displacement] = value`, the number itself where
+    /// `value` is one only this store reads, just written to `src`.
+    fn emit_store(
+        &mut self,
+        width: MemoryWidth,
+        (value, src): (VReg, Reg),
+        (base, index): (Reg, Option<Reg>),
+        displacement: i32,
+    ) {
+        if self.is_unique_constant(value)
+            && self
+                .asm
+                .fold_store_immediate(width, src, (base, index), displacement)
+        {
+            self.forget(src);
+            return;
+        }
+        match index {
+            Some(index) => self
+                .asm
+                .store_indexed(width, src, (base, index), displacement),
+            None => self.asm.store(width, src, base, displacement),
         }
     }
 
