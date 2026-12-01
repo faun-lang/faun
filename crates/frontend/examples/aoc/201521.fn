@@ -1,0 +1,124 @@
+# Advent of Code 2015, day 21: RPG Simulator 20XX.
+# Buy exactly one weapon, at most one armor and at most two different rings,
+# then fight the boss with 100 hit points. Every hit deals the attacker's
+# damage less the defender's armor, but always at least one, so a fight
+# needs no simulation: whoever needs fewer hits to win does, and the player
+# striking first wins a tie. The shop has 5 * 6 * 22 = 660 loadouts; try
+# them all, keeping the cheapest win and the dearest loss.
+
+package {}
+
+Item = {cost: Nat, damage: Nat, armor: Nat}
+Fighter = {hit_points: Nat, damage: Nat, armor: Nat}
+
+item : (Nat, Nat, Nat) -> Item
+item(cost, damage, armor) -> {cost, damage, armor}
+
+nothing : Item
+nothing = item(0, 0, 0)
+
+weapons : List(Item)
+weapons = [item(8, 4, 0), item(10, 5, 0), item(25, 6, 0), item(40, 7, 0), item(74, 8, 0)]
+
+armors : List(Item)
+armors = [item(13, 0, 1), item(31, 0, 2), item(53, 0, 3), item(75, 0, 4), item(102, 0, 5)]
+
+rings : List(Item)
+rings = [item(25, 1, 0), item(50, 2, 0), item(100, 3, 0), item(20, 0, 1), item(40, 0, 2), item(80, 0, 3)]
+
+combine : (Item, Item) -> Item
+combine(left, right) ->
+  {cost: left.cost + right.cost, damage: left.damage + right.damage, armor: left.armor + right.armor}
+
+# Every choice of at most `count` items, each item at most once.
+up_to : (List(Item), Nat) -> List(Item)
+up_to(_, 0) -> [nothing]
+up_to([], _) -> [nothing]
+up_to([first, *rest], Succ(fewer)) ->
+  up_to(rest, fewer).map(|others| combine(first, others)).concat(up_to(rest, Succ(fewer)))
+
+loadouts : List(Item)
+loadouts = weapons.flat_map(|weapon|
+  [nothing, *armors].flat_map(|armor|
+    up_to(rings, 2).map(|ring| combine(combine(weapon, armor), ring))))
+
+# Hits needed to bring `hit_points` to zero at `damage` a hit, rounding up.
+hits : (Nat, Nat) -> Nat
+hits(hit_points, damage) -> (hit_points + damage - 1) / damage
+
+# Nat subtraction stops at zero, and every attack deals at least one.
+strike : (Nat, Nat) -> Nat
+strike(damage, armor) -> (damage - armor).max(1)
+
+wins : (Fighter, Fighter) -> Bool
+wins(player, boss) ->
+  hits(boss.hit_points, strike(player.damage, boss.armor))
+    <= hits(player.hit_points, strike(boss.damage, player.armor))
+
+equipped : (Item, Nat) -> Fighter
+equipped(gear, hit_points) -> {hit_points, damage: gear.damage, armor: gear.armor}
+
+stat : (Str, Str) -> Result(Nat, [MalformedBoss])
+stat(line, label) if line.starts_with(label.concat(": ")) ->
+  Nat.from_str(line.drop_prefix(label.concat(": "))).err_as(MalformedBoss)
+stat(_, _) -> Err(MalformedBoss)
+
+boss : Str -> Result(Fighter, [MalformedBoss])
+boss(input) -> stats(input.trim().lines())
+
+stats : List(Str) -> Result(Fighter, [MalformedBoss])
+stats([hit_points, damage, armor]) -> Ok({
+  hit_points: stat(hit_points, "Hit Points")?,
+  damage: stat(damage, "Damage")?,
+  armor: stat(armor, "Armor")?,
+})
+stats(_) -> Err(MalformedBoss)
+
+# Every loadout's cost, kept where the fight goes the way `win` asks.
+costs : (Fighter, Bool) -> List(Nat)
+costs(opponent, win) ->
+  loadouts.filter(|gear| wins(equipped(gear, 100), opponent) == win).map(|gear| gear.cost)
+
+part1 : Str -> Result(Nat, _)
+part1(input) -> costs(boss(input)?, True).min().err_as(Unwinnable)
+
+part2 : Str -> Result(Nat, _)
+part2(input) -> costs(boss(input)?, False).max().err_as(Unlosable)
+
+app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
+app(input) -> (
+  stdin = Str.from_ascii(input.stdin)?
+  Ok({part1: part1(stdin)?, part2: part2(stdin)?})
+)
+
+# The puzzle's example: 8 hit points, 5 damage and 5 armor against a boss
+# of 12, 7 and 2. The player deals 3 a hit and takes 2, and wins with 2 left.
+expect wins({hit_points: 8, damage: 5, armor: 5}, {hit_points: 12, damage: 7, armor: 2})
+# One hit point fewer, and the boss lands the fourth blow first.
+expect !wins({hit_points: 6, damage: 5, armor: 5}, {hit_points: 12, damage: 7, armor: 2})
+
+# Ties go to the player, who strikes first; armor never stops a hit entirely.
+expect wins({hit_points: 1, damage: 1, armor: 0}, {hit_points: 1, damage: 1, armor: 0})
+expect strike(4, 9) == 1 & strike(9, 4) == 5
+expect hits(12, 3) == 4 & hits(13, 3) == 5 & hits(1, 100) == 1
+
+# One weapon, an optional armor, and up to two different rings.
+expect loadouts.len() == 660
+expect up_to(rings, 2).len() == 22
+expect loadouts.all(|gear| gear.damage >= 4)
+expect loadouts.map(|gear| gear.cost).min() == Ok(8)
+expect loadouts.map(|gear| gear.cost).max() == Ok(74 + 102 + 100 + 80)
+
+# A boss nobody loses to: the cheapest dagger wins, and no loadout loses.
+expect part1("Hit Points: 1\nDamage: 0\nArmor: 0") == Ok(8)
+expect part2("Hit Points: 1\nDamage: 0\nArmor: 0") == Err(Unlosable)
+# A boss nobody beats.
+expect part1("Hit Points: 1000\nDamage: 100\nArmor: 0") == Err(Unwinnable)
+expect part2("Hit Points: 1000\nDamage: 100\nArmor: 0") == Ok(74 + 102 + 100 + 80)
+
+expect part1("Hit Points: 104\r\nDamage: 8\r\nArmor: 1\r\n").is_ok()
+expect part1("Hit Points: 104\nDamage: 8").is_err()
+expect part1("Damage: 8\nHit Points: 104\nArmor: 1").is_err()
+expect part1("Hit Points: x\nDamage: 8\nArmor: 1").is_err()
+
+main!(host) -> host.run_stdin!(app)

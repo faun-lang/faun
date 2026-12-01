@@ -1,0 +1,215 @@
+# Advent of Code 2015, day 22: Wizard Simulator 20XX.
+# The wizard casts one spell a turn, and the boss hits back. Find the least
+# mana that wins. Each round is: the effects tick, the wizard casts, the
+# effects tick again, and the boss strikes; anyone at zero hit points after
+# any of those loses at once. Part two first takes one hit point from the
+# wizard at the start of each of their turns.
+#
+# Mana spent only grows, so search best first, as Dijkstra does: keep the
+# states yet to play in a sorted map keyed by mana spent first, always play
+# the cheapest, and the first won state taken out is the cheapest win. A
+# state is a key, so two routes to the same state are played once.
+
+package {}
+
+Spell : [Missile, Drain, Shield, Poison, Recharge]
+
+# The mana spent, then everything else that tells two fights apart: the
+# boss's hit points, the wizard's and their mana, and the turns left of
+# shield, poison and recharge.
+State = (Nat, Nat, Nat, Nat, Nat, Nat, Nat)
+Fight = {
+  spent: Nat,
+  boss: Nat,
+  hit_points: Nat,
+  mana: Nat,
+  shield: Nat,
+  poison: Nat,
+  recharge: Nat,
+}
+Rules = {damage: Nat, drain: Nat}
+
+spells : List(Spell)
+spells = [Missile, Drain, Shield, Poison, Recharge]
+
+cost : Spell -> Nat
+cost(Missile) -> 53
+cost(Drain) -> 73
+cost(Shield) -> 113
+cost(Poison) -> 173
+cost(Recharge) -> 229
+
+key : Fight -> State
+key(fight) -> (fight.spent, fight.boss, fight.hit_points, fight.mana,
+  fight.shield, fight.poison, fight.recharge)
+
+fight_of : State -> Fight
+fight_of((spent, boss, hit_points, mana, shield, poison, recharge)) ->
+  {spent, boss, hit_points, mana, shield, poison, recharge}
+
+# Hit points and timers are naturals, which stop at zero: a fighter at zero
+# is dead, and an effect at zero has worn off.
+tick : Fight -> Fight
+tick(fight) -> {
+  boss: if fight.poison > 0 then fight.boss - 3 else fight.boss,
+  mana: if fight.recharge > 0 then fight.mana + 101 else fight.mana,
+  shield: fight.shield - 1,
+  poison: fight.poison - 1,
+  recharge: fight.recharge - 1,
+  *fight
+}
+
+# A spell whose effect is still running cannot be cast again; one whose
+# effect ends this very tick can, since the tick comes first.
+castable : (Fight, Spell) -> Bool
+castable(fight, Shield) if fight.shield > 0 -> False
+castable(fight, Poison) if fight.poison > 0 -> False
+castable(fight, Recharge) if fight.recharge > 0 -> False
+castable(fight, spell) -> cost(spell) <= fight.mana
+
+cast : (Fight, Spell) -> Fight
+cast(fight, spell) -> cast_paid({spent: fight.spent + cost(spell), mana: fight.mana - cost(spell), *fight}, spell)
+
+cast_paid : (Fight, Spell) -> Fight
+cast_paid(fight, Missile) -> {boss: fight.boss - 4, *fight}
+cast_paid(fight, Drain) -> {boss: fight.boss - 2, hit_points: fight.hit_points + 2, *fight}
+cast_paid(fight, Shield) -> {shield: 6, *fight}
+cast_paid(fight, Poison) -> {poison: 6, *fight}
+cast_paid(fight, Recharge) -> {recharge: 5, *fight}
+
+strike : (Fight, Nat) -> Fight
+strike(fight, damage) -> (
+  armor = if fight.shield > 0 then 7 else 0
+  {hit_points: fight.hit_points - (damage - armor).max(1), *fight}
+)
+
+# The rest of a round after the wizard has drained and the effects have
+# ticked: cast, tick again, and take the boss's blow. A fight the boss has
+# lost by any step is answered as it stands, one the wizard lost not at all.
+Round : [Lost, Won(Fight), Going(Fight)].(
+  equals : (Round, Round) -> Bool
+)
+
+after_cast : (Fight, Spell, Rules) -> Round
+after_cast(fight, spell, rules) -> (
+  ticked = tick(cast(fight, spell))
+  if ticked.boss == 0 then Won(ticked) else survived(strike(ticked, rules.damage))
+)
+
+survived : Fight -> Round
+survived(fight) if fight.hit_points == 0 -> Lost
+survived(fight) -> Going(fight)
+
+# Every way one round can go from `fight`, wins and fights still going.
+rounds : (Fight, Rules) -> List(Fight)
+rounds(fight, rules) -> (
+  drained = {hit_points: fight.hit_points - rules.drain, *fight}
+  ticked = tick(drained)
+  if drained.hit_points == 0 then []
+  else if ticked.boss == 0 then [ticked]
+  else spells.filter(|spell| castable(ticked, spell)).flat_map(|spell| outcome(after_cast(ticked, spell, rules)))
+)
+
+outcome : Round -> List(Fight)
+outcome(Lost) -> []
+outcome(Won(fight)) -> [fight]
+outcome(Going(fight)) -> [fight]
+
+search : (SortedMap(State, {}), Rules) -> Result(Nat, [Unwinnable])
+search(queue, rules) if queue.first() is Ok((state, _)) -> (
+  fight = fight_of(state)
+  rest = queue.remove(state)
+  if fight.boss == 0 then Ok(fight.spent)
+  else search(rounds(fight, rules).fold(rest, |next, made| next.insert(key(made), {})), rules)
+)
+search(_, _) -> Err(Unwinnable)
+
+cheapest : (Fight, Rules) -> Result(Nat, [Unwinnable])
+cheapest(start, rules) -> search(SortedMap.empty.insert(key(start), {}), rules)
+
+begin : (Nat, Nat, Nat) -> Fight
+begin(hit_points, mana, boss) ->
+  {spent: 0, boss, hit_points, mana, shield: 0, poison: 0, recharge: 0}
+
+# Plays the spells given, in order, as the statement's walkthroughs do.
+play : (Fight, List(Spell), Rules) -> Round
+play(fight, [], _) -> Going(fight)
+play(fight, [spell, *rest], rules) -> (
+  ticked = tick({hit_points: fight.hit_points - rules.drain, *fight})
+  round = after_cast(ticked, spell, rules)
+  if round is Going(next) then play(next, rest, rules) else round
+)
+
+stat : (Str, Str) -> Result(Nat, [MalformedBoss])
+stat(line, label) if line.starts_with(label.concat(": ")) ->
+  Nat.from_str(line.drop_prefix(label.concat(": "))).err_as(MalformedBoss)
+stat(_, _) -> Err(MalformedBoss)
+
+boss : Str -> Result({hit_points: Nat, damage: Nat}, [MalformedBoss])
+boss(input) -> stats(input.trim().lines())
+
+stats : List(Str) -> Result({hit_points: Nat, damage: Nat}, [MalformedBoss])
+stats([hit_points, damage]) -> Ok({hit_points: stat(hit_points, "Hit Points")?, damage: stat(damage, "Damage")?})
+stats(_) -> Err(MalformedBoss)
+
+solve : (Str, Nat) -> Result(Nat, _)
+solve(input, drain) -> (
+  opponent = boss(input)?
+  cheapest(begin(50, 500, opponent.hit_points), {damage: opponent.damage, drain})
+)
+
+part1 : Str -> Result(Nat, _)
+part1(input) -> solve(input, 0)
+
+part2 : Str -> Result(Nat, _)
+part2(input) -> solve(input, 1)
+
+app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
+app(input) -> (
+  stdin = Str.from_ascii(input.stdin)?
+  Ok({part1: part1(stdin)?, part2: part2(stdin)?})
+)
+
+easy : Rules
+easy = {damage: 8, drain: 0}
+
+# The statement's first fight: 10 hit points and 250 mana against a boss of
+# 13 and 8. Poison, then a missile, and the poison finishes the boss on its
+# own turn, with the wizard at 2 hit points and 24 mana.
+expect play(begin(10, 250, 13), [Poison, Missile], easy)
+  == Won({spent: 226, boss: 0, hit_points: 2, mana: 24, shield: 0, poison: 3, recharge: 0})
+expect cheapest(begin(10, 250, 13), easy) == Ok(226)
+
+# The second: a boss of 14. Recharge, shield, drain, poison and a missile;
+# the wizard ends at 1 hit point, with 114 mana left of what recharge gave.
+expect play(begin(10, 250, 14), [Recharge, Shield, Drain, Poison, Missile], easy)
+  == Won({spent: 641, boss: 0, hit_points: 1, mana: 114, shield: 0, poison: 3, recharge: 0})
+expect (
+  won = cheapest(begin(10, 250, 14), easy)
+  won.is_ok() & won.ok_or(0) <= 641
+)
+
+# Midway through the second fight, as the statement shows it: after
+# recharge and shield and the boss's second blow, the wizard has 1 hit
+# point and 211 mana, the shield turning 8 damage into 1.
+expect play(begin(10, 250, 14), [Recharge, Shield], easy)
+  == Going({spent: 342, boss: 14, hit_points: 1, mana: 211, shield: 5, poison: 0, recharge: 2})
+
+# Armor never cuts a blow below one, and an effect can be recast on the
+# turn it wears off, as its tick comes before the cast.
+expect strike({shield: 6, *begin(10, 0, 1)}, 3).hit_points == 9
+expect castable({shield: 1, *begin(10, 500, 1)}, Shield) == False
+expect castable(tick({shield: 1, *begin(10, 500, 1)}), Shield) == True
+expect castable(begin(10, 52, 1), Missile) == False
+
+# Part two's drain kills a wizard at one hit point before they can act.
+expect cheapest(begin(1, 500, 1), {damage: 1, drain: 1}) == Err(Unwinnable)
+expect cheapest(begin(1, 500, 1), {damage: 1, drain: 0}) == Ok(53)
+expect cheapest(begin(10, 52, 4), easy) == Err(Unwinnable)
+
+expect part1("Hit Points: 13\nDamage: 8\n") == Ok(53 * 4)
+expect part1("Hit Points: 13\r\nDamage: 8\r\n").is_ok()
+expect part1("Hit Points: 13").is_err()
+expect part1("Damage: 8\nHit Points: 13").is_err()
+
+main!(host) -> host.run_stdin!(app)

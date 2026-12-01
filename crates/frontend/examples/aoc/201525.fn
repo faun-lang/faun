@@ -1,0 +1,98 @@
+# Advent of Code 2015, day 25: Let It Snow.
+# The manual's codes fill the grid one diagonal at a time, from its bottom
+# left to its top right, each the last times 252533 modulo 33554393. A cell
+# at row r and column c lies on diagonal d = r + c - 1, after the
+# d(d - 1)/2 cells of every shorter one, and is the c-th of its own, so it
+# is code number d(d - 1)/2 + c. Rather than walk the eighteen million codes
+# before it, raise the multiplier to that power by repeated squaring.
+
+package {}
+
+first_code : Nat
+first_code = 20151125
+
+multiplier : Nat
+multiplier = 252533
+
+modulus : Nat
+modulus = 33554393
+
+# How many codes come before the one at `row` and `column`, both from one.
+position : (Nat, Nat) -> Nat
+position(row, column) -> (
+  diagonal = row + column - 1
+  diagonal * (diagonal - 1) / 2 + column - 1
+)
+
+# Square-and-multiply, reducing after every product so nothing outgrows the
+# square of the modulus.
+power_mod : (Nat, Nat, Nat) -> Nat
+power_mod(_, 0, _) -> 1
+power_mod(base, exponent, divisor) -> (
+  half = power_mod(base * base % divisor, exponent / 2, divisor)
+  odd(exponent, base, half, divisor)
+)
+
+odd : (Nat, Nat, Nat, Nat) -> Nat
+odd(exponent, base, half, divisor) if exponent % 2 == 1 -> half * base % divisor
+odd(_, _, half, _) -> half
+
+code : (Nat, Nat) -> Nat
+code(row, column) ->
+  first_code * power_mod(multiplier, position(row, column), modulus) % modulus
+
+# The machine's message names the cell in its last two numbers: "...  Enter
+# the code at row 2981, column 3075." Read the number after each word.
+coordinate : (List(Str), Str) -> Result(Nat, [MissingCoordinate, MalformedCoordinate])
+coordinate([word, number, *_], label) if word == label -> (
+  value = Nat.from_str(number.drop_suffix(",").drop_suffix(".")).err_as(MalformedCoordinate)?
+  positive(value)
+)
+coordinate([_, *rest], label) -> coordinate(rest, label)
+coordinate([], _) -> Err(MissingCoordinate)
+
+# The grid is numbered from one; a zero names no cell.
+positive : Nat -> Result(Nat, [MissingCoordinate, MalformedCoordinate])
+positive(0) -> Err(MalformedCoordinate)
+positive(value) -> Ok(value)
+
+part1 : Str -> Result(Nat, _)
+part1(input) -> (
+  words = input.trim().split(" ")
+  Ok(code(coordinate(words, "row")?, coordinate(words, "column")?))
+)
+
+# Day 25 has one puzzle: the second star is having the other forty-nine.
+app : {stdin: List(U8), *} -> Result({part1: Nat}, _)
+app(input) -> Ok({part1: part1(Str.from_ascii(input.stdin)?)?})
+
+# The manual's corner of the grid, rows one through six, read row by row.
+expect List.range(6).map(|row| List.range(6).map(|column| code(row + 1, column + 1))) == [
+  [20151125, 18749137, 17289845, 30943339, 10071777, 33511524],
+  [31916031, 21629792, 16929656, 7726640, 15514188, 4041754],
+  [16080970, 8057251, 1601130, 7981243, 11661866, 16474243],
+  [24592653, 32451966, 21345942, 9380097, 10600672, 31527494],
+  [77061, 17552253, 28094349, 6899651, 9250759, 31663883],
+  [33071741, 6796745, 25397450, 24659492, 1534922, 27995004],
+]
+
+# The fill order: the 12th code is at row 4, column 2, the 15th at row 1,
+# column 5, and the second directly below the first.
+expect position(4, 2) == 11
+expect position(1, 5) == 14
+expect position(2, 1) == 1
+
+# Squaring agrees with multiplying one step at a time.
+expect power_mod(multiplier, 20, modulus)
+  == 20.times(1, |value| value * multiplier % modulus)
+
+expect part1("Enter the code at row 2, column 1.") == Ok(31916031)
+expect part1("To continue, please consult the code grid in the manual.  Enter the code at row 6, column 6.\n")
+  == Ok(27995004)
+expect part1("Enter the code at column 5, row 1.") == Ok(10071777)
+expect part1("Enter the code at row 2.").is_err()
+expect part1("Enter the code at row two, column 1.").is_err()
+expect part1("Enter the code at row 0, column 1.").is_err()
+expect part1("").is_err()
+
+main!(host) -> host.run_stdin!(app)

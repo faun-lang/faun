@@ -1,0 +1,100 @@
+# Advent of Code 2015, day 20: Infinite Elves and Infinite Houses.
+# Elf e visits houses e, 2e, 3e, ... leaving 10e presents at each, so house
+# n receives ten times the sum of n's divisors. Find the lowest house with
+# at least the puzzle's number. House n always gets 10n from elf n itself,
+# so no answer lies past target / 10: sieve that many houses, every elf
+# adding to its own multiples, and look for the first that reaches the
+# target. In part two each elf leaves 11 a house and stops after fifty.
+#
+# The houses are one list, threaded through every delivery and held by
+# nothing else, so each `update` writes its element where it lies: the
+# sieve's n ln n deliveries each cost constant time.
+
+package {}
+
+Route = {presents: Nat, stops: Nat}
+
+# Elf `elf` delivers to `house`, then every `elf` houses after it, until
+# `stops` deliveries are made or the street ends.
+deliver : (List(Nat), Nat, Nat, Nat, Nat) -> List(Nat)
+deliver(houses, _, _, _, 0) -> houses
+deliver(houses, house, _, _, _) if house >= houses.len() -> houses
+deliver(houses, house, elf, gift, Succ(stops)) ->
+  deliver(houses.update(house, |presents| presents + gift), house + elf, elf, gift, stops)
+
+# Every elf from `elf` up, each starting at its own house. Index zero is a
+# house nobody visits, so house n is element n.
+elves : (List(Nat), Nat, Route) -> List(Nat)
+elves(houses, elf, _) if elf >= houses.len() -> houses
+elves(houses, elf, route) ->
+  elves(deliver(houses, elf, elf, elf * route.presents, route.stops), elf + 1, route)
+
+street : (Nat, Route) -> List(Nat)
+street(houses, route) -> elves(List.repeat(0, houses + 1), 1, route)
+
+# The lowest house whose presents reach `target`. House ceil(target / p) is
+# one: its own elf leaves it p times its number. Elves stopping early
+# never reach houses after it, so it bounds part two's street as well.
+lowest : (Nat, Route) -> Nat
+lowest(target, route) -> (
+  last = ((target + route.presents - 1) / route.presents).max(1)
+  street(last, route).drop(1).find_index(|presents| presents >= target).ok_or(last - 1) + 1
+)
+
+# Part one's elves never stop: more stops than any street has houses.
+endless : Route
+endless = {presents: 10, stops: 2.pow(64)}
+
+lazy : Route
+lazy = {presents: 11, stops: 50}
+
+target : Str -> Result(Nat, [MalformedTarget])
+target(input) -> Nat.from_str(input.trim()).err_as(MalformedTarget)
+
+part1 : Str -> Result(Nat, _)
+part1(input) -> Ok(lowest(target(input)?, endless))
+
+part2 : Str -> Result(Nat, _)
+part2(input) -> Ok(lowest(target(input)?, lazy))
+
+app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
+app(input) -> (
+  stdin = Str.from_ascii(input.stdin)?
+  Ok({part1: part1(stdin)?, part2: part2(stdin)?})
+)
+
+# The puzzle's first nine houses.
+expect street(9, endless).drop(1) == [10, 30, 40, 70, 60, 120, 80, 150, 130]
+
+# The lowest house reaching each of those totals, and totals between them.
+expect part1("10") == Ok(1)
+expect part1("70") == Ok(4)
+expect part1("120") == Ok(6)
+expect part1("130") == Ok(8)
+expect part1("150") == Ok(8)
+expect part1("1\n") == Ok(1)
+expect part1("0") == Ok(1)
+
+# Part two: 11 a house, and an elf gives up after fifty houses. House 51 is
+# elf one's first skip; house 100 is the hundredth no elf one reaches.
+expect street(9, lazy).drop(1) == [11, 33, 44, 77, 66, 132, 88, 165, 143]
+expect street(51, lazy).get(50) == Ok(11 * (1 + 2 + 5 + 10 + 25 + 50))
+expect street(51, lazy).get(51) == Ok(11 * (3 + 17 + 51))
+expect street(51, endless).get(51) == Ok(10 * (1 + 3 + 17 + 51))
+expect part2("11") == Ok(1)
+expect part2("77") == Ok(4)
+
+# Divisor sums agree with a direct count, house by house, to two hundred.
+expect (
+  sums = street(200, endless)
+  List.range(200).all(|n| sums.get(n + 1)
+    == Ok(10 * List.range(n + 1).filter(|d| (n + 1) % (d + 1) == 0).map(|d| d + 1).sum()))
+)
+# 180 is the first house whose divisors sum to 500 or more, at 546.
+expect part1("5000") == Ok(180)
+
+expect part1("").is_err()
+expect part1("ten").is_err()
+expect part1("-10").is_err()
+
+main!(host) -> host.run_stdin!(app)
