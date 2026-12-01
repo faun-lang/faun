@@ -93,3 +93,37 @@ fn a_natural_every_break_makes_from_a_byte_is_left_with_as_one() {
     assert_eq!(left(&held), [Class::fixed(8)]);
     assert_eq!(returned(&held, held.entry()), [9u8.into()]);
 }
+
+/// The lesser of a word made a natural and a natural of any size, as a
+/// list's length and a count taken from it are: answered as the word,
+/// which it is no more than, and the natural read back from it.
+fn least() -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let five = b.constant(Class::Word, 5);
+        let length = b.convert(Class::Natural, five);
+        let max = b.constant(Class::Natural, u64::MAX);
+        let count = b.binary(super::Binary::Add, max, max);
+        let less = b.compare(Relation::Less, length, count);
+        let answer = b.if_(
+            less,
+            &[Class::Natural],
+            |b| b.yield_(&[length]),
+            |b| b.yield_(&[count]),
+        );
+        let back = b.convert(Class::Word, answer[0]);
+        b.ret(&[back]);
+    });
+    p
+}
+
+#[test]
+fn the_lesser_of_a_word_and_a_natural_is_answered_as_a_word() {
+    let source = least();
+    validate(&source).unwrap();
+    assert_eq!(answered(&source), [Class::Natural]);
+    let held = narrow(&source);
+    validate(&held).unwrap();
+    assert_eq!(answered(&held), [Class::Word]);
+    assert_eq!(returned(&held, held.entry()), [5u8.into()]);
+}
