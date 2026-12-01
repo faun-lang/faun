@@ -64,8 +64,20 @@ const DESCRIPTOR: i32 = 6;
 const ELEMENTS: u64 = 7;
 
 /// The fewest elements a buffer grows to, so that one begun empty is not
-/// copied at two elements, then four, then eight.
+/// copied at two elements, then four, then eight: as many as
+/// [`MINIMUM_BYTES`] holds, from one to this many.
 const MINIMUM_CAPACITY: u64 = 8;
+
+/// The room a buffer grows to at least, in bytes of elements: eight of
+/// three words or narrower, and fewer of a wider element, so a list of a
+/// few wide elements, as a request's headers are, is not a block larger
+/// than any the heap keeps a list of free ones for.
+const MINIMUM_BYTES: u64 = 192;
+
+/// The fewest elements of `size` bytes a buffer grows to.
+fn minimum_capacity(size: u64) -> u64 {
+    (MINIMUM_BYTES / size.max(1)).clamp(1, MINIMUM_CAPACITY)
+}
 
 /// The most leaves holding claims an element replaced in place may have
 /// for what they held to be given up where it is written, rather than by
@@ -1102,7 +1114,7 @@ impl Runtime {
         let (stride, descriptor) = static_layout(b, element, description);
         let two = number(b, 2);
         let doubled = b.binary(Binary::Mul, total, two);
-        let least = number(b, MINIMUM_CAPACITY);
+        let least = number(b, minimum_capacity(element.size));
         let capacity = greater(b, doubled, least);
         let word_bytes = u64::from(self.word_bits() / 8);
         let bytes = buffer_bytes(b, capacity, stride, word_bytes);
