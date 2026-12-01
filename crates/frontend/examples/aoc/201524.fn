@@ -1,0 +1,124 @@
+# Advent of Code 2015, day 24: It Hangs in the Balance.
+# Split the packages into three groups of equal weight (four in part two).
+# The first group must hold as few packages as possible, and among those
+# the least quantum entanglement, the product of its weights; the others
+# need only exist.
+#
+# So try first groups by size, smallest first: every choice of k packages
+# weighing one group's share, the cheapest product first, and take the
+# first whose leftovers split into the remaining groups. Packages are kept
+# heaviest first, which lets a choice give up as soon as even its k
+# heaviest remaining packages cannot make up the weight still wanted.
+
+package {}
+
+weights : Str -> Result(List(Nat), [MalformedWeight])
+weights(input) ->
+  input.trim().lines().try_map(|line| Nat.from_str(line).err_as(MalformedWeight))
+
+# Every choice of exactly `count` packages from `packages` (heaviest first)
+# weighing exactly `wanted`, each as the packages it takes.
+choices : (List(Nat), Nat, Nat) -> List(List(Nat))
+choices(_, 0, 0) -> [[]]
+choices(_, 0, _) -> []
+choices([], _, _) -> []
+choices([heaviest, *_], count, wanted) if heaviest * count < wanted -> []
+choices([parcel, *rest], Succ(fewer), wanted) if parcel > wanted -> choices(rest, Succ(fewer), wanted)
+choices([parcel, *rest], Succ(fewer), wanted) ->
+  choices(rest, fewer, wanted - parcel).map(|taken| [parcel, *taken])
+    .concat(choices(rest, Succ(fewer), wanted))
+
+# Whether `packages` split into `groups` groups each weighing `goal`, given
+# that together they weigh `groups * goal`: one group is then the rest.
+splits : (List(Nat), Nat, Nat) -> Bool
+splits(_, groups, _) if groups <= 1 -> True
+splits(packages, groups, goal) -> filling(packages, goal, [], groups, goal)
+
+# Fill one group to `wanted` from `packages`, setting aside in `left` those
+# it passes over; once full, the left and untried packages must split into
+# the groups that remain.
+filling : (List(Nat), Nat, List(Nat), Nat, Nat) -> Bool
+filling(packages, 0, left, groups, goal) -> splits(left.concat(packages), groups - 1, goal)
+filling([], _, _, _, _) -> False
+filling([parcel, *rest], wanted, left, groups, goal) ->
+  (parcel <= wanted & filling(rest, wanted - parcel, left, groups, goal))
+    | filling(rest, wanted, [parcel, *left], groups, goal)
+
+# The packages of `all` not in `taken`; both heaviest first, and weights
+# are distinct in the puzzle, but a repeated one is removed once per take.
+without : (List(Nat), List(Nat)) -> List(Nat)
+without(all, []) -> all
+without([], _) -> []
+without([parcel, *rest], [taken, *others]) if parcel == taken -> without(rest, others)
+without([parcel, *rest], taken) -> [parcel, *without(rest, taken)]
+
+entanglement : List(Nat) -> Nat
+entanglement(group) -> group.fold(1, |product, weight| product * weight)
+
+# The least entanglement of a smallest first group, trying sizes from one.
+balance : (List(Nat), Nat) -> Result(Nat, [Unbalanced])
+balance(packages, groups) -> (
+  total = packages.sum()
+  heaviest = packages.sort().reverse()
+  if groups == 0 | total % groups != 0 then Err(Unbalanced)
+  else sized(heaviest, groups, total / groups, 1)
+)
+
+sized : (List(Nat), Nat, Nat, Nat) -> Result(Nat, [Unbalanced])
+sized(packages, _, _, count) if count > packages.len() -> Err(Unbalanced)
+sized(packages, groups, goal, count) -> (
+  firsts = choices(packages, count, goal).sort_on(entanglement)
+  found = firsts.find(|group| splits(without(packages, group), groups - 1, goal))
+  if found is Ok(group) then Ok(entanglement(group)) else sized(packages, groups, goal, count + 1)
+)
+
+part1 : Str -> Result(Nat, _)
+part1(input) -> balance(weights(input)?, 3)
+
+part2 : Str -> Result(Nat, _)
+part2(input) -> balance(weights(input)?, 4)
+
+app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
+app(input) -> (
+  packages = weights(Str.from_ascii(input.stdin)?)?
+  Ok({part1: balance(packages, 3)?, part2: balance(packages, 4)?})
+)
+
+# The puzzle's packages: 11 and 9 in front, with entanglement 99; in four
+# groups of 15, 11 and 4, with 44.
+example : Str
+example = "1\n2\n3\n4\n5\n7\n8\n9\n10\n11\n"
+
+expect part1(example) == Ok(99)
+expect part2(example) == Ok(44)
+
+# Of the two-package groups weighing 20, only 11 and 9 exist; 10 and 10
+# would need one package twice.
+expect choices([11, 10, 9, 8, 7, 5, 4, 3, 2, 1], 2, 20) == [[11, 9]]
+expect choices([11, 10, 9, 8, 7, 5, 4, 3, 2, 1], 3, 20).len() == 9
+expect choices([3, 2, 1], 0, 0) == [[]]
+expect choices([3, 2, 1], 4, 6) == []
+
+# The fewest packages wins over a smaller product: 1 + 2 + 3 has
+# entanglement 6, but the single 6 is fewer packages.
+expect part1("1\n2\n3\n6\n3\n3") == Ok(6)
+# Among equally small groups, the least product.
+expect part1("1\n5\n2\n4\n3\n3") == Ok(5)
+# A first group is only good when the rest still split: 9 + 9 + 4 + 5 + 2
+# + 7 weighs 36, and 7 + 5 is the only way to make 12, leaving nothing
+# else that does.
+expect splits([7, 5, 3, 2, 1], 2, 9) == True
+expect splits([7, 5, 3, 3], 2, 9) == False
+expect part1("9\n9\n4\n5\n2\n7") == Err(Unbalanced)
+expect part1("10\n1\n1\n4\n4") == Err(Unbalanced)
+
+# Weights that cannot be shared equally.
+expect part1("1\n2") == Err(Unbalanced)
+expect part2("1\n2\n3") == Err(Unbalanced)
+expect part1("3\n3\n3") == Ok(3)
+
+expect part1("3\r\n3\r\n3\r\n") == Ok(3)
+expect part1("1\nx").is_err()
+expect part1("").is_err()
+
+main!(host) -> host.run_stdin!(app)
