@@ -1116,6 +1116,16 @@ mod tests {
         );
     }
 
+    /// A sum of `r13` and another register stands with the other as its
+    /// base, which takes no displacement of nought: `lea (%r12,%r13,1),%rax`.
+    #[test]
+    fn a_sum_of_r13_and_another_register_takes_no_displacement() {
+        assert_eq!(
+            encoded(|a| a.add3(Reg::Rax, Reg::R13, Some(Reg::R12), 0)),
+            [0x4B, 0x8D, 0x04, 0x2C]
+        );
+    }
+
     /// A load adding its index: `movzbq 0x38(%rax,%r10,1),%rax`, `mov
     /// 0x38(%rdi,%r10,1),%rdx`, and a base of `r13`, which has no form
     /// without a displacement.

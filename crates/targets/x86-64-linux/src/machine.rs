@@ -827,16 +827,9 @@ impl AllocatedBuilder {
     /// `dst` times what was just written into `src` as a constant, taking
     /// the constant back into the instruction. Answers whether it could.
     pub(crate) fn fold_multiply_immediate(&mut self, dst: Reg, src: Reg, bits: u16) -> bool {
-        let len = self.code.insts().len();
-        if self.code.labelled_from(len.saturating_sub(1)) {
-            return false;
-        }
-        let Some((written, immediate)) = written_constant(self.code.insts(), src, bits) else {
+        let Some(immediate) = self.take_back_constant(src, bits) else {
             return false;
         };
-        for at in (len - written..len).rev() {
-            self.code.remove(at);
-        }
         self.push(match immediate {
             3 | 5 | 9 => Inst::Scale {
                 dst,
@@ -1027,6 +1020,19 @@ impl AllocatedBuilder {
                 index: Some(base),
                 plus,
             });
+        } else if let Some(other) = index
+            && plus == 0
+            && base.low() == 5
+            && other.low() != 5
+        {
+            // `rbp` or `r13` as a base takes a displacement, even of
+            // nought: the other register as the base takes none.
+            self.push(Inst::Add3 {
+                dst,
+                base: other,
+                index: Some(base),
+                plus,
+            });
         } else {
             self.push(Inst::Add3 {
                 dst,
@@ -1156,16 +1162,15 @@ impl AllocatedBuilder {
             MemoryWidth::Word => 64,
             _ => 32,
         };
-        let written = match self.code.insts().last() {
-            Some(&Inst::XorSelf { dst }) if dst == src => Some((1, 0)),
-            _ => written_constant(self.code.insts(), src, bits),
-        };
-        let Some((written, immediate)) = written else {
+        let immediate = if matches!(self.code.insts().last(), Some(&Inst::XorSelf { dst }) if dst == src)
+        {
+            self.code.remove(len - 1);
+            0
+        } else if let Some(immediate) = self.take_back_constant(src, bits) {
+            immediate
+        } else {
             return false;
         };
-        for at in (len - written..len).rev() {
-            self.code.remove(at);
-        }
         self.push(Inst::StoreImmediate {
             width,
             base,
