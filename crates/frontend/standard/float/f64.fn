@@ -45,10 +45,14 @@ F64 : U64.(
   expect (-1.5).abs() == 1.5
   expect (-0.0).abs() == 0.0
 
-  # `x` with the sign bit of `y`, on any patterns.
+  # `x` with the sign of `y`. A NaN donor is treated as positive;
+  # a negative zero donor keeps its negative sign.
   copy_sign : (F64, F64) -> F64
-  copy_sign(F64(x), F64(y)) -> F64(x.and(0x7fffffffffffffff).or(y.and(0x8000000000000000)))
+  copy_sign(F64(x), y) -> F64(x.and(0x7fffffffffffffff).or(y.sign_bit().select(0x8000000000000000, 0)))
   expect 1.5.copy_sign(-0.0) == -1.5
+  expect F64.copy_sign(-1.5, F64.nan) == 1.5
+  expect F64.copy_sign(1.5, F64.of_bits(0xfff8000000000001)) == 1.5
+  expect F64.copy_sign(1.5, F64.nan.neg()) == 1.5
 
   # The NaN. Every invalid operation answers it, and every NaN pattern reads
   # as it.

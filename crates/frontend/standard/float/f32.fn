@@ -45,10 +45,14 @@ F32 : U32.(
   expect F32.abs(-1.5) == 1.5
   expect F32.abs(-0.0) == 0.0
 
-  # `x` with the sign bit of `y`, on any patterns.
+  # `x` with the sign of `y`. A NaN donor is treated as positive;
+  # a negative zero donor keeps its negative sign.
   copy_sign : (F32, F32) -> F32
-  copy_sign(F32(x), F32(y)) -> F32(x.and(0x7fffffff).or(y.and(0x80000000)))
+  copy_sign(F32(x), y) -> F32(x.and(0x7fffffff).or(y.sign_bit().select(0x80000000, 0)))
   expect F32.copy_sign(1.5, -0.0) == -1.5
+  expect F32.copy_sign(-1.5, F32.nan) == 1.5
+  expect F32.copy_sign(1.5, F32.of_bits(0xffc00001)) == 1.5
+  expect F32.copy_sign(1.5, F32.nan.neg()) == 1.5
 
   # The NaN. Every invalid operation answers it, and every NaN pattern reads
   # as it.
