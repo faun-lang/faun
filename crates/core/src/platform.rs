@@ -604,6 +604,14 @@ impl Routines {
         self.counts
     }
 
+    /// What a machine word holds: any number of its width, which is what a
+    /// routine answers beside the bytes it fills, a count or `-errno` far
+    /// above any count.
+    #[must_use]
+    pub fn word_bounds(&self) -> barb::Bounds {
+        held_bounds(self.word.map_or(Class::Word, Class::fixed))
+    }
+
     /// What a sequence's length can be. A sequence is held in memory, and
     /// how many elements it has is a word, so no more than a word holds;
     /// and its buffer's header takes memory too, so fewer than that: one
