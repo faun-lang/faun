@@ -159,7 +159,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("hello world", [179, 61, 141]),
     ("a call", [141, 78, 113]),
     ("recursion", [305, 263, 141]),
-    ("values across a call", [240, 390, 168]),
+    ("values across a call", [234, 390, 168]),
     ("a global", [224, 142, 148]),
     ("a computed length", [202, 226, 168]),
     ("eight bits", [133, 49, 104]),
@@ -173,10 +173,10 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("double", [128, 17, 96]),
     ("leave", [128, 17, 96]),
     ("bool", [161, 81, 196]),
-    ("nat", [237, 175, 317]),
+    ("nat", [228, 175, 317]),
     ("width", [152, 52, 182]),
-    ("argc", [166, 60, 195]),
-    ("expressions", [161, 56, 189]),
+    ("argc", [163, 60, 195]),
+    ("expressions", [158, 56, 189]),
     ("hello", [227, 204, 254]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.

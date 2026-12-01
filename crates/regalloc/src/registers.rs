@@ -1354,6 +1354,15 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
                 self.put_in_register(value, reg, &protected)?;
                 reg
+            } else if spec.constraint == Constraint::Tied(0)
+                && let Some(reg) = self.copy_for_result(
+                    value,
+                    inst.result,
+                    points.late,
+                    RegSet(reserved | !allowed.0),
+                )
+            {
+                reg
             } else {
                 self.put_in_some_register(value, &protected, RegSet(reserved | !allowed.0))?
             };
@@ -1537,6 +1546,33 @@ impl<'a, R: Register> Allocator<'a, R> {
                     Location::Spill(_) => None,
                 }
             })
+    }
+
+    /// A free register to take a copy of `value` into, for an instruction
+    /// that overwrites it with `result` while `value` lives on past it in a
+    /// register. The copy is overwritten and `value` stays where it is:
+    /// put out of the way for the result instead, a value going round a
+    /// loop would be moved out and back each time round. Where the result
+    /// is wanted in the very register `value` holds, it takes that one.
+    fn copy_for_result(
+        &self,
+        value: VReg,
+        result: Option<VReg>,
+        late: Point,
+        reserved: RegSet,
+    ) -> Option<R> {
+        let result = result?;
+        let Some(Location::Register(held)) = self.placement.get(value) else {
+            return None;
+        };
+        let wanted = self.preferred[result.index()].or_else(|| self.awaited(result));
+        if wanted == Some(held) || !self.liveness.live(late).contains(value) {
+            return None;
+        }
+        let reserved = RegSet(reserved.0 | self.busy.0);
+        wanted
+            .filter(|&reg| !reserved.contains(reg) && self.register_occupant(reg).is_none())
+            .or_else(|| self.free_register_for(result, reserved))
     }
 
     /// How far from where allocation is `value` is next read.
@@ -3002,5 +3038,30 @@ mod tests {
             states.location(&liveness, head, VReg::at(1)),
             Some(Location::Register(_))
         ));
+    }
+
+    /// `v1` made from `v0` by an instruction that overwrites its operand,
+    /// with `v0` read again after: the instruction overwrites a copy of
+    /// `v0` in the register left free, and `v0` never moves.
+    #[test]
+    fn what_outlives_an_instruction_overwriting_it_stays_where_it_is() {
+        let mut code = made_then_read(1, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        append(&mut code, &[VReg::at(0)], Some(VReg::at(1)));
+        let tied = code.specs.len() - 1;
+        code.specs[tied].constraint = Constraint::Tied(0);
+        append(&mut code, &[VReg::at(0)], None);
+        append(&mut code, &[VReg::at(1)], None);
+        close(&mut code, 0, Terminator::Halt);
+        let (_, allocation, _) = allocate_recording(&code).unwrap();
+        assert!(
+            allocation
+                .transitions
+                .iter()
+                .all(|transition| transition.value != VReg::at(0)),
+            "{:?}",
+            allocation.transitions
+        );
     }
 }
