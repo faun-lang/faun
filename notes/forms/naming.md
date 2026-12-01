@@ -106,16 +106,52 @@ fallback to a plain value, which answers another type, is `ok_or`.
 
 ## Where names live
 
-A type's block is its namespace: what concerns a type is a method of it,
-called `value.method()` or `Type.method(…)`. A capitalised word before a
-dot is a type and a lowercase one a value, so the case alone says which.
+A public function should normally live in a type's namespace only if it
+takes or returns a value of that type, including a value inside a result
+such as `Result(T, Error)`. A receiver method works on a value of the
+type, as `crc.update(bytes)` does. A constructor belongs on the type it
+makes, as `Crc32.resume(value)` does. The signature test is a filter: a
+function that happens to mention the type still needs a reason to live
+there.
+
+The `crc` library exports `crc32(bytes)` as a free function. It takes
+`List(U8)` and returns `U32`; `Crc32` is the state for incremental
+checksums, not part of that call's public signature. Its use inside the
+implementation is no reason to spell the call `Crc32.crc32(bytes)`.
 
 A library's other functions are exported plainly, `export {encode,
 decode}`, and imported by name. Where two libraries export one name, the
 importer renames one, `import base64 {encode: base64_encode}`; a library
 does not prefix its names for it, nor declare a type only to hold them.
-Which file a type lives in is the modules note's to say: [a module for each type](modules.md#dividing-a-library), behind a root that exports the
-library's surface.
+In a call, a capitalised word before a dot is a type and a lowercase
+one a value. Which file a type lives in is the modules note's to say:
+[a module for each type](modules.md#dividing-a-library), behind a root
+that exports the library's surface.
+
+## Prefer composition to combined methods
+
+Start with operations callers can read and combine. If a proposed
+function is just two ordinary operations and the composition makes the
+arguments clearer, keep the composition. Write
+`base.pow(exponent) % modulus`, not `base.pow_mod(exponent, modulus)`.
+Faun's compiler fuses the recognized operations when the remainder is
+the power's only use in the same block. Do not count on an optimization
+that does not exist: if the composed form has an impractical cost, keep
+the explicit operation until the compiler handles it.
+
+For example, prefer `Str.from_ascii(bytes).is_ok()` to a separate
+`Str.is_ascii(bytes)` predicate, and the corresponding `from_utf8` form
+for UTF-8. Keep `Str.from_ascii`: it rejects non-ASCII input and needs
+only a byte-range check, not the full UTF-8 validator. Before removing a
+byte predicate, compare the generated code size of both forms on small
+targets such as the 6502. If composition costs materially more, keep a
+standalone byte predicate rather than putting it on `Str`.
+
+Keep a combined operation when it names a distinct task or promises
+something the composition does not. `crc32(bytes)` is the whole-message
+checksum; its caller need not know how incremental state is represented.
+`fma(a, b, c)` rounds once, unlike `a * b + c`, so fusion would change
+the answer.
 
 ## Open questions
 
