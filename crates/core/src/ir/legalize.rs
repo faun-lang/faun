@@ -1467,6 +1467,7 @@ mod tests {
                 inline_small: true,
                 inline_counts: false,
                 join_routines: false,
+                digit_runs: false,
             }
             .layout(),
         )

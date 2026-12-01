@@ -40,8 +40,8 @@
 //! where that is more than the target has, as much as is wanted; where it
 //! does not, it is a fixed arena in the globals. Where there is no more,
 //! exhaustion exits with status two. A block comes back with its digits unwritten: every
-//! routine but the product writes each digit it reads, and the product
-//! clears its own.
+//! routine writes each digit before it reads it, the product's first row
+//! too.
 //!
 //! Retain requires a live borrowed object; release requires an owned claim.
 //! Both reject a zero reference count with exit(2), helping expose invalid
@@ -54,13 +54,17 @@
 // The generated arithmetic follows the usual a/b, i/j, carry notation.
 #![allow(clippy::many_single_char_names)]
 
+mod runs;
+
 use num_bigint::BigUint;
 
-use super::digits::{add_carry, mul_wide, sub_borrow};
+use super::digits::mul_wide;
 use super::{
     Binary, Builder, Class, DataId, Direction, FunctionId, Offset, Program, Relation, ValueId,
     Width,
 };
+use runs::Runs;
+pub use runs::{DIGIT_RUNS, Run};
 
 #[derive(Clone, Copy, Debug)]
 #[expect(
@@ -94,6 +98,12 @@ pub struct Config {
     /// that joins is larger by the routine. Its calls take six values and
     /// answer two, so a target whose calls carry fewer says no.
     pub join_routines: bool,
+    /// Whether the target runs the loops over a natural's digits -- a sum
+    /// or a difference of two runs, and a run times a digit, written or
+    /// added or taken from another -- as routines of its own, keeping each
+    /// carry where its machine keeps one, rather than having them written
+    /// here a word at a time. See [`DIGIT_RUNS`].
+    pub digit_runs: bool,
 }
 
 /// One inventory for helper requests, generated handles and omission tests.
@@ -854,22 +864,43 @@ pub(super) fn append(
         let narrow = narrow.expect("arithmetic reads a small result back as a word");
         let finish = finishing(program, (trim, narrow), release, half);
         let boxed = boxing(program, digits, trim, word);
+        let runs = Runs::append(program, &wanted_runs(needs), config.digit_runs, word);
         let storage = Storage {
             word,
             most,
             half,
             alloc: digits,
-            trim,
             finish,
             fail,
             boxed,
             release,
+            runs,
         };
         storage.append(program, needs, compare, &mut library);
         storage.append_bitwise(program, needs, &mut library);
         storage.append_shifts(program, needs, &mut library);
     }
     Ok(library)
+}
+
+/// The digit runs the arithmetic `needs` asks for calls: a sum adds runs,
+/// a difference takes one from another, a product multiplies a run by each
+/// digit of the other, and a division scales both by a digit, takes each
+/// quotient digit's multiple, and adds back one it took too many.
+fn wanted_runs(needs: Needs) -> Vec<Run> {
+    let mut wanted = Vec::new();
+    for (helper, runs) in [
+        (Helper::Add, &[Run::Add][..]),
+        (Helper::Sub, &[Run::Sub]),
+        (Helper::Mul, &[Run::Mul, Run::MulAdd]),
+        (Helper::Div, &[Run::Mul, Run::MulSub, Run::Add]),
+        (Helper::Mod, &[Run::Mul, Run::MulSub, Run::Add]),
+    ] {
+        if needs.contains(helper) {
+            wanted.extend_from_slice(runs);
+        }
+    }
+    wanted
 }
 
 /// Where immediates end: half a word. A number below it is held as twice
@@ -999,13 +1030,14 @@ struct Storage {
     /// Allocates an object for digits, in the lower half of the address
     /// space where an object has to be.
     alloc: FunctionId,
-    trim: FunctionId,
     finish: FunctionId,
     fail: FunctionId,
     /// An object holding the number an immediate holds, for a routine that
     /// reads digits.
     boxed: FunctionId,
     release: FunctionId,
+    /// The loops over runs of digits the routines asked for call.
+    runs: Runs,
 }
 
 impl Storage {
@@ -1094,9 +1126,8 @@ impl Storage {
         compare: FunctionId,
         divisions: Option<Divisions>,
     ) {
-        let subtract = subtracting(p, self.trim, self.word);
         if needs.contains(Helper::Sub) {
-            let objects = monus(p, self, compare, subtract);
+            let objects = monus(p, self, compare);
             lib.insert(Helper::Sub, self.difference(p, objects));
         }
         if needs.contains(Helper::Div) || needs.contains(Helper::Mod) {
@@ -2010,26 +2041,6 @@ fn claiming(p: &mut Program, word: usize) -> FunctionId {
     f
 }
 
-/// Digit `i` of the object at `a`, or nought past its last: read where it
-/// is wanted rather than called for, as a sum or a difference reads one of
-/// each object every step.
-fn digit_or_zero(b: &mut Builder<'_>, a: ValueId, i: ValueId, word: usize) -> ValueId {
-    let len = length(b, a);
-    let inside = lt(b, i, len);
-    b.if_(
-        inside,
-        &[W],
-        |b| {
-            let digit = read_digit(b, a, i, word);
-            b.yield_(&[digit]);
-        },
-        |b| {
-            let zero = number(b, 0);
-            b.yield_(&[zero]);
-        },
-    )[0]
-}
-
 fn digit_reader(p: &mut Program, word: usize) -> FunctionId {
     let f = declare(p, "nat.digit", &[A, W], &[W]);
     p.define(f, |b, args| {
@@ -2177,6 +2188,50 @@ fn comparison(p: &mut Program, word: usize) -> FunctionId {
     f
 }
 
+/// The longer of `a` and `c`, then the other.
+fn longer_first(b: &mut Builder<'_>, a: ValueId, c: ValueId) -> [ValueId; 2] {
+    let la = length(b, a);
+    let lc = length(b, c);
+    let less = lt(b, la, lc);
+    let pair = b.if_(less, &[A, A], |b| b.yield_(&[c, a]), |b| b.yield_(&[a, c]));
+    [pair[0], pair[1]]
+}
+
+/// Where the first digit of the object at `a` lies.
+fn first_digit(b: &mut Builder<'_>, a: ValueId, word: usize) -> ValueId {
+    let header = number(b, size64(3 * word));
+    address(b, a, header)
+}
+
+/// Digits `from` up to `len` of `a` written to `out`, `carry` added to the
+/// first and what that carries to the next, and what carries out of the
+/// last: the rest of a sum past the shorter operand. A borrow taken
+/// likewise where `borrows` says, for the rest of a difference.
+fn carried_on(
+    b: &mut Builder<'_>,
+    (out, a): (ValueId, ValueId),
+    (from, len, carry): (ValueId, ValueId, ValueId),
+    borrows: bool,
+    word: usize,
+) -> ValueId {
+    let one = number(b, 1);
+    b.loop_(&[from, carry], &[W], |b, state| {
+        let (i, carry) = (state[0], state[1]);
+        let done = eq(b, i, len);
+        b.leave_if(done, |b| b.break_(&[carry]));
+        let x = read_digit(b, a, i, word);
+        let (digit, carry) = if borrows {
+            (sub(b, x, carry), lt(b, x, carry))
+        } else {
+            let sum = add(b, x, carry);
+            (sum, lt(b, sum, carry))
+        };
+        write_digit(b, out, i, digit, word);
+        let next = add(b, i, one);
+        b.continue_(&[next, carry]);
+    })[0]
+}
+
 fn addition(p: &mut Program, storage: Storage) -> FunctionId {
     let Storage {
         alloc,
@@ -2184,35 +2239,23 @@ fn addition(p: &mut Program, storage: Storage) -> FunctionId {
         fail,
         most,
         word,
+        runs,
         ..
     } = storage;
     let f = declare(p, "nat.add_digits", &[A, A], &[A]);
     p.define(f, |b, args| {
-        let a = args[0];
-        let c = args[1];
-        let la = length(b, a);
-        let lc = length(b, c);
-        let less = lt(b, la, lc);
-        let len = b.if_(less, &[W], |b| b.yield_(&[lc]), |b| b.yield_(&[la]))[0];
+        let [long, short] = longer_first(b, args[0], args[1]);
+        let len = length(b, long);
+        let common = length(b, short);
         let limit = number(b, most);
         let fits = lt(b, len, limit);
         b.fail_unless(fits, fail);
         let one = number(b, 1);
-        let zero = number(b, 0);
         let cap = add(b, len, one);
         let out = b.call_one(alloc, &[cap]);
-        let carry = b.loop_(&[zero, zero], &[W], |b, state| {
-            let i = state[0];
-            let carry = state[1];
-            let done = eq(b, i, len);
-            b.leave_if(done, |b| b.break_(&[carry]));
-            let x = digit_or_zero(b, a, i, word);
-            let y = digit_or_zero(b, c, i, word);
-            let (sum, carry) = add_carry(b, x, y, carry);
-            write_digit(b, out, i, sum, word);
-            let next = add(b, i, one);
-            b.continue_(&[next, carry]);
-        })[0];
+        let at = [out, long, short].map(|v| first_digit(b, v, word));
+        let carry = b.call_one(runs.get(Run::Add), &[at[0], at[1], at[2], common]);
+        let carry = carried_on(b, (out, long), (common, len, carry), false, word);
         write_digit(b, out, len, carry, word);
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
@@ -2454,43 +2497,15 @@ impl Moved {
     }
 }
 
-// Mutates a unique scratch object, known >= the borrowed right operand.
-fn subtracting(p: &mut Program, trim: FunctionId, word: usize) -> FunctionId {
-    let f = declare(p, "nat.subtract_into", &[A, A], &[]);
-    p.define(f, |b, args| {
-        let a = args[0];
-        let c = args[1];
-        let len = length(b, a);
-        let zero = number(b, 0);
-        let one = number(b, 1);
-        b.loop_(&[zero, zero], &[], |b, state| {
-            let i = state[0];
-            let borrow = state[1];
-            let done = eq(b, i, len);
-            b.leave_if(done, |b| b.break_(&[]));
-            let x = read_digit(b, a, i, word);
-            let y = digit_or_zero(b, c, i, word);
-            let (low, borrow) = sub_borrow(b, x, y, borrow);
-            write_digit(b, a, i, low, word);
-            let next = add(b, i, one);
-            b.continue_(&[next, borrow]);
-        });
-        b.call(trim, &[a]);
-        b.ret(&[]);
-    });
-    f
-}
-
-fn monus(
-    p: &mut Program,
-    storage: Storage,
-    compare: FunctionId,
-    subtract: FunctionId,
-) -> FunctionId {
+/// `a - c` where `a` is the greater, or nought where it is not: the
+/// shorter run taken from as much of the longer, then the borrow carried
+/// on through the rest.
+fn monus(p: &mut Program, storage: Storage, compare: FunctionId) -> FunctionId {
     let Storage {
         alloc,
         finish,
         word,
+        runs,
         ..
     } = storage;
     let f = declare(p, "nat.sub_digits", &[A, A], &[A]);
@@ -2505,89 +2520,21 @@ fn monus(
             b.ret(&[z]);
         });
         let len = length(b, a);
+        let common = length(b, c);
         let out = b.call_one(alloc, &[len]);
-        let zero = number(b, 0);
-        let one = number(b, 1);
-        b.loop_(&[zero], &[], |b, state| {
-            let i = state[0];
-            let done = eq(b, i, len);
-            b.leave_if(done, |b| b.break_(&[]));
-            let x = read_digit(b, a, i, word);
-            write_digit(b, out, i, x, word);
-            let next = add(b, i, one);
-            b.continue_(&[next]);
-        });
-        b.call(subtract, &[out, c]);
+        let at = [out, a, c].map(|v| first_digit(b, v, word));
+        let borrow = b.call_one(runs.get(Run::Sub), &[at[0], at[1], at[2], common]);
+        carried_on(b, (out, a), (common, len, borrow), true, word);
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
     });
     f
 }
 
-/// Digit `at` of `out` as the rows before wrote it, nought where `first`
-/// says none has.
-fn written(
-    b: &mut Builder<'_>,
-    first: ValueId,
-    (out, at): (ValueId, ValueId),
-    word: usize,
-) -> ValueId {
-    b.if_(
-        first,
-        &[W],
-        |b| {
-            let nought = number(b, 0);
-            b.yield_(&[nought]);
-        },
-        |b| {
-            let acc = read_digit(b, out, at, word);
-            b.yield_(&[acc]);
-        },
-    )[0]
-}
-
-fn multiply_row(p: &mut Program, word: usize) -> FunctionId {
-    let row = declare(p, "nat.multiply_row", &[A, A, A, W], &[]);
-    p.define(row, |b, args| {
-        let a = args[0];
-        let c = args[1];
-        let out = args[2];
-        let i = args[3];
-        let x = read_digit(b, a, i, word);
-        let len = length(b, c);
-        let zero = number(b, 0);
-        let one = number(b, 1);
-        // The first row writes what nothing has written yet; each after it
-        // adds into what the rows before it wrote.
-        let first = eq(b, i, zero);
-        let carry = b.loop_(&[zero, zero], &[W], |b, state| {
-            let j = state[0];
-            let carry = state[1];
-            let done = eq(b, j, len);
-            b.leave_if(done, |b| b.break_(&[carry]));
-            let y = read_digit(b, c, j, word);
-            let at = add(b, i, j);
-            let acc = written(b, first, (out, at), word);
-            // (B-1)(B-1) + (B-1) + (B-1) is B*B - 1: two digits, so the
-            // high digit and what adding carried is one digit again.
-            let (low, high) = mul_wide(b, x, y);
-            let (sum, carried) = add_carry(b, low, acc, carry);
-            write_digit(b, out, at, sum, word);
-            let next = add(b, j, one);
-            let carry = add(b, high, carried);
-            b.continue_(&[next, carry]);
-        })[0];
-        let at = add(b, i, len);
-        write_digit(b, out, at, carry, word);
-        b.ret(&[]);
-    });
-    row
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "checks and generated outer product loop"
-)]
+/// The product of two objects, a row for each digit of the shorter: the
+/// first row writes the longer times its digit, and each after it adds
+/// the longer times its digit into what the rows before wrote, from one
+/// digit further up.
 fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
     let Storage {
         alloc,
@@ -2595,45 +2542,67 @@ fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
         fail,
         most,
         word,
+        runs,
         ..
     } = storage;
-    let row = multiply_row(p, word);
     let f = declare(p, "nat.mul_digits", &[A, A], &[A]);
     p.define(f, |b, args| {
-        let a = args[0];
-        let c = args[1];
-        let la = length(b, a);
-        let lc = length(b, c);
+        let [long, short] = longer_first(b, args[0], args[1]);
+        let ll = length(b, long);
+        let ls = length(b, short);
         let nil = number(b, 0);
-        let one = number(b, 1);
-        for len in [la, lc] {
-            let empty = eq(b, len, nil);
-            b.leave_if(empty, |b| {
-                let z = small(b, 0);
-                b.ret(&[z]);
-            });
-        }
+        // The shorter is no longer than the longer, so one empty is enough.
+        let empty = eq(b, ls, nil);
+        b.leave_if(empty, |b| {
+            let z = small(b, 0);
+            b.ret(&[z]);
+        });
         // Check each component before addition, including large static inputs.
         let limit = number(b, most);
-        let huge = lt(b, limit, la);
+        let huge = lt(b, limit, ll);
         b.fail_if(huge, fail);
-        let room = sub(b, limit, la);
-        let huge = lt(b, room, lc);
+        let room = sub(b, limit, ll);
+        let huge = lt(b, room, ls);
         b.fail_if(huge, fail);
-        let cap = add(b, la, lc);
+        let cap = add(b, ll, ls);
         let out = b.call_one(alloc, &[cap]);
-        b.loop_(&[nil], &[], |b, state| {
-            let i = state[0];
-            let done = eq(b, i, la);
-            b.leave_if(done, |b| b.break_(&[]));
-            b.call(row, &[a, c, out, i]);
-            let next = add(b, i, one);
-            b.continue_(&[next]);
-        });
+        rows(b, runs, (out, long, short), word);
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
     });
     f
+}
+
+/// Each row of a product into `out`: the longer times each digit of the
+/// shorter, the first written and each after added in a digit further up,
+/// and what carries out of each the digit past it.
+fn rows(
+    b: &mut Builder<'_>,
+    runs: Runs,
+    (out, long, short): (ValueId, ValueId, ValueId),
+    word: usize,
+) {
+    let ll = length(b, long);
+    let ls = length(b, short);
+    let nil = number(b, 0);
+    let one = number(b, 1);
+    let from = first_digit(b, long, word);
+    let to = first_digit(b, out, word);
+    let x = read_digit(b, short, nil, word);
+    let carry = b.call_one(runs.get(Run::Mul), &[to, from, ll, x]);
+    write_digit(b, out, ll, carry, word);
+    b.loop_(&[one], &[], |b, state| {
+        let i = state[0];
+        let done = eq(b, i, ls);
+        b.leave_if(done, |b| b.break_(&[]));
+        let x = read_digit(b, short, i, word);
+        let to = digit_address(b, out, i, word);
+        let carry = b.call_one(runs.get(Run::MulAdd), &[to, from, ll, x]);
+        let top = add(b, i, ll);
+        write_digit(b, out, top, carry, word);
+        let next = add(b, i, one);
+        b.continue_(&[next]);
+    });
 }
 
 /// The quotient of the two digits `high:low` by `divisor`, whose top bit
@@ -2728,32 +2697,6 @@ fn normalizing(p: &mut Program, half: u64) -> FunctionId {
             b.continue_(&[pow, x]);
         })[0];
         b.ret(&[pow]);
-    });
-    f
-}
-
-/// Write `from`'s digits times `pow`, a power of two, into `to`: what
-/// carries out of the last. A digit times a power of two is its bits moved
-/// up, so the carry in fills bits the product left nought.
-fn scaling(p: &mut Program, word: usize) -> FunctionId {
-    let f = declare(p, "nat.scale", &[A, A, W], &[W]);
-    p.define(f, |b, args| {
-        let (from, to, pow) = (args[0], args[1], args[2]);
-        let len = length(b, from);
-        let zero = number(b, 0);
-        let one = number(b, 1);
-        let carry = b.loop_(&[zero, zero], &[W], |b, state| {
-            let (i, carry) = (state[0], state[1]);
-            let done = eq(b, i, len);
-            b.leave_if(done, |b| b.break_(&[carry]));
-            let x = read_digit(b, from, i, word);
-            let (low, high) = mul_wide(b, x, pow);
-            let digit = add(b, low, carry);
-            write_digit(b, to, i, digit, word);
-            let next = add(b, i, one);
-            b.continue_(&[next, high]);
-        })[0];
-        b.ret(&[carry]);
     });
     f
 }
@@ -2889,66 +2832,11 @@ fn corrected(
     })[0]
 }
 
-/// Take `q` times `v` from the digits of `u` from `j`, as many as `v` has:
-/// what is still to be taken from the digit after them.
-fn multiplying_out(p: &mut Program, word: usize) -> FunctionId {
-    let f = declare(p, "nat.multiply_out", &[A, A, W, W], &[W]);
-    p.define(f, |b, args| {
-        let (u, v, j, q) = (args[0], args[1], args[2], args[3]);
-        let n = length(b, v);
-        let zero = number(b, 0);
-        let one = number(b, 1);
-        let owed = b.loop_(&[zero, zero], &[W], |b, state| {
-            let (i, owed) = (state[0], state[1]);
-            let done = eq(b, i, n);
-            b.leave_if(done, |b| b.break_(&[owed]));
-            let y = read_digit(b, v, i, word);
-            let (low, high) = mul_wide(b, q, y);
-            let at = add(b, i, j);
-            let x = read_digit(b, u, at, word);
-            let (digit, borrowed) = sub_borrow(b, x, low, owed);
-            write_digit(b, u, at, digit, word);
-            let next = add(b, i, one);
-            let owed = add(b, high, borrowed);
-            b.continue_(&[next, owed]);
-        })[0];
-        b.ret(&[owed]);
-    });
-    f
-}
-
-/// Add `v` back to the digits of `u` from `j`, where a quotient digit took
-/// one `v` too many: what carries out of the last.
-fn adding_back(p: &mut Program, word: usize) -> FunctionId {
-    let f = declare(p, "nat.add_back", &[A, A, W], &[W]);
-    p.define(f, |b, args| {
-        let (u, v, j) = (args[0], args[1], args[2]);
-        let n = length(b, v);
-        let zero = number(b, 0);
-        let one = number(b, 1);
-        let carry = b.loop_(&[zero, zero], &[W], |b, state| {
-            let (i, carry) = (state[0], state[1]);
-            let done = eq(b, i, n);
-            b.leave_if(done, |b| b.break_(&[carry]));
-            let at = add(b, i, j);
-            let x = read_digit(b, u, at, word);
-            let y = read_digit(b, v, i, word);
-            let (sum, carry) = add_carry(b, x, y, carry);
-            write_digit(b, u, at, sum, word);
-            let next = add(b, i, one);
-            b.continue_(&[next, carry]);
-        })[0];
-        b.ret(&[carry]);
-    });
-    f
-}
-
 /// The routines one quotient digit of a long division calls.
 #[derive(Clone, Copy)]
 struct Steps {
     estimate: FunctionId,
-    multiply_out: FunctionId,
-    add_back: FunctionId,
+    runs: Runs,
 }
 
 /// The quotient digit at `j` of dividing the scaled `u` by the scaled `v`,
@@ -2960,8 +2848,10 @@ fn quotient_digit(
     word: usize,
 ) -> ValueId {
     let q = b.call_one(steps.estimate, &[u, v, j]);
-    let owed = b.call_one(steps.multiply_out, &[u, v, j, q]);
     let n = length(b, v);
+    let at = digit_address(b, u, j, word);
+    let from = first_digit(b, v, word);
+    let owed = b.call_one(steps.runs.get(Run::MulSub), &[at, from, n, q]);
     let top = add(b, j, n);
     let x = read_digit(b, u, top, word);
     let rest = sub(b, x, owed);
@@ -2973,7 +2863,7 @@ fn quotient_digit(
         short,
         &[W],
         |b| {
-            let carry = b.call_one(steps.add_back, &[u, v, j]);
+            let carry = b.call_one(steps.runs.get(Run::Add), &[at, at, from, n]);
             let x = read_digit(b, u, top, word);
             let x = add(b, x, carry);
             write_digit(b, u, top, x, word);
@@ -3203,13 +3093,12 @@ fn division(
         normal,
         short,
     } = divisions;
-    let scale = scaling(p, word);
     let unscale = unscaling(p, half, word);
     let steps = Steps {
         estimate: estimating(p, two_by_one, word),
-        multiply_out: multiplying_out(p, word),
-        add_back: adding_back(p, word),
+        runs: storage.runs,
     };
+    let scale = storage.runs.get(Run::Mul);
     let f = declare(p, "nat.divmod", &[A, A, W], &[A]);
     p.define(f, |b, args| {
         let a = args[0];
@@ -3250,11 +3139,13 @@ fn division(
         });
         let pow = b.call_one(normal, &[top]);
         let v = b.call_one(alloc, &[lc]);
-        b.call(scale, &[c, v, pow]);
+        let [to, from] = [v, c].map(|x| first_digit(b, x, word));
+        b.call(scale, &[to, from, lc, pow]);
         // `la+1` cannot overflow: a valid object also has its header.
         let cap = add(b, la, one);
         let u = b.call_one(alloc, &[cap]);
-        let carry = b.call_one(scale, &[a, u, pow]);
+        let [to, from] = [u, a].map(|x| first_digit(b, x, word));
+        let carry = b.call_one(scale, &[to, from, la, pow]);
         write_digit(b, u, la, carry, word);
         let count = sub(b, la, lc);
         let count = add(b, count, one);

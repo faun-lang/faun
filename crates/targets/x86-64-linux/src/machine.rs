@@ -113,6 +113,10 @@ impl Reg {
 pub(crate) enum Alu {
     Add,
     Subtract,
+    /// `adc`: a sum and the carry flag, which it sets again.
+    AddCarry,
+    /// `sbb`: a difference less the carry flag, which it sets again.
+    SubtractBorrow,
     And,
     Or,
     Xor,
@@ -343,6 +347,11 @@ pub(crate) enum Inst {
         plus: i32,
     },
     Divide(RegisterWidth),
+    /// `dec`: one taken from a word, setting every flag but the carry, so a
+    /// loop counts down without losing what its digits carry.
+    Decrement {
+        dst: Reg,
+    },
     /// The product of `rax` and `rcx`, its high word in `rdx` and its low
     /// in `rax`.
     MultiplyWide,
@@ -487,6 +496,7 @@ impl Inst {
             }
             Self::XorSelf { dst }
             | Self::Pop { dst }
+            | Self::Decrement { dst }
             | Self::MoveImmediate32 { dst, .. }
             | Self::MoveSignExtendedImmediate32 { dst, .. }
             | Self::MoveImmediate64 { dst, .. }
@@ -847,6 +857,10 @@ impl AllocatedBuilder {
 
     pub(crate) fn divide(&mut self, width: RegisterWidth) {
         self.push(Inst::Divide(width));
+    }
+
+    pub(crate) fn decrement(&mut self, dst: Reg) {
+        self.push(Inst::Decrement { dst });
     }
 
     pub(crate) fn multiply_wide(&mut self) {

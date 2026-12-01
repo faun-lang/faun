@@ -1541,6 +1541,10 @@ impl<'a> Lowering<'a> {
                     self.forget_call_clobbers();
                 }
             }
+            (Opcode::Digits, Immediate::Run(run)) => {
+                crate::runs::emit(&mut self.asm, run);
+                self.forget_call_clobbers();
+            }
             (Opcode::Grow, Immediate::None) => {
                 self.materialize(Reg::Rax, SYS_MMAP);
                 self.materialize(Reg::Rdi, 0);
