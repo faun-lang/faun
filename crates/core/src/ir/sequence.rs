@@ -780,6 +780,10 @@ impl Library {
         let read = self.element(b, owned, element.size, read);
         let written = b.binary(Binary::Add, front, to);
         let written = self.element(b, owned, element.size, written);
+        if self.copies_words(element) {
+            copy_words(b, element.size, (read, written), count, false);
+            return [owned, front];
+        }
         let stride = number(b, element.size);
         let bytes = b.binary(Binary::Mul, count, stride);
         b.call(self.moving, &[read, written, bytes]);
