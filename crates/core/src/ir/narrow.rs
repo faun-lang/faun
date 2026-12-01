@@ -36,7 +36,7 @@ use super::{Builder, Class, Exit, Op, Program, Range, RegionId, Terminator, Valu
 #[must_use]
 pub(super) fn narrow(source: &Program) -> Program {
     let found = Found::of(source);
-    if found.bounds.iter().all(Option::is_none) {
+    if found.bounds.iter().all(Option::is_none) && found.least.iter().all(Option::is_none) {
         return source.clone();
     }
     rewrite::rebuild(
@@ -54,6 +54,9 @@ pub(super) fn narrow(source: &Program) -> Program {
 /// each value, for following a natural to the number it was made from.
 struct Found {
     bounds: Vec<Option<Bounds>>,
+    /// What each natural an `if` answers as the lesser of two numbers is
+    /// held at instead: the class of the one a machine already holds.
+    least: Vec<Option<Class>>,
     writers: Vec<Option<Op>>,
 }
 
@@ -61,6 +64,7 @@ impl Found {
     fn of(source: &Program) -> Self {
         let mut found = Self {
             bounds: vec![None; source.values_count()],
+            least: vec![None; source.values_count()],
             writers: vec![None; source.values_count()],
         };
         for function in source.functions() {
@@ -77,9 +81,9 @@ impl Found {
         for (op, results) in source.walk(region) {
             match *op {
                 Op::If {
+                    condition,
                     then_region,
                     else_region,
-                    ..
                 } => {
                     self.region(source, then_region);
                     self.region(source, else_region);
@@ -88,6 +92,9 @@ impl Found {
                         .filter_map(|arm| leaving(source, arm, Exit::Yield))
                         .collect();
                     self.decide(source, &answers, results);
+                    if let [then, otherwise] = answers.as_slice() {
+                        self.lesser(source, condition, (then, otherwise), results);
+                    }
                 }
                 Op::Loop { body, .. } => {
                     self.region(source, body);
@@ -122,6 +129,50 @@ impl Found {
                 self.bounds[result.index()] = Some(joined);
             }
         }
+    }
+
+    /// Hold each natural the `if` on `condition` answers as the lesser of
+    /// the two it compares -- the first where it is less, the second
+    /// otherwise -- at the class of one held as a number, which the lesser
+    /// is no more than: a list's length and a count taken or dropped, the
+    /// count a natural of any size and the length a word.
+    fn lesser(
+        &mut self,
+        source: &Program,
+        condition: ValueId,
+        (then, otherwise): (&[ValueId], &[ValueId]),
+        results: &[ValueId],
+    ) {
+        let Some(Op::Compare {
+            relation: super::Relation::Less,
+            left,
+            right,
+        }) = self.writers[condition.index()]
+        else {
+            return;
+        };
+        for (at, &result) in results.iter().enumerate() {
+            let narrowed = self.bounds[result.index()].is_some();
+            if narrowed || source.class(result) != Class::Natural {
+                continue;
+            }
+            if (then[at], otherwise[at]) != (left, right) {
+                continue;
+            }
+            self.least[result.index()] = [left, right]
+                .into_iter()
+                .find_map(|value| self.machine(source, value));
+        }
+    }
+
+    /// The class a machine holds `value` at, where it is a natural made
+    /// from a word or a number, or one itself.
+    fn machine(&self, source: &Program, value: ValueId) -> Option<Class> {
+        let class = match (source.class(value), self.writers[value.index()]) {
+            (Class::Natural, Some(Op::Convert { value })) => source.class(value),
+            (class, _) => class,
+        };
+        matches!(class, Class::Word | Class::Held(_)).then_some(class)
     }
 
     /// What `value` is known to be, where it is a number, or a natural
@@ -312,7 +363,11 @@ impl Narrow {
     fn classes(&self, source: &Program, results: &[ValueId]) -> (Vec<Option<Class>>, Vec<Class>) {
         let narrowed: Vec<Option<Class>> = results
             .iter()
-            .map(|&result| self.found.bounds[result.index()].map(Class::Held))
+            .map(|&result| {
+                self.found.bounds[result.index()]
+                    .map(Class::Held)
+                    .or_else(|| self.found.least[result.index()])
+            })
             .collect();
         let classes = results
             .iter()
@@ -356,7 +411,9 @@ impl Narrow {
             _ if let Some(held) = self.held[old.index()] => held,
             (_, Some(Op::Convert { value })) => rebuild.value(value),
             (_, Some(Op::Constant { value })) => return b.constant(class, value),
-            _ => unreachable!("a narrowed answer is a number in every arm"),
+            // The lesser of two compared, answered where it is no more than
+            // the other, so it fits where the other does.
+            _ => rebuild.value(old),
         };
         if b.class(number) == class {
             number
