@@ -13,7 +13,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
 };
 
 use num_bigint::BigUint;
@@ -113,6 +113,7 @@ fn prepare_pass<'a>(
         constructing: Cell::new(false),
         nullable_builder: Cell::new(false),
         root_heads: RefCell::default(),
+        fields: RefCell::default(),
         source,
         library,
         cells,
@@ -304,7 +305,7 @@ fn word(b: &mut Builder, value: ValueId) -> ValueId {
 
 /// Each way a program grows a sequence, and the shape of its elements, each
 /// once. With `joins`, a join of two sequences is made a routine of its own.
-fn growths(source: &Program, joins: bool) -> std::collections::BTreeSet<(Growth, ShapeId)> {
+fn growths(source: &Program, joins: bool) -> BTreeSet<(Growth, ShapeId)> {
     shapes_of(source, |op| match op {
         Op::BufferPush { shape, .. } => Some((Growth::Push, shape)),
         Op::BufferPrepend { shape, .. } => Some((Growth::Prepend, shape)),
@@ -320,10 +321,7 @@ fn growths(source: &Program, joins: bool) -> std::collections::BTreeSet<(Growth,
 }
 
 /// What `wanted` says of each instruction a program holds, each once.
-fn shapes_of<T: Ord>(
-    source: &Program,
-    wanted: impl Fn(Op) -> Option<T>,
-) -> std::collections::BTreeSet<T> {
+fn shapes_of<T: Ord>(source: &Program, wanted: impl Fn(Op) -> Option<T>) -> BTreeSet<T> {
     source
         .functions()
         .iter()
@@ -701,6 +699,23 @@ fn magnitude(source: &Program, op: Op, class: Class) -> Option<BigUint> {
     }
 }
 
+/// Where a value was read from: a cell, the shape it was read as, and the
+/// leaf.
+#[derive(Clone, Copy)]
+struct Field {
+    cell: ValueId,
+    shape: ShapeId,
+    index: u32,
+}
+
+/// The claims a run of instructions takes on fields of one cell before
+/// giving the cell up: their places in the region, the values claimed, and
+/// the place of the release.
+struct TakenApart {
+    claims: Vec<(usize, ValueId)>,
+    release: usize,
+}
+
 struct Pass<'a> {
     checked_words: super::bounds::CheckedWords,
     read_room: Option<InputStorage>,
@@ -710,6 +725,9 @@ struct Pass<'a> {
     constructing: Cell<bool>,
     nullable_builder: Cell<bool>,
     root_heads: RefCell<BTreeMap<ValueId, ValueId>>,
+    /// Each value read out of a cell's field so far: the cell, its shape
+    /// and the leaf, for a release that takes a cell apart.
+    fields: RefCell<BTreeMap<ValueId, Field>>,
     source: &'a Program,
     library: Library,
     cells: Option<CellLibrary>,
@@ -913,8 +931,23 @@ impl Pass<'_> {
         (object, at): (ValueId, u64),
         (packed, index): (&Packed, u32),
     ) -> ValueId {
+        Self::load_leaf_as(
+            b,
+            self.source.class(old_result),
+            (object, at),
+            (packed, index),
+        )
+    }
+
+    /// The leaf `index` of `packed`, `at` bytes past `object`, read as
+    /// `class`.
+    fn load_leaf_as(
+        b: &mut Builder,
+        class: Class,
+        (object, at): (ValueId, u64),
+        (packed, index): (&Packed, u32),
+    ) -> ValueId {
         let leaf = packed.leaves[usize::try_from(index).expect("checked leaf index")];
-        let class = self.source.class(old_result);
         let represented = representation(class);
         let Some(width) = leaf.width else {
             // What takes no room can only be nought.
@@ -1075,7 +1108,23 @@ impl Pass<'_> {
         for (&old, &new) in self.source.values(old.params).iter().zip(params) {
             self.mapped(old, new);
         }
-        for (op, results) in self.source.walk(region) {
+        let ops: Vec<_> = self.source.walk(region).collect();
+        let mut deferred = BTreeSet::new();
+        let mut fused = BTreeMap::new();
+        for (at, &(op, results)) in ops.iter().enumerate() {
+            if deferred.remove(&at) {
+                continue;
+            }
+            if let Some(taken) = self.taken_apart(&ops, at) {
+                deferred.extend(taken.claims.iter().skip(1).map(|&(place, _)| place));
+                let claimed: Vec<_> = taken.claims.iter().map(|&(_, value)| value).collect();
+                fused.insert(taken.release, claimed);
+                continue;
+            }
+            if let (Some(claimed), Op::Release { value }) = (fused.remove(&at), *op) {
+                self.release_taken_apart(b, value, &claimed);
+                continue;
+            }
             let fresh = self.op(b, *op, results);
             for (&old, new) in results.iter().zip(fresh) {
                 self.mapped(old, new);
@@ -1084,6 +1133,114 @@ impl Pass<'_> {
         if let Some(terminator) = old.terminator {
             self.exit(b, terminator);
         }
+    }
+
+    /// Whether the claim at `at` begins a run taking a cell apart: claims
+    /// of fields read out of one cell, among reads of its fields and tag
+    /// and constants, then the cell given up. Only such reads lie between,
+    /// so nothing in the run sees a count the claims would change.
+    fn taken_apart(&self, ops: &[(&Op, &[ValueId])], at: usize) -> Option<TakenApart> {
+        let Op::Claim { .. } = *ops[at].0 else {
+            return None;
+        };
+        if self.library.counting.is_none() || self.cells.is_none() {
+            return None;
+        }
+        let mut read = BTreeMap::new();
+        let mut parent = None;
+        let mut claims = Vec::new();
+        for (place, &(op, results)) in ops.iter().enumerate().skip(at) {
+            match *op {
+                Op::Claim { value } => {
+                    let cell = read
+                        .get(&value)
+                        .copied()
+                        .or_else(|| self.fields.borrow().get(&value).map(|field| field.cell))?;
+                    if *parent.get_or_insert(cell) != cell {
+                        return None;
+                    }
+                    claims.push((place, value));
+                }
+                Op::CellField { cell, .. } => {
+                    read.insert(results[0], cell);
+                }
+                Op::CellTag { .. } | Op::Constant { .. } => {}
+                Op::Release { value } if Some(value) == parent => {
+                    let plain = !self.plan.nullable.cells.contains_key(&value)
+                        && !self.root_heads.borrow().contains_key(&value)
+                        && !self.constructing.get()
+                        && !self.nullable_builder.get();
+                    return plain.then_some(TakenApart {
+                        claims,
+                        release: place,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Give up a cell whose fields `claimed` were just read out of it and
+    /// claimed. Where nothing else holds the cell, its claims to those
+    /// fields pass to the values read, so neither is counted: the other
+    /// fields it holds are given up and its block freed. Otherwise the
+    /// fields are claimed and the cell's count taken down, as they were.
+    fn release_taken_apart(&self, b: &mut Builder, cell: ValueId, claimed: &[ValueId]) {
+        let fields = self.fields.borrow();
+        let shape = fields[&claimed[0]].shape;
+        let object = self.value(cell);
+        let refs = b.load(Width::Word, object, Offset::Words(1));
+        let one = b.constant(Class::Word, 1);
+        let unique = b.compare(super::Relation::Equal, refs, one);
+        b.if_(
+            unique,
+            &[],
+            |b| {
+                self.free_taken_apart(b, (object, shape), claimed, &fields);
+                b.yield_(&[]);
+            },
+            |b| {
+                for &value in claimed {
+                    self.retained(b, self.source.class(value), self.value(value));
+                }
+                self.release_held(b, cell);
+                b.yield_(&[]);
+            },
+        );
+    }
+
+    /// Free a cell of `shape` nothing else holds, whose claims to the
+    /// fields `claimed` pass to them, giving up the other fields it holds.
+    fn free_taken_apart(
+        &self,
+        b: &mut Builder,
+        (object, shape): (ValueId, ShapeId),
+        claimed: &[ValueId],
+        fields: &BTreeMap<ValueId, Field>,
+    ) {
+        let packed = self.shapes.packed(shape);
+        for (index, &class) in self.source.shaped(shape).iter().enumerate() {
+            if !managed(class) {
+                continue;
+            }
+            let index = u32::try_from(index).expect("checked leaf index");
+            let mut held = claimed
+                .iter()
+                .filter(|&&value| fields[&value].index == index);
+            if held.next().is_some() {
+                // The cell's claim is the first's; any more are claims of
+                // their own.
+                for &again in held {
+                    self.retained(b, class, self.value(again));
+                }
+            } else {
+                let at = self.fields_at();
+                let value = Self::load_leaf_as(b, class, (object, at), (packed, index));
+                self.release(b, class, value);
+            }
+        }
+        b.call(self.library.release, &[object]);
     }
 
     fn exit(&self, b: &mut Builder, terminator: Terminator) {
@@ -1139,6 +1296,9 @@ impl Pass<'_> {
                 None => b.load(Width::Word, v(cell), Offset::Words(cell::TAG)),
             },
             Op::CellField { cell, index, shape } => {
+                self.fields
+                    .borrow_mut()
+                    .insert(results[0], Field { cell, shape, index });
                 self.cell_field(b, results[0], cell, (shape, index))
             }
             Op::BufferEmpty { shape } => self.shapes.empty(b, shape),

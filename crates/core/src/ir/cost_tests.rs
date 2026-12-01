@@ -416,3 +416,56 @@ fn claims_counted_in_place_call_out_only_to_free() {
     assert!(counted.releases < called.releases, "{counted:?} {called:?}");
     assert_eq!(counted.allocations, called.allocations);
 }
+
+/// A machine program taking apart two cells of a pair of cells and a
+/// count: one held once, whose block is freed with its second field, and
+/// one held twice, whose fields are claimed. It answers three, four and
+/// three, read out of what each left: 10.
+fn taken_apart() -> Program {
+    let (mut p, main) = Program::new("main");
+    let wrap = p.declare("wrap", &[Class::Cell], &[Class::Cell]);
+    p.define(wrap, |b, args| {
+        let one = b.shape(&[Class::Cell]);
+        let wrapped = b.cell(0, one, &[args[0]]);
+        b.ret(&[wrapped]);
+    });
+    p.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let pair = b.shape(&[Class::Cell, Class::Cell, Class::Word]);
+        let three = b.constant(Class::Word, 3);
+        let four = b.constant(Class::Word, 4);
+        let built = |b: &mut Builder<'_>, first: ValueId| {
+            let y = b.cell(0, word, &[first]);
+            let z = b.cell(0, word, &[four]);
+            b.cell(0, pair, &[y, z, three])
+        };
+        let once = built(b, three);
+        let first = b.cell_field((Class::Cell, pair), once, 0);
+        let a = b.cell_field((Class::Word, word), first, 0);
+        let twice = built(b, a);
+        let wrapped = b.call_one(wrap, &[twice]);
+        let second = b.cell_field((Class::Cell, pair), twice, 1);
+        let c = b.cell_field((Class::Word, word), second, 0);
+        let boxed = b.shape(&[Class::Cell]);
+        let inner = b.cell_field((Class::Cell, boxed), wrapped, 0);
+        let d = b.cell_field((Class::Word, pair), inner, 2);
+        let sum = b.binary(Binary::Add, a, c);
+        let sum = b.binary(Binary::Add, sum, d);
+        b.ret(&[sum]);
+    });
+    p
+}
+
+/// A cell given up right after its fields are read out and claimed is
+/// freed without counting them where nothing else holds it, and has them
+/// claimed where something does: either way the answer is the same and
+/// everything is freed.
+#[test]
+fn a_cell_taken_apart_passes_its_claims_where_it_is_held_once() {
+    let program = taken_apart();
+    let (answer, called) = run_machine(&program);
+    let (counted_answer, counted) = run_machine_counting(&program, true);
+    assert_eq!(answer, [BigUint::from(10u8)]);
+    assert_eq!(counted_answer, answer);
+    assert_eq!(counted.allocations, called.allocations);
+}
