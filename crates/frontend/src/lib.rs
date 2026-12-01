@@ -531,7 +531,7 @@ fn test_host() -> PathBuf {
 /// Every routine a compiler knows, by name, as the frontend's tests read
 /// the x86-64 Linux target.
 #[cfg(test)]
-const TEST_ROUTINES: [&str; 29] = [
+const TEST_ROUTINES: [&str; 30] = [
     "fd_put!",
     "fd_read!",
     "fd_open!",
@@ -546,6 +546,7 @@ const TEST_ROUTINES: [&str; 29] = [
     "random_fill!",
     "random!",
     "clock_now!",
+    "clock_sleep!",
     "socket_open!",
     "socket_listen!",
     "socket_accept!",

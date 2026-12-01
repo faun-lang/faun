@@ -383,6 +383,8 @@ File     read!, read_to_end!, read_to_str!, lines!, write!, write_all!, as the s
          close! : File -> Result({}, CloseError)
 Entropy  bytes! : (Entropy, Nat) -> Result(List(U8), EntropyError)
 Monotonic now! : Monotonic -> Instant
+         sleep_until! : (Monotonic, Instant) -> {}
+         sleep! : (Monotonic, Duration) -> {}
 Instant  since : (Instant, Instant) -> Duration, and cmp
          plus, minus : (Instant, Duration) -> Instant, kept to what an Instant holds
 Listen   bind! : (Listen, Address) -> Result(TcpListener, BindError)

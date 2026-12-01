@@ -93,6 +93,7 @@ pub const HOSTED: &[&str] = &[
     "random_fill!",
     "random!",
     "clock_now!",
+    "clock_sleep!",
 ];
 
 /// What a hosted target provides, and Linux's sockets and poller.
@@ -113,6 +114,7 @@ pub const LINUX: &[&str] = &[
     "random_fill!",
     "random!",
     "clock_now!",
+    "clock_sleep!",
     "socket_open!",
     "socket_listen!",
     "socket_accept!",
@@ -535,12 +537,13 @@ fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Resul
                 .map(|&c| abi_class(c, word))
                 .eq(right.iter().map(|&c| abi_class(c, word)))
         };
-        if !classes_agree(program.signature(function.params), &routine.reads())
-            || !classes_agree(
-                program.signature(function.returns.classes()),
-                &in_words(routine.answers().as_slice(), word),
-            )
-            || matches!(function.returns, Returns::Never) == routine.comes_back()
+        if !classes_agree(
+            program.signature(function.params),
+            &in_words(&routine.reads(), word),
+        ) || !classes_agree(
+            program.signature(function.returns.classes()),
+            &in_words(routine.answers().as_slice(), word),
+        ) || matches!(function.returns, Returns::Never) == routine.comes_back()
         {
             return Err(format!(
                 "{name}: external `{held}` disagrees with its provider contract"

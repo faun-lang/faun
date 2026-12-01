@@ -377,6 +377,17 @@ impl Routines {
                 Returns::Value(Class::fixed(64)),
                 None,
             ),
+            // Sleep until a clock, by the number the target names it by,
+            // reads a time in nanoseconds, handed as `clock_now!` answers
+            // one: nought, or the error that woke it sooner, as a kernel
+            // answers `-errno`.
+            held(
+                "clock_sleep!",
+                (true, true),
+                &[word, Takes::Scalar(Class::fixed(64))],
+                count,
+                None,
+            ),
             offered("exit!", &[word], Returns::Never),
             // Sockets and the poller, as Linux's system calls answer them:
             // a descriptor, nought, or a count, or `-errno`. A socket is

@@ -1148,6 +1148,40 @@ fn the_monotonic_clock_never_goes_back() {
     assert!(error.contains("`Monotonic` is not exported"), "{error}");
 }
 
+/// A sleep never wakes before it was asked to: `sleep!` for 20 ms leaves
+/// at least that long between the moments read either side, `sleep_until!`
+/// a deadline wakes no earlier than it, and a deadline already past, or a
+/// length less than none, returns, on every target with a clock. Nothing
+/// says how late a sleep may wake, so nothing here asks.
+#[test]
+fn a_sleep_never_wakes_early() {
+    let package = support::Package::new(
+        "sleep",
+        "import std.host {Host, Monotonic}
+
+         main! : Host -> []
+         main!(host) -> (
+           clock = host.monotonic
+           start = clock.now!()
+           slept = clock.sleep!(Duration.of_millis(20))
+           after = clock.now!()
+           deadline = after.plus(Duration.of_millis(10))
+           until = clock.sleep_until!(deadline)
+           done = clock.now!()
+           past = clock.sleep_until!(start)
+           negative = clock.sleep!(Duration.of_secs(-1))
+           long_enough = after.since(start) >= Duration.of_millis(20)
+           on_time = done >= deadline
+           host.exit!((long_enough & on_time).select(0, 1))
+         )",
+    );
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let (status, _, error) =
+            support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {error}");
+    }
+}
+
 /// Appending writes after a list's end where nothing else holds its
 /// buffer, and otherwise grows it with room after: twenty thousand appends
 /// are linear work, which a copy per append would not finish.

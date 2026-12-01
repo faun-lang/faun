@@ -207,6 +207,22 @@ Monotonic : [Monotonic].(
     nanoseconds = clock_now!(clock, 1)
     Instant(nanoseconds)
   )
+
+  # Sleep until it is `deadline`: never waking before it, and at once
+  # where it is past. Waking later is the target's to say, as a kernel
+  # schedules; nothing here promises how much.
+  sleep_until! : (Monotonic, Instant) -> {}
+  sleep_until!(clock, Instant(deadline)) -> sleeping!(clock, deadline)
+
+  # Sleep for `duration`: until it is that long from now, as
+  # `sleep_until!` sleeps. None, or a negative one, asks the target
+  # nothing.
+  sleep! : (Monotonic, Duration) -> {}
+  sleep!(_, duration) if duration <= Duration.zero -> {}
+  sleep!(clock, duration) -> (
+    now = clock.now!()
+    clock.sleep_until!(now.plus(duration))
+  )
 )
 
 # Where a program listens for connections: on an address it binds, as
@@ -692,6 +708,18 @@ close_fd!(fd) -> (
   stream = TcpStream(fd)
   socket_close!(stream)
 )
+# Sleep until the monotonic clock reads `deadline`, asking again with the
+# same deadline where something woke the sleep sooner: since the deadline is
+# absolute, that adds no time.
+sleeping! : (Monotonic, U64) -> {}
+sleeping!(clock, deadline) -> (
+  answer = clock_sleep!(clock, 1, deadline)
+  woke!(clock, deadline, outcome(answer))
+)
+
+woke! : (Monotonic, U64, Result(Nat, Nat)) -> {}
+woke!(clock, deadline, Err(4)) -> sleeping!(clock, deadline)
+woke!(_, _, _) -> {}
 
 # What Linux names an open stream by. Only this module makes one, so no
 # number a program worked out can be handed to a routine as one.
@@ -723,6 +751,7 @@ poller_wait! : (Fd, Nat, Nat) -> (List(U8), Nat)
 poller_close! : Epoll -> Nat
 stream_held! : TcpStream -> Nat
 listener_held! : TcpListener -> Nat
+clock_sleep! : (Monotonic, Nat, U64) -> Nat
 
 # Exactly `count` more random bytes after `got`, drawing no more than 65536
 # at once and however few each draw answers. A draw that answers none where

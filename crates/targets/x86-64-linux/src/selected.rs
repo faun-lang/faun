@@ -246,6 +246,9 @@ pub(crate) enum Opcode {
     /// and how many bytes are there; how many bytes the events it wrote
     /// fill, or `-errno`.
     EpollWait,
+    /// Sleep until the monotonic clock reads a time in nanoseconds: nought,
+    /// or `-errno` where a signal woke it sooner.
+    Sleep,
     /// A clock read, by the number Linux names it by: its time, in
     /// nanoseconds.
     Clock,
@@ -300,6 +303,8 @@ impl Opcode {
             (Self::Syscall, 3) | (Self::EpollWait, 1) => Some(Reg::R10),
             (Self::Syscall, 4) => Some(Reg::R8),
             (Self::Syscall, 5) => Some(Reg::R9),
+            // The deadline is divided where it is, which `div` reads.
+            (Self::Sleep, 1) => Some(Reg::Rax),
             (Self::Write | Self::OpenAt, 0)
             | (Self::WriteFd | Self::ReadFd | Self::Random | Self::Syscall, 1)
             | (Self::EpollWait, 2) => Some(Reg::Rsi),
@@ -312,6 +317,7 @@ impl Opcode {
                 | Self::CloseFd
                 | Self::Random
                 | Self::Clock
+                | Self::Sleep
                 | Self::Syscall
                 | Self::EpollWait,
                 0,
@@ -353,6 +359,7 @@ impl Opcode {
             | Self::Random
             | Self::Syscall
             | Self::EpollWait
+            | Self::Sleep
             | Self::Clock
             | Self::Grow => Constraint::Fixed(Reg::Rax),
             Self::ReadByte | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
@@ -468,12 +475,14 @@ impl Opcode {
             | Self::Random
             | Self::Syscall
             | Self::EpollWait
+            | Self::Sleep
             | Self::Exit
             | Self::Grow
             | Self::ReadByte => {
                 let scratch = match self {
                     // `EpollWait`'s count of events is the target's to write.
                     Self::Random | Self::EpollWait => RegSet::of(&[Reg::Rdx]),
+                    Self::Sleep => RegSet::of(&[Reg::Rdx, Reg::Rsi, Reg::R10]),
                     Self::Write => RegSet::of(&[Reg::Rax, Reg::Rdi]),
                     Self::OpenAt => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10]),
                     Self::Exit => RegSet::of(&[Reg::Rax]),
@@ -506,6 +515,7 @@ impl Opcode {
             | Self::Random
             | Self::Syscall
             | Self::EpollWait
+            | Self::Sleep
             | Self::Clock
             | Self::Exit
             | Self::Grow
@@ -1100,6 +1110,7 @@ impl Selected {
             | Opcode::Below
             | Opcode::FloatNotAbove
             | Opcode::Random
+            | Opcode::Sleep
             | Opcode::Write => 2,
             Opcode::WriteFd | Opcode::ReadFd => 3,
             Opcode::Syscall => uses.min(6),
@@ -1510,6 +1521,7 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
             | Opcode::Random
             | Opcode::Syscall
             | Opcode::EpollWait
+            | Opcode::Sleep
             | Opcode::Clock
             | Opcode::Exit
             | Opcode::Grow
@@ -1622,6 +1634,7 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
                     | Opcode::CloseFd
                     | Opcode::Random
                     | Opcode::EpollWait
+                    | Opcode::Sleep
                     | Opcode::Clock
                     | Opcode::Exit
                     | Opcode::Grow
@@ -2388,6 +2401,7 @@ impl Selector<'_> {
                             "open_at!" => Opcode::OpenAt,
                             "fd_close!" => Opcode::CloseFd,
                             "random!" => Opcode::Random,
+                            "clock_sleep!" => Opcode::Sleep,
                             "clock_now!" => Opcode::Clock,
                             "exit!" => Opcode::Exit,
                             "grow" => Opcode::Grow,
