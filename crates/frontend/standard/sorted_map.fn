@@ -42,6 +42,15 @@ SortedMap(k, v) : [Tip, Bin(SortedMap(k, v), k, v, SortedMap(k, v), Nat)].(
   expect SortedMap.of_list([(1, "a")]).get(1) == Ok("a")
   expect SortedMap.of_list([(1, "a")]).get(2) == Err(Missing)
 
+  # The entry with the least key, or `Err(Empty)` where there is none:
+  # one step down the tree's left side for each level of it.
+  first : SortedMap(k, v) -> Result((k, v), [Empty])
+  first(Tip) -> Err(Empty)
+  first(Bin(Tip, key, value, _, _)) -> Ok((key, value))
+  first(Bin(left, _, _, _, _)) -> first(left)
+  expect SortedMap.of_list([(2, "b"), (1, "a"), (3, "c")]).first() == Ok((1, "a"))
+  expect SortedMap.empty.first().is_err()
+
   # Whether `key` is bound in `map`.
   contains : (SortedMap(k, v), k) -> Bool where Ordered(k)
   contains(map, key) -> get(map, key).is_ok()
