@@ -24,6 +24,9 @@ notes left to one, so none is lost.
   the compiler, which has no warnings, accepts it.
 - **A file name some host cannot create,** `CON`, `aux.txt`, a trailing
   dot, warned about on every host. See [files](effects/files.md).
+- **An expectation that holds whatever the code does,** `expect f(x) ==
+  f(x)`, `expect … | True`, or an answer compared with the same function
+  asked the same question.
 
 ## Forms with a plainer spelling
 
@@ -39,8 +42,31 @@ notes left to one, so none is lost.
 - **Redundant parentheses,** and a doubled prefix, `!!c` or `--x`.
 - **A ternary as a condition,** `if if a then b else c then …`, which
   reads but should be parenthesized.
+- **Clauses alike but for the constructor they match,** written as one
+  clause of an or-pattern: `outcome(Won(fight)) -> [fight]` and
+  `outcome(Going(fight)) -> [fight]` are `outcome(Won(fight) |
+  Going(fight)) -> [fight]`.
+- **A lambda that only reads a chain from its parameter,** `|gear|
+  gear.cost`, written as a section, `.cost`. See
+  [functions](values/functions.md#sections).
+- **A lambda that only applies `+`, `-`, `*`, `/`, `%`, `==` or `!=` to its
+  parameter,** `|v| v + 1` or `|x| x == k`, written as the operator's
+  method in a section, `.add(1)` or `.equals(k)`. A comparison stays a
+  lambda: `.cmp(k).ge()` reads worse than `|x| x >= k`.
+- **`map_err(|_| Missing)`,** written `err_as(Missing)`.
+- **`fold(0, |total, x| total + x)`,** written `sum()`.
+- **`xs.len() == 0`,** written `xs.is_empty()`.
+- **`b == True` and `b == False`,** written `b` and `!b`.
+- **A power reduced by hand,** square-and-multiply taking a remainder at
+  each step, written `base.pow(exponent) % modulus`, which the compiler
+  reduces as it goes. See [numbers](values/numbers.md).
+- **A record copied into a tuple and back only to be ordered,** written
+  as an order by a key, `sort_on(|r| (r.spent, r.boss))`, or a sorted map
+  keyed by the one field that orders it.
 
 ## Style
 
 - **Recursion nesting,** walks inside walks past a depth a style chooses.
   The compiler refuses no depth.
+- **A number standing for no limit,** `2.pow(64)` or `999999`, written as
+  a tag that says so, `[Forever, After(Nat)]`.
