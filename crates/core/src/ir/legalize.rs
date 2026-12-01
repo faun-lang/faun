@@ -777,6 +777,38 @@ impl Pass<'_> {
         }
     }
 
+    /// A prepend of runs of one buffer value, which holds one claim for
+    /// the two, as `p.take(n).reverse().concat(p.drop(n))` does: a front
+    /// nothing else holds turned round where it lies, and otherwise a
+    /// claim taken for the second run and the prepend written as ever.
+    fn prepend_own(
+        &self,
+        b: &mut Builder,
+        shape: ShapeId,
+        (onto, from): ((ValueId, ValueId, ValueId), (ValueId, ValueId, ValueId)),
+    ) -> [ValueId; 2] {
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let element = self.shapes.packed(shape);
+        let own = sequence::Library::own_front(b, (onto.0, onto.1), (from.1, from.2));
+        let joined = b.if_(
+            own,
+            &[Class::Address, Class::Word],
+            |b| {
+                sequences.turn(b, element, from);
+                b.yield_(&[from.0, from.1]);
+            },
+            |b| {
+                self.retained(b, Class::Buffer, onto.0);
+                let joined = sequences.prepend(b, element, onto, from);
+                b.yield_(&joined);
+            },
+        );
+        [joined[0], joined[1]]
+    }
+
     fn release(&self, b: &mut Builder, class: Class, value: ValueId) {
         let last = match class {
             Class::Natural => return self.library.release_value(b, value),
@@ -1195,16 +1227,15 @@ impl Pass<'_> {
                 let [buffer, from] = [v(operands[0]), v(operands[3])];
                 let [start, len, from_start, count] =
                     [1, 2, 4, 5].map(|at| word(b, v(operands[at])));
+                let joined = ((buffer, start, len), (from, from_start, count));
+                if operands[0] == operands[3] {
+                    return self.prepend_own(b, shape, joined).to_vec();
+                }
                 return self
                     .sequences
                     .as_ref()
                     .expect("buffer helpers were requested")
-                    .prepend(
-                        b,
-                        self.shapes.packed(shape),
-                        (buffer, start, len),
-                        (from, from_start, count),
-                    )
+                    .prepend(b, self.shapes.packed(shape), joined.0, joined.1)
                     .to_vec();
             }
             Op::BufferExtend { operands, shape } => {
