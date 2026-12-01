@@ -205,18 +205,18 @@ pub(super) fn loop_heads<R: Register>(code: &Code<R>) -> Vec<bool> {
 }
 
 /// What walking depth first from each function's entry finds.
-struct Walk {
+pub(super) struct Walk {
     /// For each block, which of its edges go back to a block the walk is
     /// still within: the edges that close a loop. Block order says nothing
     /// of this, as a branch's join may be made before its arms, so each is
     /// found by walking.
-    back: Vec<[bool; 2]>,
+    pub(super) back: Vec<[bool; 2]>,
     /// Every block, in the order the walk left it: each after every
     /// successor it reaches by an edge that is not a back edge.
     left: Vec<BlockId>,
 }
 
-fn walk<R: Register>(code: &Code<R>) -> Walk {
+pub(super) fn walk<R: Register>(code: &Code<R>) -> Walk {
     let count = code.blocks.len();
     let mut seen = vec![Seen::Not; count];
     let mut walk = Walk {

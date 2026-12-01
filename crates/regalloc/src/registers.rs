@@ -966,7 +966,8 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// already allocated left its values: see [`allocation_order`].
     fn allocate_blocks(&mut self) -> Result<(), String> {
         let predecessors = predecessors(self.code, self.liveness);
-        for at in allocation_order(self.liveness, &predecessors) {
+        let successors = successor_lists(self.code, self.liveness);
+        for at in allocation_order(self.liveness, &predecessors, &successors, &self.code.rare) {
             let layout = &self.liveness.blocks[at];
             self.owner = self.code.blocks[layout.block].owner;
             self.placement.keep(|_| false);
@@ -3005,42 +3006,191 @@ fn verify_constraint<R: Register>(
 /// and every way into it, allocated later, moves everything to match: the
 /// way out of a loop laid out before the loop would shuffle every value on
 /// each exit.
-fn allocation_order(liveness: &Liveness, predecessors: &[Vec<(BlockId, Range)>]) -> Vec<usize> {
+///
+/// So too a block whose only ways in allocated yet run rarely, as `rare`
+/// says, waits for a way in that does not, where one does not depend on
+/// it: started where a rare way left its values, everything put out
+/// around that way's call would come back on the way taken often.
+fn allocation_order(
+    liveness: &Liveness,
+    predecessors: &[Vec<(BlockId, Range)>],
+    successors: &[Vec<BlockId>],
+    rare: &[bool],
+) -> Vec<usize> {
     let count = liveness.blocks.len();
     let mut position = vec![usize::MAX; predecessors.len()];
     for (at, layout) in liveness.blocks.iter().enumerate() {
         position[layout.block.index()] = at;
     }
-    let mut done = vec![false; count];
-    // The blocks put off until each block, by position, is allocated.
-    let mut waiting: Vec<Vec<usize>> = vec![Vec::new(); count];
-    let mut order = Vec::with_capacity(count);
-    let mut ready = std::collections::BinaryHeap::new();
+    let mut order = Ordering {
+        liveness,
+        predecessors,
+        successors,
+        rare,
+        position,
+        done: vec![false; count],
+        waiting: vec![Vec::new(); count],
+        waited: vec![false; count],
+        released: vec![false; count],
+        marks: (vec![0; successors.len()], 0),
+        order: Vec::with_capacity(count),
+    };
+    // Each block in its order, then, where one still waits for a way in
+    // run often that waits on it in turn, the first such taken as it is.
     for next in 0..count {
-        let froms = &predecessors[liveness.blocks[next].block.index()];
-        if !froms.is_empty() && froms.iter().all(|&(from, _)| !done[position[from.index()]]) {
-            for &(from, _) in froms {
-                waiting[position[from.index()]].push(next);
-            }
-            continue;
-        }
-        ready.push(std::cmp::Reverse(next));
+        order.take(next);
+    }
+    while let Some(at) = order.forced() {
+        order.take(at);
+    }
+    // What no allocated block leads to goes last, in its order.
+    let Ordering {
+        done, mut order, ..
+    } = order;
+    order.extend((0..count).filter(|&at| !done[at]));
+    order
+}
+
+/// The state of working out [`allocation_order`], blocks by position.
+struct Ordering<'a> {
+    liveness: &'a Liveness,
+    predecessors: &'a [Vec<(BlockId, Range)>],
+    successors: &'a [Vec<BlockId>],
+    rare: &'a [bool],
+    /// Each block's position, by block.
+    position: Vec<usize>,
+    done: Vec<bool>,
+    /// The blocks put off until each block is allocated.
+    waiting: Vec<Vec<usize>>,
+    /// Whether each block has waited for a way in run often, and whether
+    /// it was then taken without one.
+    waited: Vec<bool>,
+    released: Vec<bool>,
+    /// Marks of what a walk from a block reaches, by the walk's number.
+    marks: (Vec<u32>, u32),
+    order: Vec<usize>,
+}
+
+impl Ordering<'_> {
+    /// Allocate `start` where nothing holds it back, and then whatever
+    /// waited for it, lowest position first.
+    fn take(&mut self, start: usize) {
+        let mut ready = std::collections::BinaryHeap::from([std::cmp::Reverse(start)]);
         while let Some(std::cmp::Reverse(at)) = ready.pop() {
-            if done[at] {
+            if self.done[at] {
                 continue;
             }
-            done[at] = true;
-            order.push(at);
+            let wait = self.awaited(at);
+            if !wait.is_empty() {
+                self.waited[at] |= self.any_done(at);
+                for from in wait {
+                    self.waiting[from].push(at);
+                }
+                continue;
+            }
+            self.done[at] = true;
+            self.order.push(at);
             ready.extend(
-                std::mem::take(&mut waiting[at])
+                std::mem::take(&mut self.waiting[at])
                     .into_iter()
                     .map(std::cmp::Reverse),
             );
         }
     }
-    // What no allocated block leads to goes last, in its order.
-    order.extend((0..count).filter(|&at| !done[at]));
-    order
+
+    fn froms(&self, at: usize) -> &[(BlockId, Range)] {
+        &self.predecessors[self.liveness.blocks[at].block.index()]
+    }
+
+    fn is_done(&self, block: BlockId) -> bool {
+        self.done[self.position[block.index()]]
+    }
+
+    fn is_rare(&self, block: BlockId) -> bool {
+        self.rare.get(block.index()).copied().unwrap_or(false)
+    }
+
+    fn any_done(&self, at: usize) -> bool {
+        self.froms(at).iter().any(|&(from, _)| self.is_done(from))
+    }
+
+    /// What `at` waits for: every way in where none is allocated, or the
+    /// ways in run often, but those it leads to, where only rare ones are.
+    fn awaited(&mut self, at: usize) -> Vec<usize> {
+        if !self.any_done(at) {
+            let froms = self.froms(at);
+            return froms
+                .iter()
+                .map(|&(from, _)| self.position[from.index()])
+                .collect();
+        }
+        let froms = self.froms(at);
+        if self.released[at]
+            || froms
+                .iter()
+                .any(|&(from, _)| self.is_done(from) && !self.is_rare(from))
+        {
+            return Vec::new();
+        }
+        let often: Vec<_> = froms
+            .iter()
+            .filter(|&&(from, _)| !self.is_rare(from) && !self.is_done(from))
+            .map(|&(from, _)| from)
+            .collect();
+        if often.is_empty() {
+            return Vec::new();
+        }
+        reach_from(
+            self.liveness.blocks[at].block,
+            self.successors,
+            &mut self.marks,
+        );
+        let (seen, walk) = &self.marks;
+        often
+            .into_iter()
+            .filter(|from| seen[from.index()] != *walk)
+            .map(|from| self.position[from.index()])
+            .collect()
+    }
+
+    /// The first block still waiting for a way in run often, with one way
+    /// in allocated, now taken without it.
+    fn forced(&mut self) -> Option<usize> {
+        let at = (0..self.done.len()).find(|&at| {
+            !self.done[at] && self.waited[at] && !self.released[at] && self.any_done(at)
+        })?;
+        self.released[at] = true;
+        Some(at)
+    }
+}
+
+/// Mark every block `block` leads to by `successors`, with a new walk's
+/// number.
+fn reach_from(block: BlockId, successors: &[Vec<BlockId>], (seen, walk): &mut (Vec<u32>, u32)) {
+    *walk += 1;
+    let mut stack = successors[block.index()].clone();
+    while let Some(next) = stack.pop() {
+        if seen[next.index()] == *walk {
+            continue;
+        }
+        seen[next.index()] = *walk;
+        stack.extend(&successors[next.index()]);
+    }
+}
+
+/// Each block's successors by the edges that do not close a loop.
+fn successor_lists<R: Register>(code: &Code<R>, liveness: &Liveness) -> Vec<Vec<BlockId>> {
+    let back = distance::walk(code).back;
+    let mut found = vec![Vec::new(); code.blocks.len()];
+    for layout in &liveness.blocks {
+        let at = layout.block.index();
+        found[at] = successors(code.blocks[layout.block].terminator)
+            .into_iter()
+            .zip(back[at])
+            .filter_map(|(target, back)| target.filter(|_| !back))
+            .collect();
+    }
+    found
 }
 
 /// Each block's predecessors, with the arguments each hands it.
@@ -3436,7 +3586,12 @@ mod tests {
     fn a_way_out_laid_out_before_its_loop_starts_where_the_loop_leaves() {
         let code = exit_laid_out_first();
         let liveness = Liveness::build(&code).unwrap();
-        let order = allocation_order(&liveness, &predecessors(&code, &liveness));
+        let order = allocation_order(
+            &liveness,
+            &predecessors(&code, &liveness),
+            &successor_lists(&code, &liveness),
+            &code.rare,
+        );
         assert_eq!(order, [0, 2, 3, 1]);
         let (_, allocation, _) = allocate_recording(&code).unwrap();
         let out = allocation
@@ -3445,6 +3600,82 @@ mod tests {
             .find(|edge| edge.target == BlockId::at(1))
             .expect("the way out");
         assert!(out.moves.is_empty(), "{:?}", out.moves);
+    }
+
+    /// `v0` and `v1` made, then a branch on `v1` to a rare arm laid out
+    /// first and an arm taken often laid out after the join they meet at,
+    /// which reads `v0`; with `looped`, the join goes back to the branch.
+    fn rare_arm_first(looped: bool) -> Code<Two> {
+        let mut code = made_then_read(0, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        let jump = |target| Terminator::Jump {
+            target: BlockId::at(target),
+            args: Range::EMPTY,
+        };
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        close(&mut code, 0, jump(1));
+        let branch = Terminator::Branch {
+            condition: VReg::at(1),
+            allowed: RegSet(u64::MAX),
+            then_target: BlockId::at(2),
+            then_args: Range::EMPTY,
+            else_target: BlockId::at(4),
+            else_args: Range::EMPTY,
+        };
+        let head = code.order.len();
+        close(&mut code, head, branch);
+        let rare = code.order.len();
+        close(&mut code, rare, jump(3));
+        let join = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        let back = Terminator::Branch {
+            condition: VReg::at(1),
+            allowed: RegSet(u64::MAX),
+            then_target: BlockId::at(1),
+            then_args: Range::EMPTY,
+            else_target: BlockId::at(5),
+            else_args: Range::EMPTY,
+        };
+        close(&mut code, join, if looped { back } else { jump(5) });
+        let often = code.order.len();
+        close(&mut code, often, jump(3));
+        let end = code.order.len();
+        append(&mut code, &[VReg::at(0), VReg::at(1)], None);
+        close(&mut code, end, Terminator::Halt);
+        code.rare = vec![false, false, true, false, false, false];
+        code
+    }
+
+    /// A join whose only way in allocated yet runs rarely waits for the
+    /// way in taken often, laid out after it, and starts where that way
+    /// leaves its values; inside a loop too, where the join leads back
+    /// round to that way.
+    #[test]
+    fn a_join_waits_for_its_way_in_taken_often() {
+        for looped in [false, true] {
+            let code = rare_arm_first(looped);
+            let liveness = Liveness::build(&code).unwrap();
+            let order = allocation_order(
+                &liveness,
+                &predecessors(&code, &liveness),
+                &successor_lists(&code, &liveness),
+                &code.rare,
+            );
+            assert_eq!(order, [0, 1, 2, 4, 3, 5], "looped {looped}");
+            let mut common = code.clone();
+            common.rare = Vec::new();
+            let liveness = Liveness::build(&common).unwrap();
+            let order = allocation_order(
+                &liveness,
+                &predecessors(&common, &liveness),
+                &successor_lists(&common, &liveness),
+                &common.rare,
+            );
+            assert_eq!(order, [0, 1, 2, 3, 4, 5], "looped {looped}");
+            allocate_recording(&code).unwrap();
+        }
     }
 
     /// A loop going back to its head from two arms, one reading `v0`
