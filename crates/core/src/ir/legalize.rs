@@ -801,8 +801,9 @@ impl Pass<'_> {
                 b.yield_(&[from.0, from.1]);
             },
             |b| {
+                // Held twice now, the front is not turned where it lies.
                 self.retained(b, Class::Buffer, onto.0);
-                let joined = sequences.prepend(b, element, onto, from);
+                let joined = sequences.prepend_copied(b, element, onto, from);
                 b.yield_(&joined);
             },
         );
