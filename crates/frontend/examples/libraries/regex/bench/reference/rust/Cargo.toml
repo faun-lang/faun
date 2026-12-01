@@ -1,0 +1,14 @@
+[package]
+name = "regex-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not one of the compiler's crates: built on its own by `run.py`.
+[workspace]
+
+[dependencies]
+regex = "1"
+
+[profile.release]
+codegen-units = 1

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Time a set of Faun programs, built by one compiler or several, on fixed
-inputs: JSON parsing and decoding, grep, word frequency, hex encoding, codon
-counts, MD5, a SAT search, n-body and spectral norm. Every build's answer must
-agree with the first compiler's before any is timed. Runs alternate, pinned to one CPU, and the
+inputs: JSON parsing and decoding, grep, regex-redux by the regex library,
+word frequency, hex encoding, codon counts, MD5, a SAT search, n-body and
+spectral norm. Every build's answer must agree with the first compiler's before any is timed. Runs alternate, pinned to one CPU, and the
 median time, peak RSS, and executable size are reported. Where available,
 `perf stat` counts instructions in a separate run.
 
@@ -34,6 +34,12 @@ BENCHMARKS = [
     ("json-parse", EXAMPLES / "libraries/json/bench/parse.fn", [], "users.json"),
     ("json-decode", EXAMPLES / "libraries/json/bench/decode.fn", [], "users.json"),
     ("grep", HERE / "grep.fn", [".*(error|warn).*timeout.*"], "log.txt"),
+    (
+        "regex-redux",
+        EXAMPLES / "libraries/regex/bench/regex-redux.fn",
+        [],
+        "fasta.txt",
+    ),
     ("codon-count", HERE / "codon-count.fn", [], "dna.txt"),
     ("hex-encode", HERE / "hex-encode.fn", [], "binary.dat"),
     ("md5", EXAMPLES / "benchmarks-game/md5/main.fn", [], "binary.dat"),
@@ -68,6 +74,12 @@ def inputs(directory):
         subprocess.run(
             [sys.executable, str(generator), "20000"], stdout=out, check=True
         )
+    fasta = directory / "fasta.txt"
+    with open(fasta, "wb") as out:
+        generator = EXAMPLES / "libraries/regex/bench/generate.py"
+        subprocess.run(
+            [sys.executable, str(generator), "200000"], stdout=out, check=True
+        )
     log = directory / "log.txt"
     write_log(log, 30000)
     words = directory / "words.txt"
@@ -84,6 +96,7 @@ def inputs(directory):
         "dna.txt": dna,
         "users.json": users,
         "log.txt": log,
+        "fasta.txt": fasta,
         "words.txt": words,
         "binary.dat": binary,
     }
@@ -206,6 +219,9 @@ def main():
                 expected = (
                     hashlib.md5(stdin_path.read_bytes()).hexdigest().encode() + b"\n"
                 )
+            elif name == "regex-redux":
+                reference = EXAMPLES / "libraries/regex/bench/reference/regex-redux.py"
+                expected = execute([sys.executable, str(reference)], stdin_path).stdout
             elif name == "hex-encode":
                 expected = stdin_path.read_bytes().hex().encode("ascii") + b"\n"
             for label, image in builds:
