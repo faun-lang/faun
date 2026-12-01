@@ -109,6 +109,17 @@ The compiler settles each constant that does work in one of three ways
   that reads it, and handed to every definition reaching it as one more
   parameter.
 
+A call whose arguments are all written where it is, and needs nothing
+from the definition it is in, is a constant too, though not named as one:
+`Regex.compile("err.*")` beside the match that uses it, in a definition a
+walk calls for every line, answers the same every time. The compiler
+lifts such a closed call, with the closed calls it reads, into a constant
+of its own, and settles it as above, so it is compiled once, and two
+written alike are one. Only a closed call answering a structure, such as
+a map, a record or a tagged value, is lifted: a number is folded where it
+is written, and a list is better walked where it is read than built. A
+closed call in a definition that runs at most once is left where it is.
+
 A constant is pure, so all that can be seen of where it is worked out is
 time, and whether a run that never needs it can hang on it: one only some
 paths read may be worked out on a path that does not, and one that never

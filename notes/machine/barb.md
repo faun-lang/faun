@@ -116,6 +116,11 @@ Shape the program:
    definition reaching it as a parameter. A walk naming a table then reads
    it rather than building it every round
    ([computation](../computation.md#a-constant-is-worked-out-once)).
+   First, in a definition that may run more than once, a call whose
+   arguments are all known where it is written, answering a structure
+   rather than a number or a list, is lifted with the closed calls it
+   reads into a constant of its own, two copied alike being one, so a
+   pattern compiled where it is matched is compiled once.
 5. **Inlining.** Copy helpers into their callers, keeping one loop breaker
    per cycle. Mutual recursion becomes self-recursion. Arithmetic
    identities apply here too.
