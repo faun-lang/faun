@@ -1,0 +1,147 @@
+# Advent of Code 2015, day 23: Opening the Turing Lock.
+# A two-register machine: halve, triple or increment a register, jump by an
+# offset, or jump when a register is even or exactly one. It halts as soon
+# as the next instruction would lie outside the program, before its first
+# instruction as well as after its last. The puzzle's program computes a
+# Collatz length, so registers stay small, but they are naturals and cannot
+# overflow; halving one that is odd rounds down.
+
+package {}
+
+Register : [A, B].(
+  equals : (Register, Register) -> Bool
+)
+Instruction : [
+  Half(Register),
+  Triple(Register),
+  Increment(Register),
+  Jump(Int),
+  JumpIfEven(Register, Int),
+  JumpIfOne(Register, Int),
+].(
+  equals : (Instruction, Instruction) -> Bool
+)
+Machine = {a: Nat, b: Nat}
+
+register : Str -> Result(Register, [MalformedInstruction])
+register("a") -> Ok(A)
+register("b") -> Ok(B)
+register(_) -> Err(MalformedInstruction)
+
+# Offsets carry an explicit sign: "+2" or "-7". A bare number is refused,
+# as is a sign with nothing after it.
+offset : Str -> Result(Int, [MalformedInstruction])
+offset(text) if text.starts_with("+") & text.len() > 1 ->
+  Nat.from_str(text.drop_prefix("+")).map_ok(Int.of_nat).err_as(MalformedInstruction)
+offset(text) if text.starts_with("-") -> Int.from_str(text).err_as(MalformedInstruction)
+offset(_) -> Err(MalformedInstruction)
+
+# The conditional jumps name their register with a comma after it.
+tested : Str -> Result(Register, [MalformedInstruction])
+tested(text) if text.ends_with(",") -> register(text.drop_suffix(","))
+tested(_) -> Err(MalformedInstruction)
+
+instruction : List(Str) -> Result(Instruction, [MalformedInstruction])
+instruction(["hlf", name]) -> Ok(Half(register(name)?))
+instruction(["tpl", name]) -> Ok(Triple(register(name)?))
+instruction(["inc", name]) -> Ok(Increment(register(name)?))
+instruction(["jmp", by]) -> Ok(Jump(offset(by)?))
+instruction(["jie", name, by]) -> Ok(JumpIfEven(tested(name)?, offset(by)?))
+instruction(["jio", name, by]) -> Ok(JumpIfOne(tested(name)?, offset(by)?))
+instruction(_) -> Err(MalformedInstruction)
+
+parse : Str -> Result(List(Instruction), [MalformedInstruction])
+parse(input) -> input.trim().lines().try_map(|line| instruction(line.split(" ")))
+
+read : (Machine, Register) -> Nat
+read(machine, A) -> machine.a
+read(machine, B) -> machine.b
+
+write : (Machine, Register, Nat) -> Machine
+write(machine, A, value) -> {a: value, *machine}
+write(machine, B, value) -> {b: value, *machine}
+
+change : (Machine, Register, Nat -> Nat) -> Machine
+change(machine, name, by) -> write(machine, name, by(read(machine, name)))
+
+# One instruction: the machine after it, and how far to move.
+execute : (Instruction, Machine) -> (Machine, Int)
+execute(Half(name), machine) -> (change(machine, name, |value| value / 2), 1)
+execute(Triple(name), machine) -> (change(machine, name, |value| value * 3), 1)
+execute(Increment(name), machine) -> (change(machine, name, |value| value + 1), 1)
+execute(Jump(by), machine) -> (machine, by)
+execute(JumpIfEven(name, by), machine) ->
+  (machine, if read(machine, name) % 2 == 0 then by else 1)
+execute(JumpIfOne(name, by), machine) ->
+  (machine, if read(machine, name) == 1 then by else 1)
+
+# A jump before the first instruction has a negative address, which is no
+# natural; it halts the machine as running off the end does.
+run : (List(Instruction), Int, Machine) -> Machine
+run(program, Pos(at), machine) if program.get(at) is Ok(next) -> (
+  (after, by) = execute(next, machine)
+  run(program, Pos(at) + by, after)
+)
+run(_, _, machine) -> machine
+
+boot : (List(Instruction), Nat) -> Machine
+boot(program, a) -> run(program, 0, {a, b: 0})
+
+part1 : Str -> Result(Nat, _)
+part1(input) -> Ok(boot(parse(input)?, 0).b)
+
+part2 : Str -> Result(Nat, _)
+part2(input) -> Ok(boot(parse(input)?, 1).b)
+
+app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
+app(input) -> (
+  program = parse(Str.from_ascii(input.stdin)?)?
+  Ok({part1: boot(program, 0).b, part2: boot(program, 1).b})
+)
+
+# The puzzle's example leaves 2 in a: jio skips the tpl since a is one.
+example : Str
+example = "inc a\njio a, +2\ntpl a\ninc a\n"
+
+expect (
+  program = parse(example).ok_or([])
+  boot(program, 0) == {a: 2, b: 0}
+)
+expect parse(example) == Ok([Increment(A), JumpIfOne(A, 2), Triple(A), Increment(A)])
+
+# Each instruction on its own, both registers.
+expect boot([Increment(B), Increment(B), Triple(B), Half(B)], 0) == {a: 0, b: 3}
+expect boot([Half(A)], 7) == {a: 3, b: 0}
+expect boot([Jump(2), Increment(A), Increment(B)], 0) == {a: 0, b: 1}
+expect boot([JumpIfEven(A, 2), Increment(B), Increment(B)], 0) == {a: 0, b: 1}
+expect boot([JumpIfEven(A, 2), Increment(B), Increment(B)], 1) == {a: 1, b: 2}
+# jio means "jump if one", not "jump if odd".
+expect boot([JumpIfOne(A, 2), Increment(B), Increment(B)], 3) == {a: 3, b: 2}
+
+# Halting: a jump past either end stops the machine, and so does a jump to
+# the address just past the last instruction.
+expect boot([Jump(-1), Increment(A)], 0) == {a: 0, b: 0}
+expect boot([Increment(A), Jump(5), Increment(A)], 0) == {a: 1, b: 0}
+expect boot([], 4) == {a: 4, b: 0}
+
+# The puzzle's shape: b counts the Collatz steps from a down to one, a
+# being set first by a preamble that part two's a of one skips. Without
+# one, a of zero would loop for ever, as a Collatz walk from zero does.
+collatz : Str
+collatz = "jio a, +4\ninc a\ntpl a\njmp +2\ninc a\njio a, +8\ninc b\njie a, +4\ntpl a\ninc a\njmp +2\nhlf a\njmp -7\n"
+
+# Part one counts from 3 and part two from 2.
+expect part1(collatz) == Ok(7)
+expect part2(collatz) == Ok(1)
+# The loop alone, from 27: the famous walk of 111 steps.
+expect boot(parse(collatz).ok_or([]).drop(5), 27).b == 111
+
+expect part1("inc a\r\njio a, +2\r\ninc b\r\n") == Ok(0)
+expect part1("inc c").is_err()
+expect part1("jio a +2").is_err()
+expect part1("jmp 2").is_err()
+expect part1("jmp +").is_err()
+expect part1("hlf a b").is_err()
+expect part1("").is_ok()
+
+main!(host) -> host.run_stdin!(app)
