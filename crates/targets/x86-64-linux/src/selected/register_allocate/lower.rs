@@ -92,6 +92,42 @@ const STDERR: u64 = 2;
 const PROT_READ_WRITE: u64 = 0x3;
 const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
+
+/// The registers of a cycle of moves among general registers that `moves`
+/// starts with, broken through [`COPY_SCRATCH`]: the first saved there,
+/// each then written from the next, and the last from what was saved.
+/// Swapping each with the next turns them round in one instruction a
+/// register where moving took one more, and two more for the save.
+fn exchanged_cycle(moves: &[CopyMove]) -> Option<Vec<Reg>> {
+    let register = |place| match place {
+        Place::Register(reg) if !reg.is_xmm() && reg != COPY_SCRATCH => Some(reg),
+        _ => None,
+    };
+    let source = |movement: &CopyMove| {
+        let CopySource::Place(place) = movement.source();
+        place
+    };
+    let first = moves.first()?;
+    if first.destination() != Place::Register(COPY_SCRATCH) {
+        return None;
+    }
+    let mut cycle = vec![register(source(first))?];
+    for movement in &moves[1..] {
+        let last = *cycle.last()?;
+        if movement.destination() != Place::Register(last) {
+            return None;
+        }
+        if source(movement) == Place::Register(COPY_SCRATCH) {
+            return (cycle.len() > 1).then_some(cycle);
+        }
+        let next = register(source(movement))?;
+        if cycle.contains(&next) {
+            return None;
+        }
+        cycle.push(next);
+    }
+    None
+}
 /// What a function keeps for whatever called it: a call leaves these alone.
 pub(crate) const CALLEE_SAVED: [Reg; 5] = [Reg::R12, Reg::R13, Reg::R14, Reg::R15, Reg::Rbp];
 
@@ -1193,7 +1229,19 @@ impl<'a> Lowering<'a> {
     /// The moves, each written: the allocation keeps only the moves into
     /// memory that write something a slot does not already hold.
     fn emit_moves_keeping(&mut self, moves: &[CopyMove], owner: FunctionId) {
-        for movement in moves {
+        let mut at = 0;
+        while at < moves.len() {
+            if let Some(swapped) = exchanged_cycle(&moves[at..]) {
+                for pair in swapped.windows(2) {
+                    self.asm.exchange(pair[0], pair[1]);
+                    self.known.swap(pair[0].index(), pair[1].index());
+                }
+                self.forget(COPY_SCRATCH);
+                at += swapped.len() + 1;
+                continue;
+            }
+            let movement = &moves[at];
+            at += 1;
             let CopySource::Place(source) = movement.source();
             match (source, movement.destination()) {
                 (Place::Register(src), Place::Register(dst)) if src != dst => {
@@ -2033,4 +2081,58 @@ fn vdso_clock_name() -> [u64; 3] {
     let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
     let last = u32::from_le_bytes(third.try_into().expect("four bytes"));
     [word(first), word(second), u64::from(last)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn planned(copies: &[(Place, Place)]) -> Vec<CopyMove> {
+        let copies: Vec<_> = copies
+            .iter()
+            .map(|&(from, to)| ParallelCopy::between(from, to))
+            .collect();
+        let temporary = parallel_copy::temporary(&copies, Some(COPY_SCRATCH));
+        parallel_copy::plan(&copies, Some(temporary))
+            .unwrap()
+            .moves()
+            .to_vec()
+    }
+
+    /// A cycle among general registers is turned round by swaps, one fewer
+    /// than it has registers, where moving it took one more than it has
+    /// and the scratch register; one through memory is left as it is.
+    #[test]
+    fn a_cycle_of_registers_turns_round_by_swaps() {
+        let reg = Place::Register;
+        let two = planned(&[
+            (reg(Reg::Rax), reg(Reg::R14)),
+            (reg(Reg::R14), reg(Reg::Rax)),
+        ]);
+        assert_eq!(two.len(), 3);
+        let swapped = exchanged_cycle(&two).unwrap();
+        assert_eq!(swapped.len(), 2);
+        assert!(swapped.contains(&Reg::Rax) && swapped.contains(&Reg::R14));
+        let three = planned(&[
+            (reg(Reg::Rax), reg(Reg::Rcx)),
+            (reg(Reg::Rcx), reg(Reg::Rdx)),
+            (reg(Reg::Rdx), reg(Reg::Rax)),
+        ]);
+        assert_eq!(exchanged_cycle(&three).map(|cycle| cycle.len()), Some(3));
+        // Swapping each with the next, from the first, ends with each
+        // register holding what the cycle moves into it.
+        let cycle = exchanged_cycle(&three).unwrap();
+        let regs = [Reg::Rax, Reg::Rcx, Reg::Rdx];
+        let at = |reg| regs.iter().position(|&held| held == reg).unwrap();
+        // What each register holds, by the register it was in first.
+        let mut held = regs;
+        for pair in cycle.windows(2) {
+            held.swap(at(pair[0]), at(pair[1]));
+        }
+        assert_eq!(held[at(Reg::Rcx)], Reg::Rax);
+        assert_eq!(held[at(Reg::Rdx)], Reg::Rcx);
+        assert_eq!(held[at(Reg::Rax)], Reg::Rdx);
+        let chain = planned(&[(reg(Reg::Rax), reg(Reg::Rcx))]);
+        assert_eq!(exchanged_cycle(&chain), None);
+    }
 }
