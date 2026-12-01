@@ -6,31 +6,49 @@ connection has delivered into a `Request` (or says more must come), and
 so the protocol is tested without a network. `serve!` is the runner: one
 `epoll` loop on Linux, every connection held in a poller's custody, kept
 alive between requests and closed after ten idle seconds, and each request
-answered by a pure function you write, with your state threaded through it.
+answered by `route!`, a function you write, with your state threaded
+through it. `route!` may be pure, or an effect that reads a file or writes
+a log line, with what it needs held in the state.
 
 The snippet assumes `http` is declared in `package.uses`.
 
 ```ruby ignore
-import http {Request, Response, Method.*, serve!}
+import http {Request, Response, Method.*, serve!, text, json, not_found, param, request_to}
 import std.host {Host, Ip}
 
 main! : Host -> []
 main!(host) -> (
-  status = serve!(host, {ip: Ip.loopback, port: 8080}, 0, count)
+  status = serve!(host, {ip: Ip.loopback, port: 8080}, 0, route)
   host.exit!(status)
 )
 
-# The number of requests so far, and a page saying it.
-count : (Nat, Request) -> (Nat, Response)
-count(seen, request) -> (seen + 1, {status: 200, headers: [("Content-Type", "text/plain")], body: "request ${seen + 1}: ${request.target}\n".to_utf8()})
+# The number of requests so far, and the answer to this one.
+route : (Nat, Request) -> (Nat, Response)
+route(seen, request) -> (seen + 1, answer(seen + 1, request))
+
+answer : (Nat, Request) -> Response
+answer(seen, {method: Get, segments: [], *}) -> text(200, "request ${seen}\n")
+answer(_, request is {method: Get, segments: ["hello", name], *}) -> text(200, "${param(request, "greeting").ok_or("Hello")}, ${name}!\n")
+answer(seen, {method: Get, segments: ["stats"], *}) -> json(200, "{\"requests\": ${seen}}")
+answer(_, _) -> not_found
+
+expect answer(1, request_to(Get, "/hello/ada?greeting=Hi")).body == "Hi, ada!\n".to_utf8()
 ```
+
+A request's `path` is its target before any `?`, its `segments` the parts
+between `/`s and its `query` the pairs after the `?`, each percent-decoded;
+`header`, `param` and `form` read a header, a query parameter and the
+fields of a form body. `text`, `html`, `json`, `bytes`, `not_found`,
+`redirect` and `with_header` make a response, and `request_to` makes a
+request for testing a route.
 
 - [`examples/hello.fn`](examples/hello.fn) answers every request with
   "Hello, world!", the response a minimal C `epoll` server answers in the
   benchmark below.
-- [`examples/site.fn`](examples/site.fn) serves the files named on its
-  command line from memory, `/` as `index.html`, and `/stats` as JSON
-  counts: `cd examples/site && faun run ../site.fn -- 8080 index.html style.css`.
+- [`examples/site.fn`](examples/site.fn) serves the files beneath where it
+  runs, reading each as it is asked for, `/` as `index.html`,
+  `/hello/<name>` as a greeting and `/stats` as JSON counts:
+  `cd examples/site && faun run ../site.fn -- 8080`.
 
 ## Measured
 
@@ -39,20 +57,23 @@ single-threaded C `epoll` server answering the same bytes, both kept alive.
 What each server does itself per request, outside the kernel, counted by
 `perf stat` (which other load on the machine does not move):
 
-|                     | instructions | cycles |
-| ------------------- | ------------ | ------ |
-| C                   | 620          | 980    |
-| Faun, `hello.fn`    | 15,300       | 9,700  |
-| Faun, first version | 40,200       | 21,600 |
+|                     | instructions |
+| ------------------- | ------------ |
+| C                   | 610          |
+| Faun, `hello.fn`    | 15,100       |
+| Faun, first version | 40,200       |
 
-The first version took about 44% of the C server's requests per second on
-a quiet machine, the kernel's work dominating both. Since then the head is
-parsed where it lies rather than as text split apart, a response is written
-onto its own bytes rather than joined from lines, an operation's deadline is
-kept with it and looked at in a sweep once the soonest has passed rather
-than in a sorted map, and a descriptor stays registered with `epoll`, armed
-for one report at a time, rather than added and removed for every
-operation. What is left is mostly the runtime's allocating and freeing.
+Since the first version the head is parsed where it lies rather than as
+text split apart, a response is written onto its own bytes rather than
+joined from lines, an operation's deadline is kept with it and looked at in
+a sweep once the soonest has passed rather than in a sorted map, and a
+descriptor stays registered with `epoll`, armed for one report at a time,
+rather than added and removed for every operation. The runtime keeps lists
+of free blocks of the sizes a program asks for, frees a cell taken apart
+without counting its fields up and down again, and starts a list of wide
+elements, such as a request's headers, smaller. What is left is mostly the
+runtime's allocating and freeing, and re-arming each descriptor for each
+operation, which an edge-triggered poller would not.
 
 Resident memory stayed under a megabyte through some two million requests.
 Ten thousand idle keep-alive connections are held at once, a new client is
@@ -65,7 +86,5 @@ runtime allocator's, and the next things to look at.
 
 - Bodies are read to their `Content-Length`; chunked requests are refused,
   and a request head over 64 KiB is malformed.
-- Linux and macOS only: the poller is `epoll` on one and `kqueue` on the
-  other, and WASI preview 1 cannot listen. On an M4 MacBook Air, `ab -k -c100`
-  takes some 200,000 requests a second from `hello.fn`.
-- One thread: a slow `respond` delays every connection.
+- Linux only: the poller is `epoll`, and WASI preview 1 cannot listen.
+- One thread: a slow `route!` delays every connection.
