@@ -33,10 +33,67 @@ pub(crate) fn thread(code: &mut Code<Inst>) {
     // a jump's place leaves the run it was copied from reached by nothing.
     loop {
         while retarget(code) | drop_redundant(code) {}
-        if !copy_short_runs(code) {
+        if !(copy_short_runs(code) | copy_returns(code)) {
             break;
         }
     }
+}
+
+/// The most instructions before a return a jump to them is replaced by,
+/// however many jumps reach them: a frame given back, as `pop rbp` gives
+/// it, is no longer than the jump it saves.
+const RETURN_COPIED: usize = 1;
+
+/// Replace each jump to a return, and what little comes before it, by a
+/// copy: every way out of a function's arms jumps to its one return, and
+/// the jump is an instruction on each way for an instruction or two of
+/// code. A copy holds no jump, so each round leaves one jump fewer.
+fn copy_returns(code: &mut Code<Inst>) -> bool {
+    let landed = landed_on(code);
+    let runs: Vec<(usize, Vec<Inst>)> = (0..code.insts().len())
+        .filter_map(|at| {
+            let Inst::Jump {
+                condition: None,
+                target,
+            } = code.insts()[at]
+            else {
+                return None;
+            };
+            Some((at, return_run(code, target, &landed)?))
+        })
+        .collect();
+    let copied = !runs.is_empty();
+    for (at, run) in runs.into_iter().rev() {
+        code.replace(at, run);
+    }
+    copied
+}
+
+/// The return at `label`, and the few instructions before it, where
+/// nothing lands among them and none of them jumps or calls.
+fn return_run(code: &Code<Inst>, label: Label, landed: &[bool]) -> Option<Vec<Inst>> {
+    let start = code.position(label)?;
+    let mut run = Vec::new();
+    for (at, inst) in code
+        .insts()
+        .get(start..)?
+        .iter()
+        .enumerate()
+        .take(RETURN_COPIED + 1)
+    {
+        if at > 0 && landed[start + at] {
+            return None;
+        }
+        match *inst {
+            Inst::Return => {
+                run.push(*inst);
+                return Some(run);
+            }
+            Inst::Jump { .. } | Inst::Call { .. } | Inst::CallRegister { .. } => return None,
+            _ => run.push(*inst),
+        }
+    }
+    None
 }
 
 /// Replace a jump to a few moves and then a jump or a return by those
@@ -383,6 +440,48 @@ mod tests {
         code.push(Inst::Return);
         thread(&mut code);
         assert_eq!(code.insts(), [moved, Inst::Return]);
+    }
+
+    /// Every jump to a return, however many there are, is a return, and
+    /// so is one to a frame given back and then a return; a longer way
+    /// out stays where it is.
+    #[test]
+    fn a_jump_to_a_return_is_a_return() {
+        for kept in [0, 1, 2] {
+            let mut code = Code::default();
+            let (other, out) = (code.label(), code.label());
+            code.push(jump(Some(Condition::Equal), other));
+            code.push(Inst::XorSelf { dst: Reg::Rdi });
+            code.push(jump(None, out));
+            code.bind(other);
+            code.push(Inst::XorSelf { dst: Reg::Rdx });
+            code.push(jump(None, out));
+            code.push(Inst::XorSelf { dst: Reg::Rsi });
+            code.bind(out);
+            for _ in 0..kept {
+                code.push(Inst::Pop { dst: Reg::Rbp });
+            }
+            code.push(Inst::Return);
+            thread(&mut code);
+            let jumps = code
+                .insts()
+                .iter()
+                .filter(|inst| {
+                    matches!(
+                        inst,
+                        Inst::Jump {
+                            condition: None,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(
+                jumps,
+                usize::from(kept > RETURN_COPIED),
+                "{kept} before the return"
+            );
+        }
     }
 
     #[test]
