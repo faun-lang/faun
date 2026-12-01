@@ -17,6 +17,11 @@
 //! cell has another shape answers a stand-in nothing reads for a field it
 //! lacks, as only a read under the right tag is ever made.
 //!
+//! A target holding its values in memory rather than registers, as the
+//! 6502 does, carries a cell's one handle for less than its fields through
+//! each `if` and loop they pass, so lowering asks for this only for a
+//! target whose word is at least thirty-two bits.
+//!
 //! This runs before claims are placed, so a field answered is held as any
 //! answer is, and given up on the way that does not read it, as releasing
 //! the cell would have given it up.
@@ -35,7 +40,7 @@ const MOST: usize = 8;
 /// `source` with each cell that is answered only to be taken apart
 /// answered as its tag and fields.
 #[must_use]
-pub(super) fn spread(source: &Program) -> Program {
+pub fn spread(source: &Program) -> Program {
     let found = Found::of(source);
     if found.slots.is_empty() {
         return source.clone();
