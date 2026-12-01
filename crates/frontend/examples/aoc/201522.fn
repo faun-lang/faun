@@ -6,18 +6,18 @@
 # wizard at the start of each of their turns.
 #
 # Mana spent only grows, so search best first, as Dijkstra does: keep the
-# states yet to play in a sorted map keyed by mana spent first, always play
-# the cheapest, and the first won state taken out is the cheapest win. A
-# state is a key, so two routes to the same state are played once.
+# fights yet to play in a sorted map by the mana each has spent, always
+# play the cheapest, and the first won fight taken out is the cheapest win.
+# A set remembers every fight queued, so two routes to the same fight are
+# played once.
 
 package {}
 
 Spell : [Missile, Drain, Shield, Poison, Recharge]
 
-# The mana spent, then everything else that tells two fights apart: the
+# The mana spent, and everything else that tells two fights apart: the
 # boss's hit points, the wizard's and their mana, and the turns left of
 # shield, poison and recharge.
-State = (Nat, Nat, Nat, Nat, Nat, Nat, Nat)
 Fight = {
   spent: Nat,
   boss: Nat,
@@ -38,14 +38,6 @@ cost(Drain) -> 73
 cost(Shield) -> 113
 cost(Poison) -> 173
 cost(Recharge) -> 229
-
-key : Fight -> State
-key(fight) -> (fight.spent, fight.boss, fight.hit_points, fight.mana,
-  fight.shield, fight.poison, fight.recharge)
-
-fight_of : State -> Fight
-fight_of((spent, boss, hit_points, mana, shield, poison, recharge)) ->
-  {spent, boss, hit_points, mana, shield, poison, recharge}
 
 # Hit points and timers are naturals, which stop at zero: a fighter at zero
 # is dead, and an effect at zero has worn off.
@@ -112,20 +104,35 @@ rounds(fight, rules) -> (
 
 outcome : Round -> List(Fight)
 outcome(Lost) -> []
-outcome(Won(fight)) -> [fight]
-outcome(Going(fight)) -> [fight]
+outcome(Won(fight) | Going(fight)) -> [fight]
 
-search : (SortedMap(State, {}), Rules) -> Result(Nat, [Unwinnable])
-search(queue, rules) if queue.first() is Ok((state, _)) -> (
-  fight = fight_of(state)
-  rest = queue.remove(state)
-  if fight.boss == 0 then Ok(fight.spent)
-  else search(rounds(fight, rules).fold(rest, |next, made| next.insert(key(made), {})), rules)
+# The fights yet to play, gathered by the mana each has spent, and every
+# fight ever queued.
+Queue = {waiting: SortedMap(Nat, List(Fight)), seen: Set(Fight)}
+
+enqueue : (Queue, Fight) -> Queue
+enqueue(queue, fight) if queue.seen.contains(fight) -> queue
+enqueue(queue, fight) -> {
+  waiting: queue.waiting.update_or(fight.spent, [], |held| [fight, *held]),
+  seen: queue.seen.insert(fight),
+}
+
+# What waits once one fight at `spent` is taken out: its others, or no
+# entry where it was the last.
+taken : (SortedMap(Nat, List(Fight)), Nat, List(Fight)) -> SortedMap(Nat, List(Fight))
+taken(waiting, spent, []) -> waiting.remove(spent)
+taken(waiting, spent, others) -> waiting.insert(spent, others)
+
+search : (Queue, Rules) -> Result(Nat, [Unwinnable])
+search(queue, rules) if queue.waiting.first() is Ok((spent, [fight, *others])) -> (
+  rest = {waiting: taken(queue.waiting, spent, others), *queue}
+  if fight.boss == 0 then Ok(spent)
+  else search(rounds(fight, rules).fold(rest, enqueue), rules)
 )
 search(_, _) -> Err(Unwinnable)
 
 cheapest : (Fight, Rules) -> Result(Nat, [Unwinnable])
-cheapest(start, rules) -> search(SortedMap.empty.insert(key(start), {}), rules)
+cheapest(start, rules) -> search(enqueue({waiting: SortedMap.empty, seen: Set.empty}, start), rules)
 
 begin : (Nat, Nat, Nat) -> Fight
 begin(hit_points, mana, boss) ->
