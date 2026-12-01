@@ -180,6 +180,15 @@ U16 : Nat.(
   expect U16.from_nat(65535) == Ok(65535)
   expect U16.from_nat(65536) == Err(TooBig)
 
+  # The number `text` writes in decimal, when it fits: the checked parse,
+  # as `from_nat` is the checked narrowing, so a number too large is
+  # refused rather than wrapped.
+  from_str : Str -> Result(U16, [Malformed, TooBig])
+  from_str(text) -> Nat.from_str(text).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
+  expect U16.from_str("8080") == Ok(8080)
+  expect U16.from_str("70000") == Err(TooBig)
+  expect U16.from_str("80a") == Err(Malformed)
+
   # `base` raised to the `exponent`-th power, modulo 0x10000,
   # reducing after each multiplication.
   pow : (U16, Nat) -> U16
