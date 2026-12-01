@@ -70,6 +70,20 @@ A map updates a key as Python's `defaultdict` does, with
 counts = counts.update_or(word, 0, |count| count + 1)
 ```
 
+Use `alter(key, decide)` when a keyed edit may also remove the key.
+`decide` receives the same `Ok(value)` or `Err(Missing)` as `get`. It
+answers `Put(value)` to write a value or `Remove` to leave no binding.
+The action is separate from the lookup result.
+
+```ruby
+take_one(counts, word) -> counts.alter(word, |entry|
+  if entry is Ok(count) & count > 1 then Put(count - 1) else Remove)
+
+expect take_one(Map.counted(["a", "a", "b"]), "a").to_list() == [("a", 1), ("b", 1)]
+expect take_one(Map.counted(["a", "b"]), "a").to_list() == [("b", 1)]
+expect take_one(Map.counted(["b"]), "a").to_list() == [("b", 1)]
+```
+
 Two maps or sets are equal where they hold the same entries, however each
 was built; equality is by lookup, linear in the size.
 

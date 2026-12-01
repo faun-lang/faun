@@ -61,10 +61,8 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   # The value bound to `key` in `map`: `Ok(value)` when `key` is present;
   # otherwise `Err(Missing)`.
   get : (Map(k, v), k) -> Result(v, [Missing]) where Hashable(k)
-  get(Map({seed, slots, index, *}), key) -> (
-    position = slot_of(seed, index, slots, key)?
-    value_at(slots, position)
-  )
+  get(Map({seed, slots, index, *}), key) ->
+    value_at(slots, slot_of(seed, index, slots, key))
   expect Map.of_list([("a", 1)]).get("a") == Ok(1)
   expect Map.of_list([("a", 1)]).get("b") == Err(Missing)
 
@@ -96,13 +94,32 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   update_or(map, key, missing, change) -> insert(map, key, change(get(map, key).ok_or(missing)))
   expect Map.of_list([("a", 1)]).update_or("a", 0, |n| n + 1).update_or("b", 0, |n| n + 1).to_list() == [("a", 2), ("b", 1)]
 
+  # Decide what `key` should hold from its current lookup result.
+  # `Put(value)` inserts or replaces; `Remove` deletes or leaves a missing
+  # key absent. Replacement keeps the key's place; insertion goes last.
+  alter : (Map(k, v), k, Result(v, [Missing]) -> [Put(v), Remove]) -> Map(k, v) where Hashable(k)
+  alter(map is Map({seed, slots, index, *}), key, decide) -> (
+    position = slot_of(seed, index, slots, key)
+    current = value_at(slots, position)
+    altered(map, key, position, decide(current))
+  )
+  expect (
+    start = Map.of_list([("a", 1), ("b", 2)])
+    replaced = start.alter("a", |entry| Put(entry.ok_or(0) + 2))
+    inserted = replaced.alter("c", |entry| Put(entry.ok_or(0) + 4))
+    removed = inserted.alter("b", |_| Remove)
+    absent = removed.alter("b", |_| Remove)
+    start.to_list() == [("a", 1), ("b", 2)]
+      & replaced.to_list() == [("a", 3), ("b", 2)]
+      & inserted.to_list() == [("a", 3), ("b", 2), ("c", 4)]
+      & absent.to_list() == [("a", 3), ("c", 4)] & absent.len() == 2
+      & absent.alter("b", |_| Put(5)).to_list() == [("a", 3), ("c", 4), ("b", 5)]
+  )
+
   # `map` without any binding for `key`; unchanged when `key` is absent.
   remove : (Map(k, v), k) -> Map(k, v) where Hashable(k)
-  remove(map, key) -> (
-    Map({seed, slots, index, size}) = map
-    slot_of(seed, index, slots, key) is Ok(position) else return map
-    Map({seed: seed, slots: slots.put(position, Removed), index: index, size: size - 1})
-  )
+  remove(map is Map({seed, slots, index, *}), key) ->
+    removed_at(map, slot_of(seed, index, slots, key))
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
   expect List.range(20).fold(Map.empty, |map, n| map.insert(n, n).remove(n)).insert(5, 1).to_list() == [(5, 1)]
@@ -193,6 +210,18 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.of_list([("a", 1)]) != Map.of_list([("a", 2)])
 )
 
+# Apply a decision to the slot already looked up for `alter`.
+altered : (Map(k, v), k, Result(Nat, [Missing]), [Put(v), Remove]) -> Map(k, v) where
+  k.hash_into : (k, Mixer) -> Mixer
+altered(Map({seed, slots, index, size}), key, position, Put(value)) ->
+  replaced(position, seed, slots, index, size, key, value)
+altered(map, _, position, Remove) -> removed_at(map, position)
+
+removed_at : (Map(k, v), Result(Nat, [Missing])) -> Map(k, v)
+removed_at(Map({seed, slots, index, size}), Ok(position)) ->
+  Map({seed: seed, slots: slots.put(position, Removed), index: index, size: size - 1})
+removed_at(map, Err(Missing)) -> map
+
 # The read `update` already made, spent: a hit writes the changed value back
 # and a miss answers the map it was given.
 changed : (Map(k, v), k, v -> v, Result(v, [Missing])) -> Map(k, v) where Hashable(k)
@@ -232,8 +261,9 @@ holds : (Slot(k, v), k) -> Bool where Equatable(k)
 holds(Filled(found, _), key) -> found == key
 holds(Removed, _) -> False
 
-value_at : (List(Slot(k, v)), Nat) -> Result(v, [Missing])
-value_at(slots, position) -> slot_value(slots.get(position).ok_or(Removed))
+value_at : (List(Slot(k, v)), Result(Nat, [Missing])) -> Result(v, [Missing])
+value_at(slots, Ok(position)) -> slot_value(slots.get(position).ok_or(Removed))
+value_at(_, Err(Missing)) -> Err(Missing)
 
 slot_value : Slot(k, v) -> Result(v, [Missing])
 slot_value(Filled(_, value)) -> Ok(value)
