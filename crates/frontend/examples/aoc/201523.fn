@@ -66,9 +66,9 @@ change(machine, name, by) -> write(machine, name, by(read(machine, name)))
 
 # One instruction: the machine after it, and how far to move.
 execute : (Instruction, Machine) -> (Machine, Int)
-execute(Half(name), machine) -> (change(machine, name, |value| value / 2), 1)
-execute(Triple(name), machine) -> (change(machine, name, |value| value * 3), 1)
-execute(Increment(name), machine) -> (change(machine, name, |value| value + 1), 1)
+execute(Half(name), machine) -> (change(machine, name, .div(2)), 1)
+execute(Triple(name), machine) -> (change(machine, name, .mul(3)), 1)
+execute(Increment(name), machine) -> (change(machine, name, .add(1)), 1)
 execute(Jump(by), machine) -> (machine, by)
 execute(JumpIfEven(name, by), machine) ->
   (machine, if read(machine, name) % 2 == 0 then by else 1)

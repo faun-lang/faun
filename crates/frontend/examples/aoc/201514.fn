@@ -46,7 +46,7 @@ furthest(flown) -> flown.max()
 # The seconds of the race, `1` through `duration`: a reindeer has flown
 # nothing at second zero, so the clock starts after the first tick.
 ticks : Nat -> List(Nat)
-ticks(duration) -> List.range(duration).map(|second| second + 1)
+ticks(duration) -> List.range(duration).map(.add(1))
 
 lead : (List(Reindeer), Nat) -> Result(Nat, [Empty])
 lead(racers, second) -> furthest(racers.map(|racer| distance(racer, second)))

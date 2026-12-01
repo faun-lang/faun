@@ -20,7 +20,7 @@ deliver : (List(Nat), Nat, Nat, Nat, Nat) -> List(Nat)
 deliver(houses, _, _, _, 0) -> houses
 deliver(houses, house, _, _, _) if house >= houses.len() -> houses
 deliver(houses, house, elf, gift, Succ(stops)) ->
-  deliver(houses.update(house, |presents| presents + gift), house + elf, elf, gift, stops)
+  deliver(houses.update(house, .add(gift)), house + elf, elf, gift, stops)
 
 # Every elf from `elf` up, each starting at its own house. Index zero is a
 # house nobody visits, so house n is element n.
