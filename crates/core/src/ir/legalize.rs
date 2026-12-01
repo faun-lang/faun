@@ -801,6 +801,11 @@ impl Pass<'_> {
                 b.yield_(&[from.0, from.1]);
             },
             |b| {
+                if sequences.copies_words(element) {
+                    let joined = sequences.prepend_fresh(b, element, onto, (from.1, from.2));
+                    b.yield_(&joined);
+                    return;
+                }
                 // Held twice now, the front is not turned where it lies.
                 self.retained(b, Class::Buffer, onto.0);
                 let joined = sequences.prepend_copied(b, element, onto, from);

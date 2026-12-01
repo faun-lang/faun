@@ -47,7 +47,7 @@ use std::collections::BTreeMap;
 
 use super::cell::{self, Claims, byte_offset, number};
 use super::natural::{Helper, Library as NaturalLibrary};
-use super::packing::{NATURAL, Packed};
+use super::packing::{BUFFER, NATURAL, Packed};
 use super::{
     Binary, Builder, Class, DataId, FunctionId, Offset, Program, Relation, ValueId, Width,
 };
@@ -108,6 +108,8 @@ pub(super) struct Library {
     /// Whether an element written over in place gives up what it held
     /// where it is written: a build favouring size calls for it instead.
     giving_inline: bool,
+    /// What the routines call on, for a buffer filled where it is asked for.
+    runtime: Runtime,
 }
 
 /// Copying a run of elements, in order and last first.
@@ -377,6 +379,49 @@ impl Library {
         b.call(copies.copy_reversed, &[last, into, count, room]);
         b.call(self.release, &[from]);
         [room, front]
+    }
+
+    /// Whether runs of `element` are copied here a word at a time rather
+    /// than by a routine: an element of one word holding no claim, a
+    /// number, on a target of at least 32 bits, in a build favouring speed.
+    /// A short run costs less copied than the call and the questions the
+    /// routine asks before it copies.
+    pub(super) fn copies_words(&self, element: &Packed) -> bool {
+        self.giving_inline
+            && self.word_bits >= 32
+            && element.size == u64::from(self.word_bits / 8)
+            && element.managed().next().is_none()
+    }
+
+    /// A prepend of runs of one buffer, whose one claim for the two this
+    /// takes, that is not turned where it lies, for an element
+    /// [`Library::copies_words`] says: a fresh buffer with room before, as
+    /// growing one makes, holding the front last first and the rest after
+    /// it, each copied here, and the claim given up. Nothing need be
+    /// claimed again first, as [`Library::prepend_copied`] needs, since
+    /// nothing is written in the buffer the runs are read from.
+    pub(super) fn prepend_fresh(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        (buffer, start, len): (ValueId, ValueId, ValueId),
+        (from_start, count): (ValueId, ValueId),
+    ) -> [ValueId; 2] {
+        let total = b.binary(Binary::Add, len, count);
+        let (fresh, capacity, _, _) = self.runtime.destination(b, total, (element, None));
+        let front = b.binary(Binary::Sub, capacity, total);
+        let one = number(b, 1);
+        let past = b.binary(Binary::Add, from_start, count);
+        let last = b.binary(Binary::Sub, past, one);
+        let last = self.element(b, buffer, element.size, last);
+        let into = self.element(b, fresh, element.size, front);
+        copy_words(b, element.size, (last, into), count, true);
+        let rest = self.element(b, buffer, element.size, start);
+        let after = b.binary(Binary::Add, front, count);
+        let after = self.element(b, fresh, element.size, after);
+        copy_words(b, element.size, (rest, after), len, false);
+        self.claims.release(b, BUFFER, buffer);
+        [fresh, front]
     }
 
     /// Whether the `count` from `from_start` of `buffer` are the very
@@ -863,6 +908,7 @@ pub(super) fn append(
         word_bits,
         claims: runtime.claims,
         giving_inline: config.inline_small,
+        runtime,
     };
     define_joins(program, &mut library, &joins);
     library
@@ -1092,6 +1138,38 @@ impl Runtime {
         b.call(self.release, &[object]);
         fresh
     }
+}
+
+/// Copy `count` elements of one word, `stride` bytes, from `read` to
+/// `write`, front to back where they are written: read last first where
+/// `backward`, and otherwise in order, which a run moved towards its front
+/// within one buffer may be, each read before it is written over.
+fn copy_words(
+    b: &mut Builder<'_>,
+    stride: u64,
+    (read, write): (ValueId, ValueId),
+    count: ValueId,
+    backward: bool,
+) {
+    let step = number(b, stride);
+    let bytes = b.binary(Binary::Mul, count, step);
+    let start = b.convert(W, write);
+    let end = b.binary(Binary::Add, start, bytes);
+    b.loop_(&[read, write], &[], |b, state| {
+        let (from, to) = (b.convert(W, state[0]), b.convert(W, state[1]));
+        let done = b.compare(Relation::Equal, to, end);
+        b.leave_if(done, |b| b.break_(&[]));
+        let value = b.load(Width::Word, state[0], Offset::Words(0));
+        b.store(Width::Word, state[1], Offset::Words(0), value);
+        let from = if backward {
+            b.binary(Binary::Sub, from, step)
+        } else {
+            b.binary(Binary::Add, from, step)
+        };
+        let to = b.binary(Binary::Add, to, step);
+        let next = [b.convert(A, from), b.convert(A, to)];
+        b.continue_(&next);
+    });
 }
 
 /// The greater of two words.

@@ -626,3 +626,59 @@ fn a_front_of_words_turned_round_before_its_rest_is_turned_where_it_lies() {
     }
     no_live_objects(&legalized, &evaluation, config);
 }
+
+/// The calls a run of `legalized` made to routines whose names begin
+/// with `name`.
+fn calls_to(legalized: &Program, evaluation: &Evaluation, name: &str) -> u64 {
+    legalized
+        .functions()
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| legalized.name(function.name).starts_with(name))
+        .map(|(at, _)| evaluation.counts.calls[at])
+        .sum()
+}
+
+/// The same list held twice: its front cannot be turned where it lies, so
+/// a fresh buffer holds the front last first and the rest after it, both
+/// copied a word at a time where the prepend is, with no routine making
+/// room or copying, and the list read afterwards is as it was.
+#[test]
+fn a_front_of_words_turned_round_before_its_rest_held_twice_is_copied_where_it_is() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.buffer_empty(word);
+        let mut list = (empty, zero, zero);
+        for (value, len) in [(3, 1), (2, 2), (1, 3)] {
+            let value = b.constant(Class::Word, value);
+            let [buffer, start] = b.buffer_push(list, word, &[value]);
+            list = (buffer, start, b.constant(Class::Word, len));
+        }
+        let (buffer, start, _) = list;
+        let two = b.constant(Class::Word, 2);
+        let one = b.constant(Class::Word, 1);
+        let rest = b.binary(Binary::Add, start, two);
+        let turned = b.buffer_prepend((buffer, rest, one), (buffer, start, two), word);
+        let mut answer = b.buffer_field((Class::Word, word), [buffer, start].into(), 0);
+        for at in 0..3 {
+            let at = b.constant(Class::Word, at);
+            let at = b.binary(Binary::Add, turned[1], at);
+            let element = b.buffer_field((Class::Word, word), [turned[0], at].into(), 0);
+            let ten = b.constant(Class::Word, 10);
+            answer = b.binary(Binary::Mul, answer, ten);
+            answer = b.binary(Binary::Add, answer, element);
+        }
+        b.ret(&[answer]);
+    });
+    let config = fixed_heap(64, 4096);
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    let returned = evaluation.returned();
+    assert_eq!(returned, Some(&[BigUint::from(1213u16)][..]));
+    for name in ["seq.copy_reversed", "seq.room"] {
+        assert_eq!(calls_to(&legalized, &evaluation, name), 0, "{name}");
+    }
+    no_live_objects(&legalized, &evaluation, config);
+}
