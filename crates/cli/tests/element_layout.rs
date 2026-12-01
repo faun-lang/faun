@@ -167,6 +167,60 @@ const APART: &str = r#"
     )
 "#;
 
+const PAIRS_APART: &str = r#"
+    small : Nat -> List(Nat)
+    small(n) -> List.range(n).map(|i| i % 16)
+
+    large : Nat -> List(Nat)
+    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
+
+    main!(host) -> (
+      n = 40 + host.args.len()
+      (a, b) = List.range(n).fold((1, 2), |(a, b), i| ((a * 5 + b + i) % 16, (b + 3) % 16))
+      (c, d) = List.range(n).fold((2, 1), |(c, d), i| (c * 3 + d, d * 2 + i))
+      e = small(n)
+      f = large(n)
+      printed = host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000}")
+      host.exit!(0)
+    )
+"#;
+
+/// Each pair is held as its own numbers say: the fold of remainders hands
+/// on two numbers below sixteen, however large the other fold's pair of
+/// naturals grows, and each prints what it worked out on every target.
+/// Pairs are followed where lists are, so two lists apart are made too.
+#[test]
+fn pairs_that_never_meet_are_held_as_their_own_numbers_say() {
+    let package = Package::new("pair-layout-apart", PAIRS_APART);
+    let (status, expected) = run_file(&package.entry(), &[]);
+    assert_eq!(status, 0);
+    assert_eq!(expected, "7 13 727 62 276 41 81\n");
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let (status, written, said) =
+            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {said}");
+        assert_eq!(written, expected, "{target}");
+    }
+    let (status, machine, said) = faun(&["emit", "machine"], &package.entry(), &[], b"");
+    assert_eq!(status, Some(0), "{said}");
+    let folds: Vec<&str> = machine
+        .lines()
+        .filter(|line| line.starts_with("fn ") && line.contains("List.fold"))
+        .collect();
+    assert!(
+        folds
+            .iter()
+            .any(|line| line.contains("-> (0..15, 0..15) =")),
+        "{folds:?}"
+    );
+    assert!(
+        folds
+            .iter()
+            .any(|line| line.contains("-> (natural, natural) =")),
+        "{folds:?}"
+    );
+}
+
 /// Each list is held as its own elements say: the remainders as numbers
 /// below sixteen, however large the other list's numbers are, and each
 /// reads back what was written on every target.

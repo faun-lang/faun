@@ -23,11 +23,22 @@
 //! one family wherever that field is read; and one handed out of the
 //! program, or into it, is of the type it had.
 //!
+//! A pair or a record holding numbers is held as wide as any value of its
+//! type holds them, too, for the same reason: deflate's best match was two
+//! naturals because some other pair of naturals was. So such a value is
+//! followed as a list is, its own numbers one more family beside those of
+//! the lists it holds: each pair built is its own until it meets another,
+//! and a pair taken apart and built again is a new one, met only where the
+//! two are handed, answered or stored as one.
+//!
 //! A family a type of its own would hold no narrower than another is not
-//! worth a copy of everything it is walked by: each family's elements are
+//! worth a copy of everything it is walked by: each family's numbers are
 //! worked out as their own once, and families held alike are one again.
+//! Those held as what the program is handed or hands out are of the type
+//! they had; where nothing out there holds a value of a type, so are those
+//! held as its first family is.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::{Arm, Body, ConstId, CtorId, Expr, ExprId, FnId, TypeId};
 use super::{Assumed, Bounds, Program, TypeShape, type_shape};
@@ -95,19 +106,28 @@ struct Layouts {
     /// The type of each list a value of each type holds, in order: a list
     /// of numbers holds itself, a type holding itself or too many holds
     /// none, and any other holds those its constructors' fields hold, end
-    /// to end.
+    /// to end, after itself where it holds numbers of its own.
     leaves: Vec<Vec<TypeId>>,
     /// Whether a type holds itself, or too many lists: its fields' lists
     /// are each one family wherever they are read.
     opaque: Vec<bool>,
+    /// Whether a type is a list of numbers.
+    lists: Vec<bool>,
+    /// Whether a type holds numbers in fields of its own: its first leaf
+    /// is then itself, the family its numbers are.
+    numbers: Vec<bool>,
     /// Where each field's lists start among its type's.
     offsets: Vec<Vec<usize>>,
 }
 
 impl Layouts {
-    fn new(program: &Program) -> Self {
+    fn new(program: &Program, numbers: bool) -> Self {
         let count = program.types().len();
-        let candidates = candidates(program);
+        let held = if numbers {
+            holds_numbers(program)
+        } else {
+            vec![false; count]
+        };
         let graph: Vec<Vec<usize>> = (0..count)
             .map(|at| {
                 program
@@ -119,14 +139,17 @@ impl Layouts {
             })
             .collect();
         let cyclic = cyclic(&graph);
+        let candidates = candidates(program);
         let mut layouts = Self {
             leaves: vec![Vec::new(); count],
             opaque: vec![false; count],
+            lists: candidates,
+            numbers: vec![false; count],
             offsets: vec![Vec::new(); program.ctors.len()],
         };
         let mut done = vec![false; count];
         for at in 0..count {
-            layouts.lay(program, (&candidates, &cyclic), &mut done, TypeId::at(at));
+            layouts.lay(program, (&held, &cyclic), &mut done, TypeId::at(at));
         }
         layouts
     }
@@ -134,7 +157,7 @@ impl Layouts {
     fn lay(
         &mut self,
         program: &Program,
-        (candidates, cyclic): (&[bool], &[bool]),
+        (held, cyclic): (&[bool], &[bool]),
         done: &mut [bool],
         ty: TypeId,
     ) {
@@ -142,7 +165,7 @@ impl Layouts {
             return;
         }
         done[ty.index()] = true;
-        if candidates[ty.index()] {
+        if self.lists[ty.index()] {
             self.leaves[ty.index()] = vec![ty];
             return;
         }
@@ -150,12 +173,13 @@ impl Layouts {
             self.opaque[ty.index()] = true;
             return;
         }
-        let mut leaves = Vec::new();
+        let numbers = held[ty.index()];
+        let mut leaves = if numbers { vec![ty] } else { Vec::new() };
         let mut offsets = Vec::new();
         for ctor in ctors_of(program, ty) {
             let mut at = Vec::new();
             for &field in program.fields(ctor) {
-                self.lay(program, (candidates, cyclic), done, field);
+                self.lay(program, (held, cyclic), done, field);
                 at.push(leaves.len());
                 leaves.extend_from_slice(&self.leaves[field.index()]);
             }
@@ -169,6 +193,7 @@ impl Layouts {
             self.offsets[ctor.index()] = at;
         }
         self.leaves[ty.index()] = leaves;
+        self.numbers[ty.index()] = numbers;
     }
 
     fn leaves(&self, ty: TypeId) -> &[TypeId] {
@@ -182,7 +207,7 @@ impl Layouts {
 
     /// Whether `ty` is a list of numbers itself.
     fn list(&self, ty: TypeId) -> bool {
-        self.leaves(ty) == [ty]
+        self.lists[ty.index()]
     }
 
     /// The lists of field `at` of `ctor`, among those of `of`.
@@ -320,15 +345,17 @@ type Copies = Vec<(CtorId, CtorId)>;
 /// where any family is held more narrowly so, and the constructors of each
 /// new type beside those of the one it was built as.
 pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<(Program, Copies)> {
-    let layouts = Layouts::new(program);
-    if !(0..program.types().len()).any(|at| layouts.list(TypeId::at(at))) {
+    // Pairs and records are followed only where lists already are: how
+    // wide each family's numbers are is then worked out once for both,
+    // and where no two lists of a type are apart, working it out costs a
+    // small program more than its pairs have been seen to save. Where
+    // following them too would copy more than is worth it, lists alone
+    // are still followed.
+    let lists = found(program, false)?;
+    if !several(&lists.1, &lists.2) {
         return None;
     }
-    let flow = solve(program, &layouts);
-    let walks = walk(program, &flow, COPIES + program.functions().len())?;
-    if !several(&flow, &walks) {
-        return None;
-    }
+    let (layouts, flow, walks) = found(program, true).unwrap_or(lists);
     let held = held_alike(program, assumed, (&layouts, &flow, &walks))?;
     let canon = |class: Class| held.get(&class).copied().unwrap_or(class);
     let (program, copies, _) = emit(program, (&layouts, &flow, &walks), &canon);
@@ -340,8 +367,22 @@ pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<(Program, Co
     Some((program, copies))
 }
 
+/// The lists, and the values holding numbers of their own, of `program`
+/// followed to their families, and every copy of a definition those make:
+/// nothing where there are too many copies.
+fn found(program: &Program, numbers: bool) -> Option<(Layouts, Flow, Walks)> {
+    let layouts = Layouts::new(program, numbers);
+    let followed = |at: usize| layouts.list(TypeId::at(at)) || layouts.numbers[at];
+    if !(0..program.types().len()).any(followed) {
+        return None;
+    }
+    let flow = solve(program, &layouts);
+    let walks = walk(program, &flow, COPIES + program.functions().len())?;
+    Some((layouts, flow, walks))
+}
+
 /// Each family as one of those held alike: the type it had where its
-/// elements are held as that type's are, and otherwise one for all those
+/// numbers are held as that type's are, and otherwise one for all those
 /// held as it is. Nothing, where every family is held as its type's.
 fn held_alike(
     program: &Program,
@@ -351,37 +392,75 @@ fn held_alike(
     let flow = found.1;
     let identity = |class: Class| class;
     let (first, copies, classes) = emit(program, found, &identity);
-    // Only how wide each family's elements are is wanted of it, which
+    // Only how wide each family's numbers are is wanted of it, which
     // intervals answer sooner than relations do.
     let mut recognised = first.recognition().into_owned();
     if !assumed.floats {
         recognised.floats.fill(None);
     }
     let fields = super::ranges::fields(&first, &recognised, &copied(assumed, &copies));
-    let buckets: Vec<(Class, TypeId, u16)> = classes
-        .iter()
-        .map(|&(class, ty)| {
-            let held = elements(&first, &fields, ty);
-            (class, flow_type(flow, class), bucket(held, assumed.word))
-        })
-        .collect();
-    let original: HashMap<TypeId, u16> = buckets
-        .iter()
-        .filter(|(class, ..)| matches!(class, Class::Original(_)))
-        .map(|&(_, of, bucket)| (of, bucket))
-        .collect();
-    let mut apart = false;
-    let held = buckets
-        .into_iter()
-        .map(|(class, of, bucket)| {
-            if original.get(&of) == Some(&bucket) {
-                (class, Class::Original(of))
-            } else {
-                apart = true;
-                (class, Class::Merged(of, bucket))
+    let buckets = by_class(&first, &fields, &classes).map(|(class, numbers)| {
+        let widths = numbers
+            .into_iter()
+            .map(|bounds| bucket(bounds, assumed.word));
+        (class, flow_type(flow, class), widths.collect())
+    });
+    merged(buckets)
+}
+
+/// What each class's numbers can be, as `fields` says, joined over every
+/// type it was given, in the order the classes were first given one.
+fn by_class(
+    program: &Program,
+    fields: &[Bounds],
+    classes: &[(Class, TypeId)],
+) -> impl Iterator<Item = (Class, Vec<Bounds>)> {
+    let mut held: Vec<(Class, Vec<Bounds>)> = Vec::new();
+    let mut seen: HashMap<Class, usize> = HashMap::default();
+    for &(class, ty) in classes {
+        let numbers = numbers_of(program, fields, ty);
+        if let Some(&at) = seen.get(&class) {
+            for (was, now) in held[at].1.iter_mut().zip(numbers) {
+                *was = was.or(now);
             }
-        })
-        .collect();
+        } else {
+            seen.insert(class, held.len());
+            held.push((class, numbers));
+        }
+    }
+    held.into_iter()
+}
+
+/// Each class as the one its numbers are held as: the type it had for
+/// those held as the type's own values are, or as the first of a type
+/// whose own values are none of them, and otherwise one for all of that
+/// type held alike. Nothing, where no type's are held two ways.
+fn merged(
+    buckets: impl Iterator<Item = (Class, TypeId, Vec<u16>)>,
+) -> Option<HashMap<Class, Class>> {
+    let buckets: Vec<(Class, TypeId, Vec<u16>)> = buckets.collect();
+    let mut home: HashMap<TypeId, &[u16]> = HashMap::default();
+    for (class, of, widths) in &buckets {
+        if matches!(class, Class::Original(_)) {
+            home.insert(*of, widths);
+        }
+    }
+    for (_, of, widths) in &buckets {
+        home.entry(*of).or_insert(widths);
+    }
+    let mut interned: HashMap<&[u16], u16> = HashMap::default();
+    let mut apart = false;
+    let mut held = HashMap::default();
+    for (class, of, widths) in &buckets {
+        let canon = if home[of] == widths.as_slice() {
+            Class::Original(*of)
+        } else {
+            apart = true;
+            let next = u16::try_from(interned.len()).unwrap_or(u16::MAX);
+            Class::Merged(*of, *interned.entry(widths).or_insert(next))
+        };
+        held.insert(*class, canon);
+    }
     apart.then_some(held)
 }
 
@@ -420,18 +499,31 @@ pub(super) fn copied(assumed: &Assumed, copies: &[(CtorId, CtorId)]) -> Assumed 
     held
 }
 
-/// What a list of `ty` holds, as `fields` says.
-fn elements(program: &Program, fields: &[Bounds], ty: TypeId) -> Bounds {
-    let TypeShape::Sequence {
+/// What the numbers a value of `ty` holds of its own can be, as `fields`
+/// says: a list's elements, or each field of a number in each of its
+/// constructors.
+fn numbers_of(program: &Program, fields: &[Bounds], ty: TypeId) -> Vec<Bounds> {
+    let at = |ctor: CtorId, at: usize| {
+        fields
+            .get(super::ranges::slot(program, ctor, at))
+            .copied()
+            .unwrap_or(Bounds::ANY)
+    };
+    if let TypeShape::Sequence {
         push, recursive, ..
     } = type_shape(program, ty)
-    else {
-        unreachable!("a family is a list");
-    };
-    fields
-        .get(super::ranges::slot(program, push, 1 - recursive))
-        .copied()
-        .unwrap_or(Bounds::ANY)
+    {
+        return vec![at(push, 1 - recursive)];
+    }
+    let mut numbers = Vec::new();
+    for ctor in ctors_of(program, ty) {
+        for (place, &field) in program.fields(ctor).iter().enumerate() {
+            if matches!(type_shape(program, field), TypeShape::Natural { .. }) {
+                numbers.push(at(ctor, place));
+            }
+        }
+    }
+    numbers
 }
 
 /// The type a class's lists had in the program.
@@ -462,6 +554,24 @@ fn candidates(program: &Program) -> Vec<bool> {
             };
             program.fields(push).len() == 2
                 && matches!(type_shape(program, element), TypeShape::Natural { .. })
+        })
+        .collect()
+}
+
+/// Which types are pairs or records holding a number in a field of their
+/// own: what one such field can be is worked out of every value of its
+/// constructor, as a list's elements are. A choice, or a type wrapping one
+/// value, is not followed, which costs more than it has been seen to save.
+fn holds_numbers(program: &Program) -> Vec<bool> {
+    (0..program.types().len())
+        .map(|at| {
+            let TypeShape::Product { constructor } = type_shape(program, TypeId::at(at)) else {
+                return false;
+            };
+            program
+                .fields(constructor)
+                .iter()
+                .any(|&field| matches!(type_shape(program, field), TypeShape::Natural { .. }))
         })
         .collect()
 }
@@ -996,8 +1106,12 @@ impl Copier<'_> {
 struct Typed<'c> {
     canon: &'c dyn Fn(Class) -> Class,
     lists: HashMap<Class, TypeId>,
-    holders: HashMap<(TypeId, Vec<TypeId>), TypeId>,
+    /// Each type given a value of a type holding numbers of its own or
+    /// lists, by that type, its own numbers' class and its fields' types.
+    holders: HashMap<(TypeId, Option<Class>, Vec<TypeId>), TypeId>,
+    /// Each class of numbers held of their own, and each type it is given.
     order: Vec<(Class, TypeId)>,
+    seen: HashSet<(Class, TypeId)>,
     copies: Vec<(CtorId, CtorId)>,
 }
 
@@ -1046,6 +1160,40 @@ impl Typed<'_> {
         if layouts.list(ty) {
             return self.list(program, flow, classes[0]);
         }
+        let own = layouts.numbers[ty.index()].then(|| (self.canon)(classes[0]));
+        let (fields, originals) = self.fields(program, (layouts, flow), ty, classes);
+        let kept = own.is_none_or(|class| matches!(class, Class::Original(_)));
+        let held = if kept && fields == originals {
+            ty
+        } else if let Some(&held) = self.holders.get(&(ty, own, fields.clone())) {
+            return held;
+        } else {
+            let suffix = format!("#{}", self.holders.len());
+            let mut next = fields.iter().copied();
+            let held = program.copy_type(ty, &suffix, &mut |_, _, _, _| {
+                next.next().expect("a field's type")
+            });
+            self.copied(program, ty, held);
+            self.holders.insert((ty, own, fields), held);
+            held
+        };
+        if let Some(class) = own
+            && self.seen.insert((class, held))
+        {
+            self.order.push((class, held));
+        }
+        held
+    }
+
+    /// The types of the fields of a value of `ty` holding `classes`, and
+    /// the types they had, each constructor's end to end.
+    fn fields(
+        &mut self,
+        program: &mut Program,
+        (layouts, flow): (&Layouts, &Flow),
+        ty: TypeId,
+        classes: &[Class],
+    ) -> (Vec<TypeId>, Vec<TypeId>) {
         let mut fields = Vec::new();
         let mut originals = Vec::new();
         for ctor in ctors_of(program, ty) {
@@ -1063,20 +1211,7 @@ impl Typed<'_> {
                 originals.push(field);
             }
         }
-        if fields == originals {
-            return ty;
-        }
-        if let Some(&held) = self.holders.get(&(ty, fields.clone())) {
-            return held;
-        }
-        let suffix = format!("#{}", self.holders.len());
-        let mut next = fields.iter().copied();
-        let held = program.copy_type(ty, &suffix, &mut |_, _, _, _| {
-            next.next().expect("a field's type")
-        });
-        self.copied(program, ty, held);
-        self.holders.insert((ty, fields), held);
-        held
+        (fields, originals)
     }
 }
 
@@ -1097,6 +1232,7 @@ fn emit(
         lists: HashMap::default(),
         holders: HashMap::default(),
         order: Vec::new(),
+        seen: HashSet::default(),
         copies: Vec::new(),
     };
     let (ids, first) = declared(program, found, &mut typed, &mut out);
