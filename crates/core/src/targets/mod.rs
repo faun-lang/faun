@@ -95,6 +95,46 @@ pub const HOSTED: &[&str] = &[
     "clock_now!",
 ];
 
+/// What a hosted target provides, and Linux's sockets and poller.
+pub const LINUX: &[&str] = &[
+    "fd_put!",
+    "fd_read!",
+    "fd_open!",
+    "fd_close!",
+    "exit!",
+    "write_fd!",
+    "read_fd!",
+    "open_at!",
+    "write!",
+    "read_byte!",
+    "grow",
+    "argc",
+    "argv",
+    "random_fill!",
+    "random!",
+    "clock_now!",
+    "socket_open!",
+    "socket_listen!",
+    "socket_accept!",
+    "fd_control!",
+    "socket_option!",
+    "socket_bind!",
+    "socket_send!",
+    "poller_open!",
+    "poller_control!",
+    "poller_wait!",
+    "socket_close!",
+    "listener_close!",
+    "poller_close!",
+    "stream_held!",
+    "listener_held!",
+    "setsockopt!",
+    "bind!",
+    "sendto!",
+    "epoll_ctl!",
+    "epoll_wait!",
+];
+
 /// A machine, and everything below the IR that reaching it takes.
 ///
 /// Shared preparation checks layout and representation; each target checks

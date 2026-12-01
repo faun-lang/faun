@@ -239,6 +239,13 @@ pub(crate) enum Opcode {
     /// Bytes from the kernel's generator to where they are to lie: how
     /// many came, or `-errno`.
     Random,
+    /// A system call whose number is its immediate, handed up to six words
+    /// in the kernel's order: what the kernel answers, or `-errno`.
+    Syscall,
+    /// `epoll_wait`: the poller, the timeout, where the events are to lie
+    /// and how many bytes are there; how many bytes the events it wrote
+    /// fill, or `-errno`.
+    EpollWait,
     /// A clock read, by the number Linux names it by: its time, in
     /// nanoseconds.
     Clock,
@@ -290,13 +297,25 @@ impl Opcode {
     /// answers, where the operand is read there.
     const fn syscall_operand(self, at: usize) -> Option<Reg> {
         match (self, at) {
-            (Self::Write | Self::OpenAt, 0) | (Self::WriteFd | Self::ReadFd | Self::Random, 1) => {
-                Some(Reg::Rsi)
-            }
-            (Self::Write, 1) | (Self::WriteFd | Self::ReadFd, 2) => Some(Reg::Rdx),
-            (Self::WriteFd | Self::ReadFd | Self::CloseFd | Self::Random | Self::Clock, 0) => {
-                Some(Reg::Rdi)
-            }
+            (Self::Syscall, 3) | (Self::EpollWait, 1) => Some(Reg::R10),
+            (Self::Syscall, 4) => Some(Reg::R8),
+            (Self::Syscall, 5) => Some(Reg::R9),
+            (Self::Write | Self::OpenAt, 0)
+            | (Self::WriteFd | Self::ReadFd | Self::Random | Self::Syscall, 1)
+            | (Self::EpollWait, 2) => Some(Reg::Rsi),
+            (Self::Write, 1)
+            | (Self::WriteFd | Self::ReadFd | Self::Syscall, 2)
+            | (Self::EpollWait, 3) => Some(Reg::Rdx),
+            (
+                Self::WriteFd
+                | Self::ReadFd
+                | Self::CloseFd
+                | Self::Random
+                | Self::Clock
+                | Self::Syscall
+                | Self::EpollWait,
+                0,
+            ) => Some(Reg::Rdi),
             _ => None,
         }
     }
@@ -332,6 +351,8 @@ impl Opcode {
             | Self::OpenAt
             | Self::CloseFd
             | Self::Random
+            | Self::Syscall
+            | Self::EpollWait
             | Self::Clock
             | Self::Grow => Constraint::Fixed(Reg::Rax),
             Self::ReadByte | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
@@ -445,11 +466,14 @@ impl Opcode {
             | Self::OpenAt
             | Self::CloseFd
             | Self::Random
+            | Self::Syscall
+            | Self::EpollWait
             | Self::Exit
             | Self::Grow
             | Self::ReadByte => {
                 let scratch = match self {
-                    Self::Random => RegSet::of(&[Reg::Rdx]),
+                    // `EpollWait`'s count of events is the target's to write.
+                    Self::Random | Self::EpollWait => RegSet::of(&[Reg::Rdx]),
                     Self::Write => RegSet::of(&[Reg::Rax, Reg::Rdi]),
                     Self::OpenAt => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10]),
                     Self::Exit => RegSet::of(&[Reg::Rax]),
@@ -480,6 +504,8 @@ impl Opcode {
             | Self::OpenAt
             | Self::CloseFd
             | Self::Random
+            | Self::Syscall
+            | Self::EpollWait
             | Self::Clock
             | Self::Exit
             | Self::Grow
@@ -1076,7 +1102,8 @@ impl Selected {
             | Opcode::Random
             | Opcode::Write => 2,
             Opcode::WriteFd | Opcode::ReadFd => 3,
-            Opcode::OpenAt | Opcode::Digits => 4,
+            Opcode::Syscall => uses.min(6),
+            Opcode::OpenAt | Opcode::Digits | Opcode::EpollWait => 4,
             Opcode::Call => uses,
         };
         if uses != expected {
@@ -1481,6 +1508,8 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
             | Opcode::OpenAt
             | Opcode::CloseFd
             | Opcode::Random
+            | Opcode::Syscall
+            | Opcode::EpollWait
             | Opcode::Clock
             | Opcode::Exit
             | Opcode::Grow
@@ -1537,7 +1566,7 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
 fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
     let valid = matches!(
         (inst.opcode, inst.immediate),
-        (Opcode::Constant, Immediate::Integer(_))
+        (Opcode::Constant | Opcode::Syscall, Immediate::Integer(_))
             | (Opcode::DataAddress, Immediate::Data(_))
             | (
                 Opcode::Add
@@ -1592,6 +1621,7 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
                     | Opcode::OpenAt
                     | Opcode::CloseFd
                     | Opcode::Random
+                    | Opcode::EpollWait
                     | Opcode::Clock
                     | Opcode::Exit
                     | Opcode::Grow
@@ -2341,8 +2371,17 @@ impl Selector<'_> {
                 }
                 SourceOp::Call { function, args } => {
                     let callee = source.function(function);
-                    let opcode = if let Some(symbol) = callee.external() {
+                    let number = callee
+                        .external()
+                        .and_then(|symbol| syscall_number(source.name(symbol)));
+                    let opcode = if number.is_some() {
+                        Opcode::Syscall
+                    } else if let Some(symbol) = callee.external() {
                         match source.name(symbol) {
+                            "epoll_wait!" => Opcode::EpollWait,
+                            // Into a poller's custody: the descriptor, as
+                            // it was.
+                            "stream_held!" | "listener_held!" => Opcode::Convert,
                             "write!" => Opcode::Write,
                             "write_fd!" => Opcode::WriteFd,
                             "read_fd!" => Opcode::ReadFd,
@@ -2417,7 +2456,7 @@ impl Selector<'_> {
                             opcode,
                             results.first().copied(),
                             args,
-                            Immediate::None,
+                            number.map_or(Immediate::None, Immediate::Integer),
                         );
                     }
                 }
@@ -2576,6 +2615,25 @@ fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
     let range = Range::of(pool.len(), values.len());
     pool.extend_from_slice(values);
     range
+}
+
+/// The Linux system call a routine is, where it is one handed its words as
+/// the kernel reads them and answering what the kernel answers: sockets,
+/// descriptor flags and the poller.
+fn syscall_number(name: &str) -> Option<u64> {
+    Some(match name {
+        "socket_open!" => 41,
+        "sendto!" => 44,
+        "bind!" => 49,
+        "socket_listen!" => 50,
+        "setsockopt!" => 54,
+        "fd_control!" => 72,
+        "socket_close!" | "listener_close!" | "poller_close!" => 3,
+        "epoll_ctl!" => 233,
+        "socket_accept!" => 288,
+        "poller_open!" => 291,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

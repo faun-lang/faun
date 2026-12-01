@@ -368,6 +368,8 @@ Host : {args: List(Str)}.(
   files : Host -> Files
   entropy : Host -> Entropy      # x86-64 Linux and WASI
   monotonic : Host -> Monotonic  # x86-64 Linux and WASI
+  listen : Host -> Listen        # x86-64 Linux
+  open_poller! : Host -> Result(Poller(c), PollError)   # x86-64 Linux
 )
 
 Stdin    read! : (Stdin, Nat) -> Result(Chunk, ReadError)
@@ -382,6 +384,15 @@ File     read!, read_to_end!, read_to_str!, lines!, write!, write_all!, as the s
 Entropy  bytes! : (Entropy, Nat) -> Result(List(U8), EntropyError)
 Monotonic now! : Monotonic -> Instant
 Instant  since : (Instant, Instant) -> Duration, and cmp
+         plus, minus : (Instant, Duration) -> Instant, kept to what an Instant holds
+Listen   bind! : (Listen, Address) -> Result(TcpListener, BindError)
+TcpListener accept! : TcpListener -> Result(TcpStream, AcceptError); close!
+TcpStream receive! : (TcpStream, Nat) -> Result(Chunk, ReceiveError)
+         send!, send_all! : (TcpStream, List(U8)) -> Result(…, SendError); close!
+Poller   add! : (Poller(c), Source(c)) -> Poller(c)
+         wait! : Poller(c) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]; close!
+Source   [Accept(TcpListener, c), Receive(TcpStream, Nat, Duration, c), Send(TcpStream, List(U8), Duration, c), After(Duration, c)]
+Ip       [V4(U32), V6(U64, U64)], with parse, any and loopback; Address = {ip: Ip, port: U16}
 Mode     [Read, Overwrite, Append, CreateNew, Edit, Load]
 Chunk    = [Data(List(U8)), End]
 ```

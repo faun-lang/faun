@@ -1,6 +1,18 @@
 # Events: the reactor, with completion-shaped custody
 
-**Status: brainstorm, building on Ori's `design/reactor.md`.** Networking,
+**Status: the linear poller below is built on x86-64 Linux**, as
+`host.open_poller!()` with `Accept`, `Receive` and `Send` (each with a
+deadline) and `After`, completion-shaped as proposed here. Its custody is
+Faun code in the host module over `epoll_create1`, `epoll_ctl` and
+`epoll_wait`: a map from descriptor to what is waited for and the program's
+payload, and the nearest deadline as `epoll_wait`'s timeout. A listener or
+connection goes into custody through a routine that uses it up and does
+nothing outside, and its event makes it again. A program's loop is one
+function calling itself last, which runs in constant stack; the entry
+profile (`init!`, `handle!`) is not built. The rest is the brainstorm it
+was.
+
+**Brainstorm, building on Ori's `design/reactor.md`.** Networking,
 audio and graphics all need a program that outlives one `main!` activation
 and waits on several things at once. Faun has no async, no threads and no
 effectful callbacks, so the loop lives in the host and calls total Faun

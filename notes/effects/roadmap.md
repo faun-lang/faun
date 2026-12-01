@@ -208,6 +208,17 @@ What was proposed:
 
 ### 5. Blocking TCP (Linux first)
 
+**Status: done, with the poller (step 7) and an HTTP server over both.**
+See [network.md](network.md) and [events.md](events.md) for what was
+decided, and the http library's README for what it measures: about 44% of
+a minimal C `epoll` server's requests per second, and ten thousand idle
+connections held. Building it found two things outside networking: the
+standard `Map` doubled its index on every rebuild however much of it was
+removed, so a map that keys come and go from grew with everything it ever
+held (it now rebuilds at the size of what it holds); and a loop written as
+functions calling each other grows the stack, where one calling itself last
+does not.
+
 - **Shapes:** `socket`, `connect`, `bind`, `listen` and `accept4` all take
   scalars plus a `sockaddr`. Faun builds the `sockaddr` as bytes, handed with
   `Takes::Bytes`. Reads and writes reuse the stream routines on the socket's

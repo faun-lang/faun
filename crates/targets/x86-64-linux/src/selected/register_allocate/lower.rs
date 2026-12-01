@@ -25,6 +25,11 @@ const SYS_GETRANDOM: u64 = 318;
 /// A clock's time, as a `timespec` where a program says.
 const SYS_CLOCK_GETTIME: u64 = 228;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
+/// Wait for a poller's events, as many at once as `EPOLL_EVENTS`, which a
+/// host module's buffer for them holds.
+const SYS_EPOLL_WAIT: u64 = 232;
+const EPOLL_EVENTS: u64 = 64;
+const EPOLL_EVENT_BYTES: u32 = 12;
 /// Where the auxiliary vector says the vDSO's ELF header lies.
 const AT_SYSINFO_EHDR: i32 = 33;
 /// An ELF header's offset of its program headers, and their count.
@@ -1587,6 +1592,36 @@ impl<'a> Lowering<'a> {
                 self.asm.alu(Alu::Add, Reg::Rax, Reg::Rcx, 64);
                 self.asm.bind(joined);
                 self.known.fill(None);
+                let dst = result()?;
+                debug_assert_eq!(dst, Reg::Rax);
+                self.forget(dst);
+            }
+            (Opcode::Syscall, Immediate::Integer(number)) => {
+                // Its words are where the kernel reads them already.
+                self.materialize(Reg::Rax, number);
+                self.asm.syscall();
+                self.forget_call_clobbers();
+                let dst = result()?;
+                debug_assert_eq!(dst, Reg::Rax);
+                self.forget(dst);
+            }
+            (Opcode::EpollWait, Immediate::None) => {
+                // As many events as the buffer it was handed holds, which
+                // is always `EPOLL_EVENTS`: twelve bytes each, packed. What
+                // it answers is how many it wrote, as bytes filled, so a
+                // read of them is as long as they are; `-errno` stays.
+                let done = self.asm.label();
+                self.materialize(Reg::Rdx, EPOLL_EVENTS);
+                self.materialize(Reg::Rax, SYS_EPOLL_WAIT);
+                self.asm.syscall();
+                self.forget_call_clobbers();
+                self.forget(Reg::Rdx);
+                self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+                self.asm.jump_if(Condition::Sign, done);
+                self.asm.mov_imm32(Reg::Rcx, EPOLL_EVENT_BYTES);
+                self.asm.multiply(Reg::Rax, Reg::Rcx);
+                self.asm.bind(done);
+                self.forget(Reg::Rcx);
                 let dst = result()?;
                 debug_assert_eq!(dst, Reg::Rax);
                 self.forget(dst);
