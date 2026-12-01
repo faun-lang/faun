@@ -1806,7 +1806,10 @@ fn assumed(program: &barb::Program, routines: &Routines) -> barb::Assumed {
             // Every byte a routine answers is one, and a byte type's values
             // are bytes wherever they were built; what the primitive
             // answered beside them is a word, and the type holding both is
-            // the routine's own.
+            // the routine's own. That word is a count or an error that far
+            // short of the top of a word, `-errno`, so it is bounded by the
+            // word, never by how long a list can be, which would cut the
+            // error's high bits off and leave it a count.
             let byte = barb::Bounds {
                 low: 0,
                 high: Some(255),
@@ -1814,7 +1817,9 @@ fn assumed(program: &barb::Program, routines: &Routines) -> barb::Assumed {
             for (field_of, at) in byte_places(program, bytes).into_iter().flatten() {
                 assumed.fields.push((field_of, at, byte));
             }
-            assumed.fields.push((constructor, 1, routines.length()));
+            assumed
+                .fields
+                .push((constructor, 1, routines.word_bounds()));
         }
     }
     handed(program, routines, program.entry(), &mut assumed);

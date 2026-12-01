@@ -1267,6 +1267,45 @@ fn an_effect_calls_the_effectful_callback_it_is_handed_in_order() {
     }
 }
 
+/// A read the kernel refuses answers its error, never the end of the
+/// stream: reading a directory is an error, `IsADirectory` on Linux and
+/// whatever a WASI runner says. What a read answers
+/// beside its bytes is a count or `-errno`, and was once taken to be no
+/// larger than a list can be long, which cut an error's high bits off and
+/// left it a count of nought, the end.
+#[test]
+fn a_refused_read_answers_its_error_rather_than_the_end() {
+    let package = support::Package::new(
+        "read-a-directory",
+        "import std.host {Files, File, Mode.*, OpenError, ReadError, Chunk}
+
+         main! : Host -> []
+         main!(host) -> (
+           opened = host.files.open!(\".\", Read)
+           status = tried!(opened)
+           host.exit!(status)
+         )
+
+         tried! : Result(File, OpenError) -> U8
+         tried!(Err(_)) -> 1
+         tried!(Ok(file)) -> (
+           got = file.read!(100)
+           closed = file.close!()
+           said(got)
+         )
+
+         said : Result(Chunk, ReadError) -> U8
+         said(Err(_)) -> 0
+         said(Ok(End)) -> 2
+         said(Ok(Data(_))) -> 3",
+    );
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let (status, _, error) =
+            support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {error}");
+    }
+}
+
 /// Appending writes after a list's end where nothing else holds its
 /// buffer, and otherwise grows it with room after: twenty thousand appends
 /// are linear work, which a copy per append would not finish.
