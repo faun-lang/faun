@@ -697,14 +697,17 @@ fn the_grammar_reads_and_refuses_a_range_s_ends_as_the_parser_does() {
 #[test]
 fn the_grammar_reads_and_refuses_sections_as_the_parser_does() {
     let grammar = Grammar::read(GRAMMAR);
-    let read = "f(xs) -> xs.map(.cost).filter(.damage >= 4 & ok)\n\
-                g(xs) -> xs.fold(0, .len()).map(\n  .items.all(.ok()?) == True,\n)\n\
+    let read = "f(xs) -> xs.map(.cost).filter(.damaged.not()) == ok & xs.any(.ok)\n\
+                g(xs) -> xs.fold(0, .len()).map(\n  .items.all(.ok()?).equals(True),\n)\n\
                 h(xs) -> xs.map(.Ok, .walk!())\n";
     assert!(agree(&grammar, read, read), "{read} is read");
     for refused in [
         "f(xs) -> xs.map(.0)\n",
         "f(xs) -> xs.map(.a | .b)\n",
         "f(xs) -> xs.map(1 + .a)\n",
+        "f(xs) -> xs.map(.a + 1)\n",
+        "f(xs) -> xs.filter(.a >= b, c)\n",
+        "f(xs) -> xs.filter(.a is Ok(_))\n",
         "f(xs) -> .a\n",
         "f(xs) -> [.a]\n",
         "f(xs) -> xs.map(. a)\n",

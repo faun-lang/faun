@@ -79,25 +79,27 @@ definition is pure: `names.map(|name| host.println!(name))` is refused, as
 ## Sections
 
 A section is `.member…` written as a call's argument: a lambda of one
-parameter it does not write, the member read from the argument it is
-handed. It goes on as far as the argument does, through further members,
-calls, `?` and operators, so `.cost` is `|x| x.cost` and `.damage >= 4` is
-`|x| x.damage >= 4`:
+parameter it does not write, a chain of members read from the argument it
+is handed, through further members, calls and `?`. `.cost` is `|x|
+x.cost`, and `.trim().len()` is `|x| x.trim().len()`:
 
 ```ruby
 gear = [{cost: 8, damage: 4}, {cost: 74, damage: 8}, {cost: 10, damage: 5}]
 
-expect gear.filter(.damage >= 5).map(.cost) == [74, 10]
+expect gear.map(.cost) == [8, 74, 10]
 expect [[1, 2], [3]].map(.map(.add(1))) == [[2, 3], [4]]
+expect gear.filter(.damage.cmp(5).ge()).map(.cost) == [74, 10]
 ```
 
-A section in a section's arguments is its own, reading the argument handed
-to it. A section reads its argument once and first. Where the argument is
-read again, `|n| n > 2 & n < 5`, or anywhere but first, `|x| f(x)`, the
-lambda is written, and a second `.` in one argument is refused with the
-lambda to write. A section names a field or a method, never a tuple's
-position: `.0` is refused as `pair.0` is ([tuples](tuples.md)). Being a
-lambda, a section is pure, and its `?` answers it.
+A section stops before an operator. `.damage >= 5` is refused with the
+method a chain may call in its place, `.damage.cmp(5).ge()`, and the
+lambda, `|x| x.damage >= 5`. A section in a section's arguments is its
+own, reading the argument handed to it. Where the argument goes on past
+its chain, is read again, `|n| n > 2 & n < 5`, or stands anywhere but
+first, `|x| f(x)`, the lambda is written. A section names a field or a
+method, never a tuple's position: `.0` is refused as `pair.0` is
+([tuples](tuples.md)). Being a lambda, a section is pure, and its `?`
+answers it.
 
 The parser makes a section the lambda it stands for, its parameter named by
 its own dot, which no written name can be, so nothing after parsing knows
@@ -326,6 +328,19 @@ reads only where an argument begins, and its dot touches its member, so a
 leading `.` that goes on with a method chain on the line before is never
 read as one.
 
+### Why does a section stop before an operator?
+
+An operator after a chain would take in the whole argument, and the names
+past it, `.target > cell`, would come from around the call with nothing to
+tell them from the part read from the argument. The value would also have
+to stand first, so `.damage >= 5` would be a section and `5 <= .damage`
+not, and comparing two of its members, `.low <= .high`, would be refused
+as a second section. A chain bounds itself: each step is read from what
+the step before answered. Every operator is a method, so a chain can call
+one, `.equals(3)` or `.cmp(5).ge()`, and a lambda writes the rest. Letting
+a section go on past its chain would only make what is refused now read,
+so it can come later without changing what any program means.
+
 ### Why may a lambda not assign the names around it?
 
 A lambda is called by the definition it is handed to, as many times as that
@@ -347,8 +362,10 @@ instead, and the code around it assigns:
   with them the refusal of `continue` and `break` in a lambda written
   inside a loop's body.
 - **2026-12-01:** sections, `.member…` as a lambda of one parameter,
-  prototyped, and the corpus's 87 lambdas of that shape on one line written
-  as sections.
+  prototyped, stopping before an operator, and the corpus's 80 lambdas
+  that only call a chain on their parameter, on one line, written as
+  sections. A callback taking another number of parameters than it is
+  handed, a section or a lambda, is told so with the lambda to write.
 
 ## Related
 

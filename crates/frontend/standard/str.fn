@@ -52,7 +52,7 @@ Str : List(U8).(
 
   # Whether every byte is ASCII, below 0x80.
   is_ascii : List(U8) -> Bool
-  is_ascii(bytes) -> bytes.all(.to_nat() < 128)
+  is_ascii(bytes) -> bytes.all(|byte| byte.to_nat() < 128)
   expect Str.is_ascii("deer".to_utf8())
   expect !Str.is_ascii("café".to_utf8())
 
@@ -70,7 +70,7 @@ Str : List(U8).(
   # `Ok` of the bytes as a string where every one is ASCII, which is always
   # valid UTF-8.
   from_ascii : List(U8) -> Result(Str, [NotAscii])
-  from_ascii(bytes) if bytes.all(.to_nat() < 128) -> Ok(Str(bytes))
+  from_ascii(bytes) if bytes.all(|byte| byte.to_nat() < 128) -> Ok(Str(bytes))
   from_ascii(_) -> Err(NotAscii)
   expect Str.from_ascii(['o', 'k']) == Ok("ok")
   expect Str.from_ascii([0xc3, 0xa9]) == Err(NotAscii)

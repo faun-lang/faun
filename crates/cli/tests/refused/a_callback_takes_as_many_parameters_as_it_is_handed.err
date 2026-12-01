@@ -1,0 +1,7 @@
+error: this callback takes 1 parameter, but is handed 2 arguments
+ --> a_callback_takes_as_many_parameters_as_it_is_handed.fn:4:23
+  |
+4 | expect [1, 2].fold(0, .add) == 3
+  |                       ^^^^
+  |
+  = help: write a lambda of 2 parameters, `|a, b| …`; a section, `.member`, takes one
