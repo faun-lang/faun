@@ -1,0 +1,25 @@
+# Each of `n` codes looked up in a table of 64 keys, the table built where
+# it is read: a closed call, `keys(64)`, taking nothing from the walk,
+# named inside the definition the walk calls, as a pattern compiled where
+# it is matched is.
+package {}
+
+import std.host {Host}
+
+# `count` codes, each keyed by its multiple of a large odd number.
+keys : Nat -> Map(Nat, Nat)
+keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
+
+lookup : Nat -> Nat
+lookup(x) -> keys(64).get(x % 4096).ok_or(0)
+
+walk : (Nat, Nat, Nat) -> Nat
+walk(0, _, sum) -> sum
+walk(Succ(left), x, sum) -> walk(left, (x * 5 + 1) % 65536, (sum + lookup(x)) % 1000000007)
+
+main! : Host -> []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  printed = host.println!("${walk(n, 1, 0)}")
+  host.exit!(0)
+)
