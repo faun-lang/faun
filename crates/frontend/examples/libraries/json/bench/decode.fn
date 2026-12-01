@@ -44,7 +44,7 @@ User : {
       tags: fields.list("tags", Json.string).required(),
       address: fields.decode("address").required(),
       friends: fields.list("friends", Json.nat).required(),
-      note: fields.field("note", |v| v.nullable(Json.string)).required(),
+      note: fields.field("note", .nullable(Json.string)).required(),
     })).map(User)
   )
 
@@ -64,9 +64,9 @@ User : {
 
 summary : List(User) -> Str
 summary(users) -> (
-  active = users.count(|user| user.active)
-  tags = users.map(|user| user.tags.len()).sum()
-  written = Json.of_list(users, |user| user.to_json()).to_str()
+  active = users.count(.active)
+  tags = users.map(.tags.len()).sum()
+  written = Json.of_list(users, .to_json()).to_str()
   "users ${users.len()} active ${active} tags ${tags} bytes ${written.len()}"
 )
 

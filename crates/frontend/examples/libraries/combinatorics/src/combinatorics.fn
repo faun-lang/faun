@@ -62,7 +62,7 @@ walk : (List((a, List(a))), Nat, Bool, Bool) -> List(List(a))
 walk([], _, _, _) -> []
 walk([(x, continue_from), *rest], remaining, repeats, inorder) ->
   generate(continue_from, remaining, repeats, inorder)
-    .map(|selection| selection.prepend(x))
+    .map(.prepend(x))
     .concat(walk(rest, remaining, repeats, inorder))
 
 # Returns ordered selections without reusing input positions.

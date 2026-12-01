@@ -85,7 +85,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   count : (List(a), a -> Bool) -> Nat
   count(values, keep) -> count_from(values, keep, 0)
-  expect ["fig", "kiwi", "plum"].count(|word| word.len() == 4) == 2
+  expect ["fig", "kiwi", "plum"].count(.len() == 4) == 2
 
   any : (List(a), a -> Bool) -> Bool
   any([], _) -> False
@@ -377,7 +377,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   # The elements as a list is written, each by its own `to_str`.
   to_str : List(a) -> Str where Printable(a)
-  to_str(values) -> "[".concat(values.map(|value| value.to_str()).join(", ")).concat("]")
+  to_str(values) -> "[".concat(values.map(.to_str()).join(", ")).concat("]")
   expect [1, 2, 3].to_str() == "[1, 2, 3]"
   expect ["a"].to_str() == "[\"a\"]"
 
@@ -404,7 +404,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # The elements in order of `key`, stable as `sort` is.
   sort_on : (List(a), a -> k) -> List(a) where Ordered(k)
   sort_on(values, key) -> merge_sort(values, key)
-  expect ["kiwi", "fig", "banana"].sort_on(|word| word.len()) == ["fig", "kiwi", "banana"]
+  expect ["kiwi", "fig", "banana"].sort_on(.len()) == ["fig", "kiwi", "banana"]
   expect [(2, "b"), (1, "x"), (2, "a")].sort_on(|(key, _)| key) == [(1, "x"), (2, "b"), (2, "a")]
 )
 

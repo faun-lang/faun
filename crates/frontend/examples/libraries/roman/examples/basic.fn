@@ -10,7 +10,7 @@ package {
 import roman {RomanNumeral}
 
 written : Nat -> Str
-written(n) -> RomanNumeral.from_nat(n).map_ok(|numeral| numeral.to_str()).ok_or("?")
+written(n) -> RomanNumeral.from_nat(n).map_ok(.to_str()).ok_or("?")
 
 app : {stdin: List(U8), *} -> Result(Str, _)
 app(input) -> (
@@ -20,4 +20,4 @@ app(input) -> (
 )
 
 expect [1994, 2026, 0, 4000].map(written) == ["MCMXCIV", "MMXXVI", "?", "?"]
-expect RomanNumeral.from_str("mmxxvi").map_ok(|numeral| numeral.to_nat()) == Ok(2026)
+expect RomanNumeral.from_str("mmxxvi").map_ok(.to_nat()) == Ok(2026)

@@ -108,7 +108,7 @@ atom([byte, *rest]) if byte != '*' -> Ok((Char(byte), rest))
 atom(_) -> Err(Malformed)
 
 matching : (Str, Str) -> Bool
-matching(pattern, text) -> parse(pattern).map_ok(|regex| regex.matches(text)).ok_or(False)
+matching(pattern, text) -> parse(pattern).map_ok(.matches(text)).ok_or(False)
 
 expect matching("a(b|c)*d", "ad") & matching("a(b|c)*d", "abcbd") & !matching("a(b|c)*d", "abx")
 expect matching("(ab)*", "") & matching("(ab)*", "abab") & !matching("(ab)*", "aba")

@@ -24,12 +24,12 @@ Move : {from: Square, to: Square, promotion: Result(Role, [NoPromotion])}.(
   # The square the piece moves from: for a castle, the king's.
   from : Move -> Square
   from(Move({from, *})) -> from
-  expect Move.from_uci("g1f3").map_ok(|move| move.from().to_str()) == Ok("g1")
+  expect Move.from_uci("g1f3").map_ok(.from().to_str()) == Ok("g1")
 
   # The square the piece lands on: for a castle, the king's.
   to : Move -> Square
   to(Move({to, *})) -> to
-  expect Move.from_uci("g1f3").map_ok(|move| move.to().to_str()) == Ok("f3")
+  expect Move.from_uci("g1f3").map_ok(.to().to_str()) == Ok("f3")
 
   # The role a pawn becomes on the last rank, if it does.
   promotion : Move -> Result(Role, [NoPromotion])

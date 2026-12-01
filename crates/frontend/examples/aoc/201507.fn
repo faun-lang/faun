@@ -18,7 +18,7 @@ mask : U32
 mask = 0xffff
 
 rules : Str -> Rules
-rules(input) -> input.trim().lines().map(|line| line.split(" -> ")).flat_map(ruled)
+rules(input) -> input.trim().lines().map(.split(" -> ")).flat_map(ruled)
 
 ruled : List(Str) -> Rules
 ruled([definition, out]) -> [(out, definition.split(" "))]
@@ -67,7 +67,7 @@ operand(Err(_), name, signals) -> signals.get(name)
 solved : (Rules, Str) -> Result(Nat, _)
 solved(wiring, wire) -> wiring.len().times(Map.empty, |signals| sweep(wiring, signals))
   .get(wire)
-  .map_ok(|signal| signal.to_nat())
+  .map_ok(.to_nat())
   .err_as(NoSignal(wire))
 
 signal_on : (Str, Str) -> Result(Nat, _)

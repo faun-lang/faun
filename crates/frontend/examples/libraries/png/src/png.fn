@@ -118,15 +118,15 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
     per = channels(image.color)
     Ok(image.pixels.drop((y * image.width + x) * per).take(per))
   )
-  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(|image| image.pixel(1, 0)) == Ok(Ok([4, 5, 6]))
-  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(|image| image.pixel(2, 0)) == Ok(Err(OutOfBounds))
+  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(.pixel(1, 0)) == Ok(Ok([4, 5, 6]))
+  expect Image.from_pixels(2, 1, Rgb, [1, 2, 3, 4, 5, 6]).map_ok(.pixel(2, 0)) == Ok(Err(OutOfBounds))
 
   # The same image as red, green, blue and alpha: grey spread to all three
   # colours, and alpha 255 where there was none.
   to_rgba : Image -> Image
   to_rgba(Image(image)) -> Image({color: Rgba, pixels: rgba_of(image.pixels, image.color, []), *image})
-  expect Image.from_pixels(1, 1, GreyAlpha, [9, 128]).map_ok(|image| image.to_rgba().pixels()) == Ok([9, 9, 9, 128])
-  expect Image.from_pixels(1, 1, Rgb, [1, 2, 3]).map_ok(|image| image.to_rgba().pixels()) == Ok([1, 2, 3, 255])
+  expect Image.from_pixels(1, 1, GreyAlpha, [9, 128]).map_ok(.to_rgba().pixels()) == Ok([9, 9, 9, 128])
+  expect Image.from_pixels(1, 1, Rgb, [1, 2, 3]).map_ok(.to_rgba().pixels()) == Ok([1, 2, 3, 255])
 
   # The same image in the fewest channels that hold it exactly: grey where
   # every pixel's red, green and blue agree, and alpha only where some
@@ -137,9 +137,9 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
     color = fewest(rgba.pixels, {grey: True, opaque: True})
     Image({color, pixels: rgba_to(rgba.pixels, color, []), *rgba})
   )
-  expect Image.from_pixels(2, 1, Rgba, [5, 5, 5, 255, 6, 6, 6, 255]).map_ok(|image| image.reduced().pixels()) == Ok([5, 6])
-  expect Image.from_pixels(1, 1, Rgba, [1, 2, 3, 255]).map_ok(|image| image.reduced().color()) == Ok(Rgb)
-  expect Image.from_pixels(1, 1, Rgb, [4, 4, 4]).map_ok(|image| image.reduced().color()) == Ok(Grey)
+  expect Image.from_pixels(2, 1, Rgba, [5, 5, 5, 255, 6, 6, 6, 255]).map_ok(.reduced().pixels()) == Ok([5, 6])
+  expect Image.from_pixels(1, 1, Rgba, [1, 2, 3, 255]).map_ok(.reduced().color()) == Ok(Rgb)
+  expect Image.from_pixels(1, 1, Rgb, [4, 4, 4]).map_ok(.reduced().color()) == Ok(Grey)
 
   # Whether two images are the same size and colour, with the same pixels.
   equals : (Image, Image) -> Bool
