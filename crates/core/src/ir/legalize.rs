@@ -801,7 +801,7 @@ impl Pass<'_> {
                 b.yield_(&[from.0, from.1]);
             },
             |b| {
-                if sequences.copies_words(element) {
+                if sequences.copied_width(element).is_some() {
                     let joined = sequences.prepend_fresh(b, element, onto, (from.1, from.2));
                     b.yield_(&joined);
                     return;

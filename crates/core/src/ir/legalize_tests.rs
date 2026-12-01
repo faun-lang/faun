@@ -727,3 +727,51 @@ fn words_moved_within_a_list_are_copied_where_they_are_moved() {
     }
     assert_eq!(moves[0] + 1, moves[1]);
 }
+
+/// Lists of two-byte numbers, as a list of naturals below 65536 is held:
+/// one put last first before another is copied two bytes at a time where
+/// the prepend is, and one put last first before nothing, held once, is
+/// turned where it lies there, with no routine copying or turning either.
+#[test]
+fn two_byte_elements_put_last_first_are_copied_where_they_are_put() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let short = b.shape(&[Class::fixed(16)]);
+        let zero = b.constant(Class::Word, 0);
+        let mut lists = Vec::new();
+        for values in [&[3u64][..], &[2, 1], &[5, 4]] {
+            let mut list = (b.buffer_empty(short), zero, zero);
+            for (len, &value) in (1..).zip(values.iter().rev()) {
+                let value = b.constant(Class::fixed(16), value);
+                let [buffer, start] = b.buffer_push(list, short, &[value]);
+                list = (buffer, start, b.constant(Class::Word, len));
+            }
+            lists.push(list);
+        }
+        let empty = (b.buffer_empty(short), zero, zero);
+        let turned = b.buffer_prepend(empty, lists[2], short);
+        let joined = b.buffer_prepend(lists[0], lists[1], short);
+        let mut answer = zero;
+        let ten = b.constant(Class::Word, 10);
+        for (list, len) in [(turned, 2), (joined, 3)] {
+            for at in 0..len {
+                let at = b.constant(Class::Word, at);
+                let at = b.binary(Binary::Add, list[1], at);
+                let element = b.buffer_field((Class::fixed(16), short), [list[0], at].into(), 0);
+                let element = b.convert(Class::Word, element);
+                answer = b.binary(Binary::Mul, answer, ten);
+                answer = b.binary(Binary::Add, answer, element);
+            }
+        }
+        b.ret(&[answer]);
+    });
+    let config = fixed_heap(64, 4096);
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    let returned = evaluation.returned();
+    assert_eq!(returned, Some(&[BigUint::from(45_123u32)][..]));
+    for name in ["seq.copy_reversed", "seq.reverse"] {
+        assert_eq!(calls_to(&legalized, &evaluation, name), 0, "{name}");
+    }
+    no_live_objects(&legalized, &evaluation, config);
+}
