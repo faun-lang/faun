@@ -181,6 +181,10 @@ fn allocate_recording<R: Register>(
 /// block's start: see [`Allocator::starts`].
 const SOON: u32 = 64;
 
+/// How many steps of what a value becomes are followed to the loop head
+/// awaiting it: enough for a short run of arithmetic, not a whole body.
+const AWAITED_STEPS: usize = 8;
+
 /// The blocks each block reaches.
 #[must_use]
 pub const fn successors<R: Copy>(terminator: Terminator<R>) -> [Option<BlockId>; 2] {
@@ -834,6 +838,8 @@ struct Allocator<'a, R> {
     /// Each value handed along an edge, by value: the block it is handed to
     /// and the parameter it becomes there.
     handed_to: Vec<Vec<(BlockId, VReg)>>,
+    /// What an instruction overwrites each value with, where one does.
+    overwritten: Vec<Option<VReg>>,
     operand_locations: Vec<Option<Vec<Location<R>>>>,
     /// The moves between consecutive points of a block, as each is
     /// recorded, in order.
@@ -879,6 +885,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             preferred: preferred_registers(code),
             homes: preferred_sets(code),
             handed_to: handed_to(code),
+            overwritten: overwritten(code),
             operand_locations: vec![None; code.instructions.len()],
             transitions: Vec::new(),
             occupancy: vec![(RegSet::EMPTY, false); liveness.points()],
@@ -1534,18 +1541,30 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// The register a block already allocated holds the parameter `value`
     /// is handed to as, where it holds it in one: a value going round a loop
     /// made where the loop's start holds what it becomes goes round without
-    /// moving.
+    /// moving. What `value` becomes counts too: what an instruction
+    /// overwrites it with, and the parameter of a block not yet allocated it
+    /// is handed to, as far as a few steps go.
     fn awaited(&self, value: VReg) -> Option<R> {
-        self.handed_to[value.index()]
-            .iter()
-            .find_map(|&(target, param)| {
-                let entry = self.liveness.blocks[target.index()].entry;
-                let state = self.state(entry)?;
-                match state.location(param)? {
-                    Location::Register(reg) => Some(reg),
-                    Location::Spill(_) => None,
+        let mut next = vec![value];
+        for _ in 0..AWAITED_STEPS {
+            let mut later = Vec::new();
+            for value in next {
+                for &(target, param) in &self.handed_to[value.index()] {
+                    let entry = self.liveness.blocks[target.index()].entry;
+                    match self.state(entry).map(|state| state.location(param)) {
+                        Some(Some(Location::Register(reg))) => return Some(reg),
+                        Some(_) => {}
+                        None => later.push(param),
+                    }
                 }
-            })
+                later.extend(self.overwritten[value.index()]);
+            }
+            if later.is_empty() {
+                return None;
+            }
+            next = later;
+        }
+        None
     }
 
     /// A free register to take a copy of `value` into, for an instruction
@@ -2279,6 +2298,21 @@ fn preferred_sets<R: Register>(code: &Code<R>) -> Vec<RegSet> {
         }
     }
     homes
+}
+
+/// What an instruction overwrites each value with: the result of one that
+/// takes it in the result's own register.
+fn overwritten<R: Register>(code: &Code<R>) -> Vec<Option<VReg>> {
+    let mut overwritten = vec![None; code.values];
+    for inst in &code.instructions {
+        if let (Some(result), Some(&tied)) =
+            (inst.result, code.operands[inst.operands.range()].first())
+            && code.spec(inst, 1).map(|spec| spec.constraint) == Some(Constraint::Tied(0))
+        {
+            overwritten[tied.index()].get_or_insert(result);
+        }
+    }
+    overwritten
 }
 
 /// Each value handed along an edge, by value: where to, as which parameter.
