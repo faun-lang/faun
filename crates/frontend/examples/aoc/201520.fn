@@ -12,15 +12,22 @@
 
 package {}
 
-Route = {presents: Nat, stops: Nat}
+# How many houses an elf visits: part one's never stop before the street
+# ends, part two's after fifty.
+Stops : [Forever, After(Nat)]
+Route = {presents: Nat, stops: Stops}
 
 # Elf `elf` delivers to `house`, then every `elf` houses after it, until
-# `stops` deliveries are made or the street ends.
-deliver : (List(Nat), Nat, Nat, Nat, Nat) -> List(Nat)
-deliver(houses, _, _, _, 0) -> houses
+# its stops are made or the street ends.
+deliver : (List(Nat), Nat, Nat, Nat, Stops) -> List(Nat)
+deliver(houses, _, _, _, After(0)) -> houses
 deliver(houses, house, _, _, _) if house >= houses.len() -> houses
-deliver(houses, house, elf, gift, Succ(stops)) ->
-  deliver(houses.update(house, .add(gift)), house + elf, elf, gift, stops)
+deliver(houses, house, elf, gift, stops) ->
+  deliver(houses.update(house, .add(gift)), house + elf, elf, gift, fewer(stops))
+
+fewer : Stops -> Stops
+fewer(After(Succ(left))) -> After(left)
+fewer(stops) -> stops
 
 # Every elf from `elf` up, each starting at its own house. Index zero is a
 # house nobody visits, so house n is element n.
@@ -34,19 +41,19 @@ street(houses, route) -> elves(List.repeat(0, houses + 1), 1, route)
 
 # The lowest house whose presents reach `target`. House ceil(target / p) is
 # one: its own elf leaves it p times its number. Elves stopping early
-# never reach houses after it, so it bounds part two's street as well.
+# never reach houses after it, so it bounds part two's street as well, and
+# the search always finds a house: its fallback is never used.
 lowest : (Nat, Route) -> Nat
 lowest(target, route) -> (
   last = ((target + route.presents - 1) / route.presents).max(1)
   street(last, route).drop(1).find_index(|presents| presents >= target).ok_or(last - 1) + 1
 )
 
-# Part one's elves never stop: more stops than any street has houses.
 endless : Route
-endless = {presents: 10, stops: 2.pow(64)}
+endless = {presents: 10, stops: Forever}
 
 lazy : Route
-lazy = {presents: 11, stops: 50}
+lazy = {presents: 11, stops: After(50)}
 
 target : Str -> Result(Nat, [MalformedTarget])
 target(input) -> Nat.from_str(input.trim()).err_as(MalformedTarget)
