@@ -21,12 +21,22 @@ Site = {files: Map(Str, (Str, List(U8))), requests: Nat, paths: Map(Str, Nat)}
 
 main! : Host -> []
 main!(host) -> (
-  port = host.args.get(1).ok_or("8080")
-  names = host.args.drop(2)
+  port = U16.from_str(host.args.get(1).ok_or("8080"))
+  status = started!(host, port, host.args.drop(2))
+  host.exit!(status)
+)
+
+# Serve the files `names` on `port`, or say why there is no such port.
+started! : (Host, Result(U16, [Malformed, TooBig]), List(Str)) -> U8
+started!(host, Ok(port), names) -> (
   files = load!(host.files, names, Map.empty)
   told = host.println!("serving ${files.len()} files on http://127.0.0.1:${port}")
-  status = serve!(host, {ip: Ip.loopback, port: U16.wrap(Nat.from_str(port).ok_or(8080))}, {files, requests: 0, paths: Map.empty}, respond)
-  host.exit!(status)
+  served = serve!(host, {ip: Ip.loopback, port}, {files, requests: 0, paths: Map.empty}, respond)
+  served
+)
+started!(host, Err(_), _) -> (
+  told = host.stderr.write_all!("a port is a number below 65536\n".to_utf8())
+  2
 )
 
 # Each of `names`, read whole, by its path; a file that cannot be read is
