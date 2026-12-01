@@ -175,10 +175,19 @@ mod tests {
     #[test]
     fn register_pressure_spills_to_the_frame() {
         let (mut program, main) = Program::new("main");
+        let words = program.global(&[0; 8 * 17]);
         program.define(main, |builder, _| {
-            // More live at once than there are registers.
-            let mut values: Vec<_> = (0..u64::try_from(13 + 4).unwrap())
-                .map(|value| builder.constant(Class::Word, value))
+            // More live at once than there are registers: each read from
+            // memory, so none is written again where it is read.
+            let at = builder.address_of(words);
+            let mut values: Vec<_> = (0..17)
+                .map(|word| {
+                    builder.load(
+                        faun_core::ir::Width::Word,
+                        at,
+                        faun_core::ir::Offset::Words(word),
+                    )
+                })
                 .collect();
             while values.len() > 1 {
                 let right = values.pop().unwrap();
