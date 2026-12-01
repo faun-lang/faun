@@ -47,6 +47,7 @@ pub fn optimize(program: &mut Program) {
     super::structural(program);
     super::forward::forward(program);
     super::descent::descend(program);
+    super::lift::lift(program);
     super::once::once(program);
     super::normalize::inline_with_identities(program, InlineLimits::default());
     super::fuse::fuse(program);
