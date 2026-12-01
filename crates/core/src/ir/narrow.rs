@@ -15,7 +15,9 @@
 //! natural made from one, its answer is held at the class that admits
 //! what each arm's does, and made a natural after the `if` only where
 //! something reads it as one. Read back as a narrower class, it is
-//! converted from the narrow answer, and the natural goes unread.
+//! converted from the narrow answer, and the natural goes unread. A loop
+//! is the same, its `Break`s the arms: the search's chain walk leaves with
+//! its best match, which the arms after it take apart.
 //!
 //! This runs before legalization, which is where a natural becomes a
 //! handle and the claims it holds are counted; a number made a natural
@@ -27,7 +29,7 @@ use std::cell::RefCell;
 use barb::Bounds;
 
 use super::rewrite::{self, Pass, Rebuild};
-use super::{Builder, Class, Exit, Op, Program, RegionId, Terminator, ValueId};
+use super::{Builder, Class, Exit, Op, Program, Range, RegionId, Terminator, ValueId};
 
 /// `source` with each natural an `if` answers from narrower numbers held
 /// as narrow as they are.
@@ -43,6 +45,7 @@ pub(super) fn narrow(source: &Program) -> Program {
             found,
             held: vec![None; source.values_count()],
             arms: Vec::new(),
+            loops: Vec::new(),
         },
     )
 }
@@ -68,8 +71,8 @@ impl Found {
         found
     }
 
-    /// Decide every `if` in `region`, those within an arm before the `if`
-    /// whose arm it is, since an arm may answer what an inner one does.
+    /// Decide every `if` and loop in `region`, those within one before it,
+    /// since an arm may answer what an inner one does.
     fn region(&mut self, source: &Program, region: RegionId) {
         for (op, results) in source.walk(region) {
             match *op {
@@ -80,9 +83,16 @@ impl Found {
                 } => {
                     self.region(source, then_region);
                     self.region(source, else_region);
-                    self.decide(source, [then_region, else_region], results);
+                    let answers: Vec<_> = [then_region, else_region]
+                        .into_iter()
+                        .filter_map(|arm| leaving(source, arm, Exit::Yield))
+                        .collect();
+                    self.decide(source, &answers, results);
                 }
-                Op::Loop { body, .. } => self.region(source, body),
+                Op::Loop { body, .. } => {
+                    self.region(source, body);
+                    self.decide(source, &breaks(source, body), results);
+                }
                 _ => {}
             }
             for &result in results {
@@ -91,17 +101,16 @@ impl Found {
         }
     }
 
-    /// Hold each natural the `if` of `arms` answers at what every arm that
-    /// answers anything answers it from, where each does from a number.
-    fn decide(&mut self, source: &Program, arms: [RegionId; 2], results: &[ValueId]) {
+    /// Hold each natural answered as one of `answers` says at what every
+    /// one of them answers it from, where each does from a number.
+    fn decide(&mut self, source: &Program, answers: &[Vec<ValueId>], results: &[ValueId]) {
         for (at, &result) in results.iter().enumerate() {
             if source.class(result) != Class::Natural {
                 continue;
             }
-            let answered: Option<Vec<Bounds>> = arms
+            let answered: Option<Vec<Bounds>> = answers
                 .iter()
-                .filter_map(|&arm| answer(source, arm, at))
-                .map(|value| self.number(source, value))
+                .map(|values| self.number(source, values[at]))
                 .collect();
             let joined = answered.and_then(|all| all.into_iter().reduce(Bounds::or));
             // A class as wide as a word wraps where it is worked out, which
@@ -132,14 +141,35 @@ impl Found {
     }
 }
 
-/// What `arm` answers in place `at`, where it answers anything.
-fn answer(source: &Program, arm: RegionId, at: usize) -> Option<ValueId> {
-    let exit = source.region(arm).terminator?;
-    (exit.exit == Exit::Yield).then(|| source.values(exit.values)[at])
+/// What `region` hands on where it leaves by `exit`.
+fn leaving(source: &Program, region: RegionId, exit: Exit) -> Option<Vec<ValueId>> {
+    let leaves = source.region(region).terminator?;
+    (leaves.exit == exit).then(|| source.values(leaves.values).to_vec())
 }
 
-/// The rewrite: each such `if` answering the narrow number, and what read
-/// its natural reading that made after it.
+/// What each `Break` of the loop of `body` answers: those in its arms,
+/// and not those of a loop within it, which leave that loop.
+fn breaks(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
+    let mut found = Vec::new();
+    let mut regions = vec![body];
+    while let Some(region) = regions.pop() {
+        for (op, _) in source.walk(region) {
+            if let Op::If {
+                then_region,
+                else_region,
+                ..
+            } = *op
+            {
+                regions.extend([then_region, else_region]);
+            }
+        }
+        found.extend(leaving(source, region, Exit::Break));
+    }
+    found
+}
+
+/// The rewrite: each such `if` or loop answering the narrow number, and
+/// what read its natural reading that made after it.
 struct Narrow {
     found: Found,
     /// What the new program holds each narrowed answer as, narrow.
@@ -147,6 +177,8 @@ struct Narrow {
     /// For each `if` being written, innermost last, the class each answer
     /// its arms give is held at where it is narrowed.
     arms: Vec<Vec<Option<Class>>>,
+    /// The same for each loop being written and what it leaves with.
+    loops: Vec<Vec<Option<Class>>>,
 }
 
 impl Pass for Narrow {
@@ -158,6 +190,10 @@ impl Pass for Narrow {
                 else_region,
             } => {
                 self.branch(rebuild, b, condition, [then_region, else_region], results);
+                true
+            }
+            Op::Loop { initial, body } => {
+                self.looped(rebuild, b, initial, body, results);
                 true
             }
             Op::Convert { value } if reads_back(rebuild, results[0]) => {
@@ -173,15 +209,14 @@ impl Pass for Narrow {
     }
 
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
-        if terminator.exit != Exit::Yield {
-            return false;
-        }
-        let Some(classes) = self.arms.last() else {
+        let classes = match terminator.exit {
+            Exit::Yield => self.arms.last(),
+            Exit::Break => self.loops.last(),
+            Exit::Continue | Exit::Return => None,
+        };
+        let Some(classes) = classes.filter(|classes| classes.iter().any(Option::is_some)) else {
             return false;
         };
-        if classes.iter().all(Option::is_none) {
-            return false;
-        }
         let source = rebuild.source();
         let values: Vec<ValueId> = source
             .values(terminator.values)
@@ -194,7 +229,11 @@ impl Pass for Narrow {
                 )
             })
             .collect();
-        b.yield_(&values);
+        if terminator.exit == Exit::Yield {
+            b.yield_(&values);
+        } else {
+            b.break_(&values);
+        }
         true
     }
 }
@@ -216,16 +255,7 @@ impl Narrow {
         arms: [RegionId; 2],
         results: &[ValueId],
     ) {
-        let source = rebuild.source();
-        let narrowed: Vec<Option<Class>> = results
-            .iter()
-            .map(|&result| self.found.bounds[result.index()].map(Class::Held))
-            .collect();
-        let classes: Vec<Class> = results
-            .iter()
-            .zip(&narrowed)
-            .map(|(&result, class)| class.unwrap_or_else(|| source.class(result)))
-            .collect();
+        let (narrowed, classes) = self.classes(rebuild.source(), results);
         self.arms.push(narrowed.clone());
         let condition = rebuild.value(condition);
         let fresh = {
@@ -239,7 +269,70 @@ impl Narrow {
             )
         };
         self.arms.pop();
-        for ((&was, now), class) in results.iter().zip(fresh).zip(narrowed) {
+        self.answered(rebuild, b, results, &fresh, &narrowed);
+    }
+
+    /// The loop of `body` started with `initial`, each narrowed answer it
+    /// leaves with held narrow and made a natural after it.
+    fn looped(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        initial: Range,
+        body: RegionId,
+        results: &[ValueId],
+    ) {
+        let source = rebuild.source();
+        let (narrowed, classes) = self.classes(source, results);
+        // A loop goes round at the classes it was written with.
+        let params = source.values(source.region(body).params);
+        let initial: Vec<ValueId> = rebuild
+            .args(initial)
+            .into_iter()
+            .zip(params)
+            .map(|(value, &param)| {
+                let class = source.class(param);
+                if b.class(value) == class {
+                    value
+                } else {
+                    b.convert(class, value)
+                }
+            })
+            .collect();
+        self.loops.push(narrowed.clone());
+        let fresh = b.loop_(&initial, &classes, |b, params| {
+            rebuild.region(b, body, params, self);
+        });
+        self.loops.pop();
+        self.answered(rebuild, b, results, &fresh, &narrowed);
+    }
+
+    /// Which of `results` are narrowed, to what, and the class each is
+    /// answered at.
+    fn classes(&self, source: &Program, results: &[ValueId]) -> (Vec<Option<Class>>, Vec<Class>) {
+        let narrowed: Vec<Option<Class>> = results
+            .iter()
+            .map(|&result| self.found.bounds[result.index()].map(Class::Held))
+            .collect();
+        let classes = results
+            .iter()
+            .zip(&narrowed)
+            .map(|(&result, class)| class.unwrap_or_else(|| source.class(result)))
+            .collect();
+        (narrowed, classes)
+    }
+
+    /// Say what stands for each of `results`, answered as `fresh`: a
+    /// narrowed one, made a natural.
+    fn answered(
+        &mut self,
+        rebuild: &Rebuild<'_>,
+        b: &mut Builder,
+        results: &[ValueId],
+        fresh: &[ValueId],
+        narrowed: &[Option<Class>],
+    ) {
+        for ((&was, &now), class) in results.iter().zip(fresh).zip(narrowed) {
             if class.is_some() {
                 self.held[was.index()] = Some(now);
                 rebuild.stands_for(was, b.convert(Class::Natural, now));
