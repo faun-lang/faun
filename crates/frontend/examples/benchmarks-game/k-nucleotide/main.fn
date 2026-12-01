@@ -18,7 +18,7 @@ import std.host {Host}
 # three bits, so capitals and small letters alike.
 third : List(Str) -> List(U64)
 third(lines) -> lines.drop_while(|line| !line.starts_with(">THREE")).drop(1)
-  .flat_map(|line| line.to_utf8().map(code))
+  .flat_map(.to_utf8().map(code))
 
 code : U8 -> U64
 code(base) -> [0, 0, 0, 1, 3, 0, 0, 2].get(base.to_nat() % 8).ok_or(0)

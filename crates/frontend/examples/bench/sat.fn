@@ -26,7 +26,7 @@ Model(v) = List(Literal(v))
 assume : (Formula(v), Literal(v)) -> Formula(v) where Equatable(v)
 assume(formula, literal) -> formula
   .filter(|clause| !clause.contains(literal))
-  .map(|clause| clause.filter(|other| other != -literal))
+  .map(.filter(|other| other != -literal))
 
 # The literal of a clause standing alone, or `first` where none does.
 pick : (Formula(v), Literal(v)) -> Literal(v)
@@ -38,7 +38,7 @@ models : (Formula(v), Model(v)) -> List(Model(v)) where Equatable(v)
 models([], model) -> [model]
 models(formula, model) -> (
   formula is [[first, *_], *_] else return []
-  if formula.any(|clause| clause.is_empty()) return []
+  if formula.any(.is_empty()) return []
   literal = pick(formula, first)
   models(assume(formula, literal), [literal, *model])
     .concat(models(assume(formula, -literal), [-literal, *model]))

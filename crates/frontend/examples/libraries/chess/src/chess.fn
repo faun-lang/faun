@@ -119,7 +119,7 @@ expect after_uci(kiwipete, "a2a3") == Ok("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/P1N2
 expect (
   promoting = Position.from_fen("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1")
   promoting is Ok(position)
-    & position.legal_moves().filter(|move| move.promotion().is_ok()).map(Move.to_uci)
+    & position.legal_moves().filter(.promotion().is_ok()).map(Move.to_uci)
       == ["e7e8q", "e7e8r", "e7e8b", "e7e8n", "e7d8q", "e7d8r", "e7d8b", "e7d8n"]
 )
 expect after_uci("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1", "e7d8n") == Ok("3N3k/8/8/8/8/8/8/K7 b - - 0 1")

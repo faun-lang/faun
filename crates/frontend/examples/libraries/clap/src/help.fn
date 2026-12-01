@@ -23,7 +23,7 @@ HelpItem = [Option(OptionInfo), Rest(Nat)]
 # the option name while preserving the type-based NAT and STR built-ins.
 spec_metavar : ArgSpec -> Str
 spec_metavar(spec) -> Str.from_utf8(
-  spec_long(spec).to_utf8().map(|byte| byte.to_ascii_upper())
+  spec_long(spec).to_utf8().map(.to_ascii_upper())
 ).ok_or("")
 
 # A spec whose short name fails to resolve documents itself long-only; the

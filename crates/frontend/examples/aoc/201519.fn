@@ -162,7 +162,7 @@ expect part1(example_rules.concat("HOH\n")) == Ok(4)
 expect part1(example_rules.concat("HOHOHO")) == Ok(7)
 expect (
   {rules, medicine} = parse(example_rules.concat("HOH")).ok_or({rules: [], medicine: []})
-  products(rules, medicine) == Set.of_list(["HOOH", "HOHO", "OHOH", "HHHH"].map(|text| text.to_utf8()))
+  products(rules, medicine) == Set.of_list(["HOOH", "HOHO", "OHOH", "HHHH"].map(.to_utf8()))
 )
 
 # Literal matching, overlapping occurrences, and matches at either end.

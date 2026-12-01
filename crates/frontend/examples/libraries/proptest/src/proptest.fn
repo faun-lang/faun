@@ -113,11 +113,11 @@ shrink_list(xs, element) -> proptest_removals(xs)
 proptest_removals : List(a) -> List(List(a))
 proptest_removals([]) -> []
 proptest_removals([h, *t]) -> proptest_removals(t)
-  .map(|shorter| shorter.prepend(h))
+  .map(.prepend(h))
   .prepend(t)
 
 proptest_pointwise : (List(a), a -> List(a)) -> List(List(a))
 proptest_pointwise([], _) -> []
 proptest_pointwise([h, *t], element) -> element(h)
   .map(|smaller| t.prepend(smaller))
-  .concat(proptest_pointwise(t, element).map(|shrunk| shrunk.prepend(h)))
+  .concat(proptest_pointwise(t, element).map(.prepend(h)))

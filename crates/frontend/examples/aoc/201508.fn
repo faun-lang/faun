@@ -15,7 +15,7 @@ decode_gap([_, *rest]) -> decode_gap(rest)
 
 part1 : Str -> Nat
 part1(input) -> input.trim().lines()
-  .map(|line| line.to_utf8())
+  .map(.to_utf8())
   .map(decode_gap)
   .map(|gap| gap + 2)
   .sum()

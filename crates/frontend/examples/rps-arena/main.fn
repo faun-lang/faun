@@ -78,7 +78,7 @@ usage = "usage: rps-arena SEED [ROUNDS]"
 report : Settings -> Str
 report({seed, rounds}) -> (
   standings = tournament(lineup(seed), rounds)
-  fewest_first = standings.sort_on(|score| score.wins)
+  fewest_first = standings.sort_on(.wins)
   table = fewest_first.reverse()
   heading = "seed ${seed}, ${rounds} rounds per match\n"
   columns = row("bot", "wins", "draws", "losses")
@@ -134,7 +134,7 @@ expect play(AlwaysRock.start, Freq.start, 5) == {left: 0, right: 4, draws: 1}
 # Rock's counter and meets each throw of the cycle in turn.
 expect play(Freq.start, Rotate.start, 6) == {left: 1, right: 2, draws: 3}
 
-expect tournament(lineup(1), 3).map(|score| score.name) == [
+expect tournament(lineup(1), 3).map(.name) == [
   "always_rock",
   "beat_last",
   "rotate",
@@ -144,5 +144,5 @@ expect tournament(lineup(1), 3).map(|score| score.name) == [
 
 # Two bots of one name keep a line each: a wall of Rock against itself draws
 # every round, and both lines count it.
-expect tournament([AlwaysRock.start, AlwaysRock.start], 3).map(|score| score.draws)
+expect tournament([AlwaysRock.start, AlwaysRock.start], 3).map(.draws)
   == [3, 3]

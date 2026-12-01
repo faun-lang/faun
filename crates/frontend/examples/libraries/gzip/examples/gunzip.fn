@@ -52,7 +52,7 @@ main!(host) -> (
     )
   )
   output = if list then found.map(|member| listing(member).to_utf8()).flatten()
-    else found.map(|member| member.data).flatten()
+    else found.map(.data).flatten()
   wrote = host.stdout.write_all!(output)
   host.exit!(if wrote.is_ok() then 0 else 1)
 )

@@ -16,4 +16,4 @@ Walkable(g, e) = where
   g.edges_from : (g, Nat) -> List(Edge(e))
 
 targets : List(Edge(e)) -> List(Nat)
-targets(edges) -> edges.map(|edge| edge.target)
+targets(edges) -> edges.map(.target)

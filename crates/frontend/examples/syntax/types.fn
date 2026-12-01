@@ -24,7 +24,7 @@ total(values) -> values.sum()
 Edge(w) = {target: Nat, weight: w}
 
 heaviest : List(Edge(Nat)) -> Nat
-heaviest(edges) -> edges.map(|edge| edge.weight).max().ok_or(0)
+heaviest(edges) -> edges.map(.weight).max().ok_or(0)
 
 expect heaviest([{target: 1, weight: 5}, {target: 2, weight: 9}]) == 9
 

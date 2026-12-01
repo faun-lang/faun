@@ -40,7 +40,7 @@ expect compress([], Level.none) == [
 # `gunzip` writes them, each checked by its CRC-32 and length. `members`
 # also answers each member's header.
 decompress : List(U8) -> Result(List(U8), GzipError)
-decompress(input) -> members(input).map_ok(|found| found.map(|member| member.data).flatten())
+decompress(input) -> members(input).map_ok(.map(.data).flatten())
 # What `gzip -n` writes for "hello".
 expect decompress([
   0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
@@ -132,7 +132,7 @@ Header : {
   # field's length can say.
   with_extra : (Header, List(U8)) -> Header
   with_extra(Header(fields), extra) -> Header({extra: Ok(extra.take(65535)), *fields})
-  expect Header.empty.with_extra(List.repeat(0, 70000)).extra().map_ok(|field| field.len()) == Ok(65535)
+  expect Header.empty.with_extra(List.repeat(0, 70000)).extra().map_ok(.len()) == Ok(65535)
 
   # `header` saying the original file was last changed at `mtime`, in
   # seconds since the start of 1970 UTC; nought gives no time.

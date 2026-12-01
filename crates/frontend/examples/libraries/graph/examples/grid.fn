@@ -41,7 +41,7 @@ Maze : {width: Nat, height: Nat, walls: List(Nat)}.(
 forward_steps : (Maze, Nat) -> List((Nat, Nat, Nat))
 forward_steps(maze, cell) -> (
   steps = maze.edges_from(cell)
-  later = steps.filter(|step| step.target > cell)
+  later = steps.filter(.target > cell)
   later.map(|step| (cell, step.target, step.weight))
 )
 
@@ -69,7 +69,7 @@ expect maze.edges_from(5) == []
 
 # A* guided by the steps a cell is from the goal, walls aside, which never
 # overestimates, finds a route as cheap as Dijkstra's.
-expect astar(maze, 8, 11, |cell| manhattan(cell, 11)).map_ok(|route| route.cost) == Ok(7)
+expect astar(maze, 8, 11, |cell| manhattan(cell, 11)).map_ok(.cost) == Ok(7)
 expect astar(maze, 0, 5, |cell| manhattan(cell, 5)) == Err(Unreachable)
 
 # How many steps apart two cells are, along rows and columns.
