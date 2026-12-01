@@ -381,16 +381,43 @@ impl Library {
     }
 
     /// The `count` elements from `from_start` of `buffer` turned round
-    /// where they lie.
+    /// where they lie: an element of one word, a number or a handle, is
+    /// exchanged a word at a time here, as a few are, a flip of a short
+    /// front costing less than the call; any other through the routine.
     pub(super) fn turn(
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
         (buffer, from_start, count): (ValueId, ValueId, ValueId),
     ) {
-        let copies = self.copies.expect("growing by a sequence copies one");
         let first = self.element(b, buffer, element.size, from_start);
-        b.call(copies.reverse, &[first, count, buffer]);
+        if element.size != u64::from(self.word_bits / 8) {
+            let copies = self.copies.expect("growing by a sequence copies one");
+            b.call(copies.reverse, &[first, count, buffer]);
+            return;
+        }
+        let zero = number(b, 0);
+        let empty = b.compare(Relation::Equal, count, zero);
+        b.unless(empty, |b| {
+            let one = number(b, 1);
+            let before = b.binary(Binary::Sub, count, one);
+            let at = b.binary(Binary::Add, from_start, before);
+            let last = self.element(b, buffer, element.size, at);
+            let stride = number(b, element.size);
+            b.loop_(&[first, last], &[], |b, state| {
+                let (low, high) = (b.convert(W, state[0]), b.convert(W, state[1]));
+                let met = b.compare(Relation::Less, low, high);
+                b.leave_unless(met, |b| b.break_(&[]));
+                let held = b.load(Width::Word, state[0], Offset::Words(0));
+                let other = b.load(Width::Word, state[1], Offset::Words(0));
+                b.store(Width::Word, state[0], Offset::Words(0), other);
+                b.store(Width::Word, state[1], Offset::Words(0), held);
+                let low = b.binary(Binary::Add, low, stride);
+                let high = b.binary(Binary::Sub, high, stride);
+                let next = [b.convert(A, low), b.convert(A, high)];
+                b.continue_(&next);
+            });
+        });
     }
 
     /// The sequence `first` followed by `then`, each a buffer, a start and

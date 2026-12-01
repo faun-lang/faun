@@ -581,3 +581,48 @@ fn a_natural_written_over_in_place_is_given_up_where_it_is_written() {
     assert_eq!(evaluation.counts.calls[own], 0);
     no_live_objects(&legalized, &evaluation, config);
 }
+
+/// A list of three words with its front two turned round before its rest,
+/// both runs of the one buffer: held once, they are turned where they lie,
+/// a word at a time and with no routine called, and nothing is copied.
+#[test]
+fn a_front_of_words_turned_round_before_its_rest_is_turned_where_it_lies() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.buffer_empty(word);
+        let mut list = (empty, zero, zero);
+        for (value, len) in [(3, 1), (2, 2), (1, 3)] {
+            let value = b.constant(Class::Word, value);
+            let [buffer, start] = b.buffer_push(list, word, &[value]);
+            list = (buffer, start, b.constant(Class::Word, len));
+        }
+        let (buffer, start, _) = list;
+        let two = b.constant(Class::Word, 2);
+        let one = b.constant(Class::Word, 1);
+        let rest = b.binary(Binary::Add, start, two);
+        let turned = b.buffer_prepend((buffer, rest, one), (buffer, start, two), word);
+        let first = b.buffer_field((Class::Word, word), turned.into(), 0);
+        let next = b.binary(Binary::Add, turned[1], one);
+        let second = b.buffer_field((Class::Word, word), [turned[0], next].into(), 0);
+        let both = b.binary(Binary::Mul, first, two);
+        let both = b.binary(Binary::Add, both, second);
+        b.ret(&[both]);
+    });
+    let config = fixed_heap(64, 512);
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(5u8)]);
+    for name in ["seq.reverse", "seq.copy_reversed", "seq.room"] {
+        let called: u64 = legalized
+            .functions()
+            .iter()
+            .enumerate()
+            .filter(|(_, function)| legalized.name(function.name).starts_with(name))
+            .map(|(at, _)| evaluation.counts.calls[at])
+            .sum();
+        assert_eq!(called, 0, "{name}");
+    }
+    no_live_objects(&legalized, &evaluation, config);
+}
