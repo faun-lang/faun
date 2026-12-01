@@ -1,0 +1,266 @@
+//! Closed work, lifted out to a constant.
+//!
+//! A call whose arguments are all known where it is written, built from
+//! literals and from other such calls, takes nothing from the definition it
+//! is written in: `Regex.compile("err.*")` inside the definition a walk
+//! calls for each line answers the same every time, and is worked out again
+//! every time. Such a closed chain, where it does some work and something
+//! open reads it, is lifted here into a definition taking nothing, and the
+//! binding becomes a call of it. That definition is a constant, so the
+//! constants stage after this one settles it as it settles any other:
+//! folded where the budget allows, left where it runs once, and otherwise
+//! worked out once in the entry and handed down
+//! ([`once`](super::once)).
+//!
+//! Two chains copied alike are one constant, so the same pattern named in
+//! two places is compiled once.
+//!
+//! Only definitions that may run more than once are looked in: in one made
+//! at most once, a closed chain runs at most once already. A field a match
+//! takes apart is taken to be open, though the match may be on a closed
+//! value, and a match is never lifted itself; its scrutinee may be.
+
+use std::collections::HashMap;
+
+use super::copy::{self, Scope};
+use super::{Atom, Body, Expr, ExprId, FnId, Local, Program, TypeId};
+
+/// Lift every closed chain that does work, in every definition the entry
+/// reaches that may run more than once, into a constant of its own.
+pub(super) fn lift(program: &mut Program) {
+    let entry = program.entry();
+    let reached = super::sweep::reached(program, entry).0;
+    let once = super::once::made_once(program, entry, &reached);
+    let recognised = program.recognised().clone();
+    let pure = super::calls::pure(program, &recognised);
+    let mut lifted: HashMap<Vec<u64>, FnId> = HashMap::new();
+    let mut bodies = Vec::new();
+    for at in 0..reached.len() {
+        let id = FnId::at(at);
+        if id == entry || !reached[at] || once[at] || recognised.answered(id) {
+            continue;
+        }
+        let Some(body) = program.function(id).body() else {
+            continue;
+        };
+        let params = program.params(id).len();
+        let mut analysis = Analysis {
+            pure: &pure,
+            levels: vec![Level::Open; params],
+            roots: Vec::new(),
+        };
+        analysis.body(program, body);
+        if analysis.roots.is_empty() {
+            continue;
+        }
+        let mut constants: HashMap<ExprId, FnId> = HashMap::new();
+        for root in std::mem::take(&mut analysis.roots) {
+            let (constant_body, result) = chain(program, &root);
+            let key = shape(program, constant_body);
+            let constant = *lifted.entry(key).or_insert_with(|| {
+                let name = format!("{}.closed", program.name(program.function(id).name));
+                let constant = program.declare(&name, &[], result);
+                program.replace_bodies(vec![(constant, constant_body)]);
+                constant
+            });
+            constants.insert(root.expr, constant);
+        }
+        let mut edit = |program: &mut Program, _: &mut Scope, original: ExprId, expr: Expr| {
+            constants.get(&original).map_or(expr, |&constant| {
+                Expr::Call(constant, program.terms.hold_atoms(std::iter::empty()))
+            })
+        };
+        let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
+        let rewritten = copy::body(program, body, locals, params, Some(&mut edit));
+        bodies.push((id, rewritten));
+    }
+    if !bodies.is_empty() {
+        program.replace_bodies(bodies);
+    }
+}
+
+/// What a local is: open, or closed, bound by the expression given, and
+/// whether working it out does any work.
+#[derive(Clone, Copy, Debug)]
+enum Level {
+    Open,
+    Closed { expr: ExprId, work: bool },
+}
+
+struct Analysis<'a> {
+    pure: &'a [bool],
+    /// Each local so far, by level, of the body being read.
+    levels: Vec<Level>,
+    /// The closed locals that do work and something open reads.
+    roots: Vec<Root>,
+}
+
+/// A closed local to lift: the expression binding it, and those binding
+/// what it reads, however far back, each with its level, in order.
+struct Root {
+    expr: ExprId,
+    chain: Vec<(usize, ExprId)>,
+}
+
+impl Analysis<'_> {
+    fn expr_of(&self, level: usize) -> ExprId {
+        match self.levels[level] {
+            Level::Closed { expr, .. } => expr,
+            Level::Open => unreachable!("a closed local reads only closed ones"),
+        }
+    }
+
+    /// `level` as a root, with what it reads, as the levels now stand.
+    fn root(&self, program: &Program, level: usize) -> Root {
+        let mut needed = vec![false; level + 1];
+        needed[level] = true;
+        for at in (0..=level).rev() {
+            if needed[at] {
+                for atom in super::walk::operands(program, self.expr_of(at)) {
+                    needed[atom.0.index()] = true;
+                }
+            }
+        }
+        let chain = (0..=level)
+            .filter(|&at| needed[at])
+            .map(|at| (at, self.expr_of(at)))
+            .collect();
+        Root {
+            expr: self.expr_of(level),
+            chain,
+        }
+    }
+
+    /// Read `body`, its levels following those already held, and leave
+    /// them held: a body's own bindings are what a caller numbers next.
+    fn body(&mut self, program: &Program, body: Body) {
+        for &binding in program.bindings(body.bindings) {
+            let level = self.binding(program, binding);
+            self.levels.push(level);
+        }
+        self.reads(program, body.tail, false);
+        if let Expr::Match(..) = program.expr(body.tail) {
+            self.arms(program, body.tail);
+        }
+    }
+
+    /// What binding `id` makes, having noted the closed locals an open one
+    /// reads as roots.
+    fn binding(&mut self, program: &Program, id: ExprId) -> Level {
+        let level = self.closed(program, id);
+        self.reads(program, id, matches!(level, Level::Closed { .. }));
+        if let Expr::Match(..) = program.expr(id) {
+            self.arms(program, id);
+        }
+        level
+    }
+
+    /// Read each arm of the match `id`, its fields open.
+    fn arms(&mut self, program: &Program, id: ExprId) {
+        let Expr::Match(_, arms) = program.expr(id) else {
+            return;
+        };
+        let depth = self.levels.len();
+        for arm in program.arms(arms).to_vec() {
+            let fields = program.fields(arm.ctor).len();
+            self.levels.extend((0..fields).map(|_| Level::Open));
+            self.body(program, arm.body);
+            self.levels.truncate(depth);
+        }
+    }
+
+    /// Whether `id`, read where the levels held are in scope, is closed.
+    fn closed(&self, program: &Program, id: ExprId) -> Level {
+        let mut work = false;
+        let all = |atoms: &[Atom], work: &mut bool| {
+            atoms.iter().all(|atom| match self.levels[atom.0.index()] {
+                Level::Open => false,
+                Level::Closed { work: inner, .. } => {
+                    *work |= inner;
+                    true
+                }
+            })
+        };
+        let closed = match program.expr(id) {
+            Expr::Static(_) => true,
+            Expr::Con(_, fields) => all(program.atoms(fields), &mut work),
+            Expr::Call(callee, args) => {
+                // A constant is settled where it is; a chain calling one
+                // goes with it.
+                work = !program.params(callee).is_empty();
+                self.pure[callee.index()]
+                    && !matches!(
+                        super::type_shape(program, program.function(callee).result),
+                        super::TypeShape::Uninhabited
+                    )
+                    && all(program.atoms(args), &mut work)
+            }
+            Expr::Atom(_) | Expr::Match(..) => false,
+        };
+        if closed {
+            Level::Closed { expr: id, work }
+        } else {
+            Level::Open
+        }
+    }
+
+    /// Note as roots the closed locals that do work and `id` reads, unless
+    /// `id` is closed itself, when what it reads goes with it.
+    fn reads(&mut self, program: &Program, id: ExprId, closed: bool) {
+        if closed {
+            return;
+        }
+        for atom in super::walk::operands(program, id) {
+            let level = atom.0.index();
+            if let Level::Closed { work: true, expr } = self.levels[level]
+                && !self.roots.iter().any(|root| root.expr == expr)
+            {
+                let root = self.root(program, level);
+                self.roots.push(root);
+            }
+        }
+    }
+}
+
+/// The body of the constant `root` is, every closed local it reads copied
+/// before it, and the type it answers.
+fn chain(program: &mut Program, root: &Root) -> (Body, TypeId) {
+    let last = root.chain.last().map_or(0, |&(level, _)| level);
+    let mut scope = Scope::at(0);
+    let mut locals = vec![Atom(Local::at(0)); last + 1];
+    for &(level, expr) in &root.chain {
+        locals[level] = copy::expr(program, expr, &locals, &mut scope, None);
+    }
+    let result = match program.expr(root.expr) {
+        Expr::Call(callee, _) => program.function(callee).result,
+        Expr::Con(ctor, _) => program.ctor(ctor).owner,
+        Expr::Static(value) => program.constant(value).owner(),
+        Expr::Atom(_) | Expr::Match(..) => unreachable!("a root is a call or a construction"),
+    };
+    (copy::close(program, scope, locals[last]), result)
+}
+
+/// A body written out as numbers, alike where two bodies are copied alike.
+fn shape(program: &Program, body: Body) -> Vec<u64> {
+    let mut out = Vec::new();
+    for id in super::walk::within(program, body) {
+        match program.expr(id) {
+            Expr::Atom(atom) => out.extend([0, atom.0.index() as u64]),
+            Expr::Static(value) => out.extend([1, u64::from(value.0)]),
+            Expr::Con(ctor, fields) => {
+                out.extend([2, u64::from(ctor.0)]);
+                out.extend(program.atoms(fields).iter().map(|a| a.0.index() as u64));
+            }
+            Expr::Call(callee, args) => {
+                out.extend([3, callee.index() as u64]);
+                out.extend(program.atoms(args).iter().map(|a| a.0.index() as u64));
+            }
+            Expr::Match(on, arms) => {
+                out.extend([4, on.0.index() as u64]);
+                out.extend(program.arms(arms).iter().map(|arm| u64::from(arm.ctor.0)));
+            }
+        }
+        out.push(u64::MAX);
+    }
+    out
+}
