@@ -210,7 +210,8 @@ impl rewrite::Pass for Simplify {
             } => self
                 .displaced(rebuild, b, address, offset)
                 .is_some_and(|(address, offset)| {
-                    rebuild.stands_for(results[0], b.load(width, address, offset));
+                    let class = rebuild.source().class(results[0]);
+                    rebuild.stands_for(results[0], b.load_as(width, address, offset, class));
                     true
                 }),
             Op::Store {

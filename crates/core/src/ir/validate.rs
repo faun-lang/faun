@@ -624,8 +624,15 @@ impl Checker<'_> {
             Op::Load { width, address, .. } => {
                 self.width(width)?;
                 self.require(address, Class::Address)?;
-                // Even a byte load zero-extends into a Word in this IR.
-                self.results(results, &[Class::Word])?;
+                // Even a byte load zero-extends into a Word in this IR, and
+                // may say it holds no more than a narrower class does: what
+                // was written there was one.
+                let class = self.program.class(results[0]);
+                if matches!(class, Class::Held(_)) && class.fits(Class::Word) {
+                    self.results(results, &[class])?;
+                } else {
+                    self.results(results, &[Class::Word])?;
+                }
             }
             Op::Store {
                 width,

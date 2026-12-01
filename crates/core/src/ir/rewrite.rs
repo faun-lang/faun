@@ -406,7 +406,12 @@ impl<'a> Rebuild<'a> {
                 width,
                 address,
                 offset,
-            } => vec![b.load(width, self.value(address), offset)],
+            } => vec![b.load_as(
+                width,
+                self.value(address),
+                offset,
+                self.source.class(results[0]),
+            )],
             Op::Store {
                 width,
                 address,

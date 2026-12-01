@@ -426,6 +426,23 @@ impl Builder<'_> {
         self.push_one(op, Class::Word)
     }
 
+    /// A load whose value is known to be one `class` holds: what was written
+    /// there was, so reading it as that takes nothing off.
+    pub fn load_as(
+        &mut self,
+        width: Width,
+        address: ValueId,
+        offset: Offset,
+        class: Class,
+    ) -> ValueId {
+        let op = Op::Load {
+            width,
+            address,
+            offset,
+        };
+        self.push_one(op, class)
+    }
+
     pub fn store(&mut self, width: Width, address: ValueId, offset: Offset, value: ValueId) {
         let op = Op::Store {
             width,

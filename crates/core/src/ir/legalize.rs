@@ -883,6 +883,11 @@ impl Pass<'_> {
             return b.constant(represented, 0);
         };
         let offset = i32::try_from(at + leaf.offset).expect("checked object layout");
+        // A leaf a load reads whole holds what was written there, which was
+        // of its class: read as that, nothing is taken off it.
+        if leaf.shift == 0 && leaf.mask.is_none() && matches!(represented, Class::Held(_)) {
+            return b.load_as(width, object, Offset::Bytes(offset), represented);
+        }
         let value = b.load(width, object, Offset::Bytes(offset));
         let value = leaf.unpacked(b, value);
         let value = if represented == Class::Word {
@@ -1371,7 +1376,7 @@ impl Pass<'_> {
                 width,
                 address,
                 offset,
-            } => b.load(width, v(address), offset),
+            } => b.load_as(width, v(address), offset, self.source.class(results[0])),
             Op::Store {
                 width,
                 address,
