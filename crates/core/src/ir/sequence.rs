@@ -336,7 +336,8 @@ impl Library {
         (from, from_start, count): (ValueId, ValueId, ValueId),
     ) -> [ValueId; 2] {
         let copies = self.copies.expect("growing by a sequence copies one");
-        let turned = in_place(b, (buffer, start, len), (from, from_start, count));
+        let from_run = (from, from_start, count);
+        let turned = in_place(b, (buffer, start, len), from_run);
         let joined = b.if_(
             turned,
             &[A, W],
@@ -347,20 +348,35 @@ impl Library {
                 b.yield_(&[from, from_start]);
             },
             |b| {
-                let routine = self.routines[&(Growth::Prepend, key(element))];
-                let room = b.call_one(routine, &[buffer, start, len, count]);
-                let front = started(b, (buffer, room), (start, len), count);
-                let into = self.element(b, room, element.size, front);
-                let one = number(b, 1);
-                let past = b.binary(Binary::Add, from_start, count);
-                let last = b.binary(Binary::Sub, past, one);
-                let last = self.element(b, from, element.size, last);
-                b.call(copies.copy_reversed, &[last, into, count, room]);
-                b.call(self.release, &[from]);
-                b.yield_(&[room, front]);
+                let joined = self.prepend_copied(b, element, (buffer, start, len), from_run);
+                b.yield_(&joined);
             },
         );
         [joined[0], joined[1]]
+    }
+
+    /// [`Library::prepend`] where it is not turned round where it lies:
+    /// the `count` from `from_start` of `from` copied, last first, into
+    /// room before the other.
+    pub(super) fn prepend_copied(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        (buffer, start, len): (ValueId, ValueId, ValueId),
+        (from, from_start, count): (ValueId, ValueId, ValueId),
+    ) -> [ValueId; 2] {
+        let copies = self.copies.expect("growing by a sequence copies one");
+        let routine = self.routines[&(Growth::Prepend, key(element))];
+        let room = b.call_one(routine, &[buffer, start, len, count]);
+        let front = started(b, (buffer, room), (start, len), count);
+        let into = self.element(b, room, element.size, front);
+        let one = number(b, 1);
+        let past = b.binary(Binary::Add, from_start, count);
+        let last = b.binary(Binary::Sub, past, one);
+        let last = self.element(b, from, element.size, last);
+        b.call(copies.copy_reversed, &[last, into, count, room]);
+        b.call(self.release, &[from]);
+        [room, front]
     }
 
     /// Whether the `count` from `from_start` of `buffer` are the very
