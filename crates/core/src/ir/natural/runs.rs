@@ -6,11 +6,12 @@
 //! answering what carries out of the last digit, so a target keeping a
 //! carry in its flags runs one loop of a few instructions to a digit; a
 //! target saying so provides them itself (see
-//! [`super::Config::digit_runs`]), and for any other they are written here
-//! a word at a time, as the `digits` module adds and multiplies.
+//! [`super::Config::digit_runs`]), and for any other each is written where
+//! it is called, a word at a time, as the `digits` module adds and
+//! multiplies.
 
 use super::super::digits::{add_carry, mul_wide, sub_borrow};
-use super::{A, W, add, address, declare, eq, lt, number, size64};
+use super::{A, W, add, address, eq, lt, number, size64};
 use crate::ir::{Builder, FunctionId, Offset, Program, Returns, ValueId, Width};
 
 /// The names of the routines, as a target providing them knows them, in the
@@ -78,70 +79,69 @@ impl Run {
     }
 }
 
-/// Each routine, declared as what the target provides or defined here, as
-/// many as are asked for.
+/// Each routine the target provides, as many as are asked for; where it
+/// provides none, each loop is written where it is called, as it is called
+/// from one place or two.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Runs {
     runs: [Option<FunctionId>; 5],
+    word: usize,
 }
 
 impl Runs {
     pub(super) fn append(p: &mut Program, wanted: &[Run], provided: bool, word: usize) -> Self {
-        let mut runs = Self::default();
-        for &run in wanted {
+        let mut runs = Self {
+            word,
+            ..Self::default()
+        };
+        for &run in wanted.iter().filter(|_| provided) {
             let slot = &mut runs.runs[run.index()];
             if slot.is_none() {
-                *slot = Some(if provided {
-                    p.external(run.name(), &run.params(), Returns::Values(&[W]))
-                } else {
-                    defined(p, run, word)
-                });
+                *slot = Some(p.external(run.name(), &run.params(), Returns::Values(&[W])));
             }
         }
         runs
     }
 
-    /// The routine, where it was asked for.
+    /// The routine, where the target provides it.
     pub(super) const fn provided(self, run: Run) -> Option<FunctionId> {
         self.runs[run.index()]
     }
 
-    pub(super) const fn get(self, run: Run) -> FunctionId {
-        self.runs[run.index()].expect("a digit run asked for is appended")
+    /// `run` over `args`, in the order [`Run`] says: what carries out.
+    pub(super) fn call(self, b: &mut Builder<'_>, run: Run, args: [ValueId; 4]) -> ValueId {
+        match self.provided(run) {
+            Some(routine) => b.call_one(routine, &args),
+            None => written(b, run, args, self.word),
+        }
     }
 }
 
-/// The routine written a word at a time: one digit a step, the loop
-/// carrying where it is and what carries.
-fn defined(p: &mut Program, run: Run, word: usize) -> FunctionId {
-    let name = format!("nat.{}", run.name());
-    let f = declare(p, &name, &run.params(), &[W]);
-    p.define(f, |b, args| {
-        let (out, a) = (args[0], args[1]);
-        let (n, other) = if run.pairs() {
-            (args[3], args[2])
-        } else {
-            (args[2], args[3])
-        };
-        let zero = number(b, 0);
-        let one = number(b, 1);
-        let bytes = number(b, size64(word));
-        let carry = b.loop_(&[zero, zero], &[W], |b, state| {
-            let (i, carry) = (state[0], state[1]);
-            let done = eq(b, i, n);
-            b.leave_if(done, |b| b.break_(&[carry]));
-            let offset = b.binary(crate::ir::Binary::Mul, i, bytes);
-            let from = address(b, a, offset);
-            let x = b.load(Width::Word, from, Offset::Bytes(0));
-            let to = address(b, out, offset);
-            let (digit, carry) = step(b, run, (x, other, carry), (to, offset));
-            b.store(Width::Word, to, Offset::Bytes(0), digit);
-            let next = add(b, i, one);
-            b.continue_(&[next, carry]);
-        })[0];
-        b.ret(&[carry]);
-    });
-    f
+/// The loop written a word at a time: one digit a step, carrying where it
+/// is and what carries.
+fn written(b: &mut Builder<'_>, run: Run, args: [ValueId; 4], word: usize) -> ValueId {
+    let (out, a) = (args[0], args[1]);
+    let (n, other) = if run.pairs() {
+        (args[3], args[2])
+    } else {
+        (args[2], args[3])
+    };
+    let zero = number(b, 0);
+    let one = number(b, 1);
+    let bytes = number(b, size64(word));
+    b.loop_(&[zero, zero], &[W], |b, state| {
+        let (i, carry) = (state[0], state[1]);
+        let done = eq(b, i, n);
+        b.leave_if(done, |b| b.break_(&[carry]));
+        let offset = b.binary(crate::ir::Binary::Mul, i, bytes);
+        let from = address(b, a, offset);
+        let x = b.load(Width::Word, from, Offset::Bytes(0));
+        let to = address(b, out, offset);
+        let (digit, carry) = step(b, run, (x, other, carry), (to, offset));
+        b.store(Width::Word, to, Offset::Bytes(0), digit);
+        let next = add(b, i, one);
+        b.continue_(&[next, carry]);
+    })[0]
 }
 
 /// One digit of `run`: from `x`, the digit of `a`, and `other`, the start
