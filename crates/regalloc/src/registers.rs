@@ -962,10 +962,11 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     /// Allocate each block in order, each starting where a predecessor
-    /// already allocated left its values.
+    /// already allocated left its values: see [`allocation_order`].
     fn allocate_blocks(&mut self) -> Result<(), String> {
         let predecessors = predecessors(self.code, self.liveness);
-        for layout in &self.liveness.blocks {
+        for at in allocation_order(self.liveness, &predecessors) {
+            let layout = &self.liveness.blocks[at];
             self.owner = self.code.blocks[layout.block].owner;
             self.placement.keep(|_| false);
             self.inherit(layout, &predecessors[layout.block.index()]);
@@ -976,6 +977,14 @@ impl<'a, R: Register> Allocator<'a, R> {
                 self.allocate_instruction(layout.block, points)?;
             }
             self.allocate_terminator(layout)?;
+        }
+        // Each block's moves are noted as it is allocated, and a block put
+        // off is allocated out of its order.
+        if !self
+            .transitions
+            .is_sorted_by_key(|transition| transition.at.0)
+        {
+            self.transitions.sort_by_key(|transition| transition.at.0);
         }
         Ok(())
     }
@@ -2941,6 +2950,51 @@ fn verify_constraint<R: Register>(
     }
 }
 
+/// The order to allocate blocks in, as positions in `liveness`'s list:
+/// the order they are laid out in, but with a block none of whose
+/// predecessors is allocated yet put off until one is, and taken then. A
+/// block allocated before any way into it starts wherever its values fall,
+/// and every way into it, allocated later, moves everything to match: the
+/// way out of a loop laid out before the loop would shuffle every value on
+/// each exit.
+fn allocation_order(liveness: &Liveness, predecessors: &[Vec<(BlockId, Range)>]) -> Vec<usize> {
+    let count = liveness.blocks.len();
+    let mut position = vec![usize::MAX; predecessors.len()];
+    for (at, layout) in liveness.blocks.iter().enumerate() {
+        position[layout.block.index()] = at;
+    }
+    let mut done = vec![false; count];
+    // The blocks put off until each block, by position, is allocated.
+    let mut waiting: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut order = Vec::with_capacity(count);
+    let mut ready = std::collections::BinaryHeap::new();
+    for next in 0..count {
+        let froms = &predecessors[liveness.blocks[next].block.index()];
+        if !froms.is_empty() && froms.iter().all(|&(from, _)| !done[position[from.index()]]) {
+            for &(from, _) in froms {
+                waiting[position[from.index()]].push(next);
+            }
+            continue;
+        }
+        ready.push(std::cmp::Reverse(next));
+        while let Some(std::cmp::Reverse(at)) = ready.pop() {
+            if done[at] {
+                continue;
+            }
+            done[at] = true;
+            order.push(at);
+            ready.extend(
+                std::mem::take(&mut waiting[at])
+                    .into_iter()
+                    .map(std::cmp::Reverse),
+            );
+        }
+    }
+    // What no allocated block leads to goes last, in its order.
+    order.extend((0..count).filter(|&at| !done[at]));
+    order
+}
+
 /// Each block's predecessors, with the arguments each hands it.
 fn predecessors<R: Register>(code: &Code<R>, liveness: &Liveness) -> Vec<Vec<(BlockId, Range)>> {
     let mut found = vec![Vec::new(); code.blocks.len()];
@@ -3292,6 +3346,57 @@ mod tests {
             states.location(&liveness, head, VReg::at(1)),
             Some(Location::Register(_))
         ));
+    }
+
+    /// A loop whose way out, reading `v0` and `v1`, is laid out before the
+    /// loop: `v0` and `v1` made, the way out, then the loop's head making
+    /// `v2` from `v1` and a block going round while `v2` says so.
+    fn exit_laid_out_first() -> Code<Two> {
+        let mut code = made_then_read(0, &[]);
+        code.values = 3;
+        code.blocks = Pool::default();
+        append(&mut code, &[], Some(VReg::at(1)));
+        append(&mut code, &[], Some(VReg::at(0)));
+        let into = |target| Terminator::Jump {
+            target: BlockId::at(target),
+            args: Range::EMPTY,
+        };
+        close(&mut code, 0, into(2));
+        let out = code.order.len();
+        append(&mut code, &[VReg::at(1), VReg::at(0)], None);
+        close(&mut code, out, Terminator::Halt);
+        let head = code.order.len();
+        append(&mut code, &[VReg::at(1)], Some(VReg::at(2)));
+        close(&mut code, head, into(3));
+        let round = Terminator::Branch {
+            condition: VReg::at(2),
+            allowed: RegSet(u64::MAX),
+            then_target: BlockId::at(2),
+            then_args: Range::EMPTY,
+            else_target: BlockId::at(1),
+            else_args: Range::EMPTY,
+        };
+        let end = code.order.len();
+        close(&mut code, end, round);
+        code
+    }
+
+    /// A loop's way out laid out before the loop is allocated after the
+    /// block leading to it, starting where that block leaves its values,
+    /// so leaving the loop moves nothing.
+    #[test]
+    fn a_way_out_laid_out_before_its_loop_starts_where_the_loop_leaves() {
+        let code = exit_laid_out_first();
+        let liveness = Liveness::build(&code).unwrap();
+        let order = allocation_order(&liveness, &predecessors(&code, &liveness));
+        assert_eq!(order, [0, 2, 3, 1]);
+        let (_, allocation, _) = allocate_recording(&code).unwrap();
+        let out = allocation
+            .edge_moves
+            .iter()
+            .find(|edge| edge.target == BlockId::at(1))
+            .expect("the way out");
+        assert!(out.moves.is_empty(), "{:?}", out.moves);
     }
 
     /// `v1` made from `v0` by an instruction that overwrites its operand,

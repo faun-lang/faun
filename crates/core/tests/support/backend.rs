@@ -164,7 +164,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("a computed length", [201, 226, 168]),
     ("eight bits", [133, 49, 104]),
     ("a flag", [205, 98, 131]),
-    ("a carried total", [156, 82, 152]),
+    ("a carried total", [148, 82, 152]),
     ("a step first", [201, 86, 168]),
     ("a long arm", [265, 559, 237]),
     // The examples.

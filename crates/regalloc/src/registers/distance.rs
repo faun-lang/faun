@@ -270,21 +270,28 @@ fn leaving<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u32>> {
     let predecessors = predecessors(code);
     // The loops each block is in, by the order they were found.
     let mut within: Vec<Vec<usize>> = vec![Vec::new(); code.blocks.len()];
+    // Each head's loop, by head: every edge back to one head closes the
+    // same loop, as a tail call taken on several arms goes back to the
+    // start from each of them.
+    let mut numbers: Vec<Option<usize>> = vec![None; code.blocks.len()];
     let mut loops = 0;
     for (id, block) in code.blocks.iter_enumerated() {
         for (edge, head) in successors(block.terminator).into_iter().enumerate() {
             let Some(head) = head.filter(|_| back[id.index()][edge]) else {
                 continue;
             };
-            within[head.index()].push(loops);
+            let number = *numbers[head.index()].get_or_insert_with(|| {
+                within[head.index()].push(loops);
+                loops += 1;
+                loops - 1
+            });
             let mut pending = vec![id];
             while let Some(member) = pending.pop() {
-                if within[member.index()].last() != Some(&loops) {
-                    within[member.index()].push(loops);
+                if !within[member.index()].contains(&number) {
+                    within[member.index()].push(number);
                     pending.extend(&predecessors[member.index()]);
                 }
             }
-            loops += 1;
         }
     }
     code.blocks
