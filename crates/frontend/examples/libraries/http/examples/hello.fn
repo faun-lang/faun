@@ -1,0 +1,28 @@
+# The smallest server: every request answered "Hello, world!", the same
+# response a C server answers in the benchmark beside it.
+#
+#     faun run hello.fn -- 8080
+
+package {
+  uses: {
+    http: "../src/http"
+  }
+}
+
+import http {Request, Response, serve!}
+import std.host {Host, Ip}
+
+main! : Host -> []
+main!(host) -> (
+  port = Nat.from_str(host.args.get(1).ok_or("8080")).ok_or(8080)
+  status = serve!(host, {ip: Ip.loopback, port: U16.wrap(port)}, {}, hello)
+  host.exit!(status)
+)
+
+hello : ({}, Request) -> ({}, Response)
+hello(state, _) -> (state, {status: 200, headers: [("Content-Type", "text/plain")], body: "Hello, world!".to_utf8()})
+
+expect (
+  (_, response) = hello({}, {method: "GET", target: "/", version: "HTTP/1.1", headers: [], body: []})
+  response.body == "Hello, world!".to_utf8()
+)

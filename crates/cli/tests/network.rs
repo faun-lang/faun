@@ -1,0 +1,333 @@
+//! Sockets and the poller, as programs run on this machine: a blocking echo
+//! server, a poller serving many connections at once and giving up on an
+//! idle one, and the http library's servers answering real requests, kept
+//! alive, refused when malformed and counted.
+
+#![cfg(all(target_arch = "x86_64", target_os = "linux"))]
+
+mod support;
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// A blocking echo server: one connection taken, what came sent back.
+const ECHO_ONCE: &str =
+    "import std.host {TcpListener, TcpStream, Ip, BindError, AcceptError, ReceiveError}
+
+         main! : Host -> []
+         main!(host) -> (
+           port = Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
+           bound = host.listen.bind!({ip: Ip.loopback, port: U16.wrap(port)})
+           status = served!(bound)
+           host.exit!(status)
+         )
+
+         served! : Result(TcpListener, BindError) -> U8
+         served!(Err(_)) -> 1
+         served!(Ok(listener)) -> (
+           accepted = listener.accept!()
+           echoed = echo!(accepted)
+           closed = listener.close!()
+           echoed
+         )
+
+         echo! : Result(TcpStream, AcceptError) -> U8
+         echo!(Err(_)) -> 2
+         echo!(Ok(stream)) -> (
+           got = stream.receive!(1024)
+           replied = reply!(stream, got)
+           closed = stream.close!()
+           replied
+         )
+
+         reply! : (TcpStream, Result([Data(List(U8)), End], ReceiveError)) -> U8
+         reply!(stream, Ok(Data(bytes))) -> (
+           sent = stream.send_all!(bytes)
+           sent.is_ok().select(0, 3)
+         )
+         reply!(_, _) -> 4";
+
+/// An echo server on a poller, giving up on a connection idle for a second.
+const ECHO_MANY: &str =
+    "import std.host {TcpListener, Poller, Source.*, Event.*, Ip, BindError, PollError}
+
+         Step : [Listening, Reading, Echoing]
+
+         main! : Host -> []
+         main!(host) -> (
+           port = Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
+           bound = host.listen.bind!({ip: Ip.loopback, port: U16.wrap(port)})
+           polling = host.open_poller!()
+           status = start!(bound, polling)
+           host.exit!(status)
+         )
+
+         start! : (Result(TcpListener, BindError), Result(Poller(Step), PollError)) -> U8
+         start!(Ok(listener), Ok(poller)) -> (
+           watching = poller.add!(Accept(listener, Listening))
+           served = serve!(Running(watching))
+           served
+         )
+         start!(Ok(listener), Err(_)) -> (
+           closed = listener.close!()
+           1
+         )
+         start!(Err(_), Ok(poller)) -> (
+           closed = poller.close!()
+           1
+         )
+         start!(Err(_), Err(_)) -> 1
+
+         Turn : [Running(Poller(Step)), Stopped(U8)]
+
+         serve! : Turn -> U8
+         serve!(Stopped(status)) -> status
+         serve!(Running(poller)) -> (
+           event = poller.wait!()
+           next = step!(event)
+           serve!(next)
+         )
+
+         within : Duration
+         within = Duration.of_secs(1)
+
+         step! : [Fired(Poller(Step), Event(Step)), Empty(Poller(Step))] -> Turn
+         step!(Empty(poller)) -> (
+           closed = poller.close!()
+           Stopped(0)
+         )
+         step!(Fired(poller, Accepted(listener, Ok(stream), _))) -> (
+           again = poller.add!(Accept(listener, Listening))
+           reading = again.add!(Receive(stream, 4096, within, Reading))
+           Running(reading)
+         )
+         step!(Fired(poller, Accepted(listener, Err(_), _))) -> (
+           again = poller.add!(Accept(listener, Listening))
+           Running(again)
+         )
+         step!(Fired(poller, Received(stream, Ok(Data(bytes)), _))) -> (
+           echoing = poller.add!(Send(stream, bytes, within, Echoing))
+           Running(echoing)
+         )
+         step!(Fired(poller, Received(stream, _, _))) -> (
+           closed = stream.close!()
+           Running(poller)
+         )
+         step!(Fired(poller, Sent(stream, Ok(_), _))) -> (
+           reading = poller.add!(Receive(stream, 4096, within, Reading))
+           Running(reading)
+         )
+         step!(Fired(poller, Sent(stream, Err(_), _))) -> (
+           closed = stream.close!()
+           Running(poller)
+         )
+         step!(Fired(poller, Timer(_))) -> Running(poller)";
+
+/// A port nothing listens on now.
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A server, stopped when the test is done with it.
+struct Server(Child);
+
+impl Server {
+    /// `program` run with `args`, in `directory`, once it takes connections
+    /// on `port`.
+    fn start(program: &Path, args: &[String], directory: &Path, port: u16) -> Self {
+        let child = Command::new(program)
+            .args(args)
+            .current_dir(directory)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the server listens"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Self(child)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The package built as a program for this machine.
+fn built(package: &support::Package) -> std::path::PathBuf {
+    let output = package.entry().with_extension("");
+    let (status, _, error) = support::faun(
+        &["build", &format!("--output={}", output.display())],
+        &package.entry(),
+        &[],
+        b"",
+    );
+    assert_eq!(status, Some(0), "{error}");
+    output
+}
+
+fn connect(port: u16) -> TcpStream {
+    let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+}
+
+/// A blocking server takes one connection, sends back what came, closes
+/// it and finishes.
+#[test]
+fn a_blocking_server_echoes_one_connection() {
+    let package = support::Package::new("echo-once", ECHO_ONCE);
+    let program = built(&package);
+    let port = free_port();
+    let mut child = Command::new(&program)
+        .arg(port.to_string())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    let mut stream = loop {
+        if let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) {
+            break stream;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the server listens"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    stream.write_all(b"hello, faun").unwrap();
+    let mut echoed = Vec::new();
+    stream.read_to_end(&mut echoed).unwrap();
+    assert_eq!(echoed, b"hello, faun");
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+/// A poller serves many connections at once: twenty clients each have two
+/// messages echoed while another sits connected saying nothing, and that
+/// one is closed once its receive's second runs out.
+#[test]
+fn a_poller_serves_many_connections_and_gives_up_on_an_idle_one() {
+    let package = support::Package::new("echo-many", ECHO_MANY);
+    let program = built(&package);
+    let port = free_port();
+    let directory = program.parent().unwrap().to_owned();
+    let _server = Server::start(&program, &[port.to_string()], &directory, port);
+    let mut idle = connect(port);
+    let mut clients: Vec<_> = (0..20).map(|_| connect(port)).collect();
+    for round in ["first", "second"] {
+        for (at, client) in clients.iter_mut().enumerate() {
+            client
+                .write_all(format!("{round} {at}").as_bytes())
+                .unwrap();
+        }
+        for (at, client) in clients.iter_mut().enumerate() {
+            let mut answer = [0; 64];
+            let read = client.read(&mut answer).unwrap();
+            assert_eq!(&answer[..read], format!("{round} {at}").as_bytes());
+        }
+    }
+    let started = Instant::now();
+    let mut nothing = [0; 8];
+    assert_eq!(
+        idle.read(&mut nothing).unwrap(),
+        0,
+        "the idle connection is closed"
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+/// A response's status line and body, read off `stream` to the length its
+/// `Content-Length` says.
+fn response(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    let mut head = Vec::new();
+    let mut byte = [0];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length: "))
+        .map_or(0, |n| n.trim().parse().unwrap());
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).unwrap();
+    (head.lines().next().unwrap().to_owned(), body)
+}
+
+/// The hello server answers every request, several on one connection kept
+/// alive, and refuses a malformed one.
+#[test]
+fn the_hello_server_keeps_connections_alive() {
+    let built = support::Built::new("http", &["hello"]);
+    let port = free_port();
+    let directory = std::env::temp_dir();
+    let _server = Server::start(
+        &built.0.join("hello"),
+        &[port.to_string()],
+        &directory,
+        port,
+    );
+    let mut stream = connect(port);
+    for _ in 0..3 {
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+            .unwrap();
+        let (status, body) = response(&mut stream);
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        assert_eq!(body, b"Hello, world!");
+    }
+    let mut bad = connect(port);
+    bad.write_all(b"nonsense\r\n\r\n").unwrap();
+    assert_eq!(response(&mut bad).0, "HTTP/1.1 400 Bad Request");
+}
+
+/// The site serves the files it was given, answers a path it was not with
+/// 404, and says what it has counted.
+#[test]
+fn the_site_serves_its_files_and_counts_requests() {
+    let built = support::Built::new("http", &["site"]);
+    let port = free_port();
+    let directory = support::library("http").join("examples/site");
+    let args = [
+        port.to_string(),
+        "index.html".to_owned(),
+        "style.css".to_owned(),
+    ];
+    let _server = Server::start(&built.0.join("site"), &args, &directory, port);
+    let get = |path: &str| {
+        let mut stream = connect(port);
+        stream
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        response(&mut stream)
+    };
+    let (status, body) = get("/");
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    assert!(String::from_utf8(body).unwrap().contains("Served by Faun"));
+    assert_eq!(get("/style.css").0, "HTTP/1.1 200 OK");
+    assert_eq!(get("/missing").0, "HTTP/1.1 404 Not Found");
+    let (_, counted) = get("/stats");
+    assert_eq!(
+        String::from_utf8(counted).unwrap(),
+        "{\"requests\": 4, \"paths\": {\"/\": 1, \"/missing\": 1, \"/stats\": 1, \"/style.css\": 1}}"
+    );
+}

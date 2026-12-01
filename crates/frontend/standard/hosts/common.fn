@@ -6,7 +6,7 @@
 
 import bounds {Printable}
 
-export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 
 # What a stream or a file moves.
 Bytes = List(U8)
@@ -60,7 +60,110 @@ Instant : [Instant(U64)].(
   since(Instant(later), Instant(earlier)) -> Duration.of_nanos(Int.of_nat(later.to_nat()) - Int.of_nat(earlier.to_nat()))
   expect Instant(U64.of_nat(5000)).since(Instant(U64.of_nat(2000))) == Duration.of_micros(3)
   expect Instant(U64.of_nat(2000)).since(Instant(U64.of_nat(5000))) == Duration.of_micros(-3)
+
+  # `duration` later, or earlier where it is negative. A moment past the
+  # latest an `Instant` holds, some 584 years after the clock starts, is
+  # that latest, and one before the clock starts is its start: as a
+  # deadline, each means what was asked, forever or already past.
+  plus : (Instant, Duration) -> Instant
+  plus(Instant(at), duration) -> Instant(clamped(Int.of_nat(at.to_nat()) + duration.to_nanos()))
+  expect Instant(U64.of_nat(5)).plus(Duration.of_nanos(3)) == Instant(U64.of_nat(8))
+  expect Instant(U64.of_nat(5)).plus(Duration.of_nanos(-9)) == Instant(U64.zero)
+  expect Instant(U64.of_nat(5)).plus(Duration.of_secs(Int.of_nat(10.pow(12)))) == Instant(U64.of_nat(18446744073709551615))
+
+  # `duration` earlier, or later where it is negative, as `plus` keeps it.
+  minus : (Instant, Duration) -> Instant
+  minus(at, duration) -> at.plus(duration.neg())
+  expect Instant(U64.of_nat(5)).minus(Duration.of_nanos(3)) == Instant(U64.of_nat(2))
 )
+
+# `nanos` as an `Instant` holds it, kept to the moments one can hold.
+clamped : Int -> U64
+clamped(nanos) if nanos.is_negative() -> U64.zero
+clamped(nanos) -> U64.from_nat(nanos.abs()).ok_or(U64.of_nat(18446744073709551615))
+
+# An internet address: an IPv4 one's four bytes as a word, or an IPv6
+# one's sixteen as two, the most significant first, as they are written.
+Ip : [V4(U32), V6(U64, U64)].(
+  equals : (Ip, Ip) -> Bool
+
+  to_str : Ip -> Str
+  to_str(V4(word)) -> [24, 16, 8, 0].map(|at| ((word >> at) & 255).to_str()).join(".")
+  to_str(V6(high, low)) -> [high, low].flat_map(|word| [48, 32, 16, 0].map(|at| hex16(U64.wrap(word >> at) & 65535))).join(":")
+  expect V4(0x7f000001).to_str() == "127.0.0.1"
+
+  # Every interface, `0.0.0.0`, and this machine alone, `127.0.0.1`.
+  any : Ip
+  any = V4(U32.zero)
+
+  loopback : Ip
+  loopback = V4(0x7f000001)
+
+  # The address `text` writes as four numbers below 256 between dots.
+  parse : Str -> Result(Ip, [Malformed])
+  parse(text) -> v4(text.split("."), U32.zero, 0)
+  expect Ip.parse("127.0.0.1") == Ok(V4(0x7f000001))
+  expect Ip.parse("256.0.0.1") == Err(Malformed)
+  expect Ip.parse("1.2.3") == Err(Malformed)
+)
+
+# The four parts `parts` write, after `word` holds `count` of them.
+v4 : (List(Str), U32, Nat) -> Result(Ip, [Malformed])
+v4([], word, 4) -> Ok(V4(word))
+v4([part, *rest], word, count) if count < 4 -> v4_part(rest, word, count, Nat.from_str(part))
+v4(_, _, _) -> Err(Malformed)
+
+v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malformed])
+v4_part(rest, word, count, Ok(byte)) if byte < 256 -> v4(rest, (word << 8) | U32.of_nat(byte), count + 1)
+v4_part(_, _, _, _) -> Err(Malformed)
+
+# Sixteen bits in hexadecimal, without leading noughts.
+hex16 : U64 -> Str
+hex16(value) -> hex_digits(value.to_nat(), [])
+
+hex_digits : (Nat, List(U8)) -> Str
+hex_digits(value, digits) if value < 16 -> Str.from_ascii(digits.prepend(hex_digit(value))).ok_or("")
+hex_digits(value, digits) -> hex_digits(value / 16, digits.prepend(hex_digit(value % 16)))
+
+hex_digit : Nat -> U8
+hex_digit(n) if n < 10 -> U8.of_nat(48 + n)
+hex_digit(n) -> U8.of_nat(87 + n)
+
+# Where a socket is: an address and a port.
+Address = {ip: Ip, port: U16}
+
+# The address as Linux's `sockaddr_in` or `sockaddr_in6` lays it out: its
+# family, the port most significant byte first, then the address as it is
+# written, and noughts where the kernel wants them.
+sockaddr : Address -> List(U8)
+sockaddr({ip: V4(word), port}) -> [2, 0].concat(be16(port)).concat(be32(word)).concat(List.repeat(0, 8))
+sockaddr({ip: V6(high, low), port}) -> [10, 0].concat(be16(port)).concat([0, 0, 0, 0]).concat(be64(high)).concat(be64(low)).concat([0, 0, 0, 0])
+expect sockaddr({ip: Ip.loopback, port: 8080}) == [2, 0, 31, 144, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+
+be16 : U16 -> List(U8)
+be16(value) -> [U8.wrap(value >> 8), U8.wrap(value)]
+
+be32 : U32 -> List(U8)
+be32(value) -> [24, 16, 8, 0].map(|at| U8.wrap(value >> at))
+
+be64 : U64 -> List(U8)
+be64(value) -> [56, 48, 40, 32, 24, 16, 8, 0].map(|at| U8.wrap(value >> at))
+
+# What binding a listener can meet: the address taken by another, not this
+# machine's, or not this program's to take, as a port below 1024 is not.
+BindError = [AddressInUse, AddressUnavailable, Denied, Other(Nat)]
+
+# What accepting a connection can meet: as many open as the program may
+# have.
+AcceptError = [TooManyOpen, Other(Nat)]
+
+# What receiving or sending on a connection can meet: the peer having
+# reset it, its having closed its side, or nothing arriving in time.
+ReceiveError = [Reset, TimedOut, Other(Nat)]
+SendError = [Reset, BrokenPipe, TimedOut, Other(Nat)]
+
+# What opening or waiting on a poller can meet.
+PollError = [Other(Nat)]
 
 # What a read answers, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.

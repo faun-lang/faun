@@ -1,0 +1,266 @@
+# HTTP/1.1 as values: bytes read so far parsed into a `Request`, and a
+# `Response` written out as bytes. Nothing here does any input or output:
+# a server hands `parse` what has arrived and sends what `encode` answers,
+# so all of it is tested without a network, as the "sans-I/O" protocol
+# libraries of other languages are.
+#
+# `serve!` is the runner: it listens, takes as many connections as come,
+# keeps each open between requests, gives up on one that says nothing for
+# ten seconds, and answers each request with a pure function the program
+# writes, threading the program's own state through it. The program never
+# sees a connection or an event.
+#
+# A request is its method, target, headers and body, read to the length
+# its `Content-Length` says; a chunked body is refused, as is a head over
+# 64 KiB. Header names are lowercased, since HTTP compares them so.
+
+package {}
+
+import std.host {Host, Address, TcpListener, TcpStream, Poller, Source.*, Event.*, BindError, PollError}
+
+export {Request, Response, Parsed.*, parse, encode, keeps_alive, header, serve!}
+
+# A request: `GET /index.html`, its headers by lowercase name, its body.
+Request = {method: Str, target: Str, version: Str, headers: List((Str, Str)), body: List(U8)}
+
+# A response: its status, its headers, its body. `Content-Length` and
+# `Connection` are written by `encode`.
+Response = {status: Nat, headers: List((Str, Str)), body: List(U8)}
+
+# What parsing what has arrived answers: a whole request and the bytes
+# after it, which begin the next; or that more must come first; or that
+# it is not a request this reads.
+Parsed : [Complete(Request, List(U8)), Incomplete, Malformed].(
+  equals : (Parsed, Parsed) -> Bool
+  to_str : Parsed -> Str
+)
+
+# The request at the start of `bytes`, if all of it has come.
+parse : List(U8) -> Parsed
+parse(bytes) -> head_at(bytes, end_of_head(bytes, 0))
+
+# Where the blank line ending the head starts, as an index, or nought
+# where it has not come yet; and at most 64 KiB of head is looked at.
+end_of_head : (List(U8), Nat) -> Nat
+end_of_head(bytes, at) if at + 4 > bytes.len() -> 0
+end_of_head(bytes, at) if at > 65536 -> 0
+end_of_head(bytes, at) if bytes.get(at) == Ok(13) & bytes.get(at + 1) == Ok(10) & bytes.get(at + 2) == Ok(13) & bytes.get(at + 3) == Ok(10) -> at
+end_of_head(bytes, at) -> end_of_head(bytes, at + 1)
+
+head_at : (List(U8), Nat) -> Parsed
+head_at(bytes, 0) if bytes.len() > 65536 -> Malformed
+head_at(_, 0) -> Incomplete
+head_at(bytes, at) -> lines(bytes, at, Str.from_utf8(bytes.take(at)).ok_or("").split("\r\n"))
+
+lines : (List(U8), Nat, List(Str)) -> Parsed
+lines(bytes, at, [first, *rest]) -> request_line(bytes, at, first.split(" "), rest.map(header_line))
+lines(_, _, []) -> Malformed
+
+request_line : (List(U8), Nat, List(Str), List(Result((Str, Str), [Malformed]))) -> Parsed
+request_line(bytes, at, [method, target, version], headers) if version.starts_with("HTTP/1.") & headers.all(|h| h.is_ok()) ->
+  with_body(bytes.drop(at + 4), {method, target, version, headers: headers.map(|h| h.ok_or(("", ""))), body: []})
+request_line(_, _, _, _) -> Malformed
+
+# A header's lowercase name and its value, trimmed.
+header_line : Str -> Result((Str, Str), [Malformed])
+header_line(line) -> named(line.split(":"))
+
+named : List(Str) -> Result((Str, Str), [Malformed])
+named([name, *value]) if !name.is_empty() -> Ok((lowercase(name), value.join(":").trim()))
+named(_) -> Err(Malformed)
+
+lowercase : Str -> Str
+lowercase(text) -> Str.from_utf8(text.to_utf8().map(|byte| byte.is_ascii_upper().select(byte + 32, byte))).ok_or(text)
+
+# The body its `Content-Length` says, once that much has come.
+with_body : (List(U8), Request) -> Parsed
+with_body(rest, request) -> sized(rest, request, header(request, "content-length").and_then(|text| Nat.from_str(text).map_err(|_| Missing)), header(request, "transfer-encoding"))
+
+sized : (List(U8), Request, Result(Nat, [Missing]), Result(Str, [Missing])) -> Parsed
+sized(_, _, _, Ok(_)) -> Malformed
+sized(rest, request, Err(_), _) -> Complete(request, rest)
+sized(rest, request, Ok(length), _) if rest.len() >= length -> Complete({method: request.method, target: request.target, version: request.version, headers: request.headers, body: rest.take(length)}, rest.drop(length))
+sized(_, _, Ok(_), _) -> Incomplete
+
+# The value of the first header named `name`, in lowercase.
+header : (Request, Str) -> Result(Str, [Missing])
+header(request, name) -> request.headers.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_err(|_| Missing)
+
+# Whether the connection stays open after this request: HTTP/1.1 keeps it
+# unless asked to close, and HTTP/1.0 closes it unless asked to keep it.
+keeps_alive : Request -> Bool
+keeps_alive(request) -> connection(request.version, header(request, "connection").map_ok(lowercase))
+
+connection : (Str, Result(Str, [Missing])) -> Bool
+connection(_, Ok("close")) -> False
+connection(_, Ok("keep-alive")) -> True
+connection(version, _) -> version == "HTTP/1.1"
+
+# `response` as the bytes sent: the status line, its headers, how long its
+# body is, whether the connection stays open, a blank line and the body.
+encode : (Response, Bool) -> List(U8)
+encode(response, alive) -> (
+  lines = ["HTTP/1.1 ${response.status} ${reason(response.status)}"]
+    .concat(response.headers.map(|(name, value)| "${name}: ${value}"))
+    .concat(["Content-Length: ${response.body.len()}", "Connection: ${alive.select("keep-alive", "close")}", "", ""])
+  lines.join("\r\n").to_utf8().concat(response.body)
+)
+
+reason : Nat -> Str
+reason(200) -> "OK"
+reason(201) -> "Created"
+reason(204) -> "No Content"
+reason(301) -> "Moved Permanently"
+reason(304) -> "Not Modified"
+reason(400) -> "Bad Request"
+reason(404) -> "Not Found"
+reason(405) -> "Method Not Allowed"
+reason(500) -> "Internal Server Error"
+reason(_) -> "Unknown"
+
+expect (
+  parsed = parse("GET /a HTTP/1.1\r\nHost: x\r\nX-Two: b:c\r\n\r\nGET".to_utf8())
+  parsed == Complete({method: "GET", target: "/a", version: "HTTP/1.1", headers: [("host", "x"), ("x-two", "b:c")], body: []}, "GET".to_utf8())
+)
+expect parse("GET /a HTTP/1.1\r\nHost: x\r\n".to_utf8()) == Incomplete
+expect parse("nonsense\r\n\r\n".to_utf8()) == Malformed
+expect (
+  parsed = parse("POST /p HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcde".to_utf8())
+  parsed == Complete({method: "POST", target: "/p", version: "HTTP/1.1", headers: [("content-length", "3")], body: "abc".to_utf8()}, "de".to_utf8())
+)
+expect parse("POST /p HTTP/1.1\r\nContent-Length: 3\r\n\r\nab".to_utf8()) == Incomplete
+expect (
+  request = {method: "GET", target: "/", version: "HTTP/1.0", headers: [], body: []}
+  !keeps_alive(request)
+)
+expect encode({status: 200, headers: [("Content-Type", "text/plain")], body: "hi".to_utf8()}, True) == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi".to_utf8()
+
+# How many bytes one read asks for: a request's head is rarely more, and
+# a larger one comes in more reads.
+read_size : Nat
+read_size = 4096
+
+# How long a connection may say nothing, or take nothing, before it is
+# closed.
+idle : Duration
+idle = Duration.of_secs(10)
+
+# What each operation the runner asks of its poller is for: taking
+# connections; reading a request, with what has come so far; or writing a
+# response, with whether the connection stays open after it and what came
+# after the request it answers.
+Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8))]
+
+# Serve HTTP on `address` until the program is stopped: each request is
+# answered by `respond`, handed the state the previous one left. What it
+# answers is a status the program may finish with, since only a failure to
+# listen ends it.
+serve! : (Host, Address, app, (app, Request) -> (app, Response)) -> U8
+serve!(host, address, app, respond) -> (
+  bound = host.listen.bind!(address)
+  polling = host.open_poller!()
+  started!(host, (bound, polling), app, respond)
+)
+
+started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), PollError)), app, (app, Request) -> (app, Response)) -> U8
+started!(_, (Ok(listener), Ok(poller)), app, respond) -> (
+  watching = poller.add!(Accept(listener, Listening))
+  looped = loop!(Running(watching, app), respond)
+  looped
+)
+started!(host, (Ok(listener), Err(error)), _, _) -> (
+  closed = listener.close!()
+  told = host.stderr.write_all!("cannot wait on connections: ${error}\n".to_utf8())
+  1
+)
+started!(host, (Err(error), Ok(poller)), _, _) -> (
+  closed = poller.close!()
+  told = host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
+  1
+)
+started!(host, (Err(error), Err(_)), _, _) -> (
+  told = host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
+  1
+)
+
+# Where the server is after an event: waiting on its poller with the
+# program's state, or stopped with a status. The loop is one function
+# calling itself last, so it runs in constant stack however long it serves.
+Turn(app) : [Running(Poller(Step), app), Stopped(U8)]
+
+loop! : (Turn(app), (app, Request) -> (app, Response)) -> U8
+loop!(Stopped(status), _) -> status
+loop!(Running(poller, app), respond) -> (
+  event = poller.wait!()
+  next = handled!(event, app, respond)
+  loop!(next, respond)
+)
+
+handled! : ([Fired(Poller(Step), Event(Step)), Empty(Poller(Step))], app, (app, Request) -> (app, Response)) -> Turn(app)
+handled!(Empty(poller), _, _) -> (
+  closed = poller.close!()
+  Stopped(0)
+)
+handled!(Fired(poller, Accepted(listener, Ok(stream), _)), app, respond) -> (
+  again = poller.add!(Accept(listener, Listening))
+  reading = again.add!(Receive(stream, read_size, idle, Reading([])))
+  Running(reading, app)
+)
+handled!(Fired(poller, Accepted(listener, Err(_), _)), app, respond) -> (
+  again = poller.add!(Accept(listener, Listening))
+  Running(again, app)
+)
+handled!(Fired(poller, Received(stream, Ok(Data(bytes)), Reading(before))), app, respond) ->
+  answer!(poller, stream, before.concat(bytes), app, respond)
+handled!(Fired(poller, Sent(stream, Ok(went), Writing(bytes, alive, after))), app, respond) ->
+  wrote!(poller, stream, (bytes.drop(went), alive, after), app, respond)
+handled!(Fired(poller, Received(stream, _, _)), app, respond) -> dropped!(poller, stream, app, respond)
+handled!(Fired(poller, Sent(stream, _, _)), app, respond) -> dropped!(poller, stream, app, respond)
+handled!(Fired(poller, Timer(_)), app, respond) -> Running(poller, app)
+
+# Done with a connection: it closed, failed, or said nothing in time.
+dropped! : (Poller(Step), TcpStream, app, (app, Request) -> (app, Response)) -> Turn(app)
+dropped!(poller, stream, app, respond) -> (
+  closed = stream.close!()
+  Running(poller, app)
+)
+
+# Answer the request `bytes` begin with, once all of it has come.
+answer! : (Poller(Step), TcpStream, List(U8), app, (app, Request) -> (app, Response)) -> Turn(app)
+answer!(poller, stream, bytes, app, respond) -> responded!(poller, stream, parse(bytes), (bytes, app), respond)
+
+responded! : (Poller(Step), TcpStream, Parsed, (List(U8), app), (app, Request) -> (app, Response)) -> Turn(app)
+responded!(poller, stream, Incomplete, (bytes, app), respond) -> (
+  reading = poller.add!(Receive(stream, read_size, idle, Reading(bytes)))
+  Running(reading, app)
+)
+responded!(poller, stream, Malformed, (_, app), respond) -> (
+  refused = encode({status: 400, headers: [], body: "bad request\n".to_utf8()}, False)
+  writing = poller.add!(Send(stream, refused, idle, Writing(refused, False, [])))
+  Running(writing, app)
+)
+responded!(poller, stream, Complete(request, after), (_, app), respond) -> (
+  (next, response) = respond(app, request)
+  alive = keeps_alive(request)
+  bytes = encode(response, alive)
+  writing = poller.add!(Send(stream, bytes, idle, Writing(bytes, alive, kept(after))))
+  Running(writing, next)
+)
+
+# What is left to write after a send: more of it, or the next request on
+# a connection kept open, or nothing and the connection closed.
+wrote! : (Poller(Step), TcpStream, (List(U8), Bool, List(U8)), app, (app, Request) -> (app, Response)) -> Turn(app)
+wrote!(poller, stream, ([], True, after), app, respond) -> answer!(poller, stream, after, app, respond)
+wrote!(poller, stream, ([], False, _), app, respond) -> dropped!(poller, stream, app, respond)
+wrote!(poller, stream, (rest, alive, after), app, respond) -> (
+  writing = poller.add!(Send(stream, rest, idle, Writing(rest, alive, after)))
+  Running(writing, app)
+)
+
+# What came after a request, held while its response is written: none is
+# an empty list of its own rather than the end of the buffer the request
+# was read into, so a connection waiting between requests holds nothing of
+# that buffer.
+kept : List(U8) -> List(U8)
+kept([]) -> []
+kept(bytes) -> bytes

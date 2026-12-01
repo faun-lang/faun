@@ -528,6 +528,41 @@ fn test_host() -> PathBuf {
     standard_path().with_file_name("hosts/x86_64-linux.fn")
 }
 
+/// Every routine a compiler knows, by name, as the frontend's tests read
+/// the x86-64 Linux target.
+#[cfg(test)]
+const TEST_ROUTINES: [&str; 29] = [
+    "fd_put!",
+    "fd_read!",
+    "fd_open!",
+    "fd_close!",
+    "exit!",
+    "write_fd!",
+    "read_fd!",
+    "open_at!",
+    "write!",
+    "read_byte!",
+    "grow",
+    "random_fill!",
+    "random!",
+    "clock_now!",
+    "socket_open!",
+    "socket_listen!",
+    "socket_accept!",
+    "fd_control!",
+    "socket_option!",
+    "socket_bind!",
+    "socket_send!",
+    "poller_open!",
+    "poller_control!",
+    "poller_wait!",
+    "socket_close!",
+    "listener_close!",
+    "poller_close!",
+    "stream_held!",
+    "listener_held!",
+];
+
 /// The x86-64 Linux target as the frontend reads it, which frontend tests
 /// lower their programs for: every routine a compiler knows, as that
 /// target answers for each.
@@ -535,24 +570,17 @@ fn test_host() -> PathBuf {
 fn test_platform() -> Platform {
     let routine = |name: &str| platform::Routine {
         name: name.to_owned(),
-        consumes: name == "fd_close!",
+        consumes: matches!(
+            name,
+            "fd_close!"
+                | "socket_close!"
+                | "listener_close!"
+                | "poller_close!"
+                | "stream_held!"
+                | "listener_held!"
+        ),
     };
-    let names = [
-        "fd_put!",
-        "fd_read!",
-        "fd_open!",
-        "fd_close!",
-        "exit!",
-        "write_fd!",
-        "read_fd!",
-        "open_at!",
-        "write!",
-        "read_byte!",
-        "grow",
-        "random_fill!",
-        "random!",
-        "clock_now!",
-    ];
+    let names = TEST_ROUTINES;
     Platform::new("x86_64-linux", names.map(routine))
 }
 

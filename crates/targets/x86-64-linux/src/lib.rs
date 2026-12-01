@@ -65,7 +65,7 @@ impl Target for X86_64Linux {
 
     /// The streams', and the kernel's cryptographically secure generator and clocks.
     fn provides(&self) -> &'static [&'static str] {
-        faun_core::targets::HOSTED
+        faun_core::targets::LINUX
     }
 
     /// A process is given the low 47 bits of address.

@@ -16,10 +16,10 @@
 # A `File` is a resource: what opens one is the program's to close, once,
 # on every way it goes on, and nothing is asked of it afterwards.
 
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
 
-export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
+export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, Listen, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
 # The arguments the program was run with, its own name first.
 Host : {args: List(Str)}.(
@@ -43,6 +43,18 @@ Host : {args: List(Str)}.(
   # Cryptographically secure random bytes.
   entropy : Host -> Entropy
   entropy(_) -> Entropy
+
+  # Where the program listens for connections.
+  listen : Host -> Listen
+  listen(_) -> Listen
+
+  # Somewhere to wait on many connections and timers at once: see
+  # `Poller`.
+  open_poller! : Host -> Result(Poller(c), PollError)
+  open_poller!(host) -> (
+    opened = poller_open!(host, close_on_exec)
+    polling(outcome(opened))
+  )
 
   # The monotonic clock: moments to measure between, never the time of day.
   monotonic : Host -> Monotonic
@@ -197,6 +209,397 @@ Monotonic : [Monotonic].(
   )
 )
 
+# Where a program listens for connections: on an address it binds, as
+# Linux's sockets do.
+Listen : [Listen].(
+  # A listener on `address`, which takes connections until it is closed.
+  # It may take the address again while connections a listener there
+  # before it closed are still winding down, as a server restarted at
+  # once wants: `SO_REUSEADDR` is always set.
+  bind! : (Listen, Address) -> Result(TcpListener, BindError)
+  bind!(listen, address) -> (
+    opened = socket_open!(listen, family(address), stream_socket, 0)
+    bound!(address, outcome(opened))
+  )
+)
+
+# A family Linux numbers sockets of an address's kind by.
+family : Address -> Nat
+family({ip: V4(_), *}) -> 2
+family({ip: V6(_, _), *}) -> 10
+
+# A stream socket, closed in any program it starts.
+stream_socket : Nat
+stream_socket = 524289
+
+bound! : (Address, Result(Nat, Nat)) -> Result(TcpListener, BindError)
+bound!(_, Err(code)) -> Err(bind_error(code))
+bound!(address, Ok(fd)) -> (
+  listener = TcpListener(Fd(U32.of_nat(fd)))
+  reused = listener.option!(1, 2, [1, 0, 0, 0])
+  named = listener.bind_to!(address)
+  listening = listener.listen_on!(1024)
+  settled!(listener, outcome(reused).and_then(|_| outcome(named)).and_then(|_| outcome(listening)))
+)
+
+settled! : (TcpListener, Result(Nat, Nat)) -> Result(TcpListener, BindError)
+settled!(listener, Ok(_)) -> Ok(listener)
+settled!(listener, Err(code)) -> (
+  closed = listener_close!(listener)
+  Err(bind_error(code))
+)
+
+bind_error : Nat -> BindError
+bind_error(13) -> Denied
+bind_error(98) -> AddressInUse
+bind_error(99) -> AddressUnavailable
+bind_error(code) -> Other(code)
+
+# A socket taking connections: what `Listen.bind!` answers, and the
+# program's to close.
+TcpListener : [TcpListener(Fd)].(
+  # The next connection, waiting for one where none has come.
+  accept! : TcpListener -> Result(TcpStream, AcceptError)
+  accept!(TcpListener(fd)) -> accepting!(fd)
+
+  # Done with it: no more connections are taken.
+  close! : TcpListener -> Result({}, CloseError)
+  close!(listener) -> (
+    closed = listener_close!(listener)
+    outcome(closed).map_ok(|_| {}).map_err(close_error)
+  )
+
+  option! : (TcpListener, Nat, Nat, List(U8)) -> Nat
+  option!(TcpListener(fd), level, name, value) -> socket_option!(fd, level, name, value)
+
+  bind_to! : (TcpListener, Address) -> Nat
+  bind_to!(TcpListener(fd), address) -> socket_bind!(fd, sockaddr(address))
+
+  listen_on! : (TcpListener, Nat) -> Nat
+  listen_on!(TcpListener(fd), backlog) -> socket_listen!(fd, backlog)
+)
+
+# Closed in any program it starts.
+close_on_exec : Nat
+close_on_exec = 524288
+
+# What accepting answered: a connection, or an error, asking again where a
+# connection was given up before it was taken or a signal came first.
+accepting! : Fd -> Result(TcpStream, AcceptError)
+accepting!(fd) -> (
+  accepted = socket_accept!(fd, 0, 0, close_on_exec)
+  taken!(fd, outcome(accepted))
+)
+
+taken! : (Fd, Result(Nat, Nat)) -> Result(TcpStream, AcceptError)
+taken!(_, Ok(fd)) -> Ok(TcpStream(Fd(U32.of_nat(fd))))
+taken!(fd, Err(4)) -> accepting!(fd)
+taken!(fd, Err(103)) -> accepting!(fd)
+taken!(_, Err(24)) -> Err(TooManyOpen)
+taken!(_, Err(code)) -> Err(Other(code))
+
+# A connection: bytes each way until either side closes it, and the
+# program's to close.
+TcpStream : [TcpStream(Fd)].(
+  # Up to `count` bytes, fewer where fewer have come, waiting for some
+  # where none have, or `End` where the peer has closed its side. Asked
+  # for none, it answers none and asks the target nothing.
+  receive! : (TcpStream, Nat) -> Result(Chunk, ReceiveError)
+  receive!(TcpStream(fd), count) -> received!(fd, count)
+
+  # Some of `bytes`, from the first, waiting for room where there is none:
+  # how many went.
+  send! : (TcpStream, List(U8)) -> Result(Nat, SendError)
+  send!(TcpStream(fd), bytes) -> sent!(fd, bytes, no_signal)
+
+  # All of `bytes`.
+  send_all! : (TcpStream, List(U8)) -> Result({}, SendError)
+  send_all!(stream, bytes) -> sending!(stream, bytes, 0)
+
+  # Done with it: the peer reads the end of what was sent.
+  close! : TcpStream -> Result({}, CloseError)
+  close!(stream) -> (
+    closed = socket_close!(stream)
+    outcome(closed).map_ok(|_| {}).map_err(close_error)
+  )
+)
+
+# A send never raises `SIGPIPE`, which the program ignores anyway; and one
+# that will not wait answers `EAGAIN` where there is no room.
+no_signal : Nat
+no_signal = 16384
+
+no_wait : Nat
+no_wait = 16448
+
+received! : (Fd, Nat) -> Result(Chunk, ReceiveError)
+received!(_, 0) -> Ok(Data([]))
+received!(fd, count) -> (
+  (bytes, answer) = fd_read!(fd, 65536 - (65536 - count))
+  filled(bytes, outcome(answer).map_err(receive_error))
+)
+
+sent! : (Fd, List(U8), Nat) -> Result(Nat, SendError)
+sent!(fd, bytes, flags) -> (
+  went = socket_send!(fd, bytes, flags, 0, 0)
+  outcome(went).map_err(send_error)
+)
+
+sending! : (TcpStream, List(U8), Nat) -> Result({}, SendError)
+sending!(stream, bytes, from) if from >= bytes.len() -> Ok({})
+sending!(stream, bytes, from) -> (
+  went = stream.send!(bytes.drop(from))
+  sending_on!(stream, bytes, from, went)
+)
+
+sending_on! : (TcpStream, List(U8), Nat, Result(Nat, SendError)) -> Result({}, SendError)
+sending_on!(_, _, _, Err(error)) -> Err(error)
+sending_on!(stream, bytes, from, Ok(went)) -> sending!(stream, bytes, from + went)
+
+receive_error : Nat -> ReceiveError
+receive_error(104) -> Reset
+receive_error(110) -> TimedOut
+receive_error(code) -> Other(code)
+
+send_error : Nat -> SendError
+send_error(32) -> BrokenPipe
+send_error(104) -> Reset
+send_error(110) -> TimedOut
+send_error(code) -> Other(code)
+
+polling : Result(Nat, Nat) -> Result(Poller(c), PollError)
+polling(Err(code)) -> Err(Other(code))
+polling(Ok(fd)) -> Ok(Poller(Epoll(Fd(U32.of_nat(fd))), {pending: Map.empty, deadlines: SortedMap.empty, ready: [], timers: 0}))
+
+# What a program asks a poller to do, carrying `c`, the program's own word
+# for what to do once it is done: wait for a connection; receive up to a
+# count of bytes, or give up after a while; send some bytes, or give up
+# after a while; or only wait a while. What the source holds is in the
+# poller's custody until its event hands it back.
+Source(c) : [Accept(TcpListener, c), Receive(TcpStream, Nat, Duration, c), Send(TcpStream, List(U8), Duration, c), After(Duration, c)]
+
+# What a poller hands back once a source is done: the listener or
+# connection it held, what the operation answered, and the source's `c`.
+Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(TcpStream, Result(Chunk, ReceiveError), c), Sent(TcpStream, Result(Nat, SendError), c), Timer(c)]
+
+# What a poller waits on, by descriptor or by a timer's number: what is
+# to be done once it is ready, and when to give up, in the clock's
+# nanoseconds.
+Pending(c) : [Accepting(c), Receiving(Nat, U64, c), Sending(List(U8), U64, c), Waiting(U64, c)]
+
+# A poller: Linux's `epoll`, and what it holds in custody. Each source a
+# program adds is waited on until it is done, and then handed back in one
+# event, so a program's loop asks for one event at a time and decides what
+# to add next. A source's listener or connection is the poller's until its
+# event comes: the program cannot use it meanwhile, so nothing reads a
+# connection a receive is waiting on. Operations are done once Linux says
+# they will not wait, and a timer is the nearest deadline `epoll_wait`
+# waits no longer than. Ready descriptors are taken in the order Linux
+# reports them, and the program's to close.
+Poller(c) : [Poller(Epoll, {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat})].(
+  # Wait on `source` as well.
+  add! : (Poller(c), Source(c)) -> Poller(c)
+  add!(Poller(epoll, state), Accept(listener, payload)) -> (
+    fd = listener_held!(listener)
+    unblocked = fd_control!(descriptor(fd), 4, 2048)
+    watched = epoll.watch!(fd, 1)
+    Poller(epoll, pend(state, fd, Accepting(payload), U64.zero))
+  )
+  add!(Poller(epoll, state), Receive(stream, count, within, payload)) -> (
+    fd = stream_held!(stream)
+    deadline = deadline!(within)
+    watched = epoll.watch!(fd, 1)
+    Poller(epoll, pend(state, fd, Receiving(count, deadline, payload), deadline))
+  )
+  add!(Poller(epoll, state), Send(stream, bytes, within, payload)) -> (
+    fd = stream_held!(stream)
+    deadline = deadline!(within)
+    watched = epoll.watch!(fd, 4)
+    Poller(epoll, pend(state, fd, Sending(bytes, deadline, payload), deadline))
+  )
+  add!(Poller(epoll, state), After(within, payload)) -> (
+    deadline = deadline!(within)
+    key = timer_keys + state.timers
+    pended = pend(state, key, Waiting(deadline, payload), deadline)
+    Poller(epoll, {pending: pended.pending, deadlines: pended.deadlines, ready: pended.ready, timers: state.timers + 1})
+  )
+
+  # The next source done, with what it answered, or `Empty` where nothing
+  # is left to wait on.
+  wait! : Poller(c) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+  wait!(Poller(epoll, state)) -> next!(epoll, state)
+
+  # Done with it: every listener and connection still in its custody is
+  # closed with it, since nothing else can reach them.
+  close! : Poller(c) -> Result({}, CloseError)
+  close!(Poller(epoll, state)) -> (
+    held = close_all!(state.pending.keys().filter(|key| key < timer_keys))
+    closed = poller_close!(epoll)
+    outcome(closed).map_ok(|_| {}).map_err(close_error)
+  )
+)
+
+# Timers are numbered from here up, past any descriptor.
+timer_keys : Nat
+timer_keys = 4294967296
+
+descriptor : Nat -> Fd
+descriptor(fd) -> Fd(U32.of_nat(fd))
+
+# When `within` from now runs out, in the clock's nanoseconds.
+deadline! : Duration -> U64
+deadline!(within) -> (
+  clock = Monotonic
+  now = clock.now!()
+  nanos(now.plus(within))
+)
+
+nanos : Instant -> U64
+nanos(Instant(at)) -> at
+
+# `state` waiting on `key` for `pending`, giving up at `deadline` where
+# there is one: nought is none.
+pend : ({pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}, Nat, Pending(c), U64) -> {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}
+pend(state, key, pending, deadline) -> {
+  pending: state.pending.insert(key, pending),
+  deadlines: (deadline == U64.zero).select(state.deadlines, state.deadlines.insert((deadline, key), {})),
+  ready: state.ready,
+  timers: state.timers
+}
+
+# `state` no longer waiting on `key`.
+unpend : ({pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}, Nat, U64) -> {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}
+unpend(state, key, deadline) -> {
+  pending: state.pending.remove(key),
+  deadlines: state.deadlines.remove((deadline, key)),
+  ready: state.ready,
+  timers: state.timers
+}
+
+# A poller's own descriptor, which closing it uses up.
+Epoll : [Epoll(Fd)].(
+  # Wait for `fd` to be readable, `1`, or writable, `4`, and say so by its
+  # number.
+  watch! : (Epoll, Nat, Nat) -> Nat
+  watch!(Epoll(fd), watched, events) -> poller_control!(fd, 1, descriptor(watched), epoll_event(events, watched))
+
+  # The events of descriptors ready, waiting `timeout` milliseconds at
+  # most for one: as many as 64 at once, twelve bytes each.
+  events! : (Epoll, Nat) -> (List(U8), Nat)
+  events!(Epoll(fd), timeout) -> poller_wait!(fd, timeout, 768)
+
+  unwatch! : (Epoll, Nat) -> Nat
+  unwatch!(Epoll(fd), watched) -> poller_control!(fd, 2, descriptor(watched), epoll_event(0, watched))
+)
+
+# Linux's `struct epoll_event`, packed: what to wait for, then the
+# descriptor it says is ready.
+epoll_event : (Nat, Nat) -> List(U8)
+epoll_event(events, fd) -> [events, 0, 0, 0].map(U8.of_nat).concat([0, 8, 16, 24, 32, 40, 48, 56].map(|at| U8.wrap(fd >> at)))
+
+# The next event: one ready descriptor's operation, done; or a deadline
+# passed; or, with neither, Linux asked which descriptors are ready, for no
+# longer than the nearest deadline.
+next! : (Epoll, {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+next!(epoll, state is {ready: [fd, *rest], *}) -> perform!(epoll, {pending: state.pending, deadlines: state.deadlines, ready: rest, timers: state.timers}, fd, state.pending.get(fd))
+next!(epoll, state) if state.pending.is_empty() -> Empty(Poller(epoll, state))
+next!(epoll, state) -> (
+  clock = Monotonic
+  now = clock.now!()
+  waited!(epoll, state, nanos(now), state.deadlines.first())
+)
+
+# What to do knowing it is `now` and the nearest deadline is `first`.
+waited! : (Epoll, {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}, U64, Result(((U64, Nat), {}), [Empty])) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+waited!(epoll, state, now, Ok(((deadline, key), _))) if deadline <= now -> expire!(epoll, unpend(state, key, deadline), key, state.pending.get(key))
+waited!(epoll, state, now, Ok(((deadline, _), _))) -> polled!(epoll, state, milliseconds(deadline - now))
+waited!(epoll, state, _, Err(_)) -> polled!(epoll, state, 4294967295)
+
+# Nanoseconds as milliseconds, rounded up so a wait never ends early, and
+# no more than a day.
+milliseconds : U64 -> Nat
+milliseconds(nanos) -> ((nanos.to_nat() + 999999) / 1000000).min(86400000)
+
+# Ask Linux which descriptors are ready, waiting `timeout` milliseconds at
+# most, and go on with them.
+polled! : (Epoll, {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}, Nat) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+polled!(epoll, state, timeout) -> (
+  (events, _) = epoll.events!(timeout)
+  next!(epoll, {pending: state.pending, deadlines: state.deadlines, ready: ready_fds(events, 0, []), timers: state.timers})
+)
+
+# The descriptors `events` says are ready, from the event at `at`.
+ready_fds : (List(U8), Nat, List(Nat)) -> List(Nat)
+ready_fds(events, at, found) if at + 12 > events.len() -> found.reverse()
+ready_fds(events, at, found) -> ready_fds(events, at + 12, found.prepend([4, 5, 6, 7].fold(0, |fd, k| fd + events.get(at + k).ok_or(0).to_nat() * 256.pow(k - 4))))
+
+# Done waiting on `key`, which ran out of time.
+expire! : (Epoll, {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}, Nat, Result(Pending(c), [Missing])) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+expire!(epoll, state, _, Ok(Waiting(_, payload))) -> Fired(Poller(epoll, state), Timer(payload))
+expire!(epoll, state, fd, Ok(Receiving(_, _, payload))) -> (
+  unwatched = epoll.unwatch!(fd)
+  Fired(Poller(epoll, state), Received(TcpStream(descriptor(fd)), Err(TimedOut), payload))
+)
+expire!(epoll, state, fd, Ok(Sending(_, _, payload))) -> (
+  unwatched = epoll.unwatch!(fd)
+  Fired(Poller(epoll, state), Sent(TcpStream(descriptor(fd)), Err(TimedOut), payload))
+)
+expire!(epoll, state, _, _) -> next!(epoll, state)
+
+# Do what `fd` was waited on for, now Linux says it will not wait.
+perform! : (Epoll, {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}, Nat, Result(Pending(c), [Missing])) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+perform!(epoll, state, fd, Ok(Accepting(payload))) -> (
+  accepted = socket_accept!(descriptor(fd), 0, 0, close_on_exec)
+  accepted_now!(epoll, state, fd, payload, outcome(accepted))
+)
+perform!(epoll, state, fd, Ok(Receiving(count, deadline, payload))) -> (
+  unwatched = epoll.unwatch!(fd)
+  got = received!(descriptor(fd), count)
+  Fired(Poller(epoll, unpend(state, fd, deadline)), Received(TcpStream(descriptor(fd)), got, payload))
+)
+perform!(epoll, state, fd, Ok(Sending(bytes, deadline, payload))) -> (
+  went = socket_send!(descriptor(fd), bytes, no_wait, 0, 0)
+  sent_now!(epoll, state, fd, (deadline, payload), outcome(went))
+)
+perform!(epoll, state, _, _) -> next!(epoll, state)
+
+# What accepting answered: where no connection was there after all, wait
+# for the next.
+accepted_now! : (Epoll, {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}, Nat, c, Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+accepted_now!(epoll, state, _, _, Err(11)) -> next!(epoll, state)
+accepted_now!(epoll, state, fd, payload, answer) -> (
+  unwatched = epoll.unwatch!(fd)
+  taken = answer.map_ok(|new| TcpStream(descriptor(new))).map_err(accept_error)
+  Fired(Poller(epoll, unpend(state, fd, U64.zero)), Accepted(TcpListener(descriptor(fd)), taken, payload))
+)
+
+accept_error : Nat -> AcceptError
+accept_error(24) -> TooManyOpen
+accept_error(code) -> Other(code)
+
+# What sending answered: where there was no room after all, wait for some.
+sent_now! : (Epoll, {pending: Map(Nat, Pending(c)), deadlines: SortedMap((U64, Nat), {}), ready: List(Nat), timers: Nat}, Nat, (U64, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+sent_now!(epoll, state, _, _, Err(11)) -> next!(epoll, state)
+sent_now!(epoll, state, fd, (deadline, payload), answer) -> (
+  unwatched = epoll.unwatch!(fd)
+  Fired(Poller(epoll, unpend(state, fd, deadline)), Sent(TcpStream(descriptor(fd)), answer.map_err(send_error), payload))
+)
+
+# Close every descriptor in `fds`, each in a poller's custody.
+close_all! : List(Nat) -> {}
+close_all!([]) -> {}
+close_all!([fd, *rest]) -> (
+  closed = close_fd!(descriptor(fd))
+  close_all!(rest)
+)
+
+# Close a descriptor in a poller's custody, which no program can reach.
+close_fd! : Fd -> Nat
+close_fd!(fd) -> (
+  stream = TcpStream(fd)
+  socket_close!(stream)
+)
+
 # What Linux names an open stream by. Only this module makes one, so no
 # number a program worked out can be handed to a routine as one.
 Fd : [Fd(U32)]
@@ -212,6 +615,21 @@ fd_open! : (Files, List(U8), Nat, Nat) -> Nat
 fd_close! : File -> Nat
 random_fill! : (Entropy, Nat) -> (List(U8), Nat)
 clock_now! : (Monotonic, Nat) -> U64
+socket_open! : (Listen, Nat, Nat, Nat) -> Nat
+socket_option! : (Fd, Nat, Nat, List(U8)) -> Nat
+socket_bind! : (Fd, List(U8)) -> Nat
+socket_listen! : (Fd, Nat) -> Nat
+socket_accept! : (Fd, Nat, Nat, Nat) -> Nat
+socket_send! : (Fd, List(U8), Nat, Nat, Nat) -> Nat
+socket_close! : TcpStream -> Nat
+listener_close! : TcpListener -> Nat
+fd_control! : (Fd, Nat, Nat) -> Nat
+poller_open! : (Host, Nat) -> Nat
+poller_control! : (Fd, Nat, Fd, List(U8)) -> Nat
+poller_wait! : (Fd, Nat, Nat) -> (List(U8), Nat)
+poller_close! : Epoll -> Nat
+stream_held! : TcpStream -> Nat
+listener_held! : TcpListener -> Nat
 
 # Exactly `count` more random bytes after `got`, drawing no more than 65536
 # at once and however few each draw answers. A draw that answers none where
