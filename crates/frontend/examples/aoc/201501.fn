@@ -15,8 +15,8 @@ part1(input) -> parse(input).sum()
 part2 : Str -> Nat
 part2(input) -> parse(input)
   .trail(0, Int.add)
-  .find_index(|floor| floor == -1)
-  .map_ok(|index| index + 1)
+  .find_index(.equals(-1))
+  .map_ok(.add(1))
   .ok_or(0)
 
 app : {stdin: List(U8), *} -> Result({part1: Int, part2: Nat}, _)
