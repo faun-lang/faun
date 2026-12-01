@@ -32,6 +32,13 @@ const NWRITTEN: i32 = 0;
 /// so the second thing `args_sizes_get` answers goes there and is dropped.
 const ARGC: i32 = 4;
 const IOVECS: u32 = 8;
+/// A sleep's scratch: WASI's `subscription`, the `event` it answers, and
+/// the count of events, rounded to eight bytes.
+const SUBSCRIPTION_BYTES: u32 = 48;
+const EVENT_BYTES: u32 = 32;
+const SLEEP_SCRATCH: u32 = SUBSCRIPTION_BYTES + EVENT_BYTES + 8;
+/// A clock subscription's flag saying its time is absolute.
+const SUBSCRIPTION_CLOCK_ABSTIME: i32 = 1;
 const IOVEC_LEN: u32 = 8;
 
 const UNREACHABLE: u8 = 0x00;
@@ -109,7 +116,14 @@ pub(crate) fn lower(program: &Program) -> Code {
     });
     // Keep following words aligned, so an object in the data has an even
     // address, as a natural's must; the read buffer itself is one byte.
-    let data_start = after_writes + read.map_or(0, |_| IOVEC_LEN + 4);
+    let mut data_start = after_writes + read.map_or(0, |_| IOVEC_LEN + 4);
+    // A sleep's subscription, event and count of events, eight-byte
+    // aligned, as WASI reads and writes them.
+    let sleep = plan.wanted.contains(&"poll_oneoff").then(|| {
+        let at = data_start.next_multiple_of(8);
+        data_start = at + SLEEP_SCRATCH;
+        at
+    });
 
     let wanted = plan.wanted.clone();
     let mut state = Lowering {
@@ -118,6 +132,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         role: FunctionRole::Entry,
         iovecs: vec![None; plan.writes],
         read,
+        sleep,
         plan,
         data_start,
         body: Bytes::default(),
@@ -147,6 +162,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         "fd_close",
         "random_get",
         "clock_time_get",
+        "poll_oneoff",
     ] {
         if wanted.contains(&import) || (reads && import == "fd_read") {
             state.imports.push(import);
@@ -397,6 +413,7 @@ impl Plan {
                 Some("fd_close!") => Some("fd_close"),
                 Some("random!") => Some("random_get"),
                 Some("clock_now!") => Some("clock_time_get"),
+                Some("clock_sleep!") => Some("poll_oneoff"),
                 _ => None,
             };
             if let Some(import) = wanted
@@ -473,6 +490,9 @@ struct Lowering<'a> {
     /// Each call's vector, where its contents were known.
     iovecs: Vec<Option<(u32, u32)>>,
     read: Option<ReadScratch>,
+    /// Where a sleep's subscription, event and count of events lie, where
+    /// the program sleeps.
+    sleep: Option<u32>,
     written: usize,
     /// How many labels enclose the instruction being emitted.
     depth: usize,
@@ -1092,6 +1112,7 @@ impl Lowering<'_> {
             "fd_close!" => self.close_fd(args[0], results[0]),
             "random!" => self.random(args, results[0]),
             "clock_now!" => self.clock(args[0], results),
+            "clock_sleep!" => self.sleep(args, results[0]),
             "write!" => self.write_stdout(args),
             "exit!" => self.leave(args[0], position),
             "read_byte!" => self.read_byte(results[0]),
@@ -1266,6 +1287,45 @@ impl Lowering<'_> {
             );
             self.set(result);
         }
+    }
+
+    /// Sleep until the clock WASI numbers `args[0]` reads the time
+    /// `args[1]` and `args[2]` hold, the less significant word first:
+    /// nought, or `-errno`. One subscription to that clock, with its flag
+    /// saying the time is absolute, and nothing to read of the one event
+    /// it answers but that it came.
+    fn sleep(&mut self, args: &[ValueId], result: ValueId) {
+        let at = self.sleep.expect("a sleep reserves its scratch");
+        // The subscription: no user data, the clock's tag and its id, the
+        // deadline, a precision of nought, and the absolute flag.
+        for (offset, word) in [(0, 0), (4, 0), (8, 0), (12, 0), (20, 0), (32, 0), (36, 0)] {
+            self.constant_i32((at + offset).cast_signed());
+            self.constant_i32(word);
+            self.body.byte(I32_STORE);
+            self.body.uleb(2);
+            self.body.uleb(0);
+        }
+        self.store(at + 16, args[0]);
+        self.store(at + 24, args[1]);
+        self.store(at + 28, args[2]);
+        self.constant_i32((at + 40).cast_signed());
+        self.constant_i32(SUBSCRIPTION_CLOCK_ABSTIME);
+        self.body.byte(I32_STORE);
+        self.body.uleb(2);
+        self.body.uleb(0);
+        self.constant_i32(at.cast_signed());
+        self.constant_i32((at + SUBSCRIPTION_BYTES).cast_signed());
+        self.constant_i32(1);
+        self.constant_i32((at + SUBSCRIPTION_BYTES + EVENT_BYTES).cast_signed());
+        let poll_oneoff = self
+            .import("poll_oneoff")
+            .expect("a sleep imports poll_oneoff");
+        self.call(poll_oneoff);
+        self.set(result);
+        self.constant_i32(0);
+        self.push(result);
+        self.body.byte(I32_SUB);
+        self.set(result);
     }
 
     /// What a call reporting through [`NWRITTEN`] answered, from the errno

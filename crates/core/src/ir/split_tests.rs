@@ -444,3 +444,65 @@ fn run_with(
     .expect("an answer")
     .to_vec()
 }
+
+/// What a routine was handed, word by word, and answering nought.
+#[derive(Default)]
+struct Handed(Vec<BigUint>);
+
+impl evaluate::Host for Handed {
+    fn call(
+        &mut self,
+        name: &str,
+        args: &[BigUint],
+        _: &mut evaluate::Memory<'_>,
+    ) -> Result<evaluate::HostResult, evaluate::Error> {
+        assert_eq!(name, "clock_sleep!");
+        self.0 = args.to_vec();
+        Ok(evaluate::HostResult::Return(vec![BigUint::default()]))
+    }
+}
+
+/// A routine handed a number wider than the word is handed it as words,
+/// the least significant first, after what it is handed before it, and its
+/// declaration says so.
+#[test]
+fn a_routine_is_handed_a_wide_number_in_words() {
+    let wide = Class::fixed(64);
+    let deadline = 0x0123_4567_89ab_cdef_u64;
+    let (mut p, entry) = Program::new("main");
+    p.define(entry, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        b.ret(&[zero]);
+    });
+    let routine = p.external(
+        "clock_sleep!",
+        &[Class::Word, wide],
+        super::Returns::Values(&[Class::Word]),
+    );
+    let test = p.declare("test", &[], &[Class::Word]);
+    p.define(test, |b, _| {
+        let id = b.constant(Class::Word, 1);
+        let at = b.constant(wide, deadline);
+        let answer = b.call_one(routine, &[id, at]);
+        b.ret(&[answer]);
+    });
+    super::validate(&p).unwrap();
+    for word_bits in [16, 32] {
+        let split = split(&p, word_bits);
+        super::validate(&split).unwrap_or_else(|error| panic!("{word_bits}: {error}"));
+        let words = usize::from(64 / word_bits);
+        let declared = split.function(routine);
+        assert_eq!(
+            split.signature(declared.params),
+            vec![Class::Word; 1 + words]
+        );
+        let mut handed = Handed::default();
+        run_with(&split, test, word_bits, &mut handed);
+        let expected = split_args(
+            &[BigUint::from(1u8), BigUint::from(deadline)],
+            &[Class::Word, wide],
+            word_bits,
+        );
+        assert_eq!(handed.0, expected, "{word_bits} bits");
+    }
+}

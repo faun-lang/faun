@@ -14,11 +14,12 @@
 //! words and the bits between them. A quotient and a remainder, which are
 //! rare this wide, go through a natural and back.
 //!
-//! The logical entry and external routines keep their parameters: a target
-//! hands the entry what fits its word, and a routine reads what it reads. A
-//! routine answering a number wider than a word answers it as words, the
-//! least significant first, as anything else here holds one: a 64-bit clock
-//! reading on a 32-bit machine is two words, which its target fills.
+//! A routine handed or answering a number wider than a word is handed or
+//! answers it as words, the least significant first, as anything else here
+//! holds one: a 64-bit clock reading on a 32-bit machine is two words,
+//! which its target fills, and a deadline to sleep until is two, which its
+//! target reads. The logical entry is handed what fits its word, so what a
+//! target hands it is never split.
 
 use num_bigint::BigUint;
 
@@ -110,31 +111,25 @@ fn carried(b: &mut Builder, op: Binary, x: &[ValueId], y: &[ValueId]) -> Vec<Val
     out
 }
 
-/// Every declaration, with each defined function's wide parameters, and
-/// every function's wide results, as their words. The pools are written
-/// afresh.
+/// Every declaration, with every function's wide parameters and results
+/// as their words. The pools are written afresh.
 fn declarations(source: &Program, widths: Widths) -> Declarations {
     let mut declared = Declarations::of(source);
     declared.signature.clear();
     declared.parameters.clear();
     for id in source.functions.ids() {
         let function = &mut declared.functions[id];
-        let splits = function.external().is_none();
         let params = source.signature(function.params);
         let names = &source.parameters[function.parameters.range()];
-        let (classes, names): (Vec<_>, Vec<_>) = if splits {
-            params
-                .iter()
-                .zip(names)
-                .flat_map(|(&class, &name)| {
-                    let n = widths.words(class);
-                    let class = if n == 1 { class } else { W };
-                    std::iter::repeat_n((class, name), n)
-                })
-                .unzip()
-        } else {
-            (params.to_vec(), names.to_vec())
-        };
+        let (classes, names): (Vec<_>, Vec<_>) = params
+            .iter()
+            .zip(names)
+            .flat_map(|(&class, &name)| {
+                let n = widths.words(class);
+                let class = if n == 1 { class } else { W };
+                std::iter::repeat_n((class, name), n)
+            })
+            .unzip();
         function.params = append_range(&mut declared.signature, &classes);
         function.parameters = append_range(&mut declared.parameters, &names);
         if let super::Returns::Values(returns) = function.returns {
@@ -793,8 +788,9 @@ impl Split {
     }
 
     /// Whether a call is rebuilt in words: every call to a defined
-    /// function, and a call to a routine answering something wider than a
-    /// word, which is handed nothing that wide.
+    /// function, and a call to a routine handed or answering something
+    /// wider than a word. A call to a routine with nothing that wide is left
+    /// as it stands.
     fn splits_call(
         &self,
         rebuild: &Rebuild<'_>,
@@ -802,14 +798,9 @@ impl Split {
         wide_result: bool,
     ) -> bool {
         let source = rebuild.source();
-        if source.function(function).external().is_none() {
-            return true;
-        }
-        assert!(
-            !wide_result || !source.values(args).iter().any(|&v| self.wide(rebuild, v)),
-            "a routine is handed nothing wider than a word"
-        );
-        wide_result
+        source.function(function).external().is_none()
+            || wide_result
+            || source.values(args).iter().any(|&v| self.wide(rebuild, v))
     }
 
     fn call(

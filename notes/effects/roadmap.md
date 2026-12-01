@@ -167,9 +167,28 @@ the bytes come from, so the method names only what it answers.
   which C's raw syscall matches at 206 ns. The syscall's way is 20
   instructions of the program's own work, against 312 when a read filled a
   16-byte list and parsed it, and 1318 before its bytes were read by index.
-- **Still to come:** `Monotonic.sleep!` against a deadline, an opaque value
-  for a benchmark to time work that an optimizer may not move past a read,
-  and `Clock.now!` answering a `Timestamp`.
+- **Sleep is against a deadline.** `Monotonic.sleep_until!(instant)` is the
+  primitive, as C++'s `sleep_until`, Swift's `sleep(until:)` and Tokio's
+  `sleep_until` are, and `sleep!(duration)` is until now plus that long.
+  A loop sleeping by lengths drifts by its work and each oversleep; one
+  adding a period to its deadline does not. Linux sleeps with
+  `clock_nanosleep` and `TIMER_ABSTIME` on the clock `now!` reads, and
+  WASI with `poll_oneoff` and one clock subscription whose time is
+  absolute. A sleep never wakes before its deadline, and how late it wakes
+  is the target's: timer slack, scheduling and a runner's rounding. A signal
+  waking it sooner is asked again with the same deadline, in Faun, which
+  adds no time. A deadline past, or a length of none or less, returns at
+  once, the latter without asking the target. Sleep cannot fail, so it
+  answers `{}`.
+- **`Instant.plus` and `minus` saturate**: past the latest moment a `U64`
+  holds is that moment, and before the clock's start is its start. As
+  deadlines they mean forever and already past, which is what was asked,
+  so no sleep needs a `?`. `Duration` is an `Int` and never needs this.
+- **A routine is handed wide numbers as words too**: the deadline is 64
+  bits, two words on WASI, as `clock_now!`'s answer is.
+- **Still to come:** an opaque value for a benchmark to time work that an
+  optimizer may not move past a read, and `Clock.now!` answering a
+  `Timestamp`.
 
 What was proposed:
 
