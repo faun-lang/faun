@@ -11,7 +11,7 @@ answered by a pure function you write, with your state threaded through it.
 The snippet assumes `http` is declared in `package.uses`.
 
 ```ruby ignore
-import http {Request, Response, serve!}
+import http {Request, Response, Method.*, serve!}
 import std.host {Host, Ip}
 
 main! : Host -> []

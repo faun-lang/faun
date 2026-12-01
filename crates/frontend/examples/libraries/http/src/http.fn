@@ -18,10 +18,32 @@ package {}
 
 import std.host {Host, Address, TcpListener, TcpStream, Poller, Source.*, Event.*, BindError, PollError}
 
-export {Request, Response, Parsed.*, parse, encode, keeps_alive, header, serve!}
+export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, serve!}
 
 # A request: `GET /index.html`, its headers by lowercase name, its body.
-Request = {method: Str, target: Str, version: Str, headers: List((Str, Str)), body: List(U8)}
+Request = {method: Method, target: Str, version: Str, headers: List((Str, Str)), body: List(U8)}
+
+# What a request asks: the methods HTTP defines (RFC 9110, and `PATCH`
+# from RFC 5789), and any other a server may still be asked, as WebDAV's
+# `PROPFIND` is, by its name. Methods are case-sensitive, so `get` is
+# `Other("get")`.
+Method : [Get, Head, Post, Put, Delete, Patch, Options, Connect, Trace, Other(Str)].(
+  equals : (Method, Method) -> Bool
+  to_str : Method -> Str
+)
+
+# The method `name` names.
+method_named : Str -> Method
+method_named("GET") -> Get
+method_named("HEAD") -> Head
+method_named("POST") -> Post
+method_named("PUT") -> Put
+method_named("DELETE") -> Delete
+method_named("PATCH") -> Patch
+method_named("OPTIONS") -> Options
+method_named("CONNECT") -> Connect
+method_named("TRACE") -> Trace
+method_named(name) -> Other(name)
 
 # A response: its status, its headers, its body. `Content-Length` and
 # `Connection` are written by `encode`.
@@ -82,7 +104,7 @@ request_line(bytes, at, line) -> (
 
 started : (List(U8), Nat, Nat, Bool, (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]))) -> Parsed
 started(bytes, at, line, True, (Ok(method), Ok(target), Ok(version))) if version.starts_with("HTTP/1.") & !method.is_empty() ->
-  headed(bytes, at, line + 2, {method, target, version, headers: [], body: []})
+  headed(bytes, at, line + 2, {method: method_named(method), target, version, headers: [], body: []})
 started(_, _, _, _, _) -> Malformed
 
 # The headers from `from`, each `name: value` on its own line, to `at`.
@@ -201,17 +223,21 @@ reason(_) -> "Unknown"
 
 expect (
   parsed = parse("GET /a HTTP/1.1\r\nHost: x\r\nX-Two: b:c\r\n\r\nGET".to_utf8())
-  parsed == Complete({method: "GET", target: "/a", version: "HTTP/1.1", headers: [("host", "x"), ("x-two", "b:c")], body: []}, "GET".to_utf8())
+  parsed == Complete({method: Get, target: "/a", version: "HTTP/1.1", headers: [("host", "x"), ("x-two", "b:c")], body: []}, "GET".to_utf8())
 )
 expect parse("GET /a HTTP/1.1\r\nHost: x\r\n".to_utf8()) == Incomplete
 expect parse("nonsense\r\n\r\n".to_utf8()) == Malformed
 expect (
+  parsed = parse("PROPFIND /d HTTP/1.1\r\n\r\n".to_utf8())
+  parsed == Complete({method: Other("PROPFIND"), target: "/d", version: "HTTP/1.1", headers: [], body: []}, [])
+)
+expect (
   parsed = parse("POST /p HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcde".to_utf8())
-  parsed == Complete({method: "POST", target: "/p", version: "HTTP/1.1", headers: [("content-length", "3")], body: "abc".to_utf8()}, "de".to_utf8())
+  parsed == Complete({method: Post, target: "/p", version: "HTTP/1.1", headers: [("content-length", "3")], body: "abc".to_utf8()}, "de".to_utf8())
 )
 expect parse("POST /p HTTP/1.1\r\nContent-Length: 3\r\n\r\nab".to_utf8()) == Incomplete
 expect (
-  request = {method: "GET", target: "/", version: "HTTP/1.0", headers: [], body: []}
+  request = {method: Get, target: "/", version: "HTTP/1.0", headers: [], body: []}
   !keeps_alive(request)
 )
 expect encode({status: 200, headers: [("Content-Type", "text/plain")], body: "hi".to_utf8()}, True) == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi".to_utf8()

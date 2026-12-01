@@ -12,7 +12,7 @@ package {
   }
 }
 
-import http {Request, Response, serve!}
+import http {Request, Response, Method.*, serve!}
 import std.host {Host, Files, File, OpenError, Mode.*, Ip}
 
 # The site: each file's bytes and type by path, and what has been asked
@@ -72,9 +72,9 @@ respond(site, request) -> (
 )
 
 route : (Site, Request) -> Response
-route(site, {method: "GET", target: "/stats", *}) -> {status: 200, headers: [("Content-Type", "application/json")], body: stats(site).to_utf8()}
-route(site, {method: "GET", target: "/", *}) -> page(site, "/index.html")
-route(site, {method: "GET", target, *}) -> page(site, target)
+route(site, {method: Get, target: "/stats", *}) -> {status: 200, headers: [("Content-Type", "application/json")], body: stats(site).to_utf8()}
+route(site, {method: Get, target: "/", *}) -> page(site, "/index.html")
+route(site, {method: Get, target, *}) -> page(site, target)
 route(_, _) -> {status: 405, headers: [("Allow", "GET")], body: "only GET\n".to_utf8()}
 
 page : (Site, Str) -> Response
@@ -96,7 +96,7 @@ site_with_home : Site
 site_with_home = {files: Map.empty.insert("/index.html", ("text/html; charset=utf-8", "<p>hi</p>".to_utf8())), requests: 0, paths: Map.empty}
 
 get : Str -> Request
-get(target) -> {method: "GET", target, version: "HTTP/1.1", headers: [], body: []}
+get(target) -> {method: Get, target, version: "HTTP/1.1", headers: [], body: []}
 
 expect (
   (_, home) = respond(site_with_home, get("/"))
