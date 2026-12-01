@@ -105,6 +105,16 @@ pub struct Config {
     /// carry where its machine keeps one, rather than having them written
     /// here a word at a time. See [`DIGIT_RUNS`].
     pub digit_runs: bool,
+    /// Whether a heap that grows keeps a list of free blocks for each small
+    /// size: a block whose last claim goes is put on its size's, and an
+    /// allocation of that size takes it back at once rather than searching
+    /// the heap, which walks every live block between where the search
+    /// starts and the first free one large enough. Before the heap would
+    /// grow, the lists are given back to the search, which joins them as
+    /// it joins any free blocks, so they never make it grow. Faster where
+    /// a program frees and allocates as it goes, and larger by the lists'
+    /// routines.
+    pub size_classes: bool,
 }
 
 /// One inventory for helper requests, generated handles and omission tests.
@@ -818,7 +828,9 @@ pub(super) fn append(
     // What a request for no bytes is answered with. No natural is held as
     // it: nought is an immediate like every other small number.
     let empty = constant(program, config, &BigUint::default())?;
-    let (retain, release, fail) = claims(program, max);
+    let classes =
+        (config.grows && config.size_classes).then(|| SizeClasses::append(program, word, max));
+    let (retain, release, fail) = claims(program, max, classes);
     let mut library = Library {
         retain,
         release,
@@ -849,7 +861,7 @@ pub(super) fn append(
         library.insert(Helper::ToWord, lowering(program, narrow));
     }
     if arithmetic {
-        let alloc = allocation(program, config, (word, max), (empty, fail))?;
+        let alloc = allocation(program, config, (word, max), (empty, fail), classes)?;
         if needs.contains(Helper::Allocate) {
             library.insert(Helper::Allocate, alloc);
         }
@@ -1051,7 +1063,11 @@ fn unless_small(program: &mut Program, name: &str, count: FunctionId) -> Functio
     f
 }
 
-fn claims(program: &mut Program, max: u64) -> (FunctionId, FunctionId, FunctionId) {
+fn claims(
+    program: &mut Program,
+    max: u64,
+    classes: Option<SizeClasses>,
+) -> (FunctionId, FunctionId, FunctionId) {
     let exit = program.external("exit!", &[W], super::Returns::Never);
     let fail = program.declare_never("nat.fail", &[]);
     program.define(fail, |b, _| {
@@ -1060,7 +1076,7 @@ fn claims(program: &mut Program, max: u64) -> (FunctionId, FunctionId, FunctionI
     });
     let retain = declare(program, "nat.retain", &[A], &[A]);
     let release = declare(program, "nat.release", &[A], &[]);
-    counting(program, retain, release, fail, max);
+    counting(program, (retain, release, fail), max, classes);
     (retain, release, fail)
 }
 
@@ -1667,7 +1683,12 @@ fn lowering(p: &mut Program, objects: FunctionId) -> FunctionId {
     f
 }
 
-fn counting(p: &mut Program, retain: FunctionId, release: FunctionId, fail: FunctionId, max: u64) {
+fn counting(
+    p: &mut Program,
+    (retain, release, fail): (FunctionId, FunctionId, FunctionId),
+    max: u64,
+    classes: Option<SizeClasses>,
+) {
     p.define(retain, |b, args| {
         let a = args[0];
         let refs = live_count(b, a, fail);
@@ -1691,6 +1712,11 @@ fn counting(p: &mut Program, retain: FunctionId, release: FunctionId, fail: Func
         b.unless(static_, |b| {
             let one = number(b, 1);
             let next = sub(b, refs, one);
+            if let Some(classes) = classes {
+                let nil = number(b, 0);
+                let last = eq(b, next, nil);
+                b.when(last, |b| classes.put(b, a));
+            }
             b.store(Width::Word, a, Offset::Words(1), next);
         });
         b.ret(&[]);
@@ -1797,9 +1823,10 @@ fn allocation(
     config: Config,
     (word, max): (usize, u64),
     (zero, fail): (DataId, FunctionId),
+    classes: Option<SizeClasses>,
 ) -> Result<FunctionId, String> {
     if config.grows {
-        Ok(growing(program, config, (word, max), zero, fail))
+        Ok(growing(program, config, (word, max), (zero, fail), classes))
     } else {
         allocator(program, config, word, zero, fail)
     }
@@ -1837,8 +1864,8 @@ fn growing(
     p: &mut Program,
     config: Config,
     (word, max): (usize, u64),
-    zero: DataId,
-    fail: FunctionId,
+    (zero, fail): (DataId, FunctionId),
+    classes: Option<SizeClasses>,
 ) -> FunctionId {
     let padding = (word - p.globals().len() % word) % word;
     if padding != 0 {
@@ -1881,6 +1908,9 @@ fn growing(
         let unit = number(b, size64(word));
         let units = b.binary(Binary::Div, size, unit);
         let wanted = b.binary(Binary::Mul, units, unit);
+        if let Some(classes) = classes {
+            classes.take(b, (wanted, cap), claim);
+        }
         let first = b.address_of(heap);
         let kept = b.address_of(kept_at);
         // An arena named by a word, where nought is the first.
@@ -1970,6 +2000,16 @@ fn growing(
         let one = number(b, 1);
         let met = eq(b, met, one);
         b.leave_if(met, |b| b.ret(&[block]));
+        // Nothing had room. Blocks kept on the size lists go back to the
+        // search first, which looks again, joining them with what lies
+        // around them; the lists are then empty, so it looks again once.
+        if let Some(classes) = classes {
+            let given = b.call_one(classes.flush, &[]);
+            b.leave_if(given, |b| {
+                let again = b.call_one(allocate, &[cap]);
+                b.ret(&[again]);
+            });
+        }
         // Nothing had room: a new arena, at least as large as the heap.
         let total = b.load(Width::Word, kept, Offset::Words(3));
         let header_bytes = number(b, size64(start));
@@ -2067,6 +2107,138 @@ fn growing(
         b.ret(&[at]);
     });
     allocate
+}
+
+/// The size of the smallest block, in words: a header of three and a word
+/// of digits or fields.
+const SMALLEST_BLOCK: u64 = 4;
+
+/// How many sizes of block, a word apart from the smallest, keep a list of
+/// their free blocks.
+const SIZE_CLASSES: u64 = 32;
+
+/// Lists of free blocks, one for each small size, kept in the globals as
+/// the first block of each. A block on a list says where the next is in
+/// its third word, which a live block holds its length in, and holds a
+/// count of one short of an immortal's, so the heap's search, which takes
+/// only blocks counting nought, passes over it.
+#[derive(Clone, Copy)]
+struct SizeClasses {
+    heads: DataId,
+    word: usize,
+    /// The count a block on a list holds.
+    listed: u64,
+    /// Gives every listed block back to the search, and answers whether
+    /// there were any.
+    flush: FunctionId,
+}
+
+impl SizeClasses {
+    fn append(p: &mut Program, word: usize, max: u64) -> Self {
+        let padding = (word - p.globals().len() % word) % word;
+        if padding != 0 {
+            p.global(&vec![0; padding]);
+        }
+        let classes = usize::try_from(SIZE_CLASSES).expect("a few classes");
+        let heads = p.global(&vec![0; classes * word]);
+        let flush = Self::flushing(p, heads, word);
+        Self {
+            heads,
+            word,
+            listed: max - 1,
+            flush,
+        }
+    }
+
+    /// The routine giving every listed block back to the search.
+    fn flushing(p: &mut Program, heads: DataId, word: usize) -> FunctionId {
+        let flush = declare(p, "nat.flush", &[], &[W]);
+        p.define(flush, |b, _| {
+            let nil = number(b, 0);
+            let given = b.loop_(&[nil, nil], &[W], |b, state| {
+                let (class, any) = (state[0], state[1]);
+                let all = number(b, SIZE_CLASSES);
+                let done = eq(b, class, all);
+                b.leave_if(done, |b| b.break_(&[any]));
+                let slot = Self::slot(b, heads, class, word);
+                let first = b.load(Width::Word, slot, Offset::Words(0));
+                let nil = number(b, 0);
+                b.store(Width::Word, slot, Offset::Words(0), nil);
+                let any = b.loop_(&[first, any], &[W], |b, state| {
+                    let (listed, any) = (state[0], state[1]);
+                    let nil = number(b, 0);
+                    let end = eq(b, listed, nil);
+                    b.leave_if(end, |b| b.break_(&[any]));
+                    let block = b.convert(A, listed);
+                    let next = b.load(Width::Word, block, Offset::Words(2));
+                    b.store(Width::Word, block, Offset::Words(1), nil);
+                    let one = number(b, 1);
+                    b.continue_(&[next, one]);
+                })[0];
+                let one = number(b, 1);
+                let class = add(b, class, one);
+                b.continue_(&[class, any]);
+            })[0];
+            b.ret(&[given]);
+        });
+        flush
+    }
+
+    /// The word holding the first block of `class`'s list.
+    fn slot(b: &mut Builder<'_>, heads: DataId, class: ValueId, word: usize) -> ValueId {
+        let base = b.address_of(heads);
+        let bytes = number(b, size64(word));
+        let offset = b.binary(Binary::Mul, class, bytes);
+        address(b, base, offset)
+    }
+
+    /// The list a block of `size` bytes is kept on, and whether it is kept
+    /// on one: a size below the smallest wraps past the last class.
+    fn class(self, b: &mut Builder<'_>, size: ValueId) -> (ValueId, ValueId) {
+        let unit = number(b, size64(self.word));
+        let words = b.binary(Binary::Div, size, unit);
+        let smallest = number(b, SMALLEST_BLOCK);
+        let class = sub(b, words, smallest);
+        let classes = number(b, SIZE_CLASSES);
+        let kept = lt(b, class, classes);
+        (class, kept)
+    }
+
+    /// Put the block at `block`, whose last claim is going, on its size's
+    /// list, and return, where it has one.
+    fn put(self, b: &mut Builder<'_>, block: ValueId) {
+        let size = b.load(Width::Word, block, Offset::Words(0));
+        let (class, kept) = self.class(b, size);
+        b.leave_if(kept, |b| {
+            let slot = Self::slot(b, self.heads, class, self.word);
+            let first = b.load(Width::Word, slot, Offset::Words(0));
+            b.store(Width::Word, block, Offset::Words(2), first);
+            let named = b.convert(W, block);
+            b.store(Width::Word, slot, Offset::Words(0), named);
+            let listed = number(b, self.listed);
+            b.store(Width::Word, block, Offset::Words(1), listed);
+            b.ret(&[]);
+        });
+    }
+
+    /// Answer a block of `wanted` bytes from its size's list, claimed for
+    /// `cap` bytes, where the list has one.
+    fn take(self, b: &mut Builder<'_>, (wanted, cap): (ValueId, ValueId), claim: FunctionId) {
+        let (class, kept) = self.class(b, wanted);
+        b.when(kept, |b| {
+            let slot = Self::slot(b, self.heads, class, self.word);
+            let first = b.load(Width::Word, slot, Offset::Words(0));
+            let nil = number(b, 0);
+            let any = lt(b, nil, first);
+            b.leave_if(any, |b| {
+                let block = b.convert(A, first);
+                let next = b.load(Width::Word, block, Offset::Words(2));
+                b.store(Width::Word, slot, Offset::Words(0), next);
+                b.call(claim, &[block, wanted, cap]);
+                b.ret(&[block]);
+            });
+        });
+    }
 }
 
 fn coalescing(p: &mut Program) -> FunctionId {
