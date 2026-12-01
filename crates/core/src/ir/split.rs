@@ -670,6 +670,12 @@ impl Split {
                 )
                 .to_vec()
             }
+            Op::BufferMove { operands, shape } => {
+                let (split, _) = split(b, shape)?;
+                let o = rebuild.args(operands);
+                b.buffer_move((o[0], o[1], o[2]), (o[3], o[4], o[5]), split)
+                    .to_vec()
+            }
             Op::BufferEmpty { shape } => {
                 let (split, _) = split(b, shape)?;
                 vec![b.buffer_empty(split)]

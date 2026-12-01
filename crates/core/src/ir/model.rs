@@ -270,6 +270,18 @@ pub enum Op {
         operands: Range,
         shape: ShapeId,
     },
+    /// The sequence `operands` begins with -- a buffer, a start and a
+    /// length -- with the `count` elements from index `from` written over
+    /// those from index `to`, which is no later than `from`: the operands
+    /// after the sequence are `from`, `count` and `to`, each range below the
+    /// length. Answers a buffer and where in it the sequence starts. Takes a
+    /// claim to the buffer, so one nothing else holds is written where it
+    /// lies, and a shared one is copied first. Its elements hold no claims,
+    /// so an element written over gives up nothing.
+    BufferMove {
+        operands: Range,
+        shape: ShapeId,
+    },
     /// The sequence of the elements of one, last first, followed by those of
     /// another: `operands` are the other's buffer, start and length, then the
     /// one's. Answers a buffer and where in it the joined sequence starts.

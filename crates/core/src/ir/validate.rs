@@ -237,6 +237,7 @@ impl References<'_> {
             Op::BufferPush { operands, shape }
             | Op::BufferAppend { operands, shape }
             | Op::BufferReplace { operands, shape }
+            | Op::BufferMove { operands, shape }
             | Op::BufferPrepend { operands, shape }
             | Op::BufferExtend { operands, shape } => {
                 reference(&p.shapes, shape, "shape")?;
@@ -522,6 +523,17 @@ impl Checker<'_> {
                 self.sequence(*sequence)?;
                 self.length(*index)?;
                 self.shaped(fields, shape)?;
+                self.results(results, &[Class::Buffer, Class::Word])?;
+            }
+            Op::BufferMove { operands, .. } => {
+                let operands = self.program.values(operands);
+                let Ok(moved) = <[ValueId; 6]>::try_from(operands) else {
+                    return Err("a move names a sequence and three counts".into());
+                };
+                self.sequence([moved[0], moved[1], moved[2]])?;
+                for count in &moved[3..] {
+                    self.length(*count)?;
+                }
                 self.results(results, &[Class::Buffer, Class::Word])?;
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {

@@ -312,7 +312,9 @@ fn growths(source: &Program, joins: bool) -> std::collections::BTreeSet<(Growth,
         Op::BufferAppend { shape, .. } | Op::BufferExtend { shape, .. } => {
             Some((Growth::Extend, shape))
         }
-        Op::BufferReplace { shape, .. } => Some((Growth::Replace, shape)),
+        Op::BufferReplace { shape, .. } | Op::BufferMove { shape, .. } => {
+            Some((Growth::Replace, shape))
+        }
         _ => None,
     })
 }
@@ -386,6 +388,7 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
         | Op::BufferPrepend { shape, .. }
         | Op::BufferExtend { shape, .. }
         | Op::BufferReplace { shape, .. }
+        | Op::BufferMove { shape, .. }
         | Op::BufferRoom { shape, .. } => Some(shape),
         _ => None,
     });
@@ -1163,6 +1166,23 @@ impl Pass<'_> {
                 let unique = self.unique.replaced.contains(&results[0]);
                 return self
                     .replace(b, (buffer, start, len), (index, unique), shape, &claimed)
+                    .to_vec();
+            }
+            Op::BufferMove { operands, shape } => {
+                let operands = self.source.values(operands);
+                let buffer = v(operands[0]);
+                let [start, len, from, count, to] =
+                    [1, 2, 3, 4, 5].map(|at| word(b, v(operands[at])));
+                return self
+                    .sequences
+                    .as_ref()
+                    .expect("buffer helpers were requested")
+                    .move_within(
+                        b,
+                        self.shapes.packed(shape),
+                        (buffer, start, len),
+                        (from, count, to),
+                    )
                     .to_vec();
             }
             Op::BufferPrepend { operands, shape } => {

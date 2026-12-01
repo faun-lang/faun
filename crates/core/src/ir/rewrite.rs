@@ -320,6 +320,15 @@ impl<'a> Rebuild<'a> {
                 b.buffer_append((sequence[0], sequence[1], sequence[2]), shape, fields)
                     .to_vec()
             }
+            Op::BufferMove { operands, shape } => {
+                let operands = self.args(operands);
+                b.buffer_move(
+                    (operands[0], operands[1], operands[2]),
+                    (operands[3], operands[4], operands[5]),
+                    shape,
+                )
+                .to_vec()
+            }
             Op::BufferReplace { operands, shape } => {
                 let operands = self.args(operands);
                 let (sequence, fields) = operands.split_at(4);

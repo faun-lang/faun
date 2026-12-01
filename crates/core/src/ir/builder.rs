@@ -188,6 +188,19 @@ impl Builder<'_> {
         self.two(Op::BufferReplace { operands, shape })
     }
 
+    /// The sequence `(buffer, start, len)`, its elements of `shape`, with
+    /// the `count` elements from `from` written over those from `to`, no
+    /// later than `from`: the buffer and start of the sequence written.
+    pub fn buffer_move(
+        &mut self,
+        (buffer, start, len): (ValueId, ValueId, ValueId),
+        (from, count, to): (ValueId, ValueId, ValueId),
+        shape: ShapeId,
+    ) -> [ValueId; 2] {
+        let operands = self.program.hold(&[buffer, start, len, from, count, to]);
+        self.two(Op::BufferMove { operands, shape })
+    }
+
     /// Put the elements of the sequence `from`, last first, before the
     /// sequence `onto`, each a buffer, a start and a length, their elements
     /// of `shape`: the buffer and start of the joined one.

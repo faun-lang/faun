@@ -68,6 +68,7 @@ mod common;
 mod digits;
 pub mod evaluate;
 mod fit;
+mod fronts;
 mod high_products;
 mod hoist;
 mod layout;

@@ -95,6 +95,8 @@ pub(super) struct Library {
     pub release: FunctionId,
     routines: BTreeMap<(Growth, Key), FunctionId>,
     copies: Option<Copies>,
+    /// `seq.move(source, dest, bytes)`, front to back.
+    moving: FunctionId,
     word_bits: u16,
 }
 
@@ -595,6 +597,28 @@ impl Library {
     }
 
     /// Where element `index` of `buffer` begins, its stride known.
+    /// The sequence `(buffer, start, len)`, whose elements hold no claims,
+    /// with the `count` elements from `from` written over those from `to`,
+    /// no later: front to back, each read before anything is written over
+    /// it. The buffer, made one nothing else holds, and where it starts.
+    pub(super) fn move_within(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        sequence: (ValueId, ValueId, ValueId),
+        (from, count, to): (ValueId, ValueId, ValueId),
+    ) -> [ValueId; 2] {
+        let [owned, front] = self.own(b, element, sequence);
+        let read = b.binary(Binary::Add, front, from);
+        let read = self.element(b, owned, element.size, read);
+        let written = b.binary(Binary::Add, front, to);
+        let written = self.element(b, owned, element.size, written);
+        let stride = number(b, element.size);
+        let bytes = b.binary(Binary::Mul, count, stride);
+        b.call(self.moving, &[read, written, bytes]);
+        [owned, front]
+    }
+
     pub(super) fn element(
         &self,
         b: &mut Builder<'_>,
@@ -716,6 +740,7 @@ pub(super) fn append(
         release,
         routines,
         copies,
+        moving: runtime.moving,
         word_bits,
     };
     define_joins(program, &mut library, &joins);

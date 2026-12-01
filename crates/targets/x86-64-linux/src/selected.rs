@@ -1882,6 +1882,7 @@ impl Selector<'_> {
                 | SourceOp::BufferPush { .. }
                 | SourceOp::BufferAppend { .. }
                 | SourceOp::BufferReplace { .. }
+                | SourceOp::BufferMove { .. }
                 | SourceOp::BufferPrepend { .. }
                 | SourceOp::BufferExtend { .. }
                 | SourceOp::BufferRoom { .. }
