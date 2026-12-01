@@ -134,10 +134,10 @@ pub(crate) fn encode(program: &Allocated) -> Code {
             } => asm.float(float, dst, left, right),
             Inst::Divide(width) => asm.divide(width),
             Inst::MultiplyWide => asm.multiply_wide(),
-            Inst::Decrement { dst } => {
+            Inst::Increment { dst } => {
                 asm.step();
                 asm.rex(true, None, dst);
-                asm.emit(&[0xFF, 0xC8 | dst.low()]);
+                asm.emit(&[0xFF, 0xC0 | dst.low()]);
             }
             Inst::Syscall => asm.fixed(&[0x0F, 0x05]),
             Inst::Halt => asm.fixed(&[0xF4]),

@@ -347,9 +347,9 @@ pub(crate) enum Inst {
         plus: i32,
     },
     Divide(RegisterWidth),
-    /// `dec`: one taken from a word, setting every flag but the carry, so a
-    /// loop counts down without losing what its digits carry.
-    Decrement {
+    /// `inc`: one added to a word, setting every flag but the carry, so a
+    /// loop counts without losing what its digits carry.
+    Increment {
         dst: Reg,
     },
     /// The product of `rax` and `rcx`, its high word in `rdx` and its low
@@ -496,7 +496,7 @@ impl Inst {
             }
             Self::XorSelf { dst }
             | Self::Pop { dst }
-            | Self::Decrement { dst }
+            | Self::Increment { dst }
             | Self::MoveImmediate32 { dst, .. }
             | Self::MoveSignExtendedImmediate32 { dst, .. }
             | Self::MoveImmediate64 { dst, .. }
@@ -859,8 +859,8 @@ impl AllocatedBuilder {
         self.push(Inst::Divide(width));
     }
 
-    pub(crate) fn decrement(&mut self, dst: Reg) {
-        self.push(Inst::Decrement { dst });
+    pub(crate) fn increment(&mut self, dst: Reg) {
+        self.push(Inst::Increment { dst });
     }
 
     pub(crate) fn multiply_wide(&mut self) {
