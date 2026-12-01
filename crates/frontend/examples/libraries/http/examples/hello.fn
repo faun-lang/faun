@@ -9,7 +9,7 @@ package {
   }
 }
 
-import http {Request, Response, serve!}
+import http {Request, Response, Method.*, serve!}
 import std.host {Host, Ip}
 
 main! : Host -> []
@@ -31,6 +31,6 @@ hello : ({}, Request) -> ({}, Response)
 hello(state, _) -> (state, {status: 200, headers: [("Content-Type", "text/plain")], body: "Hello, world!".to_utf8()})
 
 expect (
-  (_, response) = hello({}, {method: "GET", target: "/", version: "HTTP/1.1", headers: [], body: []})
+  (_, response) = hello({}, {method: Get, target: "/", version: "HTTP/1.1", headers: [], body: []})
   response.body == "Hello, world!".to_utf8()
 )
