@@ -825,9 +825,18 @@ impl RawEncoder {
             Ok(small) => (0b01, vec![small.cast_unsigned()]),
             Err(_) => (0b10, plus.to_le_bytes().to_vec()),
         };
-        let index_low = index.map_or(0b100, Reg::low);
-        let sib = (index_low << 3) | base.low();
-        self.emit(&[0x8D, (mode << 6) | (dst.low() << 3) | 0b100, sib]);
+        match index {
+            // A base alone names itself in the ModRM byte, except `rsp` or
+            // `r12`, whose number there says a SIB byte follows.
+            None if base.low() != 0b100 => {
+                self.emit(&[0x8D, (mode << 6) | (dst.low() << 3) | base.low()]);
+            }
+            _ => {
+                let index_low = index.map_or(0b100, Reg::low);
+                let sib = (index_low << 3) | base.low();
+                self.emit(&[0x8D, (mode << 6) | (dst.low() << 3) | 0b100, sib]);
+            }
+        }
         self.emit(&displacement);
     }
 
@@ -1090,6 +1099,21 @@ mod tests {
         let mut instructions = AllocatedBuilder::default();
         build(&mut instructions);
         encode(&instructions.finish().unwrap()).bytes
+    }
+
+    /// A sum of a base and a number takes no SIB byte but where the base is
+    /// `rsp` or `r12`: `lea 0x1(%rdx),%rcx`, `lea 0x0(%r13),%rax`, `lea
+    /// 0x8(%r12),%rax` and `lea 0x100(%rsp),%rdi`.
+    #[test]
+    fn a_base_and_a_number_add_without_a_sib_byte_where_they_can() {
+        let add = |dst, base, plus| encoded(|a| a.add3(dst, base, None, plus));
+        assert_eq!(add(Reg::Rcx, Reg::Rdx, 1), [0x48, 0x8D, 0x4A, 0x01]);
+        assert_eq!(add(Reg::Rax, Reg::R13, 0), [0x49, 0x8D, 0x45, 0x00]);
+        assert_eq!(add(Reg::Rax, Reg::R12, 8), [0x49, 0x8D, 0x44, 0x24, 0x08]);
+        assert_eq!(
+            add(Reg::Rdi, Reg::Rsp, 0x100),
+            [0x48, 0x8D, 0xBC, 0x24, 0x00, 0x01, 0x00, 0x00]
+        );
     }
 
     /// A load adding its index: `movzbq 0x38(%rax,%r10,1),%rax`, `mov
