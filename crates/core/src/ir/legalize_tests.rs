@@ -682,3 +682,48 @@ fn a_front_of_words_turned_round_before_its_rest_held_twice_is_copied_where_it_i
     }
     no_live_objects(&legalized, &evaluation, config);
 }
+
+/// Words moved towards the front of a list nothing else holds are copied
+/// where the move is, front to back, each read before it is written over,
+/// with no routine called; a build favouring size calls the routine.
+#[test]
+fn words_moved_within_a_list_are_copied_where_they_are_moved() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.buffer_empty(word);
+        let mut list = (empty, zero, zero);
+        for (value, len) in [(4, 1), (3, 2), (2, 3), (1, 4)] {
+            let value = b.constant(Class::Word, value);
+            let [buffer, start] = b.buffer_push(list, word, &[value]);
+            list = (buffer, start, b.constant(Class::Word, len));
+        }
+        let (one, three) = (b.constant(Class::Word, 1), b.constant(Class::Word, 3));
+        let moved = b.buffer_move(list, (one, three, zero), word);
+        let mut answer = zero;
+        for at in 0..4 {
+            let at = b.constant(Class::Word, at);
+            let at = b.binary(Binary::Add, moved[1], at);
+            let element = b.buffer_field((Class::Word, word), [moved[0], at].into(), 0);
+            let ten = b.constant(Class::Word, 10);
+            answer = b.binary(Binary::Mul, answer, ten);
+            answer = b.binary(Binary::Add, answer, element);
+        }
+        b.ret(&[answer]);
+    });
+    let mut moves = Vec::new();
+    for inline_small in [true, false] {
+        let config = Config {
+            inline_small,
+            ..fixed_heap(64, 4096)
+        };
+        let legalized = legalize(&source, config).unwrap();
+        let evaluation = run(&legalized, main, &[], 64);
+        let returned = evaluation.returned();
+        assert_eq!(returned, Some(&[BigUint::from(2344u16)][..]));
+        no_live_objects(&legalized, &evaluation, config);
+        moves.push(calls_to(&legalized, &evaluation, "seq.move"));
+    }
+    assert_eq!(moves[0] + 1, moves[1]);
+}
