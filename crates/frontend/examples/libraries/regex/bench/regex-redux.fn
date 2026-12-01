@@ -1,0 +1,63 @@
+# Regex-redux, after the benchmarks-game program of the same name: read a
+# FASTA file, as `fasta` writes it, strip its headers and line breaks with
+# one pattern, count nine variants of an eight-base run, each with its
+# reverse complement, then rewrite the IUB codes with five patterns in
+# turn. Print each variant's count, then the input's length, the stripped
+# sequence's and the rewritten one's.
+#
+#     faun run regex-redux.fn < fasta-output.txt
+
+package {
+  uses: {
+    regex: "../src/regex"
+  }
+}
+
+import regex {Regex}
+
+variants : List(Str)
+variants = [
+  "agggtaaa|tttaccct",
+  "[cgt]gggtaaa|tttaccc[acg]",
+  "a[act]ggtaaa|tttacc[agt]t",
+  "ag[act]gtaaa|tttac[agt]ct",
+  "agg[act]taaa|ttta[agt]cct",
+  "aggg[acg]aaa|ttt[cgt]ccct",
+  "agggt[cgt]aa|tt[acg]accct",
+  "agggta[cgt]a|t[acg]taccct",
+  "agggtaa[cgt]|[acg]ttaccct",
+]
+
+substitutions : List((Str, Str))
+substitutions = [
+  ("tHa[Nt]", "<4>"),
+  ("aND|caN|Ha[DS]|WaS", "<3>"),
+  ("a[NSt]|BY", "<2>"),
+  ("<[^>]*>", "|"),
+  ("\\|[^|][^|]*\\|", "-"),
+]
+
+# Each count, a line a variant, then the three lengths.
+app : {stdin: List(U8), *} -> Str
+app(input) -> redux(input.stdin) is (
+  Ok(text) then text
+  Err(problem) then "error: ${problem}"
+)
+
+redux : List(U8) -> Result(Str, _)
+redux(stdin) -> (
+  read = stdin.len()
+  sequence = Regex.compile(">.*\n|\n")?.replace_all_in(stdin, [])
+  stripped = sequence.len()
+  counts = variants.try_map(|pattern| Regex.compile(pattern).map_ok(|regex| "${pattern} ${regex.count_in(sequence)}"))?
+  rewritten = substitutions.try_fold(sequence, |text, (pattern, with)| Regex.compile(pattern).map_ok(|regex| regex.replace_all_in(text, with.to_utf8())))?
+  Ok(counts.append("").append("${read}").append("${stripped}").append("${rewritten.len()}").join("\n"))
+)
+
+# Two of each variant's runs, then every substitution: `tHaN` and `tHat`
+# become `<4>`, `aND` and `caN` `<3>`, `BY` `<2>`, and so on until each
+# `|...|` is a `-`.
+expect app({stdin: ">ONE x\nagggtaaatHaN\ntttacccttHat\n>TWO\naNDcaNBY<xx>\n".to_utf8()}).split("\n").drop(9) == ["", "51", "35", "15"]
+expect app({stdin: ">ONE x\nagggtaaatHaN\ntttacccttHat\n".to_utf8()}).starts_with("agggtaaa|tttaccct 2\n")
+
+main!(host) -> host.run_stdin!(app)

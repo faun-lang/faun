@@ -40,6 +40,9 @@ assume the dependency is already named in `package.uses`. See
   from a list or shuffle it with PCG32.
 - [rational](rational/README.md): Work with exact fractions using
   arbitrary-width numerators and denominators.
+- [regex](regex/README.md): Match, find, count, replace and split by
+  regular expressions in linear time, by derivatives and a lazy DFA, with
+  intersection and complement.
 - [roman](roman/README.md): Read and write canonical Roman numerals from 1
   through 3,999.
 - [select](select/README.md): Find ranked elements without sorting the whole
