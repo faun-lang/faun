@@ -1353,23 +1353,35 @@ impl<'a> Lowering<'a> {
                 }
             }
             // A second operand is an index the address is the sum of.
-            (Opcode::Load, Immediate::Memory { width, offset })
-                if self.selected.operands[inst.operands.range()].len() == 2 =>
-            {
+            (
+                Opcode::Load,
+                Immediate::Memory {
+                    width,
+                    offset,
+                    scale,
+                },
+            ) if self.selected.operands[inst.operands.range()].len() == 2 => {
                 self.asm.load_indexed(
                     memory_width(width),
                     result()?,
-                    (reg(0)?, reg(1)?),
+                    (reg(0)?, reg(1)?, scale),
                     displacement(offset)?,
                 );
             }
-            (Opcode::Load, Immediate::Memory { width, offset }) => self.asm.load(
+            (Opcode::Load, Immediate::Memory { width, offset, .. }) => self.asm.load(
                 memory_width(width),
                 result()?,
                 reg(0)?,
                 displacement(offset)?,
             ),
-            (Opcode::Store, Immediate::Memory { width, offset }) => {
+            (
+                Opcode::Store,
+                Immediate::Memory {
+                    width,
+                    offset,
+                    scale,
+                },
+            ) => {
                 // A third operand is an index the address is the sum of.
                 let operands = &self.selected.operands[inst.operands.range()];
                 let index = if operands.len() == 3 {
@@ -1380,7 +1392,7 @@ impl<'a> Lowering<'a> {
                 self.emit_store(
                     memory_width(width),
                     (operands[1], reg(1)?),
-                    (reg(0)?, index),
+                    (reg(0)?, index, scale),
                     displacement(offset)?,
                 );
             }
@@ -1686,19 +1698,19 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// `[base + index + displacement] = value`, the number itself where
-    /// `value` is one only this store reads, just written to `src`.
+    /// `[base + index * 2^scale + displacement] = value`, the number itself
+    /// where `value` is one only this store reads, just written to `src`.
     fn emit_store(
         &mut self,
         width: MemoryWidth,
         (value, src): (VReg, Reg),
-        (base, index): (Reg, Option<Reg>),
+        (base, index, scale): (Reg, Option<Reg>, u8),
         displacement: i32,
     ) {
         if self.is_unique_constant(value)
             && self
                 .asm
-                .fold_store_immediate(width, src, (base, index), displacement)
+                .fold_store_immediate(width, src, (base, index, scale), displacement)
         {
             self.forget(src);
             return;
@@ -1706,7 +1718,7 @@ impl<'a> Lowering<'a> {
         match index {
             Some(index) => self
                 .asm
-                .store_indexed(width, src, (base, index), displacement),
+                .store_indexed(width, src, (base, index, scale), displacement),
             None => self.asm.store(width, src, base, displacement),
         }
     }

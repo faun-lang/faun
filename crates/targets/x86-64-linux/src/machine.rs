@@ -232,13 +232,15 @@ pub(crate) enum Inst {
         base: Reg,
         displacement: i32,
     },
-    /// `dst = [base + index + displacement]`: a load whose address is a
-    /// sum, worked out by the load itself.
+    /// `dst = [base + index * 2^scale + displacement]`: a load whose
+    /// address is a sum, worked out by the load itself.
     LoadIndexed {
         width: MemoryWidth,
         dst: Reg,
         base: Reg,
         index: Reg,
+        /// How far the index is shifted up, nought to three.
+        scale: u8,
         displacement: i32,
     },
     Store {
@@ -247,22 +249,24 @@ pub(crate) enum Inst {
         base: Reg,
         displacement: i32,
     },
-    /// `[base + index + displacement] = src`: the mirror of
+    /// `[base + index * 2^scale + displacement] = src`: the mirror of
     /// [`Self::LoadIndexed`].
     StoreIndexed {
         width: MemoryWidth,
         src: Reg,
         base: Reg,
         index: Reg,
+        scale: u8,
         displacement: i32,
     },
-    /// `[base + index + displacement] = immediate`, with or without an
-    /// index: a number stored with no register to hold it, sign-extended
-    /// to a word where a word is stored.
+    /// `[base + index * 2^scale + displacement] = immediate`, with or
+    /// without an index: a number stored with no register to hold it,
+    /// sign-extended to a word where a word is stored.
     StoreImmediate {
         width: MemoryWidth,
         base: Reg,
         index: Option<Reg>,
+        scale: u8,
         displacement: i32,
         immediate: i32,
     },
@@ -689,7 +693,7 @@ impl AllocatedBuilder {
         &mut self,
         width: MemoryWidth,
         dst: Reg,
-        (base, index): (Reg, Reg),
+        (base, index, scale): (Reg, Reg, u8),
         displacement: i32,
     ) {
         self.push(Inst::LoadIndexed {
@@ -697,6 +701,7 @@ impl AllocatedBuilder {
             dst,
             base,
             index,
+            scale,
             displacement,
         });
     }
@@ -714,7 +719,7 @@ impl AllocatedBuilder {
         &mut self,
         width: MemoryWidth,
         src: Reg,
-        (base, index): (Reg, Reg),
+        (base, index, scale): (Reg, Reg, u8),
         displacement: i32,
     ) {
         self.push(Inst::StoreIndexed {
@@ -722,6 +727,7 @@ impl AllocatedBuilder {
             src,
             base,
             index,
+            scale,
             displacement,
         });
     }
@@ -731,7 +737,7 @@ impl AllocatedBuilder {
     pub(crate) fn store_immediate(
         &mut self,
         width: MemoryWidth,
-        (base, index): (Reg, Option<Reg>),
+        (base, index, scale): (Reg, Option<Reg>, u8),
         displacement: i32,
         immediate: i32,
     ) {
@@ -739,6 +745,7 @@ impl AllocatedBuilder {
             width,
             base,
             index,
+            scale,
             displacement,
             immediate,
         });
@@ -1084,7 +1091,7 @@ impl AllocatedBuilder {
         &mut self,
         width: MemoryWidth,
         src: Reg,
-        (base, index): (Reg, Option<Reg>),
+        (base, index, scale): (Reg, Option<Reg>, u8),
         displacement: i32,
     ) -> bool {
         let len = self.code.insts().len();
@@ -1109,6 +1116,7 @@ impl AllocatedBuilder {
             width,
             base,
             index,
+            scale,
             displacement,
             immediate,
         });
