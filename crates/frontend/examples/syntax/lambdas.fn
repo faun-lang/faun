@@ -24,3 +24,25 @@ double(n) -> n * 2
 
 expect [1, 2].map(double) == [2, 4]
 expect [1, 2].map(Ok).map(|r| r.ok_or(0)) == [1, 2]
+
+# A section, `.member`, is a lambda of one parameter it does not write:
+# the member is read from the argument handed, and the section goes on as
+# far as the argument does. `.cost` is `|x| x.cost`.
+Gear = {cost: Nat, damage: Nat}
+
+gear : List(Gear)
+gear = [{cost: 8, damage: 4}, {cost: 74, damage: 8}, {cost: 10, damage: 5}]
+
+expect gear.map(.cost) == [8, 74, 10]
+expect gear.filter(.damage >= 5).map(.cost) == [74, 10]
+expect gear.sort_on(.cost).map(.damage) == [4, 5, 8]
+expect [[1, 2], [3]].map(.len()) == [2, 1]
+expect ["4", "x"].map(.trim().is_empty()) == [False, False]
+
+# A section within a section's arguments is its own, reading the
+# argument handed to it.
+expect [[1, 2], [3]].map(.map(.add(1))) == [[2, 3], [4]]
+
+# A section reads its argument once. Where the argument is read again,
+# or stands anywhere but first, write the lambda.
+expect [3, 8].filter(|n| n > 2 & n < 5) == [3]

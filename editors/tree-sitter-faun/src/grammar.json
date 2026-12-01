@@ -2013,7 +2013,45 @@
         },
         {
           "type": "SYMBOL",
+          "name": "section_receiver"
+        },
+        {
+          "type": "SYMBOL",
           "name": "_primary"
+        }
+      ]
+    },
+    "section_receiver": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "."
+        },
+        {
+          "type": "FIELD",
+          "name": "field",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "effect_identifier"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "type_identifier"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "number"
+              }
+            ]
+          }
         }
       ]
     },

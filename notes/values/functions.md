@@ -76,6 +76,33 @@ A lambda handed to a pure
 definition is pure: `names.map(|name| host.println!(name))` is refused, as
 `map` calls no effect ([effects](../forms/effects.md)).
 
+## Sections
+
+A section is `.member…` written as a call's argument: a lambda of one
+parameter it does not write, the member read from the argument it is
+handed. It goes on as far as the argument does, through further members,
+calls, `?` and operators, so `.cost` is `|x| x.cost` and `.damage >= 4` is
+`|x| x.damage >= 4`:
+
+```ruby
+gear = [{cost: 8, damage: 4}, {cost: 74, damage: 8}, {cost: 10, damage: 5}]
+
+expect gear.filter(.damage >= 5).map(.cost) == [74, 10]
+expect [[1, 2], [3]].map(.map(.add(1))) == [[2, 3], [4]]
+```
+
+A section in a section's arguments is its own, reading the argument handed
+to it. A section reads its argument once and first. Where the argument is
+read again, `|n| n > 2 & n < 5`, or anywhere but first, `|x| f(x)`, the
+lambda is written, and a second `.` in one argument is refused with the
+lambda to write. A section names a field or a method, never a tuple's
+position: `.0` is refused as `pair.0` is ([tuples](tuples.md)). Being a
+lambda, a section is pure, and its `?` answers it.
+
+The parser makes a section the lambda it stands for, its parameter named by
+its own dot, which no written name can be, so nothing after parsing knows
+sections exist.
+
 ## Callbacks
 
 A parameter may have a function type, and a call passes a named function, a
@@ -280,6 +307,25 @@ the change was small enough to make whole. Working values out once at load
 was also weighed: it means nothing different in a pure language, and a
 compile-time constant is already folded.
 
+### Why have sections when a lambda says the same?
+
+A fifth of the corpus's one-parameter lambdas only read a member of their
+parameter, and a tenth are a bare field or a method of no arguments, `|gear|
+gear.cost`, where the name says nothing the member does not. A section
+drops the name and keeps the member.
+
+Ori had sections and removed them once lambdas came back, as a second
+spelling that carried three rules of its own: a bare member took its arity
+from the slot it filled, so `.mul` could be a function of two; a call's
+written arguments could be filled from outside them, so `.equals()`
+consumed an argument its parentheses never showed; and inference had forms
+for sections it had to materialise. Faun's takes none of them. A section is
+always one parameter, its written arguments are all it is handed, and it is
+a lambda before anything reads it, so the cost is the parser's alone. It
+reads only where an argument begins, and its dot touches its member, so a
+leading `.` that goes on with a method chain on the line before is never
+read as one.
+
 ### Why may a lambda not assign the names around it?
 
 A lambda is called by the definition it is handed to, as many times as that
@@ -300,6 +346,9 @@ instead, and the code around it assigns:
 - **2026-11-10:** loops were removed ([iteration](../iteration.md)), and
   with them the refusal of `continue` and `break` in a lambda written
   inside a loop's body.
+- **2026-12-01:** sections, `.member…` as a lambda of one parameter,
+  prototyped, and the corpus's 87 lambdas of that shape on one line written
+  as sections.
 
 ## Related
 

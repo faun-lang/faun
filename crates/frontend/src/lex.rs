@@ -125,7 +125,7 @@ pub enum Kind {
 impl Kind {
     /// Whether a line can end with this token: it ends a name, a literal, a
     /// bracket, a `?`, or a leave that takes no value.
-    const fn ends_line(self) -> bool {
+    pub(crate) const fn ends_line(self) -> bool {
         matches!(
             self,
             Self::Ident
@@ -366,6 +366,17 @@ impl Lexer<'_> {
         let (before, after) = (self.space_before, self.space_after());
         match kind {
             Kind::LParen if operand && !before => Kind::CallParen,
+            // A section's dot begins an argument, after the call's `(` or a
+            // `,`, touching the member it reads from the argument.
+            Kind::Dot
+                if !after
+                    && self
+                        .out
+                        .last()
+                        .is_some_and(|last| matches!(last.kind, Kind::CallParen | Kind::Comma)) =>
+            {
+                Kind::Dot
+            }
             Kind::Dot if before && !self.newline_before || after => Kind::Detached,
             Kind::DotDot if before || after => Kind::Detached,
             Kind::DotStar | Kind::Question if before => Kind::Detached,
@@ -682,6 +693,16 @@ mod tests {
         assert_eq!(kinds("f(a, b)")[3], Kind::Comma);
         assert_eq!(kinds("x .y")[1], Kind::Detached);
         assert_eq!(kinds("x\n  .y")[1], Kind::Dot);
+    }
+
+    #[test]
+    fn a_section_s_dot_begins_an_argument_and_touches_its_member() {
+        assert_eq!(kinds("f(.y)")[2], Kind::Dot);
+        assert_eq!(kinds("f(a, .y)")[4], Kind::Dot);
+        assert_eq!(kinds("f(a,\n  .y)")[4], Kind::Dot);
+        assert_eq!(kinds("f(. y)")[2], Kind::Detached);
+        assert_eq!(kinds("x = .y")[2], Kind::Detached);
+        assert_eq!(kinds("f(a | .y)")[4], Kind::Detached);
     }
 
     #[test]

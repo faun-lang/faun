@@ -360,7 +360,18 @@ module.exports = grammar({
       $.call_expression,
       $.field_expression,
       $.try_expression,
+      $.section_receiver,
       $._primary,
+    ),
+
+    // `.cost` beginning an argument, `.cost >= 4`: a section, a lambda of
+    // one parameter it does not write, its first member read from that
+    // parameter, as far as the argument goes. The compiler refuses one
+    // anywhere else, and a tuple's position, `.0`, read here so the
+    // refusal can say what to write.
+    section_receiver: $ => seq(
+      '.',
+      field('field', choice($.identifier, $.effect_identifier, $.type_identifier, $.number)),
     ),
 
     call_expression: $ => seq(
