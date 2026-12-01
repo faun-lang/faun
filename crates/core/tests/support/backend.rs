@@ -159,7 +159,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("hello world", [179, 61, 141]),
     ("a call", [141, 78, 113]),
     ("recursion", [305, 263, 141]),
-    ("values across a call", [245, 390, 168]),
+    ("values across a call", [240, 390, 168]),
     ("a global", [224, 142, 148]),
     ("a computed length", [211, 226, 168]),
     ("eight bits", [133, 49, 104]),
@@ -180,9 +180,9 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("hello", [227, 204, 254]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
-    ("runtime Mul", [165, 209, 142]),
-    ("runtime Div", [197, 247, 150]),
-    ("runtime Mod", [195, 245, 148]),
+    ("runtime Mul", [164, 209, 142]),
+    ("runtime Div", [196, 247, 150]),
+    ("runtime Mod", [194, 245, 148]),
 ];
 
 /// The `crates` directory, found from whichever crate includes this file:

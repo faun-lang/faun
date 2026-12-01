@@ -72,6 +72,77 @@ impl Selector<'_> {
             self.blocks[block].instructions = instructions;
         }
         self.drop_unread(&written);
+        self.sink_lone();
+    }
+
+    /// Move each constant one reader alone reads, in the same block, to
+    /// just before that reader: where a target takes it into the reader's
+    /// instruction, it finds it there to take back.
+    fn sink_lone(&mut self) {
+        let reads = self.reads();
+        for at in 0..self.blocks.len() {
+            self.sink_in(BlockId::at(at), &reads);
+        }
+    }
+
+    /// How many times each value is read, by instructions and ways out.
+    fn reads(&self) -> Vec<usize> {
+        let mut reads = vec![0usize; self.widths.len()];
+        for block in &self.blocks {
+            for &inst in &block.instructions {
+                for &operand in &self.operands[self.instructions[inst].operands.range()] {
+                    reads[operand.index()] += 1;
+                }
+            }
+            if let Some(Terminator::Branch { condition, .. }) = block.terminator {
+                reads[condition.index()] += 1;
+            }
+            for range in reads_of(block.terminator) {
+                for &value in &self.operands[range.range()] {
+                    reads[value.index()] += 1;
+                }
+            }
+        }
+        reads
+    }
+
+    /// [`Self::sink_lone`] in `block`. Only a constant a reader in the
+    /// block reads moves: one read by the block's way out stays.
+    fn sink_in(&mut self, block: BlockId, reads: &[usize]) {
+        let held = self.blocks[block].instructions.clone();
+        let read_here: HashMap<VReg, InstId> = held
+            .iter()
+            .filter_map(|&inst| {
+                let written = self.instructions[inst];
+                let result = written.result?;
+                (written.opcode == Opcode::Constant
+                    && matches!(written.immediate, Immediate::Integer(_))
+                    && reads[result.index()] == 1)
+                    .then_some((result, inst))
+            })
+            .filter(|(value, _)| {
+                held.iter().any(|&inst| {
+                    self.operands[self.instructions[inst].operands.range()].contains(value)
+                })
+            })
+            .collect();
+        if read_here.is_empty() {
+            return;
+        }
+        let moved: Vec<InstId> = read_here.values().copied().collect();
+        let mut instructions = Vec::with_capacity(held.len());
+        for inst in held {
+            if moved.contains(&inst) {
+                continue;
+            }
+            let writes: Vec<InstId> = self.operands[self.instructions[inst].operands.range()]
+                .iter()
+                .filter_map(|operand| read_here.get(operand).copied())
+                .collect();
+            self.place(&mut instructions, writes);
+            instructions.push(inst);
+        }
+        self.blocks[block].instructions = instructions;
     }
 
     /// Put `writes` at the end of `instructions`, before any run of stores
