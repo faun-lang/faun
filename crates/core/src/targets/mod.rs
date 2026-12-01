@@ -147,8 +147,16 @@ pub trait Target: fmt::Debug {
     }
 
     fn routines(&self) -> crate::platform::Routines {
+        // A target running the digit runs itself answers for them too.
+        let runs = self.runs_digits().then_some(crate::ir::natural::DIGIT_RUNS);
+        let names: Vec<&str> = self
+            .provides()
+            .iter()
+            .copied()
+            .chain(runs.into_iter().flatten())
+            .collect();
         let routines = crate::platform::Routines::builtin()
-            .only(self.provides())
+            .only(&names)
             .with_word(self.word())
             .with_address(self.address())
             .with_counts(self.counts());
@@ -228,6 +236,13 @@ pub trait Target: fmt::Debug {
     /// Whether it multiplies two words into two in one instruction, so a
     /// natural's digits are multiplied by it rather than by their halves.
     fn multiplies_wide(&self) -> bool {
+        false
+    }
+
+    /// Whether it runs a natural's digit loops itself, each carry kept in
+    /// its flags from one digit to the next: see
+    /// [`crate::ir::natural::DIGIT_RUNS`]. It then provides those routines.
+    fn runs_digits(&self) -> bool {
         false
     }
 
@@ -368,6 +383,7 @@ fn prepare_counting<T: Target + ?Sized>(
             inline_counts: counts && target.word() != 16,
             // A join routine takes six values and answers two.
             join_routines: speed && target.budget().carries(6, 2),
+            digit_runs: target.runs_digits(),
         },
     )?;
     // The natural runtime multiplies digits a word by a word into two,
@@ -444,6 +460,13 @@ fn accepts_op<T: Target + ?Sized>(
     Ok(())
 }
 
+/// Whether `target` answers for the routine `held`: one it provides, or a
+/// digit run where it runs them itself.
+fn answers_for<T: Target + ?Sized>(target: &T, held: &str) -> bool {
+    target.provides().contains(&held)
+        || (target.runs_digits() && crate::ir::natural::DIGIT_RUNS.contains(&held))
+}
+
 fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Result<(), String> {
     let (name, word) = (target.name(), target.word());
     let routines = target.routines();
@@ -465,7 +488,7 @@ fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Resul
         let held = program.name(symbol);
         let routine = routines
             .get(held)
-            .filter(|_| target.provides().contains(&held))
+            .filter(|_| answers_for(target, held))
             .ok_or_else(|| format!("{name} answers for nothing called `{held}`"))?;
         let classes_agree = |left: &[Class], right: &[Class]| {
             left.iter()

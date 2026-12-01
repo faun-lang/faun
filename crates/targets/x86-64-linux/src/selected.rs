@@ -13,6 +13,7 @@ mod thread;
 use super::machine::Reg;
 use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
+use faun_core::ir::natural::Run;
 use faun_core::ir::{
     Binary, Class, DataId, Exit, FunctionId, Offset, Op as SourceOp, Program, RegionId, Relation,
     Terminator as SourceTerminator, ValueId, Width,
@@ -21,6 +22,19 @@ use faun_core::ir::{
 use faun_regalloc::FunctionId as Owner;
 use faun_regalloc::registers;
 pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
+
+/// What a digit run overwrites: the registers it is handed its values in,
+/// the one it answers in, and the three it works in.
+const DIGIT_CLOBBERS: [Reg; 8] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rdx,
+    Reg::Rsi,
+    Reg::Rdi,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+];
 
 /// Where an operand of one of these instructions must be.
 pub(crate) type Constraint = registers::Constraint<Reg>;
@@ -229,6 +243,9 @@ pub(crate) enum Opcode {
     /// Where the arguments' addresses lie: just past the count.
     ArgumentVector,
     ReadByte,
+    /// A loop over runs of digits, the natural runtime's: its four values
+    /// where a call hands them on, what carries out in `rax`.
+    Digits,
     /// IEEE 754 arithmetic on scalar patterns allocated to XMM registers.
     Float,
     FloatNotAbove,
@@ -304,6 +321,7 @@ impl Opcode {
             Self::Divide
             | Self::Modulo
             | Self::Call
+            | Self::Digits
             | Self::WriteFd
             | Self::ReadFd
             | Self::OpenAt
@@ -399,6 +417,11 @@ impl Opcode {
                 clobbers: RegSet::of(&[Reg::Rax]),
                 ..arithmetic
             },
+            Self::Digits => Effects {
+                memory: Access::ReadWrite,
+                clobbers: RegSet::of(&DIGIT_CLOBBERS),
+                ..arithmetic
+            },
             Self::Load | Self::LoadIncoming | Self::LoadOutgoing => Effects {
                 memory: Access::Read,
                 ..Effects::PURE
@@ -458,6 +481,7 @@ impl Opcode {
             | Self::ArgumentVector
             | Self::FloatNotAbove
             | Self::CountBits
+            | Self::Digits
             | Self::Float => Expansion::Sequence,
             _ => Expansion::Single,
         };
@@ -469,6 +493,7 @@ impl Opcode {
             Self::Grow => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9]),
             Self::ReadByte => RegSet::of(&[Reg::Rax, Reg::Rcx, Reg::Rdi, Reg::Rsi]),
             Self::ArgumentVector => RegSet::of(&[Reg::Rcx]),
+            Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             _ => RegSet(0),
         };
         Requirements {
@@ -502,6 +527,8 @@ enum Immediate {
         by: Option<u8>,
     },
     Function(FunctionId),
+    /// Which digit run.
+    Run(Run),
     Float(barb::float::Float),
     Count(barb::BitCount),
     /// A word slot in a call's area: overflow arguments, then overflow results.
@@ -549,7 +576,7 @@ impl Inst {
             }
             op if op.in_place() && use_at == 0 && !self.answers_anywhere() => Constraint::Tied(0),
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
-            Opcode::Call => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
             Opcode::Grow if use_at == 0 => Constraint::Fixed(Reg::Rsi),
             op if let Some(reg) = op.syscall_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Exit if use_at == 0 => Constraint::Fixed(Reg::Rdi),
@@ -1016,7 +1043,7 @@ impl Selected {
             | Opcode::Random
             | Opcode::Write => 2,
             Opcode::WriteFd | Opcode::ReadFd => 3,
-            Opcode::OpenAt => 4,
+            Opcode::OpenAt | Opcode::Digits => 4,
             Opcode::Call => uses,
         };
         if uses != expected {
@@ -1446,6 +1473,11 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
             | Opcode::RotateLeft
             | Opcode::CountBits
             | Opcode::ArgumentVector => effects.flags == Access::Write,
+            Opcode::Digits => {
+                effects.flags == Access::Write
+                    && effects.memory == Access::ReadWrite
+                    && effects.clobbers.contains(Reg::Rax)
+            }
             Opcode::DataAddress
             | Opcode::Equal
             | Opcode::Below
@@ -1501,6 +1533,7 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
             )
             | (Opcode::Shift, Immediate::Shift { .. })
             | (Opcode::Call, Immediate::Function(_))
+            | (Opcode::Digits, Immediate::Run(_))
             | (Opcode::FloatNotAbove, Immediate::Bits(32 | 64))
             | (Opcode::Float, Immediate::Float(_))
             | (
@@ -2252,7 +2285,21 @@ impl Selector<'_> {
                             "exit!" => Opcode::Exit,
                             "grow" => Opcode::Grow,
                             "read_byte!" => Opcode::ReadByte,
-                            other => return Err(format!("x86 has no selected call for `{other}`")),
+                            other => match Run::ALL.into_iter().find(|run| run.name() == other) {
+                                Some(run) => {
+                                    self.emit(
+                                        block,
+                                        Opcode::Digits,
+                                        results.first().copied(),
+                                        source.values(args),
+                                        Immediate::Run(run),
+                                    );
+                                    continue;
+                                }
+                                None => {
+                                    return Err(format!("x86 has no selected call for `{other}`"));
+                                }
+                            },
                         }
                     } else {
                         Opcode::Call

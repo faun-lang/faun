@@ -134,6 +134,11 @@ pub(crate) fn encode(program: &Allocated) -> Code {
             } => asm.float(float, dst, left, right),
             Inst::Divide(width) => asm.divide(width),
             Inst::MultiplyWide => asm.multiply_wide(),
+            Inst::Decrement { dst } => {
+                asm.step();
+                asm.rex(true, None, dst);
+                asm.emit(&[0xFF, 0xC8 | dst.low()]);
+            }
             Inst::Syscall => asm.fixed(&[0x0F, 0x05]),
             Inst::Halt => asm.fixed(&[0xF4]),
             Inst::LoadStack { dst, displacement } => asm.slot(0x8B, dst, displacement),
@@ -206,6 +211,8 @@ const fn alu_opcode(op: Alu) -> u8 {
     match op {
         Alu::Add => 0x01,
         Alu::Subtract => 0x29,
+        Alu::AddCarry => 0x11,
+        Alu::SubtractBorrow => 0x19,
         Alu::And => 0x21,
         Alu::Or => 0x09,
         Alu::Xor => 0x31,
@@ -957,6 +964,8 @@ impl RawEncoder {
         let extension = match op {
             Alu::Add => 0,
             Alu::Subtract => 5,
+            Alu::AddCarry => 2,
+            Alu::SubtractBorrow => 3,
             Alu::And => 4,
             Alu::Or => 1,
             Alu::Xor => 6,

@@ -113,6 +113,7 @@ fn narrower_loop_initial_values_do_not_narrow_rebuilt_carried_parameters() {
                 inline_small: true,
                 inline_counts: false,
                 join_routines: false,
+                digit_runs: false,
             };
             let scalar = legalize(&original, config).unwrap();
             let params = scalar.values(scalar.region(loop_body(&scalar)).params);
@@ -156,6 +157,7 @@ fn packed_boundaries_carry_managed_values_without_leaking_a_claim() {
                 inline_small: true,
                 inline_counts: false,
                 join_routines: false,
+                digit_runs: false,
             };
             let scalar = legalize(&fitted, config).unwrap();
             for argc in [1, 3] {
