@@ -865,6 +865,20 @@ pub(super) fn append(
         let finish = finishing(program, (trim, narrow), release, half);
         let boxed = boxing(program, digits, trim, word);
         let runs = Runs::append(program, &wanted_runs(needs), config.digit_runs, word);
+        // Only a routine answering a new object writes an immediate into
+        // one; a program asking for none keeps its globals as they were.
+        let fresh = [
+            Helper::Add,
+            Helper::Sub,
+            Helper::Mul,
+            Helper::And,
+            Helper::Or,
+            Helper::Xor,
+        ];
+        let scratch = fresh
+            .into_iter()
+            .any(|h| needs.contains(h))
+            .then(|| [(); 2].map(|()| scratch_object(program, word)));
         let storage = Storage {
             word,
             most,
@@ -875,12 +889,27 @@ pub(super) fn append(
             boxed,
             release,
             runs,
+            scratch,
         };
         storage.append(program, needs, compare, &mut library);
         storage.append_bitwise(program, needs, &mut library);
         storage.append_shifts(program, needs, &mut library);
     }
     Ok(library)
+}
+
+/// Room for an object of one digit in the globals, its header saying how
+/// large it is as a free block's does. Nothing counts claims to it or
+/// frees it: only its length and digit are written, each time an
+/// immediate is written into it.
+fn scratch_object(p: &mut Program, word: usize) -> DataId {
+    let padding = (word - p.globals().len() % word) % word;
+    if padding != 0 {
+        p.global(&vec![0; padding]);
+    }
+    let mut bytes = vec![0; 4 * word];
+    header(&mut bytes, 0, size64(4 * word), word);
+    p.global(&bytes)
 }
 
 /// The digit runs the arithmetic `needs` asks for calls: a sum adds runs,
@@ -1038,6 +1067,10 @@ struct Storage {
     release: FunctionId,
     /// The loops over runs of digits the routines asked for call.
     runs: Runs,
+    /// An immortal object of one digit for each operand of a routine
+    /// answering a new object, which an immediate operand is written into
+    /// rather than boxed: see [`Storage::through_scratch`].
+    scratch: Option<[DataId; 2]>,
 }
 
 impl Storage {
@@ -1169,7 +1202,7 @@ impl Storage {
                 });
                 b.yield_(&[]);
             });
-            let out = self.through_digits(b, objects, a, c, &[]);
+            let out = self.through_scratch(b, objects, a, c);
             b.ret(&[out]);
         });
         f
@@ -1191,7 +1224,7 @@ impl Storage {
                 let held = small_word(b, answer);
                 b.ret(&[held]);
             });
-            let out = self.through_digits(b, objects, a, c, &[]);
+            let out = self.through_scratch(b, objects, a, c);
             b.ret(&[out]);
         });
         f
@@ -1328,7 +1361,7 @@ impl Storage {
                 let z = small(b, 0);
                 b.ret(&[z]);
             });
-            let out = self.through_digits(b, objects, a, c, &[]);
+            let out = self.through_scratch(b, objects, a, c);
             b.ret(&[out]);
         });
         f
@@ -1356,7 +1389,7 @@ impl Storage {
             // and a program writes a large number times a small one more
             // often than the other way round: the second's digits are the
             // rows, so that is a call or two of many steps.
-            let out = self.through_digits(b, objects, c, a, &[]);
+            let out = self.through_scratch(b, objects, c, a);
             b.ret(&[out]);
         });
         f
@@ -1439,6 +1472,45 @@ impl Storage {
             b.ret(&[out]);
         });
         f
+    }
+
+    /// Call a routine answering a new object with `a` and `c` as objects,
+    /// writing whichever is an immediate into its scratch object, which no
+    /// routine answers or keeps: nothing is allocated for it, and nothing
+    /// given up after.
+    fn through_scratch(
+        self,
+        b: &mut Builder<'_>,
+        objects: FunctionId,
+        a: ValueId,
+        c: ValueId,
+    ) -> ValueId {
+        let word = self.word;
+        let scratch = self
+            .scratch
+            .expect("a routine answering a new object has its scratch");
+        let held = [(a, scratch[0]), (c, scratch[1])].map(|(value, scratch)| {
+            let named = is_object(b, value);
+            b.if_(
+                named,
+                &[A],
+                |b| {
+                    let at = object(b, value);
+                    b.yield_(&[at]);
+                },
+                |b| {
+                    let n = unwrapped(b, value);
+                    let at = b.address_of(scratch);
+                    let zero = number(b, 0);
+                    write_digit(b, at, zero, n, word);
+                    // Nought has no digits.
+                    let len = lt(b, zero, n);
+                    set_length(b, at, len);
+                    b.yield_(&[at]);
+                },
+            )[0]
+        });
+        b.call_one(objects, &held)
     }
 
     /// Call a routine reading digits with `a` and `c` as objects, then
