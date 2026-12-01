@@ -2319,6 +2319,52 @@ fn carried_on(
     })[0]
 }
 
+/// `long ± short` written to `out`, as `run` says, as many digits as
+/// `long` has: what carries out of the last. Where the target provides the
+/// run, it takes the digits both have, and the carry is carried on through
+/// the rest; otherwise one loop reads a digit of `short` or nought past
+/// its last, which is less to write than a loop and another after it.
+fn paired(
+    b: &mut Builder<'_>,
+    (runs, run): (Runs, Run),
+    (out, long, short): (ValueId, ValueId, ValueId),
+    word: usize,
+) -> ValueId {
+    let len = length(b, long);
+    let common = length(b, short);
+    let borrows = run == Run::Sub;
+    if runs.provided(run).is_some() {
+        let at = [out, long, short].map(|v| first_digit(b, v, word));
+        let carry = runs.call(b, run, [at[0], at[1], at[2], common]);
+        return carried_on(b, (out, long), (common, len, carry), borrows, word);
+    }
+    let (zero, one) = (number(b, 0), number(b, 1));
+    b.loop_(&[zero, zero], &[W], |b, state| {
+        let (i, carry) = (state[0], state[1]);
+        let done = eq(b, i, len);
+        b.leave_if(done, |b| b.break_(&[carry]));
+        let x = read_digit(b, long, i, word);
+        let inside = lt(b, i, common);
+        let y = b.if_(
+            inside,
+            &[W],
+            |b| {
+                let y = read_digit(b, short, i, word);
+                b.yield_(&[y]);
+            },
+            |b| b.yield_(&[zero]),
+        )[0];
+        let (digit, carry) = if borrows {
+            super::digits::sub_borrow(b, x, y, carry)
+        } else {
+            super::digits::add_carry(b, x, y, carry)
+        };
+        write_digit(b, out, i, digit, word);
+        let next = add(b, i, one);
+        b.continue_(&[next, carry]);
+    })[0]
+}
+
 fn addition(p: &mut Program, storage: Storage) -> FunctionId {
     let Storage {
         alloc,
@@ -2333,16 +2379,13 @@ fn addition(p: &mut Program, storage: Storage) -> FunctionId {
     p.define(f, |b, args| {
         let [long, short] = longer_first(b, args[0], args[1]);
         let len = length(b, long);
-        let common = length(b, short);
         let limit = number(b, most);
         let fits = lt(b, len, limit);
         b.fail_unless(fits, fail);
         let one = number(b, 1);
         let cap = add(b, len, one);
         let out = b.call_one(alloc, &[cap]);
-        let at = [out, long, short].map(|v| first_digit(b, v, word));
-        let carry = b.call_one(runs.get(Run::Add), &[at[0], at[1], at[2], common]);
-        let carry = carried_on(b, (out, long), (common, len, carry), false, word);
+        let carry = paired(b, (runs, Run::Add), (out, long, short), word);
         write_digit(b, out, len, carry, word);
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
@@ -2607,11 +2650,8 @@ fn monus(p: &mut Program, storage: Storage, compare: FunctionId) -> FunctionId {
             b.ret(&[z]);
         });
         let len = length(b, a);
-        let common = length(b, c);
         let out = b.call_one(alloc, &[len]);
-        let at = [out, a, c].map(|v| first_digit(b, v, word));
-        let borrow = b.call_one(runs.get(Run::Sub), &[at[0], at[1], at[2], common]);
-        carried_on(b, (out, a), (common, len, borrow), true, word);
+        paired(b, (runs, Run::Sub), (out, a, c), word);
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
     });
@@ -2691,7 +2731,7 @@ fn rows(
         b.leave_if(done, |b| b.break_(&[]));
         let x = read_digit(b, short, i, word);
         let to = digit_address(b, out, i, word);
-        let carry = b.call_one(runs.get(Run::MulAdd), &[to, from, ll, x]);
+        let carry = runs.call(b, Run::MulAdd, [to, from, ll, x]);
         let top = add(b, i, ll);
         write_digit(b, out, top, carry, word);
         let next = add(b, i, one);
@@ -2924,7 +2964,7 @@ fn quotient_digit(
     let n = length(b, v);
     let at = digit_address(b, u, j, word);
     let from = first_digit(b, v, word);
-    let owed = b.call_one(steps.runs.get(Run::MulSub), &[at, from, n, q]);
+    let owed = steps.runs.call(b, Run::MulSub, [at, from, n, q]);
     let top = add(b, j, n);
     let x = read_digit(b, u, top, word);
     let rest = sub(b, x, owed);
@@ -2936,7 +2976,7 @@ fn quotient_digit(
         short,
         &[W],
         |b| {
-            let carry = b.call_one(steps.runs.get(Run::Add), &[at, at, from, n]);
+            let carry = steps.runs.call(b, Run::Add, [at, at, from, n]);
             let x = read_digit(b, u, top, word);
             let x = add(b, x, carry);
             write_digit(b, u, top, x, word);
