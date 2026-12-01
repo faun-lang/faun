@@ -67,6 +67,11 @@ const ELEMENTS: u64 = 7;
 /// copied at two elements, then four, then eight.
 const MINIMUM_CAPACITY: u64 = 8;
 
+/// The most leaves holding claims an element replaced in place may have
+/// for what they held to be given up where it is written, rather than by
+/// a call walking its descriptor.
+const INLINE_GIVING: usize = 2;
+
 /// What distinguishes one element layout from another to the runtime: its
 /// stride and where its claims lie.
 type Key = (u64, Vec<(u64, u64)>);
@@ -98,6 +103,11 @@ pub(super) struct Library {
     /// `seq.move(source, dest, bytes)`, front to back.
     moving: FunctionId,
     word_bits: u16,
+    /// Giving up what an element holds, where its leaves are known.
+    claims: Claims,
+    /// Whether an element written over in place gives up what it held
+    /// where it is written: a build favouring size calls for it instead.
+    giving_inline: bool,
 }
 
 /// Copying a run of elements, in order and last first.
@@ -204,8 +214,10 @@ impl Library {
         index: ValueId,
     ) -> [ValueId; 3] {
         let own = self.routines[&(Growth::Replace, key(element))];
-        let owned = if element.managed().next().is_some() {
+        let owned = if !self.giving_inline || element.managed().count() > INLINE_GIVING {
             b.call_one(own, &[buffer, start, len, index])
+        } else if element.managed().next().is_some() {
+            self.replace_held(b, element, (buffer, start, len), index)
         } else {
             let refs = b.load(Width::Word, buffer, Offset::Words(1));
             let one = number(b, 1);
@@ -225,6 +237,44 @@ impl Library {
         let at = b.binary(Binary::Add, front, index);
         let written = self.element(b, owned, element.size, at);
         [owned, front, written]
+    }
+
+    /// The buffer to write element `index` of the sequence in, whose
+    /// leaves hold claims: in a buffer nothing else holds, what the element
+    /// held is given up here, leaf by leaf as its layout says, rather than
+    /// by the routine walking a descriptor; a shared buffer is copied by
+    /// the routine, which gives up the copy's.
+    fn replace_held(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        (buffer, start, len): (ValueId, ValueId, ValueId),
+        index: ValueId,
+    ) -> ValueId {
+        let own = self.routines[&(Growth::Replace, key(element))];
+        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let one = number(b, 1);
+        let alone = b.compare(Relation::Equal, refs, one);
+        let leaves: Vec<(u64, u64)> = element.managed().collect();
+        b.if_(
+            alone,
+            &[A],
+            |b| {
+                let at = b.binary(Binary::Add, start, index);
+                let place = self.element(b, buffer, element.size, at);
+                for &(offset, kind) in &leaves {
+                    let bytes = number(b, offset);
+                    let leaf = byte_offset(b, place, bytes);
+                    let held = b.load(Width::Word, leaf, Offset::Words(0));
+                    self.claims.release(b, kind, held);
+                }
+                b.yield_(&[buffer]);
+            },
+            |b| {
+                let fresh = b.call_one(own, &[buffer, start, len, index]);
+                b.yield_(&[fresh]);
+            },
+        )[0]
     }
 
     /// The same, where nothing else holds the buffer, which is known before
@@ -732,23 +782,15 @@ pub(super) fn append(
     define_release(program, runtime);
     define_claims(program, runtime);
     let (routines, joins) = define_growths(program, runtime, wanted);
-    // A sequence is copied last first only where one is put before
-    // another: the widths of those elements are the ones it moves.
-    let reversed: Vec<u64> = routines
-        .keys()
-        .filter(|(growth, _)| *growth == Growth::Prepend)
-        .map(|(_, key)| key.0)
-        .collect();
-    let copies = routines
-        .keys()
-        .any(|(growth, _)| matches!(growth, Growth::Prepend | Growth::Extend))
-        .then(|| define_copies(program, runtime, &reversed));
+    let copies = copies_wanted(program, runtime, &routines);
     let mut library = Library {
         release,
         routines,
         copies,
         moving: runtime.moving,
         word_bits,
+        claims: runtime.claims,
+        giving_inline: config.inline_small,
     };
     define_joins(program, &mut library, &joins);
     library
@@ -789,6 +831,26 @@ fn define_growths(
         }
     }
     (routines, joins)
+}
+
+/// The copies the growth `routines` call, where any grows by another
+/// sequence's elements.
+fn copies_wanted(
+    program: &mut Program,
+    runtime: Runtime,
+    routines: &BTreeMap<(Growth, Key), FunctionId>,
+) -> Option<Copies> {
+    // A sequence is copied last first only where one is put before
+    // another: the widths of those elements are the ones it moves.
+    let reversed: Vec<u64> = routines
+        .keys()
+        .filter(|(growth, _)| *growth == Growth::Prepend)
+        .map(|(_, key)| key.0)
+        .collect();
+    routines
+        .keys()
+        .any(|(growth, _)| matches!(growth, Growth::Prepend | Growth::Extend))
+        .then(|| define_copies(program, runtime, &reversed))
 }
 
 /// `seq.join.n(first, start, len, then, start, len)` for each of `joins`'
