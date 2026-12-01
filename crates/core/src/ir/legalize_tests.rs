@@ -540,3 +540,37 @@ fn scalar_fast_path_has_no_runtime_code_data_or_globals() {
     .unwrap();
     assert_eq!(format!("{p:?}"), format!("{scalar:?}"));
 }
+
+/// Writing over a natural in a buffer nothing else holds gives up what the
+/// element held where it writes, not through the routine copying a shared
+/// buffer: a natural too large to be immediate is freed by the write, and
+/// nothing is left when the program ends.
+#[test]
+fn a_natural_written_over_in_place_is_given_up_where_it_is_written() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let naturals = b.shape(&[Class::Natural]);
+        let max = b.constant(Class::Natural, u64::MAX);
+        let large = b.binary(Binary::Add, max, max);
+        let empty = b.buffer_empty(naturals);
+        let zero = b.constant(Class::Word, 0);
+        let [buffer, start] = b.buffer_push((empty, zero, zero), naturals, &[large]);
+        let one = b.constant(Class::Word, 1);
+        let seven = b.constant(Class::Natural, 7);
+        let [buffer, start] = b.buffer_replace((buffer, start, one), zero, naturals, &[seven]);
+        let read = b.buffer_field((Class::Natural, naturals), [buffer, start].into(), 0);
+        let held = b.convert(Class::fixed(8), read);
+        b.ret(&[held]);
+    });
+    let config = fixed_heap(64, 512);
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(7u8)]);
+    let own = legalized
+        .functions()
+        .iter()
+        .position(|function| legalized.name(function.name).starts_with("seq.own"))
+        .expect("a routine copying a shared buffer");
+    assert_eq!(evaluation.counts.calls[own], 0);
+    no_live_objects(&legalized, &evaluation, config);
+}
