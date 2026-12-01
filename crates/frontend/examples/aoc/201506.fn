@@ -4,10 +4,8 @@
 
 Action : [TurnOn, TurnOff, Toggle]
 
-Instruction : [Instruction(
-  Action,
-  {left: Nat, top: Nat, right: Nat, bottom: Nat}
-)]
+Area = {left: Nat, top: Nat, right: Nat, bottom: Nat}
+Instruction : [Instruction(Action, Area)]
 
 parse_coordinate : Str -> Result((Nat, Nat), [MalformedInstruction])
 parse_coordinate(text) -> paired(text.split(",").try_map(Nat.from_str))
@@ -23,7 +21,7 @@ parse_range(action, start, end) -> (
   bounded(action, {left, top, right, bottom})
 )
 
-bounded : (Action, {left: Nat, top: Nat, right: Nat, bottom: Nat}) -> Result(Instruction, [MalformedInstruction])
+bounded : (Action, Area) -> Result(Instruction, [MalformedInstruction])
 bounded(action, {left, top, right, bottom})
   if left <= right & top <= bottom & right < 1000 & bottom < 1000
   -> Ok(Instruction(action, {left, top, right, bottom}))
@@ -51,7 +49,7 @@ adjust_brightness(brightness, TurnOn) -> brightness + 1
 adjust_brightness(brightness, TurnOff) -> brightness - 1
 adjust_brightness(brightness, Toggle) -> brightness + 2
 
-inside : (Nat, Nat, {left: Nat, top: Nat, right: Nat, bottom: Nat}) -> Bool
+inside : (Nat, Nat, Area) -> Bool
 inside(x, y, area) -> area.left <= x & x <= area.right
   & area.top <= y & y <= area.bottom
 
@@ -68,15 +66,10 @@ brightness_cell(instructions, x, y) ->
     if inside(x, y, area) then adjust_brightness(brightness, action) else brightness)
 
 # Both parts sum a per-cell score over the grid; only the scorer differs.
-row_sum : (List(Instruction), Nat, Nat, (List(Instruction), Nat, Nat) -> Nat) -> Nat
-row_sum(_, _, 0, _) -> 0
-row_sum(instructions, y, Succ(x), cell) ->
-  row_sum(instructions, y, x, cell) + cell(instructions, x, y)
-
 grid_sum : (List(Instruction), Nat, Nat, (List(Instruction), Nat, Nat) -> Nat) -> Nat
-grid_sum(_, _, 0, _) -> 0
-grid_sum(instructions, width, Succ(y), cell) ->
-  grid_sum(instructions, width, y, cell) + row_sum(instructions, y, width, cell)
+grid_sum(instructions, width, height, cell) -> List.range(height)
+  .map(|y| List.range(width).map(|x| cell(instructions, x, y)).sum())
+  .sum()
 
 lit_count : (Str, Nat, Nat) -> Result(Nat, [MalformedInstruction])
 lit_count(input, width, height) -> Ok(grid_sum(parse(input)?, width, height, lit_cell))

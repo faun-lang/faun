@@ -62,13 +62,10 @@ corner_row(row, True) -> (
   row.enumerate().map(|(at, current)| (at == 0 | at == last).select(1, current))
 )
 
-animate : (List(List(U8)), Nat, Bool) -> List(List(U8))
-animate(grid, 0, _) -> grid
-animate(grid, Succ(steps), stuck) -> animate(corners(step(grid), stuck), steps, stuck)
 
 solve : (List(List(U8)), Nat, Bool) -> Nat
-solve(grid, steps, stuck) -> animate(corners(grid, stuck), steps, stuck)
-  .map(.count(|cell| cell == 1)).sum()
+solve(grid, steps, stuck) -> steps.times(corners(grid, stuck), |lights| corners(step(lights), stuck))
+  .map(.count(.equals(1))).sum()
 
 part1 : (Str, Nat) -> Result(Nat, _)
 part1(input, steps) -> Ok(solve(parse_grid(input)?, steps, False))

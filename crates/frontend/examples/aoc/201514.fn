@@ -32,16 +32,13 @@ herd(input) -> input.trim().lines().try_map(parse_reindeer)
 # Whole cycles flown, then as much of the last one as the reindeer got
 # through: it flies the first `flying` seconds of every cycle and rests out
 # the remainder. A reindeer with no cycle at all divides by zero and is fine
-# for it — `div(a 0)` is 0 and `mod(a 0)` is a, so it simply never moves.
+# for it — `a / 0` is 0 and `a % 0` is `a`, so it simply never moves.
 distance : (Reindeer, Nat) -> Nat
 distance(Reindeer(speed, flying, resting), second) -> (
   cycle = flying + resting
-  flown = second / cycle * flying + Nat.min(second % cycle, flying)
+  flown = second / cycle * flying + (second % cycle).min(flying)
   speed * flown
 )
-
-furthest : List(Nat) -> Result(Nat, [Empty])
-furthest(flown) -> flown.max()
 
 # The seconds of the race, `1` through `duration`: a reindeer has flown
 # nothing at second zero, so the clock starts after the first tick.
@@ -49,25 +46,25 @@ ticks : Nat -> List(Nat)
 ticks(duration) -> List.range(duration).map(.add(1))
 
 lead : (List(Reindeer), Nat) -> Result(Nat, [Empty])
-lead(racers, second) -> furthest(racers.map(|racer| distance(racer, second)))
+lead(racers, second) -> racers.map(|racer| distance(racer, second)).max()
 
-# One tick at a time, carrying a score per reindeer alongside the herd.
-# Seeding the lead at 0 is safe in a way day 13's weakest pair was not: no
-# reindeer is ever behind the start line, so 0 really is `max`'s identity
-# over `Nat`, and an empty field is caught by `furthest` below.
+# One tick at a time, carrying a score per reindeer alongside the herd; an
+# empty field has no highest score, and `max` says so.
 points : (List(Reindeer), Nat) -> Result(Nat, [Empty])
-points(racers, duration) -> furthest(ticks(duration)
-  .fold(List.repeat(0, racers.len()), |scores, second| compute_scores(racers, scores, second)))
+points(racers, duration) -> ticks(duration)
+  .fold(List.repeat(0, racers.len()), |scores, second| compute_scores(racers, scores, second))
+  .max()
 
 # Each second the field is measured once, and everyone level with the front
 # of it scores — ties included, so the points awarded can outnumber the
-# seconds raced.
+# seconds raced. The front falls back to 0 only for an empty field, where
+# there is nobody to score.
 compute_scores : (List(Reindeer), List(Nat), Nat) -> List(Nat)
 compute_scores(racers, scores, second) -> (
   reached = racers.map(|racer| distance(racer, second))
   front = reached.max().ok_or(0)
-  points = reached.map(|flown| (flown == front).to_nat())
-  scores.map2(points, Nat.add)
+  awarded = reached.map(|flown| (flown == front).to_nat())
+  scores.map2(awarded, Nat.add)
 )
 
 race_length : Nat

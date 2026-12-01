@@ -56,7 +56,6 @@ memory(name, count) -> Ok(Clue(
 # Facts arrive as alternating labels and counts. Recursion consumes one pair
 # each time, with a separate final pair to enforce the missing trailing comma.
 memories : List(Str) -> Result(List(Clue), [MalformedSue])
-memories([]) -> Ok([])
 memories([name, count]) -> Ok([memory(name, last_count(count)?)?])
 memories([name, count, *rest]) -> Ok([memory(name, interior_count(count)?)?, *memories(rest)?])
 memories(_) -> Err(MalformedSue)
@@ -87,10 +86,8 @@ reading(Cars) -> 2
 reading(Perfumes) -> 1
 
 agrees : (Clue, Analysis) -> Bool
-agrees(Clue(Cats, remembered), Ranged) -> remembered > reading(Cats)
-agrees(Clue(Trees, remembered), Ranged) -> remembered > reading(Trees)
-agrees(Clue(Pomeranians, remembered), Ranged) -> remembered < reading(Pomeranians)
-agrees(Clue(Goldfish, remembered), Ranged) -> remembered < reading(Goldfish)
+agrees(Clue(kind is (Cats | Trees), remembered), Ranged) -> remembered > reading(kind)
+agrees(Clue(kind is (Pomeranians | Goldfish), remembered), Ranged) -> remembered < reading(kind)
 agrees(Clue(kind, remembered), _) -> remembered == reading(kind)
 
 possible : (Sue, Analysis) -> Bool
@@ -142,6 +139,9 @@ expect part2(example) == Ok(2)
 expect part1("Sue 42: children: 3") == Ok(42)
 # The six unaffected compounds still use equality under the corrected rules.
 expect part2("Sue 9: children: 3, akitas: 0, cars: 2") == Ok(9)
+# The analysis read 5 goldfish, and Sue remembers fewer than there were.
+expect part2("Sue 4: goldfish: 4") == Ok(4)
+expect part2("Sue 4: goldfish: 5").is_err()
 
 expect part1("").is_err()
 expect identify("Sue 1: children: 3\nSue 2: children: 3", Exact).is_err()

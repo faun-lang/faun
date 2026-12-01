@@ -15,9 +15,8 @@ capacity : Str -> Result(Nat, [MalformedContainer])
 capacity(line) -> counted(Nat.from_str(line))
 
 counted : Result(Nat, e) -> Result(Nat, [MalformedContainer])
-counted(Ok(0)) -> Err(MalformedContainer)
+counted(Ok(0) | Err(_)) -> Err(MalformedContainer)
 counted(Ok(liters)) -> Ok(liters)
-counted(Err(_)) -> Err(MalformedContainer)
 
 inventory : Str -> Result(List(Nat), _)
 inventory(input) -> stocked(input.trim().lines().try_map(capacity)?)

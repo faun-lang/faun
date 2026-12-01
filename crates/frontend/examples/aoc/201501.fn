@@ -12,6 +12,8 @@ parse(input) -> input.to_utf8().map(step)
 part1 : Str -> Int
 part1(input) -> parse(input).sum()
 
+# The first position, from one, at which the floor reaches -1. A walk that
+# never enters the basement answers 0, which no position is.
 part2 : Str -> Nat
 part2(input) -> parse(input)
   .trail(0, Int.add)
@@ -24,5 +26,21 @@ app(input) -> (
   stdin = Str.from_ascii(input.stdin)?
   Ok({part1: part1(stdin), part2: part2(stdin)})
 )
+
+# The puzzle's examples, the floor first and then the first basement step.
+expect part1("(())") == 0
+expect part1("()()") == 0
+expect part1("(((") == 3
+expect part1("(()(()(") == 3
+expect part1("))(((((") == 3
+expect part1("())") == -1
+expect part1("))(") == -1
+expect part1(")))") == -3
+expect part1(")())())") == -3
+expect part2(")") == 1
+expect part2("()())") == 5
+expect part2("(((") == 0
+# Anything but a parenthesis is no step.
+expect part1("(\n") == 1
 
 main!(host) -> host.run_stdin!(app)

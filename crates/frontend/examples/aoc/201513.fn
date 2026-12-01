@@ -46,10 +46,7 @@ parse_rules(input) -> input.trim().lines().try_map(parse_rule)
 # Anyone named on either side of a rule is at the table, including a guest
 # only ever spoken about: seating them is what makes their silence a gap.
 guests : List(Rule) -> List(Str)
-guests(rules) -> rules.fold(Set.empty, add_guest).to_list()
-
-add_guest : (Set(Str), Rule) -> Set(Str)
-add_guest(seen, Rule(subject, neighbour, _)) -> seen.insert(subject).insert(neighbour)
+guests(rules) -> Set.of_list(rules.flat_map(|Rule(subject, neighbour, _)| [subject, neighbour])).to_list()
 
 # What a pair is worth, summed across the two lines about it and filed under
 # both orders. Reading a rule adds to what the pair already holds, so the
@@ -70,7 +67,7 @@ add_regard(table, Rule(subject, neighbour, feeling)) -> (
 # and the seating loop below can then be arithmetic with no failure in it.
 unspoken : List(Rule) -> List((Str, Str))
 unspoken(rules) -> (
-  stated = rules.fold(Set.empty, add_stated)
+  stated = Set.of_list(rules.map(|Rule(subject, neighbour, _)| (subject, neighbour)))
   everyone = guests(rules)
   everyone.cross(everyone).filter(|pair| unheard(pair, stated))
 )
@@ -82,11 +79,8 @@ unheard((subject, neighbour), stated) -> subject != neighbour
   & !stated.contains((subject, neighbour))
 
 opinions : List(Rule) -> Result(Map((Str, Str), Int), [Unspoken(Str, Str)])
-opinions(rules) -> spoken(unspoken(rules), rules)
-
-spoken : (List((Str, Str)), List(Rule)) -> Result(Map((Str, Str), Int), [Unspoken(Str, Str)])
-spoken([(subject, neighbour), *], _) -> Err(Unspoken(subject, neighbour))
-spoken([], rules) -> Ok(regard(rules))
+opinions(rules) -> if unspoken(rules) is [(subject, neighbour), *] then Err(Unspoken(subject, neighbour))
+  else Ok(regard(rules))
 
 # The table is round, so the seating pairs with itself shifted by one.
 neighbours : List(a) -> List((a, a))
@@ -104,42 +98,39 @@ seatings([host, *others]) ->
 # `min` folds from the first pair, so no 0 seed can call an all-positive ring
 # free to sit down in; no seating is empty, so its `Empty` cannot arise, and
 # the 0 it falls to there means nothing either.
-score : (List(Str), Map((Str, Str), Int)) -> (Int, Int)
+Ring = {total: Int, weakest: Int}
+
+score : (List(Str), Map((Str, Str), Int)) -> Ring
 score(seating, table) -> (
   pairs = neighbours(seating).map(|pair| table.get(pair).ok_or(0))
-  (pairs.sum(), pairs.min().ok_or(0))
+  {total: pairs.sum(), weakest: pairs.min().ok_or(0)}
 )
 
 # Every seating scored once. Both parts are one aggregation over this list:
 # the ring whole, and the ring cut at its weakest pair.
-rings : Str -> Result(List((Int, Int)), _)
+rings : Str -> Result(List(Ring), _)
 rings(input) -> (
   rules = parse_rules(input)?
   table = opinions(rules)?
   Ok(seatings(guests(rules)).map(|seating| score(seating, table)))
 )
 
-strongest : List(Int) -> Result(Int, [Empty])
-strongest(totals) -> totals.max()
-
 part1 : Str -> Result(Int, _)
-part1(input) -> strongest(rings(input)?.map(|(total, _)| total))
+part1(input) -> rings(input)?.map(.total).max()
 
-add_stated : (Set((Str, Str)), Rule) -> Set((Str, Str))
-add_stated(said, Rule(subject, neighbour, _)) -> said.insert((subject, neighbour))
 
-net_score : ((Int, Int)) -> Int
-net_score((total, gap)) -> total - gap
+net_score : Ring -> Int
+net_score(ring) -> ring.total - ring.weakest
 
 part2 : Str -> Result(Int, _)
-part2(input) -> strongest(rings(input)?.map(net_score))
+part2(input) -> rings(input)?.map(net_score).max()
 
 app : {stdin: List(U8), *} -> Result({part1: Int, part2: Int}, _)
 app(input) -> (
   stdin = Str.from_ascii(input.stdin)?
   scored = rings(stdin)?
-  seated = strongest(scored.map(|(total, _)| total))?
-  yourself = strongest(scored.map(net_score))?
+  seated = scored.map(.total).max()?
+  yourself = scored.map(net_score).max()?
   Ok({part1: seated, part2: yourself})
 )
 

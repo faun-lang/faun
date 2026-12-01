@@ -32,11 +32,8 @@ sweep([(out, tokens), *rest], signals) -> sweep(rest, settle(signals, out, token
 
 settle : (Signals, Str, List(Str)) -> Signals
 settle(signals, out, _) if signals.contains(out) -> signals
-settle(signals, out, tokens) -> filled(value(tokens, signals), signals, out)
-
-filled : (Result(U32, e), Signals, Str) -> Signals
-filled(Ok(signal), signals, out) -> signals.insert(out, signal)
-filled(Err(_), signals, _) -> signals
+settle(signals, out, tokens) ->
+  if value(tokens, signals) is Ok(signal) then signals.insert(out, signal) else signals
 
 # A gate's worth, read straight off the tokens — no recursion, no gate
 # datatype: a lone operand connects, NOT inverts within the mask, and every
@@ -58,11 +55,9 @@ combine(_, _, _) -> Err(Unreadable)
 # yet settled is simply `Missing` from the table — the error rows union as
 # they flow, so nothing translates one tag into another on the way up.
 resolve : (Str, Signals) -> Result(U32, [Missing, Unreadable])
-resolve(token, signals) -> operand(Nat.from_str(token), token, signals)
-
-operand : (Result(Nat, e), Str, Signals) -> Result(U32, [Missing, Unreadable])
-operand(Ok(numeral), _, _) -> Ok(U32.of_nat(numeral) & mask)
-operand(Err(_), name, signals) -> signals.get(name)
+resolve(token, signals) -> Nat.from_str(token)
+  .map_ok(|numeral| U32.of_nat(numeral) & mask)
+  .or_else(|_| signals.get(token))
 
 solved : (Rules, Str) -> Result(Nat, _)
 solved(wiring, wire) -> wiring.len().times(Map.empty, |signals| sweep(wiring, signals))

@@ -68,8 +68,7 @@ mix(Totals(capacity, durability, flavor, texture, calories),
 # A negative property contributes zero; a non-negative one can leave `Int`
 # behind before multiplication, so every cookie score is naturally a `Nat`.
 nonnegative : Int -> Nat
-nonnegative(Pos(number)) -> number
-nonnegative(NegSucc(_)) -> 0
+nonnegative(number) -> Nat.from_int(number).ok_or(0)
 
 cookie : Totals -> (Nat, Int)
 cookie(Totals(capacity, durability, flavor, texture, calories)) -> (
@@ -103,22 +102,9 @@ considered((quality, _)) -> Best(quality, 0, False)
 search : (List(Ingredient), Nat, Totals) -> Best
 search([], _, _) -> Best(0, 0, False)
 search([last], remaining, totals) -> consider(mix(totals, last, remaining))
-search([ingredient, *rest], remaining, totals) ->
-  spoonfuls(remaining, ingredient, rest, remaining, totals)
-
-# Every amount of this ingredient from `amount` down to none, each followed
-# by a search of the rest, and the best kept, by direct recursion: the
-# amount goes down here, the pantry in `search`.
-spoonfuls : (Nat, Ingredient, List(Ingredient), Nat, Totals) -> Best
-spoonfuls(0, ingredient, rest, remaining, totals) ->
-  search(rest, remaining, mix(totals, ingredient, 0))
-spoonfuls(Succ(n), ingredient, rest, remaining, totals) -> (
-  amount = n + 1
-  better(
-    spoonfuls(n, ingredient, rest, remaining, totals),
-    search(rest, remaining - amount, mix(totals, ingredient, amount))
-  )
-)
+search([ingredient, *rest], remaining, totals) -> List.range(remaining + 1)
+  .map(|amount| search(rest, remaining - amount, mix(totals, ingredient, amount)))
+  .fold(Best(0, 0, False), better)
 
 solve : Str -> Result(Best, _)
 solve(input) -> kitchen(ingredients(input)?)
@@ -147,8 +133,7 @@ app(input) -> (
 )
 
 report : Best -> Result({part1: Nat, part2: Nat}, [NoDietaryRecipe])
-report(Best(best, diet, True)) -> Ok({part1: best, part2: diet})
-report(Best(_, _, False)) -> Err(NoDietaryRecipe)
+report(found is Best(best, _, _)) -> Ok({part1: best, part2: dietary(found)?})
 
 example : Str
 example = [
