@@ -91,6 +91,7 @@ mod sequence;
 mod shifts;
 mod simplify;
 mod split;
+mod spread;
 mod steady;
 mod uniqueness;
 mod validate;
@@ -154,6 +155,8 @@ mod ownership_tests;
 mod representation_tests;
 #[cfg(test)]
 mod split_tests;
+#[cfg(test)]
+mod spread_tests;
 #[cfg(test)]
 mod steady_tests;
 #[cfg(test)]
