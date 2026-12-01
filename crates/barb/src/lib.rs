@@ -127,6 +127,7 @@ pub mod index;
 mod indexed;
 mod inline;
 mod inplace;
+mod lift;
 mod instances;
 mod model;
 mod normalize;
