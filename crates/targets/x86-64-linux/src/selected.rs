@@ -219,6 +219,11 @@ pub(crate) enum Opcode {
     StoreIncoming,
     /// Read a stack result after a call.
     LoadOutgoing,
+    /// The answer past a call's first that it left in a register of
+    /// [`RESULT_REGISTERS`], the place its immediate names: no code, only
+    /// the value named where it already is. It follows its call, after the
+    /// call's other register answers, before anything else.
+    CallResult,
     /// Write a stack argument before a call.
     StoreOutgoing,
     Write,
@@ -392,6 +397,7 @@ impl Opcode {
             | Self::Below
             // SSE arithmetic leaves the flags as they were.
             | Self::FloatNotAbove
+            | Self::CallResult
             | Self::Float => Effects::PURE,
             Self::Add
             | Self::Multiply
@@ -462,7 +468,7 @@ impl Opcode {
             }
         };
         let expansion = match self {
-            Self::Convert => Expansion::Optional,
+            Self::Convert | Self::CallResult => Expansion::Optional,
             Self::Constant
             | Self::Divide
             | Self::Modulo
@@ -559,10 +565,16 @@ impl Inst {
     fn operand_spec(self, at: usize) -> Option<OperandSpec> {
         let def = usize::from(self.result.is_some());
         if at < def {
+            let constraint = match (self.opcode, self.immediate) {
+                (Opcode::CallResult, Immediate::Integer(place)) => {
+                    Constraint::Fixed(*RESULT_REGISTERS.get(usize::try_from(place).ok()?)?)
+                }
+                _ => self.opcode.answered_in(),
+            };
             return Some(OperandSpec {
                 role: Role::Def,
                 timing: Timing::Late,
-                constraint: self.opcode.answered_in(),
+                constraint,
                 allowed: self.allowed(true, 0),
             });
         }
@@ -650,14 +662,24 @@ const fn abi_register(at: usize) -> Option<Reg> {
 type Terminator = registers::Terminator<Reg>;
 type Block = registers::Block<Reg>;
 
-/// The constraint on a return's value `at`, as every function but the
-/// program's entry answers.
+/// The registers a function answers in, its first answer in `rax` and the
+/// next ones in the registers a call overwrites anyway, where its caller
+/// reads them without a trip through memory; any past these go on the
+/// stack. A function answering a list, a pointer and two numbers, answers
+/// all three in registers.
+const RESULT_REGISTERS: [Reg; 6] = [Reg::Rax, Reg::Rdx, Reg::Rcx, Reg::Rsi, Reg::Rdi, Reg::R8];
+
+/// Where the program's entry answers: the status it leaves with.
+const EXIT_REGISTER: [Reg; 1] = [Reg::Rdi];
+
+/// The constraint on a return's value `at`: the register the return names
+/// for it.
 fn return_operand_spec(terminator: Terminator, at: usize) -> Option<OperandSpec> {
     match terminator {
-        Terminator::Return { values, .. } if at < values.len() => Some(OperandSpec {
+        Terminator::Return { values, registers } if at < values.len() => Some(OperandSpec {
             role: Role::Use,
             timing: Timing::Early,
-            constraint: Constraint::Fixed(Reg::Rax),
+            constraint: Constraint::Fixed(*registers.get(at)?),
             allowed: GPRS,
         }),
         _ => None,
@@ -888,8 +910,18 @@ impl Selected {
             if instructions.len() < incoming {
                 return Err("x86 stack parameters are missing".to_owned());
             }
+            // Whether the instruction before was a call or one of its
+            // register answers, as a register answer must follow.
+            let mut answering = false;
             for (at, &instruction) in instructions.iter().enumerate() {
                 let inst = self.instructions[instruction];
+                if inst.opcode == Opcode::CallResult {
+                    if !answering {
+                        return Err("x86 register call result does not follow its call".to_owned());
+                    }
+                    continue;
+                }
+                answering = inst.opcode == Opcode::Call;
                 if at < incoming {
                     if inst.opcode != Opcode::LoadIncoming || inst.immediate != stack_slot(at)? {
                         return Err("x86 stack parameter has the wrong slot".to_owned());
@@ -1003,7 +1035,8 @@ impl Selected {
             | Opcode::ArgumentVector
             | Opcode::ReadByte
             | Opcode::LoadIncoming
-            | Opcode::LoadOutgoing => 0,
+            | Opcode::LoadOutgoing
+            | Opcode::CallResult => 0,
             // A load's address is one value, or a sum of two.
             Opcode::Load => uses.clamp(1, 2),
             // So is a store's, with the value it writes besides.
@@ -1145,17 +1178,17 @@ impl Selected {
                 self.verify_edge(owner, then_target, then_args)?;
                 self.verify_edge(owner, else_target, else_args)
             }
-            Terminator::Return { values, .. } => {
+            Terminator::Return { values, registers } => {
                 Self::verify_range(values, self.operands.len(), "return")?;
-                if values.len() > 1 {
-                    return Err("x86 return has more than one value".to_owned());
+                if values.len() > registers.len() {
+                    return Err("x86 return has more values than registers".to_owned());
+                }
+                if registers != EXIT_REGISTER && registers != RESULT_REGISTERS {
+                    return Err("x86 return answers in registers of its own".to_owned());
                 }
                 for at in 0..values.len() {
-                    let spec = return_operand_spec(terminator, at)
+                    return_operand_spec(terminator, at)
                         .ok_or_else(|| format!("x86 return value {at} has no ABI constraint"))?;
-                    if spec.constraint != Constraint::Fixed(Reg::Rax) {
-                        return Err(format!("x86 return value {at} is not in rax"));
-                    }
                 }
                 Ok(())
             }
@@ -1484,6 +1517,7 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
             | Opcode::Convert
             | Opcode::ArgumentCount
             | Opcode::FloatNotAbove
+            | Opcode::CallResult
             | Opcode::Float => effects == Effects::PURE,
         };
     if valid {
@@ -1533,6 +1567,7 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
             )
             | (Opcode::Shift, Immediate::Shift { .. })
             | (Opcode::Call, Immediate::Function(_))
+            | (Opcode::CallResult, Immediate::Integer(1..=5))
             | (Opcode::Digits, Immediate::Run(_))
             | (Opcode::FloatNotAbove, Immediate::Bits(32 | 64))
             | (Opcode::Float, Immediate::Float(_))
@@ -1856,18 +1891,26 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
             continue;
         };
         let params = source.values(source.region(body).params);
-        let entry = selector.function_entry(allocated(source_id), source_id == entry, params)?;
+        let first = selector.function_entry(allocated(source_id), source_id == entry, params)?;
         selector.functions.push(Function {
             source: allocated(source_id),
-            entry,
+            entry: first,
             stack_params: params.len().saturating_sub(ARG_COUNT),
-            stack_results: function.returns.classes().len().saturating_sub(1),
+            stack_results: function
+                .returns
+                .classes()
+                .len()
+                .saturating_sub(if source_id == entry {
+                    EXIT_REGISTER.len()
+                } else {
+                    RESULT_REGISTERS.len()
+                }),
             cold: function.cold,
         });
         selector.region(
             allocated(source_id),
             body,
-            entry,
+            first,
             Flow {
                 join: None,
                 repeat: None,
@@ -2052,6 +2095,31 @@ impl Selector<'_> {
         let held = &mut self.blocks[block].terminator;
         assert!(held.is_none(), "an x86 block is terminated once");
         *held = Some(terminator);
+    }
+
+    /// What a return hands back in registers, each its own: a value
+    /// answered twice is copied for its second register, as one value is in
+    /// one register at a time.
+    fn answers(&mut self, block: BlockId, values: &[ValueId]) -> Range {
+        let mut answered: Vec<VReg> = Vec::with_capacity(values.len());
+        for &value in values {
+            let mut read = self.vreg(value);
+            if answered.contains(&read) {
+                let copy = VReg::at(self.widths.len());
+                self.widths.push(self.widths[read.index()]);
+                let operands = append(&mut self.operands, &[read]);
+                let id = self.instructions.push(Inst {
+                    opcode: Opcode::Convert,
+                    result: Some(copy),
+                    operands,
+                    immediate: Immediate::None,
+                });
+                self.blocks[block].instructions.push(id);
+                read = copy;
+            }
+            answered.push(read);
+        }
+        append(&mut self.operands, &answered)
     }
 
     fn edge_args(&mut self, values: &[ValueId]) -> Range {
@@ -2323,7 +2391,17 @@ impl Selector<'_> {
                             &args[..registers],
                             Immediate::Function(function),
                         );
-                        for (at, &value) in results.iter().skip(1).enumerate() {
+                        let answered = results.len().min(RESULT_REGISTERS.len());
+                        for (at, &value) in results.iter().enumerate().take(answered).skip(1) {
+                            self.emit(
+                                block,
+                                Opcode::CallResult,
+                                Some(value),
+                                &[],
+                                Immediate::Integer(u64::try_from(at).expect("a few results")),
+                            );
+                        }
+                        for (at, &value) in results.iter().skip(answered).enumerate() {
                             let slot = args.len() - registers + at;
                             self.emit(
                                 block,
@@ -2455,7 +2533,14 @@ impl Selector<'_> {
                     .params
                     .len()
                     .saturating_sub(ARG_COUNT);
-                for (at, &value) in values.iter().skip(1).enumerate() {
+                let registers: &'static [Reg] = if source_function(owner) == self.source.entry() {
+                    &EXIT_REGISTER
+                } else {
+                    &RESULT_REGISTERS
+                };
+                let answered = values.len().min(registers.len());
+                let in_registers = self.answers(block, &values[..answered]);
+                for (at, &value) in values.iter().skip(answered).enumerate() {
                     self.emit(
                         block,
                         Opcode::StoreIncoming,
@@ -2464,13 +2549,13 @@ impl Selector<'_> {
                         stack_slot(arguments + at)?,
                     );
                 }
-                let values = self.edge_args(&values[..values.len().min(1)]);
-                let register = if source_function(owner) == self.source.entry() {
-                    Reg::Rdi
-                } else {
-                    Reg::Rax
-                };
-                self.terminate(block, Terminator::Return { values, register });
+                self.terminate(
+                    block,
+                    Terminator::Return {
+                        values: in_registers,
+                        registers,
+                    },
+                );
             }
         }
         Ok(())
@@ -2684,7 +2769,7 @@ mod tests {
             Opcode::LoadOutgoing,
             Opcode::StoreOutgoing,
         ] {
-            let mut selected = select(&faun_core::programs::abi::function(8, 3)).unwrap();
+            let mut selected = select(&faun_core::programs::abi::function(8, 8)).unwrap();
             let inst = selected
                 .instructions
                 .iter_mut()
@@ -2699,7 +2784,7 @@ mod tests {
     #[test]
     fn verifier_rejects_incomplete_stack_call_sequences() {
         for results in [false, true] {
-            let mut selected = select(&faun_core::programs::abi::function(8, 3)).unwrap();
+            let mut selected = select(&faun_core::programs::abi::function(8, 8)).unwrap();
             let function = &mut selected.functions[1];
             if results {
                 function.stack_results += 1;

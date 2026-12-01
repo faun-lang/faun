@@ -198,9 +198,9 @@ impl Selector<'_> {
                     else_args: edge(self, else_args),
                 }
             }
-            Terminator::Return { values, register } => Terminator::Return {
+            Terminator::Return { values, registers } => Terminator::Return {
                 values: edge(self, values),
-                register,
+                registers,
             },
             Terminator::Halt => Terminator::Halt,
         }

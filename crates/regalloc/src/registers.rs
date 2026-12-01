@@ -78,7 +78,7 @@ pub struct Inst {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Terminator<R> {
+pub enum Terminator<R: 'static> {
     Jump {
         target: BlockId,
         args: Range,
@@ -91,16 +91,17 @@ pub enum Terminator<R> {
         else_target: BlockId,
         else_args: Range,
     },
-    /// Leaving the function with `values`, in `register`.
+    /// Leaving the function with `values`, each in the register at its
+    /// place in `registers`, which names one for each.
     Return {
         values: Range,
-        register: R,
+        registers: &'static [R],
     },
     Halt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Block<R> {
+pub struct Block<R: 'static> {
     pub owner: FunctionId,
     pub params: Range,
     pub instructions: Range,
@@ -115,7 +116,7 @@ pub struct Function {
 
 /// What a target hands the allocator.
 #[derive(Clone, Debug)]
-pub struct Code<R> {
+pub struct Code<R: 'static> {
     /// How many values there are.
     pub values: usize,
     pub operands: Vec<VReg>,
@@ -824,7 +825,7 @@ struct Placed<R> {
     conditions: Vec<Option<Location<R>>>,
 }
 
-struct Allocator<'a, R> {
+struct Allocator<'a, R: 'static> {
     code: &'a Code<R>,
     liveness: &'a Liveness,
     states: States<R>,
@@ -1384,7 +1385,8 @@ impl<'a, R: Register> Allocator<'a, R> {
             return Vec::new();
         };
         let held = |value: VReg| state.location(value);
-        let ways_in: Vec<_> = allocated.map(|(_, state, _)| state).collect();
+        let ways_in: Vec<_> = allocated.clone().map(|(_, state, _)| state).collect();
+        let handed_in: Vec<_> = allocated.map(|(_, state, args)| (state, args)).collect();
         let block = self.code.blocks[layout.block];
         let params = &self.code.block_params[block.params.range()];
         let mut handed: Vec<_> = self
@@ -1394,17 +1396,40 @@ impl<'a, R: Register> Allocator<'a, R> {
             .filter(|value| !params.contains(value))
             .filter_map(|value| Some((value, self.starts(layout, &ways_in, value, held(value)?))))
             .collect();
+        let args = &self.code.operands[args.range()];
+        handed.extend(self.params_handed(layout.block, args, held, &handed_in));
+        handed
+    }
+
+    /// Where each parameter of `block` starts, handed `args` by the way in
+    /// that leaves its values where `held` says. A parameter starts where its
+    /// argument was only in the bank it is best in: a loop's would otherwise
+    /// stay wherever its entry left it, and every time round would move it
+    /// to where its body works on it and back. Where a way in already hands
+    /// it in the register it is wanted in, as a return wants its answer, it
+    /// starts there: starting where the first way in left it, every way out
+    /// of nested arms would move it to and fro on its way to the return.
+    fn params_handed(
+        &self,
+        block: BlockId,
+        args: &[VReg],
+        held: impl Fn(VReg) -> Option<Location<R>>,
+        handed_in: &[(PointState<'_, R>, Range)],
+    ) -> Vec<(VReg, Location<R>)> {
+        let id = block;
+        let block = self.code.blocks[block];
+        let params = &self.code.block_params[block.params.range()];
         let specs = &self.code.block_param_specs[block.params.range()];
-        for ((&param, &arg), spec) in params
-            .iter()
-            .zip(&self.code.operands[args.range()])
-            .zip(specs)
-        {
-            // A parameter starts where its argument was only in the bank it
-            // is best in: a loop's would otherwise stay wherever its entry
-            // left it, and every time round would move it to where its
-            // body works on it and back.
-            if let (Some(Location::Register(reg)), Constraint::Any) = (held(arg), spec.constraint)
+        let mut handed = Vec::new();
+        for (place, ((&param, &arg), spec)) in params.iter().zip(args).zip(specs).enumerate() {
+            let left = match held(arg) {
+                Some(Location::Register(reg)) => Some(reg),
+                _ => None,
+            };
+            let start = self
+                .wanted_where_handed(id, param, place, handed_in)
+                .or(left);
+            if let (Some(reg), Constraint::Any) = (start, spec.constraint)
                 && spec.allowed.contains(reg)
                 && self.homes[param.index()].contains(reg)
             {
@@ -1412,6 +1437,31 @@ impl<'a, R: Register> Allocator<'a, R> {
             }
         }
         handed
+    }
+
+    /// The register `param`, the parameter at `place`, is wanted in, where
+    /// one of the ways in already allocated hands it its argument there. One
+    /// in a loop goes where the way in left it instead, as that way is
+    /// taken each time round and the return once.
+    fn wanted_where_handed(
+        &self,
+        block: BlockId,
+        param: VReg,
+        place: usize,
+        handed_in: &[(PointState<'_, R>, Range)],
+    ) -> Option<R> {
+        let wanted = self.preferred[param.index()]?;
+        if self.distances.looped(block) || self.awaited(param).0.is_some() {
+            return None;
+        }
+        handed_in
+            .iter()
+            .any(|(state, args)| {
+                self.code.operands[args.range()]
+                    .get(place)
+                    .is_some_and(|&arg| state.location(arg) == Some(Location::Register(wanted)))
+            })
+            .then_some(wanted)
     }
 
     /// Where `value`, which the way in a block starts from left at `left`,
@@ -1677,12 +1727,9 @@ impl<'a, R: Register> Allocator<'a, R> {
                 self.put_in_some_register(condition, &protected, RegSet(!allowed.0))?;
                 protected.push(condition);
             }
-            Terminator::Return {
-                values,
-                register: result_reg,
-            } => {
-                for &value in &self.code.operands[values.range()] {
-                    self.put_in_register(value, result_reg, &protected)?;
+            Terminator::Return { values, registers } => {
+                for (&value, &reg) in self.code.operands[values.range()].iter().zip(registers) {
+                    self.put_in_register(value, reg, &protected)?;
                     protected.push(value);
                 }
             }
@@ -2335,14 +2382,15 @@ impl<'a, R: Register> Allocator<'a, R> {
                 } => {
                     verify_allowed(self.location(layout.terminator, condition)?, allowed)?;
                 }
-                Terminator::Return {
-                    values,
-                    register: result_reg,
-                } => {
-                    for &value in &self.code.operands[values.range()] {
+                Terminator::Return { values, registers } => {
+                    let values = &self.code.operands[values.range()];
+                    if values.len() > registers.len() {
+                        return Err("a return has more values than registers".to_owned());
+                    }
+                    for (&value, &reg) in values.iter().zip(registers) {
                         verify_constraint(
                             self.location(layout.terminator, value)?,
-                            Constraint::Fixed(result_reg),
+                            Constraint::Fixed(reg),
                             None,
                         )?;
                     }
@@ -2581,15 +2629,11 @@ fn preferred_registers<R: Register>(code: &Code<R>) -> Vec<Option<R>> {
         }
     }
     for block in &code.blocks {
-        let Terminator::Return {
-            values,
-            register: result,
-        } = block.terminator
-        else {
+        let Terminator::Return { values, registers } = block.terminator else {
             continue;
         };
-        for &value in &code.operands[values.range()] {
-            ask(value, Some(result));
+        for (&value, &reg) in code.operands[values.range()].iter().zip(registers) {
+            ask(value, Some(reg));
         }
     }
     let mut preferred: Vec<_> = asked.into_iter().map(Option::flatten).collect();
