@@ -732,10 +732,17 @@ pub(super) fn append(
     define_release(program, runtime);
     define_claims(program, runtime);
     let (routines, joins) = define_growths(program, runtime, wanted);
+    // A sequence is copied last first only where one is put before
+    // another: the widths of those elements are the ones it moves.
+    let reversed: Vec<u64> = routines
+        .keys()
+        .filter(|(growth, _)| *growth == Growth::Prepend)
+        .map(|(_, key)| key.0)
+        .collect();
     let copies = routines
         .keys()
         .any(|(growth, _)| matches!(growth, Growth::Prepend | Growth::Extend))
-        .then(|| define_copies(program, runtime));
+        .then(|| define_copies(program, runtime, &reversed));
     let mut library = Library {
         release,
         routines,
@@ -1265,11 +1272,11 @@ fn static_layout(
 }
 
 /// Define the copies growing by another sequence's elements calls.
-fn define_copies(program: &mut Program, runtime: Runtime) -> Copies {
+fn define_copies(program: &mut Program, runtime: Runtime, reversed: &[u64]) -> Copies {
     let copy = program.declare("seq.copy", &[A, A, W, A], &[]);
     define_copy(program, copy, runtime);
     let copy_reversed = program.declare("seq.copy_reversed", &[A, A, W, A], &[]);
-    define_copy_reversed(program, copy_reversed, runtime);
+    define_copy_reversed(program, copy_reversed, runtime, reversed);
     let reverse = program.declare("seq.reverse", &[A, W, A], &[]);
     define_reverse(program, reverse, runtime.word_bits());
     Copies {
@@ -1420,7 +1427,7 @@ fn define_copy(program: &mut Program, id: FunctionId, runtime: Runtime) {
 /// `seq.copy_reversed(last, dest, count, like)`: copy `count` elements
 /// ending with the one at `last`, last first, taking another claim to what
 /// each holds.
-fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime) {
+fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime, strides: &[u64]) {
     program.define(id, |b, args| {
         let (last, dest, count, like) = (args[0], args[1], args[2], args[3]);
         let stride = b.load(Width::Word, like, Offset::Words(STRIDE));
@@ -1435,7 +1442,7 @@ fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime)
             let read = b.binary(Binary::Sub, read, distance);
             let read = b.convert(A, read);
             let write = byte_offset(b, dest, distance);
-            b.call(runtime.moving, &[read, write, stride]);
+            moved(b, runtime, (read, write), (stride, strides));
             let one = number(b, 1);
             let next = b.binary(Binary::Add, at, one);
             b.continue_(&[next]);
@@ -1449,6 +1456,63 @@ fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime)
 /// `count` elements of `like`'s layout from `first`: the first and last
 /// exchanged, then the second and the one before the last, until they meet.
 /// Nothing is claimed or given up, since every element is still held once.
+/// One element of `stride` bytes moved from `read` to `write`: an element
+/// one, two, four or a word's bytes wide, of the widths `strides` says
+/// elements copied so have, is read and written as one, and any other moved
+/// by a call.
+fn moved(
+    b: &mut Builder<'_>,
+    runtime: Runtime,
+    (read, write): (ValueId, ValueId),
+    (stride, strides): (ValueId, &[u64]),
+) {
+    // Only the widths elements copied so have, and only where a word has
+    // room for the test: a 16-bit machine's call is smaller than its tests.
+    let widths: Vec<(u64, Width)> = [
+        (1, Width::Byte),
+        (2, Width::Bits16),
+        (4, Width::Bits32),
+        (8, Width::Word),
+    ]
+    .into_iter()
+    .filter(|&(bytes, _)| {
+        runtime.word_bits() >= 32
+            && bytes * 8 <= u64::from(runtime.word_bits())
+            && strides.contains(&bytes)
+    })
+    .collect();
+    each(b, runtime, (read, write, stride), &widths);
+}
+
+/// `moved` by the first of `widths` from the last, and by a call where
+/// none is as wide as an element.
+fn each(
+    b: &mut Builder<'_>,
+    runtime: Runtime,
+    (read, write, stride): (ValueId, ValueId, ValueId),
+    widths: &[(u64, Width)],
+) {
+    let Some((&(bytes, width), rest)) = widths.split_last() else {
+        b.call(runtime.moving, &[read, write, stride]);
+        return;
+    };
+    let wide = number(b, bytes);
+    let wide = b.compare(Relation::Equal, stride, wide);
+    b.if_(
+        wide,
+        &[],
+        |b| {
+            let value = b.load(width, read, Offset::Words(0));
+            b.store(width, write, Offset::Words(0), value);
+            b.yield_(&[]);
+        },
+        |b| {
+            each(b, runtime, (read, write, stride), rest);
+            b.yield_(&[]);
+        },
+    );
+}
+
 fn define_reverse(program: &mut Program, id: FunctionId, word_bits: u16) {
     let word = u64::from(word_bits / 8);
     program.define(id, |b, args| {
