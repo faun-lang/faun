@@ -1229,34 +1229,101 @@ impl AllocatedBuilder {
     }
 
     /// The condition on which `reg` is not nought, as the flags the last
-    /// instruction left say it, where that instruction wrote `reg` and
-    /// nothing jumps in after it: a branch on `reg` reads them rather than
-    /// testing it again. A register set from a condition is not nought where
-    /// the condition holds; one an arithmetic or logical step answered, at a
-    /// width that leaves the whole register what it worked out, is not
-    /// nought where the step's answer was not.
+    /// instruction to touch them left say it, where that instruction wrote
+    /// `reg` and nothing jumps in after it: a branch on `reg` reads them
+    /// rather than testing it again. A register set from a condition is not
+    /// nought where the condition holds; one an arithmetic or logical step
+    /// answered is not nought where the step's answer was not.
     pub(crate) fn nonzero_by_flags(&self, reg: Reg) -> Option<Condition> {
-        let len = self.code.insts().len();
-        if self.code.labelled_from(len) {
-            return None;
-        }
-        let answered = |op: Alu, dst: Reg, bits: u16| {
-            dst == reg
-                && bits >= 32
-                && matches!(op, Alu::Add | Alu::Subtract | Alu::And | Alu::Or | Alu::Xor)
-        };
-        match *self.code.insts().last()? {
-            Inst::SetIf { condition, dst } if dst == reg => Some(condition),
+        let at = self.flags_writer(reg)?;
+        match self.code.insts()[at] {
+            Inst::SetIf { condition, .. } => Some(condition),
             Inst::Narrow {
-                dst,
                 bits: 1..=7 | 9..=31,
-            } if dst == reg => Some(Condition::NotEqual),
-            Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. }
-                if answered(op, dst, bits) =>
+                ..
+            } => Some(Condition::NotEqual),
+            Inst::Alu { op, bits, .. } | Inst::AluImmediate { op, bits, .. }
+                if answers_nought(op, bits, 64) =>
             {
                 Some(Condition::NotEqual)
             }
             _ => None,
+        }
+    }
+
+    /// Take back a test of `reg` against itself at `bits`, just written,
+    /// where the flags it replaced already say whether `reg` is nought: an
+    /// arithmetic or logical step wrote `reg` and nothing since touched the
+    /// flags. Only whether it is nought reads the same; the carry differs.
+    /// Answers whether it did.
+    pub(crate) fn drop_nought_test(&mut self, reg: Reg, bits: u16) -> bool {
+        let len = self.code.insts().len();
+        if len == 0
+            || self.code.labelled_from(len - 1)
+            || self.code.insts()[len - 1]
+                != (Inst::Alu {
+                    op: Alu::Test,
+                    dst: reg,
+                    src: reg,
+                    bits,
+                })
+        {
+            return false;
+        }
+        self.code.remove(len - 1);
+        let answered = self
+            .flags_writer(reg)
+            .is_some_and(|at| match self.code.insts()[at] {
+                Inst::Narrow {
+                    bits: 1..=7 | 9..=31,
+                    ..
+                } => true,
+                Inst::Alu {
+                    op, bits: wrote, ..
+                }
+                | Inst::AluImmediate {
+                    op, bits: wrote, ..
+                } => answers_nought(op, wrote, bits),
+                _ => false,
+            });
+        if !answered {
+            self.alu(Alu::Test, reg, reg, bits);
+        }
+        answered
+    }
+
+    /// The last instruction to set the flags, where it wrote `reg`, and
+    /// what follows it neither touches the flags nor writes `reg`, nor is
+    /// jumped into: a store, a load or a move of something else.
+    fn flags_writer(&self, reg: Reg) -> Option<usize> {
+        let insts = self.code.insts();
+        let mut at = insts.len();
+        loop {
+            at = at.checked_sub(1)?;
+            if self.code.labelled_from(at + 1) {
+                return None;
+            }
+            match insts[at] {
+                Inst::Store { .. }
+                | Inst::StoreIndexed { .. }
+                | Inst::StoreImmediate { .. }
+                | Inst::StoreFrame { .. } => {}
+                Inst::Move { dst, .. }
+                | Inst::Load { dst, .. }
+                | Inst::LoadIndexed { dst, .. }
+                | Inst::LoadFrame { dst, .. }
+                | Inst::LoadStack { dst, .. }
+                    if dst != reg => {}
+                Inst::SetIf { dst, .. }
+                | Inst::Narrow { dst, .. }
+                | Inst::Alu { dst, .. }
+                | Inst::AluImmediate { dst, .. }
+                    if dst == reg =>
+                {
+                    return Some(at);
+                }
+                _ => return None,
+            }
         }
     }
 
@@ -1266,6 +1333,15 @@ impl AllocatedBuilder {
             target,
         });
     }
+}
+
+/// Whether `op` at `wrote` bits leaves the flags saying whether its
+/// register is nought as a test of it at `tested` bits would: a step at 32
+/// bits or fewer clears the register above them, so any test reads it
+/// alike, but a whole word's answer is not its low half's.
+const fn answers_nought(op: Alu, wrote: u16, tested: u16) -> bool {
+    matches!(op, Alu::Add | Alu::Subtract | Alu::And | Alu::Or | Alu::Xor)
+        && (wrote <= 32 || tested > 32)
 }
 
 /// How many of the last instructions wrote `src` as a constant, and the
@@ -1411,6 +1487,36 @@ mod tests {
                 Inst::XorSelf { dst: Reg::Rax },
             ]
         );
+    }
+
+    /// A test for nought after an `and` of the same register goes, past a
+    /// store the flags pass through, but not after a whole word's sum
+    /// tested at its low half, nor where a label stands at the test.
+    #[test]
+    fn a_test_the_last_step_answered_goes() {
+        let test = |reg, bits| Inst::Alu {
+            op: Alu::Test,
+            dst: reg,
+            src: reg,
+            bits,
+        };
+        let mut builder = AllocatedBuilder::default();
+        builder.alu_immediate(Alu::And, Reg::Rax, 1, 32);
+        builder.store_slot(Reg::Rcx, FrameSlot::at(0));
+        builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+        assert!(builder.drop_nought_test(Reg::Rax, 64));
+        builder.alu_immediate(Alu::Add, Reg::Rdx, 1, 64);
+        builder.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 32);
+        assert!(!builder.drop_nought_test(Reg::Rdx, 32));
+        builder.alu_immediate(Alu::Subtract, Reg::Rsi, 1, 64);
+        let at = builder.label();
+        builder.bind(at);
+        builder.alu(Alu::Test, Reg::Rsi, Reg::Rsi, 64);
+        assert!(!builder.drop_nought_test(Reg::Rsi, 64));
+        let program = builder.finish().unwrap();
+        assert_eq!(program.instructions().len(), 6);
+        assert_eq!(program.instructions()[3], test(Reg::Rdx, 32));
+        assert_eq!(program.instructions()[5], test(Reg::Rsi, 64));
     }
 
     #[test]
