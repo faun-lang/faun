@@ -1915,10 +1915,14 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// Put `value` out of its register: into one the instruction being
     /// allocated leaves alone where one is free, and otherwise to memory.
     /// Either way it moves before the instruction writes the one it left.
+    /// A register something it lives across overwrites is no place for it
+    /// either: it would only wait there to be put out again, as a value
+    /// parked in a vector register is by every call, and each move there
+    /// and back costs what going to memory once would.
     fn displace(&mut self, value: VReg) -> Result<(), String> {
-        let moved = match self
-            .free_register_for(value, RegSet(self.busy.0 | !self.homes[value.index()].0))
-        {
+        let home = RegSet(self.busy.0 | !self.homes[value.index()].0);
+        let undisturbed = RegSet(home.0 | self.hazards[value.index()].0);
+        let moved = match self.free_register(undisturbed) {
             Some(free) => Location::Register(free),
             None => self.spill(value)?,
         };
@@ -3397,6 +3401,79 @@ mod tests {
             .find(|edge| edge.target == BlockId::at(1))
             .expect("the way out");
         assert!(out.moves.is_empty(), "{:?}", out.moves);
+    }
+
+    /// A loop going back to its head from two arms, one reading `v0`
+    /// before it goes back, and `v0` read again after the loop.
+    fn back_from_two_arms() -> Code<Two> {
+        let mut code = made_then_read(0, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        append(&mut code, &[], Some(VReg::at(0)));
+        append(&mut code, &[], Some(VReg::at(1)));
+        let jump = |target| Terminator::Jump {
+            target: BlockId::at(target),
+            args: Range::EMPTY,
+        };
+        let branch = |then, other| Terminator::Branch {
+            condition: VReg::at(1),
+            allowed: RegSet(u64::MAX),
+            then_target: BlockId::at(then),
+            then_args: Range::EMPTY,
+            else_target: BlockId::at(other),
+            else_args: Range::EMPTY,
+        };
+        close(&mut code, 0, jump(1));
+        let head = code.order.len();
+        close(&mut code, head, branch(2, 3));
+        let arm = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        close(&mut code, arm, jump(1));
+        let other = code.order.len();
+        close(&mut code, other, branch(1, 4));
+        let after = code.order.len();
+        append(&mut code, &[VReg::at(0)], None);
+        close(&mut code, after, Terminator::Halt);
+        code
+    }
+
+    /// Every way back to one head closes one loop: an arm going back is no
+    /// way out of the loop the other arm closes, so what it reads is read
+    /// within the loop.
+    #[test]
+    fn two_arms_going_back_to_one_head_close_one_loop() {
+        let code = back_from_two_arms();
+        let liveness = Liveness::build(&code).unwrap();
+        let distances = Distances::new(&code, &liveness);
+        let head = liveness.blocks[1].entry;
+        let next = distances.next(&liveness, BlockId::at(1), head, VReg::at(0));
+        assert!(next < distance::LEAVING, "{next}");
+    }
+
+    /// `v0` put out of register A by `v1`, made there, with B free but
+    /// overwritten by an instruction `v0` lives across before it is read:
+    /// `v0` goes to memory once rather than to B and on again.
+    #[test]
+    fn what_is_put_out_waits_nowhere_it_would_be_put_out_again() {
+        let mut code = made_then_read(1, &[]);
+        code.values = 2;
+        code.blocks = Pool::default();
+        append(&mut code, &[], Some(VReg::at(1)));
+        let fixed = code.specs.len() - 1;
+        code.specs[fixed].constraint = Constraint::Fixed(Two::A);
+        append(&mut code, &[], None);
+        let clobbering = code.order[code.order.len() - 1];
+        code.instructions[clobbering].clobbers = RegSet::of(&[Two::B]);
+        append(&mut code, &[VReg::at(0), VReg::at(1)], None);
+        close(&mut code, 0, Terminator::Halt);
+        let (liveness, _, states) = allocate_recording(&code).unwrap();
+        // Up to the instruction overwriting B; it is read in B after.
+        let overwritten = liveness.blocks[0].instructions[2].late.index();
+        let in_b = (0..=overwritten).any(|at| {
+            states.location(&liveness, Point(u32::try_from(at).unwrap()), VReg::at(0))
+                == Some(Location::Register(Two::B))
+        });
+        assert!(!in_b);
     }
 
     /// `v1` made from `v0` by an instruction that overwrites its operand,
