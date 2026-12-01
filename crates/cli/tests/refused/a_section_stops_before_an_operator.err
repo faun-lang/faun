@@ -1,0 +1,7 @@
+error: a section is a chain of members, and stops before `>=`
+ --> a_section_stops_before_an_operator.fn:4:37
+  |
+4 | expect [{damage: 8}].filter(.damage >= 5) == [{damage: 8}]
+  |                                     ^^
+  |
+  = help: write the method, `.damage.cmp(5).ge()`, or the lambda, `|x| x.damage >= 5`

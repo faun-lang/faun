@@ -1,4 +1,4 @@
-# A section reads its argument once: a second `.` in the same argument
-# is no section of its own.
+# A section reads its argument once: one that would read it again past an
+# operator, `.is_odd() | .is_even()`, is the lambda's to write.
 
 expect [3, 8].filter(.is_odd() | .is_even()) == [3, 8]

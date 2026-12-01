@@ -29,7 +29,7 @@ Field : {side: Nat}.(
   # Every step once, from the earlier cell of the two.
   edges : Field -> List((Nat, Nat, Nat))
   edges(field) -> List.range(field.node_count()).flat_map(|cell|
-    field.edges_from(cell).filter(.target > cell).map(|step| (cell, step.target, step.weight)))
+    field.edges_from(cell).filter(|step| step.target > cell).map(|step| (cell, step.target, step.weight)))
 
   wall : (Field, Nat) -> Bool
   wall(Field({side}), cell) -> (

@@ -18,7 +18,7 @@ parse_grid(input) -> rectangular(input.lines())
 rectangular : List(Str) -> Result(List(List(U8)), [EmptyGrid, UnequalRows, MalformedLight])
 rectangular([]) -> Err(EmptyGrid)
 rectangular([first, *_]) if first.is_empty() -> Err(EmptyGrid)
-rectangular([first, *rest]) if !rest.all(.len() == first.len()) ->
+rectangular([first, *rest]) if !rest.all(|row| row.len() == first.len()) ->
   Err(UnequalRows)
 rectangular(rows) -> rows.try_map(.to_utf8().try_map(parse_light))
 

@@ -1352,9 +1352,10 @@ impl Parser<'_> {
     }
 
     /// `.name…`, a section: a lambda of one parameter it does not write,
-    /// the receiver the argument goes on from. `.cost >= 4` is
-    /// `|it| it.cost >= 4`, as far as the argument goes. The parameter is
-    /// named by the dot itself, which no name written can be.
+    /// the receiver a chain of members goes on from. `.trim().len()` is
+    /// `|x| x.trim().len()`. It stops before an operator, which is refused
+    /// with the method or the lambda to write. The parameter is named by
+    /// the dot itself, which no name written can be.
     fn section(&mut self) -> Parsed<Expr> {
         let dot = self.tokens[self.at];
         if matches!(self.tokens[self.at + 1].kind, Kind::Number | Kind::Decimal) {
@@ -1370,12 +1371,66 @@ impl Parser<'_> {
             kind: ExprKind::Name(parameter),
         };
         let member = self.member(receiver)?;
-        let value = self.postfix(member)?;
-        let body = self.binary_from(value, 0)?;
+        let body = self.postfix(member)?;
+        if infix(self.peek()).is_some() || self.peek() == Kind::KwIs {
+            let operator = self.tokens[self.at];
+            let whole = self.binary_from(body.clone(), 0).ok();
+            return Err(self.operator_after_section(operator, &body, whole.as_ref()));
+        }
         Ok(Expr {
             span: dot.span().through(body.span),
             kind: ExprKind::Lambda(vec![crate::ast::Pattern::Bind(parameter)], Box::new(body)),
         })
+    }
+
+    /// Why a section meets an operator: it is a chain of members. The
+    /// argument is offered as a lambda, and where one operator joins the
+    /// chain to what follows, as that operator's method.
+    fn operator_after_section(
+        &self,
+        operator: Token,
+        chain: &Expr,
+        whole: Option<&Expr>,
+    ) -> SyntaxError {
+        let spelled_at = operator.text(self.source);
+        let error = SyntaxError::new(
+            operator.span(),
+            format!("a section is a chain of members, and stops before `{spelled_at}`"),
+        );
+        // What goes on past the chain may read the argument again, as a
+        // second section would, or be too long to offer whole.
+        let Some(whole) = whole.filter(|whole| {
+            let written = whole.span.text(self.source);
+            !written.contains('\n') && written.len() <= 60
+        }) else {
+            return error
+                .help("write a lambda, `|x| x.…`, which reads its argument as often as it likes");
+        };
+        let written = whole.span.text(self.source);
+        // The lambda's parameter, a name the argument does not use.
+        let used = |name: &&str| {
+            written
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == *name)
+        };
+        let name = ["x", "it", "value"]
+            .into_iter()
+            .find(|name| !used(name))
+            .unwrap_or("parameter");
+        let lambda = format!("|{name}| {name}{written}");
+        let method = match &whole.kind {
+            ExprKind::Binary(op, left, right) if left.span == chain.span => {
+                method_of(*op, right.span.text(self.source))
+            }
+            _ => None,
+        };
+        match method {
+            Some(call) => error.help(format!(
+                "write the method, `{}.{call}`, or the lambda, `{lambda}`",
+                chain.span.text(self.source)
+            )),
+            None => error.help(format!("write the lambda, `{lambda}`")),
+        }
     }
 
     /// `|x, Some(y)| body`: its parameters are operands, being no `or`,
@@ -1929,6 +1984,31 @@ const fn spelled(op: BinaryOp) -> &'static str {
         BinaryOp::Multiply => "*",
         BinaryOp::Divide => "/",
         BinaryOp::Remainder => "%",
+    }
+}
+
+/// The method an operator calls, applied to `right` as written: `a > b` is
+/// `a.cmp(b).gt()`. `&` and `|` are left out, since as methods they lose
+/// the choice of whether their right side runs.
+fn method_of(op: BinaryOp, right: &str) -> Option<String> {
+    let named = |method: &str| Some(format!("{method}({right})"));
+    let ordered = |view: &str| Some(format!("cmp({right}).{view}()"));
+    match op {
+        BinaryOp::Add => named("add"),
+        BinaryOp::Subtract => named("sub"),
+        BinaryOp::Multiply => named("mul"),
+        BinaryOp::Divide => named("div"),
+        BinaryOp::Remainder => named("mod"),
+        BinaryOp::Xor => named("xor"),
+        BinaryOp::ShiftLeft => named("shift_left"),
+        BinaryOp::ShiftRight => named("shift_right"),
+        BinaryOp::Equal => named("equals"),
+        BinaryOp::NotEqual => Some(format!("equals({right}).not()")),
+        BinaryOp::Less => ordered("lt"),
+        BinaryOp::LessEqual => ordered("le"),
+        BinaryOp::Greater => ordered("gt"),
+        BinaryOp::GreaterEqual => ordered("ge"),
+        BinaryOp::And | BinaryOp::Or => None,
     }
 }
 
