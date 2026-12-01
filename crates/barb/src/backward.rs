@@ -39,6 +39,39 @@ fn low(bounds: Bounds) -> u128 {
     u128::from(bounds.low)
 }
 
+/// The numbers from `least` up to `most` whose remainder by `m` lies from
+/// `rl` up to `rh`, as an interval: from the least such to the greatest.
+fn residues(least: u128, most: Option<u128>, m: u128, (rl, rh): (u128, Option<u128>)) -> Bounds {
+    let rh = rh.map_or(m - 1, |rh| rh.min(m - 1));
+    if rl > rh {
+        return Bounds::NOTHING;
+    }
+    // The least number from `least` whose remainder is within.
+    let (q, r) = (least / m, least % m);
+    let low = if r < rl {
+        q * m + rl
+    } else if r > rh {
+        (q + 1) * m + rl
+    } else {
+        least
+    };
+    // The greatest number up to `most` whose remainder is within.
+    let high = most.and_then(|most| {
+        let (q, r) = (most / m, most % m);
+        if r > rh {
+            Some(q * m + rh)
+        } else if r < rl {
+            q.checked_sub(1).map(|q| q * m + rh)
+        } else {
+            Some(most)
+        }
+    });
+    if most.is_some() && high.is_none_or(|high| high < low) {
+        return Bounds::NOTHING;
+    }
+    between(low, high)
+}
+
 /// The greatest `e` with `base^e <= n`, for `base >= 2`.
 const fn log_floor(base: u128, n: u128) -> u128 {
     let (mut power, mut exponent) = (1u128, 0u128);
@@ -154,10 +187,17 @@ pub(super) fn operands(
             Some((between(a_least, a_most), between(b_least, b_most)))
         }
         // `r = a % b`, `a` where `b` is nought: `r <= a` always, and where
-        // `b >= 1`, `b > r`.
+        // `b >= 1`, `b > r`. Where `b` is a number `m`, `a`'s remainder lies
+        // within `r`'s bounds, so `a` lies between the least number from its
+        // own least, and the greatest up to its own most, whose remainder by
+        // `m` does: `n % 8 < 7` with `n <= 63` says `n <= 62`.
         Operation::Mod => {
             let b_least = if b.low >= 1 { rl + 1 } else { 0 };
-            Some((between(rl, None), between(b_least, None)))
+            let a_bounds = match high(b) {
+                Some(m) if m == low(b) && m >= 1 => residues(low(a), high(a), m, (rl, rh)),
+                _ => between(rl, None),
+            };
+            Some((a_bounds, between(b_least, None)))
         }
         // `r = a & b <= each`, and `r = a | b >= each`.
         Operation::And => Some((between(rl, None), between(rl, None))),

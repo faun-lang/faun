@@ -20,6 +20,7 @@
 //! size limit is a resource guard, not a language modulus. Host callbacks must
 //! themselves terminate; their internal work cannot be metered by this evaluator.
 
+use super::natural::Run;
 use super::{
     Binary, Class, Definition, Direction, Exit, FunctionId, Offset, Op, Origin, Program, Range,
     RegionId, Relation, Returns, ValueId, Width,
@@ -755,6 +756,7 @@ impl<H: Host> Machine<'_, H> {
         let value = match op {
             Binary::Add => left.add(right),
             Binary::Mul => self.multiply(class, &left, right)?,
+            Binary::MulHigh => left.mul(right).shr(self.config.word_bits),
             Binary::Div => {
                 if right.is_zero() {
                     Number::ZERO
@@ -985,6 +987,31 @@ impl<H: Host> Machine<'_, H> {
                     .and_then(|index| elements.get_mut(index))
                     .ok_or_else(|| invalid("a replacement past its sequence"))?;
                 *slot = written;
+                self.buffers.push(elements);
+                let sequence = [Number::from(self.buffers.len()), Number::ZERO];
+                return self.bind(results, &sequence);
+            }
+            Op::BufferMove { operands, .. } => {
+                let operands = self.ids(operands)?.to_vec();
+                let mut elements = self
+                    .elements((operands[0], operands[1], operands[2]))?
+                    .to_vec();
+                let counts = [3, 4, 5].map(|at| {
+                    self.value(operands[at])
+                        .ok()
+                        .and_then(|number| number.index())
+                });
+                let [Some(from), Some(count), Some(to)] = counts else {
+                    return Err(invalid("a move by more than a sequence holds"));
+                };
+                if to > from || from + count > elements.len() {
+                    return Err(invalid("a move past its sequence, or away from its front"));
+                }
+                // Front to back, as the machine moves them.
+                for at in 0..count {
+                    let moved = elements[from + at].clone();
+                    elements[to + at] = moved;
+                }
                 self.buffers.push(elements);
                 let sequence = [Number::from(self.buffers.len()), Number::ZERO];
                 return self.bind(results, &sequence);
@@ -1227,6 +1254,8 @@ impl<H: Host> Machine<'_, H> {
             };
             let bytes = bytes.index().ok_or(Error::InvalidMemory)?;
             vec![Number::from(self.memory.grow(bytes)?)]
+        } else if let Some(run) = Run::ALL.into_iter().find(|run| run.name() == name) {
+            vec![Number::from(self.digit_run(run, args)?)]
         } else {
             let args: Vec<BigUint> = args.iter().map(Number::to_big).collect();
             self.memory.fuel = self.config.fuel;
@@ -1240,6 +1269,83 @@ impl<H: Host> Machine<'_, H> {
         };
         self.signature(classes, &result)?;
         Ok(Answer::Return(result))
+    }
+}
+
+impl<H: Host> Machine<'_, H> {
+    /// A loop over runs of digits a target may run itself, as it runs:
+    /// each digit read, worked out with what carried into it, and written
+    /// before the next is read, so runs that overlap read what is there.
+    fn digit_run(&mut self, run: Run, args: &[Number]) -> Result<u64, Error> {
+        let [out, a, third, fourth] = args else {
+            return Err(invalid("a digit run takes four values"));
+        };
+        let small = |n: &Number| n.small().ok_or(Error::InvalidMemory);
+        let (out, a) = (small(out)?, small(a)?);
+        let (n, other) = if run.pairs() {
+            (small(fourth)?, small(third)?)
+        } else {
+            (small(third)?, small(fourth)?)
+        };
+        let bits = self.config.word_bits;
+        let word = u64::from(bits / 8);
+        let mut carry = 0u128;
+        for i in 0..n {
+            let offset = i * word;
+            let x = self.digit(a + offset)?;
+            let at = out + offset;
+            let y = match run {
+                Run::Add | Run::Sub => self.digit(other + offset)?,
+                Run::MulAdd | Run::MulSub => self.digit(at)?,
+                Run::Mul => 0,
+            };
+            let (digit, next) = digit_step(run, bits, (x, y, u128::from(other)), carry);
+            let bytes = digit.to_le_bytes();
+            self.memory.write(at, &bytes[..usize::from(bits / 8)])?;
+            carry = next;
+        }
+        u64::try_from(carry).map_err(|_| invalid("a carry wider than a word"))
+    }
+
+    fn digit(&self, address: u64) -> Result<u128, Error> {
+        let bytes = self
+            .memory
+            .read(address, usize::from(self.config.word_bits / 8))?;
+        Ok(bytes
+            .iter()
+            .rev()
+            .fold(0, |sum, &byte| (sum << 8) | u128::from(byte)))
+    }
+}
+
+/// One digit of a digit run on words `bits` wide: from `x`, the digit of
+/// the run read, `y`, the digit of the other run or the one already where
+/// the digit is written, and `by`, the digit multiplying, with `carry` in,
+/// the digit written and what carries on.
+fn digit_step(run: Run, bits: u16, (x, y, by): (u128, u128, u128), carry: u128) -> (u128, u128) {
+    let base = 1u128 << bits;
+    match run {
+        Run::Add => {
+            let sum = x + y + carry;
+            (sum % base, sum / base)
+        }
+        Run::Sub => {
+            let taken = y + carry;
+            ((x + base - taken) % base, u128::from(x < taken))
+        }
+        Run::Mul => {
+            let product = x * by + carry;
+            (product % base, product / base)
+        }
+        Run::MulAdd => {
+            let sum = x * by + y + carry;
+            (sum % base, sum / base)
+        }
+        Run::MulSub => {
+            let taken = x * by + carry;
+            let low = taken % base;
+            ((y + base - low) % base, taken / base + u128::from(y < low))
+        }
     }
 }
 

@@ -53,6 +53,12 @@ pub struct Counted {
     /// The most elements a list can hold, where the target says: a walk
     /// building a list a step at a time takes no more steps than that.
     pub longest: Option<u64>,
+    /// Whether a front a counted walk builds, joined to what follows as far
+    /// into a list, is written over that list: see `fronts`. The walk
+    /// writing it counts with numbers no list it builds bounds, which a
+    /// target whose lengths fill its word holds as naturals, at a cost in
+    /// room a 16-bit target cannot spare.
+    pub fronts: bool,
 }
 
 /// `program` with each counted walk split, where it has one.

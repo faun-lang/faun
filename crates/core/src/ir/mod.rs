@@ -68,12 +68,15 @@ mod common;
 mod digits;
 pub mod evaluate;
 mod fit;
+mod fronts;
+mod high_products;
 mod hoist;
 mod layout;
 mod legalize;
 mod lower;
 mod merge_ifs;
 mod model;
+mod narrow;
 pub mod natural;
 mod optimize;
 mod ownership;
@@ -88,6 +91,8 @@ mod sequence;
 mod shifts;
 mod simplify;
 mod split;
+mod spread;
+mod steady;
 mod uniqueness;
 mod validate;
 mod word_comparisons;
@@ -96,6 +101,7 @@ pub use bounds::conversions_taking_nothing;
 pub use builder::Builder;
 pub use claims::{elide as elide_claims, place as place_claims};
 pub use fit::{Budget, fit};
+pub use high_products::expand_high_products;
 pub use layout::Layout;
 pub use legalize::legalize;
 pub use lower::{MAKE_ARGUMENTS, lower, lower_counting_arguments};
@@ -109,6 +115,8 @@ pub use program::Program;
 pub use rotate::rotate;
 pub use shifts::expand_shifts;
 pub use split::split;
+pub use spread::spread;
+pub use steady::steady;
 pub use validate::validate;
 pub(crate) use word_comparisons::lower as lower_word_comparisons;
 
@@ -137,6 +145,8 @@ mod legalize_tests;
 #[cfg(test)]
 mod merge_ifs_tests;
 #[cfg(test)]
+mod narrow_tests;
+#[cfg(test)]
 mod natural_tests;
 #[cfg(test)]
 mod optimize_tests;
@@ -146,6 +156,10 @@ mod ownership_tests;
 mod representation_tests;
 #[cfg(test)]
 mod split_tests;
+#[cfg(test)]
+mod spread_tests;
+#[cfg(test)]
+mod steady_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

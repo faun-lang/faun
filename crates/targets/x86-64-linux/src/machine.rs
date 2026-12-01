@@ -113,6 +113,10 @@ impl Reg {
 pub(crate) enum Alu {
     Add,
     Subtract,
+    /// `adc`: a sum and the carry flag, which it sets again.
+    AddCarry,
+    /// `sbb`: a difference less the carry flag, which it sets again.
+    SubtractBorrow,
     And,
     Or,
     Xor,
@@ -207,6 +211,12 @@ pub(crate) enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
+    /// `xchg`: two general registers' values swapped, at a word's width,
+    /// the flags left as they were.
+    Exchange {
+        left: Reg,
+        right: Reg,
+    },
     PushImmediate(i8),
     PushRegister {
         src: Reg,
@@ -232,13 +242,15 @@ pub(crate) enum Inst {
         base: Reg,
         displacement: i32,
     },
-    /// `dst = [base + index + displacement]`: a load whose address is a
-    /// sum, worked out by the load itself.
+    /// `dst = [base + index * 2^scale + displacement]`: a load whose
+    /// address is a sum, worked out by the load itself.
     LoadIndexed {
         width: MemoryWidth,
         dst: Reg,
         base: Reg,
         index: Reg,
+        /// How far the index is shifted up, nought to three.
+        scale: u8,
         displacement: i32,
     },
     Store {
@@ -246,6 +258,27 @@ pub(crate) enum Inst {
         src: Reg,
         base: Reg,
         displacement: i32,
+    },
+    /// `[base + index * 2^scale + displacement] = src`: the mirror of
+    /// [`Self::LoadIndexed`].
+    StoreIndexed {
+        width: MemoryWidth,
+        src: Reg,
+        base: Reg,
+        index: Reg,
+        scale: u8,
+        displacement: i32,
+    },
+    /// `[base + index * 2^scale + displacement] = immediate`, with or
+    /// without an index: a number stored with no register to hold it,
+    /// sign-extended to a word where a word is stored.
+    StoreImmediate {
+        width: MemoryWidth,
+        base: Reg,
+        index: Option<Reg>,
+        scale: u8,
+        displacement: i32,
+        immediate: i32,
     },
     Narrow {
         dst: Reg,
@@ -320,6 +353,14 @@ pub(crate) enum Inst {
         plus: i32,
     },
     Divide(RegisterWidth),
+    /// `inc`: one added to a word, setting every flag but the carry, so a
+    /// loop counts without losing what its digits carry.
+    Increment {
+        dst: Reg,
+    },
+    /// The product of `rax` and `rcx`, its high word in `rdx` and its low
+    /// in `rax`.
+    MultiplyWide,
     /// Scalar SSE2 over allocated XMM registers. Binary operations tie
     /// their result to the left input; sqrt has independent operands.
     FloatCompare {
@@ -404,6 +445,7 @@ impl Inst {
     )]
     fn valid_banks(self) -> bool {
         match self {
+            Self::Exchange { left, right } => !left.is_xmm() && !right.is_xmm() && left != right,
             Self::FloatCompare { left, right, bits } => {
                 left.is_xmm() && right.is_xmm() && matches!(bits, 32 | 64)
             }
@@ -444,8 +486,24 @@ impl Inst {
                 !base.is_xmm()
                     && (!src.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
             }
+            Self::StoreIndexed {
+                width,
+                src,
+                base,
+                index,
+                ..
+            } => {
+                !base.is_xmm()
+                    && !index.is_xmm()
+                    && index != Reg::Rsp
+                    && (!src.is_xmm() || matches!(width, MemoryWidth::Bits32 | MemoryWidth::Word))
+            }
+            Self::StoreImmediate { base, index, .. } => {
+                !base.is_xmm() && index.is_none_or(|index| !index.is_xmm() && index != Reg::Rsp)
+            }
             Self::XorSelf { dst }
             | Self::Pop { dst }
+            | Self::Increment { dst }
             | Self::MoveImmediate32 { dst, .. }
             | Self::MoveSignExtendedImmediate32 { dst, .. }
             | Self::MoveImmediate64 { dst, .. }
@@ -480,6 +538,7 @@ impl Inst {
             | Self::CloseFrame { .. }
             | Self::PushImmediate(_)
             | Self::Divide(_)
+            | Self::MultiplyWide
             | Self::Syscall
             | Self::Halt
             | Self::Call { .. }
@@ -623,6 +682,11 @@ impl AllocatedBuilder {
         self.push(Inst::Move { dst, src, width });
     }
 
+    /// Swap two general registers' values.
+    pub(crate) fn exchange(&mut self, left: Reg, right: Reg) {
+        self.push(Inst::Exchange { left, right });
+    }
+
     pub(crate) fn push_imm8(&mut self, value: i8) {
         self.push(Inst::PushImmediate(value));
     }
@@ -651,7 +715,7 @@ impl AllocatedBuilder {
         &mut self,
         width: MemoryWidth,
         dst: Reg,
-        (base, index): (Reg, Reg),
+        (base, index, scale): (Reg, Reg, u8),
         displacement: i32,
     ) {
         self.push(Inst::LoadIndexed {
@@ -659,6 +723,7 @@ impl AllocatedBuilder {
             dst,
             base,
             index,
+            scale,
             displacement,
         });
     }
@@ -669,6 +734,42 @@ impl AllocatedBuilder {
             dst,
             base,
             displacement,
+        });
+    }
+
+    pub(crate) fn store_indexed(
+        &mut self,
+        width: MemoryWidth,
+        src: Reg,
+        (base, index, scale): (Reg, Reg, u8),
+        displacement: i32,
+    ) {
+        self.push(Inst::StoreIndexed {
+            width,
+            src,
+            base,
+            index,
+            scale,
+            displacement,
+        });
+    }
+
+    /// What [`Self::fold_store_immediate`] leaves, written outright.
+    #[cfg(test)]
+    pub(crate) fn store_immediate(
+        &mut self,
+        width: MemoryWidth,
+        (base, index, scale): (Reg, Option<Reg>, u8),
+        displacement: i32,
+        immediate: i32,
+    ) {
+        self.push(Inst::StoreImmediate {
+            width,
+            base,
+            index,
+            scale,
+            displacement,
+            immediate,
         });
     }
 
@@ -738,16 +839,9 @@ impl AllocatedBuilder {
     /// `dst` times what was just written into `src` as a constant, taking
     /// the constant back into the instruction. Answers whether it could.
     pub(crate) fn fold_multiply_immediate(&mut self, dst: Reg, src: Reg, bits: u16) -> bool {
-        let len = self.code.insts().len();
-        if self.code.labelled_from(len.saturating_sub(1)) {
-            return false;
-        }
-        let Some((written, immediate)) = written_constant(self.code.insts(), src, bits) else {
+        let Some(immediate) = self.take_back_constant(src, bits) else {
             return false;
         };
-        for at in (len - written..len).rev() {
-            self.code.remove(at);
-        }
         self.push(match immediate {
             3 | 5 | 9 => Inst::Scale {
                 dst,
@@ -768,6 +862,14 @@ impl AllocatedBuilder {
 
     pub(crate) fn divide(&mut self, width: RegisterWidth) {
         self.push(Inst::Divide(width));
+    }
+
+    pub(crate) fn increment(&mut self, dst: Reg) {
+        self.push(Inst::Increment { dst });
+    }
+
+    pub(crate) fn multiply_wide(&mut self) {
+        self.push(Inst::MultiplyWide);
     }
 
     pub(crate) fn float_compare(&mut self, left: Reg, right: Reg, bits: u16) {
@@ -869,6 +971,26 @@ impl AllocatedBuilder {
         });
     }
 
+    /// Nought below a register is the register not being nought. Where the
+    /// nought was the last thing written, for this comparison alone, a test
+    /// of the register stands where it was written, so a jump to either
+    /// lands on it, and the register it took is not needed. Answers whether
+    /// it did; the flags then say `NotEqual` where nought was below.
+    pub(crate) fn fold_nought_below(&mut self, nought: Reg, right: Reg, bits: u16) -> bool {
+        let len = self.code.insts().len();
+        if self.code.labelled_from(len) {
+            return false;
+        }
+        match self.code.insts().last() {
+            Some(&Inst::XorSelf { dst }) if dst == nought && nought != right => {
+                self.code.remove(len - 1);
+                self.alu(Alu::Test, right, right, bits);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Comparing an unsigned word to its high bit alone tests whether its sign bit is clear.
     /// The caller checks the comparison is the only use of the constant.
     /// A label on its move can enter the replacement test, but a label
@@ -907,6 +1029,19 @@ impl AllocatedBuilder {
             self.push(Inst::Add3 {
                 dst,
                 base: Reg::Rsp,
+                index: Some(base),
+                plus,
+            });
+        } else if let Some(other) = index
+            && plus == 0
+            && base.low() == 5
+            && other.low() != 5
+        {
+            // `rbp` or `r13` as a base takes a displacement, even of
+            // nought: the other register as the base takes none.
+            self.push(Inst::Add3 {
+                dst,
+                base: other,
                 index: Some(base),
                 plus,
             });
@@ -980,15 +1115,9 @@ impl AllocatedBuilder {
             });
             return true;
         }
-        if self.code.labelled_from(len.saturating_sub(1)) {
-            return false;
-        }
-        let Some((written, immediate)) = written_constant(self.code.insts(), src, bits) else {
+        let Some(immediate) = self.take_back_constant(src, bits) else {
             return false;
         };
-        for at in (len - written..len).rev() {
-            self.code.remove(at);
-        }
         if op == Alu::Add && self.displace_scale(dst, immediate, bits) {
             return true;
         }
@@ -997,6 +1126,70 @@ impl AllocatedBuilder {
             dst,
             immediate,
             bits,
+        });
+        true
+    }
+
+    /// The number last written to `src`, as the immediate an operation at
+    /// `bits` reads, taken back: where only spills, reloads and moves of
+    /// other registers stand after it, which neither read it nor touch what
+    /// it wrote, and nothing jumps in among them. An allocator often spills
+    /// the register an operation is about to overwrite just before it.
+    fn take_back_constant(&mut self, src: Reg, bits: u16) -> Option<i32> {
+        let insts = self.code.insts();
+        let past = |inst: &Inst| match *inst {
+            Inst::StoreFrame { src: stored, .. } => stored != src,
+            Inst::LoadFrame { dst, .. } => dst != src,
+            Inst::Move {
+                dst, src: moved, ..
+            } => dst != src && moved != src,
+            _ => false,
+        };
+        let end = insts.len() - insts.iter().rev().take_while(|inst| past(inst)).count();
+        if self.code.labelled_from(end.saturating_sub(1)) {
+            return None;
+        }
+        let (written, immediate) = written_constant(&insts[..end], src, bits)?;
+        for at in (end - written..end).rev() {
+            self.code.remove(at);
+        }
+        Some(immediate)
+    }
+
+    /// A number just written to `src` and then stored is stored itself,
+    /// where nothing jumps in between: one instruction, and no register.
+    /// Answers whether it was.
+    pub(crate) fn fold_store_immediate(
+        &mut self,
+        width: MemoryWidth,
+        src: Reg,
+        (base, index, scale): (Reg, Option<Reg>, u8),
+        displacement: i32,
+    ) -> bool {
+        let len = self.code.insts().len();
+        if len == 0 || self.code.labelled_from(len - 1) || src.is_xmm() {
+            return false;
+        }
+        let bits = match width {
+            MemoryWidth::Word => 64,
+            _ => 32,
+        };
+        let immediate = if matches!(self.code.insts().last(), Some(&Inst::XorSelf { dst }) if dst == src)
+        {
+            self.code.remove(len - 1);
+            0
+        } else if let Some(immediate) = self.take_back_constant(src, bits) {
+            immediate
+        } else {
+            return false;
+        };
+        self.push(Inst::StoreImmediate {
+            width,
+            base,
+            index,
+            scale,
+            displacement,
+            immediate,
         });
         true
     }
@@ -1073,34 +1266,101 @@ impl AllocatedBuilder {
     }
 
     /// The condition on which `reg` is not nought, as the flags the last
-    /// instruction left say it, where that instruction wrote `reg` and
-    /// nothing jumps in after it: a branch on `reg` reads them rather than
-    /// testing it again. A register set from a condition is not nought where
-    /// the condition holds; one an arithmetic or logical step answered, at a
-    /// width that leaves the whole register what it worked out, is not
-    /// nought where the step's answer was not.
+    /// instruction to touch them left say it, where that instruction wrote
+    /// `reg` and nothing jumps in after it: a branch on `reg` reads them
+    /// rather than testing it again. A register set from a condition is not
+    /// nought where the condition holds; one an arithmetic or logical step
+    /// answered is not nought where the step's answer was not.
     pub(crate) fn nonzero_by_flags(&self, reg: Reg) -> Option<Condition> {
-        let len = self.code.insts().len();
-        if self.code.labelled_from(len) {
-            return None;
-        }
-        let answered = |op: Alu, dst: Reg, bits: u16| {
-            dst == reg
-                && bits >= 32
-                && matches!(op, Alu::Add | Alu::Subtract | Alu::And | Alu::Or | Alu::Xor)
-        };
-        match *self.code.insts().last()? {
-            Inst::SetIf { condition, dst } if dst == reg => Some(condition),
+        let at = self.flags_writer(reg, self.code.insts().len())?;
+        match self.code.insts()[at] {
+            Inst::SetIf { condition, .. } => Some(condition),
             Inst::Narrow {
-                dst,
                 bits: 1..=7 | 9..=31,
-            } if dst == reg => Some(Condition::NotEqual),
-            Inst::Alu { op, dst, bits, .. } | Inst::AluImmediate { op, dst, bits, .. }
-                if answered(op, dst, bits) =>
+                ..
+            } => Some(Condition::NotEqual),
+            Inst::Alu { op, bits, .. } | Inst::AluImmediate { op, bits, .. }
+                if answers_nought(op, bits, 64) =>
             {
                 Some(Condition::NotEqual)
             }
             _ => None,
+        }
+    }
+
+    /// Take back a test of `reg` against itself at `bits`, just written,
+    /// where the flags it replaced already say whether `reg` is nought: an
+    /// arithmetic or logical step wrote `reg` and nothing since touched the
+    /// flags. Only whether it is nought reads the same; the carry differs.
+    /// Answers whether it did.
+    pub(crate) fn drop_nought_test(&mut self, reg: Reg, bits: u16) -> bool {
+        let len = self.code.insts().len();
+        if len == 0
+            || self.code.labelled_from(len - 1)
+            || self.code.insts()[len - 1]
+                != (Inst::Alu {
+                    op: Alu::Test,
+                    dst: reg,
+                    src: reg,
+                    bits,
+                })
+        {
+            return false;
+        }
+        let answered =
+            self.flags_writer(reg, len - 1)
+                .is_some_and(|at| match self.code.insts()[at] {
+                    Inst::Narrow {
+                        bits: 1..=7 | 9..=31,
+                        ..
+                    } => true,
+                    Inst::Alu {
+                        op, bits: wrote, ..
+                    }
+                    | Inst::AluImmediate {
+                        op, bits: wrote, ..
+                    } => answers_nought(op, wrote, bits),
+                    _ => false,
+                });
+        if answered {
+            self.code.remove(len - 1);
+        }
+        answered
+    }
+
+    /// The last instruction before `end` to set the flags, where it wrote
+    /// `reg`, and what follows it up to `end` neither touches the flags nor
+    /// writes `reg`, nor is jumped into: a store, a load or a move of
+    /// something else.
+    fn flags_writer(&self, reg: Reg, end: usize) -> Option<usize> {
+        let insts = self.code.insts();
+        let mut at = end;
+        loop {
+            at = at.checked_sub(1)?;
+            if self.code.labelled_from(at + 1) {
+                return None;
+            }
+            match insts[at] {
+                Inst::Store { .. }
+                | Inst::StoreIndexed { .. }
+                | Inst::StoreImmediate { .. }
+                | Inst::StoreFrame { .. } => {}
+                Inst::Move { dst, .. }
+                | Inst::Load { dst, .. }
+                | Inst::LoadIndexed { dst, .. }
+                | Inst::LoadFrame { dst, .. }
+                | Inst::LoadStack { dst, .. }
+                    if dst != reg => {}
+                Inst::SetIf { dst, .. }
+                | Inst::Narrow { dst, .. }
+                | Inst::Alu { dst, .. }
+                | Inst::AluImmediate { dst, .. }
+                    if dst == reg =>
+                {
+                    return Some(at);
+                }
+                _ => return None,
+            }
         }
     }
 
@@ -1110,6 +1370,15 @@ impl AllocatedBuilder {
             target,
         });
     }
+}
+
+/// Whether `op` at `wrote` bits leaves the flags saying whether its
+/// register is nought as a test of it at `tested` bits would: a step at 32
+/// bits or fewer clears the register above them, so any test reads it
+/// alike, but a whole word's answer is not its low half's.
+const fn answers_nought(op: Alu, wrote: u16, tested: u16) -> bool {
+    matches!(op, Alu::Add | Alu::Subtract | Alu::And | Alu::Or | Alu::Xor)
+        && (wrote <= 32 || tested > 32)
 }
 
 /// How many of the last instructions wrote `src` as a constant, and the
@@ -1227,6 +1496,93 @@ mod tests {
         assert!(matches!(
             builder.finish().unwrap().instructions(),
             [Inst::MoveImmediate32 { .. }]
+        ));
+    }
+
+    /// Nought below a register becomes a test of the register, the nought
+    /// written for it going, but not where a label after the nought would
+    /// skip the test or the register compared is the nought's own.
+    #[test]
+    fn nought_below_a_register_tests_the_register() {
+        let mut builder = AllocatedBuilder::default();
+        builder.xor_self(Reg::Rax);
+        assert!(builder.fold_nought_below(Reg::Rax, Reg::R15, 64));
+        builder.xor_self(Reg::Rax);
+        assert!(!builder.fold_nought_below(Reg::Rax, Reg::Rax, 64));
+        let after = builder.label();
+        builder.bind(after);
+        assert!(!builder.fold_nought_below(Reg::Rax, Reg::Rcx, 64));
+        assert_eq!(
+            builder.finish().unwrap().instructions(),
+            &[
+                Inst::Alu {
+                    op: Alu::Test,
+                    dst: Reg::R15,
+                    src: Reg::R15,
+                    bits: 64
+                },
+                Inst::XorSelf { dst: Reg::Rax },
+            ]
+        );
+    }
+
+    /// A test for nought after an `and` of the same register goes, past a
+    /// store the flags pass through, but not after a whole word's sum
+    /// tested at its low half, nor where a label stands at the test.
+    #[test]
+    fn a_test_the_last_step_answered_goes() {
+        let test = |reg, bits| Inst::Alu {
+            op: Alu::Test,
+            dst: reg,
+            src: reg,
+            bits,
+        };
+        let mut builder = AllocatedBuilder::default();
+        builder.alu_immediate(Alu::And, Reg::Rax, 1, 32);
+        builder.store_slot(Reg::Rcx, FrameSlot::at(0));
+        builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
+        assert!(builder.drop_nought_test(Reg::Rax, 64));
+        builder.alu_immediate(Alu::Add, Reg::Rdx, 1, 64);
+        builder.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 32);
+        assert!(!builder.drop_nought_test(Reg::Rdx, 32));
+        builder.alu_immediate(Alu::Subtract, Reg::Rsi, 1, 64);
+        let at = builder.label();
+        builder.bind(at);
+        builder.alu(Alu::Test, Reg::Rsi, Reg::Rsi, 64);
+        assert!(!builder.drop_nought_test(Reg::Rsi, 64));
+        let program = builder.finish().unwrap();
+        assert_eq!(program.instructions().len(), 6);
+        assert_eq!(program.instructions()[3], test(Reg::Rdx, 32));
+        assert_eq!(program.instructions()[5], test(Reg::Rsi, 64));
+    }
+
+    /// A number written before a spill of another register is still taken
+    /// back, the spill staying, but not past a spill of the number itself.
+    #[test]
+    fn a_constant_is_taken_back_past_a_spill_of_something_else() {
+        let mut builder = AllocatedBuilder::default();
+        builder.push_imm8(1);
+        builder.pop(Reg::R10);
+        builder.store_slot(Reg::R14, FrameSlot::at(2));
+        assert!(builder.fold_alu_immediate(Alu::Subtract, Reg::R14, Reg::R10, 64));
+        builder.push_imm8(1);
+        builder.pop(Reg::R10);
+        builder.store_slot(Reg::R10, FrameSlot::at(3));
+        assert!(!builder.fold_alu_immediate(Alu::Subtract, Reg::R14, Reg::R10, 64));
+        let program = builder.finish().unwrap();
+        assert!(matches!(
+            program.instructions(),
+            [
+                Inst::StoreFrame { src: Reg::R14, .. },
+                Inst::AluImmediate {
+                    op: Alu::Subtract,
+                    immediate: 1,
+                    ..
+                },
+                Inst::PushImmediate(1),
+                Inst::Pop { dst: Reg::R10 },
+                Inst::StoreFrame { src: Reg::R10, .. },
+            ]
         ));
     }
 

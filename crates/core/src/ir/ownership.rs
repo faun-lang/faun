@@ -160,7 +160,7 @@ pub(super) fn borrowed_cells(source: &Program, owned: &[Vec<bool>]) -> Vec<bool>
 /// and a replacement past its index too; and a prepend or a join both
 /// buffers, either of which may become the result: a prepend onto nothing
 /// of a buffer nothing else holds turns it round where it lies.
-fn sequence_taken(op: &Op, operands: &[ValueId], out: &mut Vec<ValueId>) {
+pub(super) fn sequence_taken(op: &Op, operands: &[ValueId], out: &mut Vec<ValueId>) {
     match op {
         Op::BufferPush { .. } | Op::BufferAppend { .. } => {
             out.push(operands[0]);
@@ -170,6 +170,7 @@ fn sequence_taken(op: &Op, operands: &[ValueId], out: &mut Vec<ValueId>) {
             out.push(operands[0]);
             out.extend_from_slice(&operands[4..]);
         }
+        Op::BufferMove { .. } => out.push(operands[0]),
         Op::BufferPrepend { .. } | Op::BufferExtend { .. } => {
             out.extend([operands[0], operands[3]]);
         }
@@ -218,6 +219,7 @@ pub(super) fn taken_by(
         Op::BufferPush { operands, .. }
         | Op::BufferAppend { operands, .. }
         | Op::BufferReplace { operands, .. }
+        | Op::BufferMove { operands, .. }
         | Op::BufferPrepend { operands, .. }
         | Op::BufferExtend { operands, .. } => {
             sequence_taken(op, source.values(operands), out);

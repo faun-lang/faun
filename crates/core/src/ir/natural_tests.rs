@@ -86,6 +86,7 @@ fn config(bits: u16) -> Config {
         inline_small: true,
         inline_counts: true,
         join_routines: false,
+        digit_runs: false,
     }
 }
 
@@ -217,40 +218,16 @@ fn unused_arithmetic_families_are_not_generated() {
 
 #[test]
 fn invalid_configurations_are_rejected() {
-    for conf in [
-        Config {
-            word_bits: 8,
-            heap_bytes: 64,
-            grows: false,
-            inline_small: true,
-            inline_counts: false,
-            join_routines: false,
-        },
-        Config {
-            word_bits: 16,
-            heap_bytes: 7,
-            grows: false,
-            inline_small: true,
-            inline_counts: false,
-            join_routines: false,
-        },
-        Config {
-            word_bits: 16,
-            heap_bytes: 65536,
-            grows: false,
-            inline_small: true,
-            inline_counts: false,
-            join_routines: false,
-        },
-        Config {
-            word_bits: 32,
-            heap_bytes: 17,
-            grows: false,
-            inline_small: true,
-            inline_counts: false,
-            join_routines: false,
-        },
-    ] {
+    let bad = |word_bits, heap_bytes| Config {
+        word_bits,
+        heap_bytes,
+        grows: false,
+        inline_small: true,
+        inline_counts: false,
+        join_routines: false,
+        digit_runs: false,
+    };
+    for conf in [bad(8, 64), bad(16, 7), bad(16, 65536), bad(32, 17)] {
         let (mut p, _) = Program::new("bad");
         assert!(natural::append(&mut p, conf, Needs::default()).is_err());
         assert!(natural::constant(&mut p, conf, &BigUint::default()).is_err());
@@ -313,20 +290,30 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
         let a = next();
         pairs.push((n(a), n(next())));
     }
-    // Several digits by several, at every word width.
-    for (long, short) in [(5, 2), (4, 3), (3, 2), (6, 4)] {
+    // Several digits by several, at every word width, each way round: a
+    // product's rows are one number's digits, whichever it is.
+    for (long, short) in [(5, 2), (4, 3), (3, 2), (6, 4), (7, 1)] {
         let mut wide =
             |count: usize| (0..count).fold(n(0), |held, _| (held << 64usize) + n(next()));
-        let a = wide(long);
-        pairs.push((a, wide(short)));
+        let (a, c) = (wide(long), wide(short));
+        pairs.push((c.clone(), a.clone()));
+        pairs.push((a, c));
     }
     pairs
 }
 
 #[test]
 fn all_arithmetic_matches_biguint_at_every_word_width() {
-    for bits in [16, 32, 64] {
-        let conf = config(bits);
+    // Each width both with the digit runs written here and with them left
+    // to a target, as the evaluator runs them.
+    for (bits, digit_runs) in [16, 32, 64]
+        .into_iter()
+        .flat_map(|b| [(b, false), (b, true)])
+    {
+        let conf = Config {
+            digit_runs,
+            ..config(bits)
+        };
         let (mut p, lib, _) = program(conf, Needs::from(ARITHMETIC));
         let checks = arithmetic_checks(&mut p, &lib);
         let pairs: Vec<_> = samples(bits)
@@ -445,6 +432,7 @@ fn a_narrow_heap_takes_about_what_it_holds() {
             inline_small: true,
             inline_counts: false,
             join_routines: false,
+            digit_runs: false,
         };
         let (mut p, lib, _) = program(conf, Needs::from(ARITHMETIC));
         let observer = observer(&mut p);
@@ -527,6 +515,7 @@ fn model(op: Binary, a: &BigUint, c: &BigUint) -> BigUint {
         Binary::Or => a | c,
         Binary::Xor => a ^ c,
         Binary::ShiftUp | Binary::ShiftDown => unreachable!("a shift is never of a natural"),
+        Binary::MulHigh => unreachable!("a high product is never of a natural"),
     }
 }
 
@@ -574,6 +563,7 @@ fn exhaustion_halts_without_corrupting_the_heap() {
             inline_small: true,
             inline_counts: false,
             join_routines: false,
+            digit_runs: false,
         };
         let (mut p, lib, _) = program(conf, Needs::from([Helper::FromWord, Helper::Mul]));
         let observer = observer(&mut p);
@@ -593,7 +583,9 @@ fn exhaustion_halts_without_corrupting_the_heap() {
             [past_half(bits, 1)],
             "effects before OOM happen exactly once"
         );
-        assert_eq!(evaluation.globals.len(), 4 * word);
+        // The heap, then the two objects a product writes an immediate
+        // operand into.
+        assert_eq!(evaluation.globals.len(), 12 * word);
         assert_eq!(
             read_word(&evaluation.globals[..word]),
             u64::try_from(4 * word).unwrap()
@@ -613,6 +605,7 @@ fn oversized_results_halt_before_allocation() {
             inline_small: true,
             inline_counts: false,
             join_routines: false,
+            digit_runs: false,
         };
         let (mut p, lib, _) = program(conf, Needs::from([Helper::Mul]));
         let huge = natural::constant(&mut p, conf, &(BigUint::from(1u8) << (word * 16))).unwrap();
@@ -708,6 +701,7 @@ fn preexisting_and_unaligned_pools_keep_their_sentinels() {
             inline_small: true,
             inline_counts: false,
             join_routines: false,
+            digit_runs: false,
         };
         let (mut p, entry) = test_program();
         let sentinel = p.intern(&[0xa5]);
@@ -747,6 +741,7 @@ fn isolated_family(bits: u16, op: Option<Binary>) {
         inline_small: true,
         inline_counts: false,
         join_routines: false,
+        digit_runs: false,
     };
     let (mut p, lib, entry) = program(conf, isolated_needs(op));
     let optional = Helper::ALL.map(|helper| lib.get(helper));

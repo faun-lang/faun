@@ -52,6 +52,11 @@ pub(super) struct Numeric {
     pub divisors: Vec<u64>,
     /// The most any sequence's length can be, where anything says.
     pub length: Option<Bounds>,
+    /// What a sequence built a push at a time is known to be no longer
+    /// than: the most any can be, where a target says what is worked out
+    /// of a length still fits a word with room to spare. Where it does not,
+    /// a count bounded by a length is no narrower than a natural is held.
+    pub pushed: Option<Bounds>,
     /// How many terms the Barb program has, which the solver's findings are
     /// indexed by.
     pub terms: usize,
@@ -166,8 +171,11 @@ pub(super) enum Built {
     Wrap(Bounds),
     /// A number's or a sequence's empty end: nought.
     Empty,
-    /// A step of a number or a sequence: one more than the rest at `rest`.
+    /// A step of a number: one more than the rest at `rest`.
     Step(usize),
+    /// A step of a sequence: one more than the rest at `rest`, and no
+    /// longer than [`Numeric::pushed`] says.
+    Push(usize),
     /// A tag: the number it is.
     Tag(u64),
 }
@@ -299,6 +307,7 @@ pub(super) fn extract(
         outside: unknown(program, assumed, &outside),
         divisors,
         length: assumed.length,
+        pushed: assumed.handed_length.and(assumed.length),
         terms: program.exprs_count(),
     }
 }
@@ -526,6 +535,14 @@ impl Reading<'_> {
         } else {
             match shape(self.program, owner) {
                 Shape::Spine { nil, .. } if ctor == nil => Built::Empty,
+                Shape::Spine { recursive, .. }
+                    if matches!(
+                        super::type_shape(self.program, owner),
+                        super::TypeShape::Sequence { .. }
+                    ) =>
+                {
+                    Built::Push(recursive)
+                }
                 Shape::Spine { recursive, .. } => Built::Step(recursive),
                 Shape::Tagged => Built::Tag(u64::from(self.program.tag(ctor))),
             }

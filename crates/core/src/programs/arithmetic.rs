@@ -61,6 +61,9 @@ pub fn cases(bits: u16, op: Binary, pairs: &[(u64, u64)]) -> Program {
         for &(left, right) in pairs {
             let expected = match op {
                 Binary::Mul => left.checked_mul(right).expect("a fitting product"),
+                Binary::MulHigh => {
+                    u64::try_from((u128::from(left) * u128::from(right)) >> 64).expect("a word")
+                }
                 Binary::Div => left.checked_div(right).unwrap_or(0),
                 Binary::Mod => left.checked_rem(right).unwrap_or(left),
                 Binary::Add => left.checked_add(right).expect("a fitting sum"),

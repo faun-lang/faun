@@ -398,6 +398,15 @@ impl Routines {
             // says where.
             hidden("grow", &[word], Returns::Value(Class::Address)),
         ];
+        // The loops over a natural's digits a target may run itself, each
+        // answering what carries out of its last digit.
+        let contracts = contracts
+            .into_iter()
+            .chain(crate::ir::natural::Run::ALL.map(|run| {
+                let takes = run.params().map(Takes::Scalar);
+                hidden(run.name(), &takes, count)
+            }))
+            .collect();
         let startup = vec![
             // How many arguments a program was handed.
             Startup {

@@ -20,19 +20,85 @@
 
 use rustc_hash::FxHashSet as HashSet;
 
-use super::machine::Inst;
+use super::machine::{Alu, Condition, Inst, Reg};
 use faun_core::targets::code::{Code, Label};
 
 /// The most instructions a jump is replaced by, beside the jump or return
 /// that ends them.
-const COPIED: usize = 2;
+const COPIED: usize = 24;
 
 /// Rewrite `code` until none of those shapes is left.
 pub(crate) fn thread(code: &mut Code<Inst>) {
-    // Each round drops an instruction or stops, so this ends.
-    while retarget(code) | drop_redundant(code) {}
-    copy_short_runs(code);
-    while retarget(code) | drop_redundant(code) {}
+    // Each round drops an instruction or stops, so this ends: a run taking
+    // a jump's place leaves the run it was copied from reached by nothing.
+    loop {
+        while retarget(code) | drop_redundant(code) {}
+        if !(copy_short_runs(code) | copy_returns(code)) {
+            break;
+        }
+    }
+    // A branch dropped leaves a jump or two to fold, and nothing else to
+    // copy: a run copied already stands where it goes.
+    if drop_repeated_compares(code) {
+        while retarget(code) | drop_redundant(code) {}
+    }
+}
+
+/// The most instructions before a return a jump to them is replaced by,
+/// however many jumps reach them: a frame given back, as `pop rbp` gives
+/// it, is no longer than the jump it saves.
+const RETURN_COPIED: usize = 1;
+
+/// Replace each jump to a return, and what little comes before it, by a
+/// copy: every way out of a function's arms jumps to its one return, and
+/// the jump is an instruction on each way for an instruction or two of
+/// code. A copy holds no jump, so each round leaves one jump fewer.
+fn copy_returns(code: &mut Code<Inst>) -> bool {
+    let landed = landed_on(code);
+    let runs: Vec<(usize, Vec<Inst>)> = (0..code.insts().len())
+        .filter_map(|at| {
+            let Inst::Jump {
+                condition: None,
+                target,
+            } = code.insts()[at]
+            else {
+                return None;
+            };
+            Some((at, return_run(code, target, &landed)?))
+        })
+        .collect();
+    let copied = !runs.is_empty();
+    for (at, run) in runs.into_iter().rev() {
+        code.replace(at, run);
+    }
+    copied
+}
+
+/// The return at `label`, and the few instructions before it, where
+/// nothing lands among them and none of them jumps or calls.
+fn return_run(code: &Code<Inst>, label: Label, landed: &[bool]) -> Option<Vec<Inst>> {
+    let start = code.position(label)?;
+    let mut run = Vec::new();
+    for (at, inst) in code
+        .insts()
+        .get(start..)?
+        .iter()
+        .enumerate()
+        .take(RETURN_COPIED + 1)
+    {
+        if at > 0 && landed[start + at] {
+            return None;
+        }
+        match *inst {
+            Inst::Return => {
+                run.push(*inst);
+                return Some(run);
+            }
+            Inst::Jump { .. } | Inst::Call { .. } | Inst::CallRegister { .. } => return None,
+            _ => run.push(*inst),
+        }
+    }
+    None
 }
 
 /// Replace a jump to a few moves and then a jump or a return by those
@@ -41,25 +107,37 @@ pub(crate) fn thread(code: &mut Code<Inst>) {
 /// jump reaches, and nothing falls into, is moved, so the run left behind
 /// is reached by nothing and goes, and no code grows. Decided over the
 /// code as it stands, so a run moved is never moved again.
-fn copy_short_runs(code: &mut Code<Inst>) {
+fn copy_short_runs(code: &mut Code<Inst>) -> bool {
     let alone = reached_once(code);
-    // From the last, so each replacement leaves the earlier positions be.
-    for at in (0..code.insts().len()).rev() {
-        let Inst::Jump {
-            condition: None,
-            target,
-        } = code.insts()[at]
-        else {
-            continue;
-        };
-        let moves = alone[target.index()]
-            && code
-                .position(target)
-                .is_some_and(|start| !falls_into(code, start));
-        if moves && let Some(run) = short_run(code, target) {
-            code.replace(at, run);
-        }
+    let landed = landed_on(code);
+    // Each run is decided over the code as it stands, then each put in its
+    // jump's place from the last, so each replacement leaves the earlier
+    // positions be. A run copied whole holds the jump it ended with, which
+    // still lands where it did.
+    let runs: Vec<(usize, Vec<Inst>)> = (0..code.insts().len())
+        .filter_map(|at| {
+            let Inst::Jump {
+                condition: None,
+                target,
+            } = code.insts()[at]
+            else {
+                return None;
+            };
+            let moves = alone[target.index()]
+                && code
+                    .position(target)
+                    .is_some_and(|start| !falls_into(code, start));
+            moves
+                .then(|| short_run(code, target, &landed))
+                .flatten()
+                .map(|run| (at, run))
+        })
+        .collect();
+    let copied = !runs.is_empty();
+    for (at, run) in runs.into_iter().rev() {
+        code.replace(at, run);
     }
+    copied
 }
 
 /// Whether one jump or call alone lands where each label stands, as the
@@ -90,18 +168,30 @@ fn falls_into(code: &Code<Inst>, at: usize) -> bool {
         )
 }
 
-/// The few plain instructions at `label` and the jump or return ending
-/// them, where that is what stands there and the jump leads elsewhere.
-fn short_run(code: &Code<Inst>, label: Label) -> Option<Vec<Inst>> {
+/// The instructions at `label` and the jump or return ending them, where
+/// no jump or call lands among them and the jump leads elsewhere: a run the
+/// one jump reaching it may take the place of, whole.
+fn short_run(code: &Code<Inst>, label: Label, landed: &[bool]) -> Option<Vec<Inst>> {
     let start = code.position(label)?;
     let mut run = Vec::new();
-    for inst in code.insts().get(start..)?.iter().take(COPIED + 1) {
+    for (at, inst) in code
+        .insts()
+        .get(start..)?
+        .iter()
+        .enumerate()
+        .take(COPIED + 1)
+    {
+        if at > 0 && landed[start + at] {
+            return None;
+        }
         match *inst {
-            Inst::Move { .. } | Inst::XorSelf { .. } => run.push(*inst),
             Inst::Jump {
                 condition: None,
                 target,
-            } if code.position(target) != Some(start) => {
+            } => {
+                if code.position(target) == Some(start) {
+                    return None;
+                }
                 run.push(*inst);
                 return (run.len() > 1).then_some(run);
             }
@@ -109,7 +199,7 @@ fn short_run(code: &Code<Inst>, label: Label) -> Option<Vec<Inst>> {
                 run.push(*inst);
                 return (run.len() > 1).then_some(run);
             }
-            _ => return None,
+            _ => run.push(*inst),
         }
     }
     None
@@ -216,6 +306,118 @@ fn drop_redundant(code: &mut Code<Inst>) -> bool {
     dropped
 }
 
+/// Drop a comparison the flags already hold, and a branch on them the way
+/// fallen through already said is not taken. Two tests of one value, as a
+/// shift by a distance asks whether the distance is under the word and a
+/// second shift by it asks again, are written one after the other, the
+/// first branch between them: nothing between touches the flags or what
+/// was compared, and nothing jumps in, so the first comparison still
+/// stands, and the second branch, on the condition the first was not
+/// taken on, never is. Answers whether anything went.
+fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
+    let labelled = landed_on(code);
+    let mut kept = vec![true; code.insts().len()];
+    // The comparison the flags hold, and the conditions known not to hold.
+    let mut held: Option<(Inst, Vec<Condition>)> = None;
+    for (at, &inst) in code.insts().iter().enumerate() {
+        if labelled[at] {
+            held = None;
+        }
+        if compared(inst).is_some() {
+            match &held {
+                Some((standing, _)) if *standing == inst => kept[at] = false,
+                _ => held = Some((inst, Vec::new())),
+            }
+            continue;
+        }
+        let Some((standing, untaken)) = &mut held else {
+            continue;
+        };
+        match inst {
+            Inst::Jump {
+                condition: Some(condition),
+                ..
+            } => {
+                if untaken.contains(&condition) {
+                    kept[at] = false;
+                } else {
+                    untaken.push(condition);
+                }
+            }
+            _ => match quiet_write(inst) {
+                Quiet::Nothing => {}
+                Quiet::Writes(reg) if !reads(*standing, reg) => {}
+                Quiet::Writes(_) | Quiet::Loud => held = None,
+            },
+        }
+    }
+    let dropped = kept.iter().any(|&held| !held);
+    if dropped {
+        code.keep(&kept);
+    }
+    dropped
+}
+
+/// The registers a comparison reads, where `inst` is one.
+const fn compared(inst: Inst) -> Option<(Reg, Option<Reg>)> {
+    match inst {
+        Inst::Alu {
+            op: Alu::Compare | Alu::Test,
+            dst,
+            src,
+            ..
+        } => Some((dst, Some(src))),
+        Inst::AluImmediate {
+            op: Alu::Compare | Alu::Test,
+            dst,
+            ..
+        } => Some((dst, None)),
+        _ => None,
+    }
+}
+
+/// Whether the comparison `inst` reads `reg`.
+fn reads(inst: Inst, reg: Reg) -> bool {
+    compared(inst).is_some_and(|(left, right)| left == reg || right == Some(reg))
+}
+
+/// What an instruction leaving the flags and the way on alone writes.
+enum Quiet {
+    /// Memory, or nothing.
+    Nothing,
+    Writes(Reg),
+    /// It may touch the flags, or go elsewhere.
+    Loud,
+}
+
+/// What `inst` writes, where it leaves the flags and the way on alone;
+/// anything not known to is loud.
+const fn quiet_write(inst: Inst) -> Quiet {
+    match inst {
+        Inst::Store { .. }
+        | Inst::StoreIndexed { .. }
+        | Inst::StoreImmediate { .. }
+        | Inst::StoreFrame { .. }
+        | Inst::PushImmediate(_)
+        | Inst::PushRegister { .. } => Quiet::Nothing,
+        Inst::Move { dst, .. }
+        | Inst::Pop { dst }
+        | Inst::MoveImmediate32 { dst, .. }
+        | Inst::MoveSignExtendedImmediate32 { dst, .. }
+        | Inst::MoveImmediate64 { dst, .. }
+        | Inst::Load { dst, .. }
+        | Inst::LoadIndexed { dst, .. }
+        | Inst::LoadFrame { dst, .. }
+        | Inst::LoadStack { dst, .. }
+        | Inst::LoadStackNarrow { dst, .. }
+        | Inst::SetIf { dst, .. }
+        | Inst::LoadDataAddress { dst, .. }
+        | Inst::Scale { dst, .. }
+        | Inst::Add3 { dst, .. } => Quiet::Writes(dst),
+        _ => Quiet::Loud,
+    }
+}
+
 /// Where something jumps or calls to, by position: a label nothing names
 /// any more is only where one used to.
 fn landed_on(code: &Code<Inst>) -> Vec<bool> {
@@ -311,6 +513,34 @@ mod tests {
     }
 
     /// A run two jumps reach stays, so no code grows.
+    /// A run of any instructions takes the place of the one jump reaching
+    /// it, where nothing else lands among them; one something else lands
+    /// in the middle of stays.
+    #[test]
+    fn a_run_of_any_instructions_one_jump_reaches_takes_its_place() {
+        for landed in [false, true] {
+            let mut code = Code::default();
+            let (other, run, middle) = (code.label(), code.label(), code.label());
+            code.push(jump(Some(Condition::Equal), other));
+            code.push(Inst::XorSelf { dst: Reg::Rdi });
+            code.push(jump(None, run));
+            code.bind(other);
+            if landed {
+                code.push(jump(Some(Condition::Below), middle));
+            }
+            code.push(Inst::Return);
+            code.bind(run);
+            code.push(Inst::PushImmediate(1));
+            code.push(Inst::Pop { dst: Reg::Rax });
+            code.bind(middle);
+            code.push(Inst::XorSelf { dst: Reg::Rdx });
+            code.push(Inst::Return);
+            thread(&mut code);
+            let copied = code.insts()[2] == Inst::PushImmediate(1);
+            assert_eq!(copied, !landed, "landed in the middle: {landed}");
+        }
+    }
+
     #[test]
     fn a_short_run_two_jumps_reach_stays_where_it_is() {
         let mut code = Code::default();
@@ -327,6 +557,79 @@ mod tests {
         code.push(Inst::Return);
         thread(&mut code);
         assert_eq!(code.insts(), [moved, Inst::Return]);
+    }
+
+    /// Every jump to a return, however many there are, is a return, and
+    /// so is one to a frame given back and then a return; a longer way
+    /// out stays where it is.
+    #[test]
+    fn a_jump_to_a_return_is_a_return() {
+        for kept in [0, 1, 2] {
+            let mut code = Code::default();
+            let (other, out) = (code.label(), code.label());
+            code.push(jump(Some(Condition::Equal), other));
+            code.push(Inst::XorSelf { dst: Reg::Rdi });
+            code.push(jump(None, out));
+            code.bind(other);
+            code.push(Inst::XorSelf { dst: Reg::Rdx });
+            code.push(jump(None, out));
+            code.push(Inst::XorSelf { dst: Reg::Rsi });
+            code.bind(out);
+            for _ in 0..kept {
+                code.push(Inst::Pop { dst: Reg::Rbp });
+            }
+            code.push(Inst::Return);
+            thread(&mut code);
+            let jumps = code
+                .insts()
+                .iter()
+                .filter(|inst| {
+                    matches!(
+                        inst,
+                        Inst::Jump {
+                            condition: None,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(
+                jumps,
+                usize::from(kept > RETURN_COPIED),
+                "{kept} before the return"
+            );
+        }
+    }
+
+    /// A comparison made again, with nothing between touching the flags or
+    /// what it compares, goes, and so does a branch the way fallen through
+    /// already said is not taken; a register written between keeps both.
+    #[test]
+    fn a_comparison_the_flags_hold_is_not_made_again() {
+        for written in [Reg::Rcx, Reg::Rax] {
+            let mut code = Code::default();
+            let away = code.label();
+            let compare = Inst::AluImmediate {
+                op: Alu::Compare,
+                dst: Reg::Rax,
+                immediate: 64,
+                bits: 32,
+            };
+            code.push(compare);
+            code.push(Inst::SetIf {
+                condition: Condition::Below,
+                dst: written,
+            });
+            code.push(jump(Some(Condition::NotBelow), away));
+            code.push(compare);
+            code.push(jump(Some(Condition::NotBelow), away));
+            code.push(Inst::XorSelf { dst: Reg::Rdx });
+            code.bind(away);
+            code.push(Inst::Return);
+            thread(&mut code);
+            let kept = if written == Reg::Rax { 7 } else { 5 };
+            assert_eq!(code.insts().len(), kept, "{written:?} written between");
+        }
     }
 
     #[test]

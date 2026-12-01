@@ -26,9 +26,16 @@ pub(super) struct Distances {
     out: Vec<Vec<u32>>,
     /// For each block, its terminator's point.
     ends: Vec<Point>,
+    /// For each block, whether it is in a loop.
+    looped: Vec<bool>,
 }
 
 impl Distances {
+    /// Whether `block` is in a loop.
+    pub(super) fn looped(&self, block: BlockId) -> bool {
+        self.looped[block.index()]
+    }
+
     pub(super) fn new<R: Register>(code: &Code<R>, liveness: &Liveness) -> Self {
         let blocks = code.blocks.len();
         let mut reads = vec![Vec::new(); blocks];
@@ -53,8 +60,13 @@ impl Distances {
             ends[at] = layout.terminator;
         }
         let walk = walk(code);
-        let leaving = leaving(code, &walk.back);
-        let mut distances = Self { reads, out, ends };
+        let (leaving, looped) = leaving(code, &walk.back);
+        let mut distances = Self {
+            reads,
+            out,
+            ends,
+            looped,
+        };
         distances.solve(code, liveness, &leaving, &walk.left);
         distances
     }
@@ -177,19 +189,34 @@ fn predecessors<R: Register>(code: &Code<R>) -> Vec<Vec<BlockId>> {
     predecessors
 }
 
+/// Whether each block heads a loop: some edge the walk finds goes back to
+/// it.
+pub(super) fn loop_heads<R: Register>(code: &Code<R>) -> Vec<bool> {
+    let mut heads = vec![false; code.blocks.len()];
+    for (at, back) in walk(code).back.iter().enumerate() {
+        let targets = successors(code.blocks[BlockId::at(at)].terminator);
+        for (target, &back) in targets.iter().zip(back) {
+            if let (Some(target), true) = (target, back) {
+                heads[target.index()] = true;
+            }
+        }
+    }
+    heads
+}
+
 /// What walking depth first from each function's entry finds.
-struct Walk {
+pub(super) struct Walk {
     /// For each block, which of its edges go back to a block the walk is
     /// still within: the edges that close a loop. Block order says nothing
     /// of this, as a branch's join may be made before its arms, so each is
     /// found by walking.
-    back: Vec<[bool; 2]>,
+    pub(super) back: Vec<[bool; 2]>,
     /// Every block, in the order the walk left it: each after every
     /// successor it reaches by an edge that is not a back edge.
     left: Vec<BlockId>,
 }
 
-fn walk<R: Register>(code: &Code<R>) -> Walk {
+pub(super) fn walk<R: Register>(code: &Code<R>) -> Walk {
     let count = code.blocks.len();
     let mut seen = vec![Seen::Not; count];
     let mut walk = Walk {
@@ -247,32 +274,45 @@ fn walk_from<R: Register>(code: &Code<R>, root: BlockId, seen: &mut [Seen], walk
     }
 }
 
-/// For each block, what taking each of its edges counts as for the loops
-/// it leaves. A loop is found by an edge back to a block the walk is still
-/// within; its body is what reaches that edge's source without passing its
-/// head.
-fn leaving<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u32>> {
+/// The loops each block is in, by the order they were found. A loop is
+/// found by an edge back to a block the walk is still within; its body is
+/// what reaches that edge's source without passing its head.
+fn within<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<usize>> {
     let predecessors = predecessors(code);
-    // The loops each block is in, by the order they were found.
     let mut within: Vec<Vec<usize>> = vec![Vec::new(); code.blocks.len()];
+    // Each head's loop, by head: every edge back to one head closes the
+    // same loop, as a tail call taken on several arms goes back to the
+    // start from each of them.
+    let mut numbers: Vec<Option<usize>> = vec![None; code.blocks.len()];
     let mut loops = 0;
     for (id, block) in code.blocks.iter_enumerated() {
         for (edge, head) in successors(block.terminator).into_iter().enumerate() {
             let Some(head) = head.filter(|_| back[id.index()][edge]) else {
                 continue;
             };
-            within[head.index()].push(loops);
+            let number = *numbers[head.index()].get_or_insert_with(|| {
+                within[head.index()].push(loops);
+                loops += 1;
+                loops - 1
+            });
             let mut pending = vec![id];
             while let Some(member) = pending.pop() {
-                if within[member.index()].last() != Some(&loops) {
-                    within[member.index()].push(loops);
+                if !within[member.index()].contains(&number) {
+                    within[member.index()].push(number);
                     pending.extend(&predecessors[member.index()]);
                 }
             }
-            loops += 1;
         }
     }
-    code.blocks
+    within
+}
+
+/// For each block, what taking each of its edges counts as for the loops
+/// it leaves, and whether it is in one.
+fn leaving<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> (Vec<Vec<u32>>, Vec<bool>) {
+    let within = within(code, back);
+    let leaving = code
+        .blocks
         .iter_enumerated()
         .map(|(id, block)| {
             successors(block.terminator)
@@ -288,5 +328,9 @@ fn leaving<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u32>> {
                 })
                 .collect()
         })
-        .collect()
+        .collect();
+    (
+        leaving,
+        within.iter().map(|loops| !loops.is_empty()).collect(),
+    )
 }

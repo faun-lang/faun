@@ -312,7 +312,9 @@ fn growths(source: &Program, joins: bool) -> std::collections::BTreeSet<(Growth,
         Op::BufferAppend { shape, .. } | Op::BufferExtend { shape, .. } => {
             Some((Growth::Extend, shape))
         }
-        Op::BufferReplace { shape, .. } => Some((Growth::Replace, shape)),
+        Op::BufferReplace { shape, .. } | Op::BufferMove { shape, .. } => {
+            Some((Growth::Replace, shape))
+        }
         _ => None,
     })
 }
@@ -386,6 +388,7 @@ pub(super) fn packed(source: &Program, word_bits: u16) -> Vec<Packed> {
         | Op::BufferPrepend { shape, .. }
         | Op::BufferExtend { shape, .. }
         | Op::BufferReplace { shape, .. }
+        | Op::BufferMove { shape, .. }
         | Op::BufferRoom { shape, .. } => Some(shape),
         _ => None,
     });
@@ -774,6 +777,44 @@ impl Pass<'_> {
         }
     }
 
+    /// A prepend of runs of one buffer value, which holds one claim for
+    /// the two, as `p.take(n).reverse().concat(p.drop(n))` does: a front
+    /// nothing else holds turned round where it lies, and otherwise a
+    /// claim taken for the second run and the prepend written as ever.
+    fn prepend_own(
+        &self,
+        b: &mut Builder,
+        shape: ShapeId,
+        (onto, from): ((ValueId, ValueId, ValueId), (ValueId, ValueId, ValueId)),
+    ) -> [ValueId; 2] {
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let element = self.shapes.packed(shape);
+        let own = sequence::Library::own_front(b, (onto.0, onto.1), (from.1, from.2));
+        let joined = b.if_(
+            own,
+            &[Class::Address, Class::Word],
+            |b| {
+                sequences.turn(b, element, from);
+                b.yield_(&[from.0, from.1]);
+            },
+            |b| {
+                if sequences.copied_width(element).is_some() {
+                    let joined = sequences.prepend_fresh(b, element, onto, (from.1, from.2));
+                    b.yield_(&joined);
+                    return;
+                }
+                // Held twice now, the front is not turned where it lies.
+                self.retained(b, Class::Buffer, onto.0);
+                let joined = sequences.prepend_copied(b, element, onto, from);
+                b.yield_(&joined);
+            },
+        );
+        [joined[0], joined[1]]
+    }
+
     fn release(&self, b: &mut Builder, class: Class, value: ValueId) {
         let last = match class {
             Class::Natural => return self.library.release_value(b, value),
@@ -880,6 +921,11 @@ impl Pass<'_> {
             return b.constant(represented, 0);
         };
         let offset = i32::try_from(at + leaf.offset).expect("checked object layout");
+        // A leaf a load reads whole holds what was written there, which was
+        // of its class: read as that, nothing is taken off it.
+        if leaf.shift == 0 && leaf.mask.is_none() && matches!(represented, Class::Held(_)) {
+            return b.load_as(width, object, Offset::Bytes(offset), represented);
+        }
         let value = b.load(width, object, Offset::Bytes(offset));
         let value = leaf.unpacked(b, value);
         let value = if represented == Class::Word {
@@ -1165,21 +1211,37 @@ impl Pass<'_> {
                     .replace(b, (buffer, start, len), (index, unique), shape, &claimed)
                     .to_vec();
             }
+            Op::BufferMove { operands, shape } => {
+                let operands = self.source.values(operands);
+                let buffer = v(operands[0]);
+                let [start, len, from, count, to] =
+                    [1, 2, 3, 4, 5].map(|at| word(b, v(operands[at])));
+                return self
+                    .sequences
+                    .as_ref()
+                    .expect("buffer helpers were requested")
+                    .move_within(
+                        b,
+                        self.shapes.packed(shape),
+                        (buffer, start, len),
+                        (from, count, to),
+                    )
+                    .to_vec();
+            }
             Op::BufferPrepend { operands, shape } => {
                 let operands = self.source.values(operands);
                 let [buffer, from] = [v(operands[0]), v(operands[3])];
                 let [start, len, from_start, count] =
                     [1, 2, 4, 5].map(|at| word(b, v(operands[at])));
+                let joined = ((buffer, start, len), (from, from_start, count));
+                if operands[0] == operands[3] {
+                    return self.prepend_own(b, shape, joined).to_vec();
+                }
                 return self
                     .sequences
                     .as_ref()
                     .expect("buffer helpers were requested")
-                    .prepend(
-                        b,
-                        self.shapes.packed(shape),
-                        (buffer, start, len),
-                        (from, from_start, count),
-                    )
+                    .prepend(b, self.shapes.packed(shape), joined.0, joined.1)
                     .to_vec();
             }
             Op::BufferExtend { operands, shape } => {
@@ -1351,7 +1413,7 @@ impl Pass<'_> {
                 width,
                 address,
                 offset,
-            } => b.load(width, v(address), offset),
+            } => b.load_as(width, v(address), offset, self.source.class(results[0])),
             Op::Store {
                 width,
                 address,
@@ -1442,6 +1504,7 @@ mod tests {
                 inline_small: true,
                 inline_counts: false,
                 join_routines: false,
+                digit_runs: false,
             }
             .layout(),
         )

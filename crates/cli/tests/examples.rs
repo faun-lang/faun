@@ -499,7 +499,7 @@ fn a_call_too_deep_for_the_stack_says_so() {
          again(Succ(n)) -> again(n) + 1
 
          main!(host) -> (
-           host.println!(again(1000000 + host.args.len()).to_str())
+           host.println!(again(10000000 + host.args.len()).to_str())
            host.exit!(0)
          )",
     );

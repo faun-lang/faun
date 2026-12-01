@@ -47,7 +47,7 @@ use std::collections::BTreeMap;
 
 use super::cell::{self, Claims, byte_offset, number};
 use super::natural::{Helper, Library as NaturalLibrary};
-use super::packing::{NATURAL, Packed};
+use super::packing::{BUFFER, NATURAL, Packed};
 use super::{
     Binary, Builder, Class, DataId, FunctionId, Offset, Program, Relation, ValueId, Width,
 };
@@ -66,6 +66,11 @@ const ELEMENTS: u64 = 7;
 /// The fewest elements a buffer grows to, so that one begun empty is not
 /// copied at two elements, then four, then eight.
 const MINIMUM_CAPACITY: u64 = 8;
+
+/// The most leaves holding claims an element replaced in place may have
+/// for what they held to be given up where it is written, rather than by
+/// a call walking its descriptor.
+const INLINE_GIVING: usize = 2;
 
 /// What distinguishes one element layout from another to the runtime: its
 /// stride and where its claims lie.
@@ -95,7 +100,16 @@ pub(super) struct Library {
     pub release: FunctionId,
     routines: BTreeMap<(Growth, Key), FunctionId>,
     copies: Option<Copies>,
+    /// `seq.move(source, dest, bytes)`, front to back.
+    moving: FunctionId,
     word_bits: u16,
+    /// Giving up what an element holds, where its leaves are known.
+    claims: Claims,
+    /// Whether an element written over in place gives up what it held
+    /// where it is written: a build favouring size calls for it instead.
+    giving_inline: bool,
+    /// What the routines call on, for a buffer filled where it is asked for.
+    runtime: Runtime,
 }
 
 /// Copying a run of elements, in order and last first.
@@ -202,8 +216,10 @@ impl Library {
         index: ValueId,
     ) -> [ValueId; 3] {
         let own = self.routines[&(Growth::Replace, key(element))];
-        let owned = if element.managed().next().is_some() {
+        let owned = if !self.giving_inline || element.managed().count() > INLINE_GIVING {
             b.call_one(own, &[buffer, start, len, index])
+        } else if element.managed().next().is_some() {
+            self.replace_held(b, element, (buffer, start, len), index)
         } else {
             let refs = b.load(Width::Word, buffer, Offset::Words(1));
             let one = number(b, 1);
@@ -223,6 +239,44 @@ impl Library {
         let at = b.binary(Binary::Add, front, index);
         let written = self.element(b, owned, element.size, at);
         [owned, front, written]
+    }
+
+    /// The buffer to write element `index` of the sequence in, whose
+    /// leaves hold claims: in a buffer nothing else holds, what the element
+    /// held is given up here, leaf by leaf as its layout says, rather than
+    /// by the routine walking a descriptor; a shared buffer is copied by
+    /// the routine, which gives up the copy's.
+    fn replace_held(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        (buffer, start, len): (ValueId, ValueId, ValueId),
+        index: ValueId,
+    ) -> ValueId {
+        let own = self.routines[&(Growth::Replace, key(element))];
+        let refs = b.load(Width::Word, buffer, Offset::Words(1));
+        let one = number(b, 1);
+        let alone = b.compare(Relation::Equal, refs, one);
+        let leaves: Vec<(u64, u64)> = element.managed().collect();
+        b.if_(
+            alone,
+            &[A],
+            |b| {
+                let at = b.binary(Binary::Add, start, index);
+                let place = self.element(b, buffer, element.size, at);
+                for &(offset, kind) in &leaves {
+                    let bytes = number(b, offset);
+                    let leaf = byte_offset(b, place, bytes);
+                    let held = b.load(Width::Word, leaf, Offset::Words(0));
+                    self.claims.release(b, kind, held);
+                }
+                b.yield_(&[buffer]);
+            },
+            |b| {
+                let fresh = b.call_one(own, &[buffer, start, len, index]);
+                b.yield_(&[fresh]);
+            },
+        )[0]
     }
 
     /// The same, where nothing else holds the buffer, which is known before
@@ -284,31 +338,165 @@ impl Library {
         (from, from_start, count): (ValueId, ValueId, ValueId),
     ) -> [ValueId; 2] {
         let copies = self.copies.expect("growing by a sequence copies one");
-        let turned = in_place(b, (buffer, start, len), (from, from_start, count));
+        let from_run = (from, from_start, count);
+        let turned = in_place(b, (buffer, start, len), from_run);
         let joined = b.if_(
             turned,
             &[A, W],
             |b| {
-                let first = self.element(b, from, element.size, from_start);
-                b.call(copies.reverse, &[first, count, from]);
+                if self.copied_width(element).is_some() {
+                    self.turn(b, element, from_run);
+                } else {
+                    let first = self.element(b, from, element.size, from_start);
+                    b.call(copies.reverse, &[first, count, from]);
+                }
                 b.call(self.release, &[buffer]);
                 b.yield_(&[from, from_start]);
             },
             |b| {
-                let routine = self.routines[&(Growth::Prepend, key(element))];
-                let room = b.call_one(routine, &[buffer, start, len, count]);
-                let front = started(b, (buffer, room), (start, len), count);
-                let into = self.element(b, room, element.size, front);
-                let one = number(b, 1);
-                let past = b.binary(Binary::Add, from_start, count);
-                let last = b.binary(Binary::Sub, past, one);
-                let last = self.element(b, from, element.size, last);
-                b.call(copies.copy_reversed, &[last, into, count, room]);
-                b.call(self.release, &[from]);
-                b.yield_(&[room, front]);
+                let joined = self.prepend_copied(b, element, (buffer, start, len), from_run);
+                b.yield_(&joined);
             },
         );
         [joined[0], joined[1]]
+    }
+
+    /// [`Library::prepend`] where it is not turned round where it lies:
+    /// the `count` from `from_start` of `from` copied, last first, into
+    /// room before the other.
+    pub(super) fn prepend_copied(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        (buffer, start, len): (ValueId, ValueId, ValueId),
+        (from, from_start, count): (ValueId, ValueId, ValueId),
+    ) -> [ValueId; 2] {
+        let copies = self.copies.expect("growing by a sequence copies one");
+        let routine = self.routines[&(Growth::Prepend, key(element))];
+        let room = b.call_one(routine, &[buffer, start, len, count]);
+        let front = started(b, (buffer, room), (start, len), count);
+        let into = self.element(b, room, element.size, front);
+        let one = number(b, 1);
+        let past = b.binary(Binary::Add, from_start, count);
+        let last = b.binary(Binary::Sub, past, one);
+        let last = self.element(b, from, element.size, last);
+        if let Some(width) = self.copied_width(element) {
+            copy_run(b, (width, element.size), (last, into), count, true);
+        } else {
+            b.call(copies.copy_reversed, &[last, into, count, room]);
+        }
+        b.call(self.release, &[from]);
+        [room, front]
+    }
+
+    /// The width each element of `element` is read and written as where a
+    /// run of them is copied here rather than by a routine: an element
+    /// holding no claim, a number one, two, four or a word's bytes wide, on
+    /// a target of at least 32 bits, in a build favouring speed. A short
+    /// run costs less copied than the call and the questions the routine
+    /// asks before it copies, which reads the stride from the buffer and
+    /// asks it again of each element.
+    pub(super) fn copied_width(&self, element: &Packed) -> Option<Width> {
+        if !self.giving_inline || self.word_bits < 64 || element.managed().next().is_some() {
+            return None;
+        }
+        scalar_width(element.size, self.word_bits)
+    }
+
+    /// A prepend of runs of one buffer, whose one claim for the two this
+    /// takes, that is not turned where it lies, for an element
+    /// [`Library::copied_width`] gives a width: a fresh buffer with room before, as
+    /// growing one makes, holding the front last first and the rest after
+    /// it, each copied here, and the claim given up. Nothing need be
+    /// claimed again first, as [`Library::prepend_copied`] needs, since
+    /// nothing is written in the buffer the runs are read from.
+    pub(super) fn prepend_fresh(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        (buffer, start, len): (ValueId, ValueId, ValueId),
+        (from_start, count): (ValueId, ValueId),
+    ) -> [ValueId; 2] {
+        let width = self
+            .copied_width(element)
+            .expect("a fresh buffer is filled here only for an element copied here");
+        let total = b.binary(Binary::Add, len, count);
+        let (fresh, capacity, _, _) = self.runtime.destination(b, total, (element, None));
+        let front = b.binary(Binary::Sub, capacity, total);
+        let one = number(b, 1);
+        let past = b.binary(Binary::Add, from_start, count);
+        let last = b.binary(Binary::Sub, past, one);
+        let last = self.element(b, buffer, element.size, last);
+        let into = self.element(b, fresh, element.size, front);
+        copy_run(b, (width, element.size), (last, into), count, true);
+        let rest = self.element(b, buffer, element.size, start);
+        let after = b.binary(Binary::Add, front, count);
+        let after = self.element(b, fresh, element.size, after);
+        copy_run(b, (width, element.size), (rest, after), len, false);
+        self.claims.release(b, BUFFER, buffer);
+        [fresh, front]
+    }
+
+    /// Whether the `count` from `from_start` of `buffer` are the very
+    /// elements in front of the `len` from `start`, in a buffer nothing
+    /// else holds: a prepend of a list's own front, its one claim taken.
+    pub(super) fn own_front(
+        b: &mut Builder<'_>,
+        (buffer, start): (ValueId, ValueId),
+        (from_start, count): (ValueId, ValueId),
+    ) -> ValueId {
+        let past = b.binary(Binary::Add, from_start, count);
+        let adjoining = b.compare(Relation::Equal, past, start);
+        b.both(adjoining, |b| {
+            let refs = b.load(Width::Word, buffer, Offset::Words(1));
+            let one = number(b, 1);
+            b.compare(Relation::Equal, refs, one)
+        })
+    }
+
+    /// The `count` elements from `from_start` of `buffer` turned round
+    /// where they lie: an element of one word, a number or a handle, is
+    /// exchanged a word at a time here, as a few are, a flip of a short
+    /// front costing less than the call, and so is any other
+    /// [`Library::copied_width`] gives a width; any other through the
+    /// routine.
+    pub(super) fn turn(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        (buffer, from_start, count): (ValueId, ValueId, ValueId),
+    ) {
+        let first = self.element(b, buffer, element.size, from_start);
+        let width = if element.size == u64::from(self.word_bits / 8) {
+            Width::Word
+        } else if let Some(width) = self.copied_width(element) {
+            width
+        } else {
+            let copies = self.copies.expect("growing by a sequence copies one");
+            b.call(copies.reverse, &[first, count, buffer]);
+            return;
+        };
+        // Nothing to turn leaves the last before the first, so the loop
+        // leaves at once, and asking first would be one more join for
+        // what the loop holds to be put back together at.
+        let one = number(b, 1);
+        let past = b.binary(Binary::Add, from_start, count);
+        let at = b.binary(Binary::Sub, past, one);
+        let last = self.element(b, buffer, element.size, at);
+        let stride = number(b, element.size);
+        b.loop_(&[first, last], &[], |b, state| {
+            let (low, high) = (b.convert(W, state[0]), b.convert(W, state[1]));
+            let met = b.compare(Relation::Less, low, high);
+            b.leave_unless(met, |b| b.break_(&[]));
+            let held = b.load(width, state[0], Offset::Words(0));
+            let other = b.load(width, state[1], Offset::Words(0));
+            b.store(width, state[0], Offset::Words(0), other);
+            b.store(width, state[1], Offset::Words(0), held);
+            let low = b.binary(Binary::Add, low, stride);
+            let high = b.binary(Binary::Sub, high, stride);
+            let next = [b.convert(A, low), b.convert(A, high)];
+            b.continue_(&next);
+        });
     }
 
     /// The sequence `first` followed by `then`, each a buffer, a start and
@@ -595,6 +783,32 @@ impl Library {
     }
 
     /// Where element `index` of `buffer` begins, its stride known.
+    /// The sequence `(buffer, start, len)`, whose elements hold no claims,
+    /// with the `count` elements from `from` written over those from `to`,
+    /// no later: front to back, each read before anything is written over
+    /// it. The buffer, made one nothing else holds, and where it starts.
+    pub(super) fn move_within(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        sequence: (ValueId, ValueId, ValueId),
+        (from, count, to): (ValueId, ValueId, ValueId),
+    ) -> [ValueId; 2] {
+        let [owned, front] = self.own(b, element, sequence);
+        let read = b.binary(Binary::Add, front, from);
+        let read = self.element(b, owned, element.size, read);
+        let written = b.binary(Binary::Add, front, to);
+        let written = self.element(b, owned, element.size, written);
+        if let Some(width) = self.copied_width(element) {
+            copy_run(b, (width, element.size), (read, written), count, false);
+            return [owned, front];
+        }
+        let stride = number(b, element.size);
+        let bytes = b.binary(Binary::Mul, count, stride);
+        b.call(self.moving, &[read, written, bytes]);
+        [owned, front]
+    }
+
     pub(super) fn element(
         &self,
         b: &mut Builder<'_>,
@@ -708,15 +922,16 @@ pub(super) fn append(
     define_release(program, runtime);
     define_claims(program, runtime);
     let (routines, joins) = define_growths(program, runtime, wanted);
-    let copies = routines
-        .keys()
-        .any(|(growth, _)| matches!(growth, Growth::Prepend | Growth::Extend))
-        .then(|| define_copies(program, runtime));
+    let copies = copies_wanted(program, runtime, &routines);
     let mut library = Library {
         release,
         routines,
         copies,
+        moving: runtime.moving,
         word_bits,
+        claims: runtime.claims,
+        giving_inline: config.inline_small,
+        runtime,
     };
     define_joins(program, &mut library, &joins);
     library
@@ -757,6 +972,26 @@ fn define_growths(
         }
     }
     (routines, joins)
+}
+
+/// The copies the growth `routines` call, where any grows by another
+/// sequence's elements.
+fn copies_wanted(
+    program: &mut Program,
+    runtime: Runtime,
+    routines: &BTreeMap<(Growth, Key), FunctionId>,
+) -> Option<Copies> {
+    // A sequence is copied last first only where one is put before
+    // another: the widths of those elements are the ones it moves.
+    let reversed: Vec<u64> = routines
+        .keys()
+        .filter(|(growth, _)| *growth == Growth::Prepend)
+        .map(|(_, key)| key.0)
+        .collect();
+    routines
+        .keys()
+        .any(|(growth, _)| matches!(growth, Growth::Prepend | Growth::Extend))
+        .then(|| define_copies(program, runtime, &reversed))
 }
 
 /// `seq.join.n(first, start, len, then, start, len)` for each of `joins`'
@@ -926,6 +1161,51 @@ impl Runtime {
         b.call(self.release, &[object]);
         fresh
     }
+}
+
+/// The width a scalar `size` bytes wide is read and written as, where it
+/// is one.
+fn scalar_width(size: u64, word_bits: u16) -> Option<Width> {
+    match size {
+        1 => Some(Width::Byte),
+        2 => Some(Width::Bits16),
+        4 => Some(Width::Bits32),
+        _ if size == u64::from(word_bits / 8) => Some(Width::Word),
+        _ => None,
+    }
+}
+
+/// Copy `count` elements, each one scalar of `width` and `stride` bytes
+/// apart, from `read` to `write`, front to back where they are written:
+/// read last first where `backward`, and otherwise in order, which a run
+/// moved towards its front within one buffer may be, each read before it
+/// is written over.
+fn copy_run(
+    b: &mut Builder<'_>,
+    (width, stride): (Width, u64),
+    (read, write): (ValueId, ValueId),
+    count: ValueId,
+    backward: bool,
+) {
+    let step = number(b, stride);
+    let bytes = b.binary(Binary::Mul, count, step);
+    let start = b.convert(W, write);
+    let end = b.binary(Binary::Add, start, bytes);
+    b.loop_(&[read, write], &[], |b, state| {
+        let (from, to) = (b.convert(W, state[0]), b.convert(W, state[1]));
+        let done = b.compare(Relation::Equal, to, end);
+        b.leave_if(done, |b| b.break_(&[]));
+        let value = b.load(width, state[0], Offset::Words(0));
+        b.store(width, state[1], Offset::Words(0), value);
+        let from = if backward {
+            b.binary(Binary::Sub, from, step)
+        } else {
+            b.binary(Binary::Add, from, step)
+        };
+        let to = b.binary(Binary::Add, to, step);
+        let next = [b.convert(A, from), b.convert(A, to)];
+        b.continue_(&next);
+    });
 }
 
 /// The greater of two words.
@@ -1240,11 +1520,11 @@ fn static_layout(
 }
 
 /// Define the copies growing by another sequence's elements calls.
-fn define_copies(program: &mut Program, runtime: Runtime) -> Copies {
+fn define_copies(program: &mut Program, runtime: Runtime, reversed: &[u64]) -> Copies {
     let copy = program.declare("seq.copy", &[A, A, W, A], &[]);
     define_copy(program, copy, runtime);
     let copy_reversed = program.declare("seq.copy_reversed", &[A, A, W, A], &[]);
-    define_copy_reversed(program, copy_reversed, runtime);
+    define_copy_reversed(program, copy_reversed, runtime, reversed);
     let reverse = program.declare("seq.reverse", &[A, W, A], &[]);
     define_reverse(program, reverse, runtime.word_bits());
     Copies {
@@ -1395,7 +1675,7 @@ fn define_copy(program: &mut Program, id: FunctionId, runtime: Runtime) {
 /// `seq.copy_reversed(last, dest, count, like)`: copy `count` elements
 /// ending with the one at `last`, last first, taking another claim to what
 /// each holds.
-fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime) {
+fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime, strides: &[u64]) {
     program.define(id, |b, args| {
         let (last, dest, count, like) = (args[0], args[1], args[2], args[3]);
         let stride = b.load(Width::Word, like, Offset::Words(STRIDE));
@@ -1410,7 +1690,7 @@ fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime)
             let read = b.binary(Binary::Sub, read, distance);
             let read = b.convert(A, read);
             let write = byte_offset(b, dest, distance);
-            b.call(runtime.moving, &[read, write, stride]);
+            moved(b, runtime, (read, write), (stride, strides));
             let one = number(b, 1);
             let next = b.binary(Binary::Add, at, one);
             b.continue_(&[next]);
@@ -1424,6 +1704,63 @@ fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime)
 /// `count` elements of `like`'s layout from `first`: the first and last
 /// exchanged, then the second and the one before the last, until they meet.
 /// Nothing is claimed or given up, since every element is still held once.
+/// One element of `stride` bytes moved from `read` to `write`: an element
+/// one, two, four or a word's bytes wide, of the widths `strides` says
+/// elements copied so have, is read and written as one, and any other moved
+/// by a call.
+fn moved(
+    b: &mut Builder<'_>,
+    runtime: Runtime,
+    (read, write): (ValueId, ValueId),
+    (stride, strides): (ValueId, &[u64]),
+) {
+    // Only the widths elements copied so have, and only where a word has
+    // room for the test: a 16-bit machine's call is smaller than its tests.
+    let widths: Vec<(u64, Width)> = [
+        (1, Width::Byte),
+        (2, Width::Bits16),
+        (4, Width::Bits32),
+        (8, Width::Word),
+    ]
+    .into_iter()
+    .filter(|&(bytes, _)| {
+        runtime.word_bits() >= 32
+            && bytes * 8 <= u64::from(runtime.word_bits())
+            && strides.contains(&bytes)
+    })
+    .collect();
+    each(b, runtime, (read, write, stride), &widths);
+}
+
+/// `moved` by the first of `widths` from the last, and by a call where
+/// none is as wide as an element.
+fn each(
+    b: &mut Builder<'_>,
+    runtime: Runtime,
+    (read, write, stride): (ValueId, ValueId, ValueId),
+    widths: &[(u64, Width)],
+) {
+    let Some((&(bytes, width), rest)) = widths.split_last() else {
+        b.call(runtime.moving, &[read, write, stride]);
+        return;
+    };
+    let wide = number(b, bytes);
+    let wide = b.compare(Relation::Equal, stride, wide);
+    b.if_(
+        wide,
+        &[],
+        |b| {
+            let value = b.load(width, read, Offset::Words(0));
+            b.store(width, write, Offset::Words(0), value);
+            b.yield_(&[]);
+        },
+        |b| {
+            each(b, runtime, (read, write, stride), rest);
+            b.yield_(&[]);
+        },
+    );
+}
+
 fn define_reverse(program: &mut Program, id: FunctionId, word_bits: u16) {
     let word = u64::from(word_bits / 8);
     program.define(id, |b, args| {

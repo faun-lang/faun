@@ -159,7 +159,7 @@ impl Relating<'_> {
             Kind::Build { args, built, .. } => {
                 let from = match built {
                     Built::Wrap(_) => Some(0),
-                    Built::Step(rest) => Some(*rest),
+                    Built::Step(rest) | Built::Push(rest) => Some(*rest),
                     Built::Empty | Built::Tag(_) => None,
                 };
                 if let (Some(site), Some(from)) = (site, from) {

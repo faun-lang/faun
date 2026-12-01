@@ -23,7 +23,7 @@ index!(pub FunctionId);
 
 /// A register of a target's file, which it names as it likes and numbers
 /// below 64 for sets of them.
-pub trait Register: Copy + Eq + core::fmt::Debug {
+pub trait Register: Copy + Eq + core::fmt::Debug + 'static {
     fn number(self) -> u8;
 }
 

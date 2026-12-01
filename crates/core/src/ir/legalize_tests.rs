@@ -41,6 +41,7 @@ fn a_cell_with_no_fields_is_never_allocated() {
             inline_small: true,
             inline_counts,
             join_routines: false,
+            digit_runs: false,
         };
         let legalized = legalize(&source, config).unwrap();
         let allocations = allocations_in(&legalized, &[main, identity]);
@@ -80,6 +81,7 @@ fn rows_of_an_immortal_buffer_count_no_claims_to_it() {
         inline_small: true,
         inline_counts: false,
         join_routines: false,
+        digit_runs: false,
     };
     let legalized = legalize(&source, config).unwrap();
     let evaluation = run(&legalized, main, &[], 64);
@@ -229,6 +231,7 @@ fn arithmetic_across_the_immediate_boundary_matches_the_reference() {
                 inline_small: true,
                 inline_counts: false,
                 join_routines: false,
+                digit_runs: false,
             };
             let scalar = legalize(&p, config).expect("legalized");
             for &x in &values {
@@ -345,6 +348,7 @@ const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
         inline_small: true,
         inline_counts: false,
         join_routines: false,
+        digit_runs: false,
     }
 }
 
@@ -408,6 +412,7 @@ fn natural_host_signatures_do_not_become_address_signatures() {
             inline_small: true,
             inline_counts: false,
             join_routines: false,
+            digit_runs: false,
         },
     )
     .unwrap_err();
@@ -454,6 +459,7 @@ fn exhaustion_preserves_effect_order_and_exits_instead_of_returning_zero() {
                 inline_small: true,
                 inline_counts: false,
                 join_routines: false,
+                digit_runs: false,
             },
         )
         .unwrap();
@@ -535,8 +541,237 @@ fn scalar_fast_path_has_no_runtime_code_data_or_globals() {
             inline_small: true,
             inline_counts: false,
             join_routines: false,
+            digit_runs: false,
         },
     )
     .unwrap();
     assert_eq!(format!("{p:?}"), format!("{scalar:?}"));
+}
+
+/// Writing over a natural in a buffer nothing else holds gives up what the
+/// element held where it writes, not through the routine copying a shared
+/// buffer: a natural too large to be immediate is freed by the write, and
+/// nothing is left when the program ends.
+#[test]
+fn a_natural_written_over_in_place_is_given_up_where_it_is_written() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let naturals = b.shape(&[Class::Natural]);
+        let max = b.constant(Class::Natural, u64::MAX);
+        let large = b.binary(Binary::Add, max, max);
+        let empty = b.buffer_empty(naturals);
+        let zero = b.constant(Class::Word, 0);
+        let [buffer, start] = b.buffer_push((empty, zero, zero), naturals, &[large]);
+        let one = b.constant(Class::Word, 1);
+        let seven = b.constant(Class::Natural, 7);
+        let [buffer, start] = b.buffer_replace((buffer, start, one), zero, naturals, &[seven]);
+        let read = b.buffer_field((Class::Natural, naturals), [buffer, start].into(), 0);
+        let held = b.convert(Class::fixed(8), read);
+        b.ret(&[held]);
+    });
+    let config = fixed_heap(64, 512);
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(7u8)]);
+    let own = legalized
+        .functions()
+        .iter()
+        .position(|function| legalized.name(function.name).starts_with("seq.own"))
+        .expect("a routine copying a shared buffer");
+    assert_eq!(evaluation.counts.calls[own], 0);
+    no_live_objects(&legalized, &evaluation, config);
+}
+
+/// A list of three words with its front two turned round before its rest,
+/// both runs of the one buffer: held once, they are turned where they lie,
+/// a word at a time and with no routine called, and nothing is copied.
+#[test]
+fn a_front_of_words_turned_round_before_its_rest_is_turned_where_it_lies() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.buffer_empty(word);
+        let mut list = (empty, zero, zero);
+        for (value, len) in [(3, 1), (2, 2), (1, 3)] {
+            let value = b.constant(Class::Word, value);
+            let [buffer, start] = b.buffer_push(list, word, &[value]);
+            list = (buffer, start, b.constant(Class::Word, len));
+        }
+        let (buffer, start, _) = list;
+        let two = b.constant(Class::Word, 2);
+        let one = b.constant(Class::Word, 1);
+        let rest = b.binary(Binary::Add, start, two);
+        let turned = b.buffer_prepend((buffer, rest, one), (buffer, start, two), word);
+        let first = b.buffer_field((Class::Word, word), turned.into(), 0);
+        let next = b.binary(Binary::Add, turned[1], one);
+        let second = b.buffer_field((Class::Word, word), [turned[0], next].into(), 0);
+        let both = b.binary(Binary::Mul, first, two);
+        let both = b.binary(Binary::Add, both, second);
+        b.ret(&[both]);
+    });
+    let config = fixed_heap(64, 512);
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(5u8)]);
+    for name in ["seq.reverse", "seq.copy_reversed", "seq.room"] {
+        let called: u64 = legalized
+            .functions()
+            .iter()
+            .enumerate()
+            .filter(|(_, function)| legalized.name(function.name).starts_with(name))
+            .map(|(at, _)| evaluation.counts.calls[at])
+            .sum();
+        assert_eq!(called, 0, "{name}");
+    }
+    no_live_objects(&legalized, &evaluation, config);
+}
+
+/// The calls a run of `legalized` made to routines whose names begin
+/// with `name`.
+fn calls_to(legalized: &Program, evaluation: &Evaluation, name: &str) -> u64 {
+    legalized
+        .functions()
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| legalized.name(function.name).starts_with(name))
+        .map(|(at, _)| evaluation.counts.calls[at])
+        .sum()
+}
+
+/// The same list held twice: its front cannot be turned where it lies, so
+/// a fresh buffer holds the front last first and the rest after it, both
+/// copied a word at a time where the prepend is, with no routine making
+/// room or copying, and the list read afterwards is as it was.
+#[test]
+fn a_front_of_words_turned_round_before_its_rest_held_twice_is_copied_where_it_is() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.buffer_empty(word);
+        let mut list = (empty, zero, zero);
+        for (value, len) in [(3, 1), (2, 2), (1, 3)] {
+            let value = b.constant(Class::Word, value);
+            let [buffer, start] = b.buffer_push(list, word, &[value]);
+            list = (buffer, start, b.constant(Class::Word, len));
+        }
+        let (buffer, start, _) = list;
+        let two = b.constant(Class::Word, 2);
+        let one = b.constant(Class::Word, 1);
+        let rest = b.binary(Binary::Add, start, two);
+        let turned = b.buffer_prepend((buffer, rest, one), (buffer, start, two), word);
+        let mut answer = b.buffer_field((Class::Word, word), [buffer, start].into(), 0);
+        for at in 0..3 {
+            let at = b.constant(Class::Word, at);
+            let at = b.binary(Binary::Add, turned[1], at);
+            let element = b.buffer_field((Class::Word, word), [turned[0], at].into(), 0);
+            let ten = b.constant(Class::Word, 10);
+            answer = b.binary(Binary::Mul, answer, ten);
+            answer = b.binary(Binary::Add, answer, element);
+        }
+        b.ret(&[answer]);
+    });
+    let config = fixed_heap(64, 4096);
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    let returned = evaluation.returned();
+    assert_eq!(returned, Some(&[BigUint::from(1213u16)][..]));
+    for name in ["seq.copy_reversed", "seq.room"] {
+        assert_eq!(calls_to(&legalized, &evaluation, name), 0, "{name}");
+    }
+    no_live_objects(&legalized, &evaluation, config);
+}
+
+/// Words moved towards the front of a list nothing else holds are copied
+/// where the move is, front to back, each read before it is written over,
+/// with no routine called; a build favouring size calls the routine.
+#[test]
+fn words_moved_within_a_list_are_copied_where_they_are_moved() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.buffer_empty(word);
+        let mut list = (empty, zero, zero);
+        for (value, len) in [(4, 1), (3, 2), (2, 3), (1, 4)] {
+            let value = b.constant(Class::Word, value);
+            let [buffer, start] = b.buffer_push(list, word, &[value]);
+            list = (buffer, start, b.constant(Class::Word, len));
+        }
+        let (one, three) = (b.constant(Class::Word, 1), b.constant(Class::Word, 3));
+        let moved = b.buffer_move(list, (one, three, zero), word);
+        let mut answer = zero;
+        for at in 0..4 {
+            let at = b.constant(Class::Word, at);
+            let at = b.binary(Binary::Add, moved[1], at);
+            let element = b.buffer_field((Class::Word, word), [moved[0], at].into(), 0);
+            let ten = b.constant(Class::Word, 10);
+            answer = b.binary(Binary::Mul, answer, ten);
+            answer = b.binary(Binary::Add, answer, element);
+        }
+        b.ret(&[answer]);
+    });
+    let mut moves = Vec::new();
+    for inline_small in [true, false] {
+        let config = Config {
+            inline_small,
+            ..fixed_heap(64, 4096)
+        };
+        let legalized = legalize(&source, config).unwrap();
+        let evaluation = run(&legalized, main, &[], 64);
+        let returned = evaluation.returned();
+        assert_eq!(returned, Some(&[BigUint::from(2344u16)][..]));
+        no_live_objects(&legalized, &evaluation, config);
+        moves.push(calls_to(&legalized, &evaluation, "seq.move"));
+    }
+    assert_eq!(moves[0] + 1, moves[1]);
+}
+
+/// Lists of two-byte numbers, as a list of naturals below 65536 is held:
+/// one put last first before another is copied two bytes at a time where
+/// the prepend is, and one put last first before nothing, held once, is
+/// turned where it lies there, with no routine copying or turning either.
+#[test]
+fn two_byte_elements_put_last_first_are_copied_where_they_are_put() {
+    let (mut source, main) = Program::new("main");
+    source.define(main, |b, _| {
+        let short = b.shape(&[Class::fixed(16)]);
+        let zero = b.constant(Class::Word, 0);
+        let mut lists = Vec::new();
+        for values in [&[3u64][..], &[2, 1], &[5, 4]] {
+            let mut list = (b.buffer_empty(short), zero, zero);
+            for (len, &value) in (1..).zip(values.iter().rev()) {
+                let value = b.constant(Class::fixed(16), value);
+                let [buffer, start] = b.buffer_push(list, short, &[value]);
+                list = (buffer, start, b.constant(Class::Word, len));
+            }
+            lists.push(list);
+        }
+        let empty = (b.buffer_empty(short), zero, zero);
+        let turned = b.buffer_prepend(empty, lists[2], short);
+        let joined = b.buffer_prepend(lists[0], lists[1], short);
+        let mut answer = zero;
+        let ten = b.constant(Class::Word, 10);
+        for (list, len) in [(turned, 2), (joined, 3)] {
+            for at in 0..len {
+                let at = b.constant(Class::Word, at);
+                let at = b.binary(Binary::Add, list[1], at);
+                let element = b.buffer_field((Class::fixed(16), short), [list[0], at].into(), 0);
+                let element = b.convert(Class::Word, element);
+                answer = b.binary(Binary::Mul, answer, ten);
+                answer = b.binary(Binary::Add, answer, element);
+            }
+        }
+        b.ret(&[answer]);
+    });
+    let config = fixed_heap(64, 4096);
+    let legalized = legalize(&source, config).unwrap();
+    let evaluation = run(&legalized, main, &[], 64);
+    let returned = evaluation.returned();
+    assert_eq!(returned, Some(&[BigUint::from(45_123u32)][..]));
+    for name in ["seq.copy_reversed", "seq.reverse"] {
+        assert_eq!(calls_to(&legalized, &evaluation, name), 0, "{name}");
+    }
+    no_live_objects(&legalized, &evaluation, config);
 }

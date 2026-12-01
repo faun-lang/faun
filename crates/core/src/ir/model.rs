@@ -105,6 +105,10 @@ pub enum Binary {
     /// Product. A fixed result is a fit requirement, not a modulus, except
     /// at a class that [wraps](Class::wraps).
     Mul,
+    /// The high word of the product of two words: what a word-wide product
+    /// carries past the word. Only of words, at a target that multiplies
+    /// two words into two; a natural's digits are multiplied with it.
+    MulHigh,
     /// Unsigned quotient, with `Div(x, 0) = 0`.
     Div,
     /// Unsigned remainder, with `Mod(x, 0) = x`.
@@ -263,6 +267,18 @@ pub enum Op {
     /// holds is written where it lies, giving up what the element replaced
     /// held; a shared one is copied first.
     BufferReplace {
+        operands: Range,
+        shape: ShapeId,
+    },
+    /// The sequence `operands` begins with -- a buffer, a start and a
+    /// length -- with the `count` elements from index `from` written over
+    /// those from index `to`, which is no later than `from`: the operands
+    /// after the sequence are `from`, `count` and `to`, each range below the
+    /// length. Answers a buffer and where in it the sequence starts. Takes a
+    /// claim to the buffer, so one nothing else holds is written where it
+    /// lies, and a shared one is copied first. Its elements hold no claims,
+    /// so an element written over gives up nothing.
+    BufferMove {
         operands: Range,
         shape: ShapeId,
     },

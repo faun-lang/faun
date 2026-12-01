@@ -70,6 +70,9 @@ pub(crate) fn shape(program: &Program, id: TypeId) -> Shape {
     constant::shape(program.type_info(), id)
 }
 
+/// A constructor's fields' types and names, as a copy of its type gives them.
+type NamedFields = Vec<(TypeId, Option<String>)>;
+
 /// Classify a type for representation selection from its declaration alone.
 #[must_use]
 pub fn type_shape(program: &Program, id: TypeId) -> TypeShape {
@@ -241,15 +244,29 @@ impl Program {
         assumed: &super::Assumed,
         counted: Option<super::Counted>,
     ) -> (Cow<'_, Self>, Facts) {
-        let program = counted
-            .and_then(
-                |super::Counted {
-                     most,
-                     lists,
-                     longest,
-                 }| { super::split::counted(self, most, lists, longest) },
-            )
-            .map_or(Cow::Borrowed(self), Cow::Owned);
+        let fronted = counted
+            .filter(|counted| counted.fronts)
+            .and_then(|_| super::fronts::fronts(self));
+        let split = counted.and_then(
+            |super::Counted {
+                 most,
+                 lists,
+                 longest,
+                 ..
+             }| {
+                super::split::counted(fronted.as_ref().unwrap_or(self), most, lists, longest)
+            },
+        );
+        let program = match (split, fronted) {
+            (Some(program), _) | (None, Some(program)) => Cow::Owned(program),
+            (None, None) => Cow::Borrowed(self),
+        };
+        // Each family of lists of numbers is then a type of its own, held
+        // as its own elements say: see `instances`.
+        if let Some((split, copies)) = super::instances::split(&program, assumed) {
+            let facts = split.assuming(&super::instances::copied(assumed, &copies));
+            return (Cow::Owned(split), facts);
+        }
         let facts = program.assuming(assumed);
         (program, facts)
     }
@@ -625,6 +642,107 @@ impl Program {
 
     pub(super) fn intern_held(&mut self, value: &Held) -> ConstId {
         self.constants.intern_held(value)
+    }
+
+    /// A type of its own built as `of` is, constructor for constructor,
+    /// each field of the type `field` says: handed where the field is, by
+    /// constructor and place, its type, and the new type's id. A list of
+    /// the same elements, or a pair of such lists, whose values a target
+    /// may hold apart from those of `of`.
+    pub(super) fn copy_type(
+        &mut self,
+        of: TypeId,
+        suffix: &str,
+        field: &mut dyn FnMut(usize, usize, TypeId, TypeId) -> TypeId,
+    ) -> TypeId {
+        let Type { name, inline, .. } = self.types[of];
+        let name = format!("{}{suffix}", self.name(name));
+        let id = self.declare_type_with_display(&name, inline);
+        let ctors: Vec<(String, NamedFields)> = self
+            .ctors(of)
+            .iter()
+            .enumerate()
+            .map(|(tag, ctor)| {
+                let fields = self
+                    .types_of(ctor.fields)
+                    .iter()
+                    .zip(self.field_names(ctor))
+                    .enumerate()
+                    .map(|(at, (&ty, name))| (field(tag, at, ty, id), name.map(str::to_owned)))
+                    .collect();
+                (self.name(ctor.name).to_owned(), fields)
+            })
+            .collect();
+        let fields: Vec<Vec<Field>> = ctors
+            .iter()
+            .map(|(_, fields)| {
+                fields
+                    .iter()
+                    .map(|(ty, name)| Field {
+                        ty: *ty,
+                        name: name.as_deref(),
+                    })
+                    .collect()
+            })
+            .collect();
+        let named: Vec<_> = ctors
+            .iter()
+            .zip(&fields)
+            .map(|((name, _), fields)| (name.as_str(), fields.as_slice()))
+            .collect();
+        self.define_fields(id, &named);
+        id
+    }
+
+    /// Hold field `at` of `ctor` as a value of `ty`, built as the type it
+    /// held is: see [`Self::copy_type`].
+    pub(super) fn retype_field(&mut self, ctor: CtorId, at: usize, ty: TypeId) {
+        self.redefined();
+        let fields = self.ctors[ctor].fields;
+        self.types_pool[fields.range()][at] = ty;
+    }
+
+    /// The constant `id` holds, held as a value of `owner`, built as its
+    /// own type is: see [`Self::copy_type`].
+    pub(super) fn retype_constant(&mut self, id: ConstId, owner: TypeId) -> ConstId {
+        self.constants.retyped(id, owner)
+    }
+
+    /// Give `id` these parameter and result types, each built as the one
+    /// it had is: see [`Self::copy_type`].
+    pub(super) fn retype_function(&mut self, id: FnId, params: &[TypeId], result: TypeId) {
+        self.redefined();
+        let params = append_range(&mut self.types_pool, params);
+        let function = &mut self.functions[id];
+        function.params = params;
+        function.result = result;
+    }
+
+    /// A copy of `id`, named after it with `suffix`, taking parameters of
+    /// these types and answering `result`. Its body is `id`'s until a pass
+    /// replaces it.
+    pub(super) fn copy_function(
+        &mut self,
+        id: FnId,
+        suffix: &str,
+        params: &[TypeId],
+        result: TypeId,
+    ) -> FnId {
+        self.redefined();
+        let function = self.functions[id].clone();
+        let name = format!("{}{suffix}", self.name(function.name));
+        let name = self.symbol(&name);
+        let params = append_range(&mut self.types_pool, params);
+        let names = self.parameters[function.parameters.range()].to_vec();
+        let start = self.parameters.len();
+        self.parameters.extend(names);
+        self.functions.push(Function {
+            name,
+            params,
+            parameters: Range::of(start, function.parameters.len()),
+            result,
+            ..function
+        })
     }
 
     /// Give `id` the parameters `extra` after those it has. Its body and
