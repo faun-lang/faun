@@ -20,7 +20,7 @@
 
 use rustc_hash::FxHashSet as HashSet;
 
-use super::machine::Inst;
+use super::machine::{Alu, Condition, Inst, Reg};
 use faun_core::targets::code::{Code, Label};
 
 /// The most instructions a jump is replaced by, beside the jump or return
@@ -36,6 +36,11 @@ pub(crate) fn thread(code: &mut Code<Inst>) {
         if !(copy_short_runs(code) | copy_returns(code)) {
             break;
         }
+    }
+    // A branch dropped leaves a jump or two to fold, and nothing else to
+    // copy: a run copied already stands where it goes.
+    if drop_repeated_compares(code) {
+        while retarget(code) | drop_redundant(code) {}
     }
 }
 
@@ -301,6 +306,118 @@ fn drop_redundant(code: &mut Code<Inst>) -> bool {
     dropped
 }
 
+/// Drop a comparison the flags already hold, and a branch on them the way
+/// fallen through already said is not taken. Two tests of one value, as a
+/// shift by a distance asks whether the distance is under the word and a
+/// second shift by it asks again, are written one after the other, the
+/// first branch between them: nothing between touches the flags or what
+/// was compared, and nothing jumps in, so the first comparison still
+/// stands, and the second branch, on the condition the first was not
+/// taken on, never is. Answers whether anything went.
+fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
+    let labelled = landed_on(code);
+    let mut kept = vec![true; code.insts().len()];
+    // The comparison the flags hold, and the conditions known not to hold.
+    let mut held: Option<(Inst, Vec<Condition>)> = None;
+    for (at, &inst) in code.insts().iter().enumerate() {
+        if labelled[at] {
+            held = None;
+        }
+        if compared(inst).is_some() {
+            match &held {
+                Some((standing, _)) if *standing == inst => kept[at] = false,
+                _ => held = Some((inst, Vec::new())),
+            }
+            continue;
+        }
+        let Some((standing, untaken)) = &mut held else {
+            continue;
+        };
+        match inst {
+            Inst::Jump {
+                condition: Some(condition),
+                ..
+            } => {
+                if untaken.contains(&condition) {
+                    kept[at] = false;
+                } else {
+                    untaken.push(condition);
+                }
+            }
+            _ => match quiet_write(inst) {
+                Quiet::Nothing => {}
+                Quiet::Writes(reg) if !reads(*standing, reg) => {}
+                Quiet::Writes(_) | Quiet::Loud => held = None,
+            },
+        }
+    }
+    let dropped = kept.iter().any(|&held| !held);
+    if dropped {
+        code.keep(&kept);
+    }
+    dropped
+}
+
+/// The registers a comparison reads, where `inst` is one.
+const fn compared(inst: Inst) -> Option<(Reg, Option<Reg>)> {
+    match inst {
+        Inst::Alu {
+            op: Alu::Compare | Alu::Test,
+            dst,
+            src,
+            ..
+        } => Some((dst, Some(src))),
+        Inst::AluImmediate {
+            op: Alu::Compare | Alu::Test,
+            dst,
+            ..
+        } => Some((dst, None)),
+        _ => None,
+    }
+}
+
+/// Whether the comparison `inst` reads `reg`.
+fn reads(inst: Inst, reg: Reg) -> bool {
+    compared(inst).is_some_and(|(left, right)| left == reg || right == Some(reg))
+}
+
+/// What an instruction leaving the flags and the way on alone writes.
+enum Quiet {
+    /// Memory, or nothing.
+    Nothing,
+    Writes(Reg),
+    /// It may touch the flags, or go elsewhere.
+    Loud,
+}
+
+/// What `inst` writes, where it leaves the flags and the way on alone;
+/// anything not known to is loud.
+const fn quiet_write(inst: Inst) -> Quiet {
+    match inst {
+        Inst::Store { .. }
+        | Inst::StoreIndexed { .. }
+        | Inst::StoreImmediate { .. }
+        | Inst::StoreFrame { .. }
+        | Inst::PushImmediate(_)
+        | Inst::PushRegister { .. } => Quiet::Nothing,
+        Inst::Move { dst, .. }
+        | Inst::Pop { dst }
+        | Inst::MoveImmediate32 { dst, .. }
+        | Inst::MoveSignExtendedImmediate32 { dst, .. }
+        | Inst::MoveImmediate64 { dst, .. }
+        | Inst::Load { dst, .. }
+        | Inst::LoadIndexed { dst, .. }
+        | Inst::LoadFrame { dst, .. }
+        | Inst::LoadStack { dst, .. }
+        | Inst::LoadStackNarrow { dst, .. }
+        | Inst::SetIf { dst, .. }
+        | Inst::LoadDataAddress { dst, .. }
+        | Inst::Scale { dst, .. }
+        | Inst::Add3 { dst, .. } => Quiet::Writes(dst),
+        _ => Quiet::Loud,
+    }
+}
+
 /// Where something jumps or calls to, by position: a label nothing names
 /// any more is only where one used to.
 fn landed_on(code: &Code<Inst>) -> Vec<bool> {
@@ -481,6 +598,37 @@ mod tests {
                 usize::from(kept > RETURN_COPIED),
                 "{kept} before the return"
             );
+        }
+    }
+
+    /// A comparison made again, with nothing between touching the flags or
+    /// what it compares, goes, and so does a branch the way fallen through
+    /// already said is not taken; a register written between keeps both.
+    #[test]
+    fn a_comparison_the_flags_hold_is_not_made_again() {
+        for written in [Reg::Rcx, Reg::Rax] {
+            let mut code = Code::default();
+            let away = code.label();
+            let compare = Inst::AluImmediate {
+                op: Alu::Compare,
+                dst: Reg::Rax,
+                immediate: 64,
+                bits: 32,
+            };
+            code.push(compare);
+            code.push(Inst::SetIf {
+                condition: Condition::Below,
+                dst: written,
+            });
+            code.push(jump(Some(Condition::NotBelow), away));
+            code.push(compare);
+            code.push(jump(Some(Condition::NotBelow), away));
+            code.push(Inst::XorSelf { dst: Reg::Rdx });
+            code.bind(away);
+            code.push(Inst::Return);
+            thread(&mut code);
+            let kept = if written == Reg::Rax { 7 } else { 5 };
+            assert_eq!(code.insts().len(), kept, "{written:?} written between");
         }
     }
 
