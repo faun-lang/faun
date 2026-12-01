@@ -39,22 +39,25 @@ pub(crate) fn encode(program: &Allocated) -> Code {
                 dst,
                 base,
                 index,
+                scale,
                 displacement,
-            } => asm.load_indexed(width, dst, (base, index), displacement),
+            } => asm.load_indexed(width, dst, (base, index, scale), displacement),
             Inst::StoreIndexed {
                 width,
                 src,
                 base,
                 index,
+                scale,
                 displacement,
-            } => asm.store_indexed(width, src, (base, index), displacement),
+            } => asm.store_indexed(width, src, (base, index, scale), displacement),
             Inst::StoreImmediate {
                 width,
                 base,
                 index,
+                scale,
                 displacement,
                 immediate,
-            } => asm.store_immediate(width, (base, index), displacement, immediate),
+            } => asm.store_immediate(width, (base, index, scale), displacement, immediate),
             Inst::Load {
                 width,
                 dst,
@@ -475,51 +478,45 @@ impl RawEncoder {
 
     /// `dst = [base + index + disp]`, zero-extended from a narrower width as
     /// [`Self::load_byte`] and the rest are.
-    fn load_indexed(&mut self, width: MemoryWidth, dst: Reg, (base, index): (Reg, Reg), disp: i32) {
+    fn load_indexed(&mut self, width: MemoryWidth, dst: Reg, address: (Reg, Reg, u8), disp: i32) {
         self.step();
         match width {
-            MemoryWidth::Byte => self.indexed(&[0x0F, 0xB6], true, dst, (base, index), disp),
-            MemoryWidth::Bits16 => self.indexed(&[0x0F, 0xB7], true, dst, (base, index), disp),
+            MemoryWidth::Byte => self.indexed(&[0x0F, 0xB6], true, dst, address, disp),
+            MemoryWidth::Bits16 => self.indexed(&[0x0F, 0xB7], true, dst, address, disp),
             MemoryWidth::Bits32 if dst.is_xmm() => {
                 self.emit(&[0x66]);
-                self.indexed(&[0x0F, 0x6E], false, dst, (base, index), disp);
+                self.indexed(&[0x0F, 0x6E], false, dst, address, disp);
             }
-            MemoryWidth::Bits32 => self.indexed(&[0x8B], false, dst, (base, index), disp),
+            MemoryWidth::Bits32 => self.indexed(&[0x8B], false, dst, address, disp),
             MemoryWidth::Word if dst.is_xmm() => {
                 self.emit(&[0xF3]);
-                self.indexed(&[0x0F, 0x7E], false, dst, (base, index), disp);
+                self.indexed(&[0x0F, 0x7E], false, dst, address, disp);
             }
-            MemoryWidth::Word => self.indexed(&[0x8B], true, dst, (base, index), disp),
+            MemoryWidth::Word => self.indexed(&[0x8B], true, dst, address, disp),
         }
     }
 
     /// `[base + index + disp] = src`, at the widths [`Self::store_byte`]
     /// and the rest write. A byte store asks for a `REX` prefix whatever
     /// else it needs, so that `sil` and `dil` are not read as `dh` and `bh`.
-    fn store_indexed(
-        &mut self,
-        width: MemoryWidth,
-        src: Reg,
-        (base, index): (Reg, Reg),
-        disp: i32,
-    ) {
+    fn store_indexed(&mut self, width: MemoryWidth, src: Reg, address: (Reg, Reg, u8), disp: i32) {
         self.step();
         match width {
-            MemoryWidth::Byte => self.indexed(&[0x88], true, src, (base, index), disp),
+            MemoryWidth::Byte => self.indexed(&[0x88], true, src, address, disp),
             MemoryWidth::Bits16 => {
                 self.emit(&[0x66]);
-                self.indexed(&[0x89], false, src, (base, index), disp);
+                self.indexed(&[0x89], false, src, address, disp);
             }
             MemoryWidth::Bits32 if src.is_xmm() => {
                 self.emit(&[0x66]);
-                self.indexed(&[0x0F, 0x7E], false, src, (base, index), disp);
+                self.indexed(&[0x0F, 0x7E], false, src, address, disp);
             }
-            MemoryWidth::Bits32 => self.indexed(&[0x89], false, src, (base, index), disp),
+            MemoryWidth::Bits32 => self.indexed(&[0x89], false, src, address, disp),
             MemoryWidth::Word if src.is_xmm() => {
                 self.emit(&[0x66]);
-                self.indexed(&[0x0F, 0xD6], false, src, (base, index), disp);
+                self.indexed(&[0x0F, 0xD6], false, src, address, disp);
             }
-            MemoryWidth::Word => self.indexed(&[0x89], true, src, (base, index), disp),
+            MemoryWidth::Word => self.indexed(&[0x89], true, src, address, disp),
         }
     }
 
@@ -529,7 +526,7 @@ impl RawEncoder {
     fn store_immediate(
         &mut self,
         width: MemoryWidth,
-        (base, index): (Reg, Option<Reg>),
+        (base, index, scale): (Reg, Option<Reg>, u8),
         disp: i32,
         immediate: i32,
     ) {
@@ -545,7 +542,7 @@ impl RawEncoder {
         };
         // The register field holds the opcode extension /0, not a register.
         if let Some(index) = index {
-            self.indexed(&[opcode], wide, Reg::Rax, (base, index), disp);
+            self.indexed(&[opcode], wide, Reg::Rax, (base, index, scale), disp);
         } else {
             self.rex(wide, None, base);
             self.addressed(&[opcode], Reg::Rax, base, disp);
@@ -553,16 +550,17 @@ impl RawEncoder {
         self.emit(&immediate.to_le_bytes()[..bytes]);
     }
 
-    /// An operation on `reg` and `[base + index + disp]`, through a `SIB`
-    /// byte; `wide` asks for `REX.W`.
+    /// An operation on `reg` and `[base + index * 2^scale + disp]`,
+    /// through a `SIB` byte; `wide` asks for `REX.W`.
     fn indexed(
         &mut self,
         opcode: &[u8],
         wide: bool,
         reg: Reg,
-        (base, index): (Reg, Reg),
+        (base, index, scale): (Reg, Reg, u8),
         disp: i32,
     ) {
+        debug_assert!(scale <= 3, "a scaled index multiplies by eight at most");
         let rex = (u8::from(wide) << 3)
             | (u8::from(reg.extended()) << 2)
             | (u8::from(index.extended()) << 1)
@@ -582,7 +580,7 @@ impl RawEncoder {
         };
         self.emit(&[
             (mode << 6) | (reg.low() << 3) | 0b100,
-            (index.low() << 3) | base.low(),
+            (scale << 6) | (index.low() << 3) | base.low(),
         ]);
         self.emit(displacement);
     }
@@ -1091,7 +1089,7 @@ mod tests {
     #[test]
     fn an_indexed_load_adds_its_index_through_a_sib_byte() {
         let load = |width, dst, base, index, disp| {
-            encoded(|a| a.load_indexed(width, dst, (base, index), disp))
+            encoded(|a| a.load_indexed(width, dst, (base, index, 0), disp))
         };
         assert_eq!(
             load(MemoryWidth::Byte, Reg::Rax, Reg::Rax, Reg::R10, 0x38),
@@ -1117,7 +1115,7 @@ mod tests {
     #[test]
     fn an_indexed_store_adds_its_index_through_a_sib_byte() {
         let store = |width, src, base, index, disp| {
-            encoded(|a| a.store_indexed(width, src, (base, index), disp))
+            encoded(|a| a.store_indexed(width, src, (base, index, 0), disp))
         };
         assert_eq!(
             store(MemoryWidth::Word, Reg::Rdx, Reg::Rdi, Reg::R10, 0x38),
@@ -1133,6 +1131,29 @@ mod tests {
         );
     }
 
+    /// An index shifted up is read through the scale of the `SIB` byte:
+    /// `mov 0x38(%r13,%r9,8),%r13`, `movzbq 0x38(%rsi,%rdx,2),%rax`,
+    /// `mov %rdx,(%rdi,%r10,4)` and `movb $7,(%rax,%rcx,4)`.
+    #[test]
+    fn a_scaled_index_is_shifted_in_the_sib_byte() {
+        assert_eq!(
+            encoded(|a| a.load_indexed(MemoryWidth::Word, Reg::R13, (Reg::R13, Reg::R9, 3), 0x38)),
+            [0x4F, 0x8B, 0x6C, 0xCD, 0x38]
+        );
+        assert_eq!(
+            encoded(|a| a.load_indexed(MemoryWidth::Byte, Reg::Rax, (Reg::Rsi, Reg::Rdx, 1), 0x38)),
+            [0x48, 0x0F, 0xB6, 0x44, 0x56, 0x38]
+        );
+        assert_eq!(
+            encoded(|a| a.store_indexed(MemoryWidth::Word, Reg::Rdx, (Reg::Rdi, Reg::R10, 2), 0)),
+            [0x4A, 0x89, 0x14, 0x97]
+        );
+        assert_eq!(
+            encoded(|a| a.store_immediate(MemoryWidth::Byte, (Reg::Rax, Some(Reg::Rcx), 2), 0, 7)),
+            [0xC6, 0x04, 0x88, 0x07]
+        );
+    }
+
     /// A number stored as itself: `movb $7,(%rax,%rcx,1)`, `movq $-1,8(%rdi)`
     /// and `movw $0x1234,(%r12)`.
     #[test]
@@ -1141,15 +1162,15 @@ mod tests {
             encoded(|a| a.store_immediate(width, address, disp, immediate))
         };
         assert_eq!(
-            store(MemoryWidth::Byte, (Reg::Rax, Some(Reg::Rcx)), 0, 7),
+            store(MemoryWidth::Byte, (Reg::Rax, Some(Reg::Rcx), 0), 0, 7),
             [0xC6, 0x04, 0x08, 0x07]
         );
         assert_eq!(
-            store(MemoryWidth::Word, (Reg::Rdi, None), 8, -1),
+            store(MemoryWidth::Word, (Reg::Rdi, None, 0), 8, -1),
             [0x48, 0xC7, 0x47, 0x08, 0xFF, 0xFF, 0xFF, 0xFF]
         );
         assert_eq!(
-            store(MemoryWidth::Bits16, (Reg::R12, None), 0, 0x1234),
+            store(MemoryWidth::Bits16, (Reg::R12, None, 0), 0, 0x1234),
             [0x66, 0x41, 0xC7, 0x04, 0x24, 0x34, 0x12]
         );
     }

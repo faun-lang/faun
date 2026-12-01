@@ -54,6 +54,48 @@ fn narrow_constants(source: &Program, widths: &mut [u16]) {
     }
 }
 
+/// Which values are handed to a block's parameters, by a loop starting or
+/// by a region it leaves: a parameter is held no wider than its class, so
+/// what it is handed must be no wider either, and a conversion narrowing a
+/// value that already fits is still held at the narrower width there.
+fn handed_on(source: &Program) -> Vec<bool> {
+    let mut handed = vec![false; source.values_count()];
+    let mut hand = |values: &[ValueId]| {
+        for value in values {
+            handed[value.index()] = true;
+        }
+    };
+    let mut regions = Vec::new();
+    for function in source.functions() {
+        let Some(body) = function.body() else {
+            continue;
+        };
+        regions.push(body);
+        for (op, _) in source.walk_within(body) {
+            match *op {
+                SourceOp::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => regions.extend([then_region, else_region]),
+                SourceOp::Loop { initial, body } => {
+                    hand(source.values(initial));
+                    regions.push(body);
+                }
+                _ => {}
+            }
+        }
+    }
+    for region in regions {
+        if let Some(terminator) = source.region(region).terminator
+            && terminator.exit != Exit::Return
+        {
+            hand(source.values(terminator.values));
+        }
+    }
+    handed
+}
+
 /// A value's virtual register is its number.
 fn vreg(value: ValueId) -> VReg {
     VReg::at(value.index())
@@ -443,9 +485,12 @@ enum Immediate {
     Integer(u64),
     Data(DataId),
     Bits(u16),
+    /// A load or store's second register operand past its value, where
+    /// there is one, is an index shifted up by `scale`.
     Memory {
         width: Width,
         offset: Offset,
+        scale: u8,
     },
     Shift {
         up: bool,
@@ -1520,54 +1565,120 @@ struct Flow {
 /// reads that sum: the load or store is given the two, and adds them
 /// itself, so the sum is never held anywhere. An address is a word
 /// converted to one, which takes nothing, so a conversion only that load or
-/// store reads goes the same way.
+/// store reads goes the same way. So does a shift up by no more than three
+/// that only the sum reads: the address multiplies the index by one, two,
+/// four or eight as it adds it, and the shift is never worked out.
 struct Indexed {
-    /// Each such address, and the two it is the sum of.
-    addresses: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
-    /// The sums and conversions the loads and stores take in, never
+    /// Each such address, the two it is the sum of, and how far the second
+    /// is shifted up first.
+    addresses: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId, u8)>,
+    /// The sums, shifts and conversions the loads and stores take in, never
     /// selected.
     taken: rustc_hash::FxHashSet<ValueId>,
+}
+
+/// What [`Indexed::read`] finds in one walk of a program.
+#[derive(Default)]
+struct Reads {
+    /// Every sum of two values.
+    sums: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
+    /// Every conversion, and the value converted.
+    converted: rustc_hash::FxHashMap<ValueId, ValueId>,
+    /// Every shift up by no more than an address can scale by, the value
+    /// shifted and how far.
+    shifted: rustc_hash::FxHashMap<ValueId, (ValueId, u8)>,
+    /// Every address a load or store reads.
+    addresses: Vec<ValueId>,
 }
 
 impl Indexed {
     fn of(source: &Program) -> Self {
         let uses = source.use_counts();
-        let once = |value: ValueId| uses[value.index()] == 1;
-        let (sums, converted, addresses) = Self::read(source);
+        let read = Self::read(source);
         let mut found = Self {
             addresses: rustc_hash::FxHashMap::default(),
             taken: rustc_hash::FxHashSet::default(),
         };
+        let sums = found.sums(source, &read, &uses);
+        // A shift is left out only where every sum reading it scales it in
+        // an address, the sums adding the same index to different bases
+        // among them; otherwise it is worked out anyway, and the address
+        // adds it as it is.
+        let shift = |(left, right): (ValueId, ValueId)| {
+            [right, left]
+                .into_iter()
+                .find(|value| read.shifted.contains_key(value))
+        };
+        let mut scaled = rustc_hash::FxHashMap::<ValueId, usize>::default();
+        for &(_, _, added) in &sums {
+            if let Some(value) = shift(added) {
+                *scaled.entry(value).or_default() += 1;
+            }
+        }
+        let folded = |value: ValueId| scaled.get(&value) == Some(&uses[value.index()]);
+        for (address, sum, (left, right)) in sums {
+            let (base, shift) = match (folded(left), folded(right)) {
+                (_, true) => (left, right),
+                (true, false) => (right, left),
+                (false, false) => {
+                    found.addresses.insert(address, (left, right, 0));
+                    found.taken.extend([sum, address]);
+                    continue;
+                }
+            };
+            let (index, scale) = read.shifted[&shift];
+            found.addresses.insert(address, (base, index, scale));
+            found.taken.extend([sum, address, shift]);
+        }
+        found
+    }
+
+    /// Each address a sum of two values that only loads and stores read,
+    /// the sum, and the two, each without a conversion that takes nothing.
+    fn sums(
+        &mut self,
+        source: &Program,
+        read: &Reads,
+        uses: &[usize],
+    ) -> Vec<(ValueId, ValueId, (ValueId, ValueId))> {
+        let once = |value: ValueId| uses[value.index()] == 1;
         // An address read by several loads and stores is worked out by each
         // of them, so long as nothing else reads it.
-        let mut read = rustc_hash::FxHashMap::<ValueId, usize>::default();
-        for &address in &addresses {
-            *read.entry(address).or_default() += 1;
+        let mut times = rustc_hash::FxHashMap::<ValueId, usize>::default();
+        for &address in &read.addresses {
+            *times.entry(address).or_default() += 1;
         }
-        for (address, times) in read {
+        let mut sums = Vec::new();
+        for (address, times) in times {
             if uses[address.index()] != times {
                 continue;
             }
-            let Some(&sum) = converted.get(&address) else {
+            let Some(&sum) = read.converted.get(&address) else {
                 continue;
             };
-            let Some(&(left, right)) = sums.get(&sum).filter(|_| once(sum)) else {
+            let Some(&(left, right)) = read.sums.get(&sum).filter(|_| once(sum)) else {
                 continue;
             };
-            let mut unwrap = |value: ValueId| match converted.get(&value) {
+            let mut unconvert = |value: ValueId| match read.converted.get(&value) {
                 Some(&inner) if Self::takes_nothing(source, value, inner) => {
                     if once(value) {
-                        found.taken.insert(value);
+                        self.taken.insert(value);
                     }
                     inner
                 }
                 _ => value,
             };
-            let added = (unwrap(left), unwrap(right));
-            found.addresses.insert(address, added);
-            found.taken.extend([sum, address]);
+            sums.push((address, sum, (unconvert(left), unconvert(right))));
         }
-        found
+        sums
+    }
+
+    /// The base, index and scale a load or store at `address` reads.
+    fn address(&self, address: ValueId) -> (ValueId, Option<ValueId>, u8) {
+        match self.addresses.get(&address) {
+            Some(&(base, index, scale)) => (base, Some(index), scale),
+            None => (address, None, 0),
+        }
     }
 
     /// Whether `value` is an address `inner` made a word, which takes
@@ -1578,19 +1689,10 @@ impl Indexed {
         source.class(value) == Class::Word && source.class(inner) == Class::Address
     }
 
-    /// Every sum of two values, every conversion, and every address a load
-    /// or store reads.
-    #[expect(clippy::type_complexity, reason = "the three things read in one walk")]
-    fn read(
-        source: &Program,
-    ) -> (
-        rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
-        rustc_hash::FxHashMap<ValueId, ValueId>,
-        Vec<ValueId>,
-    ) {
-        let mut sums = rustc_hash::FxHashMap::default();
-        let mut converted = rustc_hash::FxHashMap::default();
-        let mut addresses = Vec::new();
+    /// Every sum of two values, every conversion, every shift up an
+    /// address can scale by, and every address a load or store reads.
+    fn read(source: &Program) -> Reads {
+        let mut read = Reads::default();
         for function in source.functions() {
             let Some(body) = function.body() else {
                 continue;
@@ -1605,19 +1707,30 @@ impl Indexed {
                         },
                         &[sum],
                     ) => {
-                        sums.insert(sum, (left, right));
+                        read.sums.insert(sum, (left, right));
                     }
                     (&SourceOp::Convert { value }, &[result]) => {
-                        converted.insert(result, value);
+                        read.converted.insert(result, value);
+                    }
+                    (
+                        &SourceOp::Shift {
+                            direction: faun_core::ir::Direction::Up,
+                            value,
+                            by: by @ 0..=3,
+                        },
+                        &[result],
+                    ) => {
+                        read.shifted
+                            .insert(result, (value, u8::try_from(by).unwrap_or(0)));
                     }
                     (&(SourceOp::Load { address, .. } | SourceOp::Store { address, .. }), _) => {
-                        addresses.push(address);
+                        read.addresses.push(address);
                     }
                     _ => {}
                 }
             }
         }
-        (sums, converted, addresses)
+        read
     }
 }
 
@@ -1629,6 +1742,11 @@ struct Selector<'a> {
     rotates: rotates::Plan,
     /// Conversions an enclosing comparison has already bounded.
     whole: Vec<bool>,
+    /// What each conversion that changes no bit is read as: the value it
+    /// converts, so nothing is emitted for it.
+    forwarded: Vec<Option<ValueId>>,
+    /// Values handed to a block's parameters: see [`handed_on`].
+    handed_on: Vec<bool>,
     operands: Vec<VReg>,
     instructions: Pool<InstId, Inst>,
     blocks: Pool<BlockId, BlockDraft>,
@@ -1687,6 +1805,8 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
         indexed: Indexed::of(source),
         widths,
         whole: faun_core::ir::conversions_taking_nothing(source),
+        forwarded: vec![None; source.values_count()],
+        handed_on: handed_on(source),
         rotates: rotates::Plan::new(source),
         operands: Vec::new(),
         instructions: Pool::default(),
@@ -1825,6 +1945,37 @@ impl Selector<'_> {
         self.block(owner, results)
     }
 
+    /// The register a value is read from: its own, or, where it is a
+    /// conversion changing no bit, that of the value it converts.
+    fn vreg(&self, value: ValueId) -> VReg {
+        vreg(self.read_as(value))
+    }
+
+    /// The value read in `value`'s place: see [`Self::vreg`].
+    fn read_as(&self, value: ValueId) -> ValueId {
+        self.forwarded[value.index()].unwrap_or(value)
+    }
+
+    /// [`compared_bits`] of what is read for `left` and `right`.
+    fn compared_bits(&self, left: ValueId, right: ValueId) -> u16 {
+        compared_bits(&self.widths, self.read_as(left), self.read_as(right))
+    }
+
+    /// Whether the conversion of `value` to `result` changes no bit, so
+    /// `result` can be read from wherever `value` is: the value converted
+    /// already fits what the conversion keeps, or an enclosing comparison
+    /// has said it does. Then nothing is emitted, and no register is
+    /// copied for it where the value converted lives on past it.
+    fn forward(&mut self, result: ValueId, value: ValueId) -> bool {
+        let value = self.read_as(value);
+        let fits = self.widths[value.index()] <= self.widths[result.index()]
+            || (self.whole[result.index()] && !self.handed_on[result.index()]);
+        if fits {
+            self.forwarded[result.index()] = Some(value);
+        }
+        fits
+    }
+
     fn emit(
         &mut self,
         block: BlockId,
@@ -1833,7 +1984,7 @@ impl Selector<'_> {
         operands: &[ValueId],
         immediate: Immediate,
     ) {
-        let operands: Vec<_> = operands.iter().copied().map(vreg).collect();
+        let operands: Vec<_> = operands.iter().map(|&value| self.vreg(value)).collect();
         let operands = append(&mut self.operands, &operands);
         let id = self.instructions.push(Inst {
             opcode,
@@ -1871,7 +2022,7 @@ impl Selector<'_> {
     }
 
     fn edge_args(&mut self, values: &[ValueId]) -> Range {
-        let values: Vec<_> = values.iter().copied().map(vreg).collect();
+        let values: Vec<_> = values.iter().map(|&value| self.vreg(value)).collect();
         append(&mut self.operands, &values)
     }
 
@@ -1966,7 +2117,7 @@ impl Selector<'_> {
                     // left's width alone it would take away only the low
                     // bits of a wider right.
                     let bits = if opcode == Opcode::Monus {
-                        compared_bits(&self.widths, left, right)
+                        self.compared_bits(left, right)
                     } else {
                         source.class(results[0]).bits(WORD_BITS)
                     };
@@ -1985,10 +2136,8 @@ impl Selector<'_> {
                 } => {
                     let (opcode, bits) = match relation {
                         Relation::FloatNotAbove(format) => (Opcode::FloatNotAbove, format.bits()),
-                        Relation::Equal => {
-                            (Opcode::Equal, compared_bits(&self.widths, left, right))
-                        }
-                        Relation::Less => (Opcode::Below, compared_bits(&self.widths, left, right)),
+                        Relation::Equal => (Opcode::Equal, self.compared_bits(left, right)),
+                        Relation::Less => (Opcode::Below, self.compared_bits(left, right)),
                     };
                     self.emit(
                         block,
@@ -2003,17 +2152,18 @@ impl Selector<'_> {
                     address,
                     offset,
                 } => {
-                    let (base, index) = match self.indexed.addresses.get(&address) {
-                        Some(&(base, index)) => (base, Some(index)),
-                        None => (address, None),
-                    };
+                    let (base, index, scale) = self.indexed.address(address);
                     let operands: Vec<ValueId> = std::iter::once(base).chain(index).collect();
                     self.emit(
                         block,
                         Opcode::Load,
                         results.first().copied(),
                         &operands,
-                        Immediate::Memory { width, offset },
+                        Immediate::Memory {
+                            width,
+                            offset,
+                            scale,
+                        },
                     );
                 }
                 SourceOp::Store {
@@ -2024,19 +2174,21 @@ impl Selector<'_> {
                 } => {
                     // The value stays second, where a store's operand may be
                     // a float register, and an index goes after it.
-                    let (base, index) = match self.indexed.addresses.get(&address) {
-                        Some(&(base, index)) => (base, Some(index)),
-                        None => (address, None),
-                    };
+                    let (base, index, scale) = self.indexed.address(address);
                     let operands: Vec<ValueId> = [base, value].into_iter().chain(index).collect();
                     self.emit(
                         block,
                         Opcode::Store,
                         None,
                         &operands,
-                        Immediate::Memory { width, offset },
+                        Immediate::Memory {
+                            width,
+                            offset,
+                            scale,
+                        },
                     );
                 }
+                SourceOp::Convert { value } if self.forward(results[0], value) => {}
                 SourceOp::Convert { value } => {
                     // A value an enclosing comparison has already put below
                     // what the conversion keeps loses nothing to it, so the
@@ -2160,7 +2312,7 @@ impl Selector<'_> {
                     self.terminate(
                         block,
                         Terminator::Branch {
-                            condition: vreg(condition),
+                            condition: self.vreg(condition),
                             allowed: GPRS,
                             then_target,
                             then_args: Range::EMPTY,
@@ -2348,6 +2500,42 @@ mod tests {
                 .iter()
                 .any(|inst| matches!(inst, crate::machine::Inst::LoadFrame { .. }))
         );
+    }
+
+    /// A byte made a word changes no bit, so the word is read from wherever
+    /// the byte is and no conversion is selected for it; a word made a byte
+    /// keeps its conversion, which takes the high bits off.
+    #[test]
+    fn a_conversion_changing_no_bit_is_read_from_what_it_converts() {
+        let (mut program, main) = Program::new("main");
+        let put = program.declare("put", &[Class::Address, Class::fixed(8), Class::Word], &[]);
+        program.define(put, |b, params| {
+            let word = b.convert(Class::Word, params[1]);
+            b.store(Width::Word, params[0], Offset::Bytes(0), word);
+            let byte = b.convert(Class::fixed(8), params[2]);
+            b.store(Width::Word, params[0], Offset::Bytes(8), byte);
+            b.ret(&[]);
+        });
+        program.define(main, |b, _| {
+            let address = b.constant(Class::Address, 0);
+            let byte = b.constant(Class::fixed(8), 7);
+            let word = b.constant(Class::Word, 0x1234);
+            b.call(put, &[address, byte, word]);
+            b.ret(&[]);
+        });
+        let selected = select(&program).unwrap();
+        let converts = selected
+            .order
+            .iter()
+            .filter(|&&id| selected.instructions[id].opcode == Opcode::Convert)
+            .count();
+        assert_eq!(converts, 1);
+        let byte = program.values(program.region(program.function(put).body().unwrap()).params)[1];
+        assert!(selected.order.iter().any(|&id| {
+            let inst = selected.instructions[id];
+            inst.opcode == Opcode::Store
+                && selected.operands[inst.operands.range()][1] == vreg(byte)
+        }));
     }
 
     #[test]

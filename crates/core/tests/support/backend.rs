@@ -172,11 +172,11 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("two-and-two", [128, 17, 96]),
     ("double", [128, 17, 96]),
     ("leave", [128, 17, 96]),
-    ("bool", [161, 81, 196]),
-    ("nat", [228, 175, 317]),
-    ("width", [152, 52, 182]),
-    ("argc", [163, 60, 195]),
-    ("expressions", [158, 56, 189]),
+    ("bool", [158, 81, 196]),
+    ("nat", [225, 175, 317]),
+    ("width", [146, 52, 182]),
+    ("argc", [154, 60, 195]),
+    ("expressions", [152, 56, 189]),
     ("hello", [227, 204, 254]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.

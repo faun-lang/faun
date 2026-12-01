@@ -586,3 +586,97 @@ fn a_branch_on_a_low_bit_jumps_on_the_mask() {
         "{code:?}"
     );
 }
+
+/// The instructions of the first function after the entry, up to its
+/// return.
+fn first_function_body(program: &faun_core::ir::Program) -> Vec<crate::machine::Inst> {
+    use crate::machine::Inst;
+    use faun_core::targets::Favour;
+    let allocated =
+        crate::selected::select_and_allocate_favouring(program, Favour::Speed, false).unwrap();
+    let code = allocated.instructions();
+    let (_, start) = allocated
+        .functions()
+        .find(|&(function, _)| function != program.entry())
+        .unwrap();
+    let body = &code[start..];
+    let end = body
+        .iter()
+        .position(|inst| matches!(inst, Inst::Return))
+        .unwrap();
+    body[..=end].to_vec()
+}
+
+/// An index shifted up by three and added to a base is read by the load
+/// and the store at the sum as `[base+index*8+8]`: no shift, no sum.
+#[test]
+fn an_index_shifted_up_is_scaled_by_the_address() {
+    use crate::machine::Inst;
+    let program = TARGET.prepare(&swapped_at_a_scaled_index()).unwrap();
+    let body = first_function_body(&program);
+    assert!(
+        body.iter().any(|inst| matches!(
+            inst,
+            Inst::LoadIndexed {
+                scale: 3,
+                displacement: 8,
+                ..
+            }
+        )),
+        "{body:?}"
+    );
+    assert!(
+        body.iter().any(|inst| matches!(
+            inst,
+            Inst::StoreIndexed {
+                scale: 3,
+                displacement: 8,
+                ..
+            }
+        )),
+        "{body:?}"
+    );
+    assert!(
+        !body.iter().any(|inst| matches!(inst, Inst::Shift { .. })),
+        "{body:?}"
+    );
+    assert_eq!(shared::status(&program), 0);
+}
+
+/// `swap(buffer, at, value)` reads the word a word past the `at`th word of
+/// `buffer` and writes `value` there; the program answers nought where the
+/// word read was nought and `value` reads back.
+fn swapped_at_a_scaled_index() -> faun_core::ir::Program {
+    use faun_core::ir::{Binary, Class, Direction, Offset, Program, Relation, Width};
+    let (mut source, main) = Program::new("main");
+    let memory = source.global(&[0; 32]);
+    let swap = source.declare(
+        "swap",
+        &[Class::Address, Class::Word, Class::Word],
+        &[Class::Word],
+    );
+    source.define(swap, |b, params| {
+        let base = b.convert(Class::Word, params[0]);
+        let scaled = b.shift(Class::Word, Direction::Up, params[1], 3);
+        let sum = b.binary(Binary::Add, base, scaled);
+        let address = b.convert(Class::Address, sum);
+        let old = b.load(Width::Word, address, Offset::Bytes(8));
+        b.store(Width::Word, address, Offset::Bytes(8), params[2]);
+        b.ret(&[old]);
+    });
+    source.define(main, |b, _| {
+        let buffer = b.address_of(memory);
+        let at = b.constant(Class::Word, 2);
+        let value = b.constant(Class::Word, 0x1234_5678_9ABC);
+        let old = b.call(swap, &[buffer, at, value]);
+        let stored = b.load(Width::Word, buffer, Offset::Bytes(24));
+        let wrong = b.binary(Binary::Xor, stored, value);
+        let either = b.binary(Binary::Or, wrong, old[0]);
+        let zero = b.constant(Class::Word, 0);
+        let good = b.compare(Relation::Equal, either, zero);
+        let one = b.constant(Class::fixed(1), 1);
+        let bad = b.binary(Binary::Xor, good, one);
+        b.ret(&[bad]);
+    });
+    source
+}
