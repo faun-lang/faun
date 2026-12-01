@@ -25,6 +25,6 @@ use super::{Program, common, prune, simplify};
 #[must_use]
 pub fn optimize(program: &Program) -> Program {
     prune::prune(&common::common(&super::hoist::hoist(&simplify::simplify(
-        &super::fronts::fronts(&super::narrow::narrow(&super::spread::spread(program))),
+        &super::fronts::fronts(&super::narrow::narrow(program)),
     ))))
 }

@@ -22,7 +22,7 @@ pub fn lower_to_machine_ir(
     program: &barb::Program,
     routines: &platform::Routines,
 ) -> Result<ir::Program, String> {
-    let held = ir::lower(program, routines)?;
+    let held = spread(ir::lower(program, routines)?, routines);
     ir::validate(&held)?;
     let optimized = ir::optimize(&held);
     // A program that reads only how many arguments it has keeps no call
@@ -35,9 +35,20 @@ pub fn lower_to_machine_ir(
     if let Some(made) = made
         && !optimized.calls(ir::FunctionId::at(made))
     {
-        let counted = ir::lower_counting_arguments(program, routines)?;
+        let counted = spread(ir::lower_counting_arguments(program, routines)?, routines);
         ir::validate(&counted)?;
         return Ok(ir::optimize(&counted));
     }
     Ok(optimized)
+}
+
+/// `program` with each cell answered only to be taken apart answered as its
+/// fields, for a target whose word is wide enough to hold them in registers:
+/// see [`ir::spread`].
+fn spread(program: ir::Program, routines: &platform::Routines) -> ir::Program {
+    if routines.word().is_some_and(|bits| bits >= 32) {
+        ir::spread(&program)
+    } else {
+        program
+    }
 }

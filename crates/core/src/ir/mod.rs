@@ -115,6 +115,7 @@ pub use program::Program;
 pub use rotate::rotate;
 pub use shifts::expand_shifts;
 pub use split::split;
+pub use spread::spread;
 pub use steady::steady;
 pub use validate::validate;
 pub(crate) use word_comparisons::lower as lower_word_comparisons;
