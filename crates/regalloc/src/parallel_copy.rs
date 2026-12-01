@@ -33,13 +33,16 @@ impl<R: Register> Copy<R> {
         }
     }
 
-    /// Whether it copies from memory to memory, through a register.
+    /// Whether it copies from memory to memory, through a register: a
+    /// slot to itself is no copy, and needs none.
     #[must_use]
     pub const fn is_in_memory(self) -> bool {
-        matches!(
-            (self.source, self.destination),
-            (CopySource::Place(Place::Frame(_)), Place::Frame(_))
-        )
+        match (self.source, self.destination) {
+            (CopySource::Place(Place::Frame(from)), Place::Frame(to)) => {
+                from.number() != to.number()
+            }
+            _ => false,
+        }
     }
 }
 
@@ -371,6 +374,16 @@ mod tests {
         let through = [Copy::between(RAX, RCX), Copy::between(frame(1), frame(2))];
         assert_eq!(temporary(&through, Some(Reg::Rdi)), frame(0));
         assert_eq!(temporary(&swap, None), frame(0));
+        // A value staying in its own slot is no copy through the register.
+        let staying = [
+            Copy::between(RAX, RCX),
+            Copy::between(RCX, RAX),
+            Copy::between(frame(3), frame(3)),
+        ];
+        assert_eq!(
+            temporary(&staying, Some(Reg::Rdi)),
+            Place::Register(Reg::Rdi)
+        );
     }
 
     #[test]

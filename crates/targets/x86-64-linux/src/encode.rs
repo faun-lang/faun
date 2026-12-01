@@ -26,6 +26,7 @@ pub(crate) fn encode(program: &Allocated) -> Code {
             Inst::Move { dst, src, width } => {
                 asm.mov_reg(dst, src, width == RegisterWidth::Word);
             }
+            Inst::Exchange { left, right } => asm.exchange(left, right),
             Inst::PushImmediate(value) => asm.fixed(&[0x6A, value.cast_unsigned()]),
             Inst::PushRegister { src } => asm.push_reg(src),
             Inst::Pop { dst } => asm.pop(dst),
@@ -375,6 +376,24 @@ impl RawEncoder {
         self.step();
         self.rex(false, Some(dst), dst);
         self.emit(&[0x31, modrm(dst, dst)]);
+    }
+
+    /// `xchg left, right` at a word's width: one byte shorter where one of
+    /// them is `rax`.
+    fn exchange(&mut self, left: Reg, right: Reg) {
+        self.step();
+        let (left, right) = if right == Reg::Rax {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        if left == Reg::Rax {
+            self.rex(true, None, right);
+            self.emit(&[0x90 | right.low()]);
+        } else {
+            self.rex(true, Some(left), right);
+            self.emit(&[0x87, modrm(left, right)]);
+        }
     }
 
     fn mov_reg(&mut self, dst: Reg, src: Reg, wide: bool) {
@@ -1099,6 +1118,17 @@ mod tests {
         let mut instructions = AllocatedBuilder::default();
         build(&mut instructions);
         encode(&instructions.finish().unwrap()).bytes
+    }
+
+    /// A swap is `xchg`, one byte shorter where one side is `rax`:
+    /// `xchg %rax,%r14`, `xchg %rcx,%r12` and `xchg %rdx,%rsi`.
+    #[test]
+    fn a_swap_of_two_registers_is_one_exchange() {
+        let swap = |left, right| encoded(|a| a.exchange(left, right));
+        assert_eq!(swap(Reg::R14, Reg::Rax), [0x49, 0x96]);
+        assert_eq!(swap(Reg::Rax, Reg::R14), [0x49, 0x96]);
+        assert_eq!(swap(Reg::Rcx, Reg::R12), [0x49, 0x87, 0xCC]);
+        assert_eq!(swap(Reg::Rdx, Reg::Rsi), [0x48, 0x87, 0xD6]);
     }
 
     /// A sum of a base and a number takes no SIB byte but where the base is

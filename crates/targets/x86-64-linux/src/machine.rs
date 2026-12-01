@@ -211,6 +211,12 @@ pub(crate) enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
+    /// `xchg`: two general registers' values swapped, at a word's width,
+    /// the flags left as they were.
+    Exchange {
+        left: Reg,
+        right: Reg,
+    },
     PushImmediate(i8),
     PushRegister {
         src: Reg,
@@ -439,6 +445,7 @@ impl Inst {
     )]
     fn valid_banks(self) -> bool {
         match self {
+            Self::Exchange { left, right } => !left.is_xmm() && !right.is_xmm() && left != right,
             Self::FloatCompare { left, right, bits } => {
                 left.is_xmm() && right.is_xmm() && matches!(bits, 32 | 64)
             }
@@ -673,6 +680,11 @@ impl AllocatedBuilder {
 
     pub(crate) fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.push(Inst::Move { dst, src, width });
+    }
+
+    /// Swap two general registers' values.
+    pub(crate) fn exchange(&mut self, left: Reg, right: Reg) {
+        self.push(Inst::Exchange { left, right });
     }
 
     pub(crate) fn push_imm8(&mut self, value: i8) {
