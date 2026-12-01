@@ -1,0 +1,13 @@
+import std.host {Host}
+
+say! : Str -> {}
+say!(_) -> {}
+
+go : List(Str) -> {}
+go(xs) -> (
+  each = xs.map(say!)
+  {}
+)
+
+main! : Host -> []
+main!(host) -> host.exit!(0)

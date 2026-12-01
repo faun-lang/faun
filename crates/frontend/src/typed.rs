@@ -49,6 +49,8 @@ pub struct Clause {
     pub guard: Option<Expr>,
     pub body: Body,
     pub locals: u32,
+    /// Its parameters named with `!`, which it calls as effects.
+    pub effects: Vec<crate::hir::EffectParameter>,
 }
 
 impl Clause {

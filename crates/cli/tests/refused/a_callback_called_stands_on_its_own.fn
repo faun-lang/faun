@@ -1,0 +1,8 @@
+import std.host {Host}
+
+each! : (List(a), a -> Nat) -> Nat
+each!([], _) -> 0
+each!([x, *rest], count!) -> count!(x) + each!(rest, count!)
+
+main! : Host -> []
+main!(host) -> host.exit!(0)

@@ -802,6 +802,13 @@ recursive call that wraps the callback it was handed in a new lambda
 each time round is refused, since it would need a definition for every
 round; recurse on data that says what to call instead.
 
+An effect may take an effectful callback, a parameter named with a `!`,
+and calls it as an effect; only an effect hands one on, and only to such a
+parameter. `List.each!(list, context, visit!)` hands each element to
+`visit!` in order, with `context`, the capability or resource the callback
+needs: `words.each!(host.stdout, shout!)`. See
+[effects](../../../notes/forms/effects.md).
+
 ## Packages
 
 A package is its root module's directory and every module it imports from

@@ -211,7 +211,7 @@ impl<'s> Grouping<'s> {
             Item::Clause(Clause {
                 span: name.0.through(body.result.span),
                 name,
-                patterns: patterns(arguments, self.source)?,
+                patterns: parameters(name, arguments, self.source)?,
                 guard,
                 body,
             }),
@@ -653,6 +653,35 @@ fn thrown_away(body: &Body, source: &str) -> Result<(), SyntaxError> {
 }
 
 /// The patterns `exprs` spell.
+/// A clause's parameters: patterns, and also names ending `!`, each an
+/// effectful callback the clause is handed and calls as an effect. Only an
+/// effect takes one, since calling it is one, and only as a whole
+/// parameter, never inside a pattern, as a lambda's or a binding's.
+fn parameters(clause: Name, exprs: Vec<Expr>, source: &str) -> Result<Vec<Pattern>, SyntaxError> {
+    exprs
+        .into_iter()
+        .map(|expr| match expr.kind {
+            ExprKind::Name(name) if name.text(source).ends_with('!') => {
+                if clause.text(source).ends_with('!') {
+                    Ok(Pattern::Bind(name))
+                } else {
+                    Err(SyntaxError::new(
+                        expr.span,
+                        format!(
+                            "`{}` is pure, so it takes no effectful callback `{}`: name it `{}!` \
+                             to make it an effect",
+                            clause.text(source),
+                            name.text(source),
+                            clause.text(source)
+                        ),
+                    ))
+                }
+            }
+            _ => pattern(expr, source),
+        })
+        .collect()
+}
+
 fn patterns(exprs: Vec<Expr>, source: &str) -> Result<Vec<Pattern>, SyntaxError> {
     exprs
         .into_iter()

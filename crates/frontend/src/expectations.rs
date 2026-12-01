@@ -325,6 +325,16 @@ fn failed(sites: &mut h::Sites, span: Span, both: &Sides, record: &Record) -> h:
     sites.expr(span, h::ExprKind::String(parts))
 }
 
+/// The host, the entry's one parameter, finishing with status nought.
+fn exiting(sites: &mut h::Sites, span: Span, exit: Symbol) -> h::Expr {
+    let status = sites.expr(span, h::ExprKind::Number(0u8.into()));
+    let receiver = sites.expr(span, h::ExprKind::Local(h::LocalId(0)));
+    sites.expr(
+        span,
+        h::ExprKind::Method(Box::new(receiver), exit, span, vec![status]),
+    )
+}
+
 /// The test entry's one clause, printing each of `records`.
 fn entry(
     cx: &mut Context,
@@ -355,10 +365,7 @@ fn entry(
         .into_iter()
         .map(|line| printing(sites, span, print, line))
         .collect();
-    let status = sites.expr(span, h::ExprKind::Number(0u8.into()));
-    let receiver = sites.expr(span, h::ExprKind::Local(h::LocalId(0)));
-    let exited = h::ExprKind::Method(Box::new(receiver), exit, span, vec![status]);
-    let exited = sites.expr(span, exited);
+    let exited = exiting(sites, span, exit);
     h::Clause {
         site: sites.fresh(),
         span,
@@ -371,6 +378,7 @@ fn entry(
             result: exited,
         },
         locals: 1,
+        effects: Vec::new(),
     }
 }
 

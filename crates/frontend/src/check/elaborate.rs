@@ -93,6 +93,7 @@ impl Elaborator<'_> {
             guard: clause.guard.map(|expr| self.expr(expr)),
             body: self.body(clause.body),
             locals: clause.locals,
+            effects: clause.effects,
         }
     }
 

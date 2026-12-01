@@ -315,6 +315,8 @@ impl<'a> Callbacks<'a> {
             }
             clauses.push(d::Clause {
                 patterns,
+                // Each callback is now a direct call of the definition it was.
+                effects: Vec::new(),
                 guard: clause
                     .guard
                     .as_ref()
@@ -389,6 +391,7 @@ impl<'a> Callbacks<'a> {
             key,
             definition: d::Definition::Body(vec![d::Clause {
                 patterns: parameters,
+                effects: Vec::new(),
                 guard: None,
                 body: d::Body {
                     bindings: Vec::new(),

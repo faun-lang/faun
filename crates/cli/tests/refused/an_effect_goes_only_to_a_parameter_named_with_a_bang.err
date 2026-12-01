@@ -1,0 +1,8 @@
+error: `map` is handed an effect where it takes no effectful callback
+ --> an_effect_goes_only_to_a_parameter_named_with_a_bang.fn:8:17
+  |
+8 |   each = xs.map(say!)
+  |                 ^^^^
+  |
+  = note: a parameter that is handed an effect is named with a `!`, so calling it is an effect, as `each!(list, visit!)` calls `visit!`
+  = help: hand the effect to an effect whose parameter is named with a `!`

@@ -1403,6 +1403,21 @@ fn resolve_clause(
     let guard = matched_alike(compared, written, resolver.sites);
     let body = resolver.body(&clause.body)?;
     resolver.all_read()?;
+    let effects = clause
+        .patterns
+        .iter()
+        .enumerate()
+        .filter_map(|(at, pattern)| match pattern {
+            s::Pattern::Bind(bound) if bound.text(source).ends_with('!') => {
+                let name = resolver.symbols.intern(bound.text(source));
+                resolver
+                    .locals
+                    .get(&name)
+                    .map(|&local| h::EffectParameter { at, local, name })
+            }
+            _ => None,
+        })
+        .collect();
     Ok(h::Clause {
         site: resolver.sites.fresh(),
         span: clause.span,
@@ -1412,6 +1427,7 @@ fn resolve_clause(
         guard,
         body,
         locals: resolver.next_local,
+        effects,
     })
 }
 

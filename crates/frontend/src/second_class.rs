@@ -7,6 +7,11 @@
 //! variable a caller fills with a function is caught where the function
 //! would be held. Where that is outside the package, in a definition it
 //! depends on, the package's call that handed the function on is blamed.
+//!
+//! An effectful function, a named effect or a callback an effect was
+//! handed, goes only where its callee names the parameter with a `!`, so it
+//! is called as an effect there and never where a pure function is free to
+//! call it once, twice or not at all.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
@@ -16,9 +21,97 @@ use crate::context::Context;
 use crate::diagnostic::{Advised, Diagnostic, Refusal};
 use crate::specialize::{Clause, Definition, Expr, ExprKind, FunctionKey, Program, TypeKind};
 
-/// Refuse the first function value held anywhere but a call's argument.
+/// Refuse the first function value held anywhere but a call's argument,
+/// and the first effectful one handed to a parameter that is no callback.
 pub(crate) fn check(program: &Program, cx: &Context) -> Result<(), Diagnostic> {
-    first_held(program, &cx.package).map_err(|refusal| cx.told(refusal))
+    first_held(program, &cx.package)
+        .and_then(|()| first_effect_misplaced(program, &cx.package, &cx.symbols))
+        .map_err(|refusal| cx.told(refusal))
+}
+
+/// Refuse the first effectful function handed to a parameter its callee
+/// does not name with a `!`.
+fn first_effect_misplaced(
+    program: &Program,
+    package: &[ModuleId],
+    symbols: &crate::Symbols,
+) -> Result<(), Refusal> {
+    let callbacks = callback_parameters(program);
+    for function in &program.functions {
+        let Definition::Body(clauses) = &function.definition else {
+            continue;
+        };
+        for clause in clauses {
+            misplaced_in(clause, &callbacks, symbols)
+                .map_err(|error| blamed(program, package, &function.key, error))?;
+        }
+    }
+    Ok(())
+}
+
+/// Where each definition takes an effectful callback, by position among
+/// its parameters.
+fn callback_parameters(program: &Program) -> HashMap<&FunctionKey, HashSet<usize>> {
+    program
+        .functions
+        .iter()
+        .map(|function| {
+            let at = match &function.definition {
+                Definition::Body(clauses) => clauses
+                    .iter()
+                    .flat_map(|clause| clause.effects.iter().map(|effect| effect.at))
+                    .collect(),
+                Definition::External(_) => HashSet::default(),
+            };
+            (&function.key, at)
+        })
+        .collect()
+}
+
+/// The first effectful function `clause` hands to a parameter its callee
+/// does not take one at: a named effect, or a callback the clause was
+/// itself handed.
+fn misplaced_in(
+    clause: &Clause,
+    callbacks: &HashMap<&FunctionKey, HashSet<usize>>,
+    symbols: &crate::Symbols,
+) -> Result<(), Refusal> {
+    let mut found = Ok(());
+    for expression in clause.exprs() {
+        expression.for_each_within(&mut |call| {
+            let ExprKind::DirectCall(callee, arguments) = &call.kind else {
+                return;
+            };
+            for (at, argument) in arguments.iter().enumerate() {
+                let effectful = match &argument.kind {
+                    ExprKind::Function(key, _) => symbols.text(key.name).ends_with('!'),
+                    ExprKind::Local(local) => clause.effects.iter().any(|effect| effect.local == *local),
+                    _ => false,
+                };
+                let taken = callbacks.get(callee).is_some_and(|taking| taking.contains(&at));
+                if effectful && !taken && found.is_ok() {
+                    found = Err(located(
+                        argument,
+                        &format!(
+                            "`{}` is handed an effect where it takes no effectful callback",
+                            spelled(symbols, callee.name)
+                        ),
+                    )
+                    .note("a parameter that is handed an effect is named with a `!`, so calling it is an effect, as `each!(list, visit!)` calls `visit!`")
+                    .help("hand the effect to an effect whose parameter is named with a `!`"));
+                }
+            }
+        });
+    }
+    found
+}
+
+/// What a definition is called where it is written: its last name.
+fn spelled(symbols: &crate::Symbols, name: crate::Symbol) -> &str {
+    let spelled = symbols.spelling(name);
+    spelled
+        .rsplit_once('.')
+        .map_or(spelled, |(_, member)| member)
 }
 
 fn first_held(program: &Program, package: &[ModuleId]) -> Result<(), Refusal> {
