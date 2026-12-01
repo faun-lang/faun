@@ -934,6 +934,8 @@ impl Selected {
             | Opcode::LoadOutgoing => 0,
             // A load's address is one value, or a sum of two.
             Opcode::Load => uses.clamp(1, 2),
+            // So is a store's, with the value it writes besides.
+            Opcode::Store => uses.clamp(2, 3),
             Opcode::Convert
             | Opcode::CountBits
             | Opcode::Shift
@@ -966,7 +968,6 @@ impl Selected {
             | Opcode::Equal
             | Opcode::Below
             | Opcode::FloatNotAbove
-            | Opcode::Store
             | Opcode::Random
             | Opcode::Write => 2,
             Opcode::WriteFd | Opcode::ReadFd => 3,
@@ -1515,14 +1516,16 @@ struct Flow {
     leave: Option<BlockId>,
 }
 
-/// Loads whose address is a sum of two values and nothing else reads that
-/// sum: the load is given the two, and adds them itself, so the sum is
-/// never held anywhere. An address is a word converted to one, which takes
-/// nothing, so a conversion only that load reads goes the same way.
+/// Loads and stores whose address is a sum of two values and nothing else
+/// reads that sum: the load or store is given the two, and adds them
+/// itself, so the sum is never held anywhere. An address is a word
+/// converted to one, which takes nothing, so a conversion only that load or
+/// store reads goes the same way.
 struct Indexed {
-    /// Each such load's address, and the two it is the sum of.
-    loads: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
-    /// The sums and conversions the loads take in, never selected.
+    /// Each such address, and the two it is the sum of.
+    addresses: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
+    /// The sums and conversions the loads and stores take in, never
+    /// selected.
     taken: rustc_hash::FxHashSet<ValueId>,
 }
 
@@ -1532,27 +1535,51 @@ impl Indexed {
         let once = |value: ValueId| uses[value.index()] == 1;
         let (sums, converted, addresses) = Self::read(source);
         let mut found = Self {
-            loads: rustc_hash::FxHashMap::default(),
+            addresses: rustc_hash::FxHashMap::default(),
             taken: rustc_hash::FxHashSet::default(),
         };
-        for address in addresses {
-            if !once(address) {
+        // An address read by several loads and stores is worked out by each
+        // of them, so long as nothing else reads it.
+        let mut read = rustc_hash::FxHashMap::<ValueId, usize>::default();
+        for &address in &addresses {
+            *read.entry(address).or_default() += 1;
+        }
+        for (address, times) in read {
+            if uses[address.index()] != times {
                 continue;
             }
             let Some(&sum) = converted.get(&address) else {
                 continue;
             };
-            let Some(&added) = sums.get(&sum).filter(|_| once(sum)) else {
+            let Some(&(left, right)) = sums.get(&sum).filter(|_| once(sum)) else {
                 continue;
             };
-            found.loads.insert(address, added);
+            let mut unwrap = |value: ValueId| match converted.get(&value) {
+                Some(&inner) if Self::takes_nothing(source, value, inner) => {
+                    if once(value) {
+                        found.taken.insert(value);
+                    }
+                    inner
+                }
+                _ => value,
+            };
+            let added = (unwrap(left), unwrap(right));
+            found.addresses.insert(address, added);
             found.taken.extend([sum, address]);
         }
         found
     }
 
-    /// Every sum of two values, every word converted to an address, and
-    /// every address a load reads.
+    /// Whether `value` is an address `inner` made a word, which takes
+    /// nothing: added to, the address itself can be read in its place,
+    /// where a conversion of its own would be held in its own register,
+    /// copied out of the address's wherever that lives on.
+    fn takes_nothing(source: &Program, value: ValueId, inner: ValueId) -> bool {
+        source.class(value) == Class::Word && source.class(inner) == Class::Address
+    }
+
+    /// Every sum of two values, every conversion, and every address a load
+    /// or store reads.
     #[expect(clippy::type_complexity, reason = "the three things read in one walk")]
     fn read(
         source: &Program,
@@ -1580,12 +1607,12 @@ impl Indexed {
                     ) => {
                         sums.insert(sum, (left, right));
                     }
-                    (&SourceOp::Convert { value }, &[address])
-                        if source.class(address) == Class::Address =>
-                    {
-                        converted.insert(address, value);
+                    (&SourceOp::Convert { value }, &[result]) => {
+                        converted.insert(result, value);
                     }
-                    (&SourceOp::Load { address, .. }, _) => addresses.push(address),
+                    (&(SourceOp::Load { address, .. } | SourceOp::Store { address, .. }), _) => {
+                        addresses.push(address);
+                    }
                     _ => {}
                 }
             }
@@ -1596,7 +1623,7 @@ impl Indexed {
 
 struct Selector<'a> {
     source: &'a Program,
-    /// Sums only a load reads, as its address: see [`Indexed`].
+    /// Sums only a load or store reads, as its address: see [`Indexed`].
     indexed: Indexed,
     widths: Vec<u16>,
     rotates: rotates::Plan,
@@ -1976,7 +2003,7 @@ impl Selector<'_> {
                     address,
                     offset,
                 } => {
-                    let (base, index) = match self.indexed.loads.get(&address) {
+                    let (base, index) = match self.indexed.addresses.get(&address) {
                         Some(&(base, index)) => (base, Some(index)),
                         None => (address, None),
                     };
@@ -1994,13 +2021,22 @@ impl Selector<'_> {
                     address,
                     offset,
                     value,
-                } => self.emit(
-                    block,
-                    Opcode::Store,
-                    None,
-                    &[address, value],
-                    Immediate::Memory { width, offset },
-                ),
+                } => {
+                    // The value stays second, where a store's operand may be
+                    // a float register, and an index goes after it.
+                    let (base, index) = match self.indexed.addresses.get(&address) {
+                        Some(&(base, index)) => (base, Some(index)),
+                        None => (address, None),
+                    };
+                    let operands: Vec<ValueId> = [base, value].into_iter().chain(index).collect();
+                    self.emit(
+                        block,
+                        Opcode::Store,
+                        None,
+                        &operands,
+                        Immediate::Memory { width, offset },
+                    );
+                }
                 SourceOp::Convert { value } => {
                     // A value an enclosing comparison has already put below
                     // what the conversion keeps loses nothing to it, so the
