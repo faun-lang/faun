@@ -244,15 +244,23 @@ impl Program {
         assumed: &super::Assumed,
         counted: Option<super::Counted>,
     ) -> (Cow<'_, Self>, Facts) {
-        let program = counted
-            .and_then(
-                |super::Counted {
-                     most,
-                     lists,
-                     longest,
-                 }| { super::split::counted(self, most, lists, longest) },
-            )
-            .map_or(Cow::Borrowed(self), Cow::Owned);
+        let fronted = counted
+            .filter(|counted| counted.fronts)
+            .and_then(|_| super::fronts::fronts(self));
+        let split = counted.and_then(
+            |super::Counted {
+                 most,
+                 lists,
+                 longest,
+                 ..
+             }| {
+                super::split::counted(fronted.as_ref().unwrap_or(self), most, lists, longest)
+            },
+        );
+        let program = match (split, fronted) {
+            (Some(program), _) | (None, Some(program)) => Cow::Owned(program),
+            (None, None) => Cow::Borrowed(self),
+        };
         // Each family of lists of numbers is then a type of its own, held
         // as its own elements say: see `instances`.
         if let Some((split, copies)) = super::instances::split(&program, assumed) {

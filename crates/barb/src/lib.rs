@@ -120,6 +120,7 @@ pub mod float;
 mod float_compare;
 mod floats;
 mod forward;
+mod fronts;
 mod fuse;
 mod head;
 pub mod index;
