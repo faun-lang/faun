@@ -128,7 +128,9 @@ fn lower_with(
 /// written out where a natural's is a call, so a copy costs a small
 /// program there as much as a tenth of its size: it copies only a walk of
 /// numbers alone, whose numbers are otherwise naturals of any size, and not
-/// one holding a list, whose length bounds what it counts already.
+/// one holding a list, whose length bounds what it counts already. Nor
+/// does it write a front over a list in place of building it, since the
+/// walk writing it counts with naturals there.
 fn counted_walks(routines: &Routines) -> Option<barb::Counted> {
     let word = routines.word()?;
     let half = (1u64 << (word / 2)) - 1;
@@ -138,6 +140,7 @@ fn counted_walks(routines: &Routines) -> Option<barb::Counted> {
         most,
         lists: word >= 32,
         longest,
+        fronts: word >= 32,
     })
 }
 
