@@ -1553,7 +1553,9 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// register. The copy is overwritten and `value` stays where it is:
     /// put out of the way for the result instead, a value going round a
     /// loop would be moved out and back each time round. Where the result
-    /// is wanted in the very register `value` holds, it takes that one.
+    /// is wanted in the very register `value` holds, it takes that one:
+    /// asked for there, or handed to a loop's head that holds it there, as
+    /// a count going round is, the result is what belongs in it.
     fn copy_for_result(
         &self,
         value: VReg,
@@ -1565,12 +1567,16 @@ impl<'a, R: Register> Allocator<'a, R> {
         let Some(Location::Register(held)) = self.placement.get(value) else {
             return None;
         };
-        let wanted = self.preferred[result.index()].or_else(|| self.awaited(result));
-        if wanted == Some(held) || !self.liveness.live(late).contains(value) {
+        let (preferred, awaited) = (self.preferred[result.index()], self.awaited(result));
+        if preferred == Some(held)
+            || awaited == Some(held)
+            || !self.liveness.live(late).contains(value)
+        {
             return None;
         }
         let reserved = RegSet(reserved.0 | self.busy.0);
-        wanted
+        preferred
+            .or(awaited)
             .filter(|&reg| !reserved.contains(reg) && self.register_occupant(reg).is_none())
             .or_else(|| self.free_register_for(result, reserved))
     }
