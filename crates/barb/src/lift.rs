@@ -213,12 +213,40 @@ impl Analysis<'_> {
         for atom in super::walk::operands(program, id) {
             let level = atom.0.index();
             if let Level::Closed { work: true, expr } = self.levels[level]
+                && structured(program, answers(program, expr))
                 && !self.roots.iter().any(|root| root.expr == expr)
             {
                 let root = self.root(program, level);
                 self.roots.push(root);
             }
         }
+    }
+}
+
+/// The type a closed binding, a call or a construction, answers.
+fn answers(program: &Program, expr: ExprId) -> TypeId {
+    match program.expr(expr) {
+        Expr::Call(callee, _) => program.function(callee).result,
+        Expr::Con(ctor, _) => program.ctor(ctor).owner,
+        Expr::Static(value) => program.constant(value).owner(),
+        Expr::Atom(_) | Expr::Match(..) => unreachable!("a closed binding is no atom or match"),
+    }
+}
+
+/// Whether a value of `ty` is a structure worth working out once: not a
+/// number, a flag or a word, which simplifying folds where it is written,
+/// and not a list, which fusion would rather walk where it is read than
+/// have built.
+fn structured(program: &Program, ty: TypeId) -> bool {
+    match super::type_shape(program, ty) {
+        super::TypeShape::Wrapper { field, .. } => structured(program, field),
+        super::TypeShape::Product { .. } | super::TypeShape::Sum => true,
+        super::TypeShape::Uninhabited
+        | super::TypeShape::Unit { .. }
+        | super::TypeShape::Natural { .. }
+        | super::TypeShape::Sequence { .. }
+        | super::TypeShape::Spine { .. }
+        | super::TypeShape::Enumeration => false,
     }
 }
 
@@ -231,12 +259,7 @@ fn chain(program: &mut Program, root: &Root) -> (Body, TypeId) {
     for &(level, expr) in &root.chain {
         locals[level] = copy::expr(program, expr, &locals, &mut scope, None);
     }
-    let result = match program.expr(root.expr) {
-        Expr::Call(callee, _) => program.function(callee).result,
-        Expr::Con(ctor, _) => program.ctor(ctor).owner,
-        Expr::Static(value) => program.constant(value).owner(),
-        Expr::Atom(_) | Expr::Match(..) => unreachable!("a root is a call or a construction"),
-    };
+    let result = answers(program, root.expr);
     (copy::close(program, scope, locals[last]), result)
 }
 
