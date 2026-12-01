@@ -1,0 +1,11 @@
+import std.host {Host}
+
+each! : (List(a), a -> {}) -> {}
+each!([], _) -> {}
+each!([x, *rest], visit!) -> (
+  seen = rest.map(|y| visit!(y))
+  each!(rest, visit!)
+)
+
+main! : Host -> []
+main!(host) -> host.exit!(0)

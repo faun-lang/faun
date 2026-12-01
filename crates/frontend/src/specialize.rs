@@ -199,6 +199,8 @@ pub(crate) enum Definition<F: Phase = Callable> {
 #[derive(Clone, Debug)]
 pub(crate) struct Clause<F: Phase = Callable> {
     pub(crate) patterns: Vec<Pattern>,
+    /// Its parameters named with `!`, which it calls as effects.
+    pub(crate) effects: Vec<crate::hir::EffectParameter>,
     pub(crate) guard: Option<Expr<F>>,
     pub(crate) body: Body<F>,
 }
@@ -904,6 +906,7 @@ impl<'a> Specializer<'a> {
         let guard = self.joined(module, clause.span, tests, guard);
         Ok(Clause {
             patterns,
+            effects: clause.effects.clone(),
             guard,
             body,
         })

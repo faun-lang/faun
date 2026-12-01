@@ -1,0 +1,7 @@
+error: effect `count!` must stand on its own
+ --> a_callback_called_stands_on_its_own.fn:5:30
+  |
+5 | each!([x, *rest], count!) -> count!(x) + each!(rest, count!)
+  |                              ^^^^^^^^^ inside an expression
+  |
+  = help: bind what it answers to a name on a line of its own, and use the name here

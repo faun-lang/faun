@@ -1182,6 +1182,44 @@ fn a_sleep_never_wakes_early() {
     }
 }
 
+/// An effect hands an effectful callback on, and calls it as an effect, in
+/// order: `List.each!` hands each word, with standard output, to `shout!`,
+/// and a walk of its own hands `shout!` on a callback it was itself handed;
+/// on every target.
+#[test]
+fn an_effect_calls_the_effectful_callback_it_is_handed_in_order() {
+    let package = support::Package::new(
+        "callbacks",
+        "import std.host {Stdout}
+
+         shout! : (Stdout, Str) -> {}
+         shout!(out, word) -> (
+           wrote = out.write_all!(\"${word}!\\n\".to_utf8())
+           {}
+         )
+
+         twice! : (Stdout, Str, (Stdout, Str) -> {}) -> {}
+         twice!(out, word, visit!) -> (
+           first = visit!(out, word)
+           second = [word].each!(out, visit!)
+           {}
+         )
+
+         main! : Host -> []
+         main!(host) -> (
+           walked = [\"one\", \"two\"].each!(host.stdout, shout!)
+           again = twice!(host.stdout, \"three\", shout!)
+           host.exit!(0)
+         )",
+    );
+    for target in support::MACHINES {
+        let (status, printed, error) =
+            support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {error}");
+        assert_eq!(printed, "one!\ntwo!\nthree!\nthree!\n", "{target}");
+    }
+}
+
 /// Appending writes after a list's end where nothing else holds its
 /// buffer, and otherwise grows it with room after: twenty thousand appends
 /// are linear work, which a copy per append would not finish.

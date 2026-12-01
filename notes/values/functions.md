@@ -108,6 +108,13 @@ goes nowhere else. Each of these is refused:
 The last is caught after specialization, where `select`'s type variable is
 filled with a function and its body would answer one.
 
+### Effectful callbacks
+
+A function parameter named with a `!` is an effectful callback: only an
+effect takes one, calls it as an effect, and hands it on, and a named
+effect is handed for it. The rules, and why they stop short of effect
+polymorphism, are in [effects](../forms/effects.md).
+
 ### How a callback is compiled
 
 Every function value is known where it is passed: a definition, a

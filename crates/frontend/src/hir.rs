@@ -189,6 +189,18 @@ pub struct Clause {
     pub guard: Option<Expr>,
     pub body: Body,
     pub locals: u32,
+    /// Its parameters named with `!`: the effectful callbacks it is
+    /// handed, which it calls as effects.
+    pub effects: Vec<EffectParameter>,
+}
+
+/// A parameter named with `!`, an effectful callback: where it stands among
+/// a clause's parameters, the local it binds, and its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectParameter {
+    pub at: usize,
+    pub local: LocalId,
+    pub name: Symbol,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

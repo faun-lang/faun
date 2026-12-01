@@ -101,6 +101,17 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [2, 4].all(|n| n % 2 == 0)
   expect [].all(|n| n % 2 == 0)
 
+  # Each element handed to `visit!`, first to last, with `context`: the
+  # walk that does something with each, where `fold` works something out.
+  # `context` is what the callback needs to do it, a capability or a
+  # resource it borrows each time, as a lambda can carry none.
+  each! : (List(a), c, (c, a) -> {}) -> {}
+  each!([], _, _) -> {}
+  each!([item, *rest], context, visit!) -> (
+    visited = visit!(context, item)
+    each!(rest, context, visit!)
+  )
+
   fold : (List(a), b, (b, a) -> b) -> b
   fold([], state, _) -> state
   fold([head, *tail], state, f) -> fold(tail, f(state, head), f)
