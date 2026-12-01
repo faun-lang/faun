@@ -19,8 +19,8 @@ const ECHO_ONCE: &str =
 
          main! : Host -> []
          main!(host) -> (
-           port = Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
-           bound = host.listen.bind!({ip: Ip.loopback, port: U16.wrap(port)})
+           port = U16.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
+           bound = host.listen.bind!({ip: Ip.loopback, port})
            status = served!(bound)
            host.exit!(status)
          )
@@ -58,8 +58,8 @@ const ECHO_MANY: &str =
 
          main! : Host -> []
          main!(host) -> (
-           port = Nat.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
-           bound = host.listen.bind!({ip: Ip.loopback, port: U16.wrap(port)})
+           port = U16.from_str(host.args.get(1).ok_or(\"\")).ok_or(0)
+           bound = host.listen.bind!({ip: Ip.loopback, port})
            polling = host.open_poller!()
            status = start!(bound, polling)
            host.exit!(status)

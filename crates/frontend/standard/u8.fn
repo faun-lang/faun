@@ -226,6 +226,12 @@ U8 : Nat.(
   expect U8.from_nat(255) == Ok(255)
   expect U8.from_nat(256) == Err(TooBig)
 
+  # The number `text` writes in decimal, when it fits: the checked parse,
+  # as `from_nat` is the checked narrowing, so a number too large is
+  # refused rather than wrapped.
+  from_str : Str -> Result(U8, [Malformed, TooBig])
+  from_str(text) -> Nat.from_str(text).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
+
   # `base` raised to the `exponent`-th power, modulo 256,
   # reducing after each multiplication.
   pow : (U8, Nat) -> U8
