@@ -44,33 +44,91 @@ parse(bytes) -> head_at(bytes, end_of_head(bytes, 0))
 end_of_head : (List(U8), Nat) -> Nat
 end_of_head(bytes, at) if at + 4 > bytes.len() -> 0
 end_of_head(bytes, at) if at > 65536 -> 0
-end_of_head(bytes, at) if bytes.get(at) == Ok(13) & bytes.get(at + 1) == Ok(10) & bytes.get(at + 2) == Ok(13) & bytes.get(at + 3) == Ok(10) -> at
+end_of_head(bytes, at) if bytes.get(at) != Ok(13) -> end_of_head(bytes, at + 1)
+end_of_head(bytes, at) if bytes.get(at + 1) == Ok(10) & bytes.get(at + 2) == Ok(13) & bytes.get(at + 3) == Ok(10) -> at
 end_of_head(bytes, at) -> end_of_head(bytes, at + 1)
 
 head_at : (List(U8), Nat) -> Parsed
 head_at(bytes, 0) if bytes.len() > 65536 -> Malformed
 head_at(_, 0) -> Incomplete
-head_at(bytes, at) -> lines(bytes, at, Str.from_utf8(bytes.take(at)).ok_or("").split("\r\n"))
+head_at(bytes, at) -> request_line(bytes, at, line_from(bytes, 0, at))
 
-lines : (List(U8), Nat, List(Str)) -> Parsed
-lines(bytes, at, [first, *rest]) -> request_line(bytes, at, first.split(" "), rest.map(header_line))
-lines(_, _, []) -> Malformed
+# Where the line starting at `from` ends, before `end`: the index of its
+# carriage return, or `end`.
+line_from : (List(U8), Nat, Nat) -> Nat
+line_from(bytes, from, end) if from >= end -> end
+line_from(bytes, from, end) if bytes.get(from) == Ok(13) -> from
+line_from(bytes, from, end) -> line_from(bytes, from + 1, end)
 
-request_line : (List(U8), Nat, List(Str), List(Result((Str, Str), [Malformed]))) -> Parsed
-request_line(bytes, at, [method, target, version], headers) if version.starts_with("HTTP/1.") & headers.all(|h| h.is_ok()) ->
-  with_body(bytes.drop(at + 4), {method, target, version, headers: headers.map(|h| h.ok_or(("", ""))), body: []})
-request_line(_, _, _, _) -> Malformed
+# The first index of `byte` from `from`, before `end`, or `end`.
+index_of : (List(U8), U8, Nat, Nat) -> Nat
+index_of(bytes, byte, from, end) if from >= end -> end
+index_of(bytes, byte, from, end) if bytes.get(from) == Ok(byte) -> from
+index_of(bytes, byte, from, end) -> index_of(bytes, byte, from + 1, end)
 
-# A header's lowercase name and its value, trimmed.
-header_line : Str -> Result((Str, Str), [Malformed])
-header_line(line) -> named(line.split(":"))
+# The text of the bytes from `from` to `to`.
+text : (List(U8), Nat, Nat) -> Result(Str, [InvalidUtf8])
+text(bytes, from, to) -> Str.from_utf8(bytes.drop(from).take(to - from))
 
-named : List(Str) -> Result((Str, Str), [Malformed])
-named([name, *value]) if !name.is_empty() -> Ok((lowercase(name), value.join(":").trim()))
-named(_) -> Err(Malformed)
+# The request line, `METHOD TARGET HTTP/1.x`, ending at `line`, then the
+# headers after it, to the head's end at `at`.
+request_line : (List(U8), Nat, Nat) -> Parsed
+request_line(bytes, at, line) -> (
+  space = index_of(bytes, 32, 0, line)
+  second = index_of(bytes, 32, space + 1, line)
+  parts = (text(bytes, 0, space), text(bytes, space + 1, second), text(bytes, second + 1, line))
+  started(bytes, at, line, second < line, parts)
+)
+
+started : (List(U8), Nat, Nat, Bool, (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]))) -> Parsed
+started(bytes, at, line, True, (Ok(method), Ok(target), Ok(version))) if version.starts_with("HTTP/1.") & !method.is_empty() ->
+  headed(bytes, at, line + 2, {method, target, version, headers: [], body: []})
+started(_, _, _, _, _) -> Malformed
+
+# The headers from `from`, each `name: value` on its own line, to `at`.
+headed : (List(U8), Nat, Nat, Request) -> Parsed
+headed(bytes, at, from, request) if from >= at -> with_body(bytes.drop(at + 4), {method: request.method, target: request.target, version: request.version, headers: request.headers.reverse(), body: []})
+headed(bytes, at, from, request) -> (
+  end = line_from(bytes, from, at)
+  colon = index_of(bytes, 58, from, end)
+  named = header_at(bytes, from, colon, end)
+  header_added(bytes, at, end + 2, request, named)
+)
+
+header_added : (List(U8), Nat, Nat, Request, Result((Str, Str), [Malformed])) -> Parsed
+header_added(bytes, at, next, request, Ok(header)) -> headed(bytes, at, next, {method: request.method, target: request.target, version: request.version, headers: request.headers.prepend(header), body: []})
+header_added(_, _, _, _, Err(_)) -> Malformed
+
+# A header's lowercase name, before `colon`, and its value after it,
+# without the spaces around it.
+header_at : (List(U8), Nat, Nat, Nat) -> Result((Str, Str), [Malformed])
+header_at(bytes, from, colon, end) if colon == from | colon >= end -> Err(Malformed)
+header_at(bytes, from, colon, end) -> (
+  first = past_spaces(bytes, colon + 1, end)
+  last = before_spaces(bytes, first, end)
+  pair(Str.from_utf8(lowered(bytes.drop(from).take(colon - from))), text(bytes, first, last))
+)
+
+pair : (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8])) -> Result((Str, Str), [Malformed])
+pair(Ok(name), Ok(value)) -> Ok((name, value))
+pair(_, _) -> Err(Malformed)
+
+past_spaces : (List(U8), Nat, Nat) -> Nat
+past_spaces(bytes, at, end) if at < end & (bytes.get(at) == Ok(32) | bytes.get(at) == Ok(9)) -> past_spaces(bytes, at + 1, end)
+past_spaces(_, at, _) -> at
+
+before_spaces : (List(U8), Nat, Nat) -> Nat
+before_spaces(bytes, start, end) if end > start & (bytes.get(end - 1) == Ok(32) | bytes.get(end - 1) == Ok(9)) -> before_spaces(bytes, start, end - 1)
+before_spaces(_, _, end) -> end
+
+# Header names compare in lowercase; most come in lowercase or with only
+# their first letters raised, and a name with none raised is kept as it is.
+lowered : List(U8) -> List(U8)
+lowered(name) if name.any(|byte| byte.is_ascii_upper()) -> name.map(|byte| byte.is_ascii_upper().select(byte + 32, byte))
+lowered(name) -> name
 
 lowercase : Str -> Str
-lowercase(text) -> Str.from_utf8(text.to_utf8().map(|byte| byte.is_ascii_upper().select(byte + 32, byte))).ok_or(text)
+lowercase(word) -> Str.from_utf8(lowered(word.to_utf8())).ok_or(word)
 
 # The body its `Content-Length` says, once that much has come.
 with_body : (List(U8), Request) -> Parsed
@@ -98,13 +156,36 @@ connection(version, _) -> version == "HTTP/1.1"
 
 # `response` as the bytes sent: the status line, its headers, how long its
 # body is, whether the connection stays open, a blank line and the body.
+# Each piece goes on the end of the bytes before it, which nothing else
+# holds, so they are written where they lie rather than joined afresh.
 encode : (Response, Bool) -> List(U8)
 encode(response, alive) -> (
-  lines = ["HTTP/1.1 ${response.status} ${reason(response.status)}"]
-    .concat(response.headers.map(|(name, value)| "${name}: ${value}"))
-    .concat(["Content-Length: ${response.body.len()}", "Connection: ${alive.select("keep-alive", "close")}", "", ""])
-  lines.join("\r\n").to_utf8().concat(response.body)
+  head = status_line(response.status)
+  headed = response.headers.fold(head, |bytes, (name, value)| bytes.concat(name.to_utf8()).concat(separator).concat(value.to_utf8()).concat(line_end))
+  sized = headed.concat(length_name).concat(response.body.len().to_str().to_utf8())
+  sized.concat(alive.select(keep_alive_end, close_end)).concat(response.body)
 )
+
+separator : List(U8)
+separator = ": ".to_utf8()
+
+line_end : List(U8)
+line_end = "\r\n".to_utf8()
+
+length_name : List(U8)
+length_name = "Content-Length: ".to_utf8()
+
+keep_alive_end : List(U8)
+keep_alive_end = "\r\nConnection: keep-alive\r\n\r\n".to_utf8()
+
+close_end : List(U8)
+close_end = "\r\nConnection: close\r\n\r\n".to_utf8()
+
+# The status line, written out whole for the statuses servers answer most.
+status_line : Nat -> List(U8)
+status_line(200) -> "HTTP/1.1 200 OK\r\n".to_utf8()
+status_line(404) -> "HTTP/1.1 404 Not Found\r\n".to_utf8()
+status_line(status) -> "HTTP/1.1 ${status} ${reason(status)}\r\n".to_utf8()
 
 reason : Nat -> Str
 reason(200) -> "OK"

@@ -34,17 +34,28 @@ count(seen, request) -> (seen + 1, {status: 200, headers: [("Content-Type", "tex
 
 ## Measured
 
-On x86-64 Linux, `wrk -t1 -c100 -d10s` against `hello.fn` and a minimal
-single-threaded C `epoll` server answering the same bytes, both kept alive:
+On x86-64 Linux, `wrk -t1 -c100` against `hello.fn` and a minimal
+single-threaded C `epoll` server answering the same bytes, both kept alive.
+What each server does itself per request, outside the kernel, counted by
+`perf stat` (which other load on the machine does not move):
 
-|                  | requests per second |
-| ---------------- | ------------------- |
-| C                | 309,000 to 311,000  |
-| Faun, `hello.fn` | 133,000 to 139,000  |
+|                     | instructions | cycles |
+| ------------------- | ------------ | ------ |
+| C                   | 620          | 980    |
+| Faun, `hello.fn`    | 15,300       | 9,700  |
+| Faun, first version | 40,200       | 21,600 |
 
-That is about 44% of C. Resident memory stayed under a megabyte through
-some two million requests. Ten
-thousand idle keep-alive connections are held at once, a new client is
+The first version took about 44% of the C server's requests per second on
+a quiet machine, the kernel's work dominating both. Since then the head is
+parsed where it lies rather than as text split apart, a response is written
+onto its own bytes rather than joined from lines, an operation's deadline is
+kept with it and looked at in a sweep once the soonest has passed rather
+than in a sorted map, and a descriptor stays registered with `epoll`, armed
+for one report at a time, rather than added and removed for every
+operation. What is left is mostly the runtime's allocating and freeing.
+
+Resident memory stayed under a megabyte through some two million requests.
+Ten thousand idle keep-alive connections are held at once, a new client is
 answered in under half a millisecond meanwhile, and all ten thousand are
 closed by the idle timeout. They cost some 20 KB each, and the heap settles
 at 512 MB after two rounds of them rather than growing: both are the
