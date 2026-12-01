@@ -17,7 +17,7 @@ part1 : Str -> Nat
 part1(input) -> input.trim().lines()
   .map(.to_utf8())
   .map(decode_gap)
-  .map(|gap| gap + 2)
+  .map(.add(2))
   .sum()
 
 # Encoding grows a line by a surrounding quote pair plus one backslash

@@ -44,7 +44,7 @@ solve(input, liters) -> Ok(container_counts(inventory(input)?, liters, 0))
 fewest_ways : List(Nat) -> Result(Nat, [Empty])
 fewest_ways(counts) -> (
   fewest = counts.min()?
-  Ok(counts.count(|used| used == fewest))
+  Ok(counts.count(.equals(fewest)))
 )
 
 part1 : (Str, Nat) -> Result(Nat, _)
