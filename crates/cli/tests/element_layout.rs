@@ -67,7 +67,7 @@ fn gathering(symbol: &str, appended: (&str, &str), weighed: &str) -> String {
       symbols = gather(1000000, 1, [])
       printed = host.println!("${{symbols.fold(0, |total, symbol| {weighed})}}")
       waited = host.stdin.read!(1)
-      host.exit!(0)
+      host.exit!(if symbols.len() == 1000000 then 0 else 1)
     )
 "#,
         appended.0, appended.1
