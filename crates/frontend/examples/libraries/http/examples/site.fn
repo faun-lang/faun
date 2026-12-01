@@ -1,9 +1,10 @@
 # A small site, served: files beneath where it runs are read as they are
-# asked for, `/` is `index.html`, `/hello/<name>` greets, and `/stats` says,
-# as JSON, how many requests have come and for what. `route!` is an effect,
-# reading each file it serves through the `Files` the site holds, and a
-# name reaching above where it runs, by `..`, is refused as `Escapes`, so
-# it is not found. How it counts is pure, and tested here.
+# asked for, `/` is `index.html`, `/hello/<name>` greets, by `?greeting=`
+# where it is given, and `/stats` says, as JSON, how many requests have
+# come and for what. `route!` is an effect, reading each file it serves
+# through the `Files` the site holds, and a name reaching above where it
+# runs, by `..`, is refused as `Escapes`, so it is not found. How it counts
+# and greets is pure, and tested here.
 #
 #     cd examples/site && faun run ../site.fn -- 8080
 
@@ -13,7 +14,7 @@ package {
   }
 }
 
-import http {Request, Response, Method.*, serve!, bytes, text, json, not_found, with_header}
+import http {Request, Response, Method.*, serve!, bytes, text, json, not_found, with_header, param, request_to}
 import std.host {Host, Files, File, OpenError, Mode.*, Ip}
 
 # The site: where its files are, and what has been asked for.
@@ -51,7 +52,7 @@ route!(site, request) -> (
 
 answered! : (Site, Request) -> Response
 answered!(site, {method: Get, segments: ["stats"], *}) -> json(200, stats(site.counts))
-answered!(_, {method: Get, segments: ["hello", name], *}) -> text(200, "Hello, ${name}!\n")
+answered!(_, request is {method: Get, segments: ["hello", name], *}) -> greeted(request, name)
 answered!(site, {method: Get, segments: [], *}) -> served!(site.files, "index.html")
 answered!(site, {method: Get, segments: [name], *}) -> served!(site.files, name)
 answered!(_, {method: Get, *}) -> not_found
@@ -84,6 +85,10 @@ content_type(name) if name.ends_with(".js") -> "text/javascript; charset=utf-8"
 content_type(name) if name.ends_with(".json") -> "application/json"
 content_type(_) -> "application/octet-stream"
 
+# A greeting for `name`, "Hello" unless the query gives another.
+greeted : (Request, Str) -> Response
+greeted(request, name) -> text(200, "${param(request, "greeting").ok_or("Hello")}, ${name}!\n")
+
 # `counts` with `request` counted, by its path.
 counted : (Counts, Request) -> Counts
 counted(counts, request) -> {requests: counts.requests + 1, paths: counts.paths.update_or(request.path, 0, |n| n + 1)}
@@ -96,10 +101,8 @@ stats(counts) -> (
   "{\"requests\": ${counts.requests}, \"paths\": {${paths}}}"
 )
 
-get : Str -> Request
-get(path) -> {method: Get, target: path, path, segments: path.split("/").filter(|part| !part.is_empty()), query: [], version: "HTTP/1.1", headers: [], body: []}
-
 expect (
-  counts = counted(counted({requests: 0, paths: Map.empty}, get("/")), get("/stats"))
+  counts = counted(counted({requests: 0, paths: Map.empty}, request_to(Get, "/")), request_to(Get, "/stats?pretty"))
   stats(counts) == "{\"requests\": 2, \"paths\": {\"/\": 1, \"/stats\": 1}}"
 )
+expect greeted(request_to(Get, "/hello/ada?greeting=Good+day"), "ada").body == "Good day, ada!\n".to_utf8()
