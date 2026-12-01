@@ -1,0 +1,7 @@
+error: a section, `.is_even`, begins a call's argument and stands nowhere else
+ --> a_section_reads_its_argument_once.fn:4:34
+  |
+4 | expect [3, 8].filter(.is_odd() | .is_even()) == [3, 8]
+  |                                  ^^^^^^^^
+  |
+  = help: where the value stands alone or is used again, write a lambda: `|x| x.is_even(…)`

@@ -1,0 +1,4 @@
+# A section names a field or a method; a tuple is taken apart by a
+# pattern, as `pair.0` is no member either.
+
+expect [(1, 2)].map(.0) == [1]
