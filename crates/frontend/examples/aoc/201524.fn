@@ -104,11 +104,18 @@ expect choices([3, 2, 1], 4, 6) == []
 expect part1("1\n2\n3\n6\n3\n3") == Ok(6)
 # Among equally small groups, the least product.
 expect part1("1\n5\n2\n4\n3\n3") == Ok(5)
-# A first group is only good when the rest still split: 9 + 9 + 4 + 5 + 2
-# + 7 weighs 36, and 7 + 5 is the only way to make 12, leaving nothing
-# else that does.
+# A first group is only good when the rest still split. Of 3, 4, 6, 7, 8,
+# 9, 10, 12 and 13, in groups of 24, the cheapest first group is 3 + 8 +
+# 13 at 312, but 4, 6, 7, 9, 10 and 12 make no two groups of 24; 3 + 9 +
+# 12 at 324 leaves 13 + 7 + 4 and 10 + 8 + 6. Taking the cheapest without
+# looking at the rest answers 312.
+expect part1("3\n4\n6\n7\n8\n9\n10\n12\n13") == Ok(324)
+expect splits([4, 6, 7, 9, 10, 12], 2, 24) == False
+expect splits([4, 6, 7, 8, 10, 13], 2, 24) == True
 expect splits([7, 5, 3, 2, 1], 2, 9) == True
 expect splits([7, 5, 3, 3], 2, 9) == False
+# 9 + 9 + 4 + 5 + 2 + 7 weighs 36, and 7 + 5 is the only way to make 12,
+# leaving nothing else that does.
 expect part1("9\n9\n4\n5\n2\n7") == Err(Unbalanced)
 expect part1("10\n1\n1\n4\n4") == Err(Unbalanced)
 
