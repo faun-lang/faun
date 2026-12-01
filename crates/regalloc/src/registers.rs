@@ -840,6 +840,8 @@ struct Allocator<'a, R> {
     handed_to: Vec<Vec<(BlockId, VReg)>>,
     /// What an instruction overwrites each value with, where one does.
     overwritten: Vec<Option<VReg>>,
+    /// Whether each block, by block, heads a loop.
+    loop_heads: Vec<bool>,
     operand_locations: Vec<Option<Vec<Location<R>>>>,
     /// The moves between consecutive points of a block, as each is
     /// recorded, in order.
@@ -884,6 +886,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             homes: preferred_sets(code),
             handed_to: handed_to(code),
             overwritten: overwritten(code),
+            loop_heads: distance::loop_heads(code),
             operand_locations: vec![None; code.instructions.len()],
             transitions: Vec::new(),
             occupancy: vec![(RegSet::EMPTY, false); liveness.points()],
@@ -1497,8 +1500,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                     Constraint::Any => {
                         // A preferred register is worth taking where it is
                         // free, not worth putting something else out for.
-                        if let Some(reg) =
-                            self.preferred[value.index()].or_else(|| self.awaited(value))
+                        if let Some(reg) = self.wanted(value)
                             && !requirements.scratch.contains(reg)
                             && spec.allowed.contains(reg)
                             && self.register_occupant(reg).is_none()
@@ -1610,8 +1612,9 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// made where the loop's start holds what it becomes goes round without
     /// moving. What `value` becomes counts too: what an instruction
     /// overwrites it with, and the parameter of a block not yet allocated it
-    /// is handed to, as far as a few steps go.
-    fn awaited(&self, value: VReg) -> Option<R> {
+    /// is handed to, as far as a few steps go. Where `heads` is set, only a
+    /// loop's head counts.
+    fn awaited(&self, value: VReg, heads: bool) -> Option<R> {
         let mut next = vec![value];
         for _ in 0..AWAITED_STEPS {
             let mut later = Vec::new();
@@ -1619,7 +1622,11 @@ impl<'a, R: Register> Allocator<'a, R> {
                 for &(target, param) in &self.handed_to[value.index()] {
                     let entry = self.liveness.blocks[target.index()].entry;
                     match self.state(entry).map(|state| state.location(param)) {
-                        Some(Some(Location::Register(reg))) => return Some(reg),
+                        Some(Some(Location::Register(reg)))
+                            if !heads || self.loop_heads[target.index()] =>
+                        {
+                            return Some(reg);
+                        }
                         Some(_) => {}
                         None => later.push(param),
                     }
@@ -1632,6 +1639,16 @@ impl<'a, R: Register> Allocator<'a, R> {
             next = later;
         }
         None
+    }
+
+    /// The register `value` is best made in: where a loop's start holds
+    /// what it becomes going round, as that way is taken each time round;
+    /// else where every fixed use of it agrees; else where another block
+    /// already allocated awaits what it becomes.
+    fn wanted(&self, value: VReg) -> Option<R> {
+        self.awaited(value, true)
+            .or_else(|| self.preferred[value.index()])
+            .or_else(|| self.awaited(value, false))
     }
 
     /// A free register to take a copy of `value` into, for an instruction
@@ -1653,7 +1670,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         let Some(Location::Register(held)) = self.placement.get(value) else {
             return None;
         };
-        let (preferred, awaited) = (self.preferred[result.index()], self.awaited(result));
+        let (preferred, awaited) = (self.preferred[result.index()], self.awaited(result, false));
         if preferred == Some(held)
             || awaited == Some(held)
             || !self.liveness.live(late).contains(value)
@@ -1661,8 +1678,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             return None;
         }
         let reserved = RegSet(reserved.0 | self.busy.0);
-        preferred
-            .or(awaited)
+        self.wanted(result)
             .filter(|&reg| !reserved.contains(reg) && self.register_occupant(reg).is_none())
             .or_else(|| self.free_register_for(result, reserved))
     }
