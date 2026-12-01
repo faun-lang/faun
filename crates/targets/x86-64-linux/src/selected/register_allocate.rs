@@ -4,7 +4,7 @@
 
 mod lower;
 
-use super::{Inst, OperandSpec, Reg, RegSet, Selected};
+use super::{Immediate, Inst, Opcode, OperandSpec, RESULT_REGISTERS, Reg, RegSet, Selected};
 use crate::machine::Allocated;
 use barb::index::Range;
 use faun_regalloc as codegen;
@@ -126,8 +126,21 @@ fn allocated(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, count),
-        scratch: set(requirements.scratch),
+        scratch: set(requirements.scratch).union(answers_from(inst)),
         clobbers: set(requirements.effects.clobbers),
+    }
+}
+
+/// The registers a call's answer and those after it are in, from just
+/// after the call to where that answer is named: nothing else may be put
+/// there between, where it would be written over what the call left.
+fn answers_from(inst: &Inst) -> codegen::RegSet {
+    match (inst.opcode, inst.immediate) {
+        (Opcode::CallResult, Immediate::Integer(place)) => {
+            let place = usize::try_from(place).unwrap_or(usize::MAX);
+            codegen::RegSet::of(RESULT_REGISTERS.get(place..).unwrap_or_default())
+        }
+        _ => codegen::RegSet::EMPTY,
     }
 }
 
@@ -135,7 +148,7 @@ fn allocated(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
 mod tests {
     use super::*;
     use crate::selected::select;
-    use faun_core::ir::{Binary, Class, Program};
+    use faun_core::ir::{Binary, Class, Program, Relation, ValueId};
 
     #[test]
     fn loops_produce_placed_results_and_edge_costs() {
@@ -160,7 +173,7 @@ mod tests {
         let divide = selected
             .instructions
             .iter()
-            .position(|inst| inst.opcode == super::super::Opcode::Divide)
+            .position(|inst| inst.opcode == Opcode::Divide)
             .unwrap();
         let (_, allocation) = registers::allocate(&selected.code(false)).unwrap();
         assert_eq!(
@@ -264,6 +277,102 @@ mod tests {
             .count();
         // `main` calls `helper`, and `helper` jumps to `inner`.
         assert_eq!(calls, 1);
+    }
+
+    /// A pair is answered in two registers: the caller reads both where
+    /// the call left them, nothing goes through memory, and a function
+    /// answering the pair a call answers jumps to it.
+    #[test]
+    fn a_pair_is_answered_in_registers() {
+        let (mut program, main) = Program::new("main");
+        let pair = program.declare("pair", &[Class::Word], &[Class::Word; 2]);
+        let passed = program.declare("passed", &[Class::Word], &[Class::Word; 2]);
+        program.define(pair, |builder, args| {
+            let one = builder.constant(Class::Word, 1);
+            let next = builder.binary(Binary::Add, args[0], one);
+            builder.ret(&[next, args[0]]);
+        });
+        program.define(passed, |builder, args| {
+            let two = builder.constant(Class::Word, 2);
+            let doubled = builder.binary(Binary::Mul, args[0], two);
+            let answers = builder.call(pair, &[doubled]);
+            builder.ret(&answers);
+        });
+        program.define(main, |builder, _| {
+            let three = builder.constant(Class::Word, 3);
+            let answers = builder.call(passed, &[three]);
+            let sum = builder.binary(Binary::Add, answers[0], answers[1]);
+            builder.ret(&[sum]);
+        });
+        let allocated = crate::selected::select_and_allocate(&program).unwrap();
+        let instructions = allocated.instructions();
+        let calls = instructions
+            .iter()
+            .filter(|inst| matches!(inst, crate::machine::Inst::Call { .. }))
+            .count();
+        // `main` calls `passed`, and `passed` jumps to `pair`.
+        assert_eq!(calls, 1);
+        assert!(!instructions.iter().any(|inst| matches!(
+            inst,
+            crate::machine::Inst::LoadFrame { .. } | crate::machine::Inst::StoreFrame { .. }
+        )));
+    }
+
+    /// `value` and the number `by` past it, kept below 64, answered as
+    /// found: nought, and the sum.
+    fn stepped(b: &mut faun_core::ir::Builder, value: ValueId, by: u64) {
+        let by = b.constant(Class::Word, by);
+        let sum = b.binary(Binary::Add, value, by);
+        let mask = b.constant(Class::Word, 63);
+        let next = b.binary(Binary::And, sum, mask);
+        let zero = b.constant(Class::Word, 0);
+        b.yield_(&[zero, next]);
+    }
+
+    /// Nested arms each answering a pair hand it to their joins where the
+    /// return wants it, each half made in its own register: nothing moves
+    /// at any join or at the return.
+    #[test]
+    fn nested_arms_hand_their_answer_where_the_return_wants_it() {
+        let (mut program, main) = Program::new("main");
+        let pick = program.declare("pick", &[Class::Word], &[Class::Word; 2]);
+        program.define(pick, |b, args| {
+            let ten = b.constant(Class::Word, 10);
+            let small = b.compare(Relation::Less, args[0], ten);
+            let answer = b.if_(
+                small,
+                &[Class::Word; 2],
+                |b| stepped(b, args[0], 1),
+                |b| {
+                    let twenty = b.constant(Class::Word, 20);
+                    let middling = b.compare(Relation::Less, args[0], twenty);
+                    let inner = b.if_(
+                        middling,
+                        &[Class::Word; 2],
+                        |b| stepped(b, args[0], 2),
+                        |b| {
+                            let off = [1, 0].map(|number| b.constant(Class::Word, number));
+                            b.yield_(&off);
+                        },
+                    );
+                    b.yield_(&inner);
+                },
+            );
+            b.ret(&answer);
+        });
+        program.define(main, |b, _| {
+            let three = b.constant(Class::Word, 3);
+            let answers = b.call(pick, &[three]);
+            let sum = b.binary(Binary::Add, answers[0], answers[1]);
+            b.ret(&[sum]);
+        });
+        let allocated = crate::selected::select_and_allocate(&program).unwrap();
+        let moves = allocated
+            .instructions()
+            .iter()
+            .filter(|inst| matches!(inst, crate::machine::Inst::Move { .. }))
+            .count();
+        assert_eq!(moves, 0);
     }
 
     /// One value across a call waits in a register the call leaves alone,

@@ -1452,7 +1452,9 @@ impl<'a> Lowering<'a> {
                     self.asm.store_slot(reg(0)?, slot);
                 }
             }
-            (Opcode::Convert, Immediate::None) => {}
+            // A conversion taking nothing off, and what a call left in a
+            // register, are already where they are read.
+            (Opcode::Convert, Immediate::None) | (Opcode::CallResult, Immediate::Integer(_)) => {}
             (Opcode::Convert, Immediate::Bits(bits)) => {
                 let input = self.selected.operands[inst.operands.range()][0];
                 if bits < self.held_width(input) {

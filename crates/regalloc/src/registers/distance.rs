@@ -26,9 +26,16 @@ pub(super) struct Distances {
     out: Vec<Vec<u32>>,
     /// For each block, its terminator's point.
     ends: Vec<Point>,
+    /// For each block, whether it is in a loop.
+    looped: Vec<bool>,
 }
 
 impl Distances {
+    /// Whether `block` is in a loop.
+    pub(super) fn looped(&self, block: BlockId) -> bool {
+        self.looped[block.index()]
+    }
+
     pub(super) fn new<R: Register>(code: &Code<R>, liveness: &Liveness) -> Self {
         let blocks = code.blocks.len();
         let mut reads = vec![Vec::new(); blocks];
@@ -53,8 +60,13 @@ impl Distances {
             ends[at] = layout.terminator;
         }
         let walk = walk(code);
-        let leaving = leaving(code, &walk.back);
-        let mut distances = Self { reads, out, ends };
+        let (leaving, looped) = leaving(code, &walk.back);
+        let mut distances = Self {
+            reads,
+            out,
+            ends,
+            looped,
+        };
         distances.solve(code, liveness, &leaving, &walk.left);
         distances
     }
@@ -262,13 +274,11 @@ fn walk_from<R: Register>(code: &Code<R>, root: BlockId, seen: &mut [Seen], walk
     }
 }
 
-/// For each block, what taking each of its edges counts as for the loops
-/// it leaves. A loop is found by an edge back to a block the walk is still
-/// within; its body is what reaches that edge's source without passing its
-/// head.
-fn leaving<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u32>> {
+/// The loops each block is in, by the order they were found. A loop is
+/// found by an edge back to a block the walk is still within; its body is
+/// what reaches that edge's source without passing its head.
+fn within<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<usize>> {
     let predecessors = predecessors(code);
-    // The loops each block is in, by the order they were found.
     let mut within: Vec<Vec<usize>> = vec![Vec::new(); code.blocks.len()];
     // Each head's loop, by head: every edge back to one head closes the
     // same loop, as a tail call taken on several arms goes back to the
@@ -294,7 +304,15 @@ fn leaving<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u32>> {
             }
         }
     }
-    code.blocks
+    within
+}
+
+/// For each block, what taking each of its edges counts as for the loops
+/// it leaves, and whether it is in one.
+fn leaving<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> (Vec<Vec<u32>>, Vec<bool>) {
+    let within = within(code, back);
+    let leaving = code
+        .blocks
         .iter_enumerated()
         .map(|(id, block)| {
             successors(block.terminator)
@@ -310,5 +328,9 @@ fn leaving<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u32>> {
                 })
                 .collect()
         })
-        .collect()
+        .collect();
+    (
+        leaving,
+        within.iter().map(|loops| !loops.is_empty()).collect(),
+    )
 }
