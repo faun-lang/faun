@@ -344,8 +344,12 @@ impl Library {
             turned,
             &[A, W],
             |b| {
-                let first = self.element(b, from, element.size, from_start);
-                b.call(copies.reverse, &[first, count, from]);
+                if self.copied_width(element).is_some() {
+                    self.turn(b, element, from_run);
+                } else {
+                    let first = self.element(b, from, element.size, from_start);
+                    b.call(copies.reverse, &[first, count, from]);
+                }
                 b.call(self.release, &[buffer]);
                 b.yield_(&[from, from_start]);
             },
@@ -376,26 +380,32 @@ impl Library {
         let past = b.binary(Binary::Add, from_start, count);
         let last = b.binary(Binary::Sub, past, one);
         let last = self.element(b, from, element.size, last);
-        b.call(copies.copy_reversed, &[last, into, count, room]);
+        if let Some(width) = self.copied_width(element) {
+            copy_run(b, (width, element.size), (last, into), count, true);
+        } else {
+            b.call(copies.copy_reversed, &[last, into, count, room]);
+        }
         b.call(self.release, &[from]);
         [room, front]
     }
 
-    /// Whether runs of `element` are copied here a word at a time rather
-    /// than by a routine: an element of one word holding no claim, a
-    /// number, on a target of at least 32 bits, in a build favouring speed.
-    /// A short run costs less copied than the call and the questions the
-    /// routine asks before it copies.
-    pub(super) fn copies_words(&self, element: &Packed) -> bool {
-        self.giving_inline
-            && self.word_bits >= 32
-            && element.size == u64::from(self.word_bits / 8)
-            && element.managed().next().is_none()
+    /// The width each element of `element` is read and written as where a
+    /// run of them is copied here rather than by a routine: an element
+    /// holding no claim, a number one, two, four or a word's bytes wide, on
+    /// a target of at least 32 bits, in a build favouring speed. A short
+    /// run costs less copied than the call and the questions the routine
+    /// asks before it copies, which reads the stride from the buffer and
+    /// asks it again of each element.
+    pub(super) fn copied_width(&self, element: &Packed) -> Option<Width> {
+        if !self.giving_inline || self.word_bits < 64 || element.managed().next().is_some() {
+            return None;
+        }
+        scalar_width(element.size, self.word_bits)
     }
 
     /// A prepend of runs of one buffer, whose one claim for the two this
     /// takes, that is not turned where it lies, for an element
-    /// [`Library::copies_words`] says: a fresh buffer with room before, as
+    /// [`Library::copied_width`] gives a width: a fresh buffer with room before, as
     /// growing one makes, holding the front last first and the rest after
     /// it, each copied here, and the claim given up. Nothing need be
     /// claimed again first, as [`Library::prepend_copied`] needs, since
@@ -407,6 +417,9 @@ impl Library {
         (buffer, start, len): (ValueId, ValueId, ValueId),
         (from_start, count): (ValueId, ValueId),
     ) -> [ValueId; 2] {
+        let width = self
+            .copied_width(element)
+            .expect("a fresh buffer is filled here only for an element copied here");
         let total = b.binary(Binary::Add, len, count);
         let (fresh, capacity, _, _) = self.runtime.destination(b, total, (element, None));
         let front = b.binary(Binary::Sub, capacity, total);
@@ -415,11 +428,11 @@ impl Library {
         let last = b.binary(Binary::Sub, past, one);
         let last = self.element(b, buffer, element.size, last);
         let into = self.element(b, fresh, element.size, front);
-        copy_words(b, element.size, (last, into), count, true);
+        copy_run(b, (width, element.size), (last, into), count, true);
         let rest = self.element(b, buffer, element.size, start);
         let after = b.binary(Binary::Add, front, count);
         let after = self.element(b, fresh, element.size, after);
-        copy_words(b, element.size, (rest, after), len, false);
+        copy_run(b, (width, element.size), (rest, after), len, false);
         self.claims.release(b, BUFFER, buffer);
         [fresh, front]
     }
@@ -444,7 +457,9 @@ impl Library {
     /// The `count` elements from `from_start` of `buffer` turned round
     /// where they lie: an element of one word, a number or a handle, is
     /// exchanged a word at a time here, as a few are, a flip of a short
-    /// front costing less than the call; any other through the routine.
+    /// front costing less than the call, and so is any other
+    /// [`Library::copied_width`] gives a width; any other through the
+    /// routine.
     pub(super) fn turn(
         &self,
         b: &mut Builder<'_>,
@@ -452,11 +467,15 @@ impl Library {
         (buffer, from_start, count): (ValueId, ValueId, ValueId),
     ) {
         let first = self.element(b, buffer, element.size, from_start);
-        if element.size != u64::from(self.word_bits / 8) {
+        let width = if element.size == u64::from(self.word_bits / 8) {
+            Width::Word
+        } else if let Some(width) = self.copied_width(element) {
+            width
+        } else {
             let copies = self.copies.expect("growing by a sequence copies one");
             b.call(copies.reverse, &[first, count, buffer]);
             return;
-        }
+        };
         // Nothing to turn leaves the last before the first, so the loop
         // leaves at once, and asking first would be one more join for
         // what the loop holds to be put back together at.
@@ -469,10 +488,10 @@ impl Library {
             let (low, high) = (b.convert(W, state[0]), b.convert(W, state[1]));
             let met = b.compare(Relation::Less, low, high);
             b.leave_unless(met, |b| b.break_(&[]));
-            let held = b.load(Width::Word, state[0], Offset::Words(0));
-            let other = b.load(Width::Word, state[1], Offset::Words(0));
-            b.store(Width::Word, state[0], Offset::Words(0), other);
-            b.store(Width::Word, state[1], Offset::Words(0), held);
+            let held = b.load(width, state[0], Offset::Words(0));
+            let other = b.load(width, state[1], Offset::Words(0));
+            b.store(width, state[0], Offset::Words(0), other);
+            b.store(width, state[1], Offset::Words(0), held);
             let low = b.binary(Binary::Add, low, stride);
             let high = b.binary(Binary::Sub, high, stride);
             let next = [b.convert(A, low), b.convert(A, high)];
@@ -780,8 +799,8 @@ impl Library {
         let read = self.element(b, owned, element.size, read);
         let written = b.binary(Binary::Add, front, to);
         let written = self.element(b, owned, element.size, written);
-        if self.copies_words(element) {
-            copy_words(b, element.size, (read, written), count, false);
+        if let Some(width) = self.copied_width(element) {
+            copy_run(b, (width, element.size), (read, written), count, false);
             return [owned, front];
         }
         let stride = number(b, element.size);
@@ -1144,13 +1163,26 @@ impl Runtime {
     }
 }
 
-/// Copy `count` elements of one word, `stride` bytes, from `read` to
-/// `write`, front to back where they are written: read last first where
-/// `backward`, and otherwise in order, which a run moved towards its front
-/// within one buffer may be, each read before it is written over.
-fn copy_words(
+/// The width a scalar `size` bytes wide is read and written as, where it
+/// is one.
+fn scalar_width(size: u64, word_bits: u16) -> Option<Width> {
+    match size {
+        1 => Some(Width::Byte),
+        2 => Some(Width::Bits16),
+        4 => Some(Width::Bits32),
+        _ if size == u64::from(word_bits / 8) => Some(Width::Word),
+        _ => None,
+    }
+}
+
+/// Copy `count` elements, each one scalar of `width` and `stride` bytes
+/// apart, from `read` to `write`, front to back where they are written:
+/// read last first where `backward`, and otherwise in order, which a run
+/// moved towards its front within one buffer may be, each read before it
+/// is written over.
+fn copy_run(
     b: &mut Builder<'_>,
-    stride: u64,
+    (width, stride): (Width, u64),
     (read, write): (ValueId, ValueId),
     count: ValueId,
     backward: bool,
@@ -1163,8 +1195,8 @@ fn copy_words(
         let (from, to) = (b.convert(W, state[0]), b.convert(W, state[1]));
         let done = b.compare(Relation::Equal, to, end);
         b.leave_if(done, |b| b.break_(&[]));
-        let value = b.load(Width::Word, state[0], Offset::Words(0));
-        b.store(Width::Word, state[1], Offset::Words(0), value);
+        let value = b.load(width, state[0], Offset::Words(0));
+        b.store(width, state[1], Offset::Words(0), value);
         let from = if backward {
             b.binary(Binary::Sub, from, step)
         } else {
