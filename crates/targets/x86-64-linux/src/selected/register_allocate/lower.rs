@@ -30,6 +30,10 @@ const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const SYS_EPOLL_WAIT: u64 = 232;
 const EPOLL_EVENTS: u64 = 64;
 const EPOLL_EVENT_BYTES: u32 = 12;
+/// Sleep until a clock reads a time, its flag saying the time is absolute
+/// rather than a length from now.
+const SYS_CLOCK_NANOSLEEP: u64 = 230;
+const TIMER_ABSTIME: u64 = 1;
 /// Where the auxiliary vector says the vDSO's ELF header lies.
 const AT_SYSINFO_EHDR: i32 = 33;
 /// An ELF header's offset of its program headers, and their count.
@@ -1622,6 +1626,33 @@ impl<'a> Lowering<'a> {
                 self.asm.multiply(Reg::Rax, Reg::Rcx);
                 self.asm.bind(done);
                 self.forget(Reg::Rcx);
+                let dst = result()?;
+                debug_assert_eq!(dst, Reg::Rax);
+                self.forget(dst);
+            }
+            (Opcode::Sleep, Immediate::None) => {
+                // The deadline, in `rax`, as a `timespec` on the stack:
+                // its seconds, then its nanoseconds, each a word. The
+                // clock sleeps until it reads that, `TIMER_ABSTIME`, so a
+                // deadline already past wakes at once, and one a signal
+                // interrupts is asked again unchanged.
+                self.materialize(Reg::Rdx, 0);
+                self.materialize(Reg::Rcx, NANOS_PER_SECOND);
+                self.asm.divide(RegisterWidth::Word);
+                self.asm.push_reg(Reg::Rdx);
+                self.asm.push_reg(Reg::Rax);
+                self.asm.mov_reg(Reg::Rdx, Reg::Rsp, RegisterWidth::Word);
+                self.materialize(Reg::Rsi, TIMER_ABSTIME);
+                self.materialize(Reg::R10, 0);
+                self.materialize(Reg::Rax, SYS_CLOCK_NANOSLEEP);
+                self.asm.syscall();
+                self.forget_call_clobbers();
+                self.asm.pop(Reg::Rcx);
+                self.asm.pop(Reg::Rcx);
+                self.forget(Reg::Rcx);
+                self.forget(Reg::Rdx);
+                self.forget(Reg::Rsi);
+                self.forget(Reg::R10);
                 let dst = result()?;
                 debug_assert_eq!(dst, Reg::Rax);
                 self.forget(dst);

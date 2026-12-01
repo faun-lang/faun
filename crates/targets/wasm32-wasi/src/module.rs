@@ -70,7 +70,8 @@ fn types(out: &mut Bytes, code: &Code) {
         for name in &code.imports {
             let (params, returns): (&[u8], u32) = match *name {
                 // (fd, iovs, iovs_len, transferred)
-                "fd_write" | "fd_read" => (&[I32; 4], 1),
+                // (subscriptions, events, how many, how many happened)
+                "fd_write" | "fd_read" | "poll_oneoff" => (&[I32; 4], 1),
                 "proc_exit" => (&[I32], 0), // (status)
                 // (argc_out, argv_size_out), (argv, argv_buf), and (buf,
                 // buf_len)

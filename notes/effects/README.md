@@ -135,8 +135,10 @@ Clocks and entropy are small enough not to need their own notes:
   an `Int`. It may move backwards.
 - `Monotonic.now! : Monotonic -> Instant` (built; see the
   [roadmap](roadmap.md)) never decreases within one invocation and is
-  comparable only within it; `later.since(earlier)` is a signed `Duration`. `Monotonic.sleep! :
-  (Monotonic, Duration) -> {}`.
+  comparable only within it; `later.since(earlier)` is a signed `Duration`.
+  `Monotonic.sleep_until! : (Monotonic, Instant) -> {}` sleeps until a
+  deadline, never waking before it, and `Monotonic.sleep! : (Monotonic,
+  Duration) -> {}` until that long from now (built).
 - `Entropy.bytes! : (Entropy, Nat) -> Result(List(U8), [EntropyUnavailable])`
   returns cryptographically secure bytes (built; see the
   [roadmap](roadmap.md)). It is the one method: a number, a float or a range
