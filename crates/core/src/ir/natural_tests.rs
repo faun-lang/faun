@@ -87,6 +87,7 @@ fn config(bits: u16) -> Config {
         inline_counts: true,
         join_routines: false,
         digit_runs: false,
+        size_classes: false,
     }
 }
 
@@ -226,6 +227,7 @@ fn invalid_configurations_are_rejected() {
         inline_counts: false,
         join_routines: false,
         digit_runs: false,
+        size_classes: false,
     };
     for conf in [bad(8, 64), bad(16, 7), bad(16, 65536), bad(32, 17)] {
         let (mut p, _) = Program::new("bad");
@@ -433,6 +435,7 @@ fn a_narrow_heap_takes_about_what_it_holds() {
             inline_counts: false,
             join_routines: false,
             digit_runs: false,
+            size_classes: false,
         };
         let (mut p, lib, _) = program(conf, Needs::from(ARITHMETIC));
         let observer = observer(&mut p);
@@ -564,6 +567,7 @@ fn exhaustion_halts_without_corrupting_the_heap() {
             inline_counts: false,
             join_routines: false,
             digit_runs: false,
+            size_classes: false,
         };
         let (mut p, lib, _) = program(conf, Needs::from([Helper::FromWord, Helper::Mul]));
         let observer = observer(&mut p);
@@ -606,6 +610,7 @@ fn oversized_results_halt_before_allocation() {
             inline_counts: false,
             join_routines: false,
             digit_runs: false,
+            size_classes: false,
         };
         let (mut p, lib, _) = program(conf, Needs::from([Helper::Mul]));
         let huge = natural::constant(&mut p, conf, &(BigUint::from(1u8) << (word * 16))).unwrap();
@@ -702,6 +707,7 @@ fn preexisting_and_unaligned_pools_keep_their_sentinels() {
             inline_counts: false,
             join_routines: false,
             digit_runs: false,
+            size_classes: false,
         };
         let (mut p, entry) = test_program();
         let sentinel = p.intern(&[0xa5]);
@@ -742,6 +748,7 @@ fn isolated_family(bits: u16, op: Option<Binary>) {
         inline_counts: false,
         join_routines: false,
         digit_runs: false,
+        size_classes: false,
     };
     let (mut p, lib, entry) = program(conf, isolated_needs(op));
     let optional = Helper::ALL.map(|helper| lib.get(helper));
@@ -810,5 +817,53 @@ fn retain_and_release_reject_zero_counts_without_resurrecting_storage() {
             assert!(seen.is_empty());
             free_heap(&evaluation.globals, usize::from(bits / 8));
         }
+    }
+}
+
+/// A block whose last claim goes is kept on its size's list and handed out
+/// again for the next request of that size, and the lists are given back
+/// to the search before the heap grows: three small blocks freed and one
+/// large enough to want them fits the first arena rather than a second.
+#[test]
+fn listed_blocks_are_reused_and_joined_before_the_heap_grows() {
+    for bits in [32, 64] {
+        let word = u64::from(bits / 8);
+        let conf = Config {
+            heap_bytes: 1024,
+            grows: true,
+            size_classes: true,
+            ..config(bits)
+        };
+        let (mut p, lib, _) = program(conf, Needs::from([Helper::Allocate]));
+        let allocate = lib.require(Helper::Allocate);
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let small = b.constant(WORD, word);
+            let first = b.call_one(allocate, &[small]);
+            b.call(lib.release, &[first]);
+            let again = b.call_one(allocate, &[small]);
+            let same = b.compare(Relation::Equal, first, again);
+            let second = b.call_one(allocate, &[small]);
+            let third = b.call_one(allocate, &[small]);
+            for block in [again, second, third] {
+                b.call(lib.release, &[block]);
+            }
+            // The arena less its header and the rest of what was asked.
+            let large = b.constant(WORD, 1024 - 2 * word - 3 * word - 8 * word);
+            let large = b.call_one(allocate, &[large]);
+            b.call(lib.release, &[large]);
+            b.ret(&[same]);
+        });
+        let (evaluation, _) = run(&p, check, &[], bits);
+        assert_eq!(
+            evaluation.returned().unwrap(),
+            [BigUint::from(1u8)],
+            "{bits}"
+        );
+        let taken = evaluation.globals.len() - p.globals().len();
+        assert!(
+            taken < 2048,
+            "{taken} bytes: a second arena for {bits} bits"
+        );
     }
 }

@@ -46,6 +46,7 @@ fn cost(source: &barb::Program) -> Cost {
         inline_counts: false,
         join_routines: false,
         digit_runs: false,
+        size_classes: false,
     };
     let scalar = legalize(&machine, config).unwrap();
     let result = evaluate::evaluate(
@@ -238,6 +239,7 @@ fn a_claim_read_last_by_a_branch_is_released_in_each_arm() {
         inline_counts: false,
         join_routines: false,
         digit_runs: false,
+        size_classes: false,
     };
     let scalar = legalize(&p, config).unwrap();
     let release = scalar
@@ -381,6 +383,7 @@ fn run_machine_counting(machine: &Program, inline_counts: bool) -> (Vec<BigUint>
         inline_counts,
         join_routines: false,
         digit_runs: false,
+        size_classes: false,
     };
     let scalar = legalize(machine, config).unwrap();
     let result = evaluate::evaluate(

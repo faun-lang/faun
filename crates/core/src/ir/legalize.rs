@@ -1505,6 +1505,7 @@ mod tests {
                 inline_counts: false,
                 join_routines: false,
                 digit_runs: false,
+                size_classes: false,
             }
             .layout(),
         )

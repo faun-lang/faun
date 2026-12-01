@@ -10,19 +10,7 @@ fn checked_native_compilation_rejects_foreign_runtime_layouts() {
         let status = b.convert(Class::Word, seven);
         b.ret(&[status]);
     });
-    let foreign = legalize(
-        &program,
-        Config {
-            word_bits: 32,
-            heap_bytes: 128,
-            grows: false,
-            inline_small: true,
-            inline_counts: false,
-            join_routines: false,
-            digit_runs: false,
-        },
-    )
-    .unwrap();
+    let foreign = legalize(&program, config(32)).unwrap();
     for error in [
         X86_64Linux.accepts(&foreign).unwrap_err(),
         X86_64Linux.prepare(&foreign).unwrap_err(),
@@ -30,19 +18,7 @@ fn checked_native_compilation_rejects_foreign_runtime_layouts() {
     ] {
         assert!(error.contains("layout"));
     }
-    let native = legalize(
-        &program,
-        Config {
-            word_bits: 64,
-            heap_bytes: 128,
-            grows: false,
-            inline_small: true,
-            inline_counts: false,
-            join_routines: false,
-            digit_runs: false,
-        },
-    )
-    .unwrap();
+    let native = legalize(&program, config(64)).unwrap();
     assert!(!X86_64Linux.compile_machine_ir(&native).unwrap().is_empty());
 }
 
@@ -203,4 +179,17 @@ main!(host) -> (
         super::shared::execute_with_input(&prepared, b"A"),
         (0, "414141114141".into())
     );
+}
+
+fn config(word_bits: u16) -> Config {
+    Config {
+        word_bits,
+        heap_bytes: 128,
+        grows: false,
+        inline_small: true,
+        inline_counts: false,
+        join_routines: false,
+        digit_runs: false,
+        size_classes: false,
+    }
 }

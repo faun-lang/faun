@@ -426,6 +426,9 @@ fn prepare_counting<T: Target + ?Sized>(
             // A join routine takes six values and answers two.
             join_routines: speed && target.budget().carries(6, 2),
             digit_runs: target.runs_digits(),
+            // The lists are a few words of globals and two routines, which a
+            // 16-bit target has more use for than the search they save.
+            size_classes: speed && target.word() != 16,
         },
     )?;
     // The natural runtime multiplies digits a word by a word into two,

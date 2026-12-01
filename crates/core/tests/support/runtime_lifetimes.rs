@@ -144,6 +144,7 @@ pub(super) fn check(target: &dyn Target, runner: Option<&str>, early_return: boo
             inline_counts: true,
             join_routines: false,
             digit_runs: false,
+            size_classes: false,
         },
     )
     .expect("legalization with a target-matching tiny heap");

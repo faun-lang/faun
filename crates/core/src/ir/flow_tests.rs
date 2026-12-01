@@ -213,6 +213,7 @@ fn an_earlier_branch_break_survives_a_terminal_tail_and_legalization() {
                     inline_counts: false,
                     join_routines: false,
                     digit_runs: false,
+                    size_classes: false,
                 },
             )
             .unwrap();
