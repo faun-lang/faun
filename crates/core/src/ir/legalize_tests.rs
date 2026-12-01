@@ -42,6 +42,7 @@ fn a_cell_with_no_fields_is_never_allocated() {
             inline_counts,
             join_routines: false,
             digit_runs: false,
+            size_classes: false,
         };
         let legalized = legalize(&source, config).unwrap();
         let allocations = allocations_in(&legalized, &[main, identity]);
@@ -82,6 +83,7 @@ fn rows_of_an_immortal_buffer_count_no_claims_to_it() {
         inline_counts: false,
         join_routines: false,
         digit_runs: false,
+        size_classes: false,
     };
     let legalized = legalize(&source, config).unwrap();
     let evaluation = run(&legalized, main, &[], 64);
@@ -232,6 +234,7 @@ fn arithmetic_across_the_immediate_boundary_matches_the_reference() {
                 inline_counts: false,
                 join_routines: false,
                 digit_runs: false,
+                size_classes: false,
             };
             let scalar = legalize(&p, config).expect("legalized");
             for &x in &values {
@@ -349,6 +352,7 @@ const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
         inline_counts: false,
         join_routines: false,
         digit_runs: false,
+        size_classes: false,
     }
 }
 
@@ -413,6 +417,7 @@ fn natural_host_signatures_do_not_become_address_signatures() {
             inline_counts: false,
             join_routines: false,
             digit_runs: false,
+            size_classes: false,
         },
     )
     .unwrap_err();
@@ -460,6 +465,7 @@ fn exhaustion_preserves_effect_order_and_exits_instead_of_returning_zero() {
                 inline_counts: false,
                 join_routines: false,
                 digit_runs: false,
+                size_classes: false,
             },
         )
         .unwrap();
@@ -542,6 +548,7 @@ fn scalar_fast_path_has_no_runtime_code_data_or_globals() {
             inline_counts: false,
             join_routines: false,
             digit_runs: false,
+            size_classes: false,
         },
     )
     .unwrap();
