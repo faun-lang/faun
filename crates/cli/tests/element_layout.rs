@@ -221,6 +221,44 @@ fn pairs_that_never_meet_are_held_as_their_own_numbers_say() {
     );
 }
 
+const PAIR_AFTER_NEVER: &str = r#"
+    small : Nat -> List(Nat)
+    small(n) -> List.range(n).map(|i| i % 16)
+
+    large : Nat -> List(Nat)
+    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
+
+    ends : List(Nat) -> (Nat, Nat)
+    ends([]) -> (0, 0)
+    ends([*_, last]) -> (last, last * 1000)
+
+    main!(host) -> (
+      n = 40 + host.args.len()
+      e = small(n)
+      f = large(n)
+      (a, b) = ends(e)
+      printed = host.println!("${a} ${b} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000}")
+      host.exit!(0)
+    )
+"#;
+
+/// Matching a list's last element is written with an arm that never comes
+/// back first, which answers no pair: the pair the other arm builds is
+/// still the one the match answers, and is held as the one it is read as.
+#[test]
+fn a_pair_answered_beside_an_arm_that_never_comes_back_is_the_match_s() {
+    let package = Package::new("pair-after-never", PAIR_AFTER_NEVER);
+    let (status, expected) = run_file(&package.entry(), &[]);
+    assert_eq!(status, 0);
+    assert_eq!(expected, "8 8000 41 81\n");
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let (status, written, said) =
+            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {said}");
+        assert_eq!(written, expected, "{target}");
+    }
+}
+
 /// Each list is held as its own elements say: the remainders as numbers
 /// below sixteen, however large the other list's numbers are, and each
 /// reads back what was written on every target.

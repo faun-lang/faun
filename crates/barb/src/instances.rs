@@ -753,34 +753,40 @@ impl Walker<'_> {
             }
             Expr::Con(ctor, fields) => self.con(id, ctor, self.program.atoms(fields), locals),
             Expr::Call(callee, args) => self.call(id, callee, self.program.atoms(args), locals),
-            Expr::Match(on, arms) => {
-                let arms = self.program.arms(arms);
-                let scrutinee = locals[on.0.index()].clone();
-                let scrutinee = match arms.first() {
-                    Some(arm) => self.fit(&scrutinee, self.program.ctor(arm.ctor).owner),
-                    None => scrutinee,
-                };
-                if !scrutinee.is_empty() {
-                    self.sites.insert(id, Site::Value(scrutinee.clone()));
+            Expr::Match(on, arms) => self.matched(id, on, self.program.arms(arms), locals),
+        }
+    }
+
+    /// The lists a match answers, taking apart what `on` holds.
+    fn matched(&mut self, id: ExprId, on: super::Atom, arms: &[Arm], locals: &[Leaves]) -> Leaves {
+        let scrutinee = locals[on.0.index()].clone();
+        let scrutinee = match arms.first() {
+            Some(arm) => self.fit(&scrutinee, self.program.ctor(arm.ctor).owner),
+            None => scrutinee,
+        };
+        if !scrutinee.is_empty() {
+            self.sites.insert(id, Site::Value(scrutinee.clone()));
+        }
+        let mut answer: Option<Leaves> = None;
+        for arm in arms {
+            let mut inner = locals.to_vec();
+            for at in 0..self.program.fields(arm.ctor).len() {
+                inner.push(self.bound(arm.ctor, at, &scrutinee));
+            }
+            let leaves = self.body(arm.body, inner);
+            match &answer {
+                // An arm that never comes back, as one calling what never
+                // returns, answers no lists, whatever the others answer:
+                // theirs are the match's.
+                Some(first) if first.len() < leaves.len() => answer = Some(leaves),
+                Some(first) => {
+                    let first = first.clone();
+                    self.flow.unite(&first, &leaves);
                 }
-                let mut answer: Option<Leaves> = None;
-                for arm in arms {
-                    let mut inner = locals.to_vec();
-                    for at in 0..self.program.fields(arm.ctor).len() {
-                        inner.push(self.bound(arm.ctor, at, &scrutinee));
-                    }
-                    let leaves = self.body(arm.body, inner);
-                    match &answer {
-                        Some(first) => {
-                            let first = first.clone();
-                            self.flow.unite(&first, &leaves);
-                        }
-                        None => answer = Some(leaves),
-                    }
-                }
-                answer.unwrap_or_default()
+                None => answer = Some(leaves),
             }
         }
+        answer.unwrap_or_default()
     }
 
     /// The lists an arm binds as field `at` of `ctor`, taking apart a
