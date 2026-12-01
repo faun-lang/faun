@@ -139,6 +139,14 @@ the power's only use in the same block. Do not count on an optimization
 that does not exist: if the composed form has an impractical cost, keep
 the explicit operation until the compiler handles it.
 
+For example, prefer `Str.from_ascii(bytes).is_ok()` to a separate
+`Str.is_ascii(bytes)` predicate, and the corresponding `from_utf8` form
+for UTF-8. Keep `Str.from_ascii`: it rejects non-ASCII input and needs
+only a byte-range check, not the full UTF-8 validator. Before removing a
+byte predicate, compare the generated code size of both forms on small
+targets such as the 6502. If composition costs materially more, keep a
+standalone byte predicate rather than putting it on `Str`.
+
 Keep a combined operation when it names a distinct task or promises
 something the composition does not. `crc32(bytes)` is the whole-message
 checksum; its caller need not know how incremental state is represented.
