@@ -151,21 +151,21 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("the low bits of a sum", [131, 32, 159]),
     ("the count under a guard", [137, 41, 170]),
     ("the count and more", [142, 46, 173]),
-    ("a shared intermediate", [151, 54, 187]),
+    ("a shared intermediate", [149, 54, 187]),
     ("a greeting", [178, 51, 140]),
     // Built at the tier a target reads, and written favouring size, as
     // the rest are.
     ("two and two", [132, 40, 99]),
     ("hello world", [179, 61, 141]),
     ("a call", [141, 78, 113]),
-    ("recursion", [305, 263, 141]),
+    ("recursion", [303, 263, 141]),
     ("values across a call", [233, 390, 168]),
     ("a global", [224, 142, 148]),
     ("a computed length", [201, 226, 168]),
     ("eight bits", [133, 49, 104]),
     ("a flag", [205, 98, 131]),
     ("a carried total", [156, 82, 152]),
-    ("a step first", [203, 86, 168]),
+    ("a step first", [201, 86, 168]),
     ("a long arm", [265, 559, 237]),
     // The examples.
     ("exit", [128, 17, 96]),
@@ -176,7 +176,7 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("nat", [225, 175, 317]),
     ("width", [146, 52, 182]),
     ("argc", [154, 60, 195]),
-    ("expressions", [152, 56, 189]),
+    ("expressions", [150, 56, 189]),
     ("hello", [227, 204, 254]),
     // One runtime call, full-result comparison, startup and image headers:
     // these detect reintroduced value-counting regions above the targets.
