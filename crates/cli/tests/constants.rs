@@ -142,3 +142,98 @@ fn a_walk_over_a_fused_range_handed_a_known_count_folds() {
     assert_eq!((status, written.trim()), (0, "1210"));
     assert_eq!(named(&optimized(&package), "squares"), (false, false));
 }
+
+/// A map of codes, built by a call whose argument is written where it is:
+/// closed, though named inside the definition the walk calls for each
+/// byte, as a pattern compiled where it is matched is.
+const CLOSED: &str = r"
+    keys : Nat -> Map(Nat, Nat)
+    keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
+
+    lookup : U8 -> Nat
+    lookup(byte) -> keys(256).get(byte.to_nat() * 16).ok_or(0)
+
+    sum : (List(U8), Nat) -> Nat
+    sum([], total) -> total
+    sum([byte, *rest], total) -> sum(rest, total + lookup(byte))
+
+    app : {stdin: List(U8), *} -> Str
+    app(input) -> sum(input.stdin, 0).to_str()
+
+    main!(host) -> host.run_stdin!(app)
+";
+
+/// What `CLOSED` answers for `bytes`, worked out here.
+fn closed_sum(bytes: &[u8]) -> u64 {
+    let keys: std::collections::HashMap<u64, u64> = (0..256u64)
+        .map(|code| (code * 2_654_435_761 % 4096, code))
+        .collect();
+    bytes
+        .iter()
+        .map(|&byte| keys.get(&(u64::from(byte) * 16)).copied().unwrap_or(0))
+        .sum()
+}
+
+#[test]
+fn a_closed_call_named_in_a_walk_is_worked_out_once() {
+    let package = Package::new("closed-call", CLOSED);
+    let bytes: Vec<u8> = (0..128u32)
+        .map(|n| u8::try_from(n * 37 % 251).unwrap())
+        .collect();
+    let mut spent = Vec::new();
+    for len in [64, 128] {
+        let (status, written, fuel) = run_counted(&package.entry(), &bytes[..len]);
+        assert_eq!(status, 0);
+        assert_eq!(written.trim(), closed_sum(&bytes[..len]).to_string());
+        spent.push(fuel);
+    }
+    // Built once, 64 more bytes cost a fraction of the first 64 and the
+    // map; built once a byte, they would cost about as much again.
+    let (first, both) = (spent[0], spent[1]);
+    assert!(
+        (both - first) * 4 < first,
+        "64 bytes and the map took {first}, 64 more {}",
+        both - first
+    );
+    let (_, taken) = named(&optimized(&package), "lookup.closed");
+    assert!(taken, "the map is handed to the walk");
+}
+
+#[test]
+fn closed_calls_written_alike_are_one_constant() {
+    let package = Package::new(
+        "closed-alike",
+        r"
+        keys : Nat -> Map(Nat, Nat)
+        keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
+
+        found : U8 -> Bool
+        found(byte) -> keys(256).contains(byte.to_nat() * 16)
+
+        code : U8 -> Nat
+        code(byte) -> keys(256).get(byte.to_nat() * 16).ok_or(0)
+
+        sum : (List(U8), Nat) -> Nat
+        sum([], total) -> total
+        sum([byte, *rest], total) -> sum(rest, if found(byte) then total + code(byte) else total)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> sum(input.stdin, 0).to_str()
+
+        main!(host) -> host.run_stdin!(app)
+    ",
+    );
+    let bytes: Vec<u8> = (0..=255).collect();
+    let (status, written, _) = run_counted(&package.entry(), &bytes);
+    assert_eq!(
+        (status, written.trim()),
+        (0, closed_sum(&bytes).to_string().as_str())
+    );
+    let program = optimized(&package);
+    let constants: std::collections::BTreeSet<&str> = program
+        .function_ids()
+        .flat_map(|id| program.parameter_names(id))
+        .filter(|name| name.ends_with(".closed"))
+        .collect();
+    assert_eq!(constants.len(), 1, "{constants:?}");
+}
