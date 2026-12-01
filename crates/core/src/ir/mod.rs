@@ -90,6 +90,7 @@ mod sequence;
 mod shifts;
 mod simplify;
 mod split;
+mod steady;
 mod uniqueness;
 mod validate;
 mod word_comparisons;
@@ -112,6 +113,7 @@ pub use program::Program;
 pub use rotate::rotate;
 pub use shifts::expand_shifts;
 pub use split::split;
+pub use steady::steady;
 pub use validate::validate;
 pub(crate) use word_comparisons::lower as lower_word_comparisons;
 
@@ -149,6 +151,8 @@ mod ownership_tests;
 mod representation_tests;
 #[cfg(test)]
 mod split_tests;
+#[cfg(test)]
+mod steady_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

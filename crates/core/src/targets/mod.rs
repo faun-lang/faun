@@ -388,6 +388,9 @@ fn prepare_counting<T: Target + ?Sized>(
     // What legalization wrote -- offsets from known sizes, steps by
     // known strides -- is worked out again with the word's width known.
     let prepared = crate::ir::optimize(&prepared);
+    // What a loop hands itself unchanged is read from before it, now that
+    // nothing it holds is a claim the loop's state must carry.
+    let prepared = crate::ir::steady(&prepared);
     // Each loop then asks whether it is done where it goes round.
     let prepared = crate::ir::rotate(&prepared);
     crate::ir::validate(&prepared).map_err(|error| format!("after rotating loops: {error}"))?;
