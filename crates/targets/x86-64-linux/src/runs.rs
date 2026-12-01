@@ -77,7 +77,8 @@ fn pairs(asm: &mut AllocatedBuilder, (first, carried): (Alu, Alu)) {
 }
 
 /// `out = a * x`, `out += a * x` or `out -= a * x` over `n` digits,
-/// `(rdi, rsi, rdx, rcx)` with `x` in `rcx`, where `mul` wants it. Nothing
+/// `(rdi, rsi, rdx, rcx)` with `x` in `rcx`, where `mul` wants it, two
+/// digits a time round after one on its own where `n` is odd. Nothing
 /// carries in the flags from one digit to the next: what carries is in
 /// `r10`.
 fn products(asm: &mut AllocatedBuilder, run: Run) {
@@ -86,30 +87,44 @@ fn products(asm: &mut AllocatedBuilder, run: Run) {
     asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
     asm.jump_if(Condition::Equal, done);
     from_ends(asm, Reg::Rdx, &[Reg::Rsi, Reg::Rdi]);
+    asm.alu_immediate(Alu::And, Reg::Rdx, 1, 64);
+    asm.jump_if(Condition::Equal, next);
+    product(asm, run, 0);
+    asm.increment(Reg::R8);
+    asm.jump_if(Condition::Equal, done);
     asm.bind(next);
-    asm.load_indexed(WORD, Reg::Rax, (Reg::Rsi, Reg::R8, SCALE), 0);
+    product(asm, run, 0);
+    product(asm, run, 1);
+    asm.increment(Reg::R8);
+    asm.increment(Reg::R8);
+    asm.jump_if(Condition::NotEqual, next);
+    asm.bind(done);
+    asm.mov_reg(Reg::Rax, Reg::R10, RegisterWidth::Word);
+}
+
+/// One digit of a product run, at the index in `r8` and `at` digits past
+/// it, what carried into it in `r10` and what carries out left there.
+fn product(asm: &mut AllocatedBuilder, run: Run, at: i32) {
+    let disp = at * 8;
+    asm.load_indexed(WORD, Reg::Rax, (Reg::Rsi, Reg::R8, SCALE), disp);
     asm.multiply_wide();
     asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
     asm.alu_immediate(Alu::AddCarry, Reg::Rdx, 0, 64);
     let written = match run {
         Run::MulAdd => {
-            asm.load_indexed(WORD, Reg::R10, (Reg::Rdi, Reg::R8, SCALE), 0);
+            asm.load_indexed(WORD, Reg::R10, (Reg::Rdi, Reg::R8, SCALE), disp);
             asm.alu(Alu::Add, Reg::Rax, Reg::R10, 64);
             asm.alu_immediate(Alu::AddCarry, Reg::Rdx, 0, 64);
             Reg::Rax
         }
         Run::MulSub => {
-            asm.load_indexed(WORD, Reg::R10, (Reg::Rdi, Reg::R8, SCALE), 0);
+            asm.load_indexed(WORD, Reg::R10, (Reg::Rdi, Reg::R8, SCALE), disp);
             asm.alu(Alu::Subtract, Reg::R10, Reg::Rax, 64);
             asm.alu_immediate(Alu::AddCarry, Reg::Rdx, 0, 64);
             Reg::R10
         }
         _ => Reg::Rax,
     };
-    asm.store_indexed(WORD, written, (Reg::Rdi, Reg::R8, SCALE), 0);
+    asm.store_indexed(WORD, written, (Reg::Rdi, Reg::R8, SCALE), disp);
     asm.mov_reg(Reg::R10, Reg::Rdx, RegisterWidth::Word);
-    asm.increment(Reg::R8);
-    asm.jump_if(Condition::NotEqual, next);
-    asm.bind(done);
-    asm.mov_reg(Reg::Rax, Reg::R10, RegisterWidth::Word);
 }
