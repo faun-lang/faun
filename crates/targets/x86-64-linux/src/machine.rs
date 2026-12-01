@@ -1260,7 +1260,7 @@ impl AllocatedBuilder {
     /// nought where the condition holds; one an arithmetic or logical step
     /// answered is not nought where the step's answer was not.
     pub(crate) fn nonzero_by_flags(&self, reg: Reg) -> Option<Condition> {
-        let at = self.flags_writer(reg)?;
+        let at = self.flags_writer(reg, self.code.insts().len())?;
         match self.code.insts()[at] {
             Inst::SetIf { condition, .. } => Some(condition),
             Inst::Narrow {
@@ -1295,34 +1295,34 @@ impl AllocatedBuilder {
         {
             return false;
         }
-        self.code.remove(len - 1);
-        let answered = self
-            .flags_writer(reg)
-            .is_some_and(|at| match self.code.insts()[at] {
-                Inst::Narrow {
-                    bits: 1..=7 | 9..=31,
-                    ..
-                } => true,
-                Inst::Alu {
-                    op, bits: wrote, ..
-                }
-                | Inst::AluImmediate {
-                    op, bits: wrote, ..
-                } => answers_nought(op, wrote, bits),
-                _ => false,
-            });
-        if !answered {
-            self.alu(Alu::Test, reg, reg, bits);
+        let answered =
+            self.flags_writer(reg, len - 1)
+                .is_some_and(|at| match self.code.insts()[at] {
+                    Inst::Narrow {
+                        bits: 1..=7 | 9..=31,
+                        ..
+                    } => true,
+                    Inst::Alu {
+                        op, bits: wrote, ..
+                    }
+                    | Inst::AluImmediate {
+                        op, bits: wrote, ..
+                    } => answers_nought(op, wrote, bits),
+                    _ => false,
+                });
+        if answered {
+            self.code.remove(len - 1);
         }
         answered
     }
 
-    /// The last instruction to set the flags, where it wrote `reg`, and
-    /// what follows it neither touches the flags nor writes `reg`, nor is
-    /// jumped into: a store, a load or a move of something else.
-    fn flags_writer(&self, reg: Reg) -> Option<usize> {
+    /// The last instruction before `end` to set the flags, where it wrote
+    /// `reg`, and what follows it up to `end` neither touches the flags nor
+    /// writes `reg`, nor is jumped into: a store, a load or a move of
+    /// something else.
+    fn flags_writer(&self, reg: Reg, end: usize) -> Option<usize> {
         let insts = self.code.insts();
-        let mut at = insts.len();
+        let mut at = end;
         loop {
             at = at.checked_sub(1)?;
             if self.code.labelled_from(at + 1) {
