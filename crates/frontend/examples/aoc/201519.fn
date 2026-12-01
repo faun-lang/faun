@@ -85,7 +85,7 @@ byte_weight('e') -> 1
 byte_weight(byte) -> Int.of_nat(byte.is_ascii_upper().to_nat())
 
 weight : List(U8) -> Int
-weight(text) -> text.fold(0, |total, byte| total + byte_weight(byte))
+weight(text) -> text.map(byte_weight).sum()
 
 bounds : List(Rule) -> Bounds
 bounds(rules) -> rules.fold({bytes: 0, weight: 0, electron_only: True}, |limits, Rule(from, to)|

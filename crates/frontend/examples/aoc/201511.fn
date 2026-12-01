@@ -4,9 +4,10 @@
 # confusing letters, two different doubled letters. The incrementer counts
 # in the alphabet without i, l, and o — a bump steps past them, and one
 # sanitising jump clears any the input arrived with, since every password
-# between is invalid anyway. The space is finite: 26^8 increments lap it,
-# so the search counts down from there, and reaching nought means no valid
-# password of this length exists.
+# between is invalid anyway. The space is finite: there are 23^8
+# passwords of eight letters without i, l and o, so 26^8 tries are more
+# than enough, the search counts down from there, and reaching nought means
+# no valid password of this length exists.
 
 confusing : U8 -> Bool
 confusing(letter) -> ['i', 'l', 'o'].contains(letter)
@@ -32,17 +33,12 @@ increment(letters) -> carry(letters.reverse()).reverse()
 # valid password lies between, so the search takes the whole jump at once.
 sanitize : List(U8) -> List(U8)
 sanitize([]) -> []
-sanitize([first, *rest]) if confusing(first) -> [bump(first), *rest.map(|_| 'a')]
+sanitize([first, *rest]) if confusing(first) -> [bump(first), *List.repeat('a', rest.len())]
 sanitize([first, *rest]) -> [first, *sanitize(rest)]
 
-opens_straight : List(U8) -> Bool
-opens_straight([a, b, c, *]) -> b == a + 1 & c == b + 1
-opens_straight(_) -> False
-
-has_straight : List(U8) -> Bool
-has_straight(letters) if opens_straight(letters) -> True
-has_straight([_, *rest]) -> has_straight(rest)
-has_straight([]) -> False
+straight : List(U8) -> Bool
+straight([a, b, c]) -> b == a + 1 & c == b + 1
+straight(_) -> False
 
 # The letters that appear doubled, one entry per non-overlapping pair.
 doubled : List(U8) -> List(U8)
@@ -53,20 +49,12 @@ doubled([]) -> []
 # Two different, non-overlapping pairs: some doubled letter differs from the
 # first one.
 has_two_pairs : List(U8) -> Bool
-has_two_pairs(letters) -> distinct(doubled(letters))
-
-# Some doubled letter differs from the first one.
-distinct : List(U8) -> Bool
-distinct([a, *rest]) -> rest.any(|letter| letter != a)
-distinct(_) -> False
+has_two_pairs(letters) -> doubled(letters) is ([first, *rest]) & rest.any(|letter| letter != first)
 
 valid : List(U8) -> Bool
-valid(letters) -> has_straight(letters)
-  & letters.all(unconfusing)
+valid(letters) -> letters.windows(3).any(straight)
+  & !letters.any(confusing)
   & has_two_pairs(letters)
-
-unconfusing : U8 -> Bool
-unconfusing(letter) -> !confusing(letter)
 
 search : (List(U8), Nat) -> Result(List(U8), [Exhausted])
 search(candidate, _) if valid(candidate) -> Ok(candidate)
@@ -75,7 +63,7 @@ search(_, 0) -> Err(Exhausted)
 
 next_password : Str -> Result(Str, [Exhausted, NotAscii])
 next_password(password) -> (
-  found = search(sanitize(increment(password.to_utf8())), Nat.pow(26, 8))?
+  found = search(sanitize(increment(password.to_utf8())), 26.pow(8))?
   Ok(Str.from_ascii(found)?)
 )
 

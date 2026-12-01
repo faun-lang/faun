@@ -6,19 +6,17 @@
 # per hex escape. The quotes themselves fall through the catch-all arm and
 # cost nothing; the constant carries them.
 
-decode_gap : List(U8) -> Nat
-decode_gap([]) -> 0
-decode_gap(['\\', '\\', *rest]) -> decode_gap(rest) + 1
-decode_gap(['\\', '"', *rest]) -> decode_gap(rest) + 1
-decode_gap(['\\', 'x', _, _, *rest]) -> decode_gap(rest) + 3
-decode_gap([_, *rest]) -> decode_gap(rest)
+escapes : List(U8) -> Nat
+escapes([]) -> 0
+escapes(['\\', '\\' | '"', *rest]) -> escapes(rest) + 1
+escapes(['\\', 'x', _, _, *rest]) -> escapes(rest) + 3
+escapes([_, *rest]) -> escapes(rest)
+
+decode_gap : Str -> Nat
+decode_gap(line) -> escapes(line.to_utf8()) + 2
 
 part1 : Str -> Nat
-part1(input) -> input.trim().lines()
-  .map(.to_utf8())
-  .map(decode_gap)
-  .map(.add(2))
-  .sum()
+part1(input) -> input.trim().lines().map(decode_gap).sum()
 
 # Encoding grows a line by a surrounding quote pair plus one backslash
 # before every quote or backslash the code already holds.
@@ -41,15 +39,18 @@ example : Str
 example = "\"\"\n\"abc\"\n\"aaa\\\"aaa\"\n\"\\x27\"\n"
 
 # The four published examples: decode gaps 2, 2, 3, 5; encode gaps 4, 4, 6, 5.
-expect decode_gap("\"\"".to_utf8()) + 2 == 2
-expect decode_gap("\"abc\"".to_utf8()) + 2 == 2
-expect decode_gap("\"aaa\\\"aaa\"".to_utf8()) + 2 == 3
-expect decode_gap("\"\\x27\"".to_utf8()) + 2 == 5
+expect decode_gap("\"\"") == 2
+expect decode_gap("\"abc\"") == 2
+expect decode_gap("\"aaa\\\"aaa\"") == 3
+expect decode_gap("\"\\x27\"") == 5
 expect part1(example) == 12
+expect encode_gap("\"\"") == 4
+expect encode_gap("\"abc\"") == 4
 expect encode_gap("\"aaa\\\"aaa\"") == 6
+expect encode_gap("\"\\x27\"") == 5
 expect part2(example) == 19
 # A literal backslash before x stays literal: not a hex escape.
-expect decode_gap("\"\\\\x27\"".to_utf8()) + 2 == 3
+expect decode_gap("\"\\\\x27\"") == 3
 
 # Copy-paste fringe — blank lines and spaces around the whole input —
 # changes nothing; interior lines are trusted to be well formed.
