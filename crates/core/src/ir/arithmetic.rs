@@ -196,7 +196,6 @@ fn power(
             |b| b.yield_(&[built]),
         )[0];
         let rest = lower(b, Operation::Div, counted, exponent, two);
-        let zero = b.constant(counted, 0);
         let last = compare(b, Relation::Equal, rest, zero);
         let base = b.if_(
             last,
