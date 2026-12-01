@@ -249,6 +249,24 @@ impl Placing<'_> {
         }
     }
 
+    /// Claims to the two buffers a prepend or a join takes. Runs of one
+    /// buffer value prepended take one claim for both: legalization takes
+    /// the second only where it copies.
+    fn take_joined(
+        &self,
+        b: &mut Builder,
+        scopes: &mut [Scope],
+        (live, at): (&Liveness, usize),
+        prepends: bool,
+        buffers: [ValueId; 2],
+    ) {
+        if prepends && buffers[0] == buffers[1] {
+            self.take_times(b, scopes, live, (at, 2), buffers[0]);
+        } else {
+            self.take_all(b, scopes, live, at, &buffers);
+        }
+    }
+
     fn take_times(
         &self,
         b: &mut Builder,
@@ -376,7 +394,8 @@ impl Placing<'_> {
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
-                self.take_all(b, scopes, live, at, &[operands[0], operands[3]]);
+                let prepends = matches!(op, Op::BufferPrepend { .. });
+                self.take_joined(b, scopes, (live, at), prepends, [operands[0], operands[3]]);
                 return;
             }
             Op::Convert { value }

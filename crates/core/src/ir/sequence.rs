@@ -363,6 +363,36 @@ impl Library {
         [joined[0], joined[1]]
     }
 
+    /// Whether the `count` from `from_start` of `buffer` are the very
+    /// elements in front of the `len` from `start`, in a buffer nothing
+    /// else holds: a prepend of a list's own front, its one claim taken.
+    pub(super) fn own_front(
+        b: &mut Builder<'_>,
+        (buffer, start): (ValueId, ValueId),
+        (from_start, count): (ValueId, ValueId),
+    ) -> ValueId {
+        let past = b.binary(Binary::Add, from_start, count);
+        let adjoining = b.compare(Relation::Equal, past, start);
+        b.both(adjoining, |b| {
+            let refs = b.load(Width::Word, buffer, Offset::Words(1));
+            let one = number(b, 1);
+            b.compare(Relation::Equal, refs, one)
+        })
+    }
+
+    /// The `count` elements from `from_start` of `buffer` turned round
+    /// where they lie.
+    pub(super) fn turn(
+        &self,
+        b: &mut Builder<'_>,
+        element: &Packed,
+        (buffer, from_start, count): (ValueId, ValueId, ValueId),
+    ) {
+        let copies = self.copies.expect("growing by a sequence copies one");
+        let first = self.element(b, buffer, element.size, from_start);
+        b.call(copies.reverse, &[first, count, buffer]);
+    }
+
     /// The sequence `first` followed by `then`, each a buffer, a start and
     /// a length, whose buffers' claims this takes: the other where one is
     /// empty, the first written after where its buffer has room and nothing

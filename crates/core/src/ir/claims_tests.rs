@@ -129,3 +129,35 @@ fn summed() -> (Program, super::FunctionId) {
     });
     (p, sum)
 }
+
+/// A list's own front turned round before its rest, both runs of one
+/// buffer value read nowhere after: the prepend takes the buffer's one
+/// claim for the two, so nothing is claimed, and legalization turns the
+/// front round where nothing else holds the buffer.
+#[test]
+fn a_front_turned_round_before_its_own_rest_takes_one_claim_for_both() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let word = b.shape(&[Class::Word]);
+        let zero = b.constant(Class::Word, 0);
+        let empty = b.buffer_empty(word);
+        let mut list = (empty, zero, zero);
+        for (value, len) in [(3, 1), (2, 2), (1, 3)] {
+            let value = b.constant(Class::Word, value);
+            let [buffer, start] = b.buffer_push(list, word, &[value]);
+            list = (buffer, start, b.constant(Class::Word, len));
+        }
+        let (buffer, start, _) = list;
+        let two = b.constant(Class::Word, 2);
+        let one = b.constant(Class::Word, 1);
+        let rest = b.binary(Binary::Add, start, two);
+        let turned = b.buffer_prepend((buffer, rest, one), (buffer, start, two), word);
+        let first = b.buffer_field((Class::Word, word), turned.into(), 0);
+        b.ret(&[first]);
+    });
+    validate(&p).unwrap();
+    let placed = place(&p, 64, true);
+    validate(&placed).unwrap();
+    assert_eq!(counted(&placed).0, 0);
+    assert_eq!(returned(&placed, placed.entry()), [2u8.into()]);
+}
