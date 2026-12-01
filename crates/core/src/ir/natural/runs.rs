@@ -101,6 +101,11 @@ impl Runs {
         runs
     }
 
+    /// The routine, where it was asked for.
+    pub(super) const fn provided(self, run: Run) -> Option<FunctionId> {
+        self.runs[run.index()]
+    }
+
     pub(super) const fn get(self, run: Run) -> FunctionId {
         self.runs[run.index()].expect("a digit run asked for is appended")
     }
