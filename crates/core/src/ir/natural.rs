@@ -29,8 +29,9 @@
 //! wraps: digits are added, taken and multiplied as the `digits` module says.
 //!
 //! Division is Knuth's algorithm D, a digit of the quotient at a time, each
-//! estimated from the top digits and corrected, with both operands scaled
-//! so the divisor's top bit is set. By a single digit it is short division,
+//! estimated from the top digits and corrected, the top digits read as both
+//! operands scaled so the divisor's top bit is set would hold them, though
+//! neither is: the remainder is what is left. By a single digit it is short division,
 //! which scales the dividend as it reads it and allocates only the quotient.
 //! Static objects have an all-ones count. Mortal objects live in a private,
 //! reusable, coalescing heap, none of which is in the image: where it grows,
@@ -864,9 +865,15 @@ pub(super) fn append(
         let narrow = narrow.expect("arithmetic reads a small result back as a word");
         let finish = finishing(program, (trim, narrow), release, half);
         let boxed = boxing(program, digits, trim, word);
-        let runs = Runs::append(program, &wanted_runs(needs), config.digit_runs, word);
+        let runs = Runs::append(
+            program,
+            &wanted_runs(needs, config.digit_runs),
+            config.digit_runs,
+            word,
+        );
         // Only a routine answering a new object writes an immediate into
-        // one; a program asking for none keeps its globals as they were.
+        // one; a program asking for none keeps its globals as they were,
+        // and so does one favouring room over speed, which boxes.
         let fresh = [
             Helper::Add,
             Helper::Sub,
@@ -875,9 +882,7 @@ pub(super) fn append(
             Helper::Or,
             Helper::Xor,
         ];
-        let scratch = fresh
-            .into_iter()
-            .any(|h| needs.contains(h))
+        let scratch = (config.inline_small && fresh.into_iter().any(|h| needs.contains(h)))
             .then(|| [(); 2].map(|()| scratch_object(program, word)));
         let storage = Storage {
             word,
@@ -916,18 +921,28 @@ fn scratch_object(p: &mut Program, word: usize) -> DataId {
 /// a difference takes one from another, a product multiplies a run by each
 /// digit of the other, and a division scales both by a digit, takes each
 /// quotient digit's multiple, and adds back one it took too many.
-fn wanted_runs(needs: Needs) -> Vec<Run> {
+///
+/// A product's first row is written by a run of its own only where the
+/// target provides one: written here, it would be a second loop much like
+/// the one adding the rows after it, so the product clears its first row
+/// and adds into it instead.
+fn wanted_runs(needs: Needs, provided: bool) -> Vec<Run> {
     let mut wanted = Vec::new();
     for (helper, runs) in [
         (Helper::Add, &[Run::Add][..]),
         (Helper::Sub, &[Run::Sub]),
-        (Helper::Mul, &[Run::Mul, Run::MulAdd]),
-        (Helper::Div, &[Run::Mul, Run::MulSub, Run::Add]),
-        (Helper::Mod, &[Run::Mul, Run::MulSub, Run::Add]),
+        (Helper::Mul, &[Run::MulAdd]),
+        (Helper::Div, &[Run::MulSub, Run::Add]),
+        (Helper::Mod, &[Run::MulSub, Run::Add]),
     ] {
         if needs.contains(helper) {
             wanted.extend_from_slice(runs);
         }
+    }
+    // Where it is provided, it copies a long division's dividend too.
+    let products = [Helper::Mul, Helper::Div, Helper::Mod];
+    if provided && products.into_iter().any(|h| needs.contains(h)) {
+        wanted.push(Run::Mul);
     }
     wanted
 }
@@ -1486,9 +1501,9 @@ impl Storage {
         c: ValueId,
     ) -> ValueId {
         let word = self.word;
-        let scratch = self
-            .scratch
-            .expect("a routine answering a new object has its scratch");
+        let Some(scratch) = self.scratch else {
+            return self.through_digits(b, objects, a, c, &[]);
+        };
         let held = [(a, scratch[0]), (c, scratch[1])].map(|(value, scratch)| {
             let named = is_object(b, value);
             b.if_(
@@ -2646,8 +2661,9 @@ fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
 }
 
 /// Each row of a product into `out`: the longer times each digit of the
-/// shorter, the first written and each after added in a digit further up,
-/// and what carries out of each the digit past it.
+/// shorter, the first written, or added into nought where there is no run
+/// writing it, and each after added in a digit further up, and what
+/// carries out of each the digit past it.
 fn rows(
     b: &mut Builder<'_>,
     runs: Runs,
@@ -2660,10 +2676,16 @@ fn rows(
     let one = number(b, 1);
     let from = first_digit(b, long, word);
     let to = first_digit(b, out, word);
-    let x = read_digit(b, short, nil, word);
-    let carry = b.call_one(runs.get(Run::Mul), &[to, from, ll, x]);
-    write_digit(b, out, ll, carry, word);
-    b.loop_(&[one], &[], |b, state| {
+    let first = if let Some(mul) = runs.provided(Run::Mul) {
+        let x = read_digit(b, short, nil, word);
+        let carry = b.call_one(mul, &[to, from, ll, x]);
+        write_digit(b, out, ll, carry, word);
+        one
+    } else {
+        noughts(b, out, ll, word);
+        nil
+    };
+    b.loop_(&[first], &[], |b, state| {
         let i = state[0];
         let done = eq(b, i, ls);
         b.leave_if(done, |b| b.break_(&[]));
@@ -2773,50 +2795,28 @@ fn normalizing(p: &mut Program, half: u64) -> FunctionId {
     f
 }
 
-/// The first `len` digits of `r`, divided by `pow`, a power of two, in
-/// place: each digit's bits moved down, and the next one's low bits moved
-/// in above them. `r` has a digit past those.
-fn unscaling(p: &mut Program, half: u64, word: usize) -> FunctionId {
-    let f = declare(p, "nat.unscale", &[A, W, W], &[]);
-    p.define(f, |b, args| {
-        let (r, len, pow) = (args[0], args[1], args[2]);
-        let worth = worth(b, half, pow);
-        let zero = number(b, 0);
-        let one = number(b, 1);
-        b.loop_(&[zero], &[], |b, state| {
-            let i = state[0];
-            let done = eq(b, i, len);
-            b.leave_if(done, |b| b.break_(&[]));
-            let x = read_digit(b, r, i, word);
-            let next = add(b, i, one);
-            let y = read_digit(b, r, next, word);
-            let moved = b.binary(Binary::Div, x, pow);
-            let rest = b.binary(Binary::Mul, y, worth);
-            let digit = add(b, moved, rest);
-            write_digit(b, r, i, digit, word);
-            b.continue_(&[next]);
-        });
-        b.ret(&[]);
-    });
-    f
-}
-
 /// Knuth's estimate of the quotient digit at `j`: the top two digits there
-/// of the scaled remainder `u`, divided by the scaled divisor `v`'s top
-/// digit, then brought down while its product with `v`'s next digit passes
-/// what the three top digits of `u` leave. It is then at most one too big.
-fn estimating(p: &mut Program, divide: FunctionId, word: usize) -> FunctionId {
-    let f = declare(p, "nat.estimate", &[A, A, W], &[W]);
+/// of the remainder `u`, divided by the divisor `v`'s top digit, then
+/// brought down while its product with `v`'s next digit passes what the
+/// three top digits of `u` leave. It is then at most one too big. Each
+/// digit is read as the digit of the number scaled by `pow`, the power of
+/// two setting `v`'s top bit, which is what makes the estimate close; the
+/// numbers themselves are left as they are, as what is taken from one
+/// scaled is what is taken from it unscaled, scaled.
+fn estimating(p: &mut Program, divide: FunctionId, half: u64, word: usize) -> FunctionId {
+    let f = declare(p, "nat.estimate", &[A, A, W, W], &[W]);
     p.define(f, |b, args| {
-        let (u, v, j) = (args[0], args[1], args[2]);
+        let (u, v, j, pow) = (args[0], args[1], args[2], args[3]);
+        let worth = worth(b, half, pow);
+        let scaled = |b: &mut Builder<'_>, x, i| scaled_digit(b, (x, i), (pow, worth), word);
         let n = length(b, v);
         let one = number(b, 1);
         let at = add(b, j, n);
-        let u2 = read_digit(b, u, at, word);
+        let u2 = scaled(b, u, at);
         let at = sub(b, at, one);
-        let u1 = read_digit(b, u, at, word);
+        let u1 = scaled(b, u, at);
         let top = sub(b, n, one);
-        let v1 = read_digit(b, v, top, word);
+        let v1 = scaled(b, v, top);
         let [q, r, over] = first_estimate(b, divide, (u2, u1, v1), word);
         // A remainder past a digit, or no next digit, settles it.
         let two = number(b, 2);
@@ -2826,9 +2826,9 @@ fn estimating(p: &mut Program, divide: FunctionId, word: usize) -> FunctionId {
         let open = eq(b, settled, zero);
         b.leave_unless(open, |b| b.ret(&[q]));
         let next = sub(b, top, one);
-        let v2 = read_digit(b, v, next, word);
+        let v2 = scaled(b, v, next);
         let at = sub(b, at, one);
-        let u0 = read_digit(b, u, at, word);
+        let u0 = scaled(b, u, at);
         let q = corrected(b, [q, r], (v1, v2, u0));
         b.ret(&[q]);
     });
@@ -2911,15 +2911,16 @@ struct Steps {
     runs: Runs,
 }
 
-/// The quotient digit at `j` of dividing the scaled `u` by the scaled `v`,
-/// taking that many `v` from `u`, as Knuth's algorithm D does.
+/// The quotient digit at `j` of dividing `u` by `v`, whose digits are
+/// read scaled by `pow`, taking that many `v` from `u`, as Knuth's
+/// algorithm D does.
 fn quotient_digit(
     b: &mut Builder<'_>,
     steps: Steps,
-    (u, v, j): (ValueId, ValueId, ValueId),
+    (u, v, j, pow): (ValueId, ValueId, ValueId, ValueId),
     word: usize,
 ) -> ValueId {
-    let q = b.call_one(steps.estimate, &[u, v, j]);
+    let q = b.call_one(steps.estimate, &[u, v, j, pow]);
     let n = length(b, v);
     let at = digit_address(b, u, j, word);
     let from = first_digit(b, v, word);
@@ -3139,9 +3140,11 @@ fn worth(b: &mut Builder<'_>, half: u64, pow: ValueId) -> ValueId {
     b.binary(Binary::Mul, worth, two)
 }
 
-/// Long division a digit at a time. Both operands are scaled by the power
-/// of two setting the divisor's top bit, which is what makes each quotient
-/// digit's estimate close; the remainder is scaled back.
+/// Long division a digit at a time, each quotient digit estimated from the
+/// top digits of both operands as scaled by the power of two setting the
+/// divisor's top bit, and taken from what is left of the dividend as it
+/// is: so the divisor is read where it lies, and what is left at the end
+/// is the remainder.
 #[expect(
     clippy::too_many_lines,
     reason = "one generated div/mod routine and its scratch lifetimes"
@@ -3165,12 +3168,10 @@ fn division(
         normal,
         short,
     } = divisions;
-    let unscale = unscaling(p, half, word);
     let steps = Steps {
-        estimate: estimating(p, two_by_one, word),
+        estimate: estimating(p, two_by_one, half, word),
         runs: storage.runs,
     };
-    let scale = storage.runs.get(Run::Mul);
     let f = declare(p, "nat.divmod", &[A, A, W], &[A]);
     p.define(f, |b, args| {
         let a = args[0];
@@ -3210,15 +3211,14 @@ fn division(
             b.ret(&[out]);
         });
         let pow = b.call_one(normal, &[top]);
-        let v = b.call_one(alloc, &[lc]);
-        let [to, from] = [v, c].map(|x| first_digit(b, x, word));
-        b.call(scale, &[to, from, lc, pow]);
+        // What is left of `a`, with a digit past its own, nought, for the
+        // digit scaling moves its top bits into.
         // `la+1` cannot overflow: a valid object also has its header.
         let cap = add(b, la, one);
         let u = b.call_one(alloc, &[cap]);
-        let [to, from] = [u, a].map(|x| first_digit(b, x, word));
-        let carry = b.call_one(scale, &[to, from, la, pow]);
-        write_digit(b, u, la, carry, word);
+        copied(b, storage.runs, (u, a), word);
+        write_digit(b, u, la, nil, word);
+        let v = c;
         let count = sub(b, la, lc);
         let count = add(b, count, one);
         let q = b.call_one(alloc, &[count]);
@@ -3227,17 +3227,15 @@ fn division(
             let done = eq(b, n, nil);
             b.leave_if(done, |b| b.break_(&[]));
             let j = sub(b, n, one);
-            let digit = quotient_digit(b, steps, (u, v, j), word);
+            let digit = quotient_digit(b, steps, (u, v, j, pow), word);
             write_digit(b, q, j, digit, word);
             b.continue_(&[j]);
         });
-        b.call(release, &[v]);
         let out = b.if_(
             remainder,
             &[A],
             |b| {
                 b.call(release, &[q]);
-                b.call(unscale, &[u, lc, pow]);
                 set_length(b, u, lc);
                 let out = b.call_one(finish, &[u]);
                 b.yield_(&[out]);
@@ -3251,6 +3249,20 @@ fn division(
         b.ret(&[out]);
     });
     f
+}
+
+/// The digits of `a` written to `out`: by the run writing a product, times
+/// one, where the target provides it, and a digit a step otherwise.
+fn copied(b: &mut Builder<'_>, runs: Runs, (out, a): (ValueId, ValueId), word: usize) {
+    let len = length(b, a);
+    let nil = number(b, 0);
+    if let Some(mul) = runs.provided(Run::Mul) {
+        let one = number(b, 1);
+        let [to, from] = [out, a].map(|x| first_digit(b, x, word));
+        b.call(mul, &[to, from, len, one]);
+    } else {
+        carried_on(b, (out, a), (nil, len, nil), false, word);
+    }
 }
 
 #[derive(Clone, Copy)]
