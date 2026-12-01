@@ -365,19 +365,16 @@ fn the_hello_server_keeps_connections_alive() {
     assert_eq!(response(&mut bad).0, "HTTP/1.1 400 Bad Request");
 }
 
-/// The site serves the files it was given, answers a path it was not with
-/// 404, and says what it has counted.
+/// The site reads the files it is asked for as they are asked for, greets
+/// a name a path names, percent-decoded, answers a path it has no file for,
+/// or one reaching above where it runs, with 404, and says what it has
+/// counted, by path, a query apart.
 #[test]
 fn the_site_serves_its_files_and_counts_requests() {
     let built = support::Built::new("http", &["site"]);
     let port = free_port();
     let directory = support::library("http").join("examples/site");
-    let args = [
-        port.to_string(),
-        "index.html".to_owned(),
-        "style.css".to_owned(),
-    ];
-    let _server = Server::start(&built.0.join("site"), &args, &directory, port);
+    let _server = Server::start(&built.0.join("site"), &[port.to_string()], &directory, port);
     let get = |path: &str| {
         let mut stream = connect(port);
         stream
@@ -392,11 +389,16 @@ fn the_site_serves_its_files_and_counts_requests() {
     assert_eq!(status, "HTTP/1.1 200 OK");
     assert!(String::from_utf8(body).unwrap().contains("Served by Faun"));
     assert_eq!(get("/style.css").0, "HTTP/1.1 200 OK");
+    assert_eq!(
+        get("/hello/J%C3%BCrgen?from=test").1,
+        "Hello, Jürgen!\n".as_bytes()
+    );
     assert_eq!(get("/missing").0, "HTTP/1.1 404 Not Found");
+    assert_eq!(get("/..").0, "HTTP/1.1 404 Not Found");
     let (_, counted) = get("/stats");
     assert_eq!(
         String::from_utf8(counted).unwrap(),
-        "{\"requests\": 4, \"paths\": {\"/\": 1, \"/missing\": 1, \"/stats\": 1, \"/style.css\": 1}}"
+        "{\"requests\": 6, \"paths\": {\"/\": 1, \"/..\": 1, \"/hello/Jürgen\": 1, \"/missing\": 1, \"/stats\": 1, \"/style.css\": 1}}"
     );
 }
 
