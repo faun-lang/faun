@@ -33,50 +33,60 @@ pub(super) fn lift(program: &mut Program) {
     let once = super::once::made_once(program, entry, &reached);
     let recognised = program.recognised().clone();
     let pure = super::calls::pure(program, &recognised);
-    let mut lifted: HashMap<Vec<u64>, FnId> = HashMap::new();
+    let mut lifted: HashMap<Vec<usize>, FnId> = HashMap::new();
     let mut bodies = Vec::new();
     for at in 0..reached.len() {
         let id = FnId::at(at);
         if id == entry || !reached[at] || once[at] || recognised.answered(id) {
             continue;
         }
-        let Some(body) = program.function(id).body() else {
-            continue;
-        };
-        let params = program.params(id).len();
-        let mut analysis = Analysis {
-            pure: &pure,
-            levels: vec![Level::Open; params],
-            roots: Vec::new(),
-        };
-        analysis.body(program, body);
-        if analysis.roots.is_empty() {
-            continue;
+        if let Some(body) = lifted_in(program, id, &pure, &mut lifted) {
+            bodies.push((id, body));
         }
-        let mut constants: HashMap<ExprId, FnId> = HashMap::new();
-        for root in std::mem::take(&mut analysis.roots) {
-            let (constant_body, result) = chain(program, &root);
-            let key = shape(program, constant_body);
-            let constant = *lifted.entry(key).or_insert_with(|| {
-                let name = format!("{}.closed", program.name(program.function(id).name));
-                let constant = program.declare(&name, &[], result);
-                program.replace_bodies(vec![(constant, constant_body)]);
-                constant
-            });
-            constants.insert(root.expr, constant);
-        }
-        let mut edit = |program: &mut Program, _: &mut Scope, original: ExprId, expr: Expr| {
-            constants.get(&original).map_or(expr, |&constant| {
-                Expr::Call(constant, program.terms.hold_atoms(std::iter::empty()))
-            })
-        };
-        let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
-        let rewritten = copy::body(program, body, locals, params, Some(&mut edit));
-        bodies.push((id, rewritten));
     }
     if !bodies.is_empty() {
         program.replace_bodies(bodies);
     }
+}
+
+/// `id`'s body with each closed chain in it a call of its constant, made
+/// where no chain copied alike has one yet; nothing where it has none.
+fn lifted_in(
+    program: &mut Program,
+    id: FnId,
+    pure: &[bool],
+    lifted: &mut HashMap<Vec<usize>, FnId>,
+) -> Option<Body> {
+    let body = program.function(id).body()?;
+    let params = program.params(id).len();
+    let mut analysis = Analysis {
+        pure,
+        levels: vec![Level::Open; params],
+        roots: Vec::new(),
+    };
+    analysis.body(program, body);
+    if analysis.roots.is_empty() {
+        return None;
+    }
+    let mut constants: HashMap<ExprId, FnId> = HashMap::new();
+    for root in std::mem::take(&mut analysis.roots) {
+        let (constant_body, result) = chain(program, &root);
+        let key = shape(program, constant_body);
+        let constant = *lifted.entry(key).or_insert_with(|| {
+            let name = format!("{}.closed", program.name(program.function(id).name));
+            let constant = program.declare(&name, &[], result);
+            program.replace_bodies(vec![(constant, constant_body)]);
+            constant
+        });
+        constants.insert(root.expr, constant);
+    }
+    let mut edit = |program: &mut Program, _: &mut Scope, original: ExprId, expr: Expr| {
+        constants.get(&original).map_or(expr, |&constant| {
+            Expr::Call(constant, program.terms.hold_atoms(std::iter::empty()))
+        })
+    };
+    let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
+    Some(copy::body(program, body, locals, params, Some(&mut edit)))
 }
 
 /// What a local is: open, or closed, bound by the expression given, and
@@ -264,26 +274,26 @@ fn chain(program: &mut Program, root: &Root) -> (Body, TypeId) {
 }
 
 /// A body written out as numbers, alike where two bodies are copied alike.
-fn shape(program: &Program, body: Body) -> Vec<u64> {
+fn shape(program: &Program, body: Body) -> Vec<usize> {
     let mut out = Vec::new();
     for id in super::walk::within(program, body) {
         match program.expr(id) {
-            Expr::Atom(atom) => out.extend([0, atom.0.index() as u64]),
-            Expr::Static(value) => out.extend([1, u64::from(value.0)]),
+            Expr::Atom(atom) => out.extend([0, atom.0.index()]),
+            Expr::Static(value) => out.extend([1, value.index()]),
             Expr::Con(ctor, fields) => {
-                out.extend([2, u64::from(ctor.0)]);
-                out.extend(program.atoms(fields).iter().map(|a| a.0.index() as u64));
+                out.extend([2, ctor.index()]);
+                out.extend(program.atoms(fields).iter().map(|a| a.0.index()));
             }
             Expr::Call(callee, args) => {
-                out.extend([3, callee.index() as u64]);
-                out.extend(program.atoms(args).iter().map(|a| a.0.index() as u64));
+                out.extend([3, callee.index()]);
+                out.extend(program.atoms(args).iter().map(|a| a.0.index()));
             }
             Expr::Match(on, arms) => {
-                out.extend([4, on.0.index() as u64]);
-                out.extend(program.arms(arms).iter().map(|arm| u64::from(arm.ctor.0)));
+                out.extend([4, on.0.index()]);
+                out.extend(program.arms(arms).iter().map(|arm| arm.ctor.index()));
             }
         }
-        out.push(u64::MAX);
+        out.push(usize::MAX);
     }
     out
 }
