@@ -990,6 +990,31 @@ impl<H: Host> Machine<'_, H> {
                 let sequence = [Number::from(self.buffers.len()), Number::ZERO];
                 return self.bind(results, &sequence);
             }
+            Op::BufferMove { operands, .. } => {
+                let operands = self.ids(operands)?.to_vec();
+                let mut elements = self
+                    .elements((operands[0], operands[1], operands[2]))?
+                    .to_vec();
+                let counts = [3, 4, 5].map(|at| {
+                    self.value(operands[at])
+                        .ok()
+                        .and_then(|number| number.index())
+                });
+                let [Some(from), Some(count), Some(to)] = counts else {
+                    return Err(invalid("a move by more than a sequence holds"));
+                };
+                if to > from || from + count > elements.len() {
+                    return Err(invalid("a move past its sequence, or away from its front"));
+                }
+                // Front to back, as the machine moves them.
+                for at in 0..count {
+                    let moved = elements[from + at].clone();
+                    elements[to + at] = moved;
+                }
+                self.buffers.push(elements);
+                let sequence = [Number::from(self.buffers.len()), Number::ZERO];
+                return self.bind(results, &sequence);
+            }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = self.ids(operands)?.to_vec();
                 let [first, then] =

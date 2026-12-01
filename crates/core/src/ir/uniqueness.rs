@@ -340,7 +340,10 @@ impl<'a> Walk<'a> {
             Some(&Def::Result(at, 0))
                 if matches!(
                     self.ops[at].0,
-                    Op::BufferReplace { .. } | Op::BufferPush { .. } | Op::BufferAppend { .. }
+                    Op::BufferReplace { .. }
+                        | Op::BufferMove { .. }
+                        | Op::BufferPush { .. }
+                        | Op::BufferAppend { .. }
                 ) =>
             {
                 true

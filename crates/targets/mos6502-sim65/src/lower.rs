@@ -2756,6 +2756,7 @@ impl Lowering<'_> {
             | Op::BufferPush { .. }
             | Op::BufferAppend { .. }
             | Op::BufferReplace { .. }
+            | Op::BufferMove { .. }
             | Op::BufferPrepend { .. }
             | Op::BufferExtend { .. }
             | Op::BufferRoom { .. }

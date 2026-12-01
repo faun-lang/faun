@@ -220,6 +220,9 @@ impl Program {
             | Op::BufferReplace {
                 operands: fields, ..
             }
+            | Op::BufferMove {
+                operands: fields, ..
+            }
             | Op::BufferPrepend {
                 operands: fields, ..
             }

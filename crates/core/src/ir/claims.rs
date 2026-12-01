@@ -366,17 +366,13 @@ impl Placing<'_> {
         let source = self.source();
         let taken: Vec<ValueId> = match op {
             Op::Cell { fields, .. } => source.values(fields).to_vec(),
-            Op::BufferPush { operands, .. } | Op::BufferAppend { operands, .. } => {
-                let operands = source.values(operands);
-                std::iter::once(operands[0])
-                    .chain(operands[3..].iter().copied())
-                    .collect()
-            }
-            Op::BufferReplace { operands, .. } => {
-                let operands = source.values(operands);
-                std::iter::once(operands[0])
-                    .chain(operands[4..].iter().copied())
-                    .collect()
+            Op::BufferPush { operands, .. }
+            | Op::BufferAppend { operands, .. }
+            | Op::BufferReplace { operands, .. }
+            | Op::BufferMove { operands, .. } => {
+                let mut taken = Vec::new();
+                ownership::sequence_taken(&op, source.values(operands), &mut taken);
+                taken
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
