@@ -76,6 +76,7 @@ mod legalize;
 mod lower;
 mod merge_ifs;
 mod model;
+mod narrow;
 pub mod natural;
 mod optimize;
 mod ownership;
@@ -141,6 +142,8 @@ mod interpreter_tests;
 mod legalize_tests;
 #[cfg(test)]
 mod merge_ifs_tests;
+#[cfg(test)]
+mod narrow_tests;
 #[cfg(test)]
 mod natural_tests;
 #[cfg(test)]
