@@ -32,6 +32,9 @@
 (field_expression
   field: (identifier) @variable.other.member)
 
+(section_receiver
+  field: (identifier) @variable.other.member)
+
 (field
   name: (identifier) @variable.other.member)
 
@@ -90,6 +93,10 @@
 
 (call_expression
   function: (field_expression
+    field: (identifier) @function.method))
+
+(call_expression
+  function: (section_receiver
     field: (identifier) @function.method))
 
 (signature

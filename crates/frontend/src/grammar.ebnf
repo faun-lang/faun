@@ -94,8 +94,9 @@ field-types       = NAME ":" type [ "," [ field-types ] ]
    and is no operand: `1 + (if c then a else b)`. *)
 expr              = if-head "then" expr "else" expr
                   | plain ;
-plain             = operand ( shift operand [ comparisons [ combined ] ]
-                            | { arithmetic operand } [ comparisons ] [ combined ] ) ;
+plain             = operand after-operand ;
+after-operand     = shift operand [ comparisons [ combined ] ]
+                  | { arithmetic operand } [ comparisons ] [ combined ] ;
 if-head           = "if" expr ;
 combined          = and-tail [ or-tail ] | or-tail | xor-tail ;
 (* What `&`, `|` and `^` join: a shift only within a comparison. *)
@@ -120,7 +121,13 @@ postfix           = call
 call              = CALL_PAREN [ arguments ] ")" ;
 arguments         = argument [ "," [ arguments ] ] ;
 argument          = "|" operands "|" expr
+                  | section
                   | expr ;
+(* `.cost >= 4`, a lambda of one parameter it does not write, `|x| x.cost
+   >= 4`: its first member is read from that parameter, and it goes as far
+   as the argument. The lexer reads a `.` spaced before it as one only
+   after a call's `(` or a `,`. *)
+section           = "." ( NAME | EFFECT | TYPE ) { postfix } after-operand ;
 operands          = operand [ "," [ operands ] ] ;
 
 primary           = TYPE

@@ -265,6 +265,9 @@ impl Parser<'_> {
             )
             .help("compare the whole value with a guard: `n if n == limit then …`");
         }
+        if let Some(misplaced) = self.misplaced_section(token) {
+            return misplaced;
+        }
         let message = match token.kind {
             Kind::Error if token.start == token.end => "unterminated string literal".to_owned(),
             Kind::Error => format!("invalid token `{text}`"),
@@ -276,6 +279,46 @@ impl Parser<'_> {
             kind => self.unexpected(kind, text),
         };
         SyntaxError::new(token.span(), message)
+    }
+
+    /// A dot spaced before and touching a name after, with no operand
+    /// before it to read from: a section where none may stand, alone or a
+    /// second in one argument. `x .y` is a member spaced, told otherwise.
+    fn misplaced_section(&self, token: Token) -> Option<SyntaxError> {
+        let text = token.text(self.source);
+        let next = self.tokens.get(self.at + 1);
+        let operand_before = self
+            .at
+            .checked_sub(1)
+            .is_some_and(|before| self.tokens[before].kind.ends_line());
+        if token.kind == Kind::Detached
+            && text == "."
+            && !operand_before
+            && let Some(next) = next.filter(|next| next.start == token.end && is_name(next.kind))
+        {
+            let called = self
+                .tokens
+                .get(self.at + 2)
+                .is_some_and(|after| after.kind == Kind::CallParen);
+            let member = next.text(self.source);
+            let read = if called {
+                format!("{member}(…)")
+            } else {
+                member.to_owned()
+            };
+            return Some(
+                SyntaxError::new(
+                    token.span().through(next.span()),
+                    format!(
+                        "a section, `.{member}`, begins a call's argument and stands nowhere else"
+                    ),
+                )
+                .help(format!(
+                    "where the value stands alone or is used again, write a lambda: `|x| x.{read}`"
+                )),
+            );
+        }
+        None
     }
 
     /// What was looked for where `kind`, spelled `text`, stands instead, or
@@ -1100,7 +1143,13 @@ impl Parser<'_> {
     }
 
     fn binary(&mut self, looser: u8) -> Parsed<Expr> {
-        let mut left = self.operand()?;
+        let left = self.operand()?;
+        self.binary_from(left, looser)
+    }
+
+    /// The operators binding looser than nothing tighter than `looser`
+    /// after `left`, an operand already read.
+    fn binary_from(&mut self, mut left: Expr, looser: u8) -> Parsed<Expr> {
         loop {
             if self.peek() == Kind::KwIs && IS > looser {
                 left = self.is(left)?;
@@ -1214,7 +1263,16 @@ impl Parser<'_> {
             }
             Kind::EqEq => self.equal(),
             _ => {
-                let mut value = self.primary()?;
+                let value = self.primary()?;
+                self.postfix(value)
+            }
+        }
+    }
+
+    /// `value`'s postfixes: calls, `?` and members.
+    fn postfix(&mut self, mut value: Expr) -> Parsed<Expr> {
+        {
+            {
                 loop {
                     value = match self.peek() {
                         Kind::CallParen => {
@@ -1281,18 +1339,43 @@ impl Parser<'_> {
         self.bump();
         let (arguments, _) = self.separated(
             false,
-            |kind| kind == Kind::Bar || begins_expr(kind),
+            |kind| matches!(kind, Kind::Bar | Kind::Dot) || begins_expr(kind),
             "an expression",
-            |parser| {
-                if parser.peek() == Kind::Bar {
-                    parser.lambda()
-                } else {
-                    parser.expr()
-                }
+            |parser| match parser.peek() {
+                Kind::Bar => parser.lambda(),
+                Kind::Dot => parser.section(),
+                _ => parser.expr(),
             },
         )?;
         let close = self.expect(Kind::RParen, "`)`")?;
         Ok((arguments, close.span()))
+    }
+
+    /// `.name…`, a section: a lambda of one parameter it does not write,
+    /// the receiver the argument goes on from. `.cost >= 4` is
+    /// `|it| it.cost >= 4`, as far as the argument goes. The parameter is
+    /// named by the dot itself, which no name written can be.
+    fn section(&mut self) -> Parsed<Expr> {
+        let dot = self.tokens[self.at];
+        if matches!(self.tokens[self.at + 1].kind, Kind::Number | Kind::Decimal) {
+            return Err(SyntaxError::new(
+                dot.span().through(self.tokens[self.at + 1].span()),
+                "a section names a field or a method: a tuple is taken apart by a \
+                 pattern, `|(first, _)| first`",
+            ));
+        }
+        let parameter = Name(dot.span());
+        let receiver = Expr {
+            span: dot.span(),
+            kind: ExprKind::Name(parameter),
+        };
+        let member = self.member(receiver)?;
+        let value = self.postfix(member)?;
+        let body = self.binary_from(value, 0)?;
+        Ok(Expr {
+            span: dot.span().through(body.span),
+            kind: ExprKind::Lambda(vec![crate::ast::Pattern::Bind(parameter)], Box::new(body)),
+        })
     }
 
     /// `|x, Some(y)| body`: its parameters are operands, being no `or`,

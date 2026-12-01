@@ -293,6 +293,46 @@ f(x) if x > 0 -> (
           (identifier))))))
 
 ========================================
+Sections
+========================================
+
+f(gear) -> gear.filter(.damage >= 4).map(.cost, .items.all(.ok()))
+
+---
+
+(source_file
+  (clause
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)))
+    (call_expression
+      (field_expression
+        (call_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (arguments
+            (binary_expression
+              (section_receiver
+                (identifier))
+              (number))))
+        (identifier))
+      (arguments
+        (section_receiver
+          (identifier))
+        (call_expression
+          (field_expression
+            (section_receiver
+              (identifier))
+            (identifier))
+          (arguments
+            (call_expression
+              (section_receiver
+                (identifier))
+              (arguments))))))))
+
+========================================
 Patterns
 ========================================
 

@@ -1,0 +1,6 @@
+# A section is a lambda, and a lambda is pure.
+
+shout! : Str -> {}
+shout!(text) -> {}
+
+expect ["a"].map(.shout!()) == [{}]

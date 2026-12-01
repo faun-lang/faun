@@ -68,6 +68,10 @@
         "named": true
       },
       {
+        "type": "section_receiver",
+        "named": true
+      },
+      {
         "type": "string",
         "named": true
       },
@@ -428,6 +432,10 @@
           },
           {
             "type": "record",
+            "named": true
+          },
+          {
+            "type": "section_receiver",
             "named": true
           },
           {
@@ -803,6 +811,10 @@
             "named": true
           },
           {
+            "type": "section_receiver",
+            "named": true
+          },
+          {
             "type": "string",
             "named": true
           },
@@ -1165,6 +1177,10 @@
             "named": true
           },
           {
+            "type": "section_receiver",
+            "named": true
+          },
+          {
             "type": "string",
             "named": true
           },
@@ -1286,6 +1302,10 @@
         },
         {
           "type": "record",
+          "named": true
+        },
+        {
+          "type": "section_receiver",
           "named": true
         },
         {
@@ -1563,6 +1583,34 @@
     }
   },
   {
+    "type": "section_receiver",
+    "named": true,
+    "fields": {
+      "field": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "effect_identifier",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "signature",
     "named": true,
     "fields": {
@@ -1735,6 +1783,10 @@
         },
         {
           "type": "record",
+          "named": true
+        },
+        {
+          "type": "section_receiver",
           "named": true
         },
         {
@@ -1918,6 +1970,10 @@
           },
           {
             "type": "record",
+            "named": true
+          },
+          {
+            "type": "section_receiver",
             "named": true
           },
           {
