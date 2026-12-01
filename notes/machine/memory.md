@@ -82,6 +82,18 @@ program says `stack overflow` on standard error and exits with status 3.
 A 6502 program without recursion whose calls could go that deep is refused
 when it is built.
 
+On x86-64 and wasm32, a freed block of one of 32 small sizes, up to 35
+words, goes on a list for its size rather than back to the search, and
+the next request of that size takes it from there. A search walks every
+live block between where it starts and the first free one large enough,
+and a program that frees and allocates as it goes, as a server answering
+requests does, asked for the same few sizes over and over: the search was
+a fifth of the time an HTTP server took for each request. A listed block
+holds a count the search reads as held, so the search never takes it. Before the heap would grow, every list is
+given back to the search, which joins the blocks with those around them,
+so the lists never make the heap larger. A 16-bit target has none: it
+runs short of room before time, and the lists are code.
+
 ## Writing in place
 
 A buffer whose count is one is held by nothing else, so the sequence may be
