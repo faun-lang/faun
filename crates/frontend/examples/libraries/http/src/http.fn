@@ -18,10 +18,14 @@ package {}
 
 import std.host {Host, Address, TcpListener, TcpStream, Poller, Source.*, Event.*, BindError, PollError}
 
-export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, serve!}
+export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, serve!, bytes, text, html, json, not_found, redirect, with_header}
 
-# A request: `GET /index.html`, its headers by lowercase name, its body.
-Request = {method: Method, target: Str, version: Str, headers: List((Str, Str)), body: List(U8)}
+# A request: `GET /users/42?tab=posts`, its headers by lowercase name and
+# its body. `target` is as it came; `path` is the target before any `?`,
+# `segments` its parts between `/`s and `query` the pairs after the `?`,
+# each percent-decoded, so a route matches `{method: Get, segments: ["users",
+# id], *}`.
+Request = {method: Method, target: Str, path: Str, segments: List(Str), query: List((Str, Str)), version: Str, headers: List((Str, Str)), body: List(U8)}
 
 # What a request asks: the methods HTTP defines (RFC 9110, and `PATCH`
 # from RFC 5789), and any other a server may still be asked, as WebDAV's
@@ -48,6 +52,32 @@ method_named(name) -> Other(name)
 # A response: its status, its headers, its body. `Content-Length` and
 # `Connection` are written by `encode`.
 Response = {status: Nat, headers: List((Str, Str)), body: List(U8)}
+
+# A response of `body`, as `kind`.
+bytes : (Nat, Str, List(U8)) -> Response
+bytes(status, kind, body) -> {status, headers: [("Content-Type", kind)], body}
+
+# A response of plain text, of HTML, and of JSON.
+text : (Nat, Str) -> Response
+text(status, body) -> bytes(status, "text/plain; charset=utf-8", body.to_utf8())
+
+html : (Nat, Str) -> Response
+html(status, body) -> bytes(status, "text/html; charset=utf-8", body.to_utf8())
+
+json : (Nat, Str) -> Response
+json(status, body) -> bytes(status, "application/json", body.to_utf8())
+
+# Nothing at this path: `404 Not Found`.
+not_found : Response
+not_found = text(404, "not found\n")
+
+# Look elsewhere: `303 See Other`, to `location`.
+redirect : Str -> Response
+redirect(location) -> {status: 303, headers: [("Location", location)], body: []}
+
+# `response` with one more header.
+with_header : (Response, Str, Str) -> Response
+with_header(response, name, value) -> {status: response.status, headers: response.headers.append((name, value)), body: response.body}
 
 # What parsing what has arrived answers: a whole request and the bytes
 # after it, which begin the next; or that more must come first; or that
@@ -89,8 +119,8 @@ index_of(bytes, byte, from, end) if bytes.get(from) == Ok(byte) -> from
 index_of(bytes, byte, from, end) -> index_of(bytes, byte, from + 1, end)
 
 # The text of the bytes from `from` to `to`.
-text : (List(U8), Nat, Nat) -> Result(Str, [InvalidUtf8])
-text(bytes, from, to) -> Str.from_utf8(bytes.drop(from).take(to - from))
+text_between : (List(U8), Nat, Nat) -> Result(Str, [InvalidUtf8])
+text_between(bytes, from, to) -> Str.from_utf8(bytes.drop(from).take(to - from))
 
 # The request line, `METHOD TARGET HTTP/1.x`, ending at `line`, then the
 # headers after it, to the head's end at `at`.
@@ -98,18 +128,20 @@ request_line : (List(U8), Nat, Nat) -> Parsed
 request_line(bytes, at, line) -> (
   space = index_of(bytes, 32, 0, line)
   second = index_of(bytes, 32, space + 1, line)
-  parts = (text(bytes, 0, space), text(bytes, space + 1, second), text(bytes, second + 1, line))
+  parts = (text_between(bytes, 0, space), text_between(bytes, space + 1, second), text_between(bytes, second + 1, line))
   started(bytes, at, line, second < line, parts)
 )
 
 started : (List(U8), Nat, Nat, Bool, (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8]))) -> Parsed
-started(bytes, at, line, True, (Ok(method), Ok(target), Ok(version))) if version.starts_with("HTTP/1.") & !method.is_empty() ->
-  headed(bytes, at, line + 2, {method: method_named(method), target, version, headers: [], body: []})
+started(bytes, at, line, True, (Ok(method), Ok(target), Ok(version))) if version.starts_with("HTTP/1.") & !method.is_empty() -> (
+  (path, segments, query) = located(target)
+  headed(bytes, at, line + 2, {method: method_named(method), target, path, segments, query, version, headers: [], body: []})
+)
 started(_, _, _, _, _) -> Malformed
 
 # The headers from `from`, each `name: value` on its own line, to `at`.
 headed : (List(U8), Nat, Nat, Request) -> Parsed
-headed(bytes, at, from, request) if from >= at -> with_body(bytes.drop(at + 4), {method: request.method, target: request.target, version: request.version, headers: request.headers.reverse(), body: []})
+headed(bytes, at, from, request) if from >= at -> with_body(bytes.drop(at + 4), with_headers(request, request.headers.reverse()))
 headed(bytes, at, from, request) -> (
   end = line_from(bytes, from, at)
   colon = index_of(bytes, 58, from, end)
@@ -118,7 +150,7 @@ headed(bytes, at, from, request) -> (
 )
 
 header_added : (List(U8), Nat, Nat, Request, Result((Str, Str), [Malformed])) -> Parsed
-header_added(bytes, at, next, request, Ok(header)) -> headed(bytes, at, next, {method: request.method, target: request.target, version: request.version, headers: request.headers.prepend(header), body: []})
+header_added(bytes, at, next, request, Ok(header)) -> headed(bytes, at, next, with_headers(request, request.headers.prepend(header)))
 header_added(_, _, _, _, Err(_)) -> Malformed
 
 # A header's lowercase name, before `colon`, and its value after it,
@@ -128,7 +160,7 @@ header_at(bytes, from, colon, end) if colon == from | colon >= end -> Err(Malfor
 header_at(bytes, from, colon, end) -> (
   first = past_spaces(bytes, colon + 1, end)
   last = before_spaces(bytes, first, end)
-  pair(Str.from_utf8(lowered(bytes.drop(from).take(colon - from))), text(bytes, first, last))
+  pair(Str.from_utf8(lowered(bytes.drop(from).take(colon - from))), text_between(bytes, first, last))
 )
 
 pair : (Result(Str, [InvalidUtf8]), Result(Str, [InvalidUtf8])) -> Result((Str, Str), [Malformed])
@@ -152,6 +184,60 @@ lowered(name) -> name
 lowercase : Str -> Str
 lowercase(word) -> Str.from_utf8(lowered(word.to_utf8())).ok_or(word)
 
+# `request` with `headers`.
+with_headers : (Request, List((Str, Str))) -> Request
+with_headers(request, headers) -> {method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers, body: []}
+
+# A target's path, its segments and its query, each percent-decoded.
+located : Str -> (Str, List(Str), List((Str, Str)))
+located(target) -> (
+  (path, query) = split_once(target, "?")
+  (decoded(path, False), path.split("/").filter(|part| !part.is_empty()).map(|part| decoded(part, False)), pairs(query))
+)
+
+# `text` before and after the first `separator`; all of it and nothing
+# where there is none.
+split_once : (Str, Str) -> (Str, Str)
+split_once(text, separator) -> pair_of(text.split(separator))
+
+pair_of : List(Str) -> (Str, Str)
+pair_of([]) -> ("", "")
+pair_of([only]) -> (only, "")
+pair_of([first, *rest]) -> (first, rest.join("?"))
+
+# A query's `name=value` pairs, `+` a space in each.
+pairs : Str -> List((Str, Str))
+pairs("") -> []
+pairs(query) -> query.split("&").filter(|part| !part.is_empty()).map(|part| query_pair(part.split("=")))
+
+query_pair : List(Str) -> (Str, Str)
+query_pair([]) -> ("", "")
+query_pair([only]) -> (decoded(only, True), "")
+query_pair([name, *rest]) -> (decoded(name, True), decoded(rest.join("="), True))
+
+# `text` with each `%XX` the byte it names, and in a query each `+` a space;
+# a `%` not followed by two hexadecimal digits is kept as it is, and bytes
+# that are not UTF-8 leave the text as it came.
+decoded : (Str, Bool) -> Str
+decoded(text, query) if !text.to_utf8().any(|byte| byte == 37 | (query & byte == 43)) -> text
+decoded(text, query) -> Str.from_utf8(unescaped(text.to_utf8(), 0, query, [])).ok_or(text)
+
+unescaped : (List(U8), Nat, Bool, List(U8)) -> List(U8)
+unescaped(bytes, at, _, out) if at >= bytes.len() -> out
+unescaped(bytes, at, query, out) if bytes.get(at) == Ok(43) & query -> unescaped(bytes, at + 1, query, out.append(32))
+unescaped(bytes, at, query, out) if bytes.get(at) == Ok(37) -> escaped(bytes, at, query, out, (hex(bytes.get(at + 1)), hex(bytes.get(at + 2))))
+unescaped(bytes, at, query, out) -> unescaped(bytes, at + 1, query, out.append(bytes.get(at).ok_or(0)))
+
+escaped : (List(U8), Nat, Bool, List(U8), (Result(Nat, [Bad]), Result(Nat, [Bad]))) -> List(U8)
+escaped(bytes, at, query, out, (Ok(high), Ok(low))) -> unescaped(bytes, at + 3, query, out.append(U8.of_nat(high * 16 + low)))
+escaped(bytes, at, query, out, _) -> unescaped(bytes, at + 1, query, out.append(37))
+
+hex : Result(U8, [OutOfBounds]) -> Result(Nat, [Bad])
+hex(Ok(byte)) if byte >= 48 & byte <= 57 -> Ok(byte.to_nat() - 48)
+hex(Ok(byte)) if byte >= 97 & byte <= 102 -> Ok(byte.to_nat() - 87)
+hex(Ok(byte)) if byte >= 65 & byte <= 70 -> Ok(byte.to_nat() - 55)
+hex(_) -> Err(Bad)
+
 # The body its `Content-Length` says, once that much has come.
 with_body : (List(U8), Request) -> Parsed
 with_body(rest, request) -> sized(rest, request, header(request, "content-length").and_then(|text| Nat.from_str(text).map_err(|_| Missing)), header(request, "transfer-encoding"))
@@ -159,7 +245,7 @@ with_body(rest, request) -> sized(rest, request, header(request, "content-length
 sized : (List(U8), Request, Result(Nat, [Missing]), Result(Str, [Missing])) -> Parsed
 sized(_, _, _, Ok(_)) -> Malformed
 sized(rest, request, Err(_), _) -> Complete(request, rest)
-sized(rest, request, Ok(length), _) if rest.len() >= length -> Complete({method: request.method, target: request.target, version: request.version, headers: request.headers, body: rest.take(length)}, rest.drop(length))
+sized(rest, request, Ok(length), _) if rest.len() >= length -> Complete({method: request.method, target: request.target, path: request.path, segments: request.segments, query: request.query, version: request.version, headers: request.headers, body: rest.take(length)}, rest.drop(length))
 sized(_, _, Ok(_), _) -> Incomplete
 
 # The value of the first header named `name`, in lowercase.
@@ -214,6 +300,7 @@ reason(200) -> "OK"
 reason(201) -> "Created"
 reason(204) -> "No Content"
 reason(301) -> "Moved Permanently"
+reason(303) -> "See Other"
 reason(304) -> "Not Modified"
 reason(400) -> "Bad Request"
 reason(404) -> "Not Found"
@@ -223,21 +310,21 @@ reason(_) -> "Unknown"
 
 expect (
   parsed = parse("GET /a HTTP/1.1\r\nHost: x\r\nX-Two: b:c\r\n\r\nGET".to_utf8())
-  parsed == Complete({method: Get, target: "/a", version: "HTTP/1.1", headers: [("host", "x"), ("x-two", "b:c")], body: []}, "GET".to_utf8())
+  parsed == Complete({method: Get, target: "/a", path: "/a", segments: ["a"], query: [], version: "HTTP/1.1", headers: [("host", "x"), ("x-two", "b:c")], body: []}, "GET".to_utf8())
 )
 expect parse("GET /a HTTP/1.1\r\nHost: x\r\n".to_utf8()) == Incomplete
 expect parse("nonsense\r\n\r\n".to_utf8()) == Malformed
 expect (
   parsed = parse("PROPFIND /d HTTP/1.1\r\n\r\n".to_utf8())
-  parsed == Complete({method: Other("PROPFIND"), target: "/d", version: "HTTP/1.1", headers: [], body: []}, [])
+  parsed == Complete({method: Other("PROPFIND"), target: "/d", path: "/d", segments: ["d"], query: [], version: "HTTP/1.1", headers: [], body: []}, [])
 )
 expect (
   parsed = parse("POST /p HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcde".to_utf8())
-  parsed == Complete({method: Post, target: "/p", version: "HTTP/1.1", headers: [("content-length", "3")], body: "abc".to_utf8()}, "de".to_utf8())
+  parsed == Complete({method: Post, target: "/p", path: "/p", segments: ["p"], query: [], version: "HTTP/1.1", headers: [("content-length", "3")], body: "abc".to_utf8()}, "de".to_utf8())
 )
 expect parse("POST /p HTTP/1.1\r\nContent-Length: 3\r\n\r\nab".to_utf8()) == Incomplete
 expect (
-  request = {method: Get, target: "/", version: "HTTP/1.0", headers: [], body: []}
+  request = {method: Get, target: "/", path: "/", segments: [], query: [], version: "HTTP/1.0", headers: [], body: []}
   !keeps_alive(request)
 )
 expect encode({status: 200, headers: [("Content-Type", "text/plain")], body: "hi".to_utf8()}, True) == "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nhi".to_utf8()
@@ -259,20 +346,23 @@ idle = Duration.of_secs(10)
 Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8))]
 
 # Serve HTTP on `address` until the program is stopped: each request is
-# answered by `respond`, handed the state the previous one left. What it
+# answered by `route!`, handed the state the previous one left. `route!` may
+# be pure, or an effect that reads a file or writes a log line for each
+# request, with what it needs to do so held in the state, as a `Files` is;
+# every connection waits while it runs, so anything slow belongs elsewhere. What it
 # answers is a status the program may finish with, since only a failure to
 # listen ends it.
 serve! : (Host, Address, app, (app, Request) -> (app, Response)) -> U8
-serve!(host, address, app, respond) -> (
+serve!(host, address, app, route!) -> (
   bound = host.listen.bind!(address)
   polling = host.open_poller!()
-  started!(host, (bound, polling), app, respond)
+  started!(host, (bound, polling), app, route!)
 )
 
 started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), PollError)), app, (app, Request) -> (app, Response)) -> U8
-started!(_, (Ok(listener), Ok(poller)), app, respond) -> (
+started!(_, (Ok(listener), Ok(poller)), app, route!) -> (
   watching = poller.add!(Accept(listener, Listening))
-  looped = loop!(Running(watching, app), respond)
+  looped = loop!(Running(watching, app), route!)
   looped
 )
 started!(host, (Ok(listener), Err(error)), _, _) -> (
@@ -297,10 +387,10 @@ Turn(app) : [Running(Poller(Step), app), Stopped(U8)]
 
 loop! : (Turn(app), (app, Request) -> (app, Response)) -> U8
 loop!(Stopped(status), _) -> status
-loop!(Running(poller, app), respond) -> (
+loop!(Running(poller, app), route!) -> (
   event = poller.wait!()
-  next = handled!(event, app, respond)
-  loop!(next, respond)
+  next = handled!(event, app, route!)
+  loop!(next, route!)
 )
 
 handled! : ([Fired(Poller(Step), Event(Step)), Empty(Poller(Step))], app, (app, Request) -> (app, Response)) -> Turn(app)
@@ -308,46 +398,46 @@ handled!(Empty(poller), _, _) -> (
   closed = poller.close!()
   Stopped(0)
 )
-handled!(Fired(poller, Accepted(listener, Ok(stream), _)), app, respond) -> (
+handled!(Fired(poller, Accepted(listener, Ok(stream), _)), app, route!) -> (
   again = poller.add!(Accept(listener, Listening))
   reading = again.add!(Receive(stream, read_size, idle, Reading([])))
   Running(reading, app)
 )
-handled!(Fired(poller, Accepted(listener, Err(_), _)), app, respond) -> (
+handled!(Fired(poller, Accepted(listener, Err(_), _)), app, route!) -> (
   again = poller.add!(Accept(listener, Listening))
   Running(again, app)
 )
-handled!(Fired(poller, Received(stream, Ok(Data(bytes)), Reading(before))), app, respond) ->
-  answer!(poller, stream, before.concat(bytes), app, respond)
-handled!(Fired(poller, Sent(stream, Ok(went), Writing(bytes, alive, after))), app, respond) ->
-  wrote!(poller, stream, (bytes.drop(went), alive, after), app, respond)
-handled!(Fired(poller, Received(stream, _, _)), app, respond) -> dropped!(poller, stream, app, respond)
-handled!(Fired(poller, Sent(stream, _, _)), app, respond) -> dropped!(poller, stream, app, respond)
-handled!(Fired(poller, Timer(_)), app, respond) -> Running(poller, app)
+handled!(Fired(poller, Received(stream, Ok(Data(bytes)), Reading(before))), app, route!) ->
+  answer!(poller, stream, before.concat(bytes), app, route!)
+handled!(Fired(poller, Sent(stream, Ok(went), Writing(bytes, alive, after))), app, route!) ->
+  wrote!(poller, stream, (bytes.drop(went), alive, after), app, route!)
+handled!(Fired(poller, Received(stream, _, _)), app, route!) -> dropped!(poller, stream, app, route!)
+handled!(Fired(poller, Sent(stream, _, _)), app, route!) -> dropped!(poller, stream, app, route!)
+handled!(Fired(poller, Timer(_)), app, route!) -> Running(poller, app)
 
 # Done with a connection: it closed, failed, or said nothing in time.
 dropped! : (Poller(Step), TcpStream, app, (app, Request) -> (app, Response)) -> Turn(app)
-dropped!(poller, stream, app, respond) -> (
+dropped!(poller, stream, app, route!) -> (
   closed = stream.close!()
   Running(poller, app)
 )
 
 # Answer the request `bytes` begin with, once all of it has come.
 answer! : (Poller(Step), TcpStream, List(U8), app, (app, Request) -> (app, Response)) -> Turn(app)
-answer!(poller, stream, bytes, app, respond) -> responded!(poller, stream, parse(bytes), (bytes, app), respond)
+answer!(poller, stream, bytes, app, route!) -> responded!(poller, stream, parse(bytes), (bytes, app), route!)
 
 responded! : (Poller(Step), TcpStream, Parsed, (List(U8), app), (app, Request) -> (app, Response)) -> Turn(app)
-responded!(poller, stream, Incomplete, (bytes, app), respond) -> (
+responded!(poller, stream, Incomplete, (bytes, app), route!) -> (
   reading = poller.add!(Receive(stream, read_size, idle, Reading(bytes)))
   Running(reading, app)
 )
-responded!(poller, stream, Malformed, (_, app), respond) -> (
+responded!(poller, stream, Malformed, (_, app), route!) -> (
   refused = encode({status: 400, headers: [], body: "bad request\n".to_utf8()}, False)
   writing = poller.add!(Send(stream, refused, idle, Writing(refused, False, [])))
   Running(writing, app)
 )
-responded!(poller, stream, Complete(request, after), (_, app), respond) -> (
-  (next, response) = respond(app, request)
+responded!(poller, stream, Complete(request, after), (_, app), route!) -> (
+  (next, response) = route!(app, request)
   alive = keeps_alive(request)
   bytes = encode(response, alive)
   writing = poller.add!(Send(stream, bytes, idle, Writing(bytes, alive, kept(after))))
@@ -357,9 +447,9 @@ responded!(poller, stream, Complete(request, after), (_, app), respond) -> (
 # What is left to write after a send: more of it, or the next request on
 # a connection kept open, or nothing and the connection closed.
 wrote! : (Poller(Step), TcpStream, (List(U8), Bool, List(U8)), app, (app, Request) -> (app, Response)) -> Turn(app)
-wrote!(poller, stream, ([], True, after), app, respond) -> answer!(poller, stream, after, app, respond)
-wrote!(poller, stream, ([], False, _), app, respond) -> dropped!(poller, stream, app, respond)
-wrote!(poller, stream, (rest, alive, after), app, respond) -> (
+wrote!(poller, stream, ([], True, after), app, route!) -> answer!(poller, stream, after, app, route!)
+wrote!(poller, stream, ([], False, _), app, route!) -> dropped!(poller, stream, app, route!)
+wrote!(poller, stream, (rest, alive, after), app, route!) -> (
   writing = poller.add!(Send(stream, rest, idle, Writing(rest, alive, after)))
   Running(writing, app)
 )
@@ -371,3 +461,8 @@ wrote!(poller, stream, (rest, alive, after), app, respond) -> (
 kept : List(U8) -> List(U8)
 kept([]) -> []
 kept(bytes) -> bytes
+
+expect located("/users/42%20x/?tab=posts&q=a+b%21&flag") == ("/users/42 x/", ["users", "42 x"], [("tab", "posts"), ("q", "a b!"), ("flag", "")])
+expect located("/") == ("/", [], [])
+expect decoded("100%", False) == "100%"
+expect text(200, "hi") == {status: 200, headers: [("Content-Type", "text/plain; charset=utf-8")], body: "hi".to_utf8()}
