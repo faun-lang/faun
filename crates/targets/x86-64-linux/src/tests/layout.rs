@@ -19,6 +19,7 @@ fn checked_native_compilation_rejects_foreign_runtime_layouts() {
             inline_small: true,
             inline_counts: false,
             join_routines: false,
+            digit_runs: false,
         },
     )
     .unwrap();
@@ -38,6 +39,7 @@ fn checked_native_compilation_rejects_foreign_runtime_layouts() {
             inline_small: true,
             inline_counts: false,
             join_routines: false,
+            digit_runs: false,
         },
     )
     .unwrap();

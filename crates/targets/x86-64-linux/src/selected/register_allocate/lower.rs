@@ -10,6 +10,7 @@ use crate::machine::{
 };
 use crate::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place};
 use crate::selected::{BlockId, Immediate, InstId, Opcode, Selected, Terminator, VReg};
+use barb::index::Range;
 use faun_core::ir::{DataId, Offset, Width};
 use faun_core::targets::Favour;
 use faun_regalloc::FunctionId;
@@ -91,6 +92,42 @@ const STDERR: u64 = 2;
 const PROT_READ_WRITE: u64 = 0x3;
 const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
+
+/// The registers of a cycle of moves among general registers that `moves`
+/// starts with, broken through [`COPY_SCRATCH`]: the first saved there,
+/// each then written from the next, and the last from what was saved.
+/// Swapping each with the next turns them round in one instruction a
+/// register where moving took one more, and two more for the save.
+fn exchanged_cycle(moves: &[CopyMove]) -> Option<Vec<Reg>> {
+    let register = |place| match place {
+        Place::Register(reg) if !reg.is_xmm() && reg != COPY_SCRATCH => Some(reg),
+        _ => None,
+    };
+    let source = |movement: &CopyMove| {
+        let CopySource::Place(place) = movement.source();
+        place
+    };
+    let first = moves.first()?;
+    if first.destination() != Place::Register(COPY_SCRATCH) {
+        return None;
+    }
+    let mut cycle = vec![register(source(first))?];
+    for movement in &moves[1..] {
+        let last = *cycle.last()?;
+        if movement.destination() != Place::Register(last) {
+            return None;
+        }
+        if source(movement) == Place::Register(COPY_SCRATCH) {
+            return (cycle.len() > 1).then_some(cycle);
+        }
+        let next = register(source(movement))?;
+        if cycle.contains(&next) {
+            return None;
+        }
+        cycle.push(next);
+    }
+    None
+}
 /// What a function keeps for whatever called it: a call leaves these alone.
 pub(crate) const CALLEE_SAVED: [Reg; 5] = [Reg::R12, Reg::R13, Reg::R14, Reg::R15, Reg::Rbp];
 
@@ -184,16 +221,36 @@ impl Uses {
                 uses.definitions[result.index()].get_or_insert_with(|| InstId::at(at));
             }
         }
+        // Only what a block still holds counts: selection rewrites an
+        // instruction's or an edge's operands by appending new ones, and
+        // the old ones it leaves behind read nothing any more. Counted, a
+        // number with one reader would look shared and a condition only a
+        // branch tests would be written out as well.
+        let mut read = |range: Range| {
+            for &operand in &selected.operands[range.range()] {
+                uses.operands[operand.index()] += 1;
+            }
+        };
         for (id, block) in selected.blocks.iter_enumerated() {
             for &instruction in &selected.order[block.instructions.range()] {
                 uses.blocks[instruction.index()].get_or_insert(id);
+                read(selected.instructions[instruction].operands);
             }
-            if let Terminator::Branch { condition, .. } = block.terminator {
-                uses.branches[condition.index()] += 1;
+            match block.terminator {
+                Terminator::Jump { args, .. } => read(args),
+                Terminator::Branch {
+                    condition,
+                    then_args,
+                    else_args,
+                    ..
+                } => {
+                    uses.branches[condition.index()] += 1;
+                    read(then_args);
+                    read(else_args);
+                }
+                Terminator::Return { values, .. } => read(values),
+                Terminator::Halt => {}
             }
-        }
-        for &operand in &selected.operands {
-            uses.operands[operand.index()] += 1;
         }
         uses
     }
@@ -817,38 +874,58 @@ impl<'a> Lowering<'a> {
         }) && self.uses.operands[value.index()] == 1
     }
 
+    /// Whether `value` is a number written for this one reader alone, and
+    /// worth taking into its instruction, taken back from just before the
+    /// reader: where few other readers in its block ask for the same number,
+    /// which a register holding it would otherwise answer for less.
     fn is_unique_constant(&self, value: VReg) -> bool {
         let Some(definition_id) = self.uses.definitions[value.index()] else {
             return false;
         };
-        let definition = self.selected.instructions[definition_id];
-        let Immediate::Integer(integer) = definition.immediate else {
+        let Immediate::Integer(integer) = self.selected.instructions[definition_id].immediate
+        else {
             return false;
         };
+        if self.uses.operands[value.index()] != 1 {
+            return false;
+        }
         let Some(block) = self.uses.blocks[definition_id.index()] else {
             return false;
         };
         let block = self.selected.blocks[block];
-        self.selected.order[block.instructions.range()]
+        let asked = self.selected.order[block.instructions.range()]
             .iter()
             .filter(|&&instruction| {
                 let instruction = self.selected.instructions[instruction];
                 instruction.opcode == Opcode::Constant
                     && instruction.immediate == Immediate::Integer(integer)
             })
-            .count()
-            == 1
-            && self.uses.operands[value.index()] == 1
+            .count();
+        // A byte taken in costs one byte more than a register read, and
+        // writing the register costs three: three readers or fewer take it.
+        let most = if i8::try_from(integer.cast_signed()).is_ok() {
+            3
+        } else {
+            1
+        };
+        asked <= most
     }
 
     fn compare(
         &mut self,
         op: Opcode,
-        left: Reg,
+        (left_value, left): (VReg, Reg),
         right: VReg,
         right_reg: Reg,
         bits: u16,
     ) -> Condition {
+        if op == Opcode::Below
+            && self.is_only_nought(left_value)
+            && self.asm.fold_nought_below(left, right_reg, bits)
+        {
+            self.forget(left);
+            return Condition::NotEqual;
+        }
         let unique = self.is_unique_constant(right);
         if unique && op == Opcode::Below && self.asm.fold_below_sign_bit(left, right_reg, bits) {
             self.forget(right_reg);
@@ -860,6 +937,11 @@ impl<'a> Lowering<'a> {
                 .fold_alu_immediate(Alu::Compare, left, right_reg, bits)
         {
             self.forget(right_reg);
+            // Equal to nought is a test, which the step that wrote the
+            // register may already have answered.
+            if op == Opcode::Equal {
+                self.asm.drop_nought_test(left, bits);
+            }
         } else {
             self.asm.alu(Alu::Compare, left, right_reg, bits);
         }
@@ -1147,7 +1229,19 @@ impl<'a> Lowering<'a> {
     /// The moves, each written: the allocation keeps only the moves into
     /// memory that write something a slot does not already hold.
     fn emit_moves_keeping(&mut self, moves: &[CopyMove], owner: FunctionId) {
-        for movement in moves {
+        let mut at = 0;
+        while at < moves.len() {
+            if let Some(swapped) = exchanged_cycle(&moves[at..]) {
+                for pair in swapped.windows(2) {
+                    self.asm.exchange(pair[0], pair[1]);
+                    self.known.swap(pair[0].index(), pair[1].index());
+                }
+                self.forget(COPY_SCRATCH);
+                at += swapped.len() + 1;
+                continue;
+            }
+            let movement = &moves[at];
+            at += 1;
             let CopySource::Place(source) = movement.source();
             match (source, movement.destination()) {
                 (Place::Register(src), Place::Register(dst)) if src != dst => {
@@ -1198,7 +1292,21 @@ impl<'a> Lowering<'a> {
         }
         match (inst.opcode, inst.immediate) {
             (Opcode::Constant, Immediate::Integer(value)) => {
-                self.materialize(result()?, value);
+                // A number its one reader may take into its instruction is
+                // written afresh, as that reader can take back, rather than
+                // copied from a register already holding it.
+                let alone = inst
+                    .result
+                    .is_some_and(|result| self.is_unique_constant(result));
+                if alone {
+                    let dst = result()?;
+                    if self.known[dst.index()] != Some(Known::Integer(value)) {
+                        materialize(&mut self.asm, dst, value);
+                        self.known[dst.index()] = Some(Known::Integer(value));
+                    }
+                } else {
+                    self.materialize(result()?, value);
+                }
             }
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 self.load_data_address(result()?, data);
@@ -1214,10 +1322,12 @@ impl<'a> Lowering<'a> {
                     } else {
                         self.asm.alu(Alu::Add, dst, right, 64);
                     }
+                } else if self.is_unique_constant(source) && self.asm.fold_add3(dst, left, right) {
+                    // Taken back, even where it was written where the sum
+                    // goes, the number displaces the other operand.
+                    self.forget(right);
                 } else if dst == right {
                     self.asm.alu(Alu::Add, dst, left, 64);
-                } else if self.is_unique_constant(source) && self.asm.fold_add3(dst, left, right) {
-                    self.forget(right);
                 } else {
                     self.asm.add3(dst, left, Some(right), 0);
                 }
@@ -1296,6 +1406,13 @@ impl<'a> Lowering<'a> {
                 };
                 self.asm.float(float, result()?, reg(0)?, right);
             }
+            // `mul rcx`: the operands are in `rax` and `rcx`, and the high
+            // word, in `rdx`, is the answer.
+            (Opcode::MultiplyHigh, Immediate::Bits(_)) => {
+                self.asm.multiply_wide();
+                self.forget(Reg::Rax);
+                self.forget(Reg::Rdx);
+            }
             (Opcode::Divide | Opcode::Modulo, Immediate::Bits(_)) => {
                 let operands = &self.selected.operands[inst.operands.range()];
                 self.emit_division(inst.opcode == Opcode::Modulo, operands[0], operands[1]);
@@ -1305,8 +1422,9 @@ impl<'a> Lowering<'a> {
                     self.asm.float_compare(reg(0)?, reg(1)?, bits);
                     Condition::NotAbove
                 } else {
-                    let source = self.selected.operands[inst.operands.range()][1];
-                    self.compare(inst.opcode, reg(0)?, source, reg(1)?, bits)
+                    let operands = &self.selected.operands[inst.operands.range()];
+                    let (compared, source) = (operands[0], operands[1]);
+                    self.compare(inst.opcode, (compared, reg(0)?), source, reg(1)?, bits)
                 };
                 let result = result()?;
                 if self.is_branch_only_result(points, inst.result.expect("a compared result")) {
@@ -1317,25 +1435,48 @@ impl<'a> Lowering<'a> {
                 }
             }
             // A second operand is an index the address is the sum of.
-            (Opcode::Load, Immediate::Memory { width, offset })
-                if self.selected.operands[inst.operands.range()].len() == 2 =>
-            {
+            (
+                Opcode::Load,
+                Immediate::Memory {
+                    width,
+                    offset,
+                    scale,
+                },
+            ) if self.selected.operands[inst.operands.range()].len() == 2 => {
                 self.asm.load_indexed(
                     memory_width(width),
                     result()?,
-                    (reg(0)?, reg(1)?),
+                    (reg(0)?, reg(1)?, scale),
                     displacement(offset)?,
                 );
             }
-            (Opcode::Load, Immediate::Memory { width, offset }) => self.asm.load(
+            (Opcode::Load, Immediate::Memory { width, offset, .. }) => self.asm.load(
                 memory_width(width),
                 result()?,
                 reg(0)?,
                 displacement(offset)?,
             ),
-            (Opcode::Store, Immediate::Memory { width, offset }) => {
-                self.asm
-                    .store(memory_width(width), reg(1)?, reg(0)?, displacement(offset)?);
+            (
+                Opcode::Store,
+                Immediate::Memory {
+                    width,
+                    offset,
+                    scale,
+                },
+            ) => {
+                // A third operand is an index the address is the sum of.
+                let operands = &self.selected.operands[inst.operands.range()];
+                let index = if operands.len() == 3 {
+                    Some(reg(2)?)
+                } else {
+                    None
+                };
+                self.emit_store(
+                    memory_width(width),
+                    (operands[1], reg(1)?),
+                    (reg(0)?, index, scale),
+                    displacement(offset)?,
+                );
             }
             (
                 Opcode::LoadIncoming
@@ -1359,7 +1500,9 @@ impl<'a> Lowering<'a> {
                     self.asm.store_slot(reg(0)?, slot);
                 }
             }
-            (Opcode::Convert, Immediate::None) => {}
+            // A conversion taking nothing off, and what a call left in a
+            // register, are already where they are read.
+            (Opcode::Convert, Immediate::None) | (Opcode::CallResult, Immediate::Integer(_)) => {}
             (Opcode::Convert, Immediate::Bits(bits)) => {
                 let input = self.selected.operands[inst.operands.range()][0];
                 if bits < self.held_width(input) {
@@ -1481,6 +1624,10 @@ impl<'a> Lowering<'a> {
                     self.asm.syscall();
                     self.forget_call_clobbers();
                 }
+            }
+            (Opcode::Digits, Immediate::Run(run)) => {
+                crate::runs::emit(&mut self.asm, run);
+                self.forget_call_clobbers();
             }
             (Opcode::Grow, Immediate::None) => {
                 self.materialize(Reg::Rax, SYS_MMAP);
@@ -1636,6 +1783,31 @@ impl<'a> Lowering<'a> {
                     32,
                 );
             }
+        }
+    }
+
+    /// `[base + index * 2^scale + displacement] = value`, the number itself
+    /// where `value` is one only this store reads, just written to `src`.
+    fn emit_store(
+        &mut self,
+        width: MemoryWidth,
+        (value, src): (VReg, Reg),
+        (base, index, scale): (Reg, Option<Reg>, u8),
+        displacement: i32,
+    ) {
+        if self.is_unique_constant(value)
+            && self
+                .asm
+                .fold_store_immediate(width, src, (base, index, scale), displacement)
+        {
+            self.forget(src);
+            return;
+        }
+        match index {
+            Some(index) => self
+                .asm
+                .store_indexed(width, src, (base, index, scale), displacement),
+            None => self.asm.store(width, src, base, displacement),
         }
     }
 
@@ -1909,4 +2081,58 @@ fn vdso_clock_name() -> [u64; 3] {
     let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
     let last = u32::from_le_bytes(third.try_into().expect("four bytes"));
     [word(first), word(second), u64::from(last)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn planned(copies: &[(Place, Place)]) -> Vec<CopyMove> {
+        let copies: Vec<_> = copies
+            .iter()
+            .map(|&(from, to)| ParallelCopy::between(from, to))
+            .collect();
+        let temporary = parallel_copy::temporary(&copies, Some(COPY_SCRATCH));
+        parallel_copy::plan(&copies, Some(temporary))
+            .unwrap()
+            .moves()
+            .to_vec()
+    }
+
+    /// A cycle among general registers is turned round by swaps, one fewer
+    /// than it has registers, where moving it took one more than it has
+    /// and the scratch register; one through memory is left as it is.
+    #[test]
+    fn a_cycle_of_registers_turns_round_by_swaps() {
+        let reg = Place::Register;
+        let two = planned(&[
+            (reg(Reg::Rax), reg(Reg::R14)),
+            (reg(Reg::R14), reg(Reg::Rax)),
+        ]);
+        assert_eq!(two.len(), 3);
+        let swapped = exchanged_cycle(&two).unwrap();
+        assert_eq!(swapped.len(), 2);
+        assert!(swapped.contains(&Reg::Rax) && swapped.contains(&Reg::R14));
+        let three = planned(&[
+            (reg(Reg::Rax), reg(Reg::Rcx)),
+            (reg(Reg::Rcx), reg(Reg::Rdx)),
+            (reg(Reg::Rdx), reg(Reg::Rax)),
+        ]);
+        assert_eq!(exchanged_cycle(&three).map(|cycle| cycle.len()), Some(3));
+        // Swapping each with the next, from the first, ends with each
+        // register holding what the cycle moves into it.
+        let cycle = exchanged_cycle(&three).unwrap();
+        let regs = [Reg::Rax, Reg::Rcx, Reg::Rdx];
+        let at = |reg| regs.iter().position(|&held| held == reg).unwrap();
+        // What each register holds, by the register it was in first.
+        let mut held = regs;
+        for pair in cycle.windows(2) {
+            held.swap(at(pair[0]), at(pair[1]));
+        }
+        assert_eq!(held[at(Reg::Rcx)], Reg::Rax);
+        assert_eq!(held[at(Reg::Rdx)], Reg::Rcx);
+        assert_eq!(held[at(Reg::Rax)], Reg::Rdx);
+        let chain = planned(&[(reg(Reg::Rax), reg(Reg::Rcx))]);
+        assert_eq!(exchanged_cycle(&chain), None);
+    }
 }

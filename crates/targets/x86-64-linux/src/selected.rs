@@ -13,6 +13,7 @@ mod thread;
 use super::machine::Reg;
 use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
+use faun_core::ir::natural::Run;
 use faun_core::ir::{
     Binary, Class, DataId, Exit, FunctionId, Offset, Op as SourceOp, Program, RegionId, Relation,
     Terminator as SourceTerminator, ValueId, Width,
@@ -21,6 +22,19 @@ use faun_core::ir::{
 use faun_regalloc::FunctionId as Owner;
 use faun_regalloc::registers;
 pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
+
+/// What a digit run overwrites: the registers it is handed its values in,
+/// the one it answers in, and the three it works in.
+const DIGIT_CLOBBERS: [Reg; 8] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rdx,
+    Reg::Rsi,
+    Reg::Rdi,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+];
 
 /// Where an operand of one of these instructions must be.
 pub(crate) type Constraint = registers::Constraint<Reg>;
@@ -52,6 +66,48 @@ fn narrow_constants(source: &Program, widths: &mut [u16]) {
             }
         }
     }
+}
+
+/// Which values are handed to a block's parameters, by a loop starting or
+/// by a region it leaves: a parameter is held no wider than its class, so
+/// what it is handed must be no wider either, and a conversion narrowing a
+/// value that already fits is still held at the narrower width there.
+fn handed_on(source: &Program) -> Vec<bool> {
+    let mut handed = vec![false; source.values_count()];
+    let mut hand = |values: &[ValueId]| {
+        for value in values {
+            handed[value.index()] = true;
+        }
+    };
+    let mut regions = Vec::new();
+    for function in source.functions() {
+        let Some(body) = function.body() else {
+            continue;
+        };
+        regions.push(body);
+        for (op, _) in source.walk_within(body) {
+            match *op {
+                SourceOp::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => regions.extend([then_region, else_region]),
+                SourceOp::Loop { initial, body } => {
+                    hand(source.values(initial));
+                    regions.push(body);
+                }
+                _ => {}
+            }
+        }
+    }
+    for region in regions {
+        if let Some(terminator) = source.region(region).terminator
+            && terminator.exit != Exit::Return
+        {
+            hand(source.values(terminator.values));
+        }
+    }
+    handed
 }
 
 /// A value's virtual register is its number.
@@ -136,6 +192,8 @@ pub(crate) enum Opcode {
     /// zero where it borrowed.
     Monus,
     Multiply,
+    /// The high word of a product of two words: `rax` times `rcx`, in `rdx`.
+    MultiplyHigh,
     Divide,
     Modulo,
     And,
@@ -161,6 +219,11 @@ pub(crate) enum Opcode {
     StoreIncoming,
     /// Read a stack result after a call.
     LoadOutgoing,
+    /// The answer past a call's first that it left in a register of
+    /// [`RESULT_REGISTERS`], the place its immediate names: no code, only
+    /// the value named where it already is. It follows its call, after the
+    /// call's other register answers, before anything else.
+    CallResult,
     /// Write a stack argument before a call.
     StoreOutgoing,
     Write,
@@ -185,6 +248,9 @@ pub(crate) enum Opcode {
     /// Where the arguments' addresses lie: just past the count.
     ArgumentVector,
     ReadByte,
+    /// A loop over runs of digits, the natural runtime's: its four values
+    /// where a call hands them on, what carries out in `rax`.
+    Digits,
     /// IEEE 754 arithmetic on scalar patterns allocated to XMM registers.
     Float,
     FloatNotAbove,
@@ -235,12 +301,32 @@ impl Opcode {
         }
     }
 
+    /// The register an operand of an arithmetic instruction must be in: a
+    /// dividend and a multiplicand in `rax`, and a divisor, multiplier or
+    /// worked-out distance in `rcx`.
+    const fn arithmetic_operand(self, use_at: usize) -> Option<Reg> {
+        match (self, use_at) {
+            (Self::Divide | Self::Modulo | Self::MultiplyHigh, 0) => Some(Reg::Rax),
+            (
+                Self::ShiftUp
+                | Self::ShiftDown
+                | Self::RotateLeft
+                | Self::Divide
+                | Self::Modulo
+                | Self::MultiplyHigh,
+                1,
+            ) => Some(Reg::Rcx),
+            _ => None,
+        }
+    }
+
     /// Where what it answers is left.
     const fn answered_in(self) -> Constraint {
         match self {
             Self::Divide
             | Self::Modulo
             | Self::Call
+            | Self::Digits
             | Self::WriteFd
             | Self::ReadFd
             | Self::OpenAt
@@ -248,7 +334,7 @@ impl Opcode {
             | Self::Random
             | Self::Clock
             | Self::Grow => Constraint::Fixed(Reg::Rax),
-            Self::ReadByte => Constraint::Fixed(Reg::Rdx),
+            Self::ReadByte | Self::MultiplyHigh => Constraint::Fixed(Reg::Rdx),
             _ => Constraint::Any,
         }
     }
@@ -311,6 +397,7 @@ impl Opcode {
             | Self::Below
             // SSE arithmetic leaves the flags as they were.
             | Self::FloatNotAbove
+            | Self::CallResult
             | Self::Float => Effects::PURE,
             Self::Add
             | Self::Multiply
@@ -330,6 +417,15 @@ impl Opcode {
             },
             Self::Divide | Self::Modulo => Effects {
                 clobbers: RegSet::of(&[Reg::Rdx]),
+                ..arithmetic
+            },
+            Self::MultiplyHigh => Effects {
+                clobbers: RegSet::of(&[Reg::Rax]),
+                ..arithmetic
+            },
+            Self::Digits => Effects {
+                memory: Access::ReadWrite,
+                clobbers: RegSet::of(&DIGIT_CLOBBERS),
                 ..arithmetic
             },
             Self::Load | Self::LoadIncoming | Self::LoadOutgoing => Effects {
@@ -372,7 +468,7 @@ impl Opcode {
             }
         };
         let expansion = match self {
-            Self::Convert => Expansion::Optional,
+            Self::Convert | Self::CallResult => Expansion::Optional,
             Self::Constant
             | Self::Divide
             | Self::Modulo
@@ -391,6 +487,7 @@ impl Opcode {
             | Self::ArgumentVector
             | Self::FloatNotAbove
             | Self::CountBits
+            | Self::Digits
             | Self::Float => Expansion::Sequence,
             _ => Expansion::Single,
         };
@@ -402,6 +499,7 @@ impl Opcode {
             Self::Grow => RegSet::of(&[Reg::Rdi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9]),
             Self::ReadByte => RegSet::of(&[Reg::Rax, Reg::Rcx, Reg::Rdi, Reg::Rsi]),
             Self::ArgumentVector => RegSet::of(&[Reg::Rcx]),
+            Self::Digits => RegSet::of(&[Reg::R8, Reg::R9, Reg::R10]),
             _ => RegSet(0),
         };
         Requirements {
@@ -418,9 +516,12 @@ enum Immediate {
     Integer(u64),
     Data(DataId),
     Bits(u16),
+    /// A load or store's second register operand past its value, where
+    /// there is one, is an index shifted up by `scale`.
     Memory {
         width: Width,
         offset: Offset,
+        scale: u8,
     },
     Shift {
         up: bool,
@@ -432,6 +533,8 @@ enum Immediate {
         by: Option<u8>,
     },
     Function(FunctionId),
+    /// Which digit run.
+    Run(Run),
     Float(barb::float::Float),
     Count(barb::BitCount),
     /// A word slot in a call's area: overflow arguments, then overflow results.
@@ -462,10 +565,16 @@ impl Inst {
     fn operand_spec(self, at: usize) -> Option<OperandSpec> {
         let def = usize::from(self.result.is_some());
         if at < def {
+            let constraint = match (self.opcode, self.immediate) {
+                (Opcode::CallResult, Immediate::Integer(place)) => {
+                    Constraint::Fixed(*RESULT_REGISTERS.get(usize::try_from(place).ok()?)?)
+                }
+                _ => self.opcode.answered_in(),
+            };
             return Some(OperandSpec {
                 role: Role::Def,
                 timing: Timing::Late,
-                constraint: self.opcode.answered_in(),
+                constraint,
                 allowed: self.allowed(true, 0),
             });
         }
@@ -478,17 +587,8 @@ impl Inst {
                 Constraint::Tied(0)
             }
             op if op.in_place() && use_at == 0 && !self.answers_anywhere() => Constraint::Tied(0),
-            Opcode::Divide | Opcode::Modulo if use_at == 0 => Constraint::Fixed(Reg::Rax),
-            Opcode::ShiftUp
-            | Opcode::ShiftDown
-            | Opcode::RotateLeft
-            | Opcode::Divide
-            | Opcode::Modulo
-                if use_at == 1 =>
-            {
-                Constraint::Fixed(Reg::Rcx)
-            }
-            Opcode::Call => abi_register(use_at).map(Constraint::Fixed)?,
+            op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
+            Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
             Opcode::Grow if use_at == 0 => Constraint::Fixed(Reg::Rsi),
             op if let Some(reg) = op.syscall_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Exit if use_at == 0 => Constraint::Fixed(Reg::Rdi),
@@ -562,14 +662,24 @@ const fn abi_register(at: usize) -> Option<Reg> {
 type Terminator = registers::Terminator<Reg>;
 type Block = registers::Block<Reg>;
 
-/// The constraint on a return's value `at`, as every function but the
-/// program's entry answers.
+/// The registers a function answers in, its first answer in `rax` and the
+/// next ones in the registers a call overwrites anyway, where its caller
+/// reads them without a trip through memory; any past these go on the
+/// stack. A function answering a list, a pointer and two numbers, answers
+/// all three in registers.
+const RESULT_REGISTERS: [Reg; 6] = [Reg::Rax, Reg::Rdx, Reg::Rcx, Reg::Rsi, Reg::Rdi, Reg::R8];
+
+/// Where the program's entry answers: the status it leaves with.
+const EXIT_REGISTER: [Reg; 1] = [Reg::Rdi];
+
+/// The constraint on a return's value `at`: the register the return names
+/// for it.
 fn return_operand_spec(terminator: Terminator, at: usize) -> Option<OperandSpec> {
     match terminator {
-        Terminator::Return { values, .. } if at < values.len() => Some(OperandSpec {
+        Terminator::Return { values, registers } if at < values.len() => Some(OperandSpec {
             role: Role::Use,
             timing: Timing::Early,
-            constraint: Constraint::Fixed(Reg::Rax),
+            constraint: Constraint::Fixed(*registers.get(at)?),
             allowed: GPRS,
         }),
         _ => None,
@@ -800,8 +910,18 @@ impl Selected {
             if instructions.len() < incoming {
                 return Err("x86 stack parameters are missing".to_owned());
             }
+            // Whether the instruction before was a call or one of its
+            // register answers, as a register answer must follow.
+            let mut answering = false;
             for (at, &instruction) in instructions.iter().enumerate() {
                 let inst = self.instructions[instruction];
+                if inst.opcode == Opcode::CallResult {
+                    if !answering {
+                        return Err("x86 register call result does not follow its call".to_owned());
+                    }
+                    continue;
+                }
+                answering = inst.opcode == Opcode::Call;
                 if at < incoming {
                     if inst.opcode != Opcode::LoadIncoming || inst.immediate != stack_slot(at)? {
                         return Err("x86 stack parameter has the wrong slot".to_owned());
@@ -915,9 +1035,12 @@ impl Selected {
             | Opcode::ArgumentVector
             | Opcode::ReadByte
             | Opcode::LoadIncoming
-            | Opcode::LoadOutgoing => 0,
+            | Opcode::LoadOutgoing
+            | Opcode::CallResult => 0,
             // A load's address is one value, or a sum of two.
             Opcode::Load => uses.clamp(1, 2),
+            // So is a store's, with the value it writes besides.
+            Opcode::Store => uses.clamp(2, 3),
             Opcode::Convert
             | Opcode::CountBits
             | Opcode::Shift
@@ -944,16 +1067,16 @@ impl Selected {
             | Opcode::ShiftDown
             | Opcode::Monus
             | Opcode::Multiply
+            | Opcode::MultiplyHigh
             | Opcode::Divide
             | Opcode::Modulo
             | Opcode::Equal
             | Opcode::Below
             | Opcode::FloatNotAbove
-            | Opcode::Store
             | Opcode::Random
             | Opcode::Write => 2,
             Opcode::WriteFd | Opcode::ReadFd => 3,
-            Opcode::OpenAt => 4,
+            Opcode::OpenAt | Opcode::Digits => 4,
             Opcode::Call => uses,
         };
         if uses != expected {
@@ -1055,17 +1178,17 @@ impl Selected {
                 self.verify_edge(owner, then_target, then_args)?;
                 self.verify_edge(owner, else_target, else_args)
             }
-            Terminator::Return { values, .. } => {
+            Terminator::Return { values, registers } => {
                 Self::verify_range(values, self.operands.len(), "return")?;
-                if values.len() > 1 {
-                    return Err("x86 return has more than one value".to_owned());
+                if values.len() > registers.len() {
+                    return Err("x86 return has more values than registers".to_owned());
+                }
+                if registers != EXIT_REGISTER && registers != RESULT_REGISTERS {
+                    return Err("x86 return answers in registers of its own".to_owned());
                 }
                 for at in 0..values.len() {
-                    let spec = return_operand_spec(terminator, at)
+                    return_operand_spec(terminator, at)
                         .ok_or_else(|| format!("x86 return value {at} has no ABI constraint"))?;
-                    if spec.constraint != Constraint::Fixed(Reg::Rax) {
-                        return Err(format!("x86 return value {at} is not in rax"));
-                    }
                 }
                 Ok(())
             }
@@ -1376,18 +1499,25 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
             | Opcode::ShiftDown
             | Opcode::Monus
             | Opcode::Multiply
+            | Opcode::MultiplyHigh
             | Opcode::Divide
             | Opcode::Modulo
             | Opcode::Shift
             | Opcode::RotateLeft
             | Opcode::CountBits
             | Opcode::ArgumentVector => effects.flags == Access::Write,
+            Opcode::Digits => {
+                effects.flags == Access::Write
+                    && effects.memory == Access::ReadWrite
+                    && effects.clobbers.contains(Reg::Rax)
+            }
             Opcode::DataAddress
             | Opcode::Equal
             | Opcode::Below
             | Opcode::Convert
             | Opcode::ArgumentCount
             | Opcode::FloatNotAbove
+            | Opcode::CallResult
             | Opcode::Float => effects == Effects::PURE,
         };
     if valid {
@@ -1419,6 +1549,7 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
                     | Opcode::ShiftDown
                     | Opcode::Monus
                     | Opcode::Multiply
+                    | Opcode::MultiplyHigh
                     | Opcode::Divide
                     | Opcode::Modulo
                     | Opcode::Equal
@@ -1436,6 +1567,8 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
             )
             | (Opcode::Shift, Immediate::Shift { .. })
             | (Opcode::Call, Immediate::Function(_))
+            | (Opcode::CallResult, Immediate::Integer(1..=5))
+            | (Opcode::Digits, Immediate::Run(_))
             | (Opcode::FloatNotAbove, Immediate::Bits(32 | 64))
             | (Opcode::Float, Immediate::Float(_))
             | (
@@ -1496,55 +1629,138 @@ struct Flow {
     leave: Option<BlockId>,
 }
 
-/// Loads whose address is a sum of two values and nothing else reads that
-/// sum: the load is given the two, and adds them itself, so the sum is
-/// never held anywhere. An address is a word converted to one, which takes
-/// nothing, so a conversion only that load reads goes the same way.
+/// Loads and stores whose address is a sum of two values and nothing else
+/// reads that sum: the load or store is given the two, and adds them
+/// itself, so the sum is never held anywhere. An address is a word
+/// converted to one, which takes nothing, so a conversion only that load or
+/// store reads goes the same way. So does a shift up by no more than three
+/// that only the sum reads: the address multiplies the index by one, two,
+/// four or eight as it adds it, and the shift is never worked out.
 struct Indexed {
-    /// Each such load's address, and the two it is the sum of.
-    loads: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
-    /// The sums and conversions the loads take in, never selected.
+    /// Each such address, the two it is the sum of, and how far the second
+    /// is shifted up first.
+    addresses: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId, u8)>,
+    /// The sums, shifts and conversions the loads and stores take in, never
+    /// selected.
     taken: rustc_hash::FxHashSet<ValueId>,
+}
+
+/// What [`Indexed::read`] finds in one walk of a program.
+#[derive(Default)]
+struct Reads {
+    /// Every sum of two values.
+    sums: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
+    /// Every conversion, and the value converted.
+    converted: rustc_hash::FxHashMap<ValueId, ValueId>,
+    /// Every shift up by no more than an address can scale by, the value
+    /// shifted and how far.
+    shifted: rustc_hash::FxHashMap<ValueId, (ValueId, u8)>,
+    /// Every address a load or store reads.
+    addresses: Vec<ValueId>,
 }
 
 impl Indexed {
     fn of(source: &Program) -> Self {
         let uses = source.use_counts();
-        let once = |value: ValueId| uses[value.index()] == 1;
-        let (sums, converted, addresses) = Self::read(source);
+        let read = Self::read(source);
         let mut found = Self {
-            loads: rustc_hash::FxHashMap::default(),
+            addresses: rustc_hash::FxHashMap::default(),
             taken: rustc_hash::FxHashSet::default(),
         };
-        for address in addresses {
-            if !once(address) {
-                continue;
+        let sums = found.sums(source, &read, &uses);
+        // A shift is left out only where every sum reading it scales it in
+        // an address, the sums adding the same index to different bases
+        // among them; otherwise it is worked out anyway, and the address
+        // adds it as it is.
+        let shift = |(left, right): (ValueId, ValueId)| {
+            [right, left]
+                .into_iter()
+                .find(|value| read.shifted.contains_key(value))
+        };
+        let mut scaled = rustc_hash::FxHashMap::<ValueId, usize>::default();
+        for &(_, _, added) in &sums {
+            if let Some(value) = shift(added) {
+                *scaled.entry(value).or_default() += 1;
             }
-            let Some(&sum) = converted.get(&address) else {
-                continue;
+        }
+        let folded = |value: ValueId| scaled.get(&value) == Some(&uses[value.index()]);
+        for (address, sum, (left, right)) in sums {
+            let (base, shift) = match (folded(left), folded(right)) {
+                (_, true) => (left, right),
+                (true, false) => (right, left),
+                (false, false) => {
+                    found.addresses.insert(address, (left, right, 0));
+                    found.taken.extend([sum, address]);
+                    continue;
+                }
             };
-            let Some(&added) = sums.get(&sum).filter(|_| once(sum)) else {
-                continue;
-            };
-            found.loads.insert(address, added);
-            found.taken.extend([sum, address]);
+            let (index, scale) = read.shifted[&shift];
+            found.addresses.insert(address, (base, index, scale));
+            found.taken.extend([sum, address, shift]);
         }
         found
     }
 
-    /// Every sum of two values, every word converted to an address, and
-    /// every address a load reads.
-    #[expect(clippy::type_complexity, reason = "the three things read in one walk")]
-    fn read(
+    /// Each address a sum of two values that only loads and stores read,
+    /// the sum, and the two, each without a conversion that takes nothing.
+    fn sums(
+        &mut self,
         source: &Program,
-    ) -> (
-        rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
-        rustc_hash::FxHashMap<ValueId, ValueId>,
-        Vec<ValueId>,
-    ) {
-        let mut sums = rustc_hash::FxHashMap::default();
-        let mut converted = rustc_hash::FxHashMap::default();
-        let mut addresses = Vec::new();
+        read: &Reads,
+        uses: &[usize],
+    ) -> Vec<(ValueId, ValueId, (ValueId, ValueId))> {
+        let once = |value: ValueId| uses[value.index()] == 1;
+        // An address read by several loads and stores is worked out by each
+        // of them, so long as nothing else reads it.
+        let mut times = rustc_hash::FxHashMap::<ValueId, usize>::default();
+        for &address in &read.addresses {
+            *times.entry(address).or_default() += 1;
+        }
+        let mut sums = Vec::new();
+        for (address, times) in times {
+            if uses[address.index()] != times {
+                continue;
+            }
+            let Some(&sum) = read.converted.get(&address) else {
+                continue;
+            };
+            let Some(&(left, right)) = read.sums.get(&sum).filter(|_| once(sum)) else {
+                continue;
+            };
+            let mut unconvert = |value: ValueId| match read.converted.get(&value) {
+                Some(&inner) if Self::takes_nothing(source, value, inner) => {
+                    if once(value) {
+                        self.taken.insert(value);
+                    }
+                    inner
+                }
+                _ => value,
+            };
+            sums.push((address, sum, (unconvert(left), unconvert(right))));
+        }
+        sums
+    }
+
+    /// The base, index and scale a load or store at `address` reads.
+    fn address(&self, address: ValueId) -> (ValueId, Option<ValueId>, u8) {
+        match self.addresses.get(&address) {
+            Some(&(base, index, scale)) => (base, Some(index), scale),
+            None => (address, None, 0),
+        }
+    }
+
+    /// Whether `value` is an address `inner` made a word, which takes
+    /// nothing: added to, the address itself can be read in its place,
+    /// where a conversion of its own would be held in its own register,
+    /// copied out of the address's wherever that lives on.
+    fn takes_nothing(source: &Program, value: ValueId, inner: ValueId) -> bool {
+        source.class(value) == Class::Word && source.class(inner) == Class::Address
+    }
+
+    /// Every sum of two values, every conversion, every shift up an
+    /// address can scale by, and every address a load or store reads.
+    fn read(source: &Program) -> Reads {
+        let mut read = Reads::default();
         for function in source.functions() {
             let Some(body) = function.body() else {
                 continue;
@@ -1559,30 +1775,46 @@ impl Indexed {
                         },
                         &[sum],
                     ) => {
-                        sums.insert(sum, (left, right));
+                        read.sums.insert(sum, (left, right));
                     }
-                    (&SourceOp::Convert { value }, &[address])
-                        if source.class(address) == Class::Address =>
-                    {
-                        converted.insert(address, value);
+                    (&SourceOp::Convert { value }, &[result]) => {
+                        read.converted.insert(result, value);
                     }
-                    (&SourceOp::Load { address, .. }, _) => addresses.push(address),
+                    (
+                        &SourceOp::Shift {
+                            direction: faun_core::ir::Direction::Up,
+                            value,
+                            by: by @ 0..=3,
+                        },
+                        &[result],
+                    ) => {
+                        read.shifted
+                            .insert(result, (value, u8::try_from(by).unwrap_or(0)));
+                    }
+                    (&(SourceOp::Load { address, .. } | SourceOp::Store { address, .. }), _) => {
+                        read.addresses.push(address);
+                    }
                     _ => {}
                 }
             }
         }
-        (sums, converted, addresses)
+        read
     }
 }
 
 struct Selector<'a> {
     source: &'a Program,
-    /// Sums only a load reads, as its address: see [`Indexed`].
+    /// Sums only a load or store reads, as its address: see [`Indexed`].
     indexed: Indexed,
     widths: Vec<u16>,
     rotates: rotates::Plan,
     /// Conversions an enclosing comparison has already bounded.
     whole: Vec<bool>,
+    /// What each conversion that changes no bit is read as: the value it
+    /// converts, so nothing is emitted for it.
+    forwarded: Vec<Option<ValueId>>,
+    /// Values handed to a block's parameters: see [`handed_on`].
+    handed_on: Vec<bool>,
     operands: Vec<VReg>,
     instructions: Pool<InstId, Inst>,
     blocks: Pool<BlockId, BlockDraft>,
@@ -1641,6 +1873,8 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
         indexed: Indexed::of(source),
         widths,
         whole: faun_core::ir::conversions_taking_nothing(source),
+        forwarded: vec![None; source.values_count()],
+        handed_on: handed_on(source),
         rotates: rotates::Plan::new(source),
         operands: Vec::new(),
         instructions: Pool::default(),
@@ -1657,18 +1891,26 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
             continue;
         };
         let params = source.values(source.region(body).params);
-        let entry = selector.function_entry(allocated(source_id), source_id == entry, params)?;
+        let first = selector.function_entry(allocated(source_id), source_id == entry, params)?;
         selector.functions.push(Function {
             source: allocated(source_id),
-            entry,
+            entry: first,
             stack_params: params.len().saturating_sub(ARG_COUNT),
-            stack_results: function.returns.classes().len().saturating_sub(1),
+            stack_results: function
+                .returns
+                .classes()
+                .len()
+                .saturating_sub(if source_id == entry {
+                    EXIT_REGISTER.len()
+                } else {
+                    RESULT_REGISTERS.len()
+                }),
             cold: function.cold,
         });
         selector.region(
             allocated(source_id),
             body,
-            entry,
+            first,
             Flow {
                 join: None,
                 repeat: None,
@@ -1779,6 +2021,37 @@ impl Selector<'_> {
         self.block(owner, results)
     }
 
+    /// The register a value is read from: its own, or, where it is a
+    /// conversion changing no bit, that of the value it converts.
+    fn vreg(&self, value: ValueId) -> VReg {
+        vreg(self.read_as(value))
+    }
+
+    /// The value read in `value`'s place: see [`Self::vreg`].
+    fn read_as(&self, value: ValueId) -> ValueId {
+        self.forwarded[value.index()].unwrap_or(value)
+    }
+
+    /// [`compared_bits`] of what is read for `left` and `right`.
+    fn compared_bits(&self, left: ValueId, right: ValueId) -> u16 {
+        compared_bits(&self.widths, self.read_as(left), self.read_as(right))
+    }
+
+    /// Whether the conversion of `value` to `result` changes no bit, so
+    /// `result` can be read from wherever `value` is: the value converted
+    /// already fits what the conversion keeps, or an enclosing comparison
+    /// has said it does. Then nothing is emitted, and no register is
+    /// copied for it where the value converted lives on past it.
+    fn forward(&mut self, result: ValueId, value: ValueId) -> bool {
+        let value = self.read_as(value);
+        let fits = self.widths[value.index()] <= self.widths[result.index()]
+            || (self.whole[result.index()] && !self.handed_on[result.index()]);
+        if fits {
+            self.forwarded[result.index()] = Some(value);
+        }
+        fits
+    }
+
     fn emit(
         &mut self,
         block: BlockId,
@@ -1787,7 +2060,7 @@ impl Selector<'_> {
         operands: &[ValueId],
         immediate: Immediate,
     ) {
-        let operands: Vec<_> = operands.iter().copied().map(vreg).collect();
+        let operands: Vec<_> = operands.iter().map(|&value| self.vreg(value)).collect();
         let operands = append(&mut self.operands, &operands);
         let id = self.instructions.push(Inst {
             opcode,
@@ -1824,8 +2097,33 @@ impl Selector<'_> {
         *held = Some(terminator);
     }
 
+    /// What a return hands back in registers, each its own: a value
+    /// answered twice is copied for its second register, as one value is in
+    /// one register at a time.
+    fn answers(&mut self, block: BlockId, values: &[ValueId]) -> Range {
+        let mut answered: Vec<VReg> = Vec::with_capacity(values.len());
+        for &value in values {
+            let mut read = self.vreg(value);
+            if answered.contains(&read) {
+                let copy = VReg::at(self.widths.len());
+                self.widths.push(self.widths[read.index()]);
+                let operands = append(&mut self.operands, &[read]);
+                let id = self.instructions.push(Inst {
+                    opcode: Opcode::Convert,
+                    result: Some(copy),
+                    operands,
+                    immediate: Immediate::None,
+                });
+                self.blocks[block].instructions.push(id);
+                read = copy;
+            }
+            answered.push(read);
+        }
+        append(&mut self.operands, &answered)
+    }
+
     fn edge_args(&mut self, values: &[ValueId]) -> Range {
-        let values: Vec<_> = values.iter().copied().map(vreg).collect();
+        let values: Vec<_> = values.iter().map(|&value| self.vreg(value)).collect();
         append(&mut self.operands, &values)
     }
 
@@ -1863,6 +2161,7 @@ impl Selector<'_> {
                 | SourceOp::BufferPush { .. }
                 | SourceOp::BufferAppend { .. }
                 | SourceOp::BufferReplace { .. }
+                | SourceOp::BufferMove { .. }
                 | SourceOp::BufferPrepend { .. }
                 | SourceOp::BufferExtend { .. }
                 | SourceOp::BufferRoom { .. }
@@ -1904,6 +2203,7 @@ impl Selector<'_> {
                         Binary::Monus if !borrows() => Opcode::Subtract,
                         Binary::Monus => Opcode::Monus,
                         Binary::Mul => Opcode::Multiply,
+                        Binary::MulHigh => Opcode::MultiplyHigh,
                         Binary::Div => Opcode::Divide,
                         Binary::Mod => Opcode::Modulo,
                         Binary::And => Opcode::And,
@@ -1918,7 +2218,7 @@ impl Selector<'_> {
                     // left's width alone it would take away only the low
                     // bits of a wider right.
                     let bits = if opcode == Opcode::Monus {
-                        compared_bits(&self.widths, left, right)
+                        self.compared_bits(left, right)
                     } else {
                         source.class(results[0]).bits(WORD_BITS)
                     };
@@ -1937,10 +2237,8 @@ impl Selector<'_> {
                 } => {
                     let (opcode, bits) = match relation {
                         Relation::FloatNotAbove(format) => (Opcode::FloatNotAbove, format.bits()),
-                        Relation::Equal => {
-                            (Opcode::Equal, compared_bits(&self.widths, left, right))
-                        }
-                        Relation::Less => (Opcode::Below, compared_bits(&self.widths, left, right)),
+                        Relation::Equal => (Opcode::Equal, self.compared_bits(left, right)),
+                        Relation::Less => (Opcode::Below, self.compared_bits(left, right)),
                     };
                     self.emit(
                         block,
@@ -1955,17 +2253,18 @@ impl Selector<'_> {
                     address,
                     offset,
                 } => {
-                    let (base, index) = match self.indexed.loads.get(&address) {
-                        Some(&(base, index)) => (base, Some(index)),
-                        None => (address, None),
-                    };
+                    let (base, index, scale) = self.indexed.address(address);
                     let operands: Vec<ValueId> = std::iter::once(base).chain(index).collect();
                     self.emit(
                         block,
                         Opcode::Load,
                         results.first().copied(),
                         &operands,
-                        Immediate::Memory { width, offset },
+                        Immediate::Memory {
+                            width,
+                            offset,
+                            scale,
+                        },
                     );
                 }
                 SourceOp::Store {
@@ -1973,13 +2272,24 @@ impl Selector<'_> {
                     address,
                     offset,
                     value,
-                } => self.emit(
-                    block,
-                    Opcode::Store,
-                    None,
-                    &[address, value],
-                    Immediate::Memory { width, offset },
-                ),
+                } => {
+                    // The value stays second, where a store's operand may be
+                    // a float register, and an index goes after it.
+                    let (base, index, scale) = self.indexed.address(address);
+                    let operands: Vec<ValueId> = [base, value].into_iter().chain(index).collect();
+                    self.emit(
+                        block,
+                        Opcode::Store,
+                        None,
+                        &operands,
+                        Immediate::Memory {
+                            width,
+                            offset,
+                            scale,
+                        },
+                    );
+                }
+                SourceOp::Convert { value } if self.forward(results[0], value) => {}
                 SourceOp::Convert { value } => {
                     // A value an enclosing comparison has already put below
                     // what the conversion keeps loses nothing to it, so the
@@ -2043,7 +2353,21 @@ impl Selector<'_> {
                             "exit!" => Opcode::Exit,
                             "grow" => Opcode::Grow,
                             "read_byte!" => Opcode::ReadByte,
-                            other => return Err(format!("x86 has no selected call for `{other}`")),
+                            other => match Run::ALL.into_iter().find(|run| run.name() == other) {
+                                Some(run) => {
+                                    self.emit(
+                                        block,
+                                        Opcode::Digits,
+                                        results.first().copied(),
+                                        source.values(args),
+                                        Immediate::Run(run),
+                                    );
+                                    continue;
+                                }
+                                None => {
+                                    return Err(format!("x86 has no selected call for `{other}`"));
+                                }
+                            },
                         }
                     } else {
                         Opcode::Call
@@ -2067,7 +2391,17 @@ impl Selector<'_> {
                             &args[..registers],
                             Immediate::Function(function),
                         );
-                        for (at, &value) in results.iter().skip(1).enumerate() {
+                        let answered = results.len().min(RESULT_REGISTERS.len());
+                        for (at, &value) in results.iter().enumerate().take(answered).skip(1) {
+                            self.emit(
+                                block,
+                                Opcode::CallResult,
+                                Some(value),
+                                &[],
+                                Immediate::Integer(u64::try_from(at).expect("a few results")),
+                            );
+                        }
+                        for (at, &value) in results.iter().skip(answered).enumerate() {
                             let slot = args.len() - registers + at;
                             self.emit(
                                 block,
@@ -2103,7 +2437,7 @@ impl Selector<'_> {
                     self.terminate(
                         block,
                         Terminator::Branch {
-                            condition: vreg(condition),
+                            condition: self.vreg(condition),
                             allowed: GPRS,
                             then_target,
                             then_args: Range::EMPTY,
@@ -2199,7 +2533,14 @@ impl Selector<'_> {
                     .params
                     .len()
                     .saturating_sub(ARG_COUNT);
-                for (at, &value) in values.iter().skip(1).enumerate() {
+                let registers: &'static [Reg] = if source_function(owner) == self.source.entry() {
+                    &EXIT_REGISTER
+                } else {
+                    &RESULT_REGISTERS
+                };
+                let answered = values.len().min(registers.len());
+                let in_registers = self.answers(block, &values[..answered]);
+                for (at, &value) in values.iter().skip(answered).enumerate() {
                     self.emit(
                         block,
                         Opcode::StoreIncoming,
@@ -2208,13 +2549,13 @@ impl Selector<'_> {
                         stack_slot(arguments + at)?,
                     );
                 }
-                let values = self.edge_args(&values[..values.len().min(1)]);
-                let register = if source_function(owner) == self.source.entry() {
-                    Reg::Rdi
-                } else {
-                    Reg::Rax
-                };
-                self.terminate(block, Terminator::Return { values, register });
+                self.terminate(
+                    block,
+                    Terminator::Return {
+                        values: in_registers,
+                        registers,
+                    },
+                );
             }
         }
         Ok(())
@@ -2291,6 +2632,42 @@ mod tests {
                 .iter()
                 .any(|inst| matches!(inst, crate::machine::Inst::LoadFrame { .. }))
         );
+    }
+
+    /// A byte made a word changes no bit, so the word is read from wherever
+    /// the byte is and no conversion is selected for it; a word made a byte
+    /// keeps its conversion, which takes the high bits off.
+    #[test]
+    fn a_conversion_changing_no_bit_is_read_from_what_it_converts() {
+        let (mut program, main) = Program::new("main");
+        let put = program.declare("put", &[Class::Address, Class::fixed(8), Class::Word], &[]);
+        program.define(put, |b, params| {
+            let word = b.convert(Class::Word, params[1]);
+            b.store(Width::Word, params[0], Offset::Bytes(0), word);
+            let byte = b.convert(Class::fixed(8), params[2]);
+            b.store(Width::Word, params[0], Offset::Bytes(8), byte);
+            b.ret(&[]);
+        });
+        program.define(main, |b, _| {
+            let address = b.constant(Class::Address, 0);
+            let byte = b.constant(Class::fixed(8), 7);
+            let word = b.constant(Class::Word, 0x1234);
+            b.call(put, &[address, byte, word]);
+            b.ret(&[]);
+        });
+        let selected = select(&program).unwrap();
+        let converts = selected
+            .order
+            .iter()
+            .filter(|&&id| selected.instructions[id].opcode == Opcode::Convert)
+            .count();
+        assert_eq!(converts, 1);
+        let byte = program.values(program.region(program.function(put).body().unwrap()).params)[1];
+        assert!(selected.order.iter().any(|&id| {
+            let inst = selected.instructions[id];
+            inst.opcode == Opcode::Store
+                && selected.operands[inst.operands.range()][1] == vreg(byte)
+        }));
     }
 
     #[test]
@@ -2392,7 +2769,7 @@ mod tests {
             Opcode::LoadOutgoing,
             Opcode::StoreOutgoing,
         ] {
-            let mut selected = select(&faun_core::programs::abi::function(8, 3)).unwrap();
+            let mut selected = select(&faun_core::programs::abi::function(8, 8)).unwrap();
             let inst = selected
                 .instructions
                 .iter_mut()
@@ -2407,7 +2784,7 @@ mod tests {
     #[test]
     fn verifier_rejects_incomplete_stack_call_sequences() {
         for results in [false, true] {
-            let mut selected = select(&faun_core::programs::abi::function(8, 3)).unwrap();
+            let mut selected = select(&faun_core::programs::abi::function(8, 8)).unwrap();
             let function = &mut selected.functions[1];
             if results {
                 function.stack_results += 1;

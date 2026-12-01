@@ -249,6 +249,24 @@ impl Placing<'_> {
         }
     }
 
+    /// Claims to the two buffers a prepend or a join takes. Runs of one
+    /// buffer value prepended take one claim for both: legalization takes
+    /// the second only where it copies.
+    fn take_joined(
+        &self,
+        b: &mut Builder,
+        scopes: &mut [Scope],
+        (live, at): (&Liveness, usize),
+        prepends: bool,
+        buffers: [ValueId; 2],
+    ) {
+        if prepends && buffers[0] == buffers[1] {
+            self.take_times(b, scopes, live, (at, 2), buffers[0]);
+        } else {
+            self.take_all(b, scopes, live, at, &buffers);
+        }
+    }
+
     fn take_times(
         &self,
         b: &mut Builder,
@@ -366,21 +384,18 @@ impl Placing<'_> {
         let source = self.source();
         let taken: Vec<ValueId> = match op {
             Op::Cell { fields, .. } => source.values(fields).to_vec(),
-            Op::BufferPush { operands, .. } | Op::BufferAppend { operands, .. } => {
-                let operands = source.values(operands);
-                std::iter::once(operands[0])
-                    .chain(operands[3..].iter().copied())
-                    .collect()
-            }
-            Op::BufferReplace { operands, .. } => {
-                let operands = source.values(operands);
-                std::iter::once(operands[0])
-                    .chain(operands[4..].iter().copied())
-                    .collect()
+            Op::BufferPush { operands, .. }
+            | Op::BufferAppend { operands, .. }
+            | Op::BufferReplace { operands, .. }
+            | Op::BufferMove { operands, .. } => {
+                let mut taken = Vec::new();
+                ownership::sequence_taken(&op, source.values(operands), &mut taken);
+                taken
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
-                self.take_all(b, scopes, live, at, &[operands[0], operands[3]]);
+                let prepends = matches!(op, Op::BufferPrepend { .. });
+                self.take_joined(b, scopes, (live, at), prepends, [operands[0], operands[3]]);
                 return;
             }
             Op::Convert { value }
@@ -537,6 +552,8 @@ fn binary_bits(op: super::Binary, l: Option<u32>, r: Option<u32>) -> Option<u32>
     match op {
         Binary::Add => l.zip(r).map(|(l, r)| l.max(r) + 1),
         Binary::Mul => l.zip(r).map(|(l, r)| l + r),
+        // A word's worth at most.
+        Binary::MulHigh => l.zip(r).map(|(l, r)| (l + r).min(64)),
         Binary::Sub | Binary::Monus | Binary::Div | Binary::ShiftDown => l,
         Binary::Mod => l.zip(r).map(|(l, r)| l.min(r)).or(l),
         Binary::And => match (l, r) {

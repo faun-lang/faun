@@ -5,6 +5,10 @@
 //! is written, so a step costs what it writes and not the whole list.
 mod support;
 
+use faun_core::targets::Target;
+use faun_mos6502_sim65::Mos6502Sim65;
+use faun_wasm32_wasi::Wasm32Wasi;
+use faun_x86_64_linux::X86_64Linux;
 use support::{Package, run_counted};
 
 /// The fuel a program spends on `steps` bytes of input, which it takes as
@@ -230,4 +234,137 @@ fn an_element_written_back_leaves_every_kept_list_as_it_was() {
         "[[0], [0, 1], [0, 1, 2]] [0, 1] [[0], [0, 1, 9], [0, 1, 2]] [[0], [0, 1, 9], [0, 1, 2]] \
          [[[0, 6], [3]], [[1], [4]]] [\"0\", \"1\"] [\"0!\", \"1\"]"
     );
+}
+
+/// A front of a list built again from its own pieces -- its first put after
+/// the rest of it, or something else put in front of that rest -- and the
+/// list behind it put back is written where it lies: a step costs the front
+/// it moves, not the whole list.
+#[test]
+fn a_front_built_again_from_its_own_pieces_is_written_where_it_lies() {
+    let package = Package::new(
+        "in-place-front",
+        r#"
+        turned : (List(Nat), Nat) -> List(Nat)
+        turned(list, k) -> list.take(k) is (
+          [first, *rest] then rest.append(first).concat(list.drop(k))
+          [] then list
+        )
+
+        replaced : (List(Nat), Nat, Nat) -> List(Nat)
+        replaced(list, k, x) -> list.take(k) is (
+          [_, *rest] then [x, *rest].concat(list.drop(k))
+          [] then list
+        )
+
+        steps : (List(Nat), Nat) -> List(Nat)
+        steps(list, 0) -> list
+        steps(list, Succ(left)) -> steps(replaced(turned(list, left % 5 + 2), left % 3 + 1, left), left)
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          out = steps(List.range(4000), input.stdin.len())
+          "${out.len()} ${out.fold(0, |sum, n| sum + n)} ${out.take(6)}"
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    "#,
+    );
+    let expected = |steps: u64| {
+        let mut out: Vec<u64> = (0..4000).collect();
+        for left in (0..steps).rev() {
+            out[..usize::try_from(left % 5 + 2).unwrap()].rotate_left(1);
+            out[0] = left;
+        }
+        let sum: u64 = out.iter().sum();
+        let first: Vec<String> = out[..6].iter().map(u64::to_string).collect();
+        format!("{} {sum} [{}]", out.len(), first.join(", "))
+    };
+    let (few, many, _) = per_step(&package, 4000);
+    assert_eq!(few, expected(100));
+    assert_eq!(many, expected(200));
+}
+
+/// `reset` as the program below writes it: each step puts the first
+/// `left % 5` numbers counted from `left` before what follows as many.
+fn reset(mut out: Vec<u64>, steps: u64) -> Vec<u64> {
+    for left in (0..steps).rev() {
+        let k = left % 5;
+        let rest = out
+            .get(usize::try_from(k).unwrap()..)
+            .unwrap_or_default()
+            .to_vec();
+        out = (0..k).map(|i| i + left).chain(rest).collect();
+    }
+    out
+}
+
+/// A list as Faun shows it.
+fn shown(list: &[u64]) -> String {
+    let shown: Vec<String> = list.iter().map(u64::to_string).collect();
+    format!("[{}]", shown.join(", "))
+}
+
+/// Whether `package` writes a front over its list on wide targets alone.
+fn assert_written_over(package: &Package) {
+    let platform = faun_driver::platform(&X86_64Linux);
+    let mut barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
+    barb::optimize(&mut barb);
+    let written = |routines| {
+        faun_core::lower_to_machine_ir(&barb, &routines)
+            .unwrap()
+            .render()
+    };
+    for routines in [X86_64Linux.routines(), Wasm32Wasi.routines()] {
+        assert!(written(routines).contains(".place"));
+    }
+    assert!(!written(Mos6502Sim65.routines()).contains(".place"));
+}
+
+/// A front a walk counts out, as `List.range(k).map(f)` does, joined to the
+/// list behind as many of its elements is written over that list, by a
+/// walk replacing them, on a target of 32 bits or more, where before the
+/// front was built and what follows it copied after. Where the list is
+/// shorter than the front, the front is all there is, and a list something
+/// else still holds is as it was. A 16-bit target, short of room, builds
+/// the front.
+#[test]
+fn a_front_counted_out_over_a_list_is_written_where_it_lies() {
+    let package = Package::new(
+        "in-place-counted-front",
+        r#"
+        reset : (List(Nat), Nat) -> List(Nat)
+        reset(list, 0) -> list
+        reset(list, Succ(left)) -> (
+          k = left % 5
+          reset(List.range(k).map(|i| i + left).concat(list.drop(k)), left)
+        )
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> (
+          steps = input.stdin.len()
+          out = reset(List.repeat(7, 4000), steps)
+          kept = List.range(6)
+          "${out.len()} ${out.take(6)} ${reset([1, 2], steps)} ${kept} ${reset(kept, steps)}"
+        )
+
+        main!(host) -> host.run_stdin!(app)
+    "#,
+    );
+    for steps in [100, 200] {
+        let out = reset(vec![7; 4000], steps);
+        let kept: Vec<u64> = (0..6).collect();
+        let short = reset(vec![1, 2], steps);
+        let over = reset(kept.clone(), steps);
+        let expected = format!(
+            "{} {} {} {} {}",
+            out.len(),
+            shown(&out[..6]),
+            shown(&short),
+            shown(&kept),
+            shown(&over)
+        );
+        assert_eq!(spent(&package, usize::try_from(steps).unwrap()).0, expected);
+    }
+    assert_written_over(&package);
 }

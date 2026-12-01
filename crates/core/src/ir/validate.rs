@@ -237,6 +237,7 @@ impl References<'_> {
             Op::BufferPush { operands, shape }
             | Op::BufferAppend { operands, shape }
             | Op::BufferReplace { operands, shape }
+            | Op::BufferMove { operands, shape }
             | Op::BufferPrepend { operands, shape }
             | Op::BufferExtend { operands, shape } => {
                 reference(&p.shapes, shape, "shape")?;
@@ -524,6 +525,17 @@ impl Checker<'_> {
                 self.shaped(fields, shape)?;
                 self.results(results, &[Class::Buffer, Class::Word])?;
             }
+            Op::BufferMove { operands, .. } => {
+                let operands = self.program.values(operands);
+                let Ok(moved) = <[ValueId; 6]>::try_from(operands) else {
+                    return Err("a move names a sequence and three counts".into());
+                };
+                self.sequence([moved[0], moved[1], moved[2]])?;
+                for count in &moved[3..] {
+                    self.length(*count)?;
+                }
+                self.results(results, &[Class::Buffer, Class::Word])?;
+            }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = self.program.values(operands);
                 let Ok(both) = <[ValueId; 6]>::try_from(operands) else {
@@ -612,8 +624,15 @@ impl Checker<'_> {
             Op::Load { width, address, .. } => {
                 self.width(width)?;
                 self.require(address, Class::Address)?;
-                // Even a byte load zero-extends into a Word in this IR.
-                self.results(results, &[Class::Word])?;
+                // Even a byte load zero-extends into a Word in this IR, and
+                // may say it holds no more than a narrower class does: what
+                // was written there was one.
+                let class = self.program.class(results[0]);
+                if matches!(class, Class::Held(_)) && class.fits(Class::Word) {
+                    self.results(results, &[class])?;
+                } else {
+                    self.results(results, &[Class::Word])?;
+                }
             }
             Op::Store {
                 width,

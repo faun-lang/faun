@@ -691,6 +691,7 @@ impl Lowering<'_> {
             | Op::BufferPush { .. }
             | Op::BufferAppend { .. }
             | Op::BufferReplace { .. }
+            | Op::BufferMove { .. }
             | Op::BufferPrepend { .. }
             | Op::BufferExtend { .. }
             | Op::BufferRoom { .. }
@@ -715,6 +716,9 @@ impl Lowering<'_> {
                     Binary::Monus => {
                         self.monus(*left, *right, results[0]);
                         return;
+                    }
+                    Binary::MulHigh => {
+                        unreachable!("a high product is asked only of a target saying it has one")
                     }
                     Binary::Mul => {
                         self.push(*left);

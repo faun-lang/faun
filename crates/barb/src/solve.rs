@@ -1826,7 +1826,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
             Kind::Copy(from) => self.between(level, *from, Some(0), Some(0)),
             Kind::Build { args, built, .. } => match built {
                 Built::Wrap(_) => self.between(level, args[0], Some(0), Some(0)),
-                Built::Step(rest) => self.between(level, args[*rest], Some(1), Some(1)),
+                Built::Step(rest) | Built::Push(rest) => {
+                    self.between(level, args[*rest], Some(1), Some(1));
+                }
                 Built::Empty | Built::Tag(_) => {}
             },
             Kind::Call {
@@ -2008,6 +2010,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     Built::Step(rest) => args
                         .get(rest)
                         .map_or(Bounds::ANY, |&arg| self.state.values[arg].up()),
+                    // No sequence is longer than the longest one can be.
+                    Built::Push(rest) => args
+                        .get(rest)
+                        .map_or(Bounds::ANY, |&arg| self.state.values[arg].up())
+                        .and(self.numeric.pushed.unwrap_or(Bounds::ANY)),
                     Built::Tag(tag) => Bounds::at(tag),
                 }
             }

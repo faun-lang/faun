@@ -216,6 +216,11 @@ impl Program {
                 arguments(self.values(operands)),
                 shape.index()
             ),
+            Op::BufferMove { operands, shape } => format!(
+                "buffer_move {} of s{}",
+                arguments(self.values(operands)),
+                shape.index()
+            ),
             Op::BufferPrepend { operands, shape } => format!(
                 "buffer_prepend_reversed {} of s{}",
                 arguments(self.values(operands)),

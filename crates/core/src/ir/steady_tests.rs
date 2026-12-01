@@ -1,0 +1,56 @@
+use super::test_support::returned;
+use super::{Binary, Class, Op, Program, Relation, steady, validate};
+
+/// How many parameters each loop of the entry carries, outermost first.
+fn carried(p: &Program) -> Vec<usize> {
+    let entry = p.function(p.entry()).body().unwrap();
+    p.every(entry)
+        .filter_map(|op| match *op {
+            Op::Loop { initial, .. } => Some(initial.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Rounds of an outer loop, each summing a step `k` five times in an inner
+/// loop: both hand `k` on as it came, and the outer hands the inner its own
+/// `k`, so once the inner's goes the outer's can.
+fn nested() -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let zero = b.constant(Class::Word, 0);
+        let k = b.constant(Class::Word, 7);
+        let answer = b.loop_(&[zero, zero, k], &[Class::Word], |b, outer| {
+            let (round, total, k) = (outer[0], outer[1], outer[2]);
+            let three = b.constant(Class::Word, 3);
+            let done = b.compare(Relation::Equal, round, three);
+            b.leave_if(done, |b| b.break_(&[total]));
+            let summed = b.loop_(&[zero, total, k], &[Class::Word], |b, inner| {
+                let (count, sum, k) = (inner[0], inner[1], inner[2]);
+                let five = b.constant(Class::Word, 5);
+                let done = b.compare(Relation::Equal, count, five);
+                b.leave_if(done, |b| b.break_(&[sum]));
+                let one = b.constant(Class::Word, 1);
+                let next = b.binary(Binary::Add, count, one);
+                let sum = b.binary(Binary::Add, sum, k);
+                b.continue_(&[next, sum, k]);
+            });
+            let one = b.constant(Class::Word, 1);
+            let next = b.binary(Binary::Add, round, one);
+            b.continue_(&[next, summed[0], k]);
+        });
+        b.ret(&answer);
+    });
+    p
+}
+
+#[test]
+fn what_a_loop_hands_itself_unchanged_is_read_from_before_it() {
+    let source = nested();
+    validate(&source).unwrap();
+    assert_eq!(carried(&source), [3, 3]);
+    let held = steady(&source);
+    validate(&held).unwrap();
+    assert_eq!(carried(&held), [2, 2]);
+    assert_eq!(returned(&held, held.entry()), [105u8.into()]);
+}

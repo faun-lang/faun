@@ -46,6 +46,7 @@
 //! not fit it.
 
 mod float_sign;
+mod guarded;
 mod prepend;
 
 use prepend::{Pushed, temporary_pushes};
@@ -89,6 +90,7 @@ pub(super) fn simplify(source: &Program) -> Program {
         folded: vec![None; source.values_count()],
         word_bits: source.layout.map(|layout| layout.word_bits),
         uses: source.use_counts(),
+        implied: guarded::implied(source),
     };
     rewrite::rebuild(source, &mut pass)
 }
@@ -107,6 +109,9 @@ struct Simplify {
     word_bits: Option<u16>,
     /// How many instructions and exits read each old value.
     uses: Vec<usize>,
+    /// What each comparison comes to, and which differences stopping at
+    /// nought never stop, where a branch above them says: see [`guarded`].
+    implied: guarded::Guarded,
 }
 
 /// A value reached by adding a known number to another value, all at one
@@ -138,6 +143,34 @@ impl rewrite::Pass for Simplify {
         if let Op::Binary { op, left, right } = op
             && self.folding(rebuild, b, op, [left, right], results[0])
         {
+            return true;
+        }
+        if let Op::Binary {
+            op: Binary::Monus,
+            left,
+            right,
+        } = op
+            && self.implied.never_stops[results[0].index()]
+        {
+            // Worked out as wide as what it reads, then held as the
+            // difference was: the two are the same number.
+            let class = rebuild.source().class(results[0]);
+            let (left, right) = (rebuild.value(left), rebuild.value(right));
+            let held = if b.class(left).fits(class) && b.class(right).fits(class) {
+                b.binary_at(class, Binary::Sub, left, right)
+            } else {
+                let wide = super::arithmetic::widest(b.class(left), b.class(right));
+                let held = b.binary_at(wide, Binary::Sub, left, right);
+                b.convert(class, held)
+            };
+            rebuild.stands_for(results[0], held);
+            return true;
+        }
+        if let Op::Compare { .. } = op
+            && let Some(answer) = self.implied.answers[results[0].index()]
+        {
+            self.folded[results[0].index()] = Some(answer);
+            rebuild.stands_for(results[0], b.constant(Class::Word, answer));
             return true;
         }
         match op {
@@ -210,7 +243,8 @@ impl rewrite::Pass for Simplify {
             } => self
                 .displaced(rebuild, b, address, offset)
                 .is_some_and(|(address, offset)| {
-                    rebuild.stands_for(results[0], b.load(width, address, offset));
+                    let class = rebuild.source().class(results[0]);
+                    rebuild.stands_for(results[0], b.load_as(width, address, offset, class));
                     true
                 }),
             Op::Store {
@@ -1060,6 +1094,7 @@ impl Simplify {
                     Binary::Sub => x.wrapping_sub(y),
                     Binary::Monus => x.saturating_sub(y),
                     Binary::Mul => x.wrapping_mul(y),
+                    Binary::MulHigh => high_word(x, y, bits)?,
                     Binary::Div => x.checked_div(y).unwrap_or(0),
                     Binary::Mod => x.checked_rem(y).unwrap_or(x),
                     Binary::And => x & y,
@@ -1078,6 +1113,7 @@ impl Simplify {
                 Binary::Sub => x.checked_sub(y)?,
                 Binary::Monus => x.saturating_sub(y),
                 Binary::Mul => x.checked_mul(y)?,
+                Binary::MulHigh => return None,
                 Binary::Div => x.checked_div(y).unwrap_or(0),
                 Binary::Mod => x.checked_rem(y).unwrap_or(x),
                 Binary::And => x & y,
@@ -1891,4 +1927,9 @@ fn every(source: &Program, region: RegionId) -> Vec<(Op, Vec<ValueId>)> {
         }
     }
     held
+}
+
+/// The high word of `x * y` on a word of `bits`.
+fn high_word(x: u64, y: u64, bits: u16) -> Option<u64> {
+    u64::try_from((u128::from(x) * u128::from(y)) >> bits).ok()
 }

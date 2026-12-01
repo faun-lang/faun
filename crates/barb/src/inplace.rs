@@ -124,14 +124,14 @@ fn found(program: &Program, recognised: &Recognised) -> Vec<(FnId, Walk)> {
 /// Where a walk's answer holds what it built: its whole answer, or one
 /// field of the one constructor it answers with.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Answer {
+pub(super) enum Answer {
     Whole,
     Field(CtorId, usize),
 }
 
 /// A walk already found, as another going on with what it made reads it.
 #[derive(Clone, Copy)]
-struct Known {
+pub(super) struct Known {
     walked: usize,
     acc: usize,
     answer: Answer,
@@ -201,7 +201,7 @@ impl Walk {
 
 /// Where the base case `body` answers what was built at `acc`, reading it
 /// nowhere else: as its answer, or as one field of what it builds.
-fn answer(program: &Program, body: Body, acc: usize) -> Option<Answer> {
+pub(super) fn answer(program: &Program, body: Body, acc: usize) -> Option<Answer> {
     if read(program, body, acc) != 1 {
         return None;
     }
@@ -217,13 +217,13 @@ fn answer(program: &Program, body: Body, acc: usize) -> Option<Answer> {
 }
 
 /// How many times `body` reads local `level`, bound before any of it.
-fn read(program: &Program, body: Body, level: usize) -> usize {
+pub(super) fn read(program: &Program, body: Body, level: usize) -> usize {
     super::walk::reads(program, super::walk::within(program, body), level)
 }
 
 /// What a local of a step is, as far as rewriting it goes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Held {
+pub(super) enum Held {
     /// The nth append to what the step built.
     Append(usize),
     /// The empty sequence.
@@ -247,7 +247,7 @@ enum Going {
 /// the calls of walks found already on its rest, how often each local of
 /// either is read where it is in scope, and its calls going round, with
 /// the append each builds in and what each goes on walking.
-struct Steps<'r> {
+pub(super) struct Steps<'r> {
     id: FnId,
     walked: usize,
     acc: usize,
@@ -266,7 +266,7 @@ impl<'r> Steps<'r> {
     /// A step of walk `id`, which walks its parameter `walked` and builds
     /// in `acc`, binding the rest at `rest`, over a list whose empty one is
     /// `empty`, before anything of it is read.
-    fn new(
+    pub(super) fn new(
         (id, walked, acc, rest, empty): (FnId, usize, usize, usize, CtorId),
         recognised: &'r Recognised,
         known: &'r HashMap<FnId, Known>,
@@ -299,7 +299,7 @@ impl Steps<'_> {
         clippy::type_complexity,
         reason = "the three things a rewriting edits, each by where it was written"
     )]
-    fn builds(
+    pub(super) fn builds(
         self,
         program: &Program,
         body: Body,
@@ -346,7 +346,7 @@ impl Steps<'_> {
 
     /// Read `body`, where `scope` says what each local in scope is, where
     /// it is anything.
-    fn body(&mut self, program: &Program, body: Body, scope: &mut Vec<Option<Held>>) {
+    pub(super) fn body(&mut self, program: &Program, body: Body, scope: &mut Vec<Option<Held>>) {
         let depth = scope.len();
         let bindings = program.bindings(body.bindings);
         for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
@@ -483,18 +483,22 @@ impl Steps<'_> {
 /// The recognized operations a rewritten walk over one sequence type
 /// calls, all counting in one natural type: found, or written.
 #[derive(Clone, Copy)]
-struct Operations {
-    count: TypeId,
-    zero: CtorId,
-    succ: CtorId,
-    length: FnId,
-    monus: FnId,
-    drop: FnId,
-    replace: FnId,
+pub(super) struct Operations {
+    pub count: TypeId,
+    pub zero: CtorId,
+    pub succ: CtorId,
+    pub length: FnId,
+    pub monus: FnId,
+    pub drop: FnId,
+    pub replace: FnId,
 }
 
 impl Operations {
-    fn for_list(program: &mut Program, recognised: &Recognised, list: TypeId) -> Option<Self> {
+    pub(super) fn for_list(
+        program: &mut Program,
+        recognised: &Recognised,
+        list: TypeId,
+    ) -> Option<Self> {
         let (_, push, recursive) = super::sequence::sequence(program, list)?;
         let element = program.fields(push)[1 - recursive];
         // The count a length of it already answers in, or any natural.

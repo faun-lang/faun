@@ -106,6 +106,12 @@ impl<I> Code<I> {
     /// If there is no instruction at `at`.
     pub fn remove(&mut self, at: usize) -> I {
         let inst = self.insts.remove(at);
+        // No label stands after the last one bound: a peephole taking back
+        // what it just wrote, past every label, moves none and need not
+        // look at each.
+        if self.last_bound.is_none_or(|last| last <= at) {
+            return inst;
+        }
         for position in self
             .labels
             .iter_mut()

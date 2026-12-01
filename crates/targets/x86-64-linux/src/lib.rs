@@ -16,6 +16,7 @@ mod encode;
 mod jumps;
 mod machine;
 mod parallel_copy;
+mod runs;
 mod selected;
 #[cfg(test)]
 mod tests;
@@ -80,6 +81,16 @@ impl Target for X86_64Linux {
     }
 
     fn shifts_by_register(&self) -> bool {
+        true
+    }
+
+    /// `mul` answers a word times a word in two.
+    fn multiplies_wide(&self) -> bool {
+        true
+    }
+
+    /// `adc` and `sbb` carry from one digit to the next in the flags.
+    fn runs_digits(&self) -> bool {
         true
     }
 

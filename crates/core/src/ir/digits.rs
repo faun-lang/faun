@@ -44,10 +44,22 @@ pub(super) fn sub_borrow(
     (difference, b.binary(Binary::Add, first, second))
 }
 
+/// The two words of `x * y`, low then high: the product at the word, which
+/// is its low word, and the high word a target multiplying two words into
+/// two answers in the same instruction. A target without one has it written
+/// as the products of halves: see [`high_of_halves`].
+pub(super) fn mul_wide(b: &mut Builder<'_>, x: ValueId, y: ValueId) -> (ValueId, ValueId) {
+    // The high word first: written as halves, it works out the low word on
+    // the way, which the product after it then is.
+    let high = b.binary(Binary::MulHigh, x, y);
+    let low = b.binary(Binary::Mul, x, y);
+    (low, high)
+}
+
 /// The two words of `x * y`, low then high, on a target whose word is
 /// `word_bits` wide: from the four products of their halves, each of which
 /// fits a word.
-pub(super) fn mul_wide(
+pub(super) fn mul_halves(
     b: &mut Builder<'_>,
     x: ValueId,
     y: ValueId,

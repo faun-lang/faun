@@ -67,7 +67,7 @@ fn gathering(symbol: &str, appended: (&str, &str), weighed: &str) -> String {
       symbols = gather(1000000, 1, [])
       printed = host.println!("${{symbols.fold(0, |total, symbol| {weighed})}}")
       waited = host.stdin.read!(1)
-      host.exit!(0)
+      host.exit!(if symbols.len() == 1000000 then 0 else 1)
     )
 "#,
         appended.0, appended.1
@@ -146,5 +146,145 @@ fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
     assert!(
         tags * 10 < words * 11,
         "the symbols held {tags} kB, the words {words} kB"
+    );
+}
+
+/// Two lists of numbers that never meet: one of remainders by sixteen, and
+/// one holding a number past any word, each walked by the same fold.
+const APART: &str = r#"
+    small : Nat -> List(Nat)
+    small(n) -> List.range(n).map(|i| i % 16)
+
+    large : Nat -> List(Nat)
+    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
+
+    main!(host) -> (
+      n = 40 + host.args.len()
+      a = small(n)
+      b = large(n)
+      printed = host.println!("${a.fold(0, |s, x| s + x)} ${a.len()} ${b.fold(0, |s, x| s + x)}")
+      host.exit!(0)
+    )
+"#;
+
+const PAIRS_APART: &str = r#"
+    small : Nat -> List(Nat)
+    small(n) -> List.range(n).map(|i| i % 16)
+
+    large : Nat -> List(Nat)
+    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
+
+    main!(host) -> (
+      n = 40 + host.args.len()
+      (a, b) = List.range(n).fold((1, 2), |(a, b), i| ((a * 5 + b + i) % 16, (b + 3) % 16))
+      (c, d) = List.range(n).fold((2, 1), |(c, d), i| (c * 3 + d, d * 2 + i))
+      e = small(n)
+      f = large(n)
+      printed = host.println!("${a} ${b} ${c % 1000} ${d % 1000} ${e.fold(0, |s, x| s + x)} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000}")
+      host.exit!(0)
+    )
+"#;
+
+/// Each pair is held as its own numbers say: the fold of remainders hands
+/// on two numbers below sixteen, however large the other fold's pair of
+/// naturals grows, and each prints what it worked out on every target.
+/// Pairs are followed where lists are, so two lists apart are made too.
+#[test]
+fn pairs_that_never_meet_are_held_as_their_own_numbers_say() {
+    let package = Package::new("pair-layout-apart", PAIRS_APART);
+    let (status, expected) = run_file(&package.entry(), &[]);
+    assert_eq!(status, 0);
+    assert_eq!(expected, "7 13 727 62 276 41 81\n");
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let (status, written, said) =
+            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {said}");
+        assert_eq!(written, expected, "{target}");
+    }
+    let (status, machine, said) = faun(&["emit", "machine"], &package.entry(), &[], b"");
+    assert_eq!(status, Some(0), "{said}");
+    let folds: Vec<&str> = machine
+        .lines()
+        .filter(|line| line.starts_with("fn ") && line.contains("List.fold"))
+        .collect();
+    assert!(
+        folds
+            .iter()
+            .any(|line| line.contains("-> (0..15, 0..15) =")),
+        "{folds:?}"
+    );
+    assert!(
+        folds
+            .iter()
+            .any(|line| line.contains("-> (natural, natural) =")),
+        "{folds:?}"
+    );
+}
+
+const PAIR_AFTER_NEVER: &str = r#"
+    small : Nat -> List(Nat)
+    small(n) -> List.range(n).map(|i| i % 16)
+
+    large : Nat -> List(Nat)
+    large(n) -> [n * n * n * n * n * n * n * n * n * n * n * n]
+
+    ends : List(Nat) -> (Nat, Nat)
+    ends([]) -> (0, 0)
+    ends([*_, last]) -> (last, last * 1000)
+
+    main!(host) -> (
+      n = 40 + host.args.len()
+      e = small(n)
+      f = large(n)
+      (a, b) = ends(e)
+      printed = host.println!("${a} ${b} ${e.len()} ${f.fold(0, |s, x| s + x) % 1000}")
+      host.exit!(0)
+    )
+"#;
+
+/// Matching a list's last element is written with an arm that never comes
+/// back first, which answers no pair: the pair the other arm builds is
+/// still the one the match answers, and is held as the one it is read as.
+#[test]
+fn a_pair_answered_beside_an_arm_that_never_comes_back_is_the_match_s() {
+    let package = Package::new("pair-after-never", PAIR_AFTER_NEVER);
+    let (status, expected) = run_file(&package.entry(), &[]);
+    assert_eq!(status, 0);
+    assert_eq!(expected, "8 8000 41 81\n");
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let (status, written, said) =
+            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {said}");
+        assert_eq!(written, expected, "{target}");
+    }
+}
+
+/// Each list is held as its own elements say: the remainders as numbers
+/// below sixteen, however large the other list's numbers are, and each
+/// reads back what was written on every target.
+#[test]
+fn lists_that_never_meet_are_held_as_their_own_elements_say() {
+    let package = Package::new("element-layout-apart", APART);
+    let (status, expected) = run_file(&package.entry(), &[]);
+    assert_eq!(status, 0);
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let (status, written, said) =
+            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        assert_eq!(status, Some(0), "{target}: {said}");
+        assert_eq!(written, expected, "{target}");
+    }
+    let (status, machine, said) = faun(&["emit", "machine"], &package.entry(), &[], b"");
+    assert_eq!(status, Some(0), "{said}");
+    let layouts: Vec<&str> = machine
+        .lines()
+        .filter(|line| line.starts_with('s') && line.contains(" = ("))
+        .collect();
+    assert!(
+        layouts.iter().any(|line| line.ends_with("= (0..15)")),
+        "{layouts:?}"
+    );
+    assert!(
+        layouts.iter().any(|line| line.ends_with("= (natural)")),
+        "{layouts:?}"
     );
 }

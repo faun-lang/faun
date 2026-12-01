@@ -115,6 +115,7 @@ const fn pure(op: &Op) -> bool {
             | Op::BufferPush { .. }
             | Op::BufferAppend { .. }
             | Op::BufferReplace { .. }
+            | Op::BufferMove { .. }
             | Op::BufferPrepend { .. }
             | Op::BufferExtend { .. }
             | Op::BufferField { .. }
@@ -136,6 +137,7 @@ fn constructs(source: &Program, op: &Op, results: &[ValueId]) -> bool {
         Op::BufferPush { .. }
         | Op::BufferAppend { .. }
         | Op::BufferReplace { .. }
+        | Op::BufferMove { .. }
         | Op::BufferPrepend { .. }
         | Op::BufferExtend { .. }
         | Op::If { .. }

@@ -64,6 +64,19 @@ pub(super) fn analyze(
     mapped(program, assumed, solve::<Octagon>(&numeric))
 }
 
+/// What every constructor's fields can hold, worked out with intervals
+/// alone: quicker than [`analyze`], and as much as a question about how
+/// wide what a field holds needs.
+pub(super) fn fields(
+    program: &Program,
+    recognised: &super::facts::Recognised,
+    assumed: &Assumed,
+) -> Vec<Bounds> {
+    let numeric = super::numeric::extract(program, recognised, assumed);
+    let solved = solve::<super::octagon::Intervals>(&numeric);
+    mapped(program, assumed, solved).fields
+}
+
 /// What the solver found, as the tier below reads it. A term nothing
 /// reached is a term nothing knows, and so is a parameter nothing was ever
 /// handed.
@@ -140,6 +153,10 @@ pub struct Assumed {
     /// where a length is nearly a word, a product of one is wider than a
     /// word, and worked out a word at a time rather than as a natural.
     pub handed_length: Option<Bounds>,
+    /// How many bits a target's word holds, where a target says: a list's
+    /// number wider than a word is held as a natural would be, so a list
+    /// of such numbers is held as one of naturals is.
+    pub word: Option<u16>,
     /// Whether a recognized float operation is answered by a machine rather
     /// than by its body. This selects native float lowering and range
     /// assumptions; semantic recognition still reads the operation.

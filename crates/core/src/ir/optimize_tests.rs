@@ -1216,3 +1216,80 @@ fn a_words_complement_plus_one_is_its_negation() {
         "{held:?}"
     );
 }
+
+/// Under `a < b`, asking `b < a` or `a == b` again is answered: the branch
+/// asking it goes, and with it the arm it would not take.
+#[test]
+fn a_comparison_a_branch_above_it_answered_is_answered() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let (a, len) = (opaque(b, 3), opaque(b, 5));
+        let within = b.compare(Relation::Less, a, len);
+        let answer = b.if_(
+            within,
+            &[Class::Word],
+            |b| {
+                let past = b.compare(Relation::Less, len, a);
+                let clamped = b.if_(
+                    past,
+                    &[Class::Word],
+                    |b| b.yield_(&[len]),
+                    |b| b.yield_(&[a]),
+                )[0];
+                let still = b.compare(Relation::Less, clamped, len);
+                let same = b.compare(Relation::Equal, a, len);
+                let first = arms(b, still);
+                let second = arms(b, same);
+                let total = b.binary(Binary::Add, first, second);
+                b.yield_(&[total]);
+            },
+            |b| {
+                let held = b.constant(Class::Word, 0);
+                b.yield_(&[held]);
+            },
+        )[0];
+        b.ret(&[answer]);
+    });
+    let held = settled(&p);
+    assert_eq!(count(&held, is_if), 1, "only the outer branch is asked");
+    assert_eq!(returns(&held), BigUint::from(30u8), "10 then 20");
+}
+
+/// A difference stopping at nought under a branch finding what it takes
+/// off no more than what it takes it from never stopped there: it is a
+/// plain difference.
+#[test]
+fn a_difference_a_branch_says_never_stops_is_a_plain_difference() {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let n = opaque(b, 9);
+        let two = b.constant(Class::Word, 2);
+        let eight = b.constant(Class::Word, 8);
+        let below = b.compare(Relation::Less, n, eight);
+        let guarded = b.if_(
+            below,
+            &[Class::Word],
+            |b| {
+                let held = b.constant(Class::Word, 0);
+                b.yield_(&[held]);
+            },
+            |b| {
+                let held = b.binary(Binary::Monus, n, two);
+                b.yield_(&[held]);
+            },
+        )[0];
+        b.ret(&[guarded]);
+    });
+    let held = settled(&p);
+    let monus = |op: &Op| {
+        matches!(
+            *op,
+            Op::Binary {
+                op: Binary::Monus,
+                ..
+            }
+        )
+    };
+    assert_eq!(count(&held, monus), 0, "the difference is plain");
+    assert_eq!(returns(&held), BigUint::from(7u8));
+}
