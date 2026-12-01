@@ -18,7 +18,7 @@ package {}
 
 import std.host {Host, Address, TcpListener, TcpStream, Poller, Source.*, Event.*, BindError, PollError}
 
-export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, serve!, bytes, text, html, json, not_found, redirect, with_header}
+export {Request, Response, Method.*, Parsed.*, parse, encode, keeps_alive, header, param, form, request_to, serve!, bytes, text, html, json, not_found, redirect, with_header}
 
 # A request: `GET /users/42?tab=posts`, its headers by lowercase name and
 # its body. `target` is as it came; `path` is the target before any `?`,
@@ -252,6 +252,25 @@ sized(_, _, Ok(_), _) -> Incomplete
 header : (Request, Str) -> Result(Str, [Missing])
 header(request, name) -> request.headers.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_err(|_| Missing)
 
+# The value of the query's parameter `name`, the first where it is given
+# more than once.
+param : (Request, Str) -> Result(Str, [Missing])
+param(request, name) -> request.query.find(|(key, _)| key == name).map_ok(|(_, value)| value).map_err(|_| Missing)
+
+# The fields of a form sent as `application/x-www-form-urlencoded`, read
+# from the body as a query's pairs are; none where the body is not UTF-8.
+form : Request -> List((Str, Str))
+form(request) -> Str.from_utf8(request.body).map_ok(pairs).ok_or([])
+
+# A request for `target` by `method`, with no headers or body, its path,
+# segments and query read from the target as `parse` reads them: what a
+# route is tested with.
+request_to : (Method, Str) -> Request
+request_to(method, target) -> (
+  (path, segments, query) = located(target)
+  {method, target, path, segments, query, version: "HTTP/1.1", headers: [], body: []}
+)
+
 # Whether the connection stays open after this request: HTTP/1.1 keeps it
 # unless asked to close, and HTTP/1.0 closes it unless asked to keep it.
 keeps_alive : Request -> Bool
@@ -465,4 +484,8 @@ kept(bytes) -> bytes
 expect located("/users/42%20x/?tab=posts&q=a+b%21&flag") == ("/users/42 x/", ["users", "42 x"], [("tab", "posts"), ("q", "a b!"), ("flag", "")])
 expect located("/") == ("/", [], [])
 expect decoded("100%", False) == "100%"
+expect request_to(Get, "/users/42?tab=posts").segments == ["users", "42"]
+expect param(request_to(Get, "/search?q=faun+lang&q=other"), "q") == Ok("faun lang")
+expect param(request_to(Get, "/search"), "q") == Err(Missing)
+expect form({method: Post, target: "/", path: "/", segments: [], query: [], version: "HTTP/1.1", headers: [], body: "name=J%C3%BCrgen&note=hi+there".to_utf8()}) == [("name", "Jürgen"), ("note", "hi there")]
 expect text(200, "hi") == {status: 200, headers: [("Content-Type", "text/plain; charset=utf-8")], body: "hi".to_utf8()}
