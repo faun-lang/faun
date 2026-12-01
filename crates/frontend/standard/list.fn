@@ -85,7 +85,7 @@ List(a) : [Nil, Cons(a, List(a))].(
 
   count : (List(a), a -> Bool) -> Nat
   count(values, keep) -> count_from(values, keep, 0)
-  expect ["fig", "kiwi", "plum"].count(.len() == 4) == 2
+  expect ["fig", "kiwi", "plum"].count(|word| word.len() == 4) == 2
 
   any : (List(a), a -> Bool) -> Bool
   any([], _) -> False

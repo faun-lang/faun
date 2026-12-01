@@ -1,0 +1,4 @@
+# A section is a chain of members, and stops before an operator: the
+# refusal offers the operator's method and the lambda.
+
+expect [{damage: 8}].filter(.damage >= 5) == [{damage: 8}]

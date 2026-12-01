@@ -41,7 +41,7 @@ Maze : {width: Nat, height: Nat, walls: List(Nat)}.(
 forward_steps : (Maze, Nat) -> List((Nat, Nat, Nat))
 forward_steps(maze, cell) -> (
   steps = maze.edges_from(cell)
-  later = steps.filter(.target > cell)
+  later = steps.filter(|step| step.target > cell)
   later.map(|step| (cell, step.target, step.weight))
 )
 

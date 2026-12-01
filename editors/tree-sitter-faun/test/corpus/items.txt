@@ -296,7 +296,7 @@ f(x) if x > 0 -> (
 Sections
 ========================================
 
-f(gear) -> gear.filter(.damage >= 4).map(.cost, .items.all(.ok()))
+f(gear) -> gear.filter(.broken.not()).map(.cost, .items.all(.ok()))
 
 ---
 
@@ -313,10 +313,12 @@ f(gear) -> gear.filter(.damage >= 4).map(.cost, .items.all(.ok()))
             (identifier)
             (identifier))
           (arguments
-            (binary_expression
-              (section_receiver
+            (call_expression
+              (field_expression
+                (section_receiver
+                  (identifier))
                 (identifier))
-              (number))))
+              (arguments))))
         (identifier))
       (arguments
         (section_receiver

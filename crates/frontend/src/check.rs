@@ -424,6 +424,55 @@ struct Places {
     arguments: Vec<super::ast::Span>,
 }
 
+/// How many parameters a function is handed and how many it takes, where a
+/// function of one number stands for a function of another: a callback
+/// written with too few or too many.
+fn callback_counts(wanted: &Ty, given: &Ty) -> Option<(usize, usize)> {
+    match (wanted, given) {
+        (Ty::Function(handed, _), Ty::Function(takes, _)) if handed.len() != takes.len() => {
+            Some((handed.len(), takes.len()))
+        }
+        _ => None,
+    }
+}
+
+/// A callback taking another number of parameters than it is handed,
+/// told so with the lambda to write: a section takes one.
+fn miscounted_callback(
+    module: ModuleId,
+    span: super::ast::Span,
+    (handed, takes): (usize, usize),
+) -> Refusal {
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let shape = names
+        .iter()
+        .take(handed)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let refused = failure(
+        module,
+        span,
+        format!(
+            "this callback takes {}, but is handed {}",
+            counted(takes, "parameter"),
+            counted(handed, "argument")
+        ),
+    );
+    if handed == 0 || handed > names.len() {
+        return refused;
+    }
+    let section = if takes == 1 {
+        "; a section, `.member`, takes one"
+    } else {
+        ""
+    };
+    refused.help(format!(
+        "write a lambda of {}, `|{shape}| …`{section}",
+        counted(handed, "parameter")
+    ))
+}
+
 /// Why a call does not fit the member it reaches.
 enum Misfit {
     /// Said in a sentence, at the call.
@@ -434,6 +483,9 @@ enum Misfit {
         at: usize,
         wanted: String,
         given: String,
+        /// Where a function is handed for one of another number of
+        /// parameters: how many it is handed, and how many it takes.
+        callback: Option<(usize, usize)>,
     },
     /// It hands more or fewer arguments than the `taken`: the types of
     /// those `missing`, or of those handed beyond them, `extra`.
@@ -2280,6 +2332,9 @@ impl Checker<'_> {
             return refused;
         }
         let actual = self.infer.resolve(actual);
+        if let Some(counts) = callback_counts(&self.infer.resolve(expected), &actual) {
+            return miscounted_callback(module, span, counts);
+        }
         let nothing = matches!(&actual, Ty::Record(fields, None) if fields.is_empty());
         let (expected, actual) = show_apart(&self.infer.resolve(expected), &actual, self.symbols);
         let error = failure(module, span, "mismatched types");
@@ -2389,9 +2444,15 @@ fn apply_signature(
     for (at, (argument, parameter)) in given.into_iter().zip(parameters.iter()).enumerate() {
         let at = at + usize::from(through_type);
         infer.unify(argument, parameter).map_err(|_| {
-            let (wanted, given) =
-                show_apart(&infer.resolve(parameter), &infer.resolve(argument), symbols);
-            Misfit::Argument { at, wanted, given }
+            let (parameter, argument) = (infer.resolve(parameter), infer.resolve(argument));
+            let callback = callback_counts(&parameter, &argument);
+            let (wanted, given) = show_apart(&parameter, &argument, symbols);
+            Misfit::Argument {
+                at,
+                wanted,
+                given,
+                callback,
+            }
         })?;
     }
     let wanted = infer.resolve(&pending.result);

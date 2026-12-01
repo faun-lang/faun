@@ -1874,7 +1874,17 @@ impl Checker<'_> {
         let module = pending.module;
         let (at, wanted, given) = match misfit {
             Misfit::Said(message) => return failure(module, pending.span, message),
-            Misfit::Argument { at, wanted, given } => (at, wanted, given),
+            Misfit::Argument {
+                at,
+                wanted,
+                given,
+                callback,
+            } => match callback.zip(argument_at(pending, at)) {
+                Some((counts, argument)) => {
+                    return super::miscounted_callback(module, argument, counts);
+                }
+                None => (at, wanted, given),
+            },
             Misfit::Count {
                 taken,
                 missing,
@@ -2012,4 +2022,10 @@ impl Checker<'_> {
 /// Whether an inferred type holds a function anywhere, itself included.
 fn holds_function(ty: &Ty) -> bool {
     matches!(ty, Ty::Function(..)) || ty.parts().into_iter().any(holds_function)
+}
+
+/// Where the argument at `at`, the receiver first, is written.
+fn argument_at(pending: &PendingMethod, at: usize) -> Option<crate::ast::Span> {
+    let places = pending.places.as_ref()?;
+    places.arguments.get(at.checked_sub(1)?).copied()
 }

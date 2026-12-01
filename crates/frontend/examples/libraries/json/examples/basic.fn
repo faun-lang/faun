@@ -178,7 +178,7 @@ prices(text) -> (
 expect prices("{\"currency\":\"EUR\",\"prices\":{\"tea\":2.5,\"cake\":4},\"discount\":null}")
   .map_ok(|p| p.prices.get("cake") == Ok(4.0) & p.prices.keys() == ["tea", "cake"] & p.discount.is_err())
   .ok_or(False)
-expect prices("{\"currency\":\"EUR\",\"prices\":{},\"discount\":0.1}").map_ok(.discount == Ok(0.1)).ok_or(False)
+expect prices("{\"currency\":\"EUR\",\"prices\":{},\"discount\":0.1}").map_ok(|p| p.discount == Ok(0.1)).ok_or(False)
 
 # A log read from standard input, written back for people, or what was
 # wrong with it. The app answers text, which a runner prints as it is.

@@ -364,10 +364,10 @@ module.exports = grammar({
       $._primary,
     ),
 
-    // `.cost` beginning an argument, `.cost >= 4`: a section, a lambda of
-    // one parameter it does not write, its first member read from that
-    // parameter, as far as the argument goes. The compiler refuses one
-    // anywhere else, and a tuple's position, `.0`, read here so the
+    // `.cost` beginning an argument, `.trim().len()`: a section, a lambda
+    // of one parameter it does not write, a chain of members read from
+    // that parameter. The compiler refuses one anywhere else, an operator
+    // after one, and a tuple's position, `.0`, all read here so each
     // refusal can say what to write.
     section_receiver: $ => seq(
       '.',
