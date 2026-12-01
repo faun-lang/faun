@@ -182,7 +182,7 @@ U32 : Nat.(
   expect U32.from_nat(4294967296) == Err(TooBig)
 
   # `base` raised to the `exponent`-th power, modulo 0x100000000, by
-  # `Nat.pow_mod`, so no intermediate grows past the ring.
+  # `Nat.pow_mod`, reducing after each multiplication.
   pow : (U32, Nat) -> U32
   pow(U32(base), exponent) -> U32(base.pow_mod(exponent, 0x100000000))
   expect U32.of_nat(3).pow(4) == 81

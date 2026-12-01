@@ -182,7 +182,7 @@ U64 : Nat.(
   expect U64.from_nat(18446744073709551616) == Err(TooBig)
 
   # `base` raised to the `exponent`-th power, modulo 0x10000000000000000, by
-  # `Nat.pow_mod`, so no intermediate grows past the ring.
+  # `Nat.pow_mod`, reducing after each multiplication.
   pow : (U64, Nat) -> U64
   pow(U64(base), exponent) -> U64(base.pow_mod(exponent, 0x10000000000000000))
   expect U64.of_nat(3).pow(4) == 81
