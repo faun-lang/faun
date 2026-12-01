@@ -817,28 +817,41 @@ impl<'a> Lowering<'a> {
         }) && self.uses.operands[value.index()] == 1
     }
 
+    /// Whether `value` is a number written for this one reader alone, and
+    /// worth taking into its instruction, taken back from just before the
+    /// reader: where few other readers in its block ask for the same number,
+    /// which a register holding it would otherwise answer for less.
     fn is_unique_constant(&self, value: VReg) -> bool {
         let Some(definition_id) = self.uses.definitions[value.index()] else {
             return false;
         };
-        let definition = self.selected.instructions[definition_id];
-        let Immediate::Integer(integer) = definition.immediate else {
+        let Immediate::Integer(integer) = self.selected.instructions[definition_id].immediate
+        else {
             return false;
         };
+        if self.uses.operands[value.index()] != 1 {
+            return false;
+        }
         let Some(block) = self.uses.blocks[definition_id.index()] else {
             return false;
         };
         let block = self.selected.blocks[block];
-        self.selected.order[block.instructions.range()]
+        let asked = self.selected.order[block.instructions.range()]
             .iter()
             .filter(|&&instruction| {
                 let instruction = self.selected.instructions[instruction];
                 instruction.opcode == Opcode::Constant
                     && instruction.immediate == Immediate::Integer(integer)
             })
-            .count()
-            == 1
-            && self.uses.operands[value.index()] == 1
+            .count();
+        // A byte taken in costs one byte more than a register read, and
+        // writing the register costs three: three readers or fewer take it.
+        let most = if i8::try_from(integer.cast_signed()).is_ok() {
+            3
+        } else {
+            1
+        };
+        asked <= most
     }
 
     fn compare(
@@ -1198,7 +1211,21 @@ impl<'a> Lowering<'a> {
         }
         match (inst.opcode, inst.immediate) {
             (Opcode::Constant, Immediate::Integer(value)) => {
-                self.materialize(result()?, value);
+                // A number its one reader may take into its instruction is
+                // written afresh, as that reader can take back, rather than
+                // copied from a register already holding it.
+                let alone = inst
+                    .result
+                    .is_some_and(|result| self.is_unique_constant(result));
+                if alone {
+                    let dst = result()?;
+                    if self.known[dst.index()] != Some(Known::Integer(value)) {
+                        materialize(&mut self.asm, dst, value);
+                        self.known[dst.index()] = Some(Known::Integer(value));
+                    }
+                } else {
+                    self.materialize(result()?, value);
+                }
             }
             (Opcode::DataAddress, Immediate::Data(data)) => {
                 self.load_data_address(result()?, data);
