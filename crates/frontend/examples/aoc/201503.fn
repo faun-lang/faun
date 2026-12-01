@@ -1,6 +1,6 @@
 # Advent of Code 2015, day 3: Perfectly Spherical Houses in a Vacuum.
-# Positions are tuples, so their structural `cmp` is enough to use them as
-# keys in the persistent set library.
+# Positions are tuples, which hash by their members, so a `Set` holds the
+# houses visited.
 
 origin : (Int, Int)
 origin = (0, 0)

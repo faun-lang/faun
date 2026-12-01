@@ -48,5 +48,6 @@ expect five_zeroes(candidate_digest("abcdef".to_utf8(), 609043))
 expect five_zeroes(candidate_digest("pqrstuv".to_utf8(), 1048970))
 expect six_zeroes(candidate_digest("abcdef".to_utf8(), 6742839))
 expect mine("abcdef".to_utf8(), five_zeroes, 609040) == 609043
+expect mine("pqrstuv".to_utf8(), five_zeroes, 1048960) == 1048970
 
 main!(host) -> host.run_stdin!(app)

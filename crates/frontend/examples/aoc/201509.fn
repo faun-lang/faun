@@ -31,10 +31,7 @@ add_edge : (Map((Str, Str), Nat), Edge) -> Map((Str, Str), Nat)
 add_edge(table, Edge(from, to, span)) -> table.insert((from, to), span).insert((to, from), span)
 
 places : List(Edge) -> List(Str)
-places(edges) -> edges.fold(Set.empty, add_places).to_list()
-
-add_places : (Set(Str), Edge) -> Set(Str)
-add_places(seen, Edge(from, to, _)) -> seen.insert(from).insert(to)
+places(edges) -> Set.of_list(edges.flat_map(|Edge(from, to, _)| [from, to])).to_list()
 
 # A route's length is the sum of its consecutive legs.
 route_length : (List(Str), Map((Str, Str), Nat)) -> Result(Nat, _)
