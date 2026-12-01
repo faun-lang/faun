@@ -1,6 +1,12 @@
 //! Effects, the definitions spelled with a `!`: only another effect may
 //! call one, and a call of one stands on a line of its own, so the order
 //! effects happen in is the order their lines are written in.
+//!
+//! An effect may be handed an effectful callback, a parameter named with a
+//! `!`, and calls it as it calls any effect. Only an effect hands one on: a
+//! named effect, or a callback it was itself handed, passed straight into a
+//! call. Whether the parameter it is passed for is a callback is checked once
+//! every call names its callee, in `second_class`.
 
 use super::failure;
 use crate::declarations as n;
@@ -11,8 +17,38 @@ use crate::{ModuleId, Symbol, Symbols};
 /// Refuse the first effect called where it may not be.
 pub(super) fn check(program: &n::Program, symbols: &Symbols) -> Result<(), Refusal> {
     for function in &program.functions {
+        agreed(function, symbols)?;
         for clause in &function.clauses {
             in_clause(function.module, clause, symbols)?;
+        }
+    }
+    Ok(())
+}
+
+/// A parameter one clause names as a callback, with a `!`, every clause
+/// does, or leaves unnamed: what a function is handed there is an effect or
+/// is not, whichever clause takes it.
+fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), Refusal> {
+    let effectful: Vec<usize> = function
+        .clauses
+        .iter()
+        .flat_map(|clause| clause.effects.iter().map(|effect| effect.at))
+        .collect();
+    for clause in &function.clauses {
+        for &at in &effectful {
+            let named = clause.effects.iter().any(|effect| effect.at == at);
+            if !named && !matches!(clause.patterns.get(at), Some(h::Pattern::Wild) | None) {
+                let span = clause.pattern_spans.get(at).copied().unwrap_or(clause.span);
+                return Err(failure(
+                    function.module,
+                    span,
+                    format!(
+                        "`{}` is handed an effectful callback here, which another of its clauses names with a `!`",
+                        source_name(symbols, function.name)
+                    ),
+                )
+                .help("name the callback with a `!` in every clause that names it"));
+            }
         }
     }
     Ok(())
@@ -33,27 +69,95 @@ enum Standing {
 
 fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<(), Refusal> {
     let owner = Some(clause);
+    let scope = Scope {
+        module,
+        effects: &clause.effects,
+        symbols,
+    };
     if let Some(guard) = &clause.guard {
-        expr(module, guard, owner, Standing::Inside, symbols)?;
+        expr(scope, guard, owner, Standing::Inside)?;
     }
     for binding in &clause.body.bindings {
-        expr(module, &binding.value, owner, Standing::Alone, symbols)?;
+        expr(scope, &binding.value, owner, Standing::Alone)?;
     }
-    expr(module, &clause.body.result, owner, Standing::Alone, symbols)
+    expr(scope, &clause.body.result, owner, Standing::Alone)
+}
+
+/// What every expression of a clause is checked against: its module, the
+/// callbacks its clause is handed, and the program's names.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    module: ModuleId,
+    effects: &'a [h::EffectParameter],
+    symbols: &'a Symbols,
+}
+
+impl Scope<'_> {
+    /// The name of the callback `local` is, where it is one.
+    fn callback(&self, local: h::LocalId) -> Option<Symbol> {
+        self.effects
+            .iter()
+            .find(|effect| effect.local == local)
+            .map(|effect| effect.name)
+    }
+}
+
+/// An argument handed straight into a call: an effect named there, or a
+/// callback the clause was handed, is handed on as a callback, which only an
+/// effect may do; anything else is an expression inside the call.
+fn argument(
+    scope: Scope<'_>,
+    argument: &h::Expr,
+    owner: Option<&h::Clause>,
+) -> Result<(), Refusal> {
+    let handed = match argument.kind {
+        h::ExprKind::Global(name) if scope.symbols.text(name).ends_with('!') => Some(name),
+        h::ExprKind::Local(local) => scope.callback(local),
+        _ => None,
+    };
+    let Some(effect) = handed else {
+        return expr(scope, argument, owner, Standing::Inside);
+    };
+    let effect_name = source_name(scope.symbols, effect);
+    match owner.map(|clause| source_name(scope.symbols, clause.name)) {
+        Some(owner) if owner.ends_with('!') => Ok(()),
+        Some(owner) => Err(failure(
+            scope.module,
+            argument.span,
+            format!("`{owner}` is pure, so it cannot hand on the effect `{effect_name}`"),
+        )
+        .help(format!(
+            "a definition that hands on an effect is one: name it `{owner}!`, here and where it is called"
+        ))),
+        None => Err(failure(
+            scope.module,
+            argument.span,
+            format!("a lambda cannot hand on the effect `{effect_name}`"),
+        )
+        .note("a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`")
+        .help("hand the effect to the call directly, rather than from inside a lambda")),
+    }
 }
 
 /// `owner` is the definition whose clause holds `expression`, or nothing
 /// inside a lambda, which is pure wherever it stands.
 fn expr(
-    module: ModuleId,
+    scope: Scope<'_>,
     expression: &h::Expr,
     owner: Option<&h::Clause>,
     standing: Standing,
-    symbols: &Symbols,
 ) -> Result<(), Refusal> {
+    let Scope {
+        module, symbols, ..
+    } = scope;
     let effect = |name: Symbol| symbols.text(name).ends_with('!');
-    let within = |inner: &h::Expr, standing| expr(module, inner, owner, standing, symbols);
+    let within = |inner: &h::Expr, standing| expr(scope, inner, owner, standing);
     let called = |name| call(module, expression.span, name, owner, standing, symbols);
+    let handed = |arguments: &[h::Expr]| {
+        arguments
+            .iter()
+            .try_for_each(|inner| argument(scope, inner, owner))
+    };
     match &expression.kind {
         h::ExprKind::Global(name) if effect(*name) => Err(failure(
             module,
@@ -83,22 +187,31 @@ fn expr(
             }
             within(&body.result, standing)
         }
-        h::ExprKind::Call(head, arguments) => match &head.kind {
-            h::ExprKind::Global(name) if effect(*name) => {
-                called(*name)?;
-                arguments
-                    .iter()
-                    .try_for_each(|argument| within(argument, Standing::Inside))
+        h::ExprKind::Call(head, arguments) => {
+            match head.kind {
+                h::ExprKind::Global(name) if effect(name) => called(name)?,
+                // A callback the clause was handed, called as the effect it is.
+                h::ExprKind::Local(local) if let Some(name) = scope.callback(local) => {
+                    called(name)?;
+                }
+                _ => within(head, Standing::Inside)?,
             }
-            _ => expression.try_for_each_child(|inner| within(inner, Standing::Inside)),
-        },
-        h::ExprKind::Member(_, name) | h::ExprKind::Method(_, name, _, _) => {
+            handed(arguments)
+        }
+        h::ExprKind::Method(receiver, name, _, arguments) => {
+            if effect(*name) {
+                called(*name)?;
+            }
+            within(receiver, Standing::Inside)?;
+            handed(arguments)
+        }
+        h::ExprKind::Member(_, name) => {
             if effect(*name) {
                 called(*name)?;
             }
             expression.try_for_each_child(|inner| within(inner, Standing::Inside))
         }
-        h::ExprKind::Lambda(_, body) => expr(module, body, None, Standing::Inside, symbols),
+        h::ExprKind::Lambda(_, body) => expr(scope, body, None, Standing::Inside),
         // An arm stands where the `is` does, as a branch does.
         h::ExprKind::Match(value, arms) => {
             within(value, standing)?;
@@ -159,8 +272,8 @@ fn call(
                 span,
                 format!("a lambda cannot call the effect `{effect_name}`"),
             )
-            .note("a lambda is pure, and no library takes an effectful callback")
-            .help("write the walk as a recursive definition named with `!`, whose lines may call effects"));
+            .note("a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`")
+            .help("write the walk as a recursive definition named with `!`, whose lines may call effects, or hand it an effect"));
         }
     }
     // An effect inside an expression would happen in an order the line's

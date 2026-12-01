@@ -1,0 +1,8 @@
+error: a lambda cannot call the effect `visit!`
+ --> a_lambda_calls_no_callback_it_captures.fn:6:23
+  |
+6 |   seen = rest.map(|y| visit!(y))
+  |                       ^^^^^^^^^
+  |
+  = note: a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`
+  = help: write the walk as a recursive definition named with `!`, whose lines may call effects, or hand it an effect

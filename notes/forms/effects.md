@@ -171,9 +171,24 @@ passed straight into a call and never held, and a lambda is pure.
 - **`async`** would split every function in two. How Faun does concurrency
   is open.
 
-The cost is that a library cannot take an effectful callback: no
-`with_file!(path, use!)` and no effectful `map`. The recourse is a
-recursive `!` definition, whose lines may do effects.
+What Faun does allow is narrower than effect polymorphism: an **effectful
+callback**. An effect may take a parameter named with a `!`, as
+`each!(list, context, visit!)` takes `visit!`, and calls it as it calls any
+effect, on a line of its own, in order. An effect hands one on: a named
+effect, `each!(words, out, shout!)`, or a callback it was itself handed. A
+pure definition takes no such parameter and hands on no effect, a lambda
+stays pure, and an effect goes only where its callee names the parameter
+with a `!`, which is checked once every call names its callee: `map(words,
+shout!)` is refused, since `map` is free to call its function once, twice
+or not at all. After specialization a callback is a direct call of the
+effect it was, so the rest of the reasoning above holds as written:
+every effectful call names its callee, and loans are read from bodies.
+
+A callback is handed what it needs, a capability or a resource it
+borrows, by the effect calling it, as `each!` hands `visit!` its
+`context`, since a lambda can carry none. So `with_file!(name, files,
+use!)` can be written, where it could not before; there is still no
+effectful `map`, since a pure walk stays pure.
 
 ### Why linear resources instead of destructors or RAII?
 

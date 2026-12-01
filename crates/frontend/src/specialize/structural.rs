@@ -301,6 +301,7 @@ const fn expr((module, span): At, ty: Type, kind: ExprKind) -> Expr {
 const fn clause(patterns: Vec<Pattern>, result: Expr) -> Clause {
     Clause {
         patterns,
+        effects: Vec::new(),
         guard: None,
         body: Body {
             bindings: Vec::new(),

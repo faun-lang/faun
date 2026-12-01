@@ -1,0 +1,7 @@
+error: `each!` is handed an effectful callback here, which another of its clauses names with a `!`
+ --> a_callback_is_named_with_a_bang_in_every_clause.fn:4:11
+  |
+4 | each!([], visit) -> {}
+  |           ^^^^^
+  |
+  = help: name the callback with a `!` in every clause that names it
