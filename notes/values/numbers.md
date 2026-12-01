@@ -117,6 +117,19 @@ Tally : [Empty, Mark(Tally)].(
 `faun emit barb` shows `plus` as `<add>` and `times` as `<mul>`, and a
 product of two tallies of a million marks each is one multiplication.
 
+For a modular power, write `base.pow(exponent) % modulus`. When a
+recognized power is used only by the remainder in the same block, machine
+lowering reduces after each multiplication instead of constructing the
+full power. For a positive modulus the products before reduction are
+smaller than the square of the modulus. A zero modulus still leaves the
+power unreduced, and a modulus of one gives zero even at exponent zero.
+
+```ruby
+expect 3.pow(200) % 1000 == 1
+expect 3.pow(4) % 0 == 81
+expect 5.pow(0) % 1 == 0
+```
+
 Machine lowering then holds a natural in one word. A natural small enough
 that twice it fits the word is held as twice itself, low bit clear, and
 needs no allocation. A larger one is a reference-counted object of

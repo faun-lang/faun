@@ -60,7 +60,9 @@ Nat : [Zero, Succ(Nat)].(
 
   # `base` to the `exponent`, squaring the base as the exponent halves: as
   # many steps as the exponent has bits, each going round again. The
-  # compiler recognizes the walk, and answers a power as one operation.
+  # compiler recognizes the walk. With `base.pow(exponent) % modulus`, a
+  # power used only by the remainder in the same block can be reduced
+  # after every multiplication, without constructing the full power.
   pow : (Nat, Nat) -> Nat
   pow(base, exponent) -> pow_into(base, exponent, 1)
   expect 2.pow(10) == 1024
@@ -135,16 +137,6 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_int(4) == Ok(4)
   expect Nat.from_int(-2) == Err(Negative)
 
-  # Raise `base` to `exponent` modulo `modulus`, reducing after each
-  # multiplication. For a positive modulus, the result is smaller than
-  # the modulus, and products before reduction are smaller than its square.
-  # A zero modulus leaves the power unreduced, as `% 0` leaves its input
-  # unchanged: `Nat.pow_mod(3, 4, 0)` is `81`.
-  pow_mod : (Nat, Nat, Nat) -> Nat
-  pow_mod(base, exponent, modulus) -> pow_mod_into(base % modulus, exponent, 1 % modulus, modulus)
-  expect Nat.pow_mod(3, 200, 1000) == 1
-  expect Nat.pow_mod(5, 0, 1) == 0
-
   # The greatest common divisor: the largest natural dividing both, so
   # `gcd(n, 0)` is `n`, and nought only for `gcd(0, 0)`. Euclid's, each step
   # one remainder, which is one instruction where both fit a word and a
@@ -209,14 +201,6 @@ pow_into(base, 1, built) -> built * base
 pow_into(base, exponent, built) -> (
   kept = (exponent % 2 == 1).select(built * base, built)
   pow_into(base * base, exponent / 2, kept)
-)
-
-# `built` times `base` to the `exponent`, modulo `modulus`.
-pow_mod_into : (Nat, Nat, Nat, Nat) -> Nat
-pow_mod_into(_, 0, built, _) -> built
-pow_mod_into(base, exponent, built, modulus) -> (
-  kept = (exponent % 2 == 1).select(built * base % modulus, built)
-  pow_mod_into(base * base % modulus, exponent / 2, kept, modulus)
 )
 
 # Whether `a` and `b` are one number: a walk down both, which the compiler

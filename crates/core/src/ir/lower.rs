@@ -59,6 +59,8 @@ use crate::platform::{Built, Returns, Routine, Routines, Takes, reads, takes as 
 mod constant_calls;
 #[path = "lower/inline_bytes.rs"]
 mod inline_bytes;
+#[path = "lower/modular_powers.rs"]
+mod modular_powers;
 
 #[cfg(test)]
 #[path = "lower/tests.rs"]
@@ -2725,9 +2727,16 @@ impl Lowering<'_> {
         locals: &mut Vec<Option<Held>>,
         statics: &mut Vec<Option<Known>>,
     ) -> Answer<Held> {
-        for &binding in self.barb.bindings(body.bindings) {
+        let bindings = self.barb.bindings(body.bindings);
+        let modular = modular_powers::find(self, body, locals.len());
+        for (at, &binding) in bindings.iter().enumerate() {
+            if modular.skips(at) {
+                locals.push(None);
+                statics.push(None);
+                continue;
+            }
             let static_value = self.propagate_static(binding, statics);
-            match self.expr(b, binding, locals, statics) {
+            match self.body_expr(b, binding, modular.at(at), locals, statics) {
                 Answer::Value(value) => {
                     locals.push(Some(counted(b, value, self.facts.held(binding))));
                 }
@@ -2738,7 +2747,28 @@ impl Lowering<'_> {
             }
             statics.push(static_value);
         }
-        self.expr(b, body.tail, locals, statics)
+        self.body_expr(b, body.tail, modular.at(bindings.len()), locals, statics)
+    }
+
+    fn body_expr(
+        &self,
+        b: &mut super::Builder,
+        expr: barb::ExprId,
+        modular: Option<[barb::Atom; 3]>,
+        locals: &Locals,
+        statics: &[Option<Known>],
+    ) -> Answer<Held> {
+        if let Some(inputs) = modular {
+            let [base, exp, modulus] = inputs.map(|atom| Self::scalar(locals, atom));
+            return Answer::Value(Held::One(super::arithmetic::power_mod(
+                b,
+                self.width(expr),
+                base,
+                exp,
+                modulus,
+            )));
+        }
+        self.expr(b, expr, locals, statics)
     }
 
     fn propagate_static(&self, expr: barb::ExprId, statics: &[Option<Known>]) -> Option<Known> {

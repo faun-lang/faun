@@ -226,10 +226,10 @@ U8 : Nat.(
   expect U8.from_nat(255) == Ok(255)
   expect U8.from_nat(256) == Err(TooBig)
 
-  # `base` raised to the `exponent`-th power, modulo 256, by
-  # `Nat.pow_mod`, reducing after each multiplication.
+  # `base` raised to the `exponent`-th power, modulo 256,
+  # reducing after each multiplication.
   pow : (U8, Nat) -> U8
-  pow(U8(base), exponent) -> U8(base.pow_mod(exponent, 256))
+  pow(U8(base), exponent) -> U8(base.pow(exponent) % 256)
   expect U8.of_nat(3).pow(5) == 243
   expect U8.of_nat(3).pow(6) == 217
 
