@@ -901,6 +901,11 @@ impl<'a> Lowering<'a> {
                 .fold_alu_immediate(Alu::Compare, left, right_reg, bits)
         {
             self.forget(right_reg);
+            // Equal to nought is a test, which the step that wrote the
+            // register may already have answered.
+            if op == Opcode::Equal {
+                self.asm.drop_nought_test(left, bits);
+            }
         } else {
             self.asm.alu(Alu::Compare, left, right_reg, bits);
         }
