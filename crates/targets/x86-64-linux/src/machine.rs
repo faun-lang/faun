@@ -1097,15 +1097,9 @@ impl AllocatedBuilder {
             });
             return true;
         }
-        if self.code.labelled_from(len.saturating_sub(1)) {
-            return false;
-        }
-        let Some((written, immediate)) = written_constant(self.code.insts(), src, bits) else {
+        let Some(immediate) = self.take_back_constant(src, bits) else {
             return false;
         };
-        for at in (len - written..len).rev() {
-            self.code.remove(at);
-        }
         if op == Alu::Add && self.displace_scale(dst, immediate, bits) {
             return true;
         }
@@ -1116,6 +1110,32 @@ impl AllocatedBuilder {
             bits,
         });
         true
+    }
+
+    /// The number last written to `src`, as the immediate an operation at
+    /// `bits` reads, taken back: where only spills, reloads and moves of
+    /// other registers stand after it, which neither read it nor touch what
+    /// it wrote, and nothing jumps in among them. An allocator often spills
+    /// the register an operation is about to overwrite just before it.
+    fn take_back_constant(&mut self, src: Reg, bits: u16) -> Option<i32> {
+        let insts = self.code.insts();
+        let past = |inst: &Inst| match *inst {
+            Inst::StoreFrame { src: stored, .. } => stored != src,
+            Inst::LoadFrame { dst, .. } => dst != src,
+            Inst::Move {
+                dst, src: moved, ..
+            } => dst != src && moved != src,
+            _ => false,
+        };
+        let end = insts.len() - insts.iter().rev().take_while(|inst| past(inst)).count();
+        if self.code.labelled_from(end.saturating_sub(1)) {
+            return None;
+        }
+        let (written, immediate) = written_constant(&insts[..end], src, bits)?;
+        for at in (end - written..end).rev() {
+            self.code.remove(at);
+        }
+        Some(immediate)
     }
 
     /// A number just written to `src` and then stored is stored itself,
@@ -1517,6 +1537,36 @@ mod tests {
         assert_eq!(program.instructions().len(), 6);
         assert_eq!(program.instructions()[3], test(Reg::Rdx, 32));
         assert_eq!(program.instructions()[5], test(Reg::Rsi, 64));
+    }
+
+    /// A number written before a spill of another register is still taken
+    /// back, the spill staying, but not past a spill of the number itself.
+    #[test]
+    fn a_constant_is_taken_back_past_a_spill_of_something_else() {
+        let mut builder = AllocatedBuilder::default();
+        builder.push_imm8(1);
+        builder.pop(Reg::R10);
+        builder.store_slot(Reg::R14, FrameSlot::at(2));
+        assert!(builder.fold_alu_immediate(Alu::Subtract, Reg::R14, Reg::R10, 64));
+        builder.push_imm8(1);
+        builder.pop(Reg::R10);
+        builder.store_slot(Reg::R10, FrameSlot::at(3));
+        assert!(!builder.fold_alu_immediate(Alu::Subtract, Reg::R14, Reg::R10, 64));
+        let program = builder.finish().unwrap();
+        assert!(matches!(
+            program.instructions(),
+            [
+                Inst::StoreFrame { src: Reg::R14, .. },
+                Inst::AluImmediate {
+                    op: Alu::Subtract,
+                    immediate: 1,
+                    ..
+                },
+                Inst::PushImmediate(1),
+                Inst::Pop { dst: Reg::R10 },
+                Inst::StoreFrame { src: Reg::R10, .. },
+            ]
+        ));
     }
 
     #[test]
