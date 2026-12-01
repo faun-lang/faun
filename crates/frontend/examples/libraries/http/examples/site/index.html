@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Served by Faun</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <h1>Served by Faun</h1>
+    <p>This page comes from a single-threaded HTTP/1.1 server written in Faun:
+    one <code>epoll</code> loop, every connection in a poller's custody, and each
+    request answered by a pure function.</p>
+    <p>Requests so far: <span id="requests">…</span></p>
+    <p><a href="/stats">/stats</a> shows what the server has counted.</p>
+  </main>
+  <script>
+    fetch("/stats").then(r => r.json()).then(s => {
+      document.getElementById("requests").textContent = s.requests;
+    });
+  </script>
+</body>
+</html>

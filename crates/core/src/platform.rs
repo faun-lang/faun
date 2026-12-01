@@ -378,6 +378,84 @@ impl Routines {
                 None,
             ),
             offered("exit!", &[word], Returns::Never),
+            // Sockets and the poller, as Linux's system calls answer them:
+            // a descriptor, nought, or a count, or `-errno`. A socket is
+            // opened with the authority to listen; what a descriptor names
+            // is asked of by holding the descriptor; a listener, a
+            // connection and a poller are each used up by closing them.
+            offered("socket_open!", &[word, word, word], count),
+            held("socket_listen!", (true, false), &[word, word], count, None),
+            held(
+                "socket_accept!",
+                (true, false),
+                &[word, word, word, word],
+                count,
+                None,
+            ),
+            held(
+                "fd_control!",
+                (true, false),
+                &[word, word, word],
+                count,
+                None,
+            ),
+            described(
+                "socket_option!",
+                &[word, word, word, Takes::Bytes],
+                count,
+                Built::Put("setsockopt!".into()),
+            ),
+            described(
+                "socket_bind!",
+                &[word, Takes::Bytes],
+                count,
+                Built::Put("bind!".into()),
+            ),
+            described(
+                "socket_send!",
+                &[word, Takes::Bytes, word, word, word],
+                count,
+                Built::Put("sendto!".into()),
+            ),
+            offered("poller_open!", &[word], count),
+            described(
+                "poller_control!",
+                &[word, word, word, Takes::Bytes],
+                count,
+                Built::Put("epoll_ctl!".into()),
+            ),
+            // The poller's events, into a new byte string of a count of
+            // bytes: as many as came, and what the poller answered.
+            described(
+                "poller_wait!",
+                &[word, word, word],
+                Returns::Filled,
+                Built::Read("epoll_wait!".into()),
+            ),
+            Routine {
+                consumes: true,
+                ..held("socket_close!", (true, false), &[word], count, None)
+            },
+            Routine {
+                consumes: true,
+                ..held("listener_close!", (true, false), &[word], count, None)
+            },
+            Routine {
+                consumes: true,
+                ..held("poller_close!", (true, false), &[word], count, None)
+            },
+            // A connection or a listener handed into a poller's custody:
+            // its descriptor, which the poller hands back as a connection
+            // or a listener once what it waits for is done. Nothing
+            // happens outside the program.
+            Routine {
+                consumes: true,
+                ..held("stream_held!", (true, false), &[word], count, None)
+            },
+            Routine {
+                consumes: true,
+                ..held("listener_held!", (true, false), &[word], count, None)
+            },
             // Bytes where they lie to or from what a descriptor names, and a
             // name opened: how many, or the descriptor, or an error.
             primitive("write_fd!", &[word, Takes::StaticBytes], count),
@@ -387,6 +465,23 @@ impl Routines {
                 count,
             ),
             primitive("open_at!", &[Takes::StaticBytes, word, word], count),
+            primitive(
+                "setsockopt!",
+                &[word, word, word, Takes::StaticBytes],
+                count,
+            ),
+            primitive("bind!", &[word, Takes::StaticBytes], count),
+            primitive(
+                "sendto!",
+                &[word, Takes::StaticBytes, word, word, word],
+                count,
+            ),
+            primitive("epoll_ctl!", &[word, word, word, Takes::StaticBytes], count),
+            primitive(
+                "epoll_wait!",
+                &[word, word, Takes::Scalar(Class::Address), word],
+                count,
+            ),
             primitive("random!", &[Takes::Scalar(Class::Address), word], count),
             // One argument, two machine values: a machine reads where a run
             // of bytes starts and how long it is.

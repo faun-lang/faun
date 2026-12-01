@@ -1,6 +1,22 @@
 # Networking: resolution, TCP, UDP
 
-**Status: brainstorm.** Nothing exists yet. The shape follows Ori's proposal:
+**Status: TCP serving is built on x86-64 Linux** (`Listen.bind!`,
+`TcpListener.accept!`, `TcpStream.receive!`, `send!`, `send_all!`, `close!`,
+and `Ip`/`Address` with `Ip.parse`), with the poller of
+[events.md](events.md) and the http library over both. Connecting, name
+resolution, UDP and Unix sockets are not built. What was decided:
+
+- **`SO_REUSEADDR` is always set**, so a server restarted at once can take
+  its address while connections from before wind down.
+- **A connection reads and writes as a descriptor**: `receive!` is the
+  stream read files use, and `send!` is `sendto` with `MSG_NOSIGNAL`. The
+  `sockaddr` is bytes built in Faun, handed as a name is.
+- **Deadlines are on the poller's operations** (`Receive` and `Send` take a
+  `Duration`), not on the blocking calls, which wait as long as it takes.
+- The peer's address from `accept4` and IPv6 parsing are left for later;
+  an IPv6 `Ip` binds already.
+
+The rest is the brainstorm it was. The shape follows Ori's proposal:
 resolution, outbound connections, listeners and UDP are separate
 capabilities, and each socket kind is its own linear resource.
 

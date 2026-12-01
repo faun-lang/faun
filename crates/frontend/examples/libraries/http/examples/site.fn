@@ -1,0 +1,103 @@
+# A small site, served: the files named on the command line are read once
+# at the start and served from memory, `/` is `index.html`, and `/stats`
+# says, as JSON, how many requests have come and for what. Each request is
+# answered by `respond`, a pure function of the site's state and the
+# request, so how it routes and counts is tested here without a network.
+#
+#     cd examples/site && faun run ../site.fn -- 8080 index.html style.css
+
+package {
+  uses: {
+    http: "../src/http"
+  }
+}
+
+import http {Request, Response, serve!}
+import std.host {Host, Files, File, OpenError, Mode.*, Ip}
+
+# The site: each file's bytes and type by path, and what has been asked
+# for.
+Site = {files: Map(Str, (Str, List(U8))), requests: Nat, paths: Map(Str, Nat)}
+
+main! : Host -> []
+main!(host) -> (
+  port = host.args.get(1).ok_or("8080")
+  names = host.args.drop(2)
+  files = load!(host.files, names, Map.empty)
+  told = host.println!("serving ${files.len()} files on http://127.0.0.1:${port}")
+  status = serve!(host, {ip: Ip.loopback, port: U16.wrap(Nat.from_str(port).ok_or(8080))}, {files, requests: 0, paths: Map.empty}, respond)
+  host.exit!(status)
+)
+
+# Each of `names`, read whole, by its path; a file that cannot be read is
+# left out.
+load! : (Files, List(Str), Map(Str, (Str, List(U8)))) -> Map(Str, (Str, List(U8)))
+load!(_, [], loaded) -> loaded
+load!(files, [name, *rest], loaded) -> (
+  opened = files.open!(name, Read)
+  read = contents!(opened)
+  load!(files, rest, read.map_ok(|bytes| loaded.insert("/${name}", (content_type(name), bytes))).ok_or(loaded))
+)
+
+contents! : Result(File, OpenError) -> Result(List(U8), [Unread])
+contents!(Ok(file)) -> (
+  read = file.read_to_end!()
+  closed = file.close!()
+  read.map_err(|_| Unread)
+)
+contents!(Err(_)) -> Err(Unread)
+
+content_type : Str -> Str
+content_type(name) if name.ends_with(".html") -> "text/html; charset=utf-8"
+content_type(name) if name.ends_with(".css") -> "text/css; charset=utf-8"
+content_type(name) if name.ends_with(".js") -> "text/javascript; charset=utf-8"
+content_type(name) if name.ends_with(".json") -> "application/json"
+content_type(_) -> "application/octet-stream"
+
+# The site after counting `request`, and what it answers.
+respond : (Site, Request) -> (Site, Response)
+respond(site, request) -> (
+  counted = {files: site.files, requests: site.requests + 1, paths: site.paths.update_or(request.target, 0, |n| n + 1)}
+  (counted, route(counted, request))
+)
+
+route : (Site, Request) -> Response
+route(site, {method: "GET", target: "/stats", *}) -> {status: 200, headers: [("Content-Type", "application/json")], body: stats(site).to_utf8()}
+route(site, {method: "GET", target: "/", *}) -> page(site, "/index.html")
+route(site, {method: "GET", target, *}) -> page(site, target)
+route(_, _) -> {status: 405, headers: [("Allow", "GET")], body: "only GET\n".to_utf8()}
+
+page : (Site, Str) -> Response
+page(site, path) -> found(site.files.get(path))
+
+found : Result((Str, List(U8)), [Missing]) -> Response
+found(Ok((kind, bytes))) -> {status: 200, headers: [("Content-Type", kind)], body: bytes}
+found(Err(_)) -> {status: 404, headers: [("Content-Type", "text/plain")], body: "not found\n".to_utf8()}
+
+# What has been counted, as JSON: paths in order, so it reads the same each
+# time.
+stats : Site -> Str
+stats(site) -> (
+  paths = site.paths.to_list().sort_on(|(path, _)| path).map(|(path, n)| "\"${path}\": ${n}").join(", ")
+  "{\"requests\": ${site.requests}, \"paths\": {${paths}}}"
+)
+
+site_with_home : Site
+site_with_home = {files: Map.empty.insert("/index.html", ("text/html; charset=utf-8", "<p>hi</p>".to_utf8())), requests: 0, paths: Map.empty}
+
+get : Str -> Request
+get(target) -> {method: "GET", target, version: "HTTP/1.1", headers: [], body: []}
+
+expect (
+  (_, home) = respond(site_with_home, get("/"))
+  home.status == 200 & home.body == "<p>hi</p>".to_utf8()
+)
+expect (
+  (_, missing) = respond(site_with_home, get("/nope"))
+  missing.status == 404
+)
+expect (
+  (once, _) = respond(site_with_home, get("/"))
+  (_, counted) = respond(once, get("/stats"))
+  Str.from_utf8(counted.body) == Ok("{\"requests\": 2, \"paths\": {\"/\": 1, \"/stats\": 1}}")
+)
