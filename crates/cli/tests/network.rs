@@ -126,6 +126,74 @@ const ECHO_MANY: &str =
          )
          step!(Fired(poller, Timer(_))) -> Running(poller)";
 
+/// A timer of 30 ms on a poller, timed by the monotonic clock, then the
+/// poller asked again, which has nothing left.
+const TIMER: &str = "import std.host {Monotonic, Poller, Source.*, Event.*, Instant, PollError, TcpStream, TcpListener}
+
+         main! : Host -> []
+         main!(host) -> (
+           polling = host.open_poller!()
+           status = timed!(host.monotonic, polling)
+           host.exit!(status)
+         )
+
+         timed! : (Monotonic, Result(Poller({}), PollError)) -> U8
+         timed!(_, Err(_)) -> 1
+         timed!(clock, Ok(poller)) -> (
+           start = clock.now!()
+           waiting = poller.add!(After(Duration.of_millis(30), {}))
+           fired = waiting.wait!()
+           now = clock.now!()
+           emptied!(fired, now.since(start) >= Duration.of_millis(30))
+         )
+
+         emptied! : ([Fired(Poller({}), Event({})), Empty(Poller({}))], Bool) -> U8
+         emptied!(Fired(poller, Timer(_)), True) -> (
+           next = poller.wait!()
+           ended!(next)
+         )
+         emptied!(Fired(poller, event), _) -> (
+           dropped = dropped!(event)
+           closed = poller.close!()
+           2
+         )
+         emptied!(Empty(poller), _) -> (
+           closed = poller.close!()
+           3
+         )
+
+         ended! : [Fired(Poller({}), Event({})), Empty(Poller({}))] -> U8
+         ended!(Empty(poller)) -> (
+           closed = poller.close!()
+           0
+         )
+         ended!(Fired(poller, event)) -> (
+           dropped = dropped!(event)
+           closed = poller.close!()
+           4
+         )
+
+         # Whatever an event no test expects holds, closed.
+         dropped! : Event({}) -> {}
+         dropped!(Accepted(listener, Ok(stream), _)) -> (
+           a = stream.close!()
+           b = listener.close!()
+           {}
+         )
+         dropped!(Accepted(listener, Err(_), _)) -> (
+           a = listener.close!()
+           {}
+         )
+         dropped!(Received(stream, _, _)) -> (
+           a = stream.close!()
+           {}
+         )
+         dropped!(Sent(stream, _, _)) -> (
+           a = stream.close!()
+           {}
+         )
+         dropped!(Timer(_)) -> {}";
+
 /// A port nothing listens on now.
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -330,4 +398,14 @@ fn the_site_serves_its_files_and_counts_requests() {
         String::from_utf8(counted).unwrap(),
         "{\"requests\": 4, \"paths\": {\"/\": 1, \"/missing\": 1, \"/stats\": 1, \"/style.css\": 1}}"
     );
+}
+
+/// A poller's timer fires no sooner than it was asked to, and a poller with
+/// nothing left to wait on says it is empty.
+#[test]
+fn a_timer_fires_on_time_and_then_the_poller_is_empty() {
+    let package = support::Package::new("timer", TIMER);
+    let program = built(&package);
+    let status = Command::new(&program).status().unwrap();
+    assert_eq!(status.code(), Some(0));
 }

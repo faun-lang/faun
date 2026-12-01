@@ -5,7 +5,12 @@
 deadline) and `After`, completion-shaped as proposed here. Its custody is
 Faun code in the host module over `epoll_create1`, `epoll_ctl` and
 `epoll_wait`: a map from descriptor to what is waited for and the program's
-payload, and the nearest deadline as `epoll_wait`'s timeout. A listener or
+payload. An operation's deadline is kept with it; once the soonest passes,
+every operation is looked at once and those past theirs handed back, so
+adding and finishing one costs nothing more. Timers, rarer and wanting to be
+on time, are kept in deadline order, and the nearer of the two is
+`epoll_wait`'s timeout. A descriptor stays registered between operations,
+armed with `EPOLLONESHOT` and re-armed with `EPOLL_CTL_MOD`. A listener or
 connection goes into custody through a routine that uses it up and does
 nothing outside, and its event makes it again. A program's loop is one
 function calling itself last, which runs in constant stack; the entry
