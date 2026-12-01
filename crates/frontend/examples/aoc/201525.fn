@@ -4,7 +4,9 @@
 # at row r and column c lies on diagonal d = r + c - 1, after the
 # d(d - 1)/2 cells of every shorter one, and is the c-th of its own, so it
 # is code number d(d - 1)/2 + c. Rather than walk the eighteen million codes
-# before it, raise the multiplier to that power by repeated squaring.
+# before it, raise the multiplier to that power modulo the modulus: the
+# compiler reduces a power used only by a remainder after every product,
+# so the full power, millions of digits long, is never built.
 
 package {}
 
@@ -24,22 +26,9 @@ position(row, column) -> (
   diagonal * (diagonal - 1) / 2 + column - 1
 )
 
-# Square-and-multiply, reducing after every product so nothing outgrows the
-# square of the modulus.
-power_mod : (Nat, Nat, Nat) -> Nat
-power_mod(_, 0, _) -> 1
-power_mod(base, exponent, divisor) -> (
-  half = power_mod(base * base % divisor, exponent / 2, divisor)
-  odd(exponent, base, half, divisor)
-)
-
-odd : (Nat, Nat, Nat, Nat) -> Nat
-odd(exponent, base, half, divisor) if exponent % 2 == 1 -> half * base % divisor
-odd(_, _, half, _) -> half
-
 code : (Nat, Nat) -> Nat
 code(row, column) ->
-  first_code * power_mod(multiplier, position(row, column), modulus) % modulus
+  first_code * (multiplier.pow(position(row, column)) % modulus) % modulus
 
 # The machine's message names the cell in its last two numbers: "...  Enter
 # the code at row 2981, column 3075." Read the number after each word.
@@ -81,10 +70,6 @@ expect List.range(6).map(|row| List.range(6).map(|column| code(row + 1, column +
 expect position(4, 2) == 11
 expect position(1, 5) == 14
 expect position(2, 1) == 1
-
-# Squaring agrees with multiplying one step at a time.
-expect power_mod(multiplier, 20, modulus)
-  == 20.times(1, |value| value * multiplier % modulus)
 
 expect part1("Enter the code at row 2, column 1.") == Ok(31916031)
 expect part1("To continue, please consult the code grid in the manual.  Enter the code at row 6, column 6.\n")
