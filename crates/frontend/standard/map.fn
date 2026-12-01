@@ -106,6 +106,9 @@ Map(k, v) : {seed: U64, slots: List(Slot(k, v)), index: List(U64), size: Nat}.(
   expect Map.of_list([("a", 1), ("b", 2)]).remove("a").to_list() == [("b", 2)]
   expect Map.of_list([("a", 1)]).remove("b").to_list() == [("a", 1)]
   expect List.range(20).fold(Map.empty, |map, n| map.insert(n, n).remove(n)).insert(5, 1).to_list() == [(5, 1)]
+  # Keys coming and going leave the index the size of what is held.
+  expect room(List.range(100).fold(Map.empty, |map, n| map.insert(n, n).remove(n))) == 16
+
 
   # The entries of `map` in insertion order.
   to_list : Map(k, v) -> List((k, v))
@@ -232,6 +235,10 @@ holds : (Slot(k, v), k) -> Bool where Equatable(k)
 holds(Filled(found, _), key) -> found == key
 holds(Removed, _) -> False
 
+# How many places `map`'s index has.
+room : Map(k, v) -> Nat
+room(Map({index, *})) -> index.len()
+
 value_at : (List(Slot(k, v)), Nat) -> Result(v, [Missing])
 value_at(slots, position) -> slot_value(slots.get(position).ok_or(Removed))
 
@@ -274,15 +281,20 @@ replaced(Err(_), seed, slots, index, size, key, value) -> (
   )
 )
 
-# Once three quarters of the index name slots, removed ones among them, the
-# index doubles and every live entry is placed again; removed slots are
-# dropped on the way, so positions are renumbered from the compacted list.
-# Where none was removed the slots stay as they are, and the index is built
-# by walking them, counting positions.
+# Once three quarters of the index name slots, removed ones among them,
+# every live entry is placed again; removed slots are dropped on the way,
+# so positions are renumbered from the compacted list. The index doubles
+# only where the live entries fill half of it; where most of what it names
+# was removed, it is built again as large as it was, so a map that keys
+# come into and go out of, as a poller's do, stays the size of what it
+# holds rather than of everything it ever held. Either way a quarter of
+# the index at least is free afterwards, and a quarter of its places are
+# filled again before it is rebuilt. Where none was removed the slots stay
+# as they are, and the index is built by walking them, counting positions.
 resized : Map(k, v) -> Map(k, v) where k.hash_into : (k, Mixer) -> Mixer
 resized(Map({seed, slots, index, size})) if index.len() * 3 < slots.len() * 4 -> (
   live = if slots.len() == size then slots else slots.filter(is_filled)
-  room = index.len() * 2
+  room = if size * 2 < index.len() then index.len() else index.len() * 2
   Map({seed: seed, slots: live, index: indexed(live, 0, List.repeat(0, room), room, seed), size: size})
 )
 resized(map) -> map
