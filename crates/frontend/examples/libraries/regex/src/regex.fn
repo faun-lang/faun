@@ -22,7 +22,7 @@
 
 package {}
 
-export {Regex, Match, Found}
+export {Regex, Match, Found, matches, is_match, find, find_all, count, replace_all, split}
 
 # Where a match lies in its text, as byte offsets, `end` past its last.
 Match = {start: Nat, end: Nat}
@@ -257,6 +257,51 @@ compiled(source) -> (
 # from a `Str` starts and ends between scalars, so its text is UTF-8.
 found : (List(U8), Match) -> Found
 found(bytes, {start, end}) -> {start, end, text: Str.from_utf8(bytes.drop(start).take(end - start)).ok_or("")}
+
+# -- With the pattern written where it is used --------------------------
+#
+# Each of these compiles `pattern` and asks what the method of its name
+# asks. Written with the pattern beside the match, in a definition a walk
+# calls for every line, the pattern is compiled once all the same: the
+# compiler copies the call for the pattern written there and works the
+# compiling out once. A pattern that is not one fails with `BadPattern`.
+
+# Whether `pattern` matches the whole of `text`.
+matches : (Str, Str) -> Result(Bool, BadPattern)
+matches(pattern, text) -> Regex.compile(pattern).map_ok(|regex| regex.matches(text))
+expect matches("[0-9]+", "2026") == Ok(True) & matches("[0-9]+", "x1") == Ok(False)
+
+# Whether `pattern` matches anywhere in `text`.
+is_match : (Str, Str) -> Result(Bool, BadPattern)
+is_match(pattern, text) -> Regex.compile(pattern).map_ok(|regex| regex.is_match(text))
+expect is_match("err(or)?", "an error here") == Ok(True)
+expect is_match("(ab", "ab").map_ok(|_| 0) == Err(BadPattern({at: 0, problem: Unbalanced}))
+
+# The leftmost-longest match of `pattern` in `text`.
+find : (Str, Str) -> Result(Found, _)
+find(pattern, text) -> Regex.compile(pattern)?.find(text)
+expect find("[0-9]+\\.[0-9]+", "faun 0.4 ok") == Ok({start: 5, end: 8, text: "0.4"})
+expect find("z", "abc") == Err(NotFound)
+
+# Every match of `pattern` in `text`.
+find_all : (Str, Str) -> Result(List(Found), BadPattern)
+find_all(pattern, text) -> Regex.compile(pattern).map_ok(|regex| regex.find_all(text))
+expect find_all("o+", "foo bo").map_ok(|all| all.map(.text)) == Ok(["oo", "o"])
+
+# How many matches of `pattern` `text` holds.
+count : (Str, Str) -> Result(Nat, BadPattern)
+count(pattern, text) -> Regex.compile(pattern).map_ok(|regex| regex.count(text))
+expect count("a[NSt]|BY", "aNaStBYx") == Ok(3)
+
+# `text` with every match of `pattern` replaced by `with`.
+replace_all : (Str, Str, Str) -> Result(Str, BadPattern)
+replace_all(pattern, text, with) -> Regex.compile(pattern).map_ok(|regex| regex.replace_all(text, with))
+expect replace_all(" +", "a  b   c", " ") == Ok("a b c")
+
+# The pieces of `text` between matches of `pattern`.
+split : (Str, Str) -> Result(List(Str), BadPattern)
+split(pattern, text) -> Regex.compile(pattern).map_ok(|regex| regex.split(text))
+expect split(", *", "a,b,  c") == Ok(["a", "b", "c"])
 
 # The answer of `use` on the pattern, or why it is not one: the examples'
 # shorthand.
