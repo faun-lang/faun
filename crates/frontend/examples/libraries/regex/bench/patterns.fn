@@ -1,0 +1,27 @@
+# How many matches a pattern has in standard input, the pattern the first
+# argument: the per-pattern benchmark `run.py` times beside Rust's and
+# Python's.
+#
+#     faun run patterns.fn '[A-Z][a-z]+' < prose.txt
+
+package {
+  uses: {
+    regex: "../src/regex"
+  }
+}
+
+import regex {Regex}
+
+app : {args: List(Str), stdin: List(U8), *} -> Str
+app(input) -> (
+  input.args is [_, pattern] else return "usage: patterns PATTERN < TEXT"
+  Regex.compile(pattern) is (
+    Ok(regex) then "${regex.count_in(input.stdin)}"
+    Err(BadPattern({at, problem})) then "error: ${problem} at byte ${at}"
+  )
+)
+
+expect app({args: ["patterns", "[A-Z][a-z]+"], stdin: "Ada met Grace".to_utf8()}) == "2"
+expect app({args: ["patterns", "(a*)*b"], stdin: "a".repeat(5000).to_utf8()}) == "0"
+
+main!(host) -> host.run_stdin!(app)
