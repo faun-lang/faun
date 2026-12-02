@@ -1,0 +1,16 @@
+# A string has empty matches only between scalars, unlike a byte list.
+
+package {
+  uses: {
+    regex: "../src/regex"
+  }
+}
+
+import regex {Regex, count, find_all, replace_all, split}
+
+expect find_all("", "é").map_ok(|all| all.map(.start)) == Ok([0, 2])
+expect find_all("", "é€😀").map_ok(|all| all.map(.start)) == Ok([0, 2, 5, 9])
+expect count("", "é€😀") == Ok(4)
+expect replace_all("", "é", "_") == Ok("_é_")
+expect split("", "é") == Ok(["", "é", ""])
+expect Regex.compile("").map_ok(|regex| regex.find_all_in("é".to_utf8()).map(.start)) == Ok([0, 1, 2])

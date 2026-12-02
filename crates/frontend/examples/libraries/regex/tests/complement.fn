@@ -1,0 +1,19 @@
+# Complement can see partial scalars in bytes, but not in string matches.
+
+package {
+  uses: {
+    regex: "../src/regex"
+  }
+}
+
+import regex {Regex, find, is_match}
+
+expect is_match("~(.*)", "é") == Ok(False)
+expect is_match("^~(.*)", "é") == Ok(False)
+expect is_match("~(.*)$", "é") == Ok(False)
+expect is_match("~(.*)", "é\n") == Ok(True)
+expect is_match("~(.*)", "e") == Ok(False)
+expect is_match("~(.*)", "\n") == Ok(True)
+expect find("~.", "é") == Ok({start: 0, end: 0, text: ""})
+expect find("a|~(.*)", "aé") == Ok({start: 0, end: 1, text: "a"})
+expect Regex.compile("~.").map_ok(|regex| regex.find_in("é".to_utf8())) == Ok(Ok({start: 0, end: 1}))

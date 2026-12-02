@@ -17,12 +17,11 @@ marked(regex, text) -> text.lines().enumerate()
   .filter(|(_, line)| regex.is_match(line))
   .map(|(at, line)| "${at + 1}: ${bracketed(regex, line)}")
 
-# `line` with each match between brackets: the walk `fold_matches` takes,
-# copying what lies between matches.
+# `line` with each match between brackets, copying what lies between matches.
 bracketed : (Regex, Str) -> Str
 bracketed(regex, line) -> (
   bytes = line.to_utf8()
-  (out, from) = regex.fold_matches(bytes, ([], 0), |(out, from), {start, end}| (
+  (out, from) = regex.find_all(line).fold(([], 0), |(out, from), {start, end, *}| (
     (out.concat(bytes.drop(from).take(start - from)).append('[').concat(bytes.drop(start).take(end - start)).append(']'), end)
   ))
   Str.from_utf8(out.concat(bytes.drop(from))).ok_or(line)
@@ -38,6 +37,7 @@ app(input) -> (
 )
 
 expect app({args: ["grep", "o+"], stdin: "fog\nsky\nmoon\n".to_utf8()}) == "1: f[o]g\n3: m[oo]n"
+expect app({args: ["grep", ""], stdin: "é".to_utf8()}) == "1: []é[]"
 expect app({args: ["grep", "a("], stdin: []}) == "error: Unbalanced at byte 1 of `a(`"
 
 main!(host) -> host.run_stdin!(app)

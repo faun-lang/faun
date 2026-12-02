@@ -61,8 +61,10 @@ tag, so under `?` it joins a caller's own failures, as `find`'s `NotFound`
 does in the first snippet.
 
 A match is a `Found`: its `start` and `end`, byte offsets with `end` past
-its last byte, and its `text`. A `Regex` has each of these as a method,
-and `matched`, the texts alone; and over bytes, `find_in`, `find_all_in`,
+its last byte, and its `text`. On a string, matches start and end between
+Unicode scalars, even when the match is empty. A `Regex` has each of
+these as a method, and `matched`, the texts alone; and over bytes,
+`find_in`, `find_all_in`,
 `count_in`, `replace_all_in` and `fold_matches`, which answer offsets
 alone and build no `Str`. `fold_matches` hands each match to a function as
 it is found and keeps none of them; the others are made of it.
