@@ -1,0 +1,27 @@
+# Advent of Code 2026, day 1.
+
+# The input's numbers, least common first. Numbers seen equally often keep
+# the order they first appeared in.
+by_count : Str -> Result(List(Nat), [Malformed, *])
+by_count(text) -> Ok(Map.counted(text.lines().try_map(Nat.from_str)?)
+  .to_list()
+  .sort_on(|(_, count)| count)
+  .map(|(number, _)| number))
+
+product_of_three : List(Nat) -> Result(Nat, [NotEnough, *])
+product_of_three([a, b, c, *]) -> Ok(a * b * c)
+product_of_three(_) -> Err(NotEnough)
+
+part1 : Str -> Result(Nat, [NotEnough, Malformed])
+part1(text) -> product_of_three(by_count(text)?.reverse())
+
+part2 : Str -> Result(Nat, [NotEnough, Malformed])
+part2(text) -> product_of_three(by_count(text)?)
+
+app : {stdin: List(U8), *} -> Result({part1: Result(Nat, [NotEnough, Malformed]), part2: Result(Nat, [NotEnough, Malformed])}, _)
+app(input) -> (
+  stdin = Str.from_ascii(input.stdin)?
+  Ok({part1: part1(stdin), part2: part2(stdin)})
+)
+
+main!(host) -> host.run_stdin!(app)

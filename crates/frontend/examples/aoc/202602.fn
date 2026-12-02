@@ -1,0 +1,56 @@
+# Advent of Code 2026, day 2.
+
+# Six colours on a wheel, in this order, R following V.
+Color : [R, O, Y, G, B, V].(
+  from_byte : U8 -> Result(Color, [BadColor, *])
+  from_byte('r') -> Ok(R)
+  from_byte('o') -> Ok(O)
+  from_byte('y') -> Ok(Y)
+  from_byte('g') -> Ok(G)
+  from_byte('b') -> Ok(B)
+  from_byte('v') -> Ok(V)
+  from_byte(_) -> Err(BadColor)
+
+  position : Color -> Nat
+  position(R) -> 0
+  position(O) -> 1
+  position(Y) -> 2
+  position(G) -> 3
+  position(B) -> 4
+  position(V) -> 5
+
+  # Steps forward round the wheel from one colour to the next. Coming back
+  # to the same colour is a full turn of 6, never 0.
+  steps : (Color, Color) -> Nat
+  steps(from, to) -> (to.position() + 5 - from.position()) % 6 + 1
+  expect R.steps(O) == 1
+  expect R.steps(R) == 6
+  expect V.steps(B) == 5
+)
+
+parse : Str -> Result(List(Color), [BadColor, *])
+parse(text) -> text.trim().to_utf8().try_map(Color.from_byte)
+
+# Steps to turn the wheel through `colors` in order, starting at R.
+walked : List(Color) -> Nat
+walked(colors) -> [R, *colors].map2(colors, Color.steps).sum()
+
+part1 : Str -> Result(Nat, [BadColor])
+part1(text) -> Ok(walked(parse(text)?))
+expect part1("obbvb") == Ok(16)
+expect part1("roygbv") == Ok(11)
+expect part1("vbgyor") == Ok(30)
+expect part1("vvvvvv") == Ok(35)
+
+# The same colours, rearranged into runs going backwards round the wheel:
+# every R, then every V, B, G, Y and O.
+part2 : Str -> Result(Nat, [BadColor])
+part2(text) -> Ok(walked(parse(text)?.sort_on(|color| (6 - color.position()) % 6)))
+
+app : {stdin: List(U8), *} -> Result({part1: Result(Nat, [BadColor]), part2: Result(Nat, [BadColor])}, _)
+app(input) -> (
+  stdin = Str.from_ascii(input.stdin)?
+  Ok({part1: part1(stdin), part2: part2(stdin)})
+)
+
+main!(host) -> host.run_stdin!(app)
