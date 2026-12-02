@@ -280,7 +280,7 @@ fn infer(
     earlier: &HashMap<Symbol, n::Data>,
 ) -> Result<Facts, Refusal> {
     declared::check(program, cx.host_module, &cx.symbols)?;
-    effects::check(program, &cx.symbols)?;
+    effects::check(program, &cx.symbols, cx.host_module)?;
     let mut checker = Checker::new(
         std::mem::take(environment),
         (program, earlier),

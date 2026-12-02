@@ -85,7 +85,7 @@ impl Library {
         let (modules, sources, symbols) = loader.parts();
         let resolved = earlier.resolution.resolve(
             (modules, 0),
-            prelude_module,
+            (prelude_module, None),
             sources,
             (symbols, &mut earlier.sites),
         )?;
@@ -179,7 +179,7 @@ mod tests {
         let (loaded, mut earlier) = library
             .rest(&entry, &crate::test_host(), &Packages::default())
             .unwrap();
-        let (program, mut cx) = crate::resolve_after(loaded, &mut earlier).unwrap();
+        let (program, mut cx) = crate::resolve_after(loaded, &mut earlier, false).unwrap();
         crate::checked_after(program, &mut cx, &mut earlier).unwrap();
         let whole = &earlier.typed;
         let functions = checked.functions.len();

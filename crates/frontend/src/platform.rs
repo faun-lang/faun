@@ -6,7 +6,8 @@
 //! four things: which host module says what `Host` offers, which routines
 //! the target answers for, which of them use up what they are handed, and
 //! which counts of a word's bits it answers with an instruction, which is
-//! what Barb keeps whole rather than inlines.
+//! what Barb keeps whole rather than inlines. Beside them it reads one
+//! thing of the build rather than the target: whether `dbg` writes.
 //! Whoever drives the compile says those, from the target it chose.
 
 /// What the frontend reads of a target.
@@ -15,6 +16,7 @@ pub struct Platform {
     name: String,
     routines: Vec<Routine>,
     counts: barb::Counts,
+    debug: bool,
 }
 
 /// A routine a target answers for, as the frontend reads one.
@@ -39,7 +41,22 @@ impl Platform {
             name: name.into(),
             routines: routines.into_iter().collect(),
             counts: barb::Counts::NONE,
+            debug: false,
         }
+    }
+
+    /// The same, with each `dbg` writing what it is handed on standard
+    /// error, as `--debug` asks: see `notes/forms/debugging.md`.
+    #[must_use]
+    pub const fn with_debug(mut self, debug: bool) -> Self {
+        self.debug = debug;
+        self
+    }
+
+    /// Whether each `dbg` writes what it is handed.
+    #[must_use]
+    pub const fn debug(&self) -> bool {
+        self.debug
     }
 
     /// The same, answering `counts` of a word's bits with instructions of

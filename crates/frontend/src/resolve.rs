@@ -46,7 +46,7 @@ impl Resolution {
     pub(crate) fn resolve(
         &mut self,
         (modules, from): (&[LoadedModule], usize),
-        prelude: ModuleId,
+        (prelude, dbg): (ModuleId, Option<Symbol>),
         sources: &Sources,
         (symbols, sites): (&mut Symbols, &mut h::Sites),
     ) -> Result<Vec<h::Module>, Diagnostic> {
@@ -57,7 +57,12 @@ impl Resolution {
                     .expect("loaded module has source")
             })
         };
-        let prelude = modules[prelude.index()].public.clone();
+        let mut prelude = modules[prelude.index()].public.clone();
+        // `dbg` is seen everywhere, as what the standard package exports
+        // is, and is what the host writes it as: see [`crate::debug`].
+        if let Some(dbg) = dbg {
+            prelude.values.insert(symbols.intern("dbg"), dbg);
+        }
         let part = &modules[from..];
         let mut resolved = Vec::with_capacity(part.len());
         let mut aliases = HashMap::default();

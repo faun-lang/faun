@@ -34,6 +34,9 @@ repeated here.
   management ([memory](machine/memory.md)).
 - No ambient authority. An effect needs the `Host`, or a capability it hands
   out ([effects](forms/effects.md)).
+  The one exception is `dbg`, which pure code may call, and which writes on
+  standard error only under `--debug`, on a best effort
+  ([debugging](forms/debugging.md)).
 
 ## Types and dispatch
 
