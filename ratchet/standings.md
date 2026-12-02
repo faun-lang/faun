@@ -1,6 +1,6 @@
 # Standings
 
-Faun at `6a63b5c` beside each program's C twin, from the report of
+Faun at `c00dc2b` beside each program's C twin, from the report of
 2026-12-02; `just standings` writes this file and
 [RATCHET.md](../RATCHET.md) says what is measured. Speed is counted in
 instructions on x86-64, fuel on wasm32 and cycles on the 6502; memory
@@ -111,6 +111,7 @@ Not running:
 | chain-then      | 6.42M | 1.00 | 28.7K  | 1.00 | 10,385 | 1.00 | 8,659  |
 | chain-try       | 6.42M | 1.00 | 28.7K  | 1.00 | 10,385 | 1.00 | 8,659  |
 | closed-constant | 2.89M | 0.97 | 32.8K  | 1.00 | 13,937 | 1.02 | 11,635 |
+| closed-helper   | 2.89M | 0.97 | 32.8K  | 1.00 | 13,937 | 1.02 | 11,635 |
 | closed-inline   | 2.89M | 0.97 | 32.8K  | 1.00 | 13,937 | 1.02 | 11,635 |
 | count-clauses   | 2.55M | 1.00 | 28.7K  | 1.00 | 10,361 | 1.02 | 8,219  |
 | count-filter    | 2.6M  | 1.02 | 28.7K  | 1.00 | 9,961  | 0.98 | 8,243  |
@@ -168,7 +169,7 @@ Not running:
 | words-quarter   | 22.3M | 1.05 | 971K   | 1.00 | 10,833 | 1.01 | 8,763  |
 | words-scaled    | 22M   | 1.03 | 971K   | 1.00 | 10,753 | 1.00 | 8,715  |
 | writer          | 32M   | 1.39 | 909K   | 1.00 | 10,929 | 0.98 | 9,451  |
-| geometric mean  |       | 1.04 |        | 1.00 |        | 1.00 |        |
+| geometric mean  |       | 1.03 |        | 1.00 |        | 1.00 |        |
 
 ## Probes, wasm32-wasi
 
@@ -187,6 +188,7 @@ Not running:
 | chain-then      | 4.25M | 1.00 | 12.3K  | 1.00 | 11,218 | 1.00 | 9,344  |
 | chain-try       | 4.25M | 1.00 | 12.3K  | 1.00 | 11,218 | 1.00 | 9,344  |
 | closed-constant | 7.43M | 1.00 | 73.7K  | 1.00 | 19,635 | 0.99 | 15,965 |
+| closed-helper   | 7.43M | 1.00 | 73.7K  | 1.00 | 19,635 | 0.99 | 15,965 |
 | closed-inline   | 7.43M | 1.00 | 73.7K  | 1.00 | 19,635 | 0.99 | 15,965 |
 | count-clauses   | 1.48M | 0.97 | 12.3K  | 1.00 | 10,132 | 1.01 | 8,250  |
 | count-filter    | 1.68M | 1.10 | 12.3K  | 1.00 | 10,500 | 1.05 | 8,647  |
@@ -326,7 +328,7 @@ Not running:
 | deal   | 1.00  | match    | 1.00   | match    | 1.00 | 1.00  |
 | move   | 1.04  | pattern  | 1.00   | pattern  | 1.00 | 1.00  |
 | pairs  | 1.16  | index    | 1.00   | fold     | 1.02 | 1.04  |
-| sort   | 1.18  | tuple    | 1.00   | cmp      | 1.01 | 1.01  |
+| sort   | 1.18  | pairs    | 1.00   | cmp      | 1.01 | 1.01  |
 | state  | 1.84  | params   | 1.00   | fold     | 1.05 | 1.07  |
 | tag    | 1.16  | tags     | 1.00   | chain    | 1.01 | 1.01  |
 | tally  | 2.71  | grouped  | 2.40   | grouped  | 1.07 | 1.11  |
