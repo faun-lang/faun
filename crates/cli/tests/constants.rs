@@ -237,3 +237,42 @@ fn closed_calls_written_alike_are_one_constant() {
         .collect();
     assert_eq!(constants.len(), 1, "{constants:?}");
 }
+
+#[test]
+fn a_closed_argument_handed_a_helper_is_worked_out_once() {
+    let package = Package::new(
+        "closed-helper",
+        r"
+        keys : Nat -> Map(Nat, Nat)
+        keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
+
+        code : (Nat, U8) -> Nat
+        code(count, byte) -> keys(count).get(byte.to_nat() * 16).ok_or(0)
+
+        sum : (List(U8), Nat) -> Nat
+        sum([], total) -> total
+        sum([byte, *rest], total) -> sum(rest, total + code(256, byte))
+
+        app : {stdin: List(U8), *} -> Str
+        app(input) -> sum(input.stdin, 0).to_str()
+
+        main!(host) -> host.run_stdin!(app)
+    ",
+    );
+    let bytes: Vec<u8> = (0..128u32)
+        .map(|n| u8::try_from(n * 37 % 251).unwrap())
+        .collect();
+    let mut spent = Vec::new();
+    for len in [64, 128] {
+        let (status, written, fuel) = run_counted(&package.entry(), &bytes[..len]);
+        assert_eq!(status, 0);
+        assert_eq!(written.trim(), closed_sum(&bytes[..len]).to_string());
+        spent.push(fuel);
+    }
+    let (first, both) = (spent[0], spent[1]);
+    assert!(
+        (both - first) * 4 < first,
+        "64 bytes and the map took {first}, 64 more {}",
+        both - first
+    );
+}
