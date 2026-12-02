@@ -64,7 +64,13 @@ pub(super) fn lift(program: &mut Program) {
     let mut bodies = Vec::new();
     for at in 0..reached.len() {
         let id = FnId::at(at);
-        if id == entry || !reached[at] || once[at] || lifter.answered[at] {
+        // A constant is settled whole by the stage after this one.
+        if id == entry
+            || !reached[at]
+            || once[at]
+            || lifter.answered[at]
+            || program.params(id).is_empty()
+        {
             continue;
         }
         if let Some(body) = lifter.function(program, id, None, 0) {
