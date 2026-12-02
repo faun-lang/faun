@@ -30,6 +30,10 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    # Keep backtrace locations without compiling full variable/type debug info.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
