@@ -1,0 +1,30 @@
+# Each of `n` codes looked up in a table of 64 keys, through a helper taking
+# the table's size: `code(64, x)` builds it, as a regex library's
+# `find(pattern, text)` compiles the pattern it is handed. The size is
+# written where the helper is called, so the table is closed there, though
+# not in the helper.
+package {}
+
+import std.host {Host}
+
+# `count` codes, each keyed by its multiple of a large odd number.
+keys : Nat -> Map(Nat, Nat)
+keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
+
+# The code keyed by `x`, among `count`.
+code : (Nat, Nat) -> Nat
+code(count, x) -> keys(count).get(x % 4096).ok_or(0)
+
+lookup : Nat -> Nat
+lookup(x) -> code(64, x)
+
+walk : (Nat, Nat, Nat) -> Nat
+walk(0, _, sum) -> sum
+walk(Succ(left), x, sum) -> walk(left, (x * 5 + 1) % 65536, (sum + lookup(x)) % 1000000007)
+
+main! : Host -> []
+main!(host) -> (
+  n = Nat.from_str(host.args.get(1).ok_or("1000")).ok_or(1000)
+  printed = host.println!("${walk(n, 1, 0)}")
+  host.exit!(0)
+)
