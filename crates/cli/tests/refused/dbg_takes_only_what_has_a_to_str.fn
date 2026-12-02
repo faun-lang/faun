@@ -1,0 +1,10 @@
+import std.host {Host}
+
+Shape : [Dot, Square(Nat)]
+
+area : Shape -> Nat
+area(Dot) -> 0
+area(Square(side)) -> side * side
+
+main! : Host -> []
+main!(host) -> host.exit!(U8.of_nat(area(dbg(Dot))))

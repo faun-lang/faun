@@ -1,0 +1,81 @@
+//! `dbg(value)`: `value`, written on standard error on the way past where
+//! the build asks with `--debug`, behind where the `dbg` is written.
+//!
+//! `dbg` is no keyword but a name every module sees, as it sees what the
+//! standard package exports. Resolution binds it to one of two definitions
+//! of the host's, as the build asks: `dbg_shown`, which writes, or
+//! `dbg_hidden`, which does not, so that a build without `--debug` checks
+//! every `dbg` as one with it would and then has nothing of them left.
+//! Both take where the `dbg` is written first, which [`locate`] hands each
+//! call once names are resolved. See `notes/forms/debugging.md`.
+
+use crate::context::Context;
+use crate::hir as h;
+use crate::modules::LoadedProgram;
+use crate::{ModuleId, Symbol};
+
+/// The host's definition `dbg` is, as `shown` asks, where the host has one.
+pub(crate) fn written_as(loaded: &LoadedProgram, shown: bool) -> Option<Symbol> {
+    let name = if shown { "dbg_shown" } else { "dbg_hidden" };
+    let name = loaded.symbols.find(name)?;
+    loaded.module(loaded.host).scope.values.get(&name).copied()
+}
+
+/// Hand each call of `dbg`, which resolved to `written`, where it is
+/// written, as text before what it is handed: `[path:line] value = `.
+pub(crate) fn locate(program: &mut h::Program, written: Symbol, cx: &mut Context) {
+    for module in &mut program.modules {
+        let at = module.source;
+        for item in &mut module.items {
+            match item {
+                h::Item::Clause(clause) => in_clause(clause, at, written, cx),
+                h::Item::Data(data) => {
+                    for method in &mut data.methods {
+                        if let h::MethodItem::Clause(clause) = method {
+                            in_clause(clause, at, written, cx);
+                        }
+                    }
+                }
+                h::Item::Signature(_) => {}
+            }
+        }
+    }
+}
+
+fn in_clause(clause: &mut h::Clause, module: ModuleId, written: Symbol, cx: &mut Context) {
+    if let Some(guard) = &mut clause.guard {
+        expr(guard, module, written, cx);
+    }
+    for expression in clause.body.exprs_mut() {
+        expr(expression, module, written, cx);
+    }
+}
+
+fn expr(expression: &mut h::Expr, module: ModuleId, written: Symbol, cx: &mut Context) {
+    expression.for_each_child_mut(|inner| expr(inner, module, written, cx));
+    let h::ExprKind::Call(head, arguments) = &mut expression.kind else {
+        return;
+    };
+    if !matches!(head.kind, h::ExprKind::Global(global) if global == written) {
+        return;
+    }
+    let [value] = arguments.as_slice() else {
+        return;
+    };
+    let location = cx.location(module, expression.span);
+    let file = location.path.file_name().map_or_else(
+        || location.path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let source = cx.source(module).text();
+    let start = usize::try_from(value.span.start).unwrap_or(source.len());
+    let end = usize::try_from(value.span.end).unwrap_or(source.len());
+    let text = source.get(start..end).unwrap_or("value");
+    let header = format!("[{file}:{}] {text} = ", location.line);
+    let header = h::Expr {
+        site: cx.sites.fresh(),
+        span: value.span,
+        kind: h::ExprKind::String(vec![h::StringPart::Text(header.into_bytes())]),
+    };
+    arguments.insert(0, header);
+}

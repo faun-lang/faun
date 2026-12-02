@@ -50,6 +50,7 @@ mod builders;
 mod callbacks;
 pub mod check;
 pub mod context;
+mod debug;
 pub mod declarations;
 mod derive;
 pub mod diagnostic;
@@ -164,7 +165,7 @@ fn check_package_from(
     let (loaded, mut earlier) = load_after_library_from(source, platform, packages, snapshot)?;
     let main = Main::find_in(&loaded)?;
     let facts = test_uses::Facts::of(&loaded);
-    let (program, cx) = resolve_after(loaded, &mut earlier)?;
+    let (program, cx) = resolve_after(loaded, &mut earlier, platform.debug())?;
     test_uses::check(&program, &cx, &facts)?;
     let program = host::sign_main(program, &cx, main.as_ref());
     lower(program, cx, earlier, main.as_ref(), platform)
@@ -326,7 +327,7 @@ pub fn lower_tests_to_barb_using(
     let application = Main::find_in(&loaded)?;
     let main = expectations::main(&mut loaded);
     let facts = test_uses::Facts::of(&loaded);
-    let (program, mut cx) = resolve_after(loaded, &mut earlier)?;
+    let (program, mut cx) = resolve_after(loaded, &mut earlier, platform.debug())?;
     test_uses::check(&program, &cx, &facts)?;
     let program = host::sign_main(program, &cx, application.as_ref());
     let (program, expectations) = expectations::enter(program, &mut cx, &main, reporting);
@@ -424,7 +425,7 @@ pub fn package_modules(
 /// Reports a standard package or host missing what literals and the entry
 /// are made of, and a name nothing declares or two declarations share.
 pub fn resolve(loaded: LoadedProgram) -> Result<(hir::Program, Context), Diagnostic> {
-    resolve_after(loaded, &mut Earlier::default())
+    resolve_after(loaded, &mut Earlier::default(), false)
 }
 
 /// [`resolve()`] the modules of `loaded` after those `earlier` holds, which
@@ -433,16 +434,18 @@ pub fn resolve(loaded: LoadedProgram) -> Result<(hir::Program, Context), Diagnos
 fn resolve_after(
     mut loaded: LoadedProgram,
     earlier: &mut Earlier,
+    debug: bool,
 ) -> Result<(hir::Program, Context), Diagnostic> {
     let prelude = match earlier.prelude.take() {
         Some(prelude) => prelude,
         None => blessed::PreludeIds::find_in(&loaded)?,
     };
     let host = host::HostIds::find_in(&loaded)?;
+    let dbg = debug::written_as(&loaded, debug);
     let mut sites = std::mem::take(&mut earlier.sites);
     let modules = earlier.resolution.resolve(
         (&loaded.modules, earlier.modules),
-        loaded.prelude,
+        (loaded.prelude, dbg),
         &loaded.sources,
         (&mut loaded.symbols, &mut sites),
     )?;
@@ -457,7 +460,11 @@ fn resolve_after(
         prelude,
         host: Some(host),
     };
-    let program = builders::desugar(hir::Program { modules }, &mut cx, &mut earlier.pairings);
+    let mut program = hir::Program { modules };
+    if let Some(dbg) = dbg {
+        debug::locate(&mut program, dbg, &mut cx);
+    }
+    let program = builders::desugar(program, &mut cx, &mut earlier.pairings);
     Ok((program, cx))
 }
 

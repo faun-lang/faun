@@ -43,7 +43,9 @@ from its arguments and does nothing else. It cannot call an effect, which
 is refused with "`greet` is pure, so it cannot call the effect
 `println!`", and help to name it `greet!`. Effects
 come only from the `Host` a program is handed
-([effects](forms/effects.md)).
+([effects](forms/effects.md)). `dbg` may write on standard error from pure
+code, under `--debug`, as a help that is no part of what a program means
+([debugging](forms/debugging.md)).
 
 Nothing changes in place. `=` binds a name again, shadowing the binding
 before it to the end of its block; it never changes a value, so `snapshot =

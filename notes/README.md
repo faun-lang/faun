@@ -61,6 +61,8 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
   where a library's names live
 - [Effects](forms/effects.md): `!` calls, `Host`, capabilities and linear
   resources
+- [Debugging](forms/debugging.md): `dbg`, `--debug`, and why what it
+  writes is best effort
 
 ### `machine/`: how meaning becomes work
 

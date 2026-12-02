@@ -1,4 +1,6 @@
 # Apple Silicon process startup and direct descriptor writes.
+import bounds {Printable}
+
 export {Host, Stdout}
 
 Host : {args: List(Str)}.(
@@ -24,3 +26,18 @@ Stdout : [Stdout].(
 
 Fd : [Fd(U32)]
 fd_put! : (Fd, List(U8)) -> Nat
+
+# What `dbg(value)` is in a build asked for with `--debug`: `value`, after
+# writing it on standard error, behind `at`, which says where the `dbg` is
+# written. It writes though it is pure, which only it may, and only on a
+# best effort: see `notes/forms/debugging.md`.
+dbg_shown : (Str, a) -> a where Printable(a)
+dbg_shown(at, value) -> (
+  fd_put!(Fd(2), "${at}${value}\n".to_utf8())
+  value
+)
+
+# What `dbg(value)` is in any other build: `value`, which must be one a
+# build with `--debug` could write.
+dbg_hidden : (Str, a) -> a where Printable(a)
+dbg_hidden(_, value) -> value

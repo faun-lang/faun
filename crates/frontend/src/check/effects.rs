@@ -15,8 +15,18 @@ use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
 /// Refuse the first effect called where it may not be.
-pub(super) fn check(program: &n::Program, symbols: &Symbols) -> Result<(), Refusal> {
+///
+/// The host's `dbg_shown`, what `dbg` is in a build with `--debug`, is
+/// pure and writes, as nothing else may: see [`crate::debug`].
+pub(super) fn check(
+    program: &n::Program,
+    symbols: &Symbols,
+    host: Option<ModuleId>,
+) -> Result<(), Refusal> {
     for function in &program.functions {
+        if Some(function.module) == host && source_name(symbols, function.name) == "dbg_shown" {
+            continue;
+        }
         agreed(function, symbols)?;
         for clause in &function.clauses {
             in_clause(function.module, clause, symbols)?;
