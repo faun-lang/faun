@@ -10,22 +10,35 @@ The snippet assumes `regex` is declared in `package.uses`.
 ```ruby ignore
 import regex {Regex}
 
-# The capitalised words of `text`.
-names : Str -> List(Str)
-names(text) -> Regex.compile("[A-Z][a-z]+").map_ok(|regex| regex.matched(text)).ok_or([])
+# The version a line names, such as `faun 0.4.12`.
+version : Str -> Result(Str, _)
+version(line) -> (
+  pattern = Regex.compile("[0-9]+\\.[0-9]+\\.[0-9]+")?
+  Ok(pattern.find(line)?.text)
+)
 
-expect names("Ada met Grace.") == ["Ada", "Grace"]
+expect version("faun 0.4.12 (linux)") == Ok("0.4.12")
+expect version("faun") == Err(NotFound)
 ```
 
-`Regex.compile(pattern)` answers a `Regex`, or the byte offset where reading
-stopped and why: `Unbalanced`, `UnclosedClass`, `NothingToRepeat`,
-`RepeatedRepeat`, `BadRepeat`, `BadEscape`, `BadRange` or `Unsupported`.
-A compiled pattern answers `matches` (the whole text), `is_match` (anywhere),
-`find`, `find_all`, `matched`, `count`, `replace_all` and `split` over a
-`Str`, and `find_in`, `find_all_in`, `count_in`, `replace_all_in` and
-`fold_matches` over bytes, which skip building a `Str`. Offsets are byte
-offsets. `fold_matches` hands each match to a function as it is found and
-keeps none of them; the others are made of it.
+`Regex.compile(pattern)` answers a `Regex`, or `BadPattern` with the byte
+offset where reading stopped and why: `Unbalanced`, `UnclosedClass`,
+`NothingToRepeat`, `RepeatedRepeat`, `BadRepeat`, `BadEscape`, `BadRange` or
+`Unsupported`. `BadPattern` is a tag, so under `?` it joins a caller's own
+failures, `NotFound` among them.
+
+A compiled pattern answers `matches` (the whole text), `is_match`
+(anywhere), `find` and `find_all`, each match a `Found` with its `start`,
+`end` and `text`, `matched` (the texts alone), `count`, `replace_all` and
+`split` over a `Str`. Over bytes, `find_in`, `find_all_in`, `count_in`,
+`replace_all_in` and `fold_matches` answer offsets alone and build no `Str`.
+Offsets are byte offsets. `fold_matches` hands each match to a function as
+it is found and keeps none of them; the others are made of it.
+
+Compile a pattern where it is used: a call whose pattern is written where
+it is takes nothing from the walk around it, so the compiler works it out
+once, however often the walk runs, and two patterns written alike are
+compiled once.
 
 ## Syntax
 

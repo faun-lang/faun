@@ -22,10 +22,17 @@
 
 package {}
 
-export {Regex, Match}
+export {Regex, Match, Found}
 
 # Where a match lies in its text, as byte offsets, `end` past its last.
 Match = {start: Nat, end: Nat}
+
+# A match in a `Str`: where it lies, as `Match` has it, and its text.
+Found = {start: Nat, end: Nat, text: Str}
+
+# Why a pattern is not one: the byte offset where reading it stopped, and
+# what was wrong there.
+BadPattern = [BadPattern({at: Nat, problem: Problem})]
 
 # A set of bytes, a bit each, low bytes in the first word.
 Bytes = (U64, U64, U64, U64)
@@ -106,35 +113,15 @@ Regex : {
   starts_anchored: Bool,
   ends_anchored: Bool,
 }.(
-  # The pattern `source` compiled, or where and why it is not one: the
-  # byte offset where reading it stopped, and a `Problem`. `^` first and
-  # `$` last anchor the whole pattern, and are refused anywhere else.
-  compile : Str -> Result(Regex, {at: Nat, problem: Problem})
-  compile(source) -> (
-    bytes = source.to_utf8()
-    (starts_anchored, from) = if bytes.get(0) == Ok('^') then (True, 1) else (False, 0)
-    ends_anchored = bytes.len() > from & bytes.get(bytes.len() - 1) == Ok('$') & !escaped(bytes, bytes.len() - 1)
-    until = if ends_anchored then bytes.len() - 1 else bytes.len()
-    (node, at) = alternation(bytes.take(until), from)?
-    if at < until return Err({at, problem: Unbalanced})
-    if (starts_anchored | ends_anchored) & chooses(bytes.take(until), from) return Err({at: from, problem: Unsupported})
-    sets = sets(node, [])
-    alphabet = alphabet_of(partition(sets))
-    reversed = backwards(node)
-    backward = if ends_anchored then reversed else concat(Star(Class(every)), reversed)
-    Ok(Regex({
-      source,
-      alphabet,
-      forward: explored(automaton(node), alphabet, 2),
-      reverse: explored(automaton(backward), alphabet, 2),
-      starts_anchored,
-      ends_anchored,
-    }))
-  )
+  # The pattern `source` compiled, or `BadPattern` with where and why it is
+  # not one, a tag that joins a caller's own failures under `?`. `^` first
+  # and `$` last anchor the whole pattern, and are refused anywhere else.
+  compile : Str -> Result(Regex, BadPattern)
+  compile(source) -> compiled(source).map_err(BadPattern)
   expect Regex.compile("a(b|c)*d").is_ok()
-  expect Regex.compile("(ab").map_ok(|_| 0) == Err({at: 0, problem: Unbalanced})
-  expect Regex.compile("a**").map_ok(|_| 0) == Err({at: 2, problem: RepeatedRepeat})
-  expect Regex.compile("[a-").map_ok(|_| 0) == Err({at: 0, problem: UnclosedClass})
+  expect Regex.compile("(ab").map_ok(|_| 0) == Err(BadPattern({at: 0, problem: Unbalanced}))
+  expect Regex.compile("a**").map_ok(|_| 0) == Err(BadPattern({at: 2, problem: RepeatedRepeat}))
+  expect Regex.compile("[a-").map_ok(|_| 0) == Err(BadPattern({at: 0, problem: UnclosedClass}))
   expect Regex.compile("a|b$").is_err() & Regex.compile("a^b").is_err()
 
   # The pattern as written.
@@ -159,24 +146,30 @@ Regex : {
   expect checked("[0-9]+", |regex| regex.is_match("route 66")) == Ok(True)
   expect checked("^[0-9]+", |regex| regex.is_match("route 66")) == Ok(False)
 
-  # The leftmost-longest match in `text`.
-  find : (Regex, Str) -> Result(Match, [NotFound])
-  find(regex, text) -> regex.find_in(text.to_utf8())
-  expect checked("[a-z]+", |regex| regex.find("42 apples")) == Ok(Ok({start: 3, end: 9}))
-  expect checked("a|ab", |regex| regex.find("xab")) == Ok(Ok({start: 1, end: 3}))
+  # The leftmost-longest match in `text`, with its text.
+  find : (Regex, Str) -> Result(Found, [NotFound])
+  find(regex, text) -> (
+    bytes = text.to_utf8()
+    regex.find_in(bytes).map_ok(|place| found(bytes, place))
+  )
+  expect checked("[a-z]+", |regex| regex.find("42 apples")) == Ok(Ok({start: 3, end: 9, text: "apples"}))
+  expect checked("a|ab", |regex| regex.find("xab")) == Ok(Ok({start: 1, end: 3, text: "ab"}))
   expect checked("z", |regex| regex.find("abc")) == Ok(Err(NotFound))
 
-  # Every match in `text`, in order, none overlapping.
-  find_all : (Regex, Str) -> List(Match)
-  find_all(regex, text) -> regex.find_all_in(text.to_utf8())
-  expect checked("o+", |regex| regex.find_all("foo bo")) == Ok([{start: 1, end: 3}, {start: 5, end: 6}])
-  expect checked("a*", |regex| regex.find_all("baab")) == Ok([{start: 0, end: 0}, {start: 1, end: 3}, {start: 4, end: 4}])
+  # Every match in `text`, in order, none overlapping, each with its text.
+  find_all : (Regex, Str) -> List(Found)
+  find_all(regex, text) -> (
+    bytes = text.to_utf8()
+    regex.fold_matches(bytes, [], |all, place| all.append(found(bytes, place)))
+  )
+  expect checked("o+", |regex| regex.find_all("foo bo")) == Ok([{start: 1, end: 3, text: "oo"}, {start: 5, end: 6, text: "o"}])
+  expect checked("a*", |regex| regex.find_all("baab").map(.end)) == Ok([0, 3, 4])
 
   # The text of every match in `text`.
   matched : (Regex, Str) -> List(Str)
   matched(regex, text) -> (
     bytes = text.to_utf8()
-    regex.find_all_in(bytes).map(|{start, end}| Str.from_utf8(bytes.drop(start).take(end - start)).ok_or(""))
+    regex.fold_matches(bytes, [], |all, place| all.append(found(bytes, place).text))
   )
   expect checked("[A-Z][a-z]+", |regex| regex.matched("Ada met Grace")) == Ok(["Ada", "Grace"])
   expect checked("[^ ]+", |regex| regex.matched("été à Paris")) == Ok(["été", "à", "Paris"])
@@ -236,9 +229,38 @@ Regex : {
   expect checked("[0-9]+", |regex| regex.fold_matches("a1b22c333".to_utf8(), 0, |longest, {start, end}| longest.max(end - start))) == Ok(3)
 )
 
+# The pattern `source` compiled, or where and why it is not one.
+compiled : Str -> Result(Regex, {at: Nat, problem: Problem})
+compiled(source) -> (
+  bytes = source.to_utf8()
+  (starts_anchored, from) = if bytes.get(0) == Ok('^') then (True, 1) else (False, 0)
+  ends_anchored = bytes.len() > from & bytes.get(bytes.len() - 1) == Ok('$') & !escaped(bytes, bytes.len() - 1)
+  until = if ends_anchored then bytes.len() - 1 else bytes.len()
+  (node, at) = alternation(bytes.take(until), from)?
+  if at < until return Err({at, problem: Unbalanced})
+  if (starts_anchored | ends_anchored) & chooses(bytes.take(until), from) return Err({at: from, problem: Unsupported})
+  sets = sets(node, [])
+  alphabet = alphabet_of(partition(sets))
+  reversed = backwards(node)
+  backward = if ends_anchored then reversed else concat(Star(Class(every)), reversed)
+  Ok(Regex({
+    source,
+    alphabet,
+    forward: explored(automaton(node), alphabet, 2),
+    reverse: explored(automaton(backward), alphabet, 2),
+    starts_anchored,
+    ends_anchored,
+  }))
+)
+
+# The match at `place` in `bytes`, with its text: a match of a pattern read
+# from a `Str` starts and ends between scalars, so its text is UTF-8.
+found : (List(U8), Match) -> Found
+found(bytes, {start, end}) -> {start, end, text: Str.from_utf8(bytes.drop(start).take(end - start)).ok_or("")}
+
 # The answer of `use` on the pattern, or why it is not one: the examples'
 # shorthand.
-checked : (Str, Regex -> a) -> Result(a, {at: Nat, problem: Problem})
+checked : (Str, Regex -> a) -> Result(a, BadPattern)
 checked(pattern, use) -> Regex.compile(pattern).map_ok(use)
 
 # Whether `pattern` is one and the whole of `text` matches it.
@@ -905,7 +927,7 @@ expect matching("[\\]a-]+", "]-a") & matching("[^\\s]+", "a\u{e9}b") & !matching
 expect matching("x{2,}", "xxxx") & !matching("x{2,}", "x") & matching("x{0}", "") & matching("(?:ab)?c", "c")
 expect matching("\\x41\\t", "A\t") & matching("\\.\\*\\\\", ".*\\")
 expect Regex.compile("a{3,2}").is_err() & Regex.compile("[z-a]").is_err() & Regex.compile("\\q").is_err()
-expect Regex.compile("[à-é]").map_ok(|_| 0) == Err({at: 1, problem: Unsupported})
+expect Regex.compile("[à-é]").map_ok(|_| 0) == Err(BadPattern({at: 1, problem: Unsupported}))
 
 # A scalar of several bytes is one character: repeated whole, and one
 # member of a class.
@@ -914,5 +936,5 @@ expect checked("[^é]", |regex| regex.matched("aéb€")) == Ok(["a", "b", "€"
 
 # Anchors hold the whole pattern to an end of the text.
 expect checked("^ab", |regex| regex.matched("abab")) == Ok(["ab"])
-expect checked("ab$", |regex| regex.find_all("abab")) == Ok([{start: 2, end: 4}])
+expect checked("ab$", |regex| regex.find_all("abab")) == Ok([{start: 2, end: 4, text: "ab"}])
 expect checked("^a*$", |regex| regex.is_match("aab")) == Ok(False)
