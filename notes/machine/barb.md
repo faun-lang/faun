@@ -120,7 +120,10 @@ Shape the program:
    arguments are all known where it is written, answering a structure
    rather than a number or a list, is lifted with the closed calls it
    reads into a constant of its own, two copied alike being one, so a
-   pattern compiled where it is matched is compiled once.
+   pattern compiled where it is matched is compiled once. A call handing
+   a helper such arguments goes to a copy of it with them worked out in
+   its body, made only where reading the helper with them taken as known
+   shows something to lift.
 5. **Inlining.** Copy helpers into their callers, keeping one loop breaker
    per cycle. Mutual recursion becomes self-recursion. Arithmetic
    identities apply here too.

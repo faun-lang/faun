@@ -115,7 +115,10 @@ from the definition it is in, is a constant too, though not named as one:
 walk calls for every line, answers the same every time. The compiler
 lifts such a closed call, with the closed calls it reads, into a constant
 of its own, and settles it as above, so it is compiled once, and two
-written alike are one. Only a closed call answering a structure, such as
+written alike are one. A helper handed the pattern, `find("err.*", line)`
+with `find(pattern, text)` compiling what it is handed, is copied for that
+pattern where the copy has something to lift, so a pattern-string API
+costs what writing the compile beside the match does. Only a closed call answering a structure, such as
 a map, a record or a tagged value, is lifted: a number is folded where it
 is written, and a list is better walked where it is read than built. A
 closed call in a definition that runs at most once is left where it is.
