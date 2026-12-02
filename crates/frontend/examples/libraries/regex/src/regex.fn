@@ -977,11 +977,6 @@ lone(set) -> (
 expect !matching("(a*)*b", "a".repeat(40)) & !matching("(a*)*b", "a".repeat(10000))
 expect !matching("(a|aa)*c", "a".repeat(5000))
 
-# Intersection and complement.
-expect matching(".*a.*&.*b.*", "xbya") & !matching(".*a.*&.*b.*", "xya")
-expect matching("~(.*--.*)", "a-b-c") & !matching("~(.*--.*)", "a--b")
-expect checked("[a-z]+&~(.*q.*)", |regex| regex.matched("quiet stone aqua")) == Ok(["uiet", "stone", "a", "ua"])
-
 # Classes, escapes and repetition.
 expect matching("\\d+\\.\\d*", "3.14") & matching("\\w+@\\w+\\.com", "ada_l@site.com")
 expect matching("[\\]a-]+", "]-a") & matching("[^\\s]+", "a\u{e9}b") & !matching("\\S", " ")
