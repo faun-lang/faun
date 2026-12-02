@@ -23,16 +23,19 @@ pub(crate) enum Command {
         output: PathBuf,
         favour: Favour,
         symbols: SymbolTable,
+        debug: bool,
     },
     Run {
         target: &'static dyn Target,
         source: PathBuf,
+        debug: bool,
         /// What the program is run with, after its own name.
         args: Vec<String>,
     },
     Test {
         target: &'static dyn Target,
         source: PathBuf,
+        debug: bool,
     },
     Emit {
         target: &'static dyn Target,
@@ -271,9 +274,11 @@ fn build() -> impl Parser<(Command, Color)> {
                 SymbolTable::Omitted
             }
         });
+    let debug = debug();
     colored(construct!(Command::Build {
         output,
         symbols,
+        debug,
         target,
         favour,
         source,
@@ -285,12 +290,14 @@ fn build() -> impl Parser<(Command, Color)> {
 
 fn run() -> impl Parser<(Command, Color)> {
     let target = target();
+    let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
     let args = positional::<String>("ARGS")
         .help("What the program is run with; after `--`, even what looks like an option")
         .many();
     colored(construct!(Command::Run {
         target,
+        debug,
         source,
         args
     }))
@@ -301,11 +308,16 @@ fn run() -> impl Parser<(Command, Color)> {
 
 fn test() -> impl Parser<(Command, Color)> {
     let target = target();
+    let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file whose package to test");
-    colored(construct!(Command::Test { target, source }))
-        .to_options()
-        .descr("Run the expectations in a program's package")
-        .command("test")
+    colored(construct!(Command::Test {
+        target,
+        debug,
+        source
+    }))
+    .to_options()
+    .descr("Run the expectations in a program's package")
+    .command("test")
 }
 
 fn emit() -> impl Parser<(Command, Color)> {
@@ -363,6 +375,14 @@ fn uses() -> impl Parser<(Command, Color)> {
         .to_options()
         .descr("Print the tree of packages a package uses")
         .command("uses")
+}
+
+/// `--debug`: whether each `dbg` writes what it is handed on standard
+/// error.
+fn debug() -> impl Parser<bool> {
+    long("debug")
+        .help("Write what each `dbg` is handed on standard error")
+        .switch()
 }
 
 /// A subcommand's own arguments, with `--color`.

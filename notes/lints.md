@@ -24,6 +24,9 @@ notes left to one, so none is lost.
   the compiler, which has no warnings, accepts it.
 - **A file name some host cannot create,** `CON`, `aux.txt`, a trailing
   dot, warned about on every host. See [files](effects/files.md).
+- **A `dbg` left in,** which writes nothing without `--debug` but was
+  likely meant to go once its question was answered. See
+  [debugging](forms/debugging.md).
 - **An expectation that holds whatever the code does,** `expect f(x) ==
   f(x)`, `expect … | True`, or an answer compared with the same function
   asked the same question.

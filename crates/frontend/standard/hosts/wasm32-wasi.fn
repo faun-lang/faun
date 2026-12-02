@@ -351,3 +351,18 @@ close_error : Nat -> CloseError
 close_error(19) -> NoSpace
 close_error(51) -> NoSpace
 close_error(code) -> Other(code)
+
+# What `dbg(value)` is in a build asked for with `--debug`: `value`, after
+# writing it on standard error, behind `at`, which says where the `dbg` is
+# written. It writes though it is pure, which only it may, and only on a
+# best effort: see `notes/forms/debugging.md`.
+dbg_shown : (Str, a) -> a where Printable(a)
+dbg_shown(at, value) -> (
+  fd_put!(Fd(2), "${at}${value}\n".to_utf8())
+  value
+)
+
+# What `dbg(value)` is in any other build: `value`, which must be one a
+# build with `--debug` could write.
+dbg_hidden : (Str, a) -> a where Printable(a)
+dbg_hidden(_, value) -> value

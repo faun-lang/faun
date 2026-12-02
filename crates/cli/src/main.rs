@@ -10,7 +10,7 @@ mod bundle;
 mod fetch;
 
 use std::fs;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitCode};
 
@@ -78,15 +78,19 @@ fn answer(command: Command, color: Color) -> ExitCode {
             output,
             favour,
             symbols,
-        } => build(&source, target, &output, favour, symbols).map(|()| ExitCode::SUCCESS),
+            debug,
+        } => build(&source, target, &output, (favour, symbols), debug).map(|()| ExitCode::SUCCESS),
         Command::Run {
             target,
             source,
+            debug,
             args,
-        } => run(&source, target, &args),
-        Command::Test { target, source } => {
-            test(&source, target, color).map(|()| ExitCode::SUCCESS)
-        }
+        } => run(&source, target, debug, &args),
+        Command::Test {
+            target,
+            source,
+            debug,
+        } => test(&source, target, debug, color).map(|()| ExitCode::SUCCESS),
         Command::Emit {
             target,
             stage,
@@ -96,20 +100,21 @@ fn answer(command: Command, color: Color) -> ExitCode {
             target,
             source,
             output,
-        } => bundle::bundle(&source, &output, target).map(|written| {
-            println!("wrote {}", written.display());
-            ExitCode::SUCCESS
-        }),
+        } => bundled(&source, &output, target).map(|()| ExitCode::SUCCESS),
         Command::Fetch { source } => fetch(&source).map(|()| ExitCode::SUCCESS),
         Command::Uses { source } => uses(&source).map(|()| ExitCode::SUCCESS),
     };
-    match outcome {
-        Ok(exit) => exit,
-        Err(diagnostic) => {
-            tell(diagnostic, color);
-            ExitCode::FAILURE
-        }
-    }
+    outcome.unwrap_or_else(|diagnostic| {
+        tell(diagnostic, color);
+        ExitCode::FAILURE
+    })
+}
+
+/// Write the package at `source` as a bundle into `output`, and say where.
+fn bundled(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
+    let written = bundle::bundle(source, output, target)?;
+    println!("wrote {}", written.display());
+    Ok(())
 }
 
 /// Write a diagnostic to standard error, its paths shown from where this
@@ -160,18 +165,18 @@ fn check(source: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
 }
 
 /// Compile an application and write its image to `output`, favouring speed
-/// or size, with symbols where `symbols` asks. A library has nothing to
-/// build, so building one checks it.
+/// or size, with symbols where `symbols` asks, and each `dbg` writing where
+/// `debug` does. A library has nothing to build, so building one checks it.
 fn build(
     source: &Path,
     target: &dyn Target,
     output: &Path,
-    favour: Favour,
-    symbols: SymbolTable,
+    (favour, symbols): (Favour, SymbolTable),
+    debug: bool,
 ) -> Result<(), Diagnostic> {
     let faun_frontend::Package::Application(barb) = faun_frontend::check_package_using(
         source,
-        &faun_driver::platform(target),
+        &faun_driver::platform(target).with_debug(debug),
         &fetched(source)?,
     )?
     else {
@@ -187,15 +192,20 @@ fn build(
     Ok(())
 }
 
-/// Compile for the machine this runs on, run it, and answer how it exited.
-/// Where a signal stopped it, say which, and answer as a shell does,
-/// 128 and the signal's number.
-fn run(source: &Path, target: &dyn Target, args: &[String]) -> Result<ExitCode, Diagnostic> {
+/// Compile for the machine this runs on, each `dbg` writing where `debug`
+/// asks, run it, and answer how it exited. Where a signal stopped it, say
+/// which, and answer as a shell does, 128 and the signal's number.
+fn run(
+    source: &Path,
+    target: &dyn Target,
+    debug: bool,
+    args: &[String],
+) -> Result<ExitCode, Diagnostic> {
     let runner = runner(target)?;
     let image = faun_driver::compile_barb(
         faun_frontend::lower_to_barb_using(
             source,
-            &faun_driver::platform(target),
+            &faun_driver::platform(target).with_debug(debug),
             &fetched(source)?,
         )?,
         target,
@@ -231,13 +241,14 @@ fn stopping_signal(_status: std::process::ExitStatus) -> Option<i32> {
 
 /// Build a package's expectations for the machine this runs on, run them,
 /// and say where each one that does not hold was written, and what each
-/// comparison among them saw.
-fn test(source: &Path, target: &dyn Target, color: Color) -> Result<(), Diagnostic> {
+/// comparison among them saw, after what each `dbg` wrote where `debug`
+/// asks.
+fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result<(), Diagnostic> {
     let runner = runner(target)?;
     let packages = fetched(source)?;
     let mut tests = faun_frontend::lower_tests_to_barb_using(
         source,
-        &faun_driver::platform(target),
+        &faun_driver::platform(target).with_debug(debug),
         &packages,
         Reporting::Each,
     )?;
@@ -249,6 +260,9 @@ fn test(source: &Path, target: &dyn Target, color: Color) -> Result<(), Diagnost
     let barb = std::mem::take(&mut tests.barb);
     let image = faun_driver::compile_barb(barb, target, Favour::Speed, SymbolTable::Omitted)?;
     let output = execute(target, runner, &image, Process::output)?;
+    // Standard output carries the expectations' records; what the `dbg`s
+    // wrote is on standard error, passed on as it came.
+    io::stderr().write_all(&output.stderr).ok();
     let answered = tests.answered(&output.stdout).map_err(Diagnostic::new)?;
     if !output.status.success() {
         tell_failures(&answered.failed, color);

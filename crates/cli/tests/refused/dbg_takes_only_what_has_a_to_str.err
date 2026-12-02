@@ -1,0 +1,7 @@
+error: `Shape` has no field or method `to_str`
+  --> dbg_takes_only_what_has_a_to_str.fn:10:42
+   |
+10 | main!(host) -> host.exit!(U8.of_nat(area(dbg(Dot))))
+   |                                          ^^^
+   |
+   = help: declare `to_str : Shape -> Str` with no body in `Shape`'s block to derive it
