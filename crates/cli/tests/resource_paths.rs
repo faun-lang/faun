@@ -648,33 +648,26 @@ fn opening(files: usize) -> String {
     written
 }
 
-/// What checking says of the program at `entry`: `None` where it accepts,
-/// and otherwise what it said, or what the compiler said where it broke.
-fn refusal(entry: &std::path::Path) -> Option<String> {
-    match std::panic::catch_unwind(|| {
-        faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
-    }) {
-        Ok(Ok(_)) => None,
-        Ok(Err(error)) => Some(error.message),
-        Err(_) => Some("the compiler broke".to_owned()),
-    }
-}
-
 /// What is wrong of one program: refused where it is whole, accepted where
 /// it is broken, or, accepted and run, a file left open or asked of after
 /// it was closed.
 fn judged(at: usize, source: &str, broken: Option<Broken>) -> Option<String> {
     let package = Package::new(&format!("resources-{at}"), source);
-    let refused = refusal(&package.entry());
-    match (refused, broken) {
-        (Some(said), _) if said == "the compiler broke" => {
-            Some(format!("{source}broke the compiler"))
+    let lowered = std::panic::catch_unwind(|| {
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+    });
+    match (lowered, broken) {
+        (Err(_), _) => Some(format!("{source}broke the compiler")),
+        (Ok(Err(_)), Some(_)) => None,
+        (Ok(Err(error)), None) => Some(format!(
+            "{source}refused as `{}`, where it is whole",
+            error.message
+        )),
+        (Ok(Ok(_)), Some(broken)) => {
+            Some(format!("{source}accepted, where it is broken: {broken:?}"))
         }
-        (Some(_), Some(_)) => None,
-        (Some(said), None) => Some(format!("{source}refused as `{said}`, where it is whole")),
-        (None, Some(broken)) => Some(format!("{source}accepted, where it is broken: {broken:?}")),
-        (None, None) => {
-            let (status, handled) = run_handling(&package.entry());
+        (Ok(Ok(mut program)), None) => {
+            let (status, handled) = run_handling(&mut program);
             (status != 0 || handled.left_open != 0 || handled.misused != 0).then(|| {
                 format!(
                     "{source}ran to {status}, leaving {} open and misusing {}",

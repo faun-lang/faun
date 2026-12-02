@@ -273,13 +273,11 @@ pub(crate) struct Handled {
     pub(crate) misused: usize,
 }
 
-/// Run the program at `entry` as [`run_among`] does, among no files: the
-/// status it exits with, and what it did with the files it opened.
-pub(crate) fn run_handling(entry: &std::path::Path) -> (u32, Handled) {
-    let mut barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
-        .unwrap_or_else(|error| panic!("{}", error.message));
+/// Run an already-lowered program as [`run_among`] does, among no files:
+/// the status it exits with, and what it did with the files it opened.
+pub(crate) fn run_handling(barb: &mut barb::Program) -> (u32, Handled) {
     let mut streams = Streams::default();
-    let status = run_on(&mut barb, &mut streams, 100_000_000);
+    let status = run_on(barb, &mut streams, 100_000_000);
     let handled = Handled {
         left_open: streams.open.iter().flatten().count(),
         misused: streams.misused,
