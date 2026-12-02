@@ -46,6 +46,11 @@ error: `Shape` has no field or method `to_str`
 argument, an operand, a guard, a lambda, a constant or an `expect`. Nothing
 that calls it becomes an effect.
 
+It may also stand on a line of its own, as an effect may and no other
+value: `dbg(input)` alone on a line is there for what it writes, so it is
+not refused as a value thrown away, though without `--debug` it does
+nothing.
+
 To see one field, hand `dbg` the field: `dbg(state.cost)` answers the cost,
 not `state`, so it goes where the cost is read.
 

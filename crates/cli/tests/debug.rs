@@ -57,3 +57,27 @@ fn a_test_with_debug_writes_what_its_expectations_dbg() {
     let (status, _, said) = faun(&["test"], &package.entry(), &[], b"");
     assert_eq!((status, said.as_str()), (Some(0), ""));
 }
+
+#[test]
+fn a_dbg_may_stand_on_a_line_of_its_own() {
+    let package = Package::new(
+        "dbg-alone",
+        r"total : List(Nat) -> Nat
+        total(xs) -> (
+          dbg(xs)
+          xs.sum()
+        )
+        main!(host) -> (
+          host.println!(total([1, 2]).to_str())
+          host.exit!(0)
+        )",
+    );
+    let (status, out, said) = faun(&["run", "--debug"], &package.entry(), &[], b"");
+    assert_eq!(status, Some(0), "{said}");
+    assert_eq!(
+        (out.as_str(), said.as_str()),
+        ("3\n", "[main.fn:5] xs = [1, 2]\n")
+    );
+    let (status, out, said) = faun(&["run"], &package.entry(), &[], b"");
+    assert_eq!((status, out.as_str(), said.as_str()), (Some(0), "3\n", ""));
+}
