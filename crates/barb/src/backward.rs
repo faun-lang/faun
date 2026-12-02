@@ -314,6 +314,9 @@ mod tests {
         let values = edges();
         let mut random = Lcg(17);
         let mut checked = 0;
+        // Many intervals contain the same operands. Compute each exact
+        // power once, but still test every interval that contains it.
+        let mut powers = std::collections::BTreeMap::new();
         for _ in 0..1200 {
             let op = operations[random.next(operations.len())];
             let (a, b, held) = (
@@ -328,10 +331,20 @@ mod tests {
                 for y in values.iter().filter(|y| contains(b, y)) {
                     // A power past what `calculate` works out is past any
                     // bound too.
-                    let Some(answer) = op.calculate(x, y) else {
+                    let calculated;
+                    let answer = if op == Operation::Pow {
+                        powers
+                            .entry((x, y))
+                            .or_insert_with(|| op.calculate(x, y))
+                            .as_ref()
+                    } else {
+                        calculated = op.calculate(x, y);
+                        calculated.as_ref()
+                    };
+                    let Some(answer) = answer else {
                         continue;
                     };
-                    if !contains(held, &answer) {
+                    if !contains(held, answer) {
                         continue;
                     }
                     checked += 1;

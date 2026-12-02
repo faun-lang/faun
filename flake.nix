@@ -42,8 +42,7 @@
             cargoLock.lockFile = ./Cargo.lock;
             # The tests as `just test` and CI run them: every crate's, each
             # in a process of its own under nextest, then the doc tests
-            # nextest skips and the standard library's expectations. Under
-            # `cargo test` a test in one process could start a program while
+            # nextest skips. Under `cargo test` a test could start a program while
             # another thread still held a fresh image open to write it, and
             # the program be refused as busy.
             useNextest = true;
@@ -63,8 +62,6 @@
               in
               ''
                 cargo test ${flags} --workspace --doc -j $NIX_BUILD_CORES
-                FAUN_STD=crates/frontend/standard cargo run ${flags} -q -- \
-                  test crates/frontend/standard/standard.fn
               '';
             meta = {
               mainProgram = "faun";

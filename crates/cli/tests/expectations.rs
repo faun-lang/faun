@@ -447,6 +447,34 @@ fn the_standard_library_holds_its_expectations() {
     assert_eq!(failed, Vec::<String>::new());
 }
 
+/// The native CLI checks the source stdlib, without using its built-in
+/// snapshot. Use the binary Cargo already built for this test suite.
+#[cfg(any(
+    all(target_arch = "x86_64", target_os = "linux"),
+    all(target_arch = "aarch64", target_os = "macos")
+))]
+#[test]
+fn the_cli_checks_the_standard_library_from_source() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/standard");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+        .env("FAUN_STD", &source)
+        .arg("test")
+        .arg(source.join("standard.fn"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}{errors}");
+    assert!(
+        said.lines().any(|line| {
+            line.strip_suffix(" expectations hold")
+                .and_then(|count| count.parse::<usize>().ok())
+                .is_some_and(|count| count > 0)
+        }),
+        "{said}"
+    );
+}
+
 /// Wide words work bit by bit. The standard library holds what every
 /// target runs, and neither the 6502 nor wasm32 yet holds a 64-bit word
 /// worked out at run time, so these are asked here.

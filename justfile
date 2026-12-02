@@ -34,7 +34,6 @@ test:
     python3 -B crates/frontend/examples/benchmarks-game/test_lab.py
     python3 -B eval/test_ratchet.py
     cargo nextest run --workspace
-    just test-std
     cargo test --workspace --doc
     just tree-sitter
 
