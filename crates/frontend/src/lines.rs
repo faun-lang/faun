@@ -625,7 +625,8 @@ fn held(
 }
 
 /// Refuse a line of a body whose value nothing keeps, unless it is a call
-/// written as an effect, its failure passed on with `?` or not.
+/// written as an effect, its failure passed on with `?` or not, or a `dbg`,
+/// a line of its own for what it writes under `--debug`.
 fn thrown_away(body: &Body, source: &str) -> Result<(), SyntaxError> {
     for binding in body.bindings.iter().filter(|binding| binding.discarded) {
         let value = &binding.value;
@@ -634,9 +635,8 @@ fn thrown_away(body: &Body, source: &str) -> Result<(), SyntaxError> {
             called = tried;
         }
         let effect = match &called.kind {
-            ExprKind::Call(head, _) => {
-                matches!(&head.kind, ExprKind::Name(name) if name.text(source).ends_with('!'))
-            }
+            ExprKind::Call(head, _) => matches!(&head.kind, ExprKind::Name(name)
+                if name.text(source).ends_with('!') || name.text(source) == "dbg"),
             ExprKind::Method(_, name, _) => name.text(source).ends_with('!'),
             _ => false,
         };
