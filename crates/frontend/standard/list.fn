@@ -50,6 +50,8 @@ List(a) : [Nil, Cons(a, List(a))].(
   map([head, *tail], f) -> [f(head), *map(tail, f)]
   expect [1, 2, 3].map(|n| n * 10) == [10, 20, 30]
 
+  # Apply `f` to pairs of elements at the same position, as `zip` pairs
+  # them. Stop when either list ends; any unpaired elements are ignored.
   map2 : (List(a), List(b), (a, b) -> c) -> List(c)
   map2([head, *tail], [other, *rest], f) -> [f(head, other), *map2(tail, rest, f)]
   map2(_, _, _) -> []
