@@ -110,6 +110,8 @@ pub enum Kind {
     /// A character no token starts with, or a literal left unfinished. The
     /// parser reports it where it meets it.
     Error,
+    /// A decimal's exponent marker and optional sign without digits.
+    MissingExponentDigits,
     /// `.`, `..`, `.*` or `?` with space where it joins: an error.
     Detached,
     /// A prefix `-`, `!` or rest's `*` apart from what it takes, or a `-` or
@@ -142,6 +144,7 @@ impl Kind {
                 | Self::DotStar
                 | Self::Question
                 | Self::Error
+                | Self::MissingExponentDigits
         )
     }
 
@@ -597,7 +600,6 @@ impl Lexer<'_> {
                 self.at += 1;
                 self.eat_digits();
                 if matches!(self.bytes.get(self.at), Some(b'e' | b'E')) {
-                    let mark = self.at;
                     self.at += 1;
                     if matches!(self.bytes.get(self.at), Some(b'+' | b'-')) {
                         self.at += 1;
@@ -605,7 +607,7 @@ impl Lexer<'_> {
                     if self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
                         self.eat_digits();
                     } else {
-                        self.at = mark;
+                        return Kind::MissingExponentDigits;
                     }
                 }
                 kind = Kind::Decimal;
