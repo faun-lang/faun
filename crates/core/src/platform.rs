@@ -41,6 +41,10 @@ pub enum Takes {
     /// it is known before the program runs, and otherwise in the buffer
     /// holding it, which lives until the primitive answers.
     Bytes,
+    /// A byte string handed over as where its first byte lies alone, for a
+    /// primitive that knows how many it reads, as a kernel reads a signal
+    /// set of a size it is told apart.
+    Address,
 }
 
 impl Takes {
@@ -51,6 +55,7 @@ impl Takes {
         match self {
             Self::Scalar(class) => vec![class],
             Self::StaticBytes | Self::Bytes => vec![Class::Address, Class::Word],
+            Self::Address => vec![Class::Address],
         }
     }
 
@@ -58,7 +63,7 @@ impl Takes {
     #[must_use]
     pub const fn width(self) -> usize {
         match self {
-            Self::Scalar(_) => 1,
+            Self::Scalar(_) | Self::Address => 1,
             Self::StaticBytes | Self::Bytes => 2,
         }
     }
@@ -187,6 +192,7 @@ impl Routine {
                     owned.push((format!("{name}.at"), Class::Address));
                     owned.push((format!("{name}.len"), Class::Word));
                 }
+                Takes::Address => owned.push((format!("{name}.at"), Class::Address)),
             }
         }
         let params: Vec<(&str, Class)> = owned
@@ -443,6 +449,28 @@ impl Routines {
                 Returns::Filled,
                 Built::Read("epoll_wait!".into()),
             ),
+            // Signals, as the kernel's calls answer them: which are held
+            // back from what they would do and how, a set handed where it
+            // lies with its size told apart; a descriptor that reads those
+            // held back, on Linux; and what one does, on Darwin.
+            described(
+                "signal_mask!",
+                &[word, Takes::Address, word, word],
+                count,
+                Built::Put("rt_sigprocmask!".into()),
+            ),
+            described(
+                "signal_fd!",
+                &[word, Takes::Bytes, word],
+                count,
+                Built::Put("signalfd4!".into()),
+            ),
+            described(
+                "signal_action!",
+                &[word, Takes::Address, word],
+                count,
+                Built::Put("sigaction!".into()),
+            ),
             Routine {
                 consumes: true,
                 ..held("socket_close!", (true, false), &[word], count, None)
@@ -494,6 +522,17 @@ impl Routines {
                 count,
             ),
             primitive("random!", &[Takes::Scalar(Class::Address), word], count),
+            primitive(
+                "rt_sigprocmask!",
+                &[word, Takes::Scalar(Class::Address), word, word],
+                count,
+            ),
+            primitive("signalfd4!", &[word, Takes::StaticBytes, word], count),
+            primitive(
+                "sigaction!",
+                &[word, Takes::Scalar(Class::Address), word],
+                count,
+            ),
             // One argument, two machine values: a machine reads where a run
             // of bytes starts and how long it is.
             primitive("write!", &[Takes::StaticBytes], Returns::Unit),
@@ -707,7 +746,7 @@ pub fn takes(takes: &[Takes]) -> String {
     takes
         .iter()
         .map(|takes| match takes {
-            Takes::StaticBytes | Takes::Bytes => "a byte string".to_owned(),
+            Takes::StaticBytes | Takes::Bytes | Takes::Address => "a byte string".to_owned(),
             Takes::Scalar(class) => reads(std::slice::from_ref(class)),
         })
         .collect::<Vec<_>>()
