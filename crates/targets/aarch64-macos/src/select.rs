@@ -1689,6 +1689,7 @@ fn syscall_number(name: &str) -> Option<u64> {
         "sendto!" => 133,
         "socket_close!" | "listener_close!" | "poller_close!" => 6,
         "poller_open!" => 362,
+        "sigaction!" => 46,
         _ => return None,
     })
 }

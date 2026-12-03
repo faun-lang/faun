@@ -897,7 +897,7 @@ fn provided(wanted: &Routine, handed: &[Handed], returns: &[Class]) -> Result<()
     // must never turn an implicit effect argument into modulo-word Convert.
     for (actual, &expected) in handed.iter().zip(&wanted.takes) {
         match (actual, expected) {
-            (Handed::Bytes, Takes::StaticBytes | Takes::Bytes) => {}
+            (Handed::Bytes, Takes::StaticBytes | Takes::Bytes | Takes::Address) => {}
             (Handed::Value(actual), Takes::Scalar(expected)) if actual.fits(expected) => {}
             (Handed::Value(actual), Takes::Scalar(expected)) => {
                 return Err(format!(
@@ -1275,7 +1275,7 @@ impl<'a> Demand<'a> {
             .into_iter()
             .zip(&wanted.takes)
             .map(|((ty, bounds), takes)| match takes {
-                Takes::StaticBytes | Takes::Bytes => {
+                Takes::StaticBytes | Takes::Bytes | Takes::Address => {
                     // The primitive reads the bytes where they lie, so each
                     // must be held in one byte.
                     let one_byte = |ty| {
@@ -3839,10 +3839,11 @@ impl Lowering<'_> {
                 for (&(atom, ty), takes) in carried.iter().zip(&routine.takes) {
                     match takes {
                         Takes::Scalar(_) => args.push(Self::scalar(locals, atom)),
-                        Takes::StaticBytes | Takes::Bytes => {
+                        Takes::StaticBytes | Takes::Bytes | Takes::Address => {
                             let bytes = self.byte_element(ty);
                             let (run, buffer) = self.run(b, atom, locals, statics, bytes);
-                            args.extend(run);
+                            // Where they start, and how many where it is asked.
+                            args.extend(run.into_iter().take(takes.width()));
                             held.extend(buffer);
                         }
                     }

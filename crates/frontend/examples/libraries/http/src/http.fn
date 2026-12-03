@@ -6,9 +6,10 @@
 #
 # `serve!` is the runner: it listens, takes as many connections as come,
 # keeps each open between requests, gives up on one that says nothing for
-# ten seconds, and answers each request with a pure function the program
-# writes, threading the program's own state through it. The program never
-# sees a connection or an event.
+# ten seconds, and answers each request with a function the program
+# writes, threading the program's own state through it, until Ctrl-C asks
+# it to stop, when it answers that state. The program never sees a
+# connection or an event.
 #
 # A request is its method, target, headers and body, read to the length
 # its `Content-Length` says; a chunked body is refused, as is a head over
@@ -361,51 +362,57 @@ idle = Duration.of_secs(10)
 # What each operation the runner asks of its poller is for: taking
 # connections; reading a request, with what has come so far; or writing a
 # response, with whether the connection stays open after it and what came
-# after the request it answers.
-Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8))]
+# after the request it answers; or stopping, once the program is asked to.
+Step : [Listening, Reading(List(U8)), Writing(List(U8), Bool, List(U8)), Stopping]
 
-# Serve HTTP on `address` until the program is stopped: each request is
-# answered by `route!`, handed the state the previous one left. `route!` may
-# be pure, or an effect that reads a file or writes a log line for each
+# Serve HTTP on `address` until the program is asked to stop: each request
+# is answered by `route!`, handed the state the previous one left. `route!`
+# may be pure, or an effect that reads a file or writes a log line for each
 # request, with what it needs to do so held in the state, as a `Files` is;
-# every connection waits while it runs, so anything slow belongs elsewhere. What it
-# answers is a status the program may finish with, since only a failure to
-# listen ends it.
-serve! : (Host, Address, app, (app, Request) -> (app, Response)) -> U8
+# every connection waits while it runs, so anything slow belongs elsewhere.
+#
+# Ctrl-C, or whatever runs the program asking it to stop, ends serving
+# cleanly: every connection is closed, and what it answers is the state the
+# last request left and a status, nought, so the program may save what it
+# holds before it finishes. A second asking while it does stops it there
+# and then. A failure to listen answers the state it was handed and 1.
+serve! : (Host, Address, app, (app, Request) -> (app, Response)) -> (app, U8)
 serve!(host, address, app, route!) -> (
   bound = host.listen.bind!(address)
   polling = host.open_poller!()
   started!(host, (bound, polling), app, route!)
 )
 
-started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), PollError)), app, (app, Request) -> (app, Response)) -> U8
-started!(_, (Ok(listener), Ok(poller)), app, route!) -> (
+started! : (Host, (Result(TcpListener, BindError), Result(Poller(Step), PollError)), app, (app, Request) -> (app, Response)) -> (app, U8)
+started!(host, (Ok(listener), Ok(poller)), app, route!) -> (
   watching = poller.add!(Accept(listener, Listening))
-  looped = loop!(Running(watching, app), route!)
+  guarded = watching.add!(Interrupt(host.signals, Stopping))
+  looped = loop!(Running(guarded, app), route!)
   looped
 )
-started!(host, (Ok(listener), Err(error)), _, _) -> (
+started!(host, (Ok(listener), Err(error)), app, _) -> (
   closed = listener.close!()
   told = host.stderr.write_all!("cannot wait on connections: ${error}\n".to_utf8())
-  1
+  (app, 1)
 )
-started!(host, (Err(error), Ok(poller)), _, _) -> (
+started!(host, (Err(error), Ok(poller)), app, _) -> (
   closed = poller.close!()
   told = host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
-  1
+  (app, 1)
 )
-started!(host, (Err(error), Err(_)), _, _) -> (
+started!(host, (Err(error), Err(_)), app, _) -> (
   told = host.stderr.write_all!("cannot listen: ${error}\n".to_utf8())
-  1
+  (app, 1)
 )
 
 # Where the server is after an event: waiting on its poller with the
-# program's state, or stopped with a status. The loop is one function
-# calling itself last, so it runs in constant stack however long it serves.
-Turn(app) : [Running(Poller(Step), app), Stopped(U8)]
+# program's state, or stopped with the state and a status. The loop is one
+# function calling itself last, so it runs in constant stack however long
+# it serves.
+Turn(app) : [Running(Poller(Step), app), Stopped(app, U8)]
 
-loop! : (Turn(app), (app, Request) -> (app, Response)) -> U8
-loop!(Stopped(status), _) -> status
+loop! : (Turn(app), (app, Request) -> (app, Response)) -> (app, U8)
+loop!(Stopped(app, status), _) -> (app, status)
 loop!(Running(poller, app), route!) -> (
   event = poller.wait!()
   next = handled!(event, app, route!)
@@ -413,9 +420,13 @@ loop!(Running(poller, app), route!) -> (
 )
 
 handled! : ([Fired(Poller(Step), Event(Step)), Empty(Poller(Step))], app, (app, Request) -> (app, Response)) -> Turn(app)
-handled!(Empty(poller), _, _) -> (
+handled!(Empty(poller), app, _) -> (
   closed = poller.close!()
-  Stopped(0)
+  Stopped(app, 0)
+)
+handled!(Fired(poller, Interrupted(_, _)), app, _) -> (
+  closed = poller.close!()
+  Stopped(app, 0)
 )
 handled!(Fired(poller, Accepted(listener, Ok(stream), _)), app, route!) -> (
   again = poller.add!(Accept(listener, Listening))

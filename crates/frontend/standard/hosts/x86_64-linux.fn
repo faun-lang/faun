@@ -16,10 +16,10 @@
 # A `File` is a resource: what opens one is the program's to close, once,
 # on every way it goes on, and nothing is asked of it afterwards.
 
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, polling, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, Watch.*, polling, watching, watch_handle, asked, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
 
-export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
+export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, Signals, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
 # The arguments the program was run with, its own name first.
 Host : {args: List(Str)}.(
@@ -47,6 +47,12 @@ Host : {args: List(Str)}.(
   # Where the program listens for connections.
   listen : Host -> Listen
   listen(_) -> Listen
+
+  # Where a program hears that it is asked to stop, by Ctrl-C or by
+  # whatever runs it, rather than being stopped there and then: see
+  # `Interrupt`.
+  signals : Host -> Signals
+  signals(_) -> Signals
 
   # Somewhere to wait on many connections and timers at once: see
   # `Poller`.
@@ -243,6 +249,13 @@ Monotonic : [Monotonic].(
   )
 )
 
+# The authority to hear that the program is asked to stop: Ctrl-C at a
+# terminal, `SIGINT`, or whatever runs it asking, `SIGTERM`. A poller
+# waiting on `Interrupt` hands it back once one comes, rather than the
+# program being stopped there and then; one comes after that stops the
+# program, as it would have, unless the poller is asked to wait again.
+Signals : [Signals]
+
 # Where a program listens for connections: on an address it binds, as
 # Linux's sockets do.
 Listen : [Listen].(
@@ -399,13 +412,14 @@ opened_poller(Ok(fd)) -> Ok(Poller(Epoll(descriptor(fd)), polling))
 # What a program asks a poller to do, carrying `c`, the program's own word
 # for what to do once it is done: wait for a connection; receive up to a
 # count of bytes, or give up after a while; send some bytes, or give up
-# after a while; or only wait a while. What the source holds is in the
-# poller's custody until its event hands it back.
-Source(c) : [Accept(TcpListener, c), Receive(TcpStream, Nat, Duration, c), Send(TcpStream, List(U8), Duration, c), After(Duration, c)]
+# after a while; only wait a while; or wait for the program to be asked to
+# stop. What the source holds is in the poller's custody until its event
+# hands it back.
+Source(c) : [Accept(TcpListener, c), Receive(TcpStream, Nat, Duration, c), Send(TcpStream, List(U8), Duration, c), After(Duration, c), Interrupt(Signals, c)]
 
 # What a poller hands back once a source is done: the listener or
 # connection it held, what the operation answered, and the source's `c`.
-Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(TcpStream, Result(Chunk, ReceiveError), c), Sent(TcpStream, Result(Nat, SendError), c), Timer(c)]
+Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(TcpStream, Result(Chunk, ReceiveError), c), Sent(TcpStream, Result(Nat, SendError), c), Timer(c), Interrupted(Signals, c)]
 
 # A poller: Linux's `epoll`, and what it holds in custody. Each source a
 # program adds is waited on until it is done, and then handed back in one
@@ -445,6 +459,10 @@ Poller(c) : [Poller(Epoll, Polling(c))].(
     deadline = deadline!(within)
     Poller(epoll, timed(state, deadline, payload))
   )
+  add!(Poller(epoll, state), Interrupt(_, payload)) -> (
+    watched = epoll.interrupt!(state, payload, watch_handle(state))
+    Poller(epoll, watched)
+  )
 
   # The next source done, with what it answered, or `Empty` where nothing
   # is left to wait on.
@@ -456,6 +474,7 @@ Poller(c) : [Poller(Epoll, Polling(c))].(
   close! : Poller(c) -> Result({}, CloseError)
   close!(Poller(epoll, state)) -> (
     held = close_all!(busy_fds(state))
+    heard = released!(watch_handle(state))
     closed = poller_close!(epoll)
     outcome(closed).map_ok(|_| {}).map_err(close_error)
   )
@@ -485,6 +504,18 @@ Epoll : [Epoll(Fd)].(
     enrolled(state, fd)
   )
 
+  # `state` waiting for the program to be asked to stop, to hand back
+  # `payload`: `SIGINT` and `SIGTERM` held back from stopping it, and read
+  # from a descriptor of their own instead, registered marked as theirs.
+  interrupt! : (Epoll, Polling(c), c, Result(Nat, [Unwatched])) -> Polling(c)
+  interrupt!(_, state, payload, Ok(handle)) -> watching(state, handle, payload)
+  interrupt!(Epoll(epfd), state, payload, Err(_)) -> (
+    held = signal_mask!(0, stop_signals, 0, 8)
+    opened = signal_fd!(18446744073709551615, stop_signals, 526336)
+    added = poller_control!(epfd, 1, descriptor(opened), le32(U32.wrap(2147483649)).concat(le32(U32.wrap(opened))).concat(le32(U32.wrap(signalled))))
+    watching(state, opened, payload)
+  )
+
   # The events of descriptors ready, waiting `timeout` milliseconds at
   # most for one: as many as 64 at once, twelve bytes each.
   events! : (Epoll, Nat) -> (List(U8), Nat)
@@ -495,6 +526,27 @@ Epoll : [Epoll(Fd)].(
 # reported: `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
 edge_triggered : Nat
 edge_triggered = 2147491845
+
+# `SIGINT` and `SIGTERM`, as Linux's signal set holds them: bits 1 and 14.
+stop_signals : List(U8)
+stop_signals = [2, 64, 0, 0, 0, 0, 0, 0]
+
+# What marks the event of the signals' descriptor, in the word after its
+# number, which a descriptor's event leaves nought.
+signalled : Nat
+signalled = 1
+
+# Let `SIGINT` and `SIGTERM` stop the program again, as they would have,
+# reading what came first so that it does not, and closing the descriptor
+# they were read from, which takes it out of `epoll`.
+released! : Result(Nat, [Unwatched]) -> {}
+released!(Err(_)) -> {}
+released!(Ok(handle)) -> (
+  (_, read) = fd_read!(descriptor(handle), 256)
+  closed = close_fd!(descriptor(handle))
+  let_go = signal_mask!(1, stop_signals, 0, 8)
+  {}
+)
 
 # What doing an operation answers where it would wait: `EAGAIN`.
 again : Nat
@@ -522,6 +574,10 @@ stepped!(epoll, Expire(state, fd, pending)) -> expire!(epoll, state, fd.to_nat()
 stepped!(epoll, Fire(state, payload)) -> Fired(Poller(epoll, state), Timer(payload))
 stepped!(epoll, Wait(state, timeout)) -> polled!(epoll, state, timeout)
 stepped!(epoll, Idle(state)) -> Empty(Poller(epoll, state))
+stepped!(epoll, Signal(state, handle, payload)) -> (
+  heard = released!(Ok(handle))
+  Fired(Poller(epoll, state), Interrupted(Signals, payload))
+)
 stepped!(epoll, Timed(state)) -> (
   clock = Monotonic
   now = clock.now!()
@@ -533,14 +589,23 @@ stepped!(epoll, Timed(state)) -> (
 polled! : (Epoll, Polling(c), Nat) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 polled!(epoll, state, timeout) -> (
   (events, _) = epoll.events!(timeout)
-  next!(epoll, reported(state, readiness(events, 0, [])))
+  told = reported(state, readiness(events, 0, []))
+  next!(epoll, heard(events, 0).select(asked(told), told))
 )
 
 # What `events` says, from the event at `at`: each descriptor, and the
 # ways it is ready.
 readiness : (List(U8), Nat, List((Nat, Nat))) -> List((Nat, Nat))
 readiness(events, at, found) if at + 12 > events.len() -> found.reverse()
+readiness(events, at, found) if word_at(events, at + 8) == signalled -> readiness(events, at + 12, found)
 readiness(events, at, found) -> readiness(events, at + 12, found.prepend((word_at(events, at + 4), ways_of(word_at(events, at)))))
+
+# Whether `events`, from the event at `at`, says the program was asked to
+# stop.
+heard : (List(U8), Nat) -> Bool
+heard(events, at) if at + 12 > events.len() -> False
+heard(events, at) if word_at(events, at + 8) == signalled -> True
+heard(events, at) -> heard(events, at + 12)
 
 # The little-endian word of four bytes at `at`.
 word_at : (List(U8), Nat) -> Nat
@@ -658,6 +723,8 @@ socket_send! : (Fd, List(U8), Nat, Nat, Nat) -> Nat
 socket_close! : TcpStream -> Nat
 listener_close! : TcpListener -> Nat
 fd_control! : (Fd, Nat, Nat) -> Nat
+signal_mask! : (Nat, List(U8), Nat, Nat) -> Nat
+signal_fd! : (Nat, List(U8), Nat) -> Nat
 poller_open! : (Host, Nat) -> Nat
 poller_control! : (Fd, Nat, Fd, List(U8)) -> Nat
 poller_wait! : (Fd, Nat, Nat) -> (List(U8), Nat)
