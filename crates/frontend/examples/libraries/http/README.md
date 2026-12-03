@@ -52,28 +52,39 @@ request for testing a route.
 
 ## Measured
 
-On x86-64 Linux, `wrk -t1 -c100` against `hello.fn` and a minimal
-single-threaded C `epoll` server answering the same bytes, both kept alive.
-What each server does itself per request, outside the kernel, counted by
-`perf stat` (which other load on the machine does not move):
+Against `hello.fn` and a minimal single-threaded C `epoll` server
+answering the same bytes, both kept alive. Requests a second on x86-64
+Linux under `wrk -t4 -c200`, where each server, not the load, is what runs
+out:
+
+|                  | requests a second | of C's |
+| ---------------- | ----------------- | ------ |
+| C                | 400,000           |        |
+| Faun, `hello.fn` | 295,000           | 74%    |
+
+On an M4 MacBook Air, `ab -k -c100`: 275,000 a second.
+
+Each request costs both servers the same calls into the kernel, one `read`
+and one `sendto`, and an `epoll_wait` for every fifty or so: the poller
+registers each connection once, edge-triggered, and does an operation
+whenever the kernel last said it would not wait. What Faun spends beyond
+that is its own work, counted by `perf stat` under `wrk -t1 -c100`:
 
 |                     | instructions |
 | ------------------- | ------------ |
 | C                   | 610          |
-| Faun, `hello.fn`    | 15,100       |
+| Faun, `hello.fn`    | 11,800       |
 | Faun, first version | 40,200       |
 
 Since the first version the head is parsed where it lies rather than as
 text split apart, a response is written onto its own bytes rather than
 joined from lines, an operation's deadline is kept with it and looked at in
-a sweep once the soonest has passed rather than in a sorted map, and a
-descriptor stays registered with `epoll`, armed for one report at a time,
-rather than added and removed for every operation. The runtime keeps lists
-of free blocks of the sizes a program asks for, frees a cell taken apart
-without counting its fields up and down again, and starts a list of wide
-elements, such as a request's headers, smaller. What is left is mostly the
-runtime's allocating and freeing, and re-arming each descriptor for each
-operation, which an edge-triggered poller would not.
+a sweep once the soonest has passed rather than in a sorted map, and the
+poller keeps one slot for each descriptor and registers it once. The
+runtime keeps lists of free blocks of the sizes a program asks for, frees a
+cell taken apart without counting its fields up and down again, and starts
+a list of wide elements, such as a request's headers, smaller. What is left
+is mostly the runtime's allocating and freeing, and the parsing.
 
 Resident memory stayed under a megabyte through some two million requests.
 Ten thousand idle keep-alive connections are held at once, a new client is

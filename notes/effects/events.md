@@ -4,16 +4,22 @@
 macOS**, as `host.open_poller!()` with `Accept`, `Receive` and `Send` (each
 with a deadline) and `After`, completion-shaped as proposed here. Its
 custody is Faun code: what any host's poller holds and decides is in
-`hosts/common.fn`, as values and a pure step saying what to do next, a map
-from descriptor to what is waited for and the program's payload; the Linux
-host does what the step says over `epoll_create1`, `epoll_ctl` and
-`epoll_wait`, and the macOS host over `kqueue` and `kevent`. An operation's
-deadline is kept with it; once the soonest passes, every operation is looked
-at once and those past theirs handed back, so adding and finishing one costs
+`hosts/common.fn`, as values and a pure step saying what to do next: a
+slot for each descriptor, by its number, holding what the kernel last said
+of it and what is waited for, with the program's payload. The Linux host
+does what the step says over `epoll_create1`, `epoll_ctl` and `epoll_wait`,
+and the macOS host over `kqueue` and `kevent`. An operation's deadline is
+kept with it; once the soonest passes, every operation is looked at once
+and those past theirs handed back, so adding and finishing one costs
 nothing more. Timers, rarer and wanting to be on time, are kept in deadline
-order, and the nearer of the two is `epoll_wait`'s timeout. A descriptor
-stays registered between operations, armed with `EPOLLONESHOT` and re-armed
-with `EPOLL_CTL_MOD`. A listener or connection goes into custody through a
+order, and the nearer of the two is the kernel's timeout. Each descriptor is
+registered once, edge-triggered for reading and writing (`EPOLLET` on
+Linux, `EV_CLEAR` on both of kqueue's filters on macOS), and made never to
+wait: an operation is done at once where its descriptor was last said to be
+ready, and waits only once doing it would wait or a read or a write moved
+less than it asked, after which the kernel reports the next change. A
+request to a server so costs one read and one send, and nothing to change
+what the kernel waits for. A listener or connection goes into custody through a
 routine that uses it up and does nothing outside, and its event makes it
 again. A program's loop is one function calling itself last, which runs in
 constant stack; the entry profile (`init!`, `handle!`) is not built. The
