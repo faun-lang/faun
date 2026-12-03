@@ -1,0 +1,58 @@
+# What a host with sockets answers for: listening, connections and the
+# poller, each method's and each source's and event's type spelled out.
+
+import std.host {Host, Listen, TcpListener, TcpStream, Poller, Source.*, Event.*, Address, Chunk, BindError, AcceptError, ReceiveError, SendError, PollError, CloseError}
+
+host_listen : Host -> Listen
+host_listen(host) -> host.listen
+
+host_open_poller! : Host -> Result(Poller(c), PollError)
+host_open_poller!(host) -> host.open_poller!()
+
+listen_bind! : (Listen, Address) -> Result(TcpListener, BindError)
+listen_bind!(listen, address) -> listen.bind!(address)
+
+listener_accept! : TcpListener -> Result(TcpStream, AcceptError)
+listener_accept!(listener) -> listener.accept!()
+
+listener_close! : TcpListener -> Result({}, CloseError)
+listener_close!(listener) -> listener.close!()
+
+stream_receive! : (TcpStream, Nat) -> Result(Chunk, ReceiveError)
+stream_receive!(stream, count) -> stream.receive!(count)
+
+stream_send! : (TcpStream, List(U8)) -> Result(Nat, SendError)
+stream_send!(stream, bytes) -> stream.send!(bytes)
+
+stream_send_all! : (TcpStream, List(U8)) -> Result({}, SendError)
+stream_send_all!(stream, bytes) -> stream.send_all!(bytes)
+
+stream_close! : TcpStream -> Result({}, CloseError)
+stream_close!(stream) -> stream.close!()
+
+poller_add! : (Poller(c), Source(c)) -> Poller(c)
+poller_add!(poller, source) -> poller.add!(source)
+
+poller_wait! : Poller(c) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+poller_wait!(poller) -> poller.wait!()
+
+poller_close! : Poller(c) -> Result({}, CloseError)
+poller_close!(poller) -> poller.close!()
+
+# Every source, and every event, as a program makes and takes them apart.
+sources : (TcpListener, TcpStream, TcpStream, c) -> List(Source(c))
+sources(listener, receiving, sending, payload) -> [
+  Accept(listener, payload),
+  Receive(receiving, 4096, Duration.of_secs(5), payload),
+  Send(sending, [1, 2, 3], Duration.of_secs(5), payload),
+  After(Duration.of_millis(10), payload),
+]
+
+payload : Event(c) -> c
+payload(Accepted(_, _, c)) -> c
+payload(Received(_, _, c)) -> c
+payload(Sent(_, _, c)) -> c
+payload(Timer(c)) -> c
+
+main! : Host -> []
+main!(host) -> host.exit!(0)
