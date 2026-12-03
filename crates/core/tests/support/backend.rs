@@ -2320,6 +2320,9 @@ fn it_compiles_to_the_sizes_recorded() {
     let column = match TARGET.name() {
         "x86_64-linux" => 0,
         "mos6502-sim65" => 1,
+        // A Mach-O's segments lie on 16 KiB pages, so every image here is
+        // the same few pages long whatever its code: no size says anything.
+        "aarch64-macos" => return,
         _ => 2,
     };
     let ladder = LADDER.iter().map(|&(name, text)| {

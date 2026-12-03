@@ -1,124 +1,582 @@
-use faun_core::ir::DataId;
+//! `AArch64` instruction words, and where each label and datum lands.
+//!
+//! Every instruction is one word or a few, a number of them its own
+//! fields decide, so the words before each label are counted first and the
+//! branches then written knowing where everything is.
 
-const SVC_0X80: u32 = 0xD400_1001;
+use faun_core::ir::{DataId, FunctionId};
 
-#[derive(Clone, Copy)]
-#[repr(u8)]
-pub(crate) enum Reg {
-    X0 = 0,
-    X1 = 1,
-    X2 = 2,
-    X16 = 16,
-    X19 = 19,
-    X20 = 20,
+use crate::machine::{
+    Address, Allocated, Alu, FloatOp, Inst, Label, MemWidth, Reg, logical_immediate,
+};
+
+/// Machine code whose data addresses are not resolved yet.
+pub(crate) struct Code {
+    pub(crate) words: Vec<u32>,
+    /// `adrp`, then `add`, to where a datum lies: the word of the `adrp`.
+    pub(crate) relocs: Vec<(usize, DataId)>,
+    /// Each function and the word its code starts at, in order.
+    pub(crate) functions: Vec<(FunctionId, usize)>,
 }
 
-impl From<Reg> for u8 {
-    #[expect(clippy::as_conversions, reason = "reading a repr(u8) discriminant")]
-    fn from(reg: Reg) -> Self {
-        reg as Self
-    }
-}
-
-pub(crate) struct Reloc {
-    pub(crate) instruction: usize,
-    pub(crate) register: Reg,
-    pub(crate) data: DataId,
-}
-
-#[derive(Default)]
-pub(crate) struct Encoder {
-    words: Vec<u32>,
-    relocs: Vec<Reloc>,
-}
-
-impl Encoder {
-    pub(crate) fn mov_reg(&mut self, dst: Reg, src: Reg) {
-        let dst = u32::from(u8::from(dst));
-        let src = u32::from(u8::from(src));
-        self.words.push(0xAA00_03E0 | src << 16 | dst);
-    }
-
-    /// UBFM Xd, Xn, #0, #(bits - 1) extracts the low bits of Xn.
-    pub(crate) fn low_bits(&mut self, dst: Reg, src: Reg, bits: u16) {
-        self.words.push(
-            0xD340_0000
-                | u32::from(bits - 1) << 10
-                | u32::from(u8::from(src)) << 5
-                | u32::from(u8::from(dst)),
-        );
-    }
-
-    /// Materialize all 64 bits without a literal pool or relocation.
-    pub(crate) fn mov_imm(&mut self, dst: Reg, value: u64) {
-        let dst = u32::from(u8::from(dst));
-        let mut chunks = (0..4).filter_map(|shift| {
-            let immediate = u16::try_from((value >> (shift * 16)) & 0xFFFF).unwrap();
-            (immediate != 0).then_some((shift, immediate))
-        });
-        let Some((shift, immediate)) = chunks.next() else {
-            self.words.push(0xD280_0000 | dst);
-            return;
-        };
-        self.words.push(
-            0xD280_0000 | u32::from(immediate) << 5 | u32::try_from(shift).unwrap() << 21 | dst,
-        );
-        for (shift, immediate) in chunks {
-            self.words.push(
-                0xF280_0000 | u32::from(immediate) << 5 | u32::try_from(shift).unwrap() << 21 | dst,
-            );
+#[expect(clippy::too_many_lines, reason = "one placement per kind of branch")]
+pub(crate) fn encode(allocated: &Allocated) -> Code {
+    let insts = allocated.instructions();
+    let mut starts = Vec::with_capacity(insts.len() + 1);
+    let mut at = 0;
+    let mut literals: Vec<u64> = Vec::new();
+    let mut literal_at = rustc_hash::FxHashMap::<u64, usize>::default();
+    for inst in insts {
+        starts.push(at);
+        at += words(*inst).len();
+        if let Inst::LoadLiteral { value, .. } = *inst {
+            literal_at.entry(value).or_insert_with(|| {
+                literals.push(value);
+                literals.len() - 1
+            });
         }
     }
-
-    pub(crate) fn address(&mut self, dst: Reg, data: DataId) {
-        let instruction = self.words.len();
-        self.words.push(0);
-        self.relocs.push(Reloc {
-            instruction,
-            register: dst,
-            data,
-        });
+    starts.push(at);
+    // The pool starts on eight bytes, after the code.
+    let pool = at.next_multiple_of(2);
+    let label_word = |label: Label| starts[allocated.label_position(label)];
+    let mut words_out = Vec::with_capacity(at);
+    let mut relocs = Vec::new();
+    for (index, inst) in insts.iter().enumerate() {
+        let here = starts[index];
+        let offset = |label: Label| {
+            i64::try_from(label_word(label)).expect("a small image")
+                - i64::try_from(here).expect("a small image")
+        };
+        match *inst {
+            Inst::Jump { target } => words_out.push(0x1400_0000 | field(offset(target), 26, 0)),
+            Inst::Call { target } => words_out.push(0x9400_0000 | field(offset(target), 26, 0)),
+            Inst::JumpIf { cond, target } => {
+                words_out.push(0x5400_0000 | field(offset(target), 19, 5) | cond.code());
+            }
+            Inst::JumpZero {
+                reg,
+                nonzero,
+                wide,
+                target,
+            } => words_out.push(
+                0x3400_0000
+                    | (u32::from(wide) << 31)
+                    | (u32::from(nonzero) << 24)
+                    | field(offset(target), 19, 5)
+                    | reg.code(),
+            ),
+            Inst::TestBit {
+                reg,
+                bit,
+                set,
+                target,
+            } => words_out.push(
+                0x3600_0000
+                    | (u32::from(bit >> 5) << 31)
+                    | (u32::from(set) << 24)
+                    | (u32::from(bit & 31) << 19)
+                    | field(offset(target), 14, 5)
+                    | reg.code(),
+            ),
+            Inst::LoadLiteral { dst, value } => {
+                let word = pool + 2 * literal_at[&value];
+                let distance =
+                    i64::try_from(word).expect("small") - i64::try_from(here).expect("small");
+                let base = if dst.is_vector() {
+                    0x5C00_0000
+                } else {
+                    0x5800_0000
+                };
+                words_out.push(base | field(distance, 19, 5) | dst.code());
+            }
+            Inst::Adr { dst, target } => {
+                let bytes = offset(target) * 4;
+                let low = u32::try_from(bytes & 3).expect("two bits");
+                words_out.push(0x1000_0000 | (low << 29) | field(bytes >> 2, 19, 5) | dst.code());
+            }
+            Inst::DataAddress { data, .. } => {
+                relocs.push((words_out.len(), data));
+                words_out.extend(words(*inst));
+            }
+            _ => words_out.extend(words(*inst)),
+        }
+        debug_assert_eq!(words_out.len(), starts[index + 1]);
     }
-
-    pub(crate) fn syscall(&mut self, number: u64) {
-        self.mov_imm(Reg::X16, number);
-        self.words.push(SVC_0X80);
+    words_out.resize(pool, 0);
+    for value in literals {
+        words_out.push(u32::try_from(value & 0xFFFF_FFFF).expect("low half"));
+        words_out.push(u32::try_from(value >> 32).expect("high half"));
     }
-
-    pub(crate) fn finish(self) -> (Vec<u32>, Vec<Reloc>) {
-        (self.words, self.relocs)
+    let functions = allocated
+        .functions
+        .iter()
+        .map(|&(function, label)| (function, label_word(label)))
+        .collect();
+    Code {
+        words: words_out,
+        relocs,
+        functions,
     }
 }
 
-pub(crate) fn adr(register: Reg, displacement: i64) -> u32 {
+/// `value`, a signed count of words, as a field `bits` wide at `shift`.
+fn field(value: i64, bits: u32, shift: u32) -> u32 {
+    let limit = 1i64 << (bits - 1);
     assert!(
-        (-(1 << 20)..1 << 20).contains(&displacement),
-        "data must be within ADR's one MiB reach"
+        (-limit..limit).contains(&value),
+        "an aarch64 branch reaches {value} words, past its {bits} bits"
     );
-    let immediate = displacement.rem_euclid(1 << 21);
-    let immediate = u32::try_from(immediate).unwrap();
-    0x1000_0000
-        | (immediate & 0b11) << 29
-        | ((immediate >> 2) & 0x7_FFFF) << 5
-        | u32::from(u8::from(register))
+    let mask = (1u32 << bits) - 1;
+    (u32::try_from(value & i64::from(mask)).expect("masked")) << shift
+}
+
+/// `adrp` and `add` putting the address `distance` bytes from the `adrp`'s
+/// page, as the page of the target less the page of the instruction, in
+/// `reg`: `from` and `to` are addresses.
+pub(crate) fn address_pair(reg: u32, from: u64, to: u64) -> [u32; 2] {
+    let pages = (to >> 12).cast_signed() - (from >> 12).cast_signed();
+    let low = u32::try_from(pages & 3).expect("two bits");
+    let high = u32::try_from((pages >> 2) & 0x7_FFFF).expect("nineteen bits");
+    let adrp = 0x9000_0000 | (low << 29) | (high << 5) | reg;
+    let offset = u32::try_from(to & 0xFFF).expect("twelve bits");
+    let add = 0x9100_0000 | (offset << 10) | (reg << 5) | reg;
+    [adrp, add]
+}
+
+fn sf(wide: bool) -> u32 {
+    u32::from(wide) << 31
+}
+
+fn rd(reg: Reg) -> u32 {
+    reg.code()
+}
+
+fn rn(reg: Reg) -> u32 {
+    reg.code() << 5
+}
+
+fn rm(reg: Reg) -> u32 {
+    reg.code() << 16
+}
+
+/// The words of every instruction but a branch, whose words wait for
+/// where its label lands; for those, one placeholder word.
+#[expect(clippy::too_many_lines, reason = "one encoding per instruction")]
+pub(crate) fn words(inst: Inst) -> Vec<u32> {
+    match inst {
+        Inst::Move { dst, src } => vec![move_word(dst, src)],
+        Inst::MoveImm { dst, value, wide } => move_immediate(dst, value, wide),
+        Inst::Alu {
+            op,
+            dst,
+            left,
+            right,
+            shift,
+            by,
+            wide,
+        } => {
+            let base = match op {
+                Alu::Add => 0x0B00_0000,
+                Alu::Sub => 0x4B00_0000,
+                Alu::Subs => 0x6B00_0000,
+                Alu::And => 0x0A00_0000,
+                Alu::Ands => 0x6A00_0000,
+                Alu::Orr => 0x2A00_0000,
+                Alu::Eor => 0x4A00_0000,
+            };
+            vec![
+                base | sf(wide)
+                    | (shift.code() << 22)
+                    | rm(right)
+                    | (u32::from(by) << 10)
+                    | rn(left)
+                    | rd(dst),
+            ]
+        }
+        Inst::AddImm {
+            dst,
+            left,
+            imm,
+            high,
+            sub,
+            flags,
+            wide,
+        } => vec![
+            0x1100_0000
+                | sf(wide)
+                | (u32::from(sub) << 30)
+                | (u32::from(flags) << 29)
+                | (u32::from(high) << 22)
+                | (u32::from(imm) << 10)
+                | rn(left)
+                | rd(dst),
+        ],
+        Inst::LogicImm {
+            op,
+            dst,
+            left,
+            imm,
+            wide,
+        } => {
+            let (n, rotation, length) =
+                logical_immediate(imm, wide).expect("a checked bitmask immediate");
+            let base = match op {
+                Alu::And => 0x1200_0000,
+                Alu::Orr => 0x3200_0000,
+                Alu::Eor => 0x5200_0000,
+                Alu::Ands => 0x7200_0000,
+                _ => panic!("no immediate form of {op:?}"),
+            };
+            vec![
+                base | sf(wide)
+                    | (n << 22)
+                    | (rotation << 16)
+                    | (length << 10)
+                    | rn(left)
+                    | rd(dst),
+            ]
+        }
+        Inst::Bitfield {
+            signed,
+            dst,
+            src,
+            immr,
+            imms,
+            wide,
+        } => vec![
+            if signed { 0x1300_0000 } else { 0x5300_0000 }
+                | sf(wide)
+                | (u32::from(wide) << 22)
+                | (u32::from(immr) << 16)
+                | (u32::from(imms) << 10)
+                | rn(src)
+                | rd(dst),
+        ],
+        Inst::Extract {
+            dst,
+            high,
+            low,
+            lsb,
+            wide,
+        } => vec![
+            0x1380_0000
+                | sf(wide)
+                | (u32::from(wide) << 22)
+                | rm(low)
+                | (u32::from(lsb) << 10)
+                | rn(high)
+                | rd(dst),
+        ],
+        Inst::ShiftReg {
+            kind,
+            dst,
+            src,
+            by,
+            wide,
+        } => vec![0x1AC0_2000 | sf(wide) | (kind.code() << 10) | rm(by) | rn(src) | rd(dst)],
+        Inst::MulAdd {
+            dst,
+            left,
+            right,
+            add,
+            sub,
+            wide,
+        } => vec![
+            0x1B00_0000
+                | sf(wide)
+                | rm(right)
+                | (u32::from(sub) << 15)
+                | (add.code() << 10)
+                | rn(left)
+                | rd(dst),
+        ],
+        Inst::UMulHigh { dst, left, right } => {
+            vec![0x9BC0_7C00 | rm(right) | rn(left) | rd(dst)]
+        }
+        Inst::UDiv {
+            dst,
+            left,
+            right,
+            wide,
+        } => vec![0x1AC0_0800 | sf(wide) | rm(right) | rn(left) | rd(dst)],
+        Inst::Clz { dst, src, wide } => vec![0x5AC0_1000 | sf(wide) | rn(src) | rd(dst)],
+        Inst::Rbit { dst, src, wide } => vec![0x5AC0_0000 | sf(wide) | rn(src) | rd(dst)],
+        Inst::Select {
+            dst,
+            left,
+            right,
+            cond,
+            increment,
+            wide,
+        } => vec![
+            0x1A80_0000
+                | sf(wide)
+                | rm(right)
+                | (cond.code() << 12)
+                | (u32::from(increment) << 10)
+                | rn(left)
+                | rd(dst),
+        ],
+        Inst::Load {
+            width,
+            dst,
+            address,
+        } => vec![memory(true, width, dst, address)],
+        Inst::Store {
+            width,
+            src,
+            address,
+        } => vec![memory(false, width, src, address)],
+        Inst::LoadPair {
+            first,
+            second,
+            offset,
+        } => vec![pair(true, first, second, offset)],
+        Inst::StorePair {
+            first,
+            second,
+            offset,
+        } => vec![pair(false, first, second, offset)],
+        Inst::DataAddress { dst, .. } => {
+            vec![0x9000_0000 | rd(dst), 0x9100_0000 | rn(dst) | rd(dst)]
+        }
+        Inst::Float {
+            op,
+            double,
+            dst,
+            left,
+            right,
+        } => {
+            let kind = if double { 0x0040_0000 } else { 0 };
+            let word = match op {
+                FloatOp::Add => 0x1E20_2800 | rm(right),
+                FloatOp::Sub => 0x1E20_3800 | rm(right),
+                FloatOp::Mul => 0x1E20_0800 | rm(right),
+                FloatOp::Div => 0x1E20_1800 | rm(right),
+                FloatOp::Sqrt => 0x1E21_C000,
+            };
+            vec![word | kind | rn(left) | rd(dst)]
+        }
+        Inst::FloatCompare {
+            double,
+            left,
+            right,
+        } => vec![0x1E20_2000 | if double { 0x0040_0000 } else { 0 } | rm(right) | rn(left)],
+        Inst::PopCount {
+            dst,
+            src,
+            scratch,
+            wide,
+        } => vec![
+            // fmov d/s, x/w; cnt v.8b; addv b; umov w, v.b[0]
+            if wide { 0x9E67_0000 } else { 0x1E27_0000 } | rn(src) | rd(scratch),
+            0x0E20_5800 | rn(scratch) | rd(scratch),
+            0x0E31_B800 | rn(scratch) | rd(scratch),
+            0x0E01_3C00 | rn(scratch) | rd(dst),
+        ],
+        Inst::Svc => vec![0xD400_1001],
+        Inst::Raw(word) => vec![word],
+        Inst::Return => vec![0xD65F_03C0],
+        Inst::Call { .. }
+        | Inst::Jump { .. }
+        | Inst::JumpIf { .. }
+        | Inst::JumpZero { .. }
+        | Inst::TestBit { .. }
+        | Inst::Adr { .. }
+        | Inst::LoadLiteral { .. } => vec![0],
+    }
+}
+
+fn move_word(dst: Reg, src: Reg) -> u32 {
+    match (dst.is_vector(), src.is_vector()) {
+        // fmov d, d
+        (true, true) => 0x1E60_4000 | rn(src) | rd(dst),
+        // fmov d, x
+        (true, false) => 0x9E67_0000 | rn(src) | rd(dst),
+        // fmov x, d
+        (false, true) => 0x9E66_0000 | rn(src) | rd(dst),
+        (false, false) if dst == Reg::SP || src == Reg::SP => 0x9100_0000 | rn(src) | rd(dst),
+        (false, false) => 0xAA00_03E0 | rm(src) | rd(dst),
+    }
+}
+
+/// How many words [`move_immediate`] writes `value` in.
+pub(crate) fn immediate_words(value: u64, wide: bool) -> usize {
+    move_immediate(Reg::x(0), value, wide).len()
+}
+
+/// A number in `dst` in the fewest words: one `orr` where it is a bitmask,
+/// or `movz` or `movn` then a `movk` for each sixteen bits left.
+fn move_immediate(dst: Reg, value: u64, wide: bool) -> Vec<u32> {
+    let halves: usize = if wide { 4 } else { 2 };
+    let value = if wide { value } else { value & 0xFFFF_FFFF };
+    let part = |at: usize| u32::try_from((value >> (16 * at)) & 0xFFFF).expect("sixteen bits");
+    let zeros = (0..halves).filter(|&at| part(at) == 0).count();
+    let ones = (0..halves).filter(|&at| part(at) == 0xFFFF).count();
+    let needed = halves - zeros.max(ones);
+    if needed > 1
+        && let Some((n, immr, imms)) = logical_immediate(value, wide)
+    {
+        return vec![
+            0x3200_0000 | sf(wide) | (n << 22) | (immr << 16) | (imms << 10) | (31 << 5) | rd(dst),
+        ];
+    }
+    let inverted = ones > zeros;
+    let skip = if inverted { 0xFFFF } else { 0 };
+    let mut out = Vec::new();
+    for at in 0..halves {
+        let piece = part(at);
+        let hw = u32::try_from(at).expect("a few");
+        if piece == skip {
+            continue;
+        }
+        if out.is_empty() {
+            let (base, field) = if inverted {
+                (0x1280_0000, !piece & 0xFFFF)
+            } else {
+                (0x5280_0000, piece)
+            };
+            out.push(base | sf(wide) | (hw << 21) | (field << 5) | rd(dst));
+        } else {
+            out.push(0x7280_0000 | sf(wide) | (hw << 21) | (piece << 5) | rd(dst));
+        }
+    }
+    if out.is_empty() {
+        // Every half is the one skipped: nought, or every bit set.
+        let base = if inverted { 0x1280_0000 } else { 0x5280_0000 };
+        out.push(base | sf(wide) | rd(dst));
+    }
+    out
+}
+
+/// One load or store.
+fn memory(load: bool, width: MemWidth, reg: Reg, address: Address) -> u32 {
+    let size = u32::from(width.log2());
+    let vector = reg.is_vector();
+    // A vector register is read or written whole at its width: `s` for 32
+    // bits, `d` for 64.
+    let (size_bits, v) = if vector {
+        assert!(matches!(width, MemWidth::B32 | MemWidth::B64));
+        (size << 30, 1 << 26)
+    } else {
+        (size << 30, 0)
+    };
+    let opc = u32::from(load) << 22;
+    match address {
+        Address::Offset(base, offset) => {
+            let bytes = width.bytes();
+            if offset >= 0 && offset % bytes == 0 && offset / bytes < 4096 {
+                let scaled = u32::try_from(offset / bytes).expect("twelve bits");
+                0x3900_0000 | size_bits | v | opc | (scaled << 10) | rn(base) | rd(reg)
+            } else {
+                assert!((-256..256).contains(&offset), "an offset in reach");
+                let imm9 = u32::try_from(offset & 0x1FF).expect("nine bits");
+                0x3800_0000 | size_bits | v | opc | (imm9 << 12) | rn(base) | rd(reg)
+            }
+        }
+        Address::Indexed {
+            base,
+            index,
+            scaled,
+        } => {
+            0x3820_0800
+                | size_bits
+                | v
+                | opc
+                | rm(index)
+                | (0b011 << 13)
+                | (u32::from(scaled) << 12)
+                | rn(base)
+                | rd(reg)
+        }
+    }
+}
+
+fn pair(load: bool, first: Reg, second: Reg, offset: i32) -> u32 {
+    assert!(offset % 8 == 0 && (-512..512).contains(&offset));
+    let imm7 = u32::try_from((offset / 8) & 0x7F).expect("seven bits");
+    let base = match (first.is_vector(), load) {
+        (false, false) => 0xA900_0000,
+        (false, true) => 0xA940_0000,
+        (true, false) => 0x6D00_0000,
+        (true, true) => 0x6D40_0000,
+    };
+    base | (imm7 << 15) | (second.code() << 10) | rn(Reg::SP) | rd(first)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::ShiftKind;
 
-    #[test]
-    fn constants_use_movz_then_only_the_needed_movks() {
-        let mut encoder = Encoder::default();
-        encoder.mov_imm(Reg::X0, 0);
-        encoder.mov_imm(Reg::X1, 0x1234_0000_0000_5678);
-        let (words, _) = encoder.finish();
-        assert_eq!(words, [0xD280_0000, 0xD28A_CF01, 0xF2E2_4681]);
+    fn one(inst: Inst) -> u32 {
+        let words = words(inst);
+        assert_eq!(words.len(), 1);
+        words[0]
     }
 
     #[test]
-    fn adr_splits_its_signed_immediate() {
-        assert_eq!(adr(Reg::X1, 12), 0x1000_0061);
-        assert_eq!(adr(Reg::X1, -4), 0x10FF_FFE1);
+    #[expect(clippy::too_many_lines, reason = "one assertion per encoding family")]
+    fn encodings_match_the_assembler() {
+        let x = Reg::x;
+        // add x0, x1, x2
+        assert_eq!(
+            one(Inst::Alu {
+                op: Alu::Add,
+                dst: x(0),
+                left: x(1),
+                right: x(2),
+                shift: ShiftKind::Lsl,
+                by: 0,
+                wide: true
+            }),
+            0x8B02_0020
+        );
+        // mov x3, x4
+        assert_eq!(
+            one(Inst::Move {
+                dst: x(3),
+                src: x(4)
+            }),
+            0xAA04_03E3
+        );
+        // ldr x0, [sp, #8]
+        assert_eq!(
+            one(Inst::Load {
+                width: MemWidth::B64,
+                dst: x(0),
+                address: Address::Offset(Reg::SP, 8)
+            }),
+            0xF940_07E0
+        );
+        // ldrb w1, [x2, x3]
+        assert_eq!(
+            one(Inst::Load {
+                width: MemWidth::B8,
+                dst: x(1),
+                address: Address::Indexed {
+                    base: x(2),
+                    index: x(3),
+                    scaled: false
+                }
+            }),
+            0x3863_6841
+        );
+        // str d0, [sp, #16]
+        assert_eq!(
+            one(Inst::Store {
+                width: MemWidth::B64,
+                src: Reg::v(0),
+                address: Address::Offset(Reg::SP, 16)
+            }),
+            0xFD00_0BE0
+        );
+        // movz x0, #1
+        assert_eq!(move_immediate(x(0), 1, true), vec![0xD280_0020]);
+        // mov x0, #-1 (movn x0, #0)
+        assert_eq!(move_immediate(x(0), u64::MAX, true), vec![0x9280_0000]);
+        // stp x29, x30, [sp, #16]
+        assert_eq!(pair(false, Reg::x(29), Reg::LR, 16), 0xA901_7BFD);
     }
 }
