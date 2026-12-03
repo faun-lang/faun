@@ -1,0 +1,439 @@
+# Time zones: UTC, a fixed offset, a POSIX TZ string, or a zone of the IANA
+# database read from TZif bytes (RFC 8536). A zone answers what offset its
+# clocks have at each moment, and which moments a civil time on them could
+# be: one, two where the clocks went back, or none where they went forward.
+#
+# Nothing here reads a file but a `TimeZoneDatabase`, made with the
+# `Files` capability: a zone is otherwise built from bytes the caller
+# holds.
+
+import std.host {Files, File, OpenError, Mode.*}
+import offset {Offset}
+import posix {PosixTz, LocalType, local_type_at, read_posix}
+import days {seconds_per_day}
+import text {ascii}
+
+export {TimeZone, TimeZoneDatabase, AmbiguousOffset.*, OffsetInfo, TzifError, toronto}
+
+# What a zone says of a moment: its offset, whether it is daylight saving
+# time, and the abbreviation its clocks show, such as `EDT`. Jiff's
+# `TimeZoneOffsetInfo`.
+OffsetInfo = {offset: Offset, dst: Bool, abbreviation: Str}
+
+# The offsets a civil time could be at in a zone: one, or two either side
+# of a gap, where the clocks went forward past it, or of a fold, where they
+# went back over it, `before` the change and `after` it.
+AmbiguousOffset : [
+  Unambiguous(Offset),
+  Gap(Offset, Offset),
+  Fold(Offset, Offset),
+].(
+  equals : (AmbiguousOffset, AmbiguousOffset) -> Bool
+
+  to_str : AmbiguousOffset -> Str
+)
+
+# Why a database has no zone of a name: the name is not one, no directory
+# holds a file of it, the file could not be opened or read, or its bytes
+# are not TZif.
+TzifError = [InvalidName, NotFound, Unreadable(OpenError), Unread, Malformed]
+
+# Where the system's zone files are looked for, in order: Jiff's list.
+system_directories : List(Str)
+system_directories = ["/usr/share/zoneinfo", "/usr/share/lib/zoneinfo", "/usr/lib/zoneinfo", "/etc/zoneinfo"]
+
+# A database of time zones in a directory of TZif files, as zic writes
+# one: Jiff's `TimeZoneDatabase`, a value a program makes once, with the
+# `Files` capability, and passes to whatever needs zones. Each zone is read
+# and parsed when it is asked for, so making one reads a single file, and
+# a program asking for two zones reads two.
+TimeZoneDatabase : [Database(Files, List(Str))].(
+  # The system's database: the directories of `system_directories` that
+  # hold a `UTC` zone, each tried in turn for a zone. Each is tried as
+  # written and then beneath where the program runs, with its leading `/`
+  # left off, since `Files` today refuses a name from the root: so the
+  # system's database is found where a program runs from `/` and the
+  # database's files are reached without a link out of it.
+  system! : Files -> Result(TimeZoneDatabase, [NotFound])
+  system!(files) -> (
+    found = existing!(files, system_directories.flat_map(|dir| [dir, dir.drop_prefix("/")]), [])
+    found is [_, *_] else return Err(NotFound)
+    Ok(Database(files, found))
+  )
+
+  # The database in `directory`, where it holds a `UTC` zone.
+  from_dir! : (Files, Str) -> Result(TimeZoneDatabase, [NotFound])
+  from_dir!(files, directory) -> (
+    found = existing!(files, [directory], [])
+    found is [_, *_] else return Err(NotFound)
+    Ok(Database(files, found))
+  )
+
+  # The directories the database reads, in the order it tries them.
+  directories : TimeZoneDatabase -> List(Str)
+  directories(Database(_, dirs)) -> dirs
+
+  # The zone named `name`, such as `America/Toronto`, read from the first
+  # of the database's directories that has it. A name is refused before
+  # any file is opened where it is empty, begins with `/`, or has an empty,
+  # `.` or `..` part, or a byte that is not a letter, a digit or one of
+  # `_-+/`.
+  get! : (TimeZoneDatabase, Str) -> Result(TimeZone, TzifError)
+  get!(Database(files, dirs), name) -> (
+    valid_name(name) else return Err(InvalidName)
+    read = first_reading!(files, dirs, name)
+    bytes = read?
+    TimeZone.of_tzif(name, bytes).map_err(|_| Malformed)
+  )
+)
+
+# Whether `name` names a zone without reaching out of its directory.
+valid_name : Str -> Bool
+valid_name(name) -> (
+  parts = name.split("/")
+  allowed = name.to_utf8().all(|b| b.is_ascii_letter() | b.is_digit() | b == '_' | b == '-' | b == '+' | b == '/')
+  allowed & parts.all(|part| part != "" & part != "." & part != "..")
+)
+expect valid_name("America/Argentina/Buenos_Aires") & valid_name("Etc/GMT+5")
+expect !valid_name("/etc/passwd") & !valid_name("../x") & !valid_name("a//b") & !valid_name("") & !valid_name("a b")
+
+# Those of `candidates` that hold a `UTC` zone, in order, after `found`
+# backwards.
+existing! : (Files, List(Str), List(Str)) -> List(Str)
+existing!(_, [], found) -> found.reverse()
+existing!(files, [dir, *rest], found) -> (
+  opened = files.open!("${dir}/UTC", Read)
+  read = contents!(opened)
+  existing!(files, rest, read.is_ok().select([dir, *found], found))
+)
+
+# The bytes of `name` in the first of `dirs` that has it.
+first_reading! : (Files, List(Str), Str) -> Result(List(U8), TzifError)
+first_reading!(_, [], _) -> Err(NotFound)
+first_reading!(files, [dir, *rest], name) -> (
+  opened = files.open!("${dir}/${name}", Read)
+  read = contents!(opened)
+  if read is Err(Unreadable(NotFound) | Unreadable(Escapes) | Unreadable(NotADirectory)) return first_reading!(files, rest, name)
+  read
+)
+
+# A transition: from `at`, seconds after the Unix epoch, the clocks read
+# as `kind` says.
+Transition = {at: Int, kind: LocalType}
+
+# What a TZif file holds: the local time before its first transition, its
+# transitions in order, and the POSIX rule for every moment after the last.
+Tzif = {
+  initial: LocalType,
+  transitions: List(Transition),
+  rule: [NoRule, Rule(PosixTz)],
+}
+
+TimeZone : [
+  Utc,
+  Fixed(Offset),
+  Posix(Str, PosixTz),
+  Zone(Str, Tzif),
+].(
+  equals : (TimeZone, TimeZone) -> Bool
+
+  # Coordinated Universal Time, whose offset is always nought.
+  utc : TimeZone
+  utc = Utc
+
+  # A zone whose clocks are always `offset` from UTC.
+  fixed : Offset -> TimeZone
+  fixed(offset) -> Fixed(offset)
+
+  # A zone a POSIX TZ string describes, such as `EST5EDT,M3.2.0,M11.1.0`,
+  # with daylight saving time by its rules every year.
+  posix : Str -> Result(TimeZone, [Malformed])
+  posix(text) -> (
+    (tz, rest) = read_posix(text.to_utf8())?
+    rest is [] else return Err(Malformed)
+    Ok(Posix(text, tz))
+  )
+  expect TimeZone.posix("EST5EDT,M3.2.0,M11.1.0").is_ok()
+  expect TimeZone.posix("EST5EDT,M3.2.0") == Err(Malformed)
+
+  # The zone named `name`, such as `America/Toronto`, from the bytes of
+  # its TZif file: version 1, or the 64-bit data of version 2 and later
+  # with the POSIX TZ footer that carries it past its last transition.
+  # Leap second records are skipped, as POSIX time has none.
+  of_tzif : (Str, List(U8)) -> Result(TimeZone, [Malformed])
+  of_tzif(name, bytes) -> parse_tzif(bytes).map_ok(|tzif| Zone(name, tzif))
+
+  # The zone's name: `UTC`, a fixed zone's offset, the POSIX TZ string it
+  # was made from, or its IANA name, as RFC 9557 writes it in brackets.
+  name : TimeZone -> Str
+  name(Utc) -> "UTC"
+  name(Fixed(offset)) -> offset.to_str()
+  name(Posix(text, _)) -> text
+  name(Zone(name, _)) -> name
+  expect TimeZone.utc.name() == "UTC"
+
+  # The IANA name of a zone read from the database, as Jiff's `iana_name`.
+  iana_name : TimeZone -> Result(Str, [NotIana])
+  iana_name(Zone(name, _)) -> Ok(name)
+  iana_name(_) -> Err(NotIana)
+
+  # The offset from UTC the zone's clocks have at `timestamp`.
+  to_offset : (TimeZone, Timestamp) -> Offset
+  to_offset(tz, timestamp) -> tz.to_offset_info(timestamp).offset
+
+  # The offset, whether it is daylight saving time, and the abbreviation,
+  # at `timestamp`.
+  to_offset_info : (TimeZone, Timestamp) -> OffsetInfo
+  to_offset_info(tz, timestamp) -> info(tz, timestamp.unix_secs())
+
+  # The offsets a civil time, given as seconds after 1970-01-01T00:00:00
+  # on the zone's clocks, could be at. A clock change is taken to be at
+  # least two days from the next, as every one in the database is.
+  ambiguous_at : (TimeZone, Int) -> AmbiguousOffset
+  ambiguous_at(tz, local) -> (
+    before = info(tz, local - seconds_per_day).offset
+    after = info(tz, local + seconds_per_day).offset
+    fits_before = info(tz, local - before.seconds()).offset == before
+    fits_after = info(tz, local - after.seconds()).offset == after
+    if before == after then Unambiguous(before)
+    else if fits_before & fits_after then Fold(before, after)
+    else if fits_before then Unambiguous(before)
+    else if fits_after then Unambiguous(after)
+    else Gap(before, after)
+  )
+
+  # The moment after `timestamp` the zone's clocks next change, where they
+  # do, as Jiff's `following` finds its first.
+  next_transition : (TimeZone, Timestamp) -> Result(Timestamp, [None])
+  next_transition(tz, timestamp) -> transition_after(tz, timestamp.unix_secs()).map_ok(Timestamp.of_unix_secs)
+)
+
+# What `tz` says of `at`, seconds after the epoch.
+info : (TimeZone, Int) -> OffsetInfo
+info(Utc, _) -> {offset: Offset.utc, dst: False, abbreviation: "UTC"}
+info(Fixed(offset), _) -> {offset, dst: False, abbreviation: offset.to_str()}
+info(Posix(_, tz), at) -> of_local(local_type_at(tz, at))
+info(Zone(_, tzif), at) -> of_local(zone_type_at(tzif, at))
+
+of_local : LocalType -> OffsetInfo
+of_local({offset, dst, abbreviation}) -> {offset: Offset.from_seconds(offset).ok_or(Offset.utc), dst, abbreviation}
+
+# The local time a TZif zone has `at`: the last transition's at or before
+# it, the rule's past the last, and the initial before the first.
+zone_type_at : (Tzif, Int) -> LocalType
+zone_type_at({initial, transitions, rule}, at) -> (
+  (passed, later) = split_at_moment(transitions, at, [])
+  (passed, later, rule) is (
+    ([], _, _) then initial
+    (_, [], Rule(tz)) then local_type_at(tz, at)
+    ([{kind, *}, *_], _, _) then kind
+  )
+)
+
+# The transitions at or before `at`, latest first, and those after it.
+split_at_moment : (List(Transition), Int, List(Transition)) -> (List(Transition), List(Transition))
+split_at_moment([next, *rest], at, passed) if next.at <= at -> split_at_moment(rest, at, [next, *passed])
+split_at_moment(later, _, passed) -> (passed, later)
+
+# The first moment after `at` the zone's clocks change.
+transition_after : (TimeZone, Int) -> Result(Int, [None])
+transition_after(Utc | Fixed(_), _) -> Err(None)
+transition_after(Posix(_, tz), at) -> rule_change_after(tz, at)
+transition_after(Zone(_, tzif), at) -> (
+  (_, later) = split_at_moment(tzif.transitions, at, [])
+  (later, tzif.rule) is (
+    ([next, *_], _) then Ok(next.at)
+    ([], Rule(tz)) then rule_change_after(tz, at)
+    ([], NoRule) then Err(None)
+  )
+)
+
+# The first moment after `at` that a POSIX rule changes the clocks: the
+# first week's end reading otherwise, then the second within that week by
+# halving. A rule whose clocks read alike all the next year changes none.
+rule_change_after : (PosixTz, Int) -> Result(Int, [None])
+rule_change_after({dst: NoDst, *}, _) -> Err(None)
+rule_change_after(tz, at) -> (
+  now = local_type_at(tz, at)
+  week = 7 * seconds_per_day
+  probe = earliest_change(tz, now, at, at + week, 54)?
+  Ok(first_change(tz, now, probe - week, probe))
+)
+
+# The first probe a week apart from `probe` whose clocks read otherwise
+# than `now`, within `weeks` of them.
+earliest_change : (PosixTz, LocalType, Int, Int, Nat) -> Result(Int, [None])
+earliest_change(_, _, _, _, 0) -> Err(None)
+earliest_change(tz, now, from, probe, Succ(weeks)) if local_type_at(tz, probe) == now ->
+  earliest_change(tz, now, probe, probe + 7 * seconds_per_day, weeks)
+earliest_change(_, _, _, probe, _) -> Ok(probe)
+
+# The first second in `(low, high]` whose clocks read otherwise than
+# `now`, where `low` reads `now` and `high` does not.
+first_change : (PosixTz, LocalType, Int, Int) -> Int
+first_change(_, _, low, high) if high - low <= 1 -> high
+first_change(tz, now, low, high) -> (
+  middle = low + (high - low) / 2
+  if local_type_at(tz, middle) == now then first_change(tz, now, middle, high) else first_change(tz, now, low, middle)
+)
+
+# What an opened file holds, and the file closed.
+contents! : Result(File, OpenError) -> Result(List(U8), TzifError)
+contents!(Ok(file)) -> (
+  read = file.read_to_end!()
+  closed = file.close!()
+  read.map_err(|_| Unread)
+)
+contents!(Err(error)) -> Err(Unreadable(error))
+
+# Reading TZif ---------------------------------------------------------------
+
+# The header's counts, in the order RFC 8536 lists them.
+Counts = {isut: Nat, isstd: Nat, leap: Nat, time: Nat, kinds: Nat, chars: Nat}
+
+parse_tzif : List(U8) -> Result(Tzif, [Malformed])
+parse_tzif(bytes) -> (
+  (version, counts, after_header) = header(bytes)?
+  version >= '2' else return block(after_header, counts, 4).map_ok(|(tzif, _)| tzif)
+  after_v1 = after_header.drop(block_size(counts, 4))
+  (_, wide, after_wide_header) = header(after_v1)?
+  (tzif, after_block) = block(after_wide_header, wide, 8)?
+  rule = footer(after_block)?
+  Ok({rule, *tzif})
+)
+
+# The version byte, the counts, and the bytes after the 44-byte header.
+header : List(U8) -> Result((U8, Counts, List(U8)), [Malformed])
+header(['T', 'Z', 'i', 'f', version, *rest]) if version == 0 | version >= '2' -> (
+  after_unused = rest.drop(15)
+  counts = after_unused.take(24).blocks(4).complete.map(|word| big_endian(word))
+  counts is [isut, isstd, leap, time, kinds, chars] else return Err(Malformed)
+  kinds >= 1 & (isut == 0 | isut == kinds) & (isstd == 0 | isstd == kinds) else return Err(Malformed)
+  Ok((version, {isut, isstd, leap, time, kinds, chars}, after_unused.drop(24)))
+)
+header(_) -> Err(Malformed)
+
+# How many bytes a data block with `counts` and `width`-byte times takes.
+block_size : (Counts, Nat) -> Nat
+block_size(c, width) -> c.time * width + c.time + c.kinds * 6 + c.chars + c.leap * (width + 4) + c.isstd + c.isut
+
+# A data block's transitions and local times, and the bytes after it.
+block : (List(U8), Counts, Nat) -> Result((Tzif, List(U8)), [Malformed])
+block(bytes, c, width) -> (
+  bytes.len() >= block_size(c, width) else return Err(Malformed)
+  times = bytes.take(c.time * width).blocks(width).complete.map(|word| signed(word))
+  after_times = bytes.drop(c.time * width)
+  indices = after_times.take(c.time).map(U8.to_nat)
+  after_indices = after_times.drop(c.time)
+  records = after_indices.take(c.kinds * 6).blocks(6).complete
+  names = after_indices.drop(c.kinds * 6).take(c.chars)
+  kinds = records.try_map(|record| local_type(record, names))?
+  transitions = times.zip(indices).try_map(|(at, index)| kinds.get(index).map_ok(|kind| {at, kind}))
+  initial = kinds.first()
+  tzif = transitions.map2(initial, |all, first| {initial: first, transitions: all, rule: NoRule})
+  Ok((tzif.err_as(Malformed)?, bytes.drop(block_size(c, width))))
+)
+
+# A local time record: four bytes of offset, a byte saying whether it is
+# daylight saving time, and the index of its abbreviation in `names`.
+local_type : (List(U8), List(U8)) -> Result(LocalType, [Malformed])
+local_type([a, b, c, d, dst, index], names) -> (
+  offset = signed([a, b, c, d])
+  offset.abs() <= 93599 & dst <= 1 & index.to_nat() < names.len() else return Err(Malformed)
+  abbreviation = ascii(names.drop(index.to_nat()).take_while(|byte| byte != 0))
+  Ok({offset, dst: dst == 1, abbreviation})
+)
+local_type(_, _) -> Err(Malformed)
+
+# The POSIX TZ string between two newlines after the data, or no rule
+# where it is empty.
+footer : List(U8) -> Result([NoRule, Rule(PosixTz)], [Malformed])
+footer(['\n', '\n', *_]) -> Ok(NoRule)
+footer(['\n', *rest]) -> (
+  (tz, after) = read_posix(rest)?
+  after is ['\n', *_] else return Err(Malformed)
+  Ok(Rule(tz))
+)
+footer(_) -> Err(Malformed)
+
+big_endian : List(U8) -> Nat
+big_endian(bytes) -> bytes.fold(0, |value, byte| value * 256 + byte.to_nat())
+
+# A two's complement number of as many bytes as there are.
+signed : List(U8) -> Int
+signed([]) -> Int.zero
+signed(bytes is [top, *_]) -> (
+  value = Int.of_nat(big_endian(bytes))
+  (top < 128).select(value, value - Int.of_nat(256.pow(bytes.len())))
+)
+expect signed([0xff, 0xff, 0xff, 0xfe]) == -2 & signed([0x7f, 0xff]) == 32767
+
+# A zone with the history and rules of Toronto since 1974, written by zic
+# in its slim form: transitions to 2007, then the footer
+# `EST5EDT,M3.2.0,M11.1.0`.
+toronto_bytes : List(U8)
+toronto_bytes = from_hex([
+  "545a696632000000000000000000000000000000000000000000000000000000",
+  "00000000000000010000000100000000000000545a6966320000000000000000",
+  "0000000000000000000000000000000000000000000044000000030000000cff",
+  "ffffff72ee78ec000000000820c170000000000910a460000000000a00a37000",
+  "0000000af08660000000000be08570000000000cd9a2e0000000000dc0677000",
+  "0000000eb984e0000000000fa983f000000000109966e000000000118965f000",
+  "000000127948e000000000136947f00000000014592ae000000000154929f000",
+  "00000016390ce00000000017290bf00000000018222960000000001908edf000",
+  "0000001a020b60000000001af20a70000000001be1ed60000000001cd1ec7000",
+  "0000001dc1cf60000000001eb1ce70000000001fa1b160000000002091b07000",
+  "00000021819360000000002271927000000000236aafe000000000245aaef000",
+  "000000254a91e000000000263a90f000000000272a73e000000000281a72f000",
+  "000000290a55e00000000029fa54f0000000002aea37e0000000002bda36f000",
+  "0000002cd35460000000002dba18f0000000002eb33660000000002fa3357000",
+  "000000309318600000000031831770000000003272fa60000000003362f97000",
+  "0000003452dc60000000003542db70000000003632be60000000003722bd7000",
+  "000000381bdae000000000390bd9f00000000039fbbce0000000003aebbbf000",
+  "0000003bdb9ee0000000003ccb9df0000000003dbb80e0000000003eab7ff000",
+  "0000003f9b62e000000000408b61f00000000041847f6000000000426b43f000",
+  "00000043646160000000004454607000000000454443600000000045f3a8f002",
+  "0102010201020102010201020102010201020102010201020102010201020102",
+  "0102010201020102010201020102010201020102010201020102010201020102",
+  "010201ffffb5940000ffffc7c00104ffffb9b000084c4d540045445400455354",
+  "000a455354354544542c4d332e322e302c4d31312e312e300a",
+].join(""))
+
+from_hex : Str -> List(U8)
+from_hex(text) -> text.to_utf8().blocks(2).complete.map(|pair| U8.wrap(big_endian_hex(pair)))
+
+big_endian_hex : List(U8) -> Nat
+big_endian_hex(digits) -> digits.fold(0, |value, digit| value * 16 + hex_value(digit))
+
+hex_value : U8 -> Nat
+hex_value(digit) if digit.is_digit() -> (digit - '0').to_nat()
+hex_value(digit) -> (digit - 'a').to_nat() + 10
+
+toronto : TimeZone
+toronto = TimeZone.of_tzif("Test/Toronto", toronto_bytes).ok_or(Utc)
+
+abbreviation_at : (TimeZone, Int) -> Str
+abbreviation_at(tz, at) -> tz.to_offset_info(Timestamp.of_unix_secs(at)).abbreviation
+
+expect toronto.name() == "Test/Toronto"
+# Local mean time until 1895, then standard time.
+expect toronto.to_offset(Timestamp.of_unix_secs(-2366736149)).seconds() == -19052
+expect abbreviation_at(toronto, -2366736148) == "EST"
+# From the transitions: 2006-04-30 07:00 UTC began daylight saving time.
+expect abbreviation_at(toronto, 1146380399) == "EST"
+expect abbreviation_at(toronto, 1146380400) == "EDT"
+# From the footer: 2024-03-10 07:00 UTC and 2024-11-03 06:00 UTC.
+expect abbreviation_at(toronto, 1710053999) == "EST"
+expect abbreviation_at(toronto, 1710054000) == "EDT"
+expect toronto.to_offset(Timestamp.of_unix_secs(1730613600)).seconds() == -18000
+expect toronto.next_transition(Timestamp.of_unix_secs(1710000000)) == Ok(Timestamp.of_unix_secs(1710054000))
+expect toronto.next_transition(Timestamp.of_unix_secs(1146000000)) == Ok(Timestamp.of_unix_secs(1146380400))
+
+# 2024-03-10 02:30 never happened in Toronto, and 2024-11-03 01:30 happened
+# twice.
+expect toronto.ambiguous_at(1710037800) == Gap(Offset.from_hours(-5).ok_or(Offset.utc), Offset.from_hours(-4).ok_or(Offset.utc))
+expect toronto.ambiguous_at(1730597400) == Fold(Offset.from_hours(-4).ok_or(Offset.utc), Offset.from_hours(-5).ok_or(Offset.utc))
+expect toronto.ambiguous_at(1730600000 + 86400) == Unambiguous(Offset.from_hours(-5).ok_or(Offset.utc))
+
+expect TimeZone.of_tzif("x", "TZif".to_utf8()) == Err(Malformed)
+expect TimeZone.of_tzif("x", toronto_bytes.take(300)) == Err(Malformed)

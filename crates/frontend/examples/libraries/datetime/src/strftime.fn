@@ -1,0 +1,203 @@
+# `format(pattern)`, as C's strftime and Jiff's `strtime` write: each `%`
+# directive in the pattern is replaced by a part of a date, a time or a
+# zone, and everything else is copied. A flag between the `%` and the
+# letter changes a number's padding: `-` none, `_` spaces, `0` zeros; `^`
+# writes a name in capitals.
+#
+# Each type hands over what it has, and a directive asking for what it
+# lacks, such as `%z` of a `Date`, is refused rather than guessed.
+
+import days {days_from_civil, weekday_number, ordinal, iso_week, seconds_per_day}
+import text {padded, trimmed, ascii}
+
+export {Fields, FormatError, strftime, weekday_names, month_names}
+
+# What a value hands a pattern: its date, its time of day as hours,
+# minutes, seconds and nanoseconds, and its zone as an offset in seconds,
+# an abbreviation and a name, each where it has one.
+Fields = {
+  date: [NoDate, OnDate(Int, Nat, Nat)],
+  time: [NoTime, AtTime(Nat, Nat, Nat, Nat)],
+  zone: [NoZone, InZone(Int, Str, Str)],
+}
+
+# Why a pattern could not be written: a directive it does not know, or
+# one asking for what the value does not have.
+FormatError = [UnknownDirective(Str), MissingField(Str)]
+
+weekday_names : List(Str)
+weekday_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+month_names : List(Str)
+month_names = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+]
+
+# `pattern` with each directive replaced by what it asks of `fields`.
+strftime : (Fields, Str) -> Result(Str, FormatError)
+strftime(fields, pattern) -> walk(pattern.to_utf8(), fields, []).map_ok(|pieces| pieces.reverse().join(""))
+
+# How a flag asks a directive to pad its number, or to write its name.
+Padding = [Default, Unpadded, Spaces, Zeros, Upper]
+
+# The pieces written so far, latest first, then those for `bytes`.
+walk : (List(U8), Fields, List(Str)) -> Result(List(Str), FormatError)
+walk([], _, pieces) -> Ok(pieces)
+walk(['%', *rest], fields, pieces) -> (
+  (padding, after_flag) = flag(rest)
+  (colon, after_colon) = after_flag is (
+    [':', *tail] then (True, tail)
+    _ then (False, after_flag)
+  )
+  after_colon is [letter, *tail] else return Err(UnknownDirective("%"))
+  piece = directive(fields, letter, padding, colon)?
+  walk(tail, fields, [piece, *pieces])
+)
+walk(bytes, fields, pieces) -> (
+  plain = bytes.take_while(|b| b != '%')
+  walk(bytes.drop(plain.len()), fields, [Str.from_utf8(plain).ok_or(ascii(plain)), *pieces])
+)
+
+flag : List(U8) -> (Padding, List(U8))
+flag(['-', *rest]) -> (Unpadded, rest)
+flag(['_', *rest]) -> (Spaces, rest)
+flag(['0', *rest]) -> (Zeros, rest)
+flag(['^', *rest]) -> (Upper, rest)
+flag(bytes) -> (Default, bytes)
+
+# What one directive writes.
+directive : (Fields, U8, Padding, Bool) -> Result(Str, FormatError)
+directive(fields, letter, padding, colon) -> (
+  name = "%".concat(ascii([letter]))
+  letter is (
+    '%' then Ok("%")
+    'n' then Ok("\n")
+    't' then Ok("\t")
+    'Y' then on_date(fields, name, |(y, _, _)| numeral(y, 4, '0', padding))
+    'y' then on_date(fields, name, |(y, _, _)| numeral(y % 100, 2, '0', padding))
+    'C' then on_date(fields, name, |(y, _, _)| numeral(y / 100, 2, '0', padding))
+    'm' then on_date(fields, name, |(_, m, _)| numeral(Int.of_nat(m), 2, '0', padding))
+    'd' then on_date(fields, name, |(_, _, d)| numeral(Int.of_nat(d), 2, '0', padding))
+    'e' then on_date(fields, name, |(_, _, d)| numeral(Int.of_nat(d), 2, ' ', padding))
+    'j' then on_date(fields, name, |(y, m, d)| numeral(Int.of_nat(ordinal(y, m, d)), 3, '0', padding))
+    'u' then on_date(fields, name, |date| numeral(Int.of_nat(weekday(date)), 1, '0', padding))
+    'w' then on_date(fields, name, |date| numeral(Int.of_nat(weekday(date) % 7), 1, '0', padding))
+    'a' then on_date(fields, name, |date| named(weekday_names, weekday(date), True, padding))
+    'A' then on_date(fields, name, |date| named(weekday_names, weekday(date), False, padding))
+    'b' | 'h' then on_date(fields, name, |(_, m, _)| named(month_names, m, True, padding))
+    'B' then on_date(fields, name, |(_, m, _)| named(month_names, m, False, padding))
+    'G' then on_date(fields, name, |(y, m, d)| numeral(week_year(y, m, d), 4, '0', padding))
+    'V' then on_date(fields, name, |(y, m, d)| numeral(Int.of_nat(week_number(y, m, d)), 2, '0', padding))
+    'F' then on_date(fields, name, |(y, m, d)| "${padded(y, 4)}-${padded(Int.of_nat(m), 2)}-${padded(Int.of_nat(d), 2)}")
+    'D' then on_date(fields, name, |(y, m, d)| "${padded(Int.of_nat(m), 2)}/${padded(Int.of_nat(d), 2)}/${padded(y % 100, 2)}")
+    'H' then on_time(fields, name, |(h, _, _, _)| numeral(Int.of_nat(h), 2, '0', padding))
+    'k' then on_time(fields, name, |(h, _, _, _)| numeral(Int.of_nat(h), 2, ' ', padding))
+    'I' then on_time(fields, name, |(h, _, _, _)| numeral(Int.of_nat(twelve(h)), 2, '0', padding))
+    'l' then on_time(fields, name, |(h, _, _, _)| numeral(Int.of_nat(twelve(h)), 2, ' ', padding))
+    'M' then on_time(fields, name, |(_, m, _, _)| numeral(Int.of_nat(m), 2, '0', padding))
+    'S' then on_time(fields, name, |(_, _, s, _)| numeral(Int.of_nat(s), 2, '0', padding))
+    'f' then on_time(fields, name, |(_, _, _, n)| decimals(n))
+    'p' then on_time(fields, name, |(h, _, _, _)| (h < 12).select("AM", "PM"))
+    'P' then on_time(fields, name, |(h, _, _, _)| (h < 12).select("am", "pm"))
+    'T' then on_time(fields, name, |(h, m, s, _)| "${padded(Int.of_nat(h), 2)}:${padded(Int.of_nat(m), 2)}:${padded(Int.of_nat(s), 2)}")
+    'R' then on_time(fields, name, |(h, m, _, _)| "${padded(Int.of_nat(h), 2)}:${padded(Int.of_nat(m), 2)}")
+    'z' then on_zone(fields, name, |(offset, _, _)| hhmm(offset, colon))
+    'Z' then on_zone(fields, name, |(_, abbreviation, _)| abbreviation)
+    'Q' then on_zone(fields, name, |(_, _, zone)| zone)
+    's' then unix_seconds(fields, name)
+    _ then Err(UnknownDirective(name))
+  )
+)
+
+on_date : (Fields, Str, ((Int, Nat, Nat)) -> Str) -> Result(Str, FormatError)
+on_date({date: OnDate(y, m, d), *}, _, write) -> Ok(write((y, m, d)))
+on_date(_, name, _) -> Err(MissingField(name))
+
+on_time : (Fields, Str, ((Nat, Nat, Nat, Nat)) -> Str) -> Result(Str, FormatError)
+on_time({time: AtTime(h, m, s, n), *}, _, write) -> Ok(write((h, m, s, n)))
+on_time(_, name, _) -> Err(MissingField(name))
+
+on_zone : (Fields, Str, ((Int, Str, Str)) -> Str) -> Result(Str, FormatError)
+on_zone({zone: InZone(offset, abbreviation, zone), *}, _, write) -> Ok(write((offset, abbreviation, zone)))
+on_zone(_, name, _) -> Err(MissingField(name))
+
+# The seconds after the Unix epoch, where the date, the time and the
+# offset are all known.
+unix_seconds : (Fields, Str) -> Result(Str, FormatError)
+unix_seconds({date: OnDate(y, m, d), time: AtTime(h, mi, s, _), zone: InZone(offset, _, _)}, _) -> (
+  local = days_from_civil(y, m, d) * seconds_per_day + Int.of_nat(h * 3600 + mi * 60 + s)
+  Ok((local - offset).to_str())
+)
+unix_seconds(_, name) -> Err(MissingField(name))
+
+# The ISO weekday number, 1 for Monday to 7 for Sunday.
+weekday : ((Int, Nat, Nat)) -> Nat
+weekday((y, m, d)) -> weekday_number(days_from_civil(y, m, d))
+
+week_year : (Int, Nat, Nat) -> Int
+week_year(y, m, d) -> (
+  (year, _) = iso_week(y, m, d)
+  year
+)
+
+week_number : (Int, Nat, Nat) -> Nat
+week_number(y, m, d) -> (
+  (_, week) = iso_week(y, m, d)
+  week
+)
+
+twelve : Nat -> Nat
+twelve(hour) -> (hour % 12 == 0).select(12, hour % 12)
+
+# `n` padded to `width` by `filler`, as `padding` says.
+numeral : (Int, Nat, U8, Padding) -> Str
+numeral(n, _, _, Unpadded) -> n.to_str()
+numeral(n, width, _, Zeros) -> padded(n, width)
+numeral(n, width, _, Spaces) -> spaced(n, width)
+numeral(n, width, '0', _) -> padded(n, width)
+numeral(n, width, _, _) -> spaced(n, width)
+
+spaced : (Int, Nat) -> Str
+spaced(n, width) -> (
+  text = n.to_str()
+  " ".repeat(width - text.len()).concat(text)
+)
+
+# The `index`-th name, counting from 1, whole or as its first three
+# letters, in capitals where `padding` asks.
+named : (List(Str), Nat, Bool, Padding) -> Str
+named(names, index, short, padding) -> (
+  full = names.get(index - 1).ok_or("")
+  name = short.select(ascii(full.to_utf8().take(3)), full)
+  (padding == Upper).select(ascii(name.to_utf8().map(U8.to_ascii_upper)), name)
+)
+
+# Fractional seconds as digits, without the zeros that end them, and `0`
+# for none.
+decimals : Nat -> Str
+decimals(0) -> "0"
+decimals(nanos) -> trimmed(padded(Int.of_nat(nanos), 9))
+
+# An offset as `+hhmm`, or `+hh:mm` after a colon, with seconds where it
+# has some.
+hhmm : (Int, Bool) -> Str
+hhmm(offset, colon) -> (
+  whole = offset.abs()
+  separator = colon.select(":", "")
+  seconds = whole % 60
+  tail = (seconds == 0).select("", "${separator}${padded(Int.of_nat(seconds), 2)}")
+  lead = offset.is_negative().select("-", "+")
+  "${lead}${padded(Int.of_nat(whole / 3600), 2)}${separator}${padded(Int.of_nat(whole / 60 % 60), 2)}${tail}"
+)
+
+sample : Fields
+sample = {date: OnDate(2024, 7, 4), time: AtTime(9, 5, 7, 120000000), zone: InZone(-14400, "EDT", "America/Toronto")}
+
+expect strftime(sample, "%Y-%m-%d %H:%M:%S.%f %z %Z") == Ok("2024-07-04 09:05:07.12 -0400 EDT")
+expect strftime(sample, "%a %A %b %B %j %u %w %e") == Ok("Thu Thursday Jul July 186 4 4  4")
+expect strftime(sample, "%-d/%-m %I%p %:z %Q %%") == Ok("4/7 09AM -04:00 America/Toronto %")
+expect strftime(sample, "%^a %_H %F %T %s") == Ok("THU  9 2024-07-04 09:05:07 1720098307")
+expect strftime(sample, "%G-W%V") == Ok("2024-W27")
+expect strftime({zone: NoZone, *sample}, "%z") == Err(MissingField("%z"))
+expect strftime(sample, "%E") == Err(UnknownDirective("%E"))

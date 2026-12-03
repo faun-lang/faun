@@ -1,0 +1,84 @@
+# RFC 2822's dates, as email headers write them, `Thu, 04 Jul 2024
+# 09:05:07 -0400`, and RFC 9110's form of them for HTTP, always in GMT:
+# Jiff's `fmt::rfc2822`.
+
+import civil {Date, Time, DateTime, Zoned}
+import offset {Offset}
+import time_zone {TimeZone}
+import strftime {weekday_names, month_names}
+import text {digits, some_digits, ascii}
+
+export {to_rfc2822, parse_rfc2822, to_rfc9110}
+
+# The moment as RFC 2822 writes it, at its zone's offset.
+to_rfc2822 : Zoned -> Str
+to_rfc2822(zoned) -> zoned.format("%a, %d %b %Y %H:%M:%S %z").ok_or("")
+
+# The moment as an HTTP `Date` header writes it, in GMT.
+to_rfc9110 : Timestamp -> Str
+to_rfc9110(timestamp) -> Zoned.new(timestamp, TimeZone.utc)
+  .map_ok(|zoned| zoned.format("%a, %d %b %Y %H:%M:%S GMT").ok_or(""))
+  .ok_or("")
+expect to_rfc9110(Timestamp.of_unix_secs(784111777)) == "Sun, 06 Nov 1994 08:49:37 GMT"
+
+# The moment an RFC 2822 date writes, in a zone fixed at its offset: an
+# optional weekday, which must be the date's, a day of one or two digits,
+# a month's three letters, a four-digit year, hours and minutes and
+# perhaps seconds, then an offset, `+hhmm` or `-hhmm`, or one of the
+# names RFC 2822 keeps, `UT`, `GMT` and the American `EST` to `PDT`.
+parse_rfc2822 : Str -> Result(Zoned, [Malformed, OutOfRange])
+parse_rfc2822(text) -> (
+  words = text.split(" ").filter(|word| word != "")
+  (named_day, rest) = words is (
+    [first, *tail] if first.ends_with(",") then (Ok(first.drop_suffix(",")), tail)
+    _ then (Err(Missing), words)
+  )
+  rest is [day_text, month_text, year_text, clock, zone] else return Err(Malformed)
+  day = whole(day_text, 2)?
+  month = month_names.find_index(|name| ascii(name.to_utf8().take(3)) == month_text).err_as(Malformed)?
+  year = whole(year_text, 4)?
+  year_text.len() == 4 else return Err(Malformed)
+  time = clock_of(clock)?
+  offset = zone_offset(zone)?
+  date = Date.new(Int.of_nat(year), month + 1, day)?
+  short = ascii(weekday_names.get(date.weekday().to_monday_zero_offset()).ok_or("").to_utf8().take(3))
+  if named_day is Ok(name) & name != short return Err(Malformed)
+  DateTime.of_parts(date, time).to_zoned(TimeZone.fixed(offset))
+)
+expect parse_rfc2822("Thu, 4 Jul 2024 09:05:07 -0400").map_ok(Zoned.to_str) == Ok("2024-07-04T09:05:07-04:00[-04:00]")
+expect parse_rfc2822("Sun, 06 Nov 1994 08:49:37 GMT").map_ok(Zoned.timestamp) == Ok(Timestamp.of_unix_secs(784111777))
+expect parse_rfc2822("6 Nov 1994 08:49 PST").map_ok(Zoned.to_str) == Ok("1994-11-06T08:49:00-08:00[-08:00]")
+expect parse_rfc2822("Mon, 06 Nov 1994 08:49:37 GMT") == Err(Malformed)
+expect parse_rfc2822("Thu, 4 Jul 2024 09:05:07 -0400").map_ok(to_rfc2822) == Ok("Thu, 04 Jul 2024 09:05:07 -0400")
+
+# A number of one digit or up to `most`, and nothing else.
+whole : (Str, Nat) -> Result(Nat, [Malformed])
+whole(text, most) -> (
+  (n, rest) = some_digits(text.to_utf8())?
+  rest is [] & text.len() <= most else return Err(Malformed)
+  Ok(n)
+)
+
+clock_of : Str -> Result(Time, [Malformed, OutOfRange])
+clock_of(text) -> text.split(":").try_map(|part| (part.len() == 2).select(whole(part, 2), Err(Malformed)))? is (
+  [h, m] then Time.new(h, m, 0, 0)
+  [h, m, s] then Time.new(h, m, s.min(59), 0)
+  _ then Err(Malformed)
+)
+
+zone_offset : Str -> Result(Offset, [Malformed, OutOfRange])
+zone_offset("UT" | "GMT" | "Z") -> Ok(Offset.utc)
+zone_offset("EDT") -> Offset.from_hours(-4)
+zone_offset("EST" | "CDT") -> Offset.from_hours(-5)
+zone_offset("CST" | "MDT") -> Offset.from_hours(-6)
+zone_offset("MST" | "PDT") -> Offset.from_hours(-7)
+zone_offset("PST") -> Offset.from_hours(-8)
+zone_offset(text) -> text.to_utf8() is (
+  [s, *rest] if (s == '+' | s == '-') & rest.len() == 4 then (
+    (hhmm, _) = digits(rest, 4)?
+    seconds = Int.of_nat(hhmm / 100 * 3600 + hhmm % 100 * 60)
+    hhmm % 100 < 60 else return Err(OutOfRange)
+    Offset.from_seconds((s == '-').select(seconds.neg(), seconds))
+  )
+  _ then Err(Malformed)
+)

@@ -1,0 +1,100 @@
+# How far a civil clock is ahead of UTC, to the second: what a time zone
+# answers for each moment, and what RFC 3339 writes after a time.
+
+import text {two, digits, byte, sign}
+
+export {Offset.*, offset_seconds_limit, read_offset}
+
+# Seconds east of UTC, so New York's winter offset is -18000: never more
+# than 25 hours, 59 minutes and 59 seconds either way, Jiff's range, which
+# holds every POSIX time zone's.
+Offset : [Offset(Int)].(
+  cmp : (Offset, Offset) -> Order
+
+  hash_into : (Offset, h) -> h where Hasher(h)
+
+  # UTC's own offset, nought.
+  utc : Offset
+  utc = Offset(Int.zero)
+
+  # An offset of whole hours, from -25 to 25.
+  from_hours : Int -> Result(Offset, [OutOfRange])
+  from_hours(hours) -> from_seconds(hours * 3600)
+  expect Offset.from_hours(-5).map_ok(Offset.seconds) == Ok(-18000)
+  expect Offset.from_hours(26) == Err(OutOfRange)
+
+  # An offset of `seconds`, within 25:59:59 of nought.
+  from_seconds : Int -> Result(Offset, [OutOfRange])
+  from_seconds(seconds) if seconds.abs() <= offset_seconds_limit -> Ok(Offset(seconds))
+  from_seconds(_) -> Err(OutOfRange)
+  expect Offset.from_seconds(93599).is_ok() & Offset.from_seconds(-93600).is_err()
+
+  # The offset in seconds east of UTC.
+  seconds : Offset -> Int
+  seconds(Offset(seconds)) -> seconds
+
+  # The offset the other way round.
+  negate : Offset -> Offset
+  negate(Offset(seconds)) -> Offset(seconds.neg())
+
+  is_negative : Offset -> Bool
+  is_negative(Offset(seconds)) -> seconds.is_negative()
+
+  # As RFC 3339 writes it, a sign and hours and minutes, and seconds only
+  # where there are some: `-05:00`, `+00:00`, `+05:30`, `-00:44:30`.
+  to_str : Offset -> Str
+  to_str(Offset(seconds)) -> (
+    whole = seconds.abs()
+    lead = seconds.is_negative().select("-", "+")
+    rest = whole % 60
+    tail = (rest == 0).select("", ":".concat(two(rest)))
+    "${lead}${two(whole / 3600)}:${two(whole / 60 % 60)}${tail}"
+  )
+  expect Offset(-18000).to_str() == "-05:00"
+  expect Offset.utc.to_str() == "+00:00"
+  expect Offset(-2670).to_str() == "-00:44:30"
+
+  # The offset `text` writes: `Z`, or a sign and two digits of hours, then
+  # minutes and seconds with or without colons, `+05`, `-0430`, `+05:30`,
+  # `-00:44:30`.
+  from_str : Str -> Result(Offset, [Malformed, OutOfRange])
+  from_str(text) -> (
+    (offset, rest) = read_offset(text.to_utf8())?
+    rest is [] else return Err(Malformed)
+    Ok(offset)
+  )
+  expect Offset.from_str("-05:00") == Ok(Offset(-18000))
+  expect Offset.from_str("+0530") == Ok(Offset(19800))
+  expect Offset.from_str("Z") == Ok(Offset.utc)
+  expect Offset.from_str("+05:3") == Err(Malformed)
+)
+
+offset_seconds_limit : Nat
+offset_seconds_limit = 93599
+
+# An offset read from the front of `bytes`, and the bytes after it. Minutes
+# follow hours with a colon or without, and seconds follow minutes the same
+# way, but the two separators must agree.
+read_offset : List(U8) -> Result((Offset, List(U8)), [Malformed, OutOfRange])
+read_offset(['Z' | 'z', *rest]) -> Ok((Offset.utc, rest))
+read_offset(bytes) -> (
+  (direction, after_sign) = sign(bytes)?
+  (hours, after_hours) = digits(after_sign, 2)?
+  (colon, minutes, after_minutes) = offset_part(after_hours, Unknown)?
+  (_, seconds, rest) = offset_part(after_minutes, colon)?
+  hours <= 25 & minutes <= 59 & seconds <= 59 else return Err(OutOfRange)
+  Ok((Offset(direction * Int.of_nat(hours * 3600 + minutes * 60 + seconds)), rest))
+)
+
+# Two digits after a colon or none, where the separator so far, `Colon`,
+# `Bare` or `Unknown`, allows it; nought where no digits follow.
+offset_part : (List(U8), [Colon, Bare, Unknown]) -> Result(([Colon, Bare, Unknown], Nat, List(U8)), [Malformed])
+offset_part([':', *rest], Colon | Unknown) -> (
+  (value, after) = digits(rest, 2)?
+  Ok((Colon, value, after))
+)
+offset_part(bytes is [b, *_], Bare | Unknown) if b.is_digit() -> (
+  (value, after) = digits(bytes, 2)?
+  Ok((Bare, value, after))
+)
+offset_part(bytes, separator) -> Ok((separator, 0, bytes))

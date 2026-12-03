@@ -13,6 +13,9 @@ assume the dependency is already named in `package.uses`. See
 - [combinatorics](combinatorics/README.md): Generate permutations,
   combinations and Cartesian powers of a list.
 - [crc](crc/README.md): CRC-32 and Adler-32.
+- [datetime](datetime/README.md): Dates, times, spans and time zones after
+  Rust's Jiff, with TZif zones, gaps and folds, and RFC 3339 and strftime
+  text.
 - [flate](flate/README.md): Compress and decompress raw DEFLATE, zlib streams
   and basic gzip streams in memory.
 - [graph](graph/README.md): Build directed and undirected graphs and run

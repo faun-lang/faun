@@ -1,0 +1,66 @@
+# The days of the week, Monday first, as ISO 8601 counts them.
+
+export {Weekday.*}
+
+Weekday : [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday].(
+  equals : (Weekday, Weekday) -> Bool
+
+  hash_into : (Weekday, h) -> h where Hasher(h)
+
+  to_str : Weekday -> Str
+
+  # The day numbered `n`, from 1 for Monday to 7 for Sunday.
+  from_monday_one_offset : Nat -> Result(Weekday, [OutOfRange])
+  from_monday_one_offset(0) -> Err(OutOfRange)
+  from_monday_one_offset(n) -> [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday].get(n - 1).err_as(OutOfRange)
+  expect Weekday.from_monday_one_offset(7) == Ok(Sunday)
+  expect Weekday.from_monday_one_offset(0) == Err(OutOfRange)
+
+  # The day's number from 1 for Monday to 7 for Sunday.
+  to_monday_one_offset : Weekday -> Nat
+  to_monday_one_offset(Monday) -> 1
+  to_monday_one_offset(Tuesday) -> 2
+  to_monday_one_offset(Wednesday) -> 3
+  to_monday_one_offset(Thursday) -> 4
+  to_monday_one_offset(Friday) -> 5
+  to_monday_one_offset(Saturday) -> 6
+  to_monday_one_offset(Sunday) -> 7
+
+  # The day's number from 0 for Monday to 6 for Sunday.
+  to_monday_zero_offset : Weekday -> Nat
+  to_monday_zero_offset(day) -> day.to_monday_one_offset() - 1
+
+  # The day's number from 0 for Sunday to 6 for Saturday, as C counts.
+  to_sunday_zero_offset : Weekday -> Nat
+  to_sunday_zero_offset(day) -> day.to_monday_one_offset() % 7
+  expect Sunday.to_sunday_zero_offset() == 0 & Monday.to_sunday_zero_offset() == 1
+
+  # The day's number from 1 for Sunday to 7 for Saturday.
+  to_sunday_one_offset : Weekday -> Nat
+  to_sunday_one_offset(day) -> day.to_sunday_zero_offset() + 1
+
+  # The day after, Monday after Sunday.
+  next : Weekday -> Weekday
+  next(day) -> day.forward(1)
+  expect Sunday.next() == Monday
+
+  # The day before, Sunday before Monday.
+  previous : Weekday -> Weekday
+  previous(day) -> day.forward(6)
+  expect Monday.previous() == Sunday
+
+  # The day `days` after, round the week.
+  forward : (Weekday, Nat) -> Weekday
+  forward(day, days) -> from_monday_one_offset((day.to_monday_zero_offset() + days) % 7 + 1).ok_or(day)
+  expect Friday.forward(10) == Monday
+
+  # How many days from `other` forward to this day, from 0 to 6.
+  since : (Weekday, Weekday) -> Nat
+  since(day, other) -> (day.to_monday_one_offset() + 7 - other.to_monday_one_offset()) % 7
+  expect Monday.since(Friday) == 3
+
+  # How many days from this day forward to `other`, from 0 to 6.
+  until : (Weekday, Weekday) -> Nat
+  until(day, other) -> other.since(day)
+  expect Monday.until(Friday) == 4
+)

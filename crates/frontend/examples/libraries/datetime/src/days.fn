@@ -1,0 +1,129 @@
+# The proleptic Gregorian calendar as arithmetic on whole days: a date's
+# count of days from 1970-01-01, and back, by Howard Hinnant's algorithms,
+# which count in eras of 400 years from 0000-03-01 so that a leap day ends
+# each year. Every other module reaches the calendar through these.
+
+export {
+  is_leap,
+  month_length,
+  year_length,
+  days_from_civil,
+  civil_from_days,
+  weekday_number,
+  ordinal,
+  iso_week,
+  weeks_in_iso_year,
+  nanos_per_second,
+  nanos_per_minute,
+  nanos_per_hour,
+  nanos_per_day,
+  seconds_per_day,
+}
+
+nanos_per_second : Int
+nanos_per_second = 1000000000
+
+nanos_per_minute : Int
+nanos_per_minute = 60000000000
+
+nanos_per_hour : Int
+nanos_per_hour = 3600000000000
+
+nanos_per_day : Int
+nanos_per_day = 86400000000000
+
+seconds_per_day : Int
+seconds_per_day = 86400
+
+# Whether `year` has a 29th of February: every fourth year, but not a
+# hundredth unless it is also a four hundredth. Year 0 is 1 BCE, a leap
+# year.
+is_leap : Int -> Bool
+is_leap(year) -> year % 4 == 0 & (year % 100 != 0 | year % 400 == 0)
+expect is_leap(2024) & is_leap(2000) & is_leap(0) & is_leap(-4)
+expect !is_leap(1900) & !is_leap(2023) & !is_leap(-1)
+
+# How many days `month`, from 1 to 12, has in `year`.
+month_length : (Int, Nat) -> Nat
+month_length(year, 2) -> is_leap(year).select(29, 28)
+month_length(_, 4 | 6 | 9 | 11) -> 30
+month_length(_, _) -> 31
+expect month_length(2024, 2) == 29 & month_length(2023, 2) == 28
+expect month_length(2023, 4) == 30 & month_length(2023, 12) == 31
+
+# How many days `year` has: 366 in a leap year, else 365.
+year_length : Int -> Nat
+year_length(year) -> is_leap(year).select(366, 365)
+
+# How many days after 1970-01-01 the date is, negative before it.
+days_from_civil : (Int, Nat, Nat) -> Int
+days_from_civil(year, month, day) -> (
+  shifted = (month <= 2).select(year - 1, year)
+  era = shifted / 400
+  of_era = (shifted % 400).abs()
+  of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+  of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year
+  era * 146097 + Int.of_nat(of_cycle) - 719468
+)
+expect days_from_civil(1970, 1, 1) == 0
+expect days_from_civil(2000, 3, 1) == 11017
+expect days_from_civil(1969, 12, 31) == -1
+expect days_from_civil(-9999, 1, 1) == -4371587
+expect days_from_civil(9999, 12, 31) == 2932896
+
+# The year, month and day `days` after 1970-01-01, `days_from_civil`
+# undone.
+civil_from_days : Int -> (Int, Nat, Nat)
+civil_from_days(days) -> (
+  shifted = days + 719468
+  era = shifted / 146097
+  of_era = (shifted % 146097).abs()
+  year_of_era = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+  of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+  shifted_month = (5 * of_year + 2) / 153
+  day = of_year - (153 * shifted_month + 2) / 5 + 1
+  month = (shifted_month < 10).select(shifted_month + 3, shifted_month - 9)
+  year = era * 400 + Int.of_nat(year_of_era) + (month <= 2).select(1, 0)
+  (year, month, day)
+)
+expect civil_from_days(0) == (1970, 1, 1)
+expect civil_from_days(-1) == (1969, 12, 31)
+expect civil_from_days(11016) == (2000, 2, 29)
+expect civil_from_days(-4371587) == (-9999, 1, 1)
+expect civil_from_days(2932896) == (9999, 12, 31)
+
+# The ISO 8601 number of the day of the week `days` after 1970-01-01
+# falls on: 1 for Monday to 7 for Sunday. The epoch was a Thursday.
+weekday_number : Int -> Nat
+weekday_number(days) -> ((days + 3) % 7).abs() + 1
+expect weekday_number(0) == 4 & weekday_number(-4) == 7 & weekday_number(4) == 1
+
+# Which day of its year a date is, from 1 for the first of January.
+ordinal : (Int, Nat, Nat) -> Nat
+ordinal(year, month, day) -> (days_from_civil(year, month, day) - days_from_civil(year, 1, 1)).abs() + 1
+expect ordinal(2024, 12, 31) == 366 & ordinal(2023, 3, 1) == 60
+
+# How many weeks the ISO 8601 week-numbering `year` has: 53 where it
+# begins on a Thursday, or on a Wednesday in a leap year, else 52.
+weeks_in_iso_year : Int -> Nat
+weeks_in_iso_year(year) -> (
+  first = weekday_number(days_from_civil(year, 1, 1))
+  long = first == 4 | (first == 3 & is_leap(year))
+  long.select(53, 52)
+)
+expect weeks_in_iso_year(2020) == 53 & weeks_in_iso_year(2024) == 52 & weeks_in_iso_year(2026) == 53
+
+# The ISO 8601 week-numbering year and week a date falls in: week 1 holds
+# the year's first Thursday, so the first days of January may belong to
+# the year before and the last of December to the year after.
+iso_week : (Int, Nat, Nat) -> (Int, Nat)
+iso_week(year, month, day) -> (
+  weekday = weekday_number(days_from_civil(year, month, day))
+  week = (ordinal(year, month, day) + 10 - weekday) / 7
+  if week < 1 then (year - 1, weeks_in_iso_year(year - 1))
+  else if week > weeks_in_iso_year(year) then (year + 1, 1)
+  else (year, week)
+)
+expect iso_week(2021, 1, 3) == (2020, 53)
+expect iso_week(2024, 12, 30) == (2025, 1)
+expect iso_week(2024, 6, 19) == (2024, 25)
