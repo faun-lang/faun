@@ -16,7 +16,7 @@
 # A `File` is a resource: what opens one is the program's to close, once,
 # on every way it goes on, and nothing is asked of it afterwards.
 
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, polling, pend, timed, unpend, readied, poller_step, poller_due, timer_keys, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, polling, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
@@ -412,30 +412,34 @@ Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(T
 # event, so a program's loop asks for one event at a time and decides what
 # to add next. A source's listener or connection is the poller's until its
 # event comes: the program cannot use it meanwhile, so nothing reads a
-# connection a receive is waiting on. Operations are done once Linux says
-# they will not wait, and a timer is the nearest deadline `epoll_wait`
-# waits no longer than. Ready descriptors are taken in the order Linux
-# reports them, and the program's to close.
+# connection a receive is waiting on. Each descriptor is registered once,
+# edge-triggered, and an operation is done whenever Linux last said it
+# would not wait; a timer is the nearest deadline `epoll_wait` waits no
+# longer than. Ready descriptors are taken in the order Linux reports them,
+# and the program's to close.
+#
+# A listener or connection a poller has held never waits after: its own
+# `accept!`, `receive!` and `send!` answer `Other(11)`, `EAGAIN`, where they
+# would, so it is the poller's to wait on from then on.
 Poller(c) : [Poller(Epoll, Polling(c))].(
   # Wait on `source` as well.
   add! : (Poller(c), Source(c)) -> Poller(c)
   add!(Poller(epoll, state), Accept(listener, payload)) -> (
     fd = listener_held!(listener)
-    unblocked = fd_control!(descriptor(fd), 4, 2048)
-    watched = epoll.watch!(fd, 1)
-    Poller(epoll, pend(state, fd, Accepting(payload), U64.zero))
+    enrolled = epoll.enrol!(state, fd)
+    Poller(epoll, pend(enrolled, fd, Accepting(payload), U64.zero))
   )
   add!(Poller(epoll, state), Receive(stream, count, within, payload)) -> (
     fd = stream_held!(stream)
     deadline = deadline!(within)
-    watched = epoll.watch!(fd, 1)
-    Poller(epoll, pend(state, fd, Receiving(count, deadline, payload), deadline))
+    enrolled = epoll.enrol!(state, fd)
+    Poller(epoll, pend(enrolled, fd, Receiving(count, deadline, payload), deadline))
   )
   add!(Poller(epoll, state), Send(stream, bytes, within, payload)) -> (
     fd = stream_held!(stream)
     deadline = deadline!(within)
-    watched = epoll.watch!(fd, 4)
-    Poller(epoll, pend(state, fd, Sending(bytes, deadline, payload), deadline))
+    enrolled = epoll.enrol!(state, fd)
+    Poller(epoll, pend(enrolled, fd, Sending(bytes, deadline, payload), deadline))
   )
   add!(Poller(epoll, state), After(within, payload)) -> (
     deadline = deadline!(within)
@@ -451,7 +455,7 @@ Poller(c) : [Poller(Epoll, Polling(c))].(
   # closed with it, since nothing else can reach them.
   close! : Poller(c) -> Result({}, CloseError)
   close!(Poller(epoll, state)) -> (
-    held = close_all!(state.pending.keys().filter(|key| key < timer_keys))
+    held = close_all!(busy_fds(state))
     closed = poller_close!(epoll)
     outcome(closed).map_ok(|_| {}).map_err(close_error)
   )
@@ -470,37 +474,31 @@ deadline!(within) -> (
 
 # A poller's own descriptor, which closing it uses up.
 Epoll : [Epoll(Fd)].(
-  # Wait for `fd` to be readable, `1`, or writable, `4`, and say so by its
-  # number.
-  #
-  # Waited on once: Linux stops reporting it once it has, so it stays
-  # registered between operations and the next is armed by changing what
-  # it waits for, adding it only where it is not registered yet, as a new
-  # connection is not.
-  watch! : (Epoll, Nat, Nat) -> Nat
-  watch!(Epoll(fd), watched, events) -> (
-    changed = poller_control!(fd, 3, descriptor(watched), epoll_event(events + one_shot, watched))
-    registered!(fd, watched, events, outcome(changed))
+  # `state` with `fd` registered, where it is not yet: edge-triggered, for
+  # reading and writing both, and its own operations made never to wait,
+  # since one is done whenever Linux last said it would not.
+  enrol! : (Epoll, Polling(c), Nat) -> Polling(c)
+  enrol!(_, state, fd) if registered(state, fd) -> state
+  enrol!(Epoll(epfd), state, fd) -> (
+    unblocked = fd_control!(descriptor(fd), 4, 2048)
+    added = poller_control!(epfd, 1, descriptor(fd), epoll_event(edge_triggered, fd))
+    enrolled(state, fd)
   )
 
   # The events of descriptors ready, waiting `timeout` milliseconds at
   # most for one: as many as 64 at once, twelve bytes each.
   events! : (Epoll, Nat) -> (List(U8), Nat)
   events!(Epoll(fd), timeout) -> poller_wait!(fd, timeout, 768)
-
-  unwatch! : (Epoll, Nat) -> Nat
-  unwatch!(Epoll(fd), watched) -> poller_control!(fd, 2, descriptor(watched), epoll_event(0, watched))
 )
 
-# Report a descriptor once, until it is armed again.
-one_shot : Nat
-one_shot = 1073741824
+# Reading, writing, the peer's closing its side, and only changes
+# reported: `EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
+edge_triggered : Nat
+edge_triggered = 2147491845
 
-# Where changing what a descriptor waits for found it not registered, add
-# it.
-registered! : (Fd, Nat, Nat, Result(Nat, Nat)) -> Nat
-registered!(fd, watched, events, Err(2)) -> poller_control!(fd, 1, descriptor(watched), epoll_event(events + one_shot, watched))
-registered!(_, _, _, _) -> 0
+# What doing an operation answers where it would wait: `EAGAIN`.
+again : Nat
+again = 11
 
 # Linux's `struct epoll_event`, packed: what to wait for, then the
 # descriptor it says is ready, which is below 2^32.
@@ -531,32 +529,39 @@ stepped!(epoll, Timed(state)) -> (
 )
 
 # Ask Linux which descriptors are ready, waiting `timeout` milliseconds at
-# most, and go on with them.
+# most, and go on with what it says.
 polled! : (Epoll, Polling(c), Nat) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 polled!(epoll, state, timeout) -> (
   (events, _) = epoll.events!(timeout)
-  next!(epoll, readied(state, ready_fds(events, 0, [])))
+  next!(epoll, reported(state, readiness(events, 0, [])))
 )
 
-# The descriptors `events` says are ready, from the event at `at`.
-ready_fds : (List(U8), Nat, List(Nat)) -> List(Nat)
-ready_fds(events, at, found) if at + 12 > events.len() -> found.reverse()
-ready_fds(events, at, found) -> ready_fds(events, at + 12, found.prepend([4, 5, 6, 7].fold(0, |fd, k| fd + events.get(at + k).ok_or(0).to_nat() * 256.pow(k - 4))))
+# What `events` says, from the event at `at`: each descriptor, and the
+# ways it is ready.
+readiness : (List(U8), Nat, List((Nat, Nat))) -> List((Nat, Nat))
+readiness(events, at, found) if at + 12 > events.len() -> found.reverse()
+readiness(events, at, found) -> readiness(events, at + 12, found.prepend((word_at(events, at + 4), ways_of(word_at(events, at)))))
 
-# An operation past its deadline, handed back as timed out, its descriptor
-# no longer waited on.
+# The little-endian word of four bytes at `at`.
+word_at : (List(U8), Nat) -> Nat
+word_at(bytes, at) -> [0, 1, 2, 3].fold(0, |word, k| word + bytes.get(at + k).ok_or(0).to_nat() * 256.pow(k))
+
+# What an event's bits say: readable where there is something to read, or
+# the peer closed, or an error, which a read will answer; writable where
+# there is room, or an error, which a write will answer.
+ways_of : Nat -> Nat
+ways_of(bits) -> ((bits & 8217) != 0).select(readable, 0) | ((bits & 28) != 0).select(writable, 0)
+
+# An operation past its deadline, handed back as timed out. Its descriptor
+# stays registered, which costs nothing while it waits for nothing.
 expire! : (Epoll, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-expire!(epoll, state, fd, Receiving(_, _, payload)) -> (
-  unwatched = epoll.unwatch!(fd)
-  Fired(Poller(epoll, unpend(state, fd)), Received(TcpStream(descriptor(fd)), Err(TimedOut), payload))
-)
-expire!(epoll, state, fd, Sending(_, _, payload)) -> (
-  unwatched = epoll.unwatch!(fd)
-  Fired(Poller(epoll, unpend(state, fd)), Sent(TcpStream(descriptor(fd)), Err(TimedOut), payload))
-)
+expire!(epoll, state, fd, Receiving(_, _, payload)) ->
+  Fired(Poller(epoll, unpend(state, fd, 0)), Received(TcpStream(descriptor(fd)), Err(TimedOut), payload))
+expire!(epoll, state, fd, Sending(_, _, payload)) ->
+  Fired(Poller(epoll, unpend(state, fd, 0)), Sent(TcpStream(descriptor(fd)), Err(TimedOut), payload))
 expire!(epoll, state, _, _) -> next!(epoll, state)
 
-# Do what `fd` was waited on for, now Linux says it will not wait.
+# Do what `fd` was waited on for, now Linux last said it will not wait.
 perform! : (Epoll, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 perform!(epoll, state, fd, Accepting(payload)) -> (
   accepted = socket_accept!(descriptor(fd), 0, 0, close_on_exec)
@@ -564,39 +569,43 @@ perform!(epoll, state, fd, Accepting(payload)) -> (
 )
 perform!(epoll, state, fd, Receiving(count, _, payload)) -> (
   got = received!(descriptor(fd), count)
-  Fired(Poller(epoll, unpend(state, fd)), Received(TcpStream(descriptor(fd)), got, payload))
+  received_now!(epoll, state, (fd, count, payload), got)
 )
 perform!(epoll, state, fd, Sending(bytes, _, payload)) -> (
   went = socket_send!(descriptor(fd), bytes, no_wait, 0, 0)
-  sent_now!(epoll, state, (fd, payload), outcome(went))
+  sent_now!(epoll, state, (fd, bytes.len(), payload), outcome(went))
 )
-perform!(epoll, state, _, _) -> next!(epoll, state)
 
 # What accepting answered: where no connection was there after all, wait
-# for the next.
+# for the next; a connection taken is new to the poller.
 accepted_now! : (Epoll, Polling(c), (Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-accepted_now!(epoll, state, (fd, _), Err(11)) -> (
-  rearmed = epoll.watch!(fd, 1)
-  next!(epoll, state)
-)
-accepted_now!(epoll, state, (fd, payload), answer) -> (
-  taken = answer.map_ok(|new| TcpStream(descriptor(new))).map_err(accept_error)
-  Fired(Poller(epoll, unpend(state, fd)), Accepted(TcpListener(descriptor(fd)), taken, payload))
-)
+accepted_now!(epoll, state, (fd, _), Err(code)) if code == again -> next!(epoll, spent(state, fd, readable))
+accepted_now!(epoll, state, (fd, payload), Ok(new)) ->
+  Fired(Poller(epoll, fresh(unpend(state, fd, 0), new)), Accepted(TcpListener(descriptor(fd)), Ok(TcpStream(descriptor(new))), payload))
+accepted_now!(epoll, state, (fd, payload), Err(code)) ->
+  Fired(Poller(epoll, unpend(state, fd, 0)), Accepted(TcpListener(descriptor(fd)), Err(accept_error(code)), payload))
 
 accept_error : Nat -> AcceptError
 accept_error(24) -> TooManyOpen
 accept_error(code) -> Other(code)
 
-# What sending answered: where there was no room after all, wait for some.
-sent_now! : (Epoll, Polling(c), (Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-sent_now!(epoll, state, (fd, _), Err(11)) -> (
-  rearmed = epoll.watch!(fd, 4)
-  next!(epoll, state)
-)
-sent_now!(epoll, state, (fd, payload), answer) -> (
-  Fired(Poller(epoll, unpend(state, fd)), Sent(TcpStream(descriptor(fd)), answer.map_err(send_error), payload))
-)
+# What receiving answered: where nothing had come after all, wait for
+# something; fewer bytes than asked for leave nothing more to read.
+received_now! : (Epoll, Polling(c), (Nat, Nat, c), Result(Chunk, ReceiveError)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+received_now!(epoll, state, (fd, _, _), Err(Other(code))) if code == again -> next!(epoll, spent(state, fd, readable))
+received_now!(epoll, state, (fd, count, payload), Ok(Data(bytes))) if bytes.len() < count ->
+  Fired(Poller(epoll, unpend(state, fd, readable)), Received(TcpStream(descriptor(fd)), Ok(Data(bytes)), payload))
+received_now!(epoll, state, (fd, _, payload), got) ->
+  Fired(Poller(epoll, unpend(state, fd, 0)), Received(TcpStream(descriptor(fd)), got, payload))
+
+# What sending answered: where there was no room after all, wait for some;
+# fewer bytes than offered leave no more room.
+sent_now! : (Epoll, Polling(c), (Nat, Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+sent_now!(epoll, state, (fd, _, _), Err(code)) if code == again -> next!(epoll, spent(state, fd, writable))
+sent_now!(epoll, state, (fd, offered, payload), Ok(went)) if went < offered ->
+  Fired(Poller(epoll, unpend(state, fd, writable)), Sent(TcpStream(descriptor(fd)), Ok(went), payload))
+sent_now!(epoll, state, (fd, _, payload), answer) ->
+  Fired(Poller(epoll, unpend(state, fd, 0)), Sent(TcpStream(descriptor(fd)), answer.map_err(send_error), payload))
 
 # Close every descriptor in `fds`, each in a poller's custody.
 close_all! : List(Nat) -> {}

@@ -16,7 +16,7 @@
 # A `File` is a resource: what opens one is the program's to close, once,
 # on every way it goes on, and nothing is asked of it afterwards.
 
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, polling, pend, timed, unpend, readied, poller_step, poller_due, timer_keys, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, polling, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
@@ -431,30 +431,34 @@ Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(T
 # event, so a program's loop asks for one event at a time and decides what
 # to add next. A source's listener or connection is the poller's until its
 # event comes: the program cannot use it meanwhile, so nothing reads a
-# connection a receive is waiting on. Operations are done once Darwin says
-# they will not wait, and a timer is the nearest deadline `kevent` waits
-# no longer than. Ready descriptors are taken in the order Darwin reports
-# them, and the program's to close.
+# connection a receive is waiting on. Each descriptor is registered once,
+# for reading and writing, each reported as it changes, and an operation is
+# done whenever Darwin last said it would not wait; a timer is the nearest
+# deadline `kevent` waits no longer than. Ready descriptors are taken in the
+# order Darwin reports them, and the program's to close.
+#
+# A listener or connection a poller has held never waits after: its own
+# `accept!`, `receive!` and `send!` answer `Other(35)`, `EAGAIN`, where they
+# would, so it is the poller's to wait on from then on.
 Poller(c) : [Poller(Kqueue, Polling(c))].(
   # Wait on `source` as well.
   add! : (Poller(c), Source(c)) -> Poller(c)
   add!(Poller(kqueue, state), Accept(listener, payload)) -> (
     fd = listener_held!(listener)
-    unblocked = fd_control!(descriptor(fd), 4, 4)
-    watched = kqueue.watch!(fd, reading)
-    Poller(kqueue, pend(state, fd, Accepting(payload), U64.zero))
+    enrolled = kqueue.enrol!(state, fd)
+    Poller(kqueue, pend(enrolled, fd, Accepting(payload), U64.zero))
   )
   add!(Poller(kqueue, state), Receive(stream, count, within, payload)) -> (
     fd = stream_held!(stream)
     deadline = deadline!(within)
-    watched = kqueue.watch!(fd, reading)
-    Poller(kqueue, pend(state, fd, Receiving(count, deadline, payload), deadline))
+    enrolled = kqueue.enrol!(state, fd)
+    Poller(kqueue, pend(enrolled, fd, Receiving(count, deadline, payload), deadline))
   )
   add!(Poller(kqueue, state), Send(stream, bytes, within, payload)) -> (
     fd = stream_held!(stream)
     deadline = deadline!(within)
-    watched = kqueue.watch!(fd, writing)
-    Poller(kqueue, pend(state, fd, Sending(bytes, deadline, payload), deadline))
+    enrolled = kqueue.enrol!(state, fd)
+    Poller(kqueue, pend(enrolled, fd, Sending(bytes, deadline, payload), deadline))
   )
   add!(Poller(kqueue, state), After(within, payload)) -> (
     deadline = deadline!(within)
@@ -470,7 +474,7 @@ Poller(c) : [Poller(Kqueue, Polling(c))].(
   # closed with it, since nothing else can reach them.
   close! : Poller(c) -> Result({}, CloseError)
   close!(Poller(kqueue, state)) -> (
-    held = close_all!(state.pending.keys().filter(|key| key < timer_keys))
+    held = close_all!(busy_fds(state))
     closed = poller_close!(kqueue)
     outcome(closed).map_ok(|_| {}).map_err(close_error)
   )
@@ -489,15 +493,16 @@ deadline!(within) -> (
 
 # A poller's own descriptor, which closing it uses up.
 Kqueue : [Kqueue(Fd)].(
-  # Wait for `fd` to be readable or writable, as `filter` says, and say so
-  # by its number, once: Darwin forgets what it waited for once it has
-  # said so, and adding it again where it waits already changes it.
-  watch! : (Kqueue, Nat, U16) -> Nat
-  watch!(Kqueue(fd), watched, filter) -> poller_control!(fd, 0, descriptor(watched), kevent(watched, filter, add_once))
-
-  # No longer wait for `fd` as `filter` says.
-  unwatch! : (Kqueue, Nat, U16) -> Nat
-  unwatch!(Kqueue(fd), watched, filter) -> poller_control!(fd, 0, descriptor(watched), kevent(watched, filter, delete))
+  # `state` with `fd` registered, where it is not yet: for reading and
+  # writing both, each reported as it changes, and its own operations made
+  # never to wait, since one is done whenever Darwin last said it would not.
+  enrol! : (Kqueue, Polling(c), Nat) -> Polling(c)
+  enrol!(_, state, fd) if registered(state, fd) -> state
+  enrol!(Kqueue(kq), state, fd) -> (
+    unblocked = fd_control!(descriptor(fd), 4, 4)
+    added = poller_control!(kq, 0, descriptor(fd), kevent(fd, reading, add_clear).concat(kevent(fd, writing, add_clear)))
+    enrolled(state, fd)
+  )
 
   # The events of descriptors ready, waiting `timeout` milliseconds at
   # most for one: as many as 64 at once, 32 bytes each.
@@ -512,13 +517,14 @@ reading = 65535
 writing : U16
 writing = 65534
 
-# Add what to wait for, reported once and then forgotten.
-add_once : U16
-add_once = 17
+# Add what to wait for, reported as it changes rather than while it holds:
+# `EV_ADD | EV_CLEAR`.
+add_clear : U16
+add_clear = 33
 
-# Forget what was waited for.
-delete : U16
-delete = 2
+# What doing an operation answers where it would wait: `EAGAIN`.
+again : Nat
+again = 35
 
 # Darwin's `struct kevent`: the descriptor, the filter, its flags, and
 # noughts for the filter's flags, its data and the program's word.
@@ -551,32 +557,41 @@ stepped!(kqueue, Timed(state)) -> (
 )
 
 # Ask Darwin which descriptors are ready, waiting `timeout` milliseconds at
-# most, and go on with them.
+# most, and go on with what it says.
 polled! : (Kqueue, Polling(c), Nat) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 polled!(kqueue, state, timeout) -> (
   (events, _) = kqueue.events!(timeout)
-  next!(kqueue, readied(state, ready_fds(events, 0, [])))
+  next!(kqueue, reported(state, readiness(events, 0, [])))
 )
 
-# The descriptors `events` says are ready, from the event at `at`.
-ready_fds : (List(U8), Nat, List(Nat)) -> List(Nat)
-ready_fds(events, at, found) if at + 32 > events.len() -> found.reverse()
-ready_fds(events, at, found) -> ready_fds(events, at + 32, found.prepend([0, 1, 2, 3].fold(0, |fd, k| fd + events.get(at + k).ok_or(0).to_nat() * 256.pow(k))))
+# What `events` says, from the event at `at`: each descriptor, and the
+# ways it is ready.
+readiness : (List(U8), Nat, List((Nat, Nat))) -> List((Nat, Nat))
+readiness(events, at, found) if at + 32 > events.len() -> found.reverse()
+readiness(events, at, found) -> readiness(events, at + 32, found.prepend((bytes_at(events, at, 4), ways_of(bytes_at(events, at + 8, 2), bytes_at(events, at + 10, 2)))))
 
-# An operation past its deadline, handed back as timed out, its descriptor
-# no longer waited on for what it was.
+# The little-endian number of `count` bytes at `at`.
+bytes_at : (List(U8), Nat, Nat) -> Nat
+bytes_at(bytes, at, count) -> List.range(count).fold(0, |word, k| word + bytes.get(at + k).ok_or(0).to_nat() * 256.pow(k))
+
+# What an event says by its filter and flags: readable or writable as its
+# filter is, and both where it is an error, which either will answer.
+ways_of : (Nat, Nat) -> Nat
+ways_of(_, flags) if (flags & 16384) != 0 -> readable + writable
+ways_of(65535, _) -> readable
+ways_of(65534, _) -> writable
+ways_of(_, _) -> 0
+
+# An operation past its deadline, handed back as timed out. Its descriptor
+# stays registered, which costs nothing while it waits for nothing.
 expire! : (Kqueue, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-expire!(kqueue, state, fd, Receiving(_, _, payload)) -> (
-  unwatched = kqueue.unwatch!(fd, reading)
-  Fired(Poller(kqueue, unpend(state, fd)), Received(TcpStream(descriptor(fd)), Err(TimedOut), payload))
-)
-expire!(kqueue, state, fd, Sending(_, _, payload)) -> (
-  unwatched = kqueue.unwatch!(fd, writing)
-  Fired(Poller(kqueue, unpend(state, fd)), Sent(TcpStream(descriptor(fd)), Err(TimedOut), payload))
-)
+expire!(kqueue, state, fd, Receiving(_, _, payload)) ->
+  Fired(Poller(kqueue, unpend(state, fd, 0)), Received(TcpStream(descriptor(fd)), Err(TimedOut), payload))
+expire!(kqueue, state, fd, Sending(_, _, payload)) ->
+  Fired(Poller(kqueue, unpend(state, fd, 0)), Sent(TcpStream(descriptor(fd)), Err(TimedOut), payload))
 expire!(kqueue, state, _, _) -> next!(kqueue, state)
 
-# Do what `fd` was waited on for, now Darwin says it will not wait.
+# Do what `fd` was waited on for, now Darwin last said it will not wait.
 perform! : (Kqueue, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
 perform!(kqueue, state, fd, Accepting(payload)) -> (
   accepted = socket_accept!(descriptor(fd), 0, 0, 0)
@@ -585,39 +600,43 @@ perform!(kqueue, state, fd, Accepting(payload)) -> (
 )
 perform!(kqueue, state, fd, Receiving(count, _, payload)) -> (
   got = received!(descriptor(fd), count)
-  Fired(Poller(kqueue, unpend(state, fd)), Received(TcpStream(descriptor(fd)), got, payload))
+  received_now!(kqueue, state, (fd, count, payload), got)
 )
 perform!(kqueue, state, fd, Sending(bytes, _, payload)) -> (
   went = socket_send!(descriptor(fd), bytes, no_wait, 0, 0)
-  sent_now!(kqueue, state, (fd, payload), outcome(went))
+  sent_now!(kqueue, state, (fd, bytes.len(), payload), outcome(went))
 )
-perform!(kqueue, state, _, _) -> next!(kqueue, state)
 
 # What accepting answered: where no connection was there after all, wait
-# for the next.
+# for the next; a connection taken is new to the poller.
 accepted_now! : (Kqueue, Polling(c), (Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-accepted_now!(kqueue, state, (fd, _), Err(35)) -> (
-  rearmed = kqueue.watch!(fd, reading)
-  next!(kqueue, state)
-)
-accepted_now!(kqueue, state, (fd, payload), answer) -> (
-  taken = answer.map_ok(|new| TcpStream(descriptor(new))).map_err(accept_error)
-  Fired(Poller(kqueue, unpend(state, fd)), Accepted(TcpListener(descriptor(fd)), taken, payload))
-)
+accepted_now!(kqueue, state, (fd, _), Err(code)) if code == again -> next!(kqueue, spent(state, fd, readable))
+accepted_now!(kqueue, state, (fd, payload), Ok(new)) ->
+  Fired(Poller(kqueue, fresh(unpend(state, fd, 0), new)), Accepted(TcpListener(descriptor(fd)), Ok(TcpStream(descriptor(new))), payload))
+accepted_now!(kqueue, state, (fd, payload), Err(code)) ->
+  Fired(Poller(kqueue, unpend(state, fd, 0)), Accepted(TcpListener(descriptor(fd)), Err(accept_error(code)), payload))
 
 accept_error : Nat -> AcceptError
 accept_error(24) -> TooManyOpen
 accept_error(code) -> Other(code)
 
-# What sending answered: where there was no room after all, wait for some.
-sent_now! : (Kqueue, Polling(c), (Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-sent_now!(kqueue, state, (fd, _), Err(35)) -> (
-  rearmed = kqueue.watch!(fd, writing)
-  next!(kqueue, state)
-)
-sent_now!(kqueue, state, (fd, payload), answer) -> (
-  Fired(Poller(kqueue, unpend(state, fd)), Sent(TcpStream(descriptor(fd)), answer.map_err(send_error), payload))
-)
+# What receiving answered: where nothing had come after all, wait for
+# something; fewer bytes than asked for leave nothing more to read.
+received_now! : (Kqueue, Polling(c), (Nat, Nat, c), Result(Chunk, ReceiveError)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+received_now!(kqueue, state, (fd, _, _), Err(Other(code))) if code == again -> next!(kqueue, spent(state, fd, readable))
+received_now!(kqueue, state, (fd, count, payload), Ok(Data(bytes))) if bytes.len() < count ->
+  Fired(Poller(kqueue, unpend(state, fd, readable)), Received(TcpStream(descriptor(fd)), Ok(Data(bytes)), payload))
+received_now!(kqueue, state, (fd, _, payload), got) ->
+  Fired(Poller(kqueue, unpend(state, fd, 0)), Received(TcpStream(descriptor(fd)), got, payload))
+
+# What sending answered: where there was no room after all, wait for some;
+# fewer bytes than offered leave no more room.
+sent_now! : (Kqueue, Polling(c), (Nat, Nat, c), Result(Nat, Nat)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+sent_now!(kqueue, state, (fd, _, _), Err(code)) if code == again -> next!(kqueue, spent(state, fd, writable))
+sent_now!(kqueue, state, (fd, offered, payload), Ok(went)) if went < offered ->
+  Fired(Poller(kqueue, unpend(state, fd, writable)), Sent(TcpStream(descriptor(fd)), Ok(went), payload))
+sent_now!(kqueue, state, (fd, _, payload), answer) ->
+  Fired(Poller(kqueue, unpend(state, fd, 0)), Sent(TcpStream(descriptor(fd)), answer.map_err(send_error), payload))
 
 # Close every descriptor in `fds`, each in a poller's custody.
 close_all! : List(Nat) -> {}
