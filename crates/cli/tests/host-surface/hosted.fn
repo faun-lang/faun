@@ -1,0 +1,25 @@
+# What a host with an operating system answers for beyond the streams: the
+# generator and the monotonic clock, each method's type spelled out.
+
+import std.host {Host, Entropy, Monotonic, Instant, EntropyError}
+
+host_entropy : Host -> Entropy
+host_entropy(host) -> host.entropy
+
+host_monotonic : Host -> Monotonic
+host_monotonic(host) -> host.monotonic
+
+entropy_bytes! : (Entropy, Nat) -> Result(List(U8), EntropyError)
+entropy_bytes!(entropy, count) -> entropy.bytes!(count)
+
+monotonic_now! : Monotonic -> Instant
+monotonic_now!(clock) -> clock.now!()
+
+monotonic_sleep_until! : (Monotonic, Instant) -> {}
+monotonic_sleep_until!(clock, deadline) -> clock.sleep_until!(deadline)
+
+monotonic_sleep! : (Monotonic, Duration) -> {}
+monotonic_sleep!(clock, duration) -> clock.sleep!(duration)
+
+main! : Host -> []
+main!(host) -> host.exit!(0)
