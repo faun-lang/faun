@@ -60,9 +60,9 @@ cargo build --locked
 ./target/debug/faun run hello.fn
 ```
 
-The default target is native on x86-64 Linux and Apple Silicon macOS (limited
-support). For other hosts, choose `--target wasm32-wasi` or
-`--target mos6502-sim65`; `nix develop` includes their runners.
+The default target is native on x86-64 Linux and Apple Silicon macOS. For
+other hosts, choose `--target wasm32-wasi` or `--target mos6502-sim65`;
+`nix develop` includes their runners.
 
 [Language notes](notes/README.md) · [Standard library](crates/frontend/standard/README.md) ·
 [More examples](crates/frontend/examples) · [Example libraries](crates/frontend/examples/libraries) · [Helix highlighting](editors/tree-sitter-faun/README.md)
