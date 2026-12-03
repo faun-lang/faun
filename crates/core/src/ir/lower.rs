@@ -2764,13 +2764,28 @@ impl Lowering<'_> {
     ) -> Answer<Held> {
         let bindings = self.barb.bindings(body.bindings);
         let modular = modular_powers::find(self, body, locals.len());
+        // Values known outright, each built where something first reads it
+        // rather than where it is bound: a body binding six hundred records
+        // and then a list of them held every record's parts across every
+        // push. One nothing reads is never built.
+        let mut deferred: Vec<(usize, barb::ExprId)> = Vec::new();
         for (at, &binding) in bindings.iter().enumerate() {
             if modular.skips(at) {
                 locals.push(None);
                 statics.push(None);
                 continue;
             }
+            if !deferred.is_empty() {
+                let inputs = modular.at(at).map_or(Vec::new(), |inputs| inputs.to_vec());
+                self.build_read(b, (binding, &inputs), &mut deferred, locals, statics);
+            }
             let static_value = self.propagate_static(binding, statics);
+            if static_value.is_none() && self.aggregate_static(binding) {
+                deferred.push((locals.len(), binding));
+                locals.push(None);
+                statics.push(None);
+                continue;
+            }
             match self.body_expr(b, binding, modular.at(at), locals, statics) {
                 Answer::Value(value) => {
                     locals.push(Some(counted(b, value, self.facts.held(binding))));
@@ -2782,7 +2797,77 @@ impl Lowering<'_> {
             }
             statics.push(static_value);
         }
+        if !deferred.is_empty() {
+            let inputs = modular
+                .at(bindings.len())
+                .map_or(Vec::new(), |inputs| inputs.to_vec());
+            self.build_read(b, (body.tail, &inputs), &mut deferred, locals, statics);
+        }
         self.body_expr(b, body.tail, modular.at(bindings.len()), locals, statics)
+    }
+
+    /// Whether `expr` is a value known outright held as a cell or a buffer:
+    /// one worth building only where it is read. A number costs nothing to
+    /// hold where it is bound.
+    fn aggregate_static(&self, expr: barb::ExprId) -> bool {
+        let barb::Expr::Static(value) = self.barb.expr(expr) else {
+            return false;
+        };
+        let id = self.barb.constant(value).owner();
+        self.carries[id.index()].carried()
+            && !matches!(
+                self.carried(id, self.facts.held(expr)),
+                Carried::One(Class::Held(_) | Class::Natural | Class::Word)
+            )
+    }
+
+    /// Build each value known outright, of those `deferred`, that `expr`
+    /// reads, inside the arms of a match too, or that `inputs` name, where
+    /// it is bound, and no longer defer it.
+    fn build_read(
+        &self,
+        b: &mut super::Builder,
+        (expr, inputs): (barb::ExprId, &[barb::Atom]),
+        deferred: &mut Vec<(usize, barb::ExprId)>,
+        locals: &mut [Option<Held>],
+        statics: &[Option<Known>],
+    ) {
+        let mut read: Vec<usize> = inputs.iter().map(|atom| atom.0.index()).collect();
+        self.reads(expr, &mut read);
+        deferred.retain(|&(local, binding)| {
+            if !read.contains(&local) {
+                return true;
+            }
+            if let Answer::Value(value) = self.expr(b, binding, locals, statics) {
+                locals[local] = Some(counted(b, value, self.facts.held(binding)));
+            }
+            false
+        });
+    }
+
+    /// Add to `out` each local `expr` reads, inside the arms of a match too.
+    fn reads(&self, expr: barb::ExprId, out: &mut Vec<usize>) {
+        let mut read = |barb::Atom(local): barb::Atom| {
+            if !out.contains(&local.index()) {
+                out.push(local.index());
+            }
+        };
+        match self.barb.expr(expr) {
+            barb::Expr::Atom(atom) => read(atom),
+            barb::Expr::Static(_) => {}
+            barb::Expr::Con(_, args) | barb::Expr::Call(_, args) => {
+                self.barb.atoms(args).iter().for_each(|&atom| read(atom));
+            }
+            barb::Expr::Match(value, arms) => {
+                read(value);
+                for arm in self.barb.arms(arms) {
+                    let body = arm.body;
+                    for &inner in self.barb.bindings(body.bindings).iter().chain([&body.tail]) {
+                        self.reads(inner, out);
+                    }
+                }
+            }
+        }
     }
 
     fn body_expr(
@@ -3090,23 +3175,40 @@ impl Lowering<'_> {
         if let Some(sequence) = self.inline_rows(b, &elements, shape, push, recursive) {
             return sequence;
         }
-        let built: Vec<Vec<ValueId>> = elements
-            .iter()
-            .map(|fields| self.static_element(b, fields, (push, recursive)))
-            .collect();
         let len = u64::try_from(elements.len()).expect("a length fits 64 bits");
-        if let Some(known) = Self::laid_out(b, shape, &built) {
-            let start = b.constant(Class::Word, 0);
-            return [known, start, b.constant(Class::Word, len)];
+        // Only elements of numbers alone may be laid out, which the first
+        // says; their constants, built to lay them out, are left for
+        // pruning.
+        let numbers = elements.first().is_some_and(|fields| {
+            let first = self.static_element(b, fields, (push, recursive));
+            !first.is_empty()
+                && first
+                    .iter()
+                    .all(|&v| matches!(b.class(v), Class::Held(_) | Class::Natural))
+        });
+        if numbers {
+            let built: Vec<Vec<ValueId>> = elements
+                .iter()
+                .map(|fields| self.static_element(b, fields, (push, recursive)))
+                .collect();
+            if let Some(known) = Self::laid_out(b, shape, &built) {
+                let start = b.constant(Class::Word, 0);
+                return [known, start, b.constant(Class::Word, len)];
+            }
         }
+        // Each element built just before it is pushed, from the last, so
+        // what it is built from is held no longer than its push: built all
+        // first, a list of six hundred records held seven thousand values
+        // across every push.
         let mut buffer = b.buffer_empty(shape);
         let mut first = b.constant(Class::Word, 0);
-        for (len, values) in built.iter().rev().enumerate() {
+        for (len, fields) in elements.iter().rev().enumerate() {
+            let values = self.static_element(b, fields, (push, recursive));
             let len = b.constant(
                 Class::Word,
                 u64::try_from(len).expect("a length fits 64 bits"),
             );
-            [buffer, first] = b.buffer_push((buffer, first, len), shape, values);
+            [buffer, first] = b.buffer_push((buffer, first, len), shape, &values);
         }
         [buffer, first, b.constant(Class::Word, len)]
     }
