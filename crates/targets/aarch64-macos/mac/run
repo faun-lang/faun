@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Run an aarch64-macos image on the Mac `FAUN_MAC` names, as ssh knows it:
+# the image, then its arguments. Standard input goes with it, and where it
+# runs in a directory the shared tests made for files, those files go with
+# it and the ones it leaves come back. Its status is the program's.
+#
+#   FAUN_MAC=mac FAUN_AARCH64_RUNNER=$PWD/crates/targets/aarch64-macos/mac/run \
+#     cargo test --release -p faun-aarch64-macos
+set -u
+host="${FAUN_MAC:?FAUN_MAC names the Mac to run on}"
+opts=(-o ControlMaster=auto -o ControlPath=/tmp/ssh-faun-%r@%h -o ControlPersist=600 -o BatchMode=yes)
+image="$1"; shift
+id="run-$$-$RANDOM"
+remote="/tmp/faun-run/$id"
+ssh "${opts[@]}" "$host" "mkdir -p $remote/work" </dev/null || exit 255
+rsync -qa -e "ssh ${opts[*]}" "$image" "$host:$remote/program" </dev/null
+if [ -n "$(ls -A . 2>/dev/null)" ] && [[ "$PWD" == *faun-files* ]]; then
+  rsync -qa -e "ssh ${opts[*]}" ./ "$host:$remote/work/" </dev/null
+fi
+args=""
+for a in "$@"; do args="$args '${a//\'/\'\\\'\'}'"; done
+ssh "${opts[@]}" "$host" "cd $remote/work && exec ../program $args"
+status=$?
+if [[ "$PWD" == *faun-files* ]]; then
+  rsync -qa --delete -e "ssh ${opts[*]}" "$host:$remote/work/" ./ </dev/null
+fi
+ssh "${opts[@]}" "$host" "rm -rf $remote" </dev/null
+exit $status
