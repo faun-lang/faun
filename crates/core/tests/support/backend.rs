@@ -1692,6 +1692,45 @@ fn it_greets_whom_it_is_handed() {
     assert_eq!(execute_counts(&program, &counts), greeted);
 }
 
+/// The wall clock says the time of day, on a target that reads clocks: the
+/// seconds after the epoch a program prints lie between those read either
+/// side of it, give or take a few for a program run on another machine.
+#[test]
+fn the_wall_clock_says_the_time_of_day() {
+    if !TARGET.provides().contains(&"clock_now!") {
+        return;
+    }
+    let program = read(
+        "import std.host {Host}
+
+         main! : Host -> []
+         main!(host) -> (
+           now = host.wall_clock.now!()
+           told = host.println!(\"${now.unix_secs()}\")
+           host.exit!(0)
+         )",
+    )
+    .expect("a program reading the wall clock");
+    let program = TARGET
+        .prepare(&program)
+        .expect("a program this machine holds");
+    let seconds = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock after the epoch")
+            .as_secs()
+    };
+    let before = seconds();
+    let (code, printed) = execute_with_input(&program, b"");
+    let after = seconds();
+    assert_eq!(code, 0, "{printed}");
+    let read: u64 = printed.trim().parse().expect("whole seconds");
+    assert!(
+        (before - 5..=after + 5).contains(&read),
+        "{read} outside {before}..={after}"
+    );
+}
+
 /// The strings a program is handed are byte strings whatever else it holds:
 /// a list of numbers built beside them is not taken for their type.
 #[test]

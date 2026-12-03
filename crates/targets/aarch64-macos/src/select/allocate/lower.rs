@@ -38,6 +38,7 @@ const SYS_SELECT: u64 = 93;
 const SYS_KEVENT: u64 = 363;
 /// A `struct kevent` is 32 bytes, two to the fifth.
 const KEVENT_SHIFT: u8 = 5;
+const SYS_GETTIMEOFDAY: u64 = 116;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const SYS_GETENTROPY: u64 = 500;
 const PROT_READ_WRITE: u64 = 3;
@@ -1423,7 +1424,7 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::PollerWait, _) => self.poller_wait(),
             (Opcode::Exit, _) => self.kernel(SYS_EXIT),
-            (Opcode::Clock, _) => self.clock(),
+            (Opcode::Clock, _) => self.clock_named(),
             (Opcode::Sleep, _) => self.sleep(),
             (Opcode::Grow, _) => {
                 self.asm.mov_imm(Reg::x(0), 0);
@@ -1633,6 +1634,53 @@ impl<'a> Lowering<'a> {
             left: seconds,
             right: billion,
             add: rest,
+            sub: false,
+            wide: true,
+        });
+    }
+
+    /// The clock x0 names, in x0, in nanoseconds: 0 is the wall clock,
+    /// nanoseconds after the Unix epoch, and any other the monotonic one.
+    fn clock_named(&mut self) {
+        let monotonic = self.asm.label();
+        let done = self.asm.label();
+        self.asm.compare_imm(Reg::x(0), 0, true);
+        self.asm.jump_if(Cond::Ne, monotonic);
+        self.wall_clock();
+        self.asm.jump(done);
+        self.asm.bind(monotonic);
+        self.clock();
+        self.asm.bind(done);
+    }
+
+    /// The wall clock in x0, in nanoseconds after the Unix epoch:
+    /// `gettimeofday` writing a `timeval` on the stack, its seconds and
+    /// microseconds, which is all the precision Darwin's realtime clock
+    /// has. Writes x1 to x2.
+    fn wall_clock(&mut self) {
+        self.asm.add_imm(Reg::SP, Reg::SP, -16, true);
+        self.asm.mov(Reg::x(0), Reg::SP);
+        self.asm.mov_imm(Reg::x(1), 0);
+        self.asm.mov_imm(Reg::x(2), 0);
+        self.kernel(SYS_GETTIMEOFDAY);
+        self.asm.load(MemWidth::B64, Reg::x(0), Reg::SP, 0);
+        self.asm.load(MemWidth::B32, Reg::x(1), Reg::SP, 8);
+        self.asm.add_imm(Reg::SP, Reg::SP, 16, true);
+        self.asm.mov_imm(Reg::x(2), NANOS_PER_SECOND);
+        self.asm.push(Inst::MulAdd {
+            dst: Reg::x(0),
+            left: Reg::x(0),
+            right: Reg::x(2),
+            add: Reg::ZR,
+            sub: false,
+            wide: true,
+        });
+        self.asm.mov_imm(Reg::x(2), 1000);
+        self.asm.push(Inst::MulAdd {
+            dst: Reg::x(0),
+            left: Reg::x(1),
+            right: Reg::x(2),
+            add: Reg::x(0),
             sub: false,
             wide: true,
         });
