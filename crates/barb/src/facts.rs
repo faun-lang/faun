@@ -293,6 +293,15 @@ impl Facts {
             .copied()
             .unwrap_or(Bounds::ANY)
     }
+    /// Whether the walk found anything calling `id`. One it found nothing
+    /// calling is never called as the program runs, though a definition it
+    /// found never reached may still name it; what it takes is then said to
+    /// be anything, since nothing bounds it.
+    #[must_use]
+    pub fn called(&self, id: FnId) -> bool {
+        self.ranges.called.get(id.index()).copied().unwrap_or(true)
+    }
+
     #[must_use]
     pub fn takes(&self, id: FnId) -> &[Bounds] {
         self.ranges.takes.get(id.index()).map_or(&[], Vec::as_slice)

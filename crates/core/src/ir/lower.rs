@@ -304,6 +304,10 @@ enum Callee<'a> {
     /// calls where it is handed more steps than a list could hold elements.
     /// The routine it calls leaves as one allocation too large does.
     TooLong(FunctionId),
+    /// A routine nothing calls as the program runs, though code it never
+    /// reaches names it: a call that does not come back, to the function
+    /// it is, which stops the program, were it ever made.
+    NeverCalled(FunctionId),
     /// A number handed on as a list's length: itself, where it is no more
     /// than the longest list a target holds, and running out of room, with
     /// the routine `TooLong` calls, where it is. Itself alone where the
@@ -447,6 +451,7 @@ fn declare<'a>(
     let (program, facts) = (demand.program, demand.facts);
     let mut callees = Vec::with_capacity(program.functions().len());
     let mut too_long = None;
+    let mut never = None;
     let written = written_where_called(demand, entry);
     for (id, reached) in program.function_ids().zip(&demand.reached) {
         if id == entry {
@@ -522,6 +527,15 @@ fn declare<'a>(
                 let Some(wanted) = routines.get(outside) else {
                     return Err(format!("nothing answers for `{name}`"));
                 };
+                // A routine the walk found nothing calling is named only
+                // where the program never goes, so nothing bounds what it
+                // would be handed, and nothing need: a call to it is never
+                // made, and stands as one that does not come back.
+                if !facts.called(id) {
+                    let fail = *never.get_or_insert_with(|| never_called(machine));
+                    callees.push(Callee::NeverCalled(fail));
+                    continue;
+                }
                 let handed = demand.handed(id, wanted)?;
                 provided(wanted, &handed, &returns).map_err(|error| {
                     let culprits = unbounded_callers(program, facts, id);
@@ -587,6 +601,18 @@ fn out_of_room(machine: &mut Program) -> FunctionId {
     let fail = machine.declare_never("seq.too_long", &[]);
     machine.define(fail, |b, _| {
         let status = b.constant(Class::Word, 2);
+        b.call(exit, &[status]);
+    });
+    fail
+}
+
+/// What a call never made calls in its place: the program stopped, with
+/// the status a broken invariant has, were it ever reached.
+fn never_called(machine: &mut Program) -> FunctionId {
+    let exit = machine.external("exit!", &[Class::Word], super::Returns::Never);
+    let fail = machine.declare_never("never.called", &[]);
+    machine.define(fail, |b, _| {
+        let status = b.constant(Class::Word, 70);
         b.call(exit, &[status]);
     });
     fail
@@ -3389,7 +3415,7 @@ impl Lowering<'_> {
                     b.convert(class, number)
                 }));
             }
-            &Callee::TooLong(fail) => {
+            &(Callee::TooLong(fail) | Callee::NeverCalled(fail)) => {
                 b.call(fail, &[]);
                 return Answer::Never;
             }
