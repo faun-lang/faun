@@ -124,7 +124,8 @@ const ECHO_MANY: &str =
            closed = stream.close!()
            Running(poller)
          )
-         step!(Fired(poller, Timer(_))) -> Running(poller)";
+         step!(Fired(poller, Timer(_))) -> Running(poller)
+         step!(Fired(poller, Interrupted(_, _))) -> Running(poller)";
 
 /// A timer of 30 ms on a poller, timed by the monotonic clock, then the
 /// poller asked again, which has nothing left.
@@ -192,7 +193,8 @@ const TIMER: &str = "import std.host {Monotonic, Poller, Source.*, Event.*, Inst
            a = stream.close!()
            {}
          )
-         dropped!(Timer(_)) -> {}";
+         dropped!(Timer(_)) -> {}
+         dropped!(Interrupted(_, _)) -> {}";
 
 /// A port nothing listens on now.
 fn free_port() -> u16 {
@@ -410,4 +412,49 @@ fn a_timer_fires_on_time_and_then_the_poller_is_empty() {
     let program = built(&package);
     let status = Command::new(&program).status().unwrap();
     assert_eq!(status.code(), Some(0));
+}
+
+/// Ctrl-C stops the site cleanly: a connection it holds open is closed,
+/// and it says what it served and finishes with status nought, rather than
+/// being stopped there and then.
+#[test]
+fn ctrl_c_stops_the_site_cleanly() {
+    let built = support::Built::new("http", &["site"]);
+    let port = free_port();
+    let directory = support::library("http").join("examples/site");
+    let child = Command::new(built.0.join("site"))
+        .arg(port.to_string())
+        .current_dir(&directory)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the site listens"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut kept = connect(port);
+    for _ in 0..2 {
+        kept.write_all(b"GET /hello/ada HTTP/1.1\r\nHost: test\r\n\r\n")
+            .unwrap();
+        assert_eq!(response(&mut kept).0, "HTTP/1.1 200 OK");
+    }
+    let interrupted = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    let mut nothing = [0; 8];
+    assert_eq!(
+        kept.read(&mut nothing).unwrap(),
+        0,
+        "its connection is closed"
+    );
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("stopped after 2 requests"), "{said}");
 }

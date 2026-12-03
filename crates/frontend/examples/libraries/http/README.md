@@ -18,7 +18,8 @@ import std.host {Host, Ip}
 
 main! : Host -> []
 main!(host) -> (
-  status = serve!(host, {ip: Ip.loopback, port: 8080}, 0, route)
+  (seen, status) = serve!(host, {ip: Ip.loopback, port: 8080}, 0, route)
+  told = host.println!("stopped after ${seen} requests")
   host.exit!(status)
 )
 

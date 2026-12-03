@@ -1,10 +1,14 @@
 # What a host with sockets answers for: listening, connections and the
-# poller, each method's and each source's and event's type spelled out.
+# poller, and hearing the program asked to stop, each method's and each
+# source's and event's type spelled out.
 
-import std.host {Host, Listen, TcpListener, TcpStream, Poller, Source.*, Event.*, Address, Chunk, BindError, AcceptError, ReceiveError, SendError, PollError, CloseError}
+import std.host {Host, Listen, Signals, TcpListener, TcpStream, Poller, Source.*, Event.*, Address, Chunk, BindError, AcceptError, ReceiveError, SendError, PollError, CloseError}
 
 host_listen : Host -> Listen
 host_listen(host) -> host.listen
+
+host_signals : Host -> Signals
+host_signals(host) -> host.signals
 
 host_open_poller! : Host -> Result(Poller(c), PollError)
 host_open_poller!(host) -> host.open_poller!()
@@ -40,12 +44,13 @@ poller_close! : Poller(c) -> Result({}, CloseError)
 poller_close!(poller) -> poller.close!()
 
 # Every source, and every event, as a program makes and takes them apart.
-sources : (TcpListener, TcpStream, TcpStream, c) -> List(Source(c))
-sources(listener, receiving, sending, payload) -> [
+sources : (TcpListener, (TcpStream, TcpStream), Signals, c) -> List(Source(c))
+sources(listener, (receiving, sending), signals, payload) -> [
   Accept(listener, payload),
   Receive(receiving, 4096, Duration.of_secs(5), payload),
   Send(sending, [1, 2, 3], Duration.of_secs(5), payload),
   After(Duration.of_millis(10), payload),
+  Interrupt(signals, payload),
 ]
 
 payload : Event(c) -> c
@@ -53,6 +58,7 @@ payload(Accepted(_, _, c)) -> c
 payload(Received(_, _, c)) -> c
 payload(Sent(_, _, c)) -> c
 payload(Timer(c)) -> c
+payload(Interrupted(_, c)) -> c
 
 main! : Host -> []
 main!(host) -> host.exit!(0)

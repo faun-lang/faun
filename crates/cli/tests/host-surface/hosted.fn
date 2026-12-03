@@ -1,7 +1,8 @@
 # What a host with an operating system answers for beyond the streams: the
-# generator and the monotonic clock, each method's type spelled out.
+# generator, the monotonic clock and the wall clock, each method's type
+# spelled out.
 
-import std.host {Host, Entropy, Monotonic, Instant, EntropyError}
+import std.host {Host, Entropy, Monotonic, Instant, WallClock, EntropyError}
 
 host_entropy : Host -> Entropy
 host_entropy(host) -> host.entropy
@@ -20,6 +21,12 @@ monotonic_sleep_until!(clock, deadline) -> clock.sleep_until!(deadline)
 
 monotonic_sleep! : (Monotonic, Duration) -> {}
 monotonic_sleep!(clock, duration) -> clock.sleep!(duration)
+
+host_wall_clock : Host -> WallClock
+host_wall_clock(host) -> host.wall_clock
+
+wall_clock_now! : WallClock -> Timestamp
+wall_clock_now!(clock) -> clock.now!()
 
 main! : Host -> []
 main!(host) -> host.exit!(0)

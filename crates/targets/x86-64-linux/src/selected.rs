@@ -2645,6 +2645,8 @@ fn syscall_number(name: &str) -> Option<u64> {
         "socket_close!" | "listener_close!" | "poller_close!" => 3,
         "epoll_ctl!" => 233,
         "socket_accept!" => 288,
+        "rt_sigprocmask!" => 14,
+        "signalfd4!" => 289,
         "poller_open!" => 291,
         _ => return None,
     })

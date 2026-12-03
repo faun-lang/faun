@@ -21,7 +21,10 @@ main!(host) -> (
 
 # Serve on `port`, or say why there is no such port.
 started! : (Host, Result(U16, [Malformed, TooBig])) -> U8
-started!(host, Ok(port)) -> serve!(host, {ip: Ip.loopback, port}, {}, hello)
+started!(host, Ok(port)) -> (
+  (_, status) = serve!(host, {ip: Ip.loopback, port}, {}, hello)
+  status
+)
 started!(host, Err(_)) -> (
   told = host.stderr.write_all!("a port is a number below 65536\n".to_utf8())
   2

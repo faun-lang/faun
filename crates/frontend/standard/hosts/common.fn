@@ -6,7 +6,7 @@
 
 import bounds {Printable}
 
-export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, polling, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, Watch.*, polling, watching, watch_handle, asked, readable, writable, registered, enrolled, pend, unpend, spent, fresh, reported, timed, busy_fds, poller_step, poller_due, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 
 # What a stream or a file moves.
 Bytes = List(U8)
@@ -313,19 +313,25 @@ Holding(c) : [Idle, Busy(Pending(c))]
 # once, those past their deadline handed back as timed out, and `soonest`
 # found again from the rest. Timers, fewer and wanting to be on time, are
 # kept in deadline order.
-Polling(c) = {slots: List(Slot(c)), busy: Nat, timers: SortedMap((U64, Nat), c), ready: List(Nat), expired: List((Nat, U64)), counter: Nat, soonest: U64}
+Polling(c) = {slots: List(Slot(c)), busy: Nat, timers: SortedMap((U64, Nat), c), ready: List(Nat), expired: List((Nat, U64)), counter: Nat, soonest: U64, interrupt: Watch(c)}
+
+# Whether a poller waits for the program to be asked to stop, by Ctrl-C or
+# by whatever runs it: not; for that, by the host's own number for how it
+# watches, and with what to hand back; or asked, still to be handed back.
+Watch(c) : [Unwatched, Watching(Nat, c), Asked(Nat, c)]
 
 # What a poller is to do next: the operation of a descriptor ready for it;
 # an operation past its deadline, to hand back as timed out, each by its
 # descriptor, which a kernel numbers below 2^32; a timer due, to hand back;
 # ask the kernel which descriptors are ready, waiting so many milliseconds
 # at most; nothing, as nothing is left to wait on; or find what time it
-# is, and ask `poller_due`.
-Step(c) : [Perform(Polling(c), U32, Pending(c)), Expire(Polling(c), U32, Pending(c)), Fire(Polling(c), c), Wait(Polling(c), Nat), Idle(Polling(c)), Timed(Polling(c))]
+# is, and ask `poller_due`; or hand back that the program was asked to
+# stop, by the host's number for how it watched.
+Step(c) : [Perform(Polling(c), U32, Pending(c)), Expire(Polling(c), U32, Pending(c)), Fire(Polling(c), c), Wait(Polling(c), Nat), Idle(Polling(c)), Timed(Polling(c)), Signal(Polling(c), Nat, c)]
 
 # A poller waiting on nothing.
 polling : Polling(c)
-polling = {slots: [], busy: 0, timers: SortedMap.empty, ready: [], expired: [], counter: 0, soonest: forever}
+polling = {slots: [], busy: 0, timers: SortedMap.empty, ready: [], expired: [], counter: 0, soonest: forever, interrupt: Unwatched}
 
 # What a slot says of a descriptor: readable, writable.
 readable : Nat
@@ -367,7 +373,7 @@ placed(slots, fd, entry) -> slots.concat(List.repeat(Vacant, fd - slots.len())).
 # handed in, so its slots are held once and `fd`'s is written where it
 # lies, rather than the slots copied.
 slotted : (Polling(c), Nat, Slot(c)) -> Polling(c)
-slotted({slots, busy, timers, ready, expired, counter, soonest}, fd, entry) -> {slots: placed(slots, fd, entry), busy, timers, ready, expired, counter, soonest}
+slotted({slots, busy, timers, ready, expired, counter, soonest, interrupt}, fd, entry) -> {slots: placed(slots, fd, entry), busy, timers, ready, expired, counter, soonest, interrupt}
 
 readiness_in : Slot(c) -> Nat
 readiness_in(Known(ready, _)) -> ready
@@ -393,7 +399,7 @@ enrolled(state, fd) -> slotted(state, fd, Known(readable + writable, Idle))
 # never where that is nought, and done next where `fd` is already ready the
 # way it waits.
 pend : (Polling(c), Nat, Pending(c), U64) -> Polling(c)
-pend({slots, busy, timers, ready, expired, counter, soonest}, fd, pending, deadline) -> (
+pend({slots, busy, timers, ready, expired, counter, soonest, interrupt}, fd, pending, deadline) -> (
   was = slots.get(fd).ok_or(Vacant)
   readiness = readiness_in(was)
   {
@@ -404,13 +410,14 @@ pend({slots, busy, timers, ready, expired, counter, soonest}, fd, pending, deadl
     expired,
     counter,
     soonest: (deadline == U64.zero).select(soonest, soonest.min(deadline)),
+    interrupt,
   }
 )
 
 # `state` no longer waiting on `fd`, taking it as no longer ready the ways
 # `spent` says, where that is not nought, until the kernel says it is.
 unpend : (Polling(c), Nat, Nat) -> Polling(c)
-unpend({slots, busy, timers, ready, expired, counter, soonest}, fd, spent) -> (
+unpend({slots, busy, timers, ready, expired, counter, soonest, interrupt}, fd, spent) -> (
   was = slots.get(fd).ok_or(Vacant)
   held = readiness_in(was)
   {
@@ -421,6 +428,7 @@ unpend({slots, busy, timers, ready, expired, counter, soonest}, fd, spent) -> (
     expired,
     counter,
     soonest,
+    interrupt,
   }
 )
 
@@ -455,26 +463,26 @@ marked(state, _, _, Vacant) -> state
 
 # `state` with a timer for `payload` at `deadline`, numbered next.
 timed : (Polling(c), U64, c) -> Polling(c)
-timed({slots, busy, timers, ready, expired, counter, soonest}, deadline, payload) -> {slots, busy, timers: timers.insert((deadline, timer_keys + counter), payload), ready, expired, counter: counter + 1, soonest}
+timed({slots, busy, timers, ready, expired, counter, soonest, interrupt}, deadline, payload) -> {slots, busy, timers: timers.insert((deadline, timer_keys + counter), payload), ready, expired, counter: counter + 1, soonest, interrupt}
 
 # `state` with `ready` still to be done.
 readied : (Polling(c), List(Nat)) -> Polling(c)
-readied({slots, busy, timers, expired, counter, soonest, *}, ready) -> {slots, busy, timers, ready, expired, counter, soonest}
+readied({slots, busy, timers, expired, counter, soonest, interrupt, *}, ready) -> {slots, busy, timers, ready, expired, counter, soonest, interrupt}
 
 # `state` with `expired` still to be handed back.
 expiring : (Polling(c), List((Nat, U64))) -> Polling(c)
-expiring({slots, busy, timers, ready, counter, soonest, *}, expired) -> {slots, busy, timers, ready, expired, counter, soonest}
+expiring({slots, busy, timers, ready, counter, soonest, interrupt, *}, expired) -> {slots, busy, timers, ready, expired, counter, soonest, interrupt}
 
 # `state` without the timer `key` at `deadline`, which has fired.
 untimed : (Polling(c), Nat, U64) -> Polling(c)
-untimed({slots, busy, timers, ready, expired, counter, soonest}, key, deadline) -> {slots, busy, timers: timers.remove((deadline, key)), ready, expired, counter, soonest}
+untimed({slots, busy, timers, ready, expired, counter, soonest, interrupt}, key, deadline) -> {slots, busy, timers: timers.remove((deadline, key)), ready, expired, counter, soonest, interrupt}
 
 # Every operation past its deadline at `now`, to be handed back, and the
 # soonest deadline of the rest.
 swept : (Polling(c), U64) -> Polling(c)
 swept(state, now) -> (
   (_, expired, soonest) = state.slots.fold((0, [], forever), |(fd, found, least), entry| sweep(fd, found, least, deadline_of(entry), now))
-  {slots: state.slots, busy: state.busy, timers: state.timers, ready: state.ready, expired, counter: state.counter, soonest}
+  {slots: state.slots, busy: state.busy, timers: state.timers, ready: state.ready, expired, counter: state.counter, soonest, interrupt: state.interrupt}
 )
 
 sweep : (Nat, List((Nat, U64)), U64, U64, U64) -> (Nat, List((Nat, U64)), U64)
@@ -488,6 +496,27 @@ deadline_of : Slot(c) -> U64
 deadline_of(Known(_, Busy(Receiving(_, deadline, _)))) -> deadline
 deadline_of(Known(_, Busy(Sending(_, deadline, _)))) -> deadline
 deadline_of(_) -> U64.zero
+
+# `state` with how it watches for the program to be asked to stop.
+interrupting : (Polling(c), Watch(c)) -> Polling(c)
+interrupting({slots, busy, timers, ready, expired, counter, soonest, *}, interrupt) -> {slots, busy, timers, ready, expired, counter, soonest, interrupt}
+
+# `state` waiting for the program to be asked to stop, watched by the
+# host's `handle`, to hand back `payload`.
+watching : (Polling(c), Nat, c) -> Polling(c)
+watching(state, handle, payload) -> interrupting(state, Watching(handle, payload))
+
+# The host's number for how `state` watches for a stop, where it does.
+watch_handle : Polling(c) -> Result(Nat, [Unwatched])
+watch_handle({interrupt: Watching(handle, _), *}) -> Ok(handle)
+watch_handle({interrupt: Asked(handle, _), *}) -> Ok(handle)
+watch_handle(_) -> Err(Unwatched)
+
+# `state` once the kernel said the program was asked to stop: handed back
+# next, where it was waited for.
+asked : Polling(c) -> Polling(c)
+asked(state is {interrupt: Watching(handle, payload), *}) -> interrupting(state, Asked(handle, payload))
+asked(state) -> state
 
 # The descriptors holding an operation, which are in the poller's custody.
 busy_fds : Polling(c) -> List(Nat)
@@ -503,9 +532,10 @@ busy_from([_, *rest], fd, found) -> busy_from(rest, fd + 1, found)
 # since, or another with another deadline waits in its place; nothing, with
 # nothing left; or, with none of those, what the time says.
 poller_step : Polling(c) -> Step(c)
+poller_step(state is {interrupt: Asked(handle, payload), *}) -> Signal(interrupting(state, Unwatched), handle, payload)
 poller_step(state is {ready: [fd, *rest], *}) -> ready_step(readied(state, rest), fd, pending_in(slot(state, fd)))
 poller_step(state is {expired: [(fd, deadline), *rest], *}) -> expired_step(expiring(state, rest), (fd, deadline), pending_in(slot(state, fd)))
-poller_step(state) if state.busy == 0 & state.timers.is_empty() -> Idle(state)
+poller_step(state) if state.busy == 0 & state.timers.is_empty() & watch_handle(state).is_err() -> Idle(state)
 poller_step(state) -> Timed(state)
 
 ready_step : (Polling(c), Nat, Result(Pending(c), [Missing])) -> Step(c)
@@ -550,6 +580,7 @@ step_said(Fire(_, payload)) -> "fire ${payload}"
 step_said(Wait(_, timeout)) -> "wait ${timeout}"
 step_said(Idle(_)) -> "idle"
 step_said(Timed(_)) -> "timed"
+step_said(Signal(_, handle, payload)) -> "signal ${handle} ${payload}"
 
 # Descriptor 5 registered, and the kernel's word on it since spent: a
 # receive on it waits for the kernel to say it is readable.
@@ -584,4 +615,9 @@ expect step_said(poller_due(untimely, U64.of_nat(1500000))) == "wait 1"
 expect step_said(poller_due(untimely, U64.of_nat(2000000))) == "expire 5"
 expect step_said(poller_due(unpend(untimely, 5, 0), U64.of_nat(2000000))) == "idle"
 expect busy_fds(untimely) == [5]
+# Waiting only for a stop is waiting; once asked, the stop is handed back
+# first, and nothing is left.
+expect step_said(poller_step(watching(polling, 9, "stop"))) == "timed"
+expect step_said(poller_step(asked(watching(untimely, 9, "stop")))) == "signal 9 stop"
+expect step_said(poller_step(asked(polling))) == "idle"
 expect registered(fresh(untimely, 5), 5) == False

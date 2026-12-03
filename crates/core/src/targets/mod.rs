@@ -135,6 +135,12 @@ pub const LINUX: &[&str] = &[
     "sendto!",
     "epoll_ctl!",
     "epoll_wait!",
+    "signal_mask!",
+    "signal_fd!",
+    "signal_action!",
+    "rt_sigprocmask!",
+    "signalfd4!",
+    "sigaction!",
 ];
 
 /// A machine, and everything below the IR that reaching it takes.

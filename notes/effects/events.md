@@ -2,7 +2,8 @@
 
 **Status: the linear poller below is built on x86-64 Linux and Apple Silicon
 macOS**, as `host.open_poller!()` with `Accept`, `Receive` and `Send` (each
-with a deadline) and `After`, completion-shaped as proposed here. Its
+with a deadline), `After`, and `Interrupt`, completion-shaped as proposed
+here. Its
 custody is Faun code: what any host's poller holds and decides is in
 `hosts/common.fn`, as values and a pure step saying what to do next: a
 slot for each descriptor, by its number, holding what the kernel last said
@@ -19,7 +20,16 @@ wait: an operation is done at once where its descriptor was last said to be
 ready, and waits only once doing it would wait or a read or a write moved
 less than it asked, after which the kernel reports the next change. A
 request to a server so costs one read and one send, and nothing to change
-what the kernel waits for. A listener or connection goes into custody through a
+what the kernel waits for. `Interrupt(host.signals, c)` hands back `Interrupted` once Ctrl-C,
+`SIGINT`, or whatever runs the program, `SIGTERM`, asks it to stop, rather
+than the program being stopped there and then: on Linux the two are held
+back from what they would do and read from a `signalfd` the poller
+registers, marked apart from any connection; on macOS they are ignored, and
+kqueue's `EVFILT_SIGNAL` still reports them. Like every source it is
+waited on once: once handed back, the two stop the program again, so a
+second Ctrl-C while it shuts down stops it there and then. `Signals` is a
+capability of its own, since to keep a program from stopping is authority
+over it. A listener or connection goes into custody through a
 routine that uses it up and does nothing outside, and its event makes it
 again. A program's loop is one function calling itself last, which runs in
 constant stack; the entry profile (`init!`, `handle!`) is not built. The
