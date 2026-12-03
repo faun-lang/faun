@@ -6,6 +6,8 @@
 //! Moves remain symbolic: stack-to-stack expansion and its scratch register
 //! are declared here but chosen by the later allocated lowering.
 
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 use super::{FrameSlot, Register};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +33,14 @@ impl<R: Register> Copy<R> {
             source: CopySource::Place(source),
             destination,
         }
+    }
+
+    /// A number for it, telling every copy apart, to find one already
+    /// asked for without looking through the rest.
+    #[must_use]
+    pub fn key(self) -> (u64, u64) {
+        let CopySource::Place(source) = self.source;
+        (key(source), key(self.destination))
     }
 
     /// Whether it copies from memory to memory, through a register: a
@@ -150,19 +160,74 @@ struct Pending<R> {
 /// may pass `None`; a cycle then reports [`PlanError::TemporaryRequired`].
 /// Inputs are borrowed and no state changes on failure.
 ///
+/// Each copy waits until nothing pending still reads its destination; of
+/// those ready, the first given goes first, and a cycle is broken at the
+/// first copy still pending. How many pending copies read each place is
+/// counted, and which copies write each place and read it is indexed, so a
+/// plan takes time near the number of copies however many there are: an
+/// instruction reading thousands of values, as a list literal of records
+/// does, plans in a moment.
+///
 /// # Errors
 ///
 /// Where two copies write one place, or a cycle needs a temporary that is
 /// missing or already in use.
-#[expect(
-    clippy::too_many_lines,
-    reason = "cycle breaking and ready-move ordering are one small planning algorithm"
-)]
 pub fn plan<R: Register>(
     copies: &[Copy<R>],
     temporary: Option<Place<R>>,
 ) -> Result<MovePlan<R>, PlanError<R>> {
     validate(copies)?;
+    if copies.len() <= SMALL {
+        return plan_small(copies, temporary);
+    }
+    let mut planning = Planning::of(copies)?;
+    let mut checked_temporary = false;
+    while let Some(&first) = planning.left.first() {
+        if let Some(at) = planning.ready.pop_first() {
+            planning.go(at);
+            continue;
+        }
+        // Every remaining destination is still needed as a source. Save one
+        // before overwriting it and redirect all readers to the saved value.
+        let temporary = temporary.ok_or(PlanError::TemporaryRequired)?;
+        if !checked_temporary {
+            if copies.iter().any(|copy| {
+                copy.destination == temporary || copy.source == CopySource::Place(temporary)
+            }) {
+                return Err(PlanError::TemporaryInUse(temporary));
+            }
+            checked_temporary = true;
+        }
+        planning.save(first, temporary);
+    }
+
+    let mut cost = TransitionCost::default();
+    for movement in &planning.moves {
+        cost = cost
+            .add(movement.requirements())
+            .ok_or(PlanError::CostOverflow)?;
+    }
+    Ok(MovePlan {
+        moves: planning.moves,
+        cost,
+    })
+}
+
+/// How many copies are planned by looking through the rest for each, which
+/// for the few an instruction or an edge mostly asks for is quicker than
+/// counting and indexing them: the same plan either way.
+const SMALL: usize = 16;
+
+/// [`plan`] by looking through the copies still pending for each one ready,
+/// for a few copies.
+#[expect(
+    clippy::too_many_lines,
+    reason = "cycle breaking and ready-move ordering are one small planning algorithm"
+)]
+fn plan_small<R: Register>(
+    copies: &[Copy<R>],
+    temporary: Option<Place<R>>,
+) -> Result<MovePlan<R>, PlanError<R>> {
     let mut pending = Vec::with_capacity(copies.len());
     for (at, copy) in copies.iter().copied().enumerate() {
         if copy.source == CopySource::Place(copy.destination) {
@@ -221,6 +286,111 @@ pub fn plan<R: Register>(
     Ok(MovePlan { moves, cost })
 }
 
+/// A plan as it is made: the copies still to go, by where they were
+/// given, how many of them read each place, which read it and which
+/// writes it, and the moves so far.
+struct Planning<R> {
+    pending: Vec<Pending<R>>,
+    readers: HashMap<u64, usize>,
+    reading: HashMap<u64, Vec<usize>>,
+    writer: HashMap<u64, usize>,
+    ready: BTreeSet<usize>,
+    left: BTreeSet<usize>,
+    moves: Vec<Move<R>>,
+}
+
+impl<R: Register> Planning<R> {
+    fn of(copies: &[Copy<R>]) -> Result<Self, PlanError<R>> {
+        let mut pending: Vec<Pending<R>> = Vec::with_capacity(copies.len());
+        for (at, copy) in copies.iter().copied().enumerate() {
+            if copy.source == CopySource::Place(copy.destination) {
+                continue;
+            }
+            pending.push(Pending {
+                source: copy.source,
+                destination: copy.destination,
+                origin: CopyId(u32::try_from(at).map_err(|_| PlanError::TooManyCopies)?),
+            });
+        }
+        let mut readers: HashMap<u64, usize> = HashMap::new();
+        let mut reading: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut writer: HashMap<u64, usize> = HashMap::new();
+        for (at, copy) in pending.iter().enumerate() {
+            let CopySource::Place(source) = copy.source;
+            *readers.entry(key(source)).or_insert(0) += 1;
+            reading.entry(key(source)).or_default().push(at);
+            writer.insert(key(copy.destination), at);
+        }
+        let ready = (0..pending.len())
+            .filter(|&at| {
+                readers
+                    .get(&key(pending[at].destination))
+                    .copied()
+                    .unwrap_or(0)
+                    == 0
+            })
+            .collect();
+        let left = (0..pending.len()).collect();
+        let moves = Vec::with_capacity(pending.len().saturating_add(1));
+        Ok(Self {
+            pending,
+            readers,
+            reading,
+            writer,
+            ready,
+            left,
+            moves,
+        })
+    }
+
+    /// Make the copy at `at`: its source is read by one copy fewer, and
+    /// where none is left, the copy writing it may go.
+    fn go(&mut self, at: usize) {
+        self.left.remove(&at);
+        let copy = self.pending[at];
+        self.moves.push(Move {
+            source: copy.source,
+            destination: copy.destination,
+            origin: Some(copy.origin),
+        });
+        let CopySource::Place(source) = copy.source;
+        let count = self.readers.entry(key(source)).or_insert(1);
+        *count -= 1;
+        if *count == 0
+            && let Some(&waiting) = self.writer.get(&key(source))
+            && self.left.contains(&waiting)
+        {
+            self.ready.insert(waiting);
+        }
+    }
+
+    /// Break a cycle at the copy at `first`: what it overwrites is saved
+    /// in `temporary` and read from there, and the copy may go.
+    fn save(&mut self, first: usize, temporary: Place<R>) {
+        let saved = self.pending[first].destination;
+        self.moves.push(Move {
+            source: CopySource::Place(saved),
+            destination: temporary,
+            origin: None,
+        });
+        let redirected = self.reading.remove(&key(saved)).unwrap_or_default();
+        let mut redirections = 0;
+        for &at in &redirected {
+            if self.left.contains(&at) && self.pending[at].source == CopySource::Place(saved) {
+                self.pending[at].source = CopySource::Place(temporary);
+                redirections += 1;
+            }
+        }
+        *self.readers.entry(key(temporary)).or_insert(0) += redirections;
+        self.reading
+            .entry(key(temporary))
+            .or_default()
+            .extend(redirected);
+        self.readers.insert(key(saved), 0);
+        self.ready.insert(first);
+    }
+}
+
 /// Where a cycle among `copies` is broken: `register`, the one copies
 /// between memory pass through, where none of those needs it, and
 /// otherwise slot nought.
@@ -231,15 +401,51 @@ pub fn temporary<R: Register>(copies: &[Copy<R>], register: Option<R>) -> Place<
     }
 }
 
+/// Copies told apart as they are asked for: looked for among the few asked
+/// for so far, and by number once there are many.
+#[derive(Debug, Default)]
+pub struct Distinct {
+    numbered: Option<HashSet<(u64, u64)>>,
+}
+
+impl Distinct {
+    /// Whether `copy` is not among `copies`, which it is to join.
+    pub fn new_copy<R: Register>(&mut self, copies: &[Copy<R>], copy: Copy<R>) -> bool {
+        if self.numbered.is_none() && copies.len() < SMALL {
+            return !copies.contains(&copy);
+        }
+        self.numbered
+            .get_or_insert_with(|| copies.iter().map(|earlier| earlier.key()).collect())
+            .insert(copy.key())
+    }
+}
+
+/// A number for `place`, telling every register and slot apart.
+fn key<R: Register>(place: Place<R>) -> u64 {
+    match place {
+        Place::Register(reg) => u64::from(reg.number()),
+        Place::Frame(slot) => (1 << 32) | u64::from(slot.number()),
+    }
+}
+
 fn validate<R: Register>(copies: &[Copy<R>]) -> Result<(), PlanError<R>> {
     if copies.len() > usize::try_from(u32::MAX).expect("u32 fits usize") {
         return Err(PlanError::TooManyCopies);
     }
-    for (at, copy) in copies.iter().enumerate() {
-        if copies[..at]
-            .iter()
-            .any(|earlier| earlier.destination == copy.destination)
-        {
+    if copies.len() <= SMALL {
+        for (at, copy) in copies.iter().enumerate() {
+            if copies[..at]
+                .iter()
+                .any(|earlier| earlier.destination == copy.destination)
+            {
+                return Err(PlanError::DuplicateDestination(copy.destination));
+            }
+        }
+        return Ok(());
+    }
+    let mut written = HashSet::with_capacity(copies.len());
+    for copy in copies {
+        if !written.insert(key(copy.destination)) {
             return Err(PlanError::DuplicateDestination(copy.destination));
         }
     }
@@ -395,5 +601,32 @@ mod tests {
         let cycle = [Copy::between(RAX, RCX), Copy::between(RCX, RAX)];
         assert_eq!(plan(&cycle, None), Err(PlanError::TemporaryRequired));
         assert_eq!(plan(&cycle, Some(RAX)), Err(PlanError::TemporaryInUse(RAX)));
+    }
+
+    /// Copies among frame slots: each `(from, to)` a copy from slot `from`
+    /// to slot `to`.
+    fn among_slots(pairs: &[(u32, u32)]) -> Vec<Copy<Reg>> {
+        pairs
+            .iter()
+            .map(|&(from, to)| Copy::between(frame(from), frame(to)))
+            .collect()
+    }
+
+    /// Many copies are planned by counting and indexing them, and the plan
+    /// is the one looking through the rest for each makes: the first ready
+    /// copy first, and a cycle broken at the first still pending. Here a
+    /// rotation of a hundred slots, a chain of a hundred, and a swap.
+    #[test]
+    fn many_copies_plan_as_few_do() {
+        let mut pairs: Vec<(u32, u32)> = (1..=100).map(|at| (at, at % 100 + 1)).collect();
+        pairs.extend((201..300).map(|at| (at, at + 1)));
+        pairs.extend([(400, 401), (401, 400)]);
+        let copies = among_slots(&pairs);
+        assert!(copies.len() > SMALL);
+        let temporary = Some(RAX);
+        let indexed = plan(&copies, temporary).unwrap();
+        let looked = plan_small(&copies, temporary).unwrap();
+        assert_eq!(indexed, looked);
+        assert_eq!(indexed.moves().len(), copies.len() + 2);
     }
 }

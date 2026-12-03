@@ -2169,11 +2169,12 @@ impl<'a, R: Register> Allocator<'a, R> {
         assigned: &[Location<R>],
     ) -> Result<(), String> {
         let mut copies = Vec::new();
+        let mut asked = parallel_copy::Distinct::default();
         for ((&value, &source), &destination) in operands.iter().zip(before).zip(assigned) {
             let source = source
                 .ok_or_else(|| format!("operand v{} has no incoming location", value.index()))?;
             let copy = ParallelCopy::between(place(source), place(destination));
-            if !copies.contains(&copy) {
+            if asked.new_copy(&copies, copy) {
                 copies.push(copy);
             }
         }
@@ -2203,6 +2204,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         ))
                     })
                     .collect::<Result<_, String>>()?;
+                let mut asked = parallel_copy::Distinct::default();
                 // A dominating value used directly in the successor is not
                 // a block parameter, but independently allocated blocks may
                 // still choose different locations for it.
@@ -2228,7 +2230,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         continue;
                     }
                     let copy = ParallelCopy::between(place(from), place(to));
-                    if !copies.contains(&copy) {
+                    if asked.new_copy(&copies, copy) {
                         copies.push(copy);
                     }
                 }
