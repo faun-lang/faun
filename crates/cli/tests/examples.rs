@@ -1148,6 +1148,53 @@ fn the_monotonic_clock_never_goes_back() {
     assert!(error.contains("`Monotonic` is not exported"), "{error}");
 }
 
+/// The wall clock says the time this test runs at, as the system does: its
+/// whole seconds after the epoch lie between those the test read either
+/// side, and it prints as RFC 3339 in UTC, on every target with a clock;
+/// the 6502 has none, so a program reading one is refused there.
+#[test]
+fn the_wall_clock_says_the_time_of_day() {
+    let package = support::Package::new(
+        "wall_clock",
+        "import std.host {Host, WallClock}
+
+         main! : Host -> []
+         main!(host) -> (
+           now = host.wall_clock.now!()
+           printed = host.println!(\"${now.unix_secs()} ${now}\")
+           host.exit!(0)
+         )",
+    );
+    let seconds = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after the epoch")
+            .as_secs()
+    };
+    for target in ["x86_64-linux", "wasm32-wasi"] {
+        let before = seconds();
+        let (status, printed, error) =
+            support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let after = seconds();
+        assert_eq!(status, Some(0), "{target}: {error}");
+        let (read, written) = printed.trim_end().split_once(' ').expect("two fields");
+        let read: u64 = read.parse().expect("whole seconds");
+        assert!((before..=after).contains(&read), "{target}: {printed}");
+        assert!(
+            written.len() >= 20 && written.ends_with('Z') && written.as_bytes()[10] == b'T',
+            "{target}: {printed}"
+        );
+    }
+    let (status, _, error) = support::faun(
+        &["build", "--target", "mos6502-sim65"],
+        &package.entry(),
+        &[],
+        b"",
+    );
+    assert_ne!(status, Some(0));
+    assert!(error.contains("`WallClock` is not exported"), "{error}");
+}
+
 /// A sleep never wakes before it was asked to: `sleep!` for 20 ms leaves
 /// at least that long between the moments read either side, `sleep_until!`
 /// a deadline wakes no earlier than it, and a deadline already past, or a
