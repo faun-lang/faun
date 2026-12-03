@@ -1,0 +1,124 @@
+# An exact moment, to the nanosecond: how long after the Unix epoch,
+# 1970-01-01 00:00:00 UTC, or before it where it is negative, as the clocks
+# of computers count, every day 86400 seconds and no leap second among
+# them. It is the moment itself, the same wherever it is read; what
+# calendar day and hour it is somewhere is a calendar library's to say, from
+# a time zone.
+#
+# A wall clock reads one, and may be set backwards or forwards between
+# reads, so one moment less another read earlier can be negative: to
+# measure how long something took, a monotonic clock's `Instant`s are what
+# to read.
+#
+# It holds an `Int`, so no moment is too early or too late to hold, and no
+# sum with a `Duration` overflows.
+
+import hasher {Hasher}
+import duration {Duration}
+
+export {Timestamp}
+
+Timestamp : [Timestamp(Int)].(
+  cmp : (Timestamp, Timestamp) -> Order
+
+  hash_into : (Timestamp, h) -> h where Hasher(h)
+
+  # 1970-01-01 00:00:00 UTC.
+  unix_epoch : Timestamp
+  unix_epoch = Timestamp(Int.zero)
+
+  of_unix_nanos : Int -> Timestamp
+  of_unix_nanos(count) -> Timestamp(count)
+
+  of_unix_millis : Int -> Timestamp
+  of_unix_millis(count) -> Timestamp(count * 1000000)
+
+  of_unix_secs : Int -> Timestamp
+  of_unix_secs(count) -> Timestamp(count * 1000000000)
+  expect Timestamp.of_unix_secs(2) == Timestamp.of_unix_millis(2000)
+
+  # How many nanoseconds after the epoch, exactly.
+  to_unix_nanos : Timestamp -> Int
+  to_unix_nanos(Timestamp(count)) -> count
+
+  # The whole seconds after the epoch, rounded down: a moment half a second
+  # before the epoch is in second -1.
+  unix_secs : Timestamp -> Int
+  unix_secs(Timestamp(count)) -> count / 1000000000
+  expect Timestamp.of_unix_millis(1500).unix_secs() == 1
+  expect Timestamp.of_unix_millis(-500).unix_secs() == -1
+
+  # The nanoseconds past `unix_secs`, from 0 to 999999999.
+  subsec_nanos : Timestamp -> Nat
+  subsec_nanos(Timestamp(count)) -> (count % 1000000000).abs()
+  expect Timestamp.of_unix_millis(-500).subsec_nanos() == 500000000
+
+  # How long from `earlier` to `later`: negative where `earlier` is the
+  # later of the two.
+  since : (Timestamp, Timestamp) -> Duration
+  since(Timestamp(later), Timestamp(earlier)) -> Duration.of_nanos(later - earlier)
+  expect Timestamp.of_unix_secs(5).since(Timestamp.of_unix_secs(2)) == Duration.of_secs(3)
+
+  # `duration` later, or earlier where it is negative.
+  plus : (Timestamp, Duration) -> Timestamp
+  plus(Timestamp(at), duration) -> Timestamp(at + duration.to_nanos())
+
+  # `duration` earlier, or later where it is negative.
+  minus : (Timestamp, Duration) -> Timestamp
+  minus(at, duration) -> at.plus(duration.neg())
+  expect Timestamp.unix_epoch.minus(Duration.of_secs(1)) == Timestamp.of_unix_secs(-1)
+
+  # As RFC 3339 writes it in UTC, with as many decimals of a second as it
+  # needs and no more: `2026-12-02T15:04:05Z`, `1969-12-31T23:59:59.5Z`.
+  to_str : Timestamp -> Str
+  to_str(at) -> (
+    seconds = at.unix_secs()
+    days = seconds / 86400
+    of_day = (seconds % 86400).abs()
+    (year, month, day) = civil(days)
+    date = "${padded(year, 4)}-${padded(Int.of_nat(month), 2)}-${padded(Int.of_nat(day), 2)}"
+    time = "${two(of_day / 3600)}:${two(of_day / 60 % 60)}:${two(of_day % 60)}"
+    "${date}T${time}${fraction(at.subsec_nanos())}Z"
+  )
+  expect Timestamp.unix_epoch.to_str() == "1970-01-01T00:00:00Z"
+  expect Timestamp.of_unix_secs(1764687845).to_str() == "2025-12-02T15:04:05Z"
+  expect Timestamp.of_unix_millis(-500).to_str() == "1969-12-31T23:59:59.5Z"
+  expect Timestamp.of_unix_secs(951782400).to_str() == "2000-02-29T00:00:00Z"
+)
+
+# The year, month and day of the proleptic Gregorian calendar `days` after
+# 1970-01-01, by Howard Hinnant's `civil_from_days`: counted in eras of 400
+# years from 0000-03-01, so a leap day ends each year.
+civil : Int -> (Int, Nat, Nat)
+civil(days) -> (
+  shifted = days + 719468
+  era = shifted / 146097
+  of_era = (shifted % 146097).abs()
+  year_of_era = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+  of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+  shifted_month = (5 * of_year + 2) / 153
+  day = of_year - (153 * shifted_month + 2) / 5 + 1
+  month = (shifted_month < 10).select(shifted_month + 3, shifted_month - 9)
+  year = era * 400 + Int.of_nat(year_of_era) + (month <= 2).select(1, 0)
+  (year, month, day)
+)
+
+# `n` led by zeros to `width` digits, after a `-` where it is negative.
+padded : (Int, Nat) -> Str
+padded(n, width) if n.is_negative() -> "-".concat(padded(Int.of_nat(n.abs()), width))
+padded(n, width) -> (
+  text = n.abs().to_str()
+  "0".repeat(width - text.len()).concat(text)
+)
+
+two : Nat -> Str
+two(n) -> padded(Int.of_nat(n), 2)
+
+# The decimals of a second `nanos` writes, none where it is whole.
+fraction : Nat -> Str
+fraction(0) -> ""
+fraction(nanos) -> ".".concat(trimmed(padded(Int.of_nat(nanos), 9)))
+
+trimmed : Str -> Str
+trimmed(text) if text.ends_with("0") -> trimmed(text.drop_suffix("0"))
+trimmed(text) -> text
