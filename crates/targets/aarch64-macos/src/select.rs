@@ -155,6 +155,16 @@ pub(crate) enum Opcode {
     ArgumentCount,
     ArgumentVector,
     ReadByte,
+    /// A system call whose number is its immediate, handed up to six
+    /// words in x0 to x5: what the kernel answers, or `-errno`.
+    Syscall,
+    /// `kevent` applying the changes in the bytes it is handed, the
+    /// poller's descriptor first: nought, or `-errno`.
+    PollerChange,
+    /// `kevent` filling a buffer with events, waiting so many milliseconds
+    /// at most: the poller, the timeout, the buffer and its bytes; how many
+    /// bytes the events it wrote fill, or `-errno`.
+    PollerWait,
     Float,
     FloatNotAbove,
     /// A loop over runs of digits, the natural runtime's: its four values
@@ -188,6 +198,9 @@ impl Opcode {
                 | Self::Exit
                 | Self::Grow
                 | Self::ReadByte
+                | Self::Syscall
+                | Self::PollerChange
+                | Self::PollerWait
         )
     }
 
@@ -200,6 +213,9 @@ impl Opcode {
             (Self::Exit | Self::CloseFd | Self::Clock | Self::Sleep, 0) => Some(Reg::x(0)),
             (Self::WriteFd | Self::ReadFd | Self::Random | Self::OpenAt, n) if n < 4 => {
                 Some(Reg::x(u8::try_from(n).expect("below four")))
+            }
+            (Self::Syscall | Self::PollerChange | Self::PollerWait, n) if n < 6 => {
+                Some(Reg::x(u8::try_from(n).expect("below six")))
             }
             _ => None,
         }
@@ -218,6 +234,9 @@ impl Opcode {
             | Self::Clock
             | Self::Grow
             | Self::ReadByte
+            | Self::Syscall
+            | Self::PollerChange
+            | Self::PollerWait
             | Self::Digits => Constraint::Fixed(Reg::x(0)),
             _ => Constraint::Any,
         }
@@ -1410,6 +1429,21 @@ impl Selector<'_> {
                             "exit!" => Opcode::Exit,
                             "grow" => Opcode::Grow,
                             "read_byte!" => Opcode::ReadByte,
+                            "epoll_ctl!" => Opcode::PollerChange,
+                            "epoll_wait!" => Opcode::PollerWait,
+                            // Into a poller's custody: the descriptor, as
+                            // it was.
+                            "stream_held!" | "listener_held!" => Opcode::Convert,
+                            other if let Some(number) = syscall_number(other) => {
+                                self.emit(
+                                    block,
+                                    Opcode::Syscall,
+                                    results.first().copied(),
+                                    source.values(args),
+                                    Immediate::Integer(number),
+                                );
+                                continue;
+                            }
                             other => match Run::ALL.into_iter().find(|run| run.name() == other) {
                                 Some(run) => {
                                     self.emit(
@@ -1638,4 +1672,23 @@ fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
     let range = Range::of(pool.len(), values.len());
     pool.extend_from_slice(values);
     range
+}
+
+/// The Darwin system call a routine is, where it is one handed its words
+/// as the kernel reads them and answering what the kernel answers: sockets,
+/// descriptor flags and the poller. The poller is `kqueue`, which takes
+/// nothing; what it is handed, the flags Linux's takes, is not read.
+fn syscall_number(name: &str) -> Option<u64> {
+    Some(match name {
+        "socket_open!" => 97,
+        "socket_accept!" => 30,
+        "bind!" => 104,
+        "setsockopt!" => 105,
+        "socket_listen!" => 106,
+        "fd_control!" => 92,
+        "sendto!" => 133,
+        "socket_close!" | "listener_close!" | "poller_close!" => 6,
+        "poller_open!" => 362,
+        _ => return None,
+    })
 }

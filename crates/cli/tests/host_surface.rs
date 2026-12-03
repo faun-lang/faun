@@ -33,7 +33,7 @@ const TIERS: [(&str, &[&str]); 3] = [
         ],
     ),
     ("hosted", &["x86_64-linux", "aarch64-macos", "wasm32-wasi"]),
-    ("network", &["x86_64-linux"]),
+    ("network", &["x86_64-linux", "aarch64-macos"]),
 ];
 
 #[test]
