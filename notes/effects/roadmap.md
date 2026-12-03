@@ -125,7 +125,7 @@ the bytes come from, so the method names only what it answers.
 
 ### 2. Clocks and sleep
 
-**Status: the monotonic clock is done; sleep and wall time are not.**
+**Status: the monotonic clock, sleep and the wall clock are done.**
 `host.monotonic.now!()` answers an `Instant`, and `later.since(earlier)` a
 `Duration`, on x86-64 Linux and WASI. What was decided, and why:
 
@@ -186,9 +186,18 @@ the bytes come from, so the method names only what it answers.
   so no sleep needs a `?`. `Duration` is an `Int` and never needs this.
 - **A routine is handed wide numbers as words too**: the deadline is 64
   bits, two words on WASI, as `clock_now!`'s answer is.
+- **The wall clock answers a `Timestamp`.** `host.wall_clock.now!()` reads
+  `CLOCK_REALTIME`, through the vDSO on x86-64 and `clock_time_get` on
+  WASI, as the monotonic clock reads its own. A `Timestamp` is in the
+  standard library, an `Int` of nanoseconds after the epoch, as Jiff's is
+  an exact moment apart from any calendar: `since`, `plus`, `minus`, the
+  epoch's seconds and nanoseconds, and `to_str` as RFC 3339 in UTC. Its
+  own capability, apart from `Monotonic`, says which a program reads: a
+  program that measures with a clock someone may set is wrong whenever
+  they do. A moment before 1970 is not read, since `clock_now!` answers a
+  `U64`.
 - **Still to come:** an opaque value for a benchmark to time work that an
-  optimizer may not move past a read, and `Clock.now!` answering a
-  `Timestamp`.
+  optimizer may not move past a read.
 
 What was proposed:
 

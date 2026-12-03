@@ -118,7 +118,7 @@ Host
   stdin, stdout, stderr     byte streams
   terminal                  size, raw mode, is_terminal
   env                       allowlisted environment snapshot
-  clock                     wall time
+  wall_clock                timestamps
   monotonic                 instants, sleep!
   entropy                   secure random bytes
   dir / read_dir            rooted directory capabilities (read-write / read-only)
@@ -131,8 +131,11 @@ Host
 
 Clocks and entropy are small enough not to need their own notes:
 
-- `Clock.now! : Clock -> Timestamp` (not built yet): nanoseconds since the Unix epoch as
-  an `Int`. It may move backwards.
+- `WallClock.now! : WallClock -> Timestamp` (built): the moment it is,
+  as nanoseconds after the Unix epoch held in an `Int`. It may move
+  backwards, so nothing measures with it. `Timestamp` is the standard
+  library's, since a program makes one without a host; dates, times of day
+  and time zones are a calendar library's.
 - `Monotonic.now! : Monotonic -> Instant` (built; see the
   [roadmap](roadmap.md)) never decreases within one invocation and is
   comparable only within it; `later.since(earlier)` is a signed `Duration`.

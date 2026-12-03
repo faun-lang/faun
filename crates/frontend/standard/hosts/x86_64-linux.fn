@@ -19,7 +19,7 @@
 import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, polling, pend, timed, unpend, readied, poller_step, poller_due, timer_keys, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
 
-export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, Listen, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
+export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, WallClock, Listen, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
 # The arguments the program was run with, its own name first.
 Host : {args: List(Str)}.(
@@ -59,6 +59,11 @@ Host : {args: List(Str)}.(
   # The monotonic clock: moments to measure between, never the time of day.
   monotonic : Host -> Monotonic
   monotonic(_) -> Monotonic
+
+  # The wall clock: the moment it is now, as anyone anywhere would agree
+  # on it, to read the date and time of day from.
+  wall_clock : Host -> WallClock
+  wall_clock(_) -> WallClock
 
   # `text` on standard output, all of it.
   print! : (Host, Str) -> Result({}, WriteError)
@@ -195,6 +200,19 @@ Entropy : [Entropy].(
   # generator has none to give.
   bytes! : (Entropy, Nat) -> Result(List(U8), EntropyError)
   bytes!(entropy, count) -> drawing!(entropy, count, [])
+)
+
+# Where a program reads the time of day: the moment it is now, after the
+# Unix epoch, to make a date and a time of day of. Its number for the
+# clock is 0, `CLOCK_REALTIME`. Whoever runs the machine may set it, and
+# a network may correct it, so it can go backwards between two reads: to
+# measure how long something took, read `Monotonic`.
+WallClock : [WallClock].(
+  now! : WallClock -> Timestamp
+  now!(_) -> (
+    nanoseconds = clock_now!(Monotonic, 0)
+    Timestamp.of_unix_nanos(Int.of_nat(nanoseconds.to_nat()))
+  )
 )
 
 # Where a program reads the monotonic clock, as moments to measure between.
