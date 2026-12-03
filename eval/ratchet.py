@@ -1530,6 +1530,48 @@ def log_row(summary, idea):
     return "\t".join(" ".join(fields[column].split()) for column in LOG)
 
 
+def summary_of(report, path):
+    """What a run's summary said, worked out again from its report: its
+    verdict and reasons, what it noted, and each measure's change."""
+    return {
+        "verdict": report["verdict"],
+        "reasons": report["reasons"],
+        "noted": report["notes"],
+        "not a promotion": report["caveats"],
+        "score": round(report["score"], 5),
+        "worst": round(max((c["ratio"] for c in report["changed"]), default=1.0), 5),
+        "report": str(path),
+    } | {
+        metric: round(
+            geomean(v for k, v in report["groups"].items() if k.endswith(metric)) or 1,
+            5,
+        )
+        for metric in METRICS
+    }
+
+
+def override(path, why):
+    """Append to ratchet/log.tsv the row of the run `path` reports, the
+    newest where none is named, its verdict an override for `why`: a change
+    kept though the evaluator did not accept it, which is Ben's to decide,
+    as RATCHET.md says. Nothing is measured again."""
+    if path is None:
+        runs = sorted(REPORTS.glob("*-eval-*.json"))
+        if not runs:
+            sys.exit(f"no evaluation reported in {REPORTS}")
+        path = runs[-1]
+    report = json.loads(path.read_text())
+    subject = git("log", "-1", "--format=%s", report["candidate"]["commit"])
+    fields = log_row(summary_of(report, path), subject).split("\t")
+    at = LOG.index("verdict")
+    fields[at] = f"override: {fields[at]}; {' '.join(why.split())}"
+    row = "\t".join(fields)
+    with (REPO / "ratchet/log.tsv").open("a") as file:
+        file.write(row + "\n")
+    print(row)
+    print("logged to ratchet/log.tsv", file=sys.stderr)
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
@@ -1577,6 +1619,9 @@ def parser():
         )
     s = sub.add_parser("standings")
     s.add_argument("report", nargs="?", type=Path, help="default the newest")
+    s = sub.add_parser("override")
+    s.add_argument("why", help="why the change is kept though not accepted")
+    s.add_argument("report", nargs="?", type=Path, help="default the newest evaluation")
     return p
 
 
@@ -1648,6 +1693,9 @@ def pin(args):
 
 if __name__ == "__main__":
     args = parser().parse_args()
+    if args.command == "override":
+        override(args.report, args.why)
+        sys.exit(0)
     if args.command == "standings":
         # The newest report of the whole suite and its probes, unless one is
         # named; one from before cells lost their backend is not read.
