@@ -1,0 +1,65 @@
+# A tour of the datetime library with no files: zones from POSIX TZ
+# strings, so every expectation here holds wherever it runs. A meeting is
+# set in New York, read in Paris, moved a month and a day on, and the time
+# to it is counted in calendar and in exact units.
+
+package {
+  uses: {
+    datetime: "../src/datetime"
+  }
+}
+
+import datetime {
+  Date,
+  Time,
+  DateTime,
+  Zoned,
+  Span,
+  TimeZone,
+  Unit.*,
+  Weekday.*,
+  Disambiguation.*,
+  parse_timestamp,
+  to_rfc9110,
+}
+
+new_york : TimeZone
+new_york = TimeZone.posix("EST5EDT,M3.2.0,M11.1.0").ok_or(TimeZone.utc)
+
+paris : TimeZone
+paris = TimeZone.posix("CET-1CEST,M3.5.0,M10.5.0/3").ok_or(TimeZone.utc)
+
+# The meeting: 09:30 on the second Tuesday of March 2026, in New York.
+meeting : Result(Zoned, _)
+meeting = (
+  march = Date.new(2026, 3, 1)?
+  day = march.nth_weekday_of_month(2, Tuesday)?
+  start = day.at(9, 30, 0, 0)?
+  start.to_zoned(new_york)
+)
+
+expect meeting.map_ok(|z| z.format("%A %-d %B %Y, %H:%M %Z")) == Ok(Ok("Tuesday 10 March 2026, 09:30 EDT"))
+
+# In Paris it is still winter time, so the gap is five hours that week.
+expect meeting.and_then(|z| z.with_time_zone(paris)).map_ok(|z| z.time()) == Ok(Time.new(14, 30, 0, 0).ok_or(Time.midnight))
+
+# A month and a day later keeps the time of day on New York's clocks.
+expect meeting.and_then(|z| z.plus(Span.zero.months(1).days(1))).map_ok(Zoned.to_str)
+  == Ok("2026-04-11T09:30:00-04:00[EST5EDT,M3.2.0,M11.1.0]")
+
+# From New Year's midnight to the meeting, in calendar units, and exactly:
+# 68 days and 9.5 hours less the hour the clocks skipped.
+expect meeting.map_ok(|z| DateTime.new(2026, 1, 1, 0, 0, 0, 0).map_ok(|dt| dt.until_in(Month, z.datetime())))
+  == Ok(Ok(Span.zero.months(2).days(9).hours(9).minutes(30)))
+expect meeting.map_ok(|z| parse_timestamp("2026-01-01T00:00:00-05:00").map_ok(|start| z.timestamp().since(start)))
+  == Ok(Ok(Duration.of_secs(5905800)))
+
+# Text read back: RFC 3339, ISO 8601 durations and an HTTP date.
+expect Span.from_str("P1M1D").map_ok(Span.to_str) == Ok("P1M1D")
+expect Date.from_str("2026-03-10").map_ok(|d| d.iso_week_date().week) == Ok(11)
+expect to_rfc9110(Timestamp.of_unix_secs(1773149400)) == "Tue, 10 Mar 2026 13:30:00 GMT"
+
+# 02:30 on 2026-03-08 never happened in New York.
+expect DateTime.new(2026, 3, 8, 2, 30, 0, 0).map_ok(|dt| dt.to_zoned_with(new_york, Reject)) == Ok(Err(Ambiguous))
+
+main!(host) -> host.run!(|_| meeting.map_ok(Zoned.to_str))

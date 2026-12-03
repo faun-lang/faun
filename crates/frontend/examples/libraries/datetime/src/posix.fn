@@ -1,0 +1,193 @@
+# POSIX TZ strings, as RFC 8536 extends them: what a TZif file's footer
+# holds for every moment past its last transition, such as
+# `EST5EDT,M3.2.0,M11.1.0`. The offset after a name counts hours west of
+# UTC, the other way round from ISO 8601's, and a rule's time of day may run
+# from -167 to 167 hours.
+
+import days {days_from_civil, civil_from_days, is_leap, month_length, weekday_number, seconds_per_day}
+import text {digits, some_digits, ascii}
+
+export {PosixTz, LocalType, local_type_at, read_posix}
+
+# What a civil clock reads somewhere for a while: its offset in seconds
+# east of UTC, whether it is daylight saving time, and its abbreviation,
+# such as `EST`.
+LocalType = {offset: Int, dst: Bool, abbreviation: Str}
+
+# The day a rule changes the clocks on: `Julian(n)`, from 1 to 365, never
+# counting the 29th of February; `Zero(n)`, from 0 to 365, counting it; or
+# `Week(month, week, weekday)`, the week-th of that weekday in the month,
+# where week 5 is the last and weekday 0 Sunday.
+RuleDay = [Julian(Nat), Zero(Nat), Week(Nat, Nat, Nat)]
+
+# A day and a time of day, in seconds after the local midnight beginning
+# it, the clocks change at.
+Rule = {day: RuleDay, time: Int}
+
+# Standard time, and daylight saving time with the rules starting and
+# ending it, where there is any.
+PosixTz = {std: LocalType, dst: [NoDst, Dst(LocalType, Rule, Rule)]}
+
+# What the clock reads `at`, seconds after the Unix epoch, as `tz` says:
+# the year's rules are worked out for the year standard time reads.
+local_type_at : (PosixTz, Int) -> LocalType
+local_type_at({std, dst: NoDst}, _) -> std
+local_type_at({std, dst: Dst(summer, start, end)}, at) -> (
+  (year, _, _) = civil_from_days((at + std.offset) / seconds_per_day)
+  begins = rule_at(start, year) - std.offset
+  ends = rule_at(end, year) - summer.offset
+  inside = (begins < ends).select(begins <= at & at < ends, !(ends <= at & at < begins))
+  inside.select(summer, std)
+)
+
+# The local seconds after the epoch, as though local time were UTC, of
+# `rule` in `year`.
+rule_at : (Rule, Int) -> Int
+rule_at({day, time}, year) -> rule_day(day, year) * seconds_per_day + time
+
+# The days after the epoch of the day a rule names in `year`.
+rule_day : (RuleDay, Int) -> Int
+rule_day(Julian(n), year) -> (
+  leap = is_leap(year) & n >= 60
+  days_from_civil(year, 1, 1) + Int.of_nat(n) - 1 + leap.select(1, 0)
+)
+rule_day(Zero(n), year) -> days_from_civil(year, 1, 1) + Int.of_nat(n)
+rule_day(Week(month, week, weekday), year) -> (
+  first = days_from_civil(year, month, 1)
+  first_weekday = weekday_number(first) % 7
+  into = (weekday + 7 - first_weekday) % 7 + (week - 1) * 7
+  last = month_length(year, month) - 1
+  first + Int.of_nat(fitted(into, last))
+)
+
+# `day` brought back a week at a time until it is within the month.
+fitted : (Nat, Nat) -> Nat
+fitted(day, last) if day > last -> fitted(day - 7, last)
+fitted(day, _) -> day
+
+# A POSIX TZ string read from the front of `bytes`, and the bytes after
+# it. Daylight saving time without rules takes the United States' since
+# 2007, as POSIX leaves to the system and glibc does.
+read_posix : List(U8) -> Result((PosixTz, List(U8)), [Malformed])
+read_posix(bytes) -> (
+  (std_name, after_std_name) = read_name(bytes)?
+  (west, after_std) = read_hms(after_std_name, 24)?
+  std = {offset: west.neg(), dst: False, abbreviation: std_name}
+  read_name(after_std) is Ok((dst_name, after_dst_name)) else return Ok(({std, dst: NoDst}, after_std))
+  (dst_west, after_dst) = read_hms(after_dst_name, 24).ok_or((west - 3600, after_dst_name))
+  summer = {offset: dst_west.neg(), dst: True, abbreviation: dst_name}
+  ((start, end), rest) = read_rules(after_dst)?
+  Ok(({std, dst: Dst(summer, start, end)}, rest))
+)
+expect read_posix("EST5EDT,M3.2.0,M11.1.0".to_utf8()).is_ok()
+expect read_posix("<+0330>-3:30".to_utf8()).map_ok(|(tz, _)| tz.std.offset) == Ok(12600)
+
+# An abbreviation: three letters or more, or anything but `>` between `<`
+# and `>`.
+read_name : List(U8) -> Result((Str, List(U8)), [Malformed])
+read_name(['<', *rest]) -> (
+  name = rest.take_while(|b| b != '>')
+  after = rest.drop(name.len())
+  after is ['>', *tail] & name.len() >= 3 else return Err(Malformed)
+  Ok((ascii(name), tail))
+)
+read_name(bytes) -> (
+  name = bytes.take_while(U8.is_ascii_letter)
+  name.len() >= 3 else return Err(Malformed)
+  Ok((ascii(name), bytes.drop(name.len())))
+)
+
+# A signed time of day, `[+-]h[h[h]][:mm[:ss]]`, as seconds, its hours no
+# more than `limit`.
+read_hms : (List(U8), Nat) -> Result((Int, List(U8)), [Malformed])
+read_hms(bytes, limit) -> (
+  (direction, after_sign) = signed(bytes)
+  (hours, after_hours) = some_digits(after_sign)?
+  hours <= limit else return Err(Malformed)
+  (minutes, after_minutes) = colon_two(after_hours)?
+  (seconds, rest) = colon_two(after_minutes)?
+  minutes <= 59 & seconds <= 59 else return Err(Malformed)
+  Ok((direction * Int.of_nat(hours * 3600 + minutes * 60 + seconds), rest))
+)
+
+signed : List(U8) -> (Int, List(U8))
+signed(['-', *rest]) -> (-1, rest)
+signed(['+', *rest]) -> (1, rest)
+signed(bytes) -> (1, bytes)
+
+# Two digits after a colon, or nought where there is no colon.
+colon_two : List(U8) -> Result((Nat, List(U8)), [Malformed])
+colon_two([':', *rest]) -> digits(rest, 2)
+colon_two(bytes) -> Ok((0, bytes))
+
+# The rules starting and ending daylight saving time, each after a comma.
+read_rules : List(U8) -> Result(((Rule, Rule), List(U8)), [Malformed])
+read_rules([',', *rest]) -> (
+  (start, after_start) = read_rule(rest)?
+  after_comma = after_start is (
+    [',', *tail] then tail
+    _ return Err(Malformed)
+  )
+  (end, after_end) = read_rule(after_comma)?
+  Ok(((start, end), after_end))
+)
+read_rules(bytes) -> Ok(((
+  {day: Week(3, 2, 0), time: 7200},
+  {day: Week(11, 1, 0), time: 7200},
+), bytes))
+
+# A day, then a time of day after a `/`, two in the morning where none is
+# written.
+read_rule : List(U8) -> Result((Rule, List(U8)), [Malformed])
+read_rule(bytes) -> (
+  (day, after_day) = read_day(bytes)?
+  (time, rest) = after_day is (
+    ['/', *tail] then read_hms(tail, 167)?
+    _ then (7200, after_day)
+  )
+  Ok(({day, time}, rest))
+)
+
+read_day : List(U8) -> Result((RuleDay, List(U8)), [Malformed])
+read_day(['J', *rest]) -> (
+  (n, after) = some_digits(rest)?
+  n >= 1 & n <= 365 else return Err(Malformed)
+  Ok((Julian(n), after))
+)
+read_day(['M', *rest]) -> (
+  (month, after_month) = some_digits(rest)?
+  (week, after_week) = dotted(after_month)?
+  (weekday, after) = dotted(after_week)?
+  month >= 1 & month <= 12 & week >= 1 & week <= 5 & weekday <= 6 else return Err(Malformed)
+  Ok((Week(month, week, weekday), after))
+)
+read_day(bytes) -> (
+  (n, after) = some_digits(bytes)?
+  n <= 365 else return Err(Malformed)
+  Ok((Zero(n), after))
+)
+
+dotted : List(U8) -> Result((Nat, List(U8)), [Malformed])
+dotted(['.', *rest]) -> some_digits(rest)
+dotted(_) -> Err(Malformed)
+
+new_york : PosixTz
+new_york = read_posix("EST5EDT,M3.2.0,M11.1.0".to_utf8()).map_ok(|(tz, _)| tz).ok_or({std: {offset: 0, dst: False, abbreviation: "?"}, dst: NoDst})
+
+# 2024's changes in New York were at 07:00 UTC on the 10th of March and at
+# 06:00 UTC on the 3rd of November.
+expect local_type_at(new_york, 1710053999).abbreviation == "EST"
+expect local_type_at(new_york, 1710054000).abbreviation == "EDT"
+expect local_type_at(new_york, 1730613599).offset == -14400
+expect local_type_at(new_york, 1730613600).offset == -18000
+
+sydney : PosixTz
+sydney = read_posix("AEST-10AEDT,M10.1.0,M4.1.0/3".to_utf8()).map_ok(|(tz, _)| tz).ok_or(new_york)
+
+# Sydney's summer spans the new year: 2024-04-07 03:00 AEDT ended it, at
+# 16:00 UTC the day before, and 2024-10-06 02:00 AEST began the next.
+expect local_type_at(sydney, 1712419199).abbreviation == "AEDT"
+expect local_type_at(sydney, 1712419200).abbreviation == "AEST"
+expect local_type_at(sydney, 1728143999).abbreviation == "AEST"
+expect local_type_at(sydney, 1728144000).abbreviation == "AEDT"
+expect local_type_at(sydney, 1704067200).abbreviation == "AEDT"

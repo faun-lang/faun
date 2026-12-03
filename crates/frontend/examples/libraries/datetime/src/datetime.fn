@@ -1,0 +1,55 @@
+# Dates, times and time zones for Faun, after Rust's Jiff: civil dates and
+# times with no zone (`Date`, `Time`, `DateTime`), spans of mixed calendar
+# and clock units (`Span`), time zones from UTC to the IANA database read
+# from TZif bytes (`TimeZone`, `TimeZoneDatabase`), and an exact moment
+# read in a zone (`Zoned`), built on the standard library's `Timestamp` and
+# `Duration`. Everything is pure but reading the database, which takes the
+# `Files` capability.
+#
+# Each type writes and reads the RFC 3339 and RFC 9557 forms Jiff does,
+# and writes strftime patterns.
+
+package {}
+
+import offset {Offset}
+import span {Span, Unit.*}
+import weekday {Weekday.*}
+import time_zone {TimeZone, TimeZoneDatabase, AmbiguousOffset.*, OffsetInfo, TzifError}
+import strftime {FormatError}
+import civil {
+  Date,
+  Time,
+  DateTime,
+  Zoned,
+  Disambiguation.*,
+  IsoWeekDate,
+  parse_timestamp,
+  format_timestamp,
+  round_timestamp,
+}
+import rfc2822 {to_rfc2822, parse_rfc2822, to_rfc9110}
+
+export {
+  Date,
+  Time,
+  DateTime,
+  Zoned,
+  Span,
+  Unit.*,
+  Weekday.*,
+  Offset,
+  TimeZone,
+  TimeZoneDatabase,
+  AmbiguousOffset.*,
+  OffsetInfo,
+  TzifError,
+  Disambiguation.*,
+  IsoWeekDate,
+  FormatError,
+  parse_timestamp,
+  format_timestamp,
+  round_timestamp,
+  to_rfc2822,
+  parse_rfc2822,
+  to_rfc9110,
+}
