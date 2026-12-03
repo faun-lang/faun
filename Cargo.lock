@@ -266,7 +266,12 @@ dependencies = [
 name = "faun-aarch64-macos"
 version = "0.1.0"
 dependencies = [
+ "faun-barb",
  "faun-core",
+ "faun-driver",
+ "faun-frontend",
+ "faun-regalloc",
+ "rustc-hash",
  "sha2",
 ]
 

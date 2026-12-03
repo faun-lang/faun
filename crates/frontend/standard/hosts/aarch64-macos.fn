@@ -1,31 +1,359 @@
-# Apple Silicon process startup and direct descriptor writes.
+# The host aarch64-macos supplies, mounted at `std.host`. `Host` is the authority a
+# program is handed. Its fields are startup values the target produces
+# before `main!` runs; a field nothing reads is never produced. Its bodyless
+# methods are the effects the program may ask of the target.
+#
+# Standard input, output and error are Ori's streams, and so is a file: a
+# read moves some bytes or says the stream has ended, a write moves some
+# bytes and answers how many, and either may answer the error it met;
+# `read_to_end!` and `write_all!` go on until the stream is done, and on a
+# stream that never ends, `read_to_end!` never does either. Each stream is
+# what a descriptor names, and the three standard ones are the first three.
+#
+# What every target shares is in `common.fn`; what is here is Darwin's: its
+# descriptors, its `open` flags and its error numbers.
+#
+# A `File` is a resource: what opens one is the program's to close, once,
+# on every way it goes on, and nothing is asked of it afterwards.
+
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
 
-export {Host, Stdout}
+export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
 
+# The arguments the program was run with, its own name first.
 Host : {args: List(Str)}.(
+  # Finish with `status`: nought is done, and anything else says what went
+  # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) -> []
+
+  stdin : Host -> Stdin
+  stdin(_) -> Stdin
 
   stdout : Host -> Stdout
   stdout(_) -> Stdout
 
-  print! : (Host, Str) -> {}
+  stderr : Host -> Stderr
+  stderr(_) -> Stderr
+
+  # The files beneath where the program runs.
+  files : Host -> Files
+  files(_) -> Files
+
+  # Cryptographically secure random bytes.
+  entropy : Host -> Entropy
+  entropy(_) -> Entropy
+
+  # The monotonic clock: moments to measure between, never the time of day.
+  monotonic : Host -> Monotonic
+  monotonic(_) -> Monotonic
+
+  # `text` on standard output, all of it.
+  print! : (Host, Str) -> Result({}, WriteError)
   print!(host, text) -> (
-    host.stdout.write!(text.to_utf8())
-    {}
+    wrote = host.stdout.write_all!(text.to_utf8())
+    went = wrote?
+    Ok({})
   )
+
+  # `text` and a line's end on standard output.
+  println! : (Host, Str) -> Result({}, WriteError)
+  println!(host, text) -> host.print!("${text}\n")
+
+  # Each of `lines`, and a line's end after each, on standard output.
+  print_lines! : (Host, List(Str)) -> Result({}, WriteError)
+  print_lines!(host, lines) -> host.print!(lines.map(|line| "${line}\n").join(""))
+
+  # Run `app` on the arguments the program was run with, its own name
+  # first, and print what it answers and a line's end, finishing with
+  # status nought. It
+  # declares the fields it reads, `{args: List(Str), *}` or none at all.
+  # This is the quick way to a whole program: an app answering a `Result`
+  # prints `Ok(...)` or `Err(...)`, which says which it was, and one that
+  # must finish with another status writes its own `main!`.
+  run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
+  run!(host, app) -> (
+    status = finish!(host.stdout, app({args: host.args}))
+    host.exit!(status)
+  )
+
+  # The same, having read standard input to its end first, handed to `app`
+  # as bytes beside the arguments: an app wanting text asks
+  # `Str.from_utf8` itself. Input that cannot be read is reported on
+  # standard error, and the app is not run.
+  run_stdin! : (Host, {args: List(Str), stdin: List(U8)} -> a) -> [] where Printable(a)
+  run_stdin!(host, app) -> (
+    input = host.stdin.read_to_end!()
+    status = serve_stdin!(host.stdout, host.stderr, input, host.args, app)
+    host.exit!(status)
+  )
+)
+
+Stdin : [Stdin].(
+  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
+  # are left. Asked for none, it answers none and asks the target nothing.
+  read! : (Stdin, Nat) -> Result(Chunk, ReadError)
+  read!(_, count) -> read_from!(Fd(0), count)
+
+  # Every byte to the end.
+  read_to_end! : Stdin -> Result(List(U8), ReadError)
+  read_to_end!(input) -> read_chunks!(input, [])
+
+  # Every byte to the end, as text.
+  read_to_str! : Stdin -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+  read_to_str!(input) -> read_text!(input)
+
+  # Every line to the end, without its ending.
+  lines! : Stdin -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+  lines!(input) -> read_lines!(input)
 )
 
 Stdout : [Stdout].(
-  write! : (Stdout, List(U8)) -> {}
-  write!(_, bytes) -> (
-    fd_put!(Fd(1), bytes)
-    {}
+  # Some of `bytes`, from the first: how many went.
+  write! : (Stdout, List(U8)) -> Result(Nat, WriteError)
+  write!(_, bytes) -> put!(Fd(1), bytes)
+
+  # All of `bytes`: how many that is.
+  write_all! : (Stdout, List(U8)) -> Result(Nat, WriteError)
+  write_all!(output, bytes) -> write_everything!(output, bytes)
+)
+
+Stderr : [Stderr].(
+  # Some of `bytes`, from the first: how many went.
+  write! : (Stderr, List(U8)) -> Result(Nat, WriteError)
+  write!(_, bytes) -> put!(Fd(2), bytes)
+
+  # All of `bytes`: how many that is.
+  write_all! : (Stderr, List(U8)) -> Result(Nat, WriteError)
+  write_all!(output, bytes) -> write_everything!(output, bytes)
+)
+
+# Where a program opens files: beneath where it runs, and nowhere else.
+Files : [Files].(
+  # What `name` names, opened as `mode` says. A name reaching above where
+  # the program runs, by `..` or from the root or through a link, is refused
+  # as `Escapes`.
+  open! : (Files, Str, Mode) -> Result(File, OpenError)
+  open!(files, name, mode) -> named!(files, name.to_utf8(), (flags(mode), made(mode)))
+)
+
+# An open file: what `Files.open!` answers, and the program's to close.
+File : [File(Fd)].(
+  # Up to `count` bytes, fewer where fewer are ready, or `End` where none
+  # are left. Asked for none, it answers none and asks the target nothing.
+  read! : (File, Nat) -> Result(Chunk, ReadError)
+  read!(File(fd), count) -> read_from!(fd, count)
+
+  # Some of `bytes`, from the first: how many went.
+  write! : (File, List(U8)) -> Result(Nat, WriteError)
+  write!(File(fd), bytes) -> put!(fd, bytes)
+
+  # Done with it, whether or not what was written got where it was going:
+  # the error closing it met, if any. Nothing may be asked of it after.
+  close! : File -> Result({}, CloseError)
+  close!(file) -> (
+    closed = fd_close!(file)
+    outcome(closed).map_ok(|_| {}).map_err(close_error)
+  )
+
+  # Every byte to the end.
+  read_to_end! : File -> Result(List(U8), ReadError)
+  read_to_end!(file) -> read_chunks!(file, [])
+
+  # Every byte to the end, as text.
+  read_to_str! : File -> Result(Str, [IsADirectory, Other(Nat), InvalidUtf8])
+  read_to_str!(file) -> read_text!(file)
+
+  # Every line to the end, without its ending.
+  lines! : File -> Result(List(Str), [IsADirectory, Other(Nat), InvalidUtf8])
+  lines!(file) -> read_lines!(file)
+
+  # All of `bytes`: how many that is.
+  write_all! : (File, List(U8)) -> Result(Nat, WriteError)
+  write_all!(file, bytes) -> write_everything!(file, bytes)
+)
+
+# Where a program asks for random bytes: the kernel's cryptographically secure
+# generator, asked afresh every time. A key, a nonce or a token is drawn
+# here, every time: nothing a program holds can be copied and repeat it.
+# Anything wanting many draws, or a run it can repeat, seeds a generator
+# once from here and draws from that, which is ordinary pure library code.
+Entropy : [Entropy].(
+  # Exactly `count` random bytes, or `EntropyUnavailable` where the
+  # generator has none to give.
+  bytes! : (Entropy, Nat) -> Result(List(U8), EntropyError)
+  bytes!(entropy, count) -> drawing!(entropy, count, [])
+)
+
+# Where a program reads the monotonic clock, as moments to measure between.
+# Its number for the clock is 1, and the target answers its time in
+# nanoseconds: the system counter's, which goes on while the machine sleeps.
+Monotonic : [Monotonic].(
+  # The moment it is now, never earlier than one read before it.
+  now! : Monotonic -> Instant
+  now!(clock) -> (
+    nanoseconds = clock_now!(clock, 1)
+    Instant(nanoseconds)
+  )
+
+  # Sleep until it is `deadline`: never waking before it, and at once
+  # where it is past. Waking later is the target's to say, as a kernel
+  # schedules; nothing here promises how much.
+  sleep_until! : (Monotonic, Instant) -> {}
+  sleep_until!(clock, Instant(deadline)) -> sleeping!(clock, deadline)
+
+  # Sleep for `duration`: until it is that long from now, as
+  # `sleep_until!` sleeps. None, or a negative one, asks the target
+  # nothing.
+  sleep! : (Monotonic, Duration) -> {}
+  sleep!(_, duration) if duration <= Duration.zero -> {}
+  sleep!(clock, duration) -> (
+    now = clock.now!()
+    clock.sleep_until!(now.plus(duration))
   )
 )
 
+# Sleep until the monotonic clock reads `deadline`, asking again with the
+# same deadline where something woke the sleep sooner: since the deadline is
+# absolute, that adds no time.
+sleeping! : (Monotonic, U64) -> {}
+sleeping!(clock, deadline) -> (
+  answer = clock_sleep!(clock, 1, deadline)
+  woke!(clock, deadline, outcome(answer))
+)
+
+woke! : (Monotonic, U64, Result(Nat, Nat)) -> {}
+woke!(clock, deadline, Err(4)) -> sleeping!(clock, deadline)
+woke!(_, _, _) -> {}
+
+# What Darwin names an open stream by. Only this module makes one, so no
+# number a program worked out can be handed to a routine as one.
 Fd : [Fd(U32)]
+
+# What the target answers for: how many bytes moved, or the descriptor
+# opened, or the error met, as `outcome` reads it. Bytes are handed where
+# they lie, and a read fills a list of its own, answered beside what the
+# target said. A name is handed ended by a nought byte, so one holding a
+# nought byte is not handed.
 fd_put! : (Fd, List(U8)) -> Nat
+fd_read! : (Fd, Nat) -> (List(U8), Nat)
+fd_open! : (Files, List(U8), Nat, Nat) -> Nat
+fd_close! : File -> Nat
+random_fill! : (Entropy, Nat) -> (List(U8), Nat)
+clock_now! : (Monotonic, Nat) -> U64
+clock_sleep! : (Monotonic, Nat, U64) -> Nat
+
+# Exactly `count` more random bytes after `got`, drawing no more than 65536
+# at once and however few each draw answers. A draw that answers none where
+# some were asked is the generator having none to give, rather than a
+# reason to ask forever.
+drawing! : (Entropy, Nat, List(U8)) -> Result(List(U8), EntropyError)
+drawing!(_, 0, got) -> Ok(got)
+drawing!(entropy, count, got) -> (
+  (bytes, answer) = random_fill!(entropy, 65536 - (65536 - count))
+  drew!(entropy, count, got, bytes, outcome(answer))
+)
+
+drew! : (Entropy, Nat, List(U8), List(U8), Result(Nat, Nat)) -> Result(List(U8), EntropyError)
+drew!(_, _, _, _, Err(_)) -> Err(EntropyUnavailable)
+drew!(_, _, _, [], Ok(_)) -> Err(EntropyUnavailable)
+drew!(entropy, count, got, bytes, Ok(_)) -> drawing!(entropy, count - bytes.len(), got.concat(bytes))
+
+# Darwin's `open` flags for each mode, each with `O_CLOEXEC`, so that no
+# file the program opens is handed on to a program it starts, and
+# `O_RESOLVE_BENEATH`, so that no name reaches above where it runs.
+flags : Mode -> Nat
+flags(Read) -> 16781312
+flags(Overwrite) -> 16782849
+flags(Append) -> 16781833
+flags(CreateNew) -> 16783873
+flags(Edit) -> 16781314
+flags(Load) -> 16781826
+
+# Who may read and write a file a mode makes, before the umask: anyone, and
+# nought for a mode that makes none.
+made : Mode -> Nat
+made(Read) -> 0
+made(Edit) -> 0
+made(_) -> 438
+
+# Open `name`, ended by a nought byte as Darwin reads one, so none may be in it.
+named! : (Files, List(U8), (Nat, Nat)) -> Result(File, OpenError)
+named!(_, name, _) if name.contains(0) -> Err(Other(22))
+named!(files, name, how) -> opening!(files, name.append(0), how, 8)
+
+# Open `name`, asking again, up to `tries` times, where the kernel was
+# interrupted or found the name moving under it.
+opening! : (Files, List(U8), (Nat, Nat), Nat) -> Result(File, OpenError)
+opening!(files, name, mode is (how, made), tries) -> (
+  answer = fd_open!(files, name, how, made)
+  opened!(files, name, mode, tries, outcome(answer))
+)
+
+opened! : (Files, List(U8), (Nat, Nat), Nat, Result(Nat, Nat)) -> Result(File, OpenError)
+opened!(_, _, _, _, Ok(fd)) -> Ok(File(Fd(U32.of_nat(fd))))
+opened!(files, name, how, Succ(tries), Err(4)) -> opening!(files, name, how, tries)
+opened!(files, name, how, Succ(tries), Err(35)) -> opening!(files, name, how, tries)
+opened!(_, _, _, _, Err(code)) -> Err(open_error(code))
+
+# Up to `count` bytes from what `fd` names, and no more than 65536.
+read_from! : (Fd, Nat) -> Result(Chunk, ReadError)
+read_from!(_, 0) -> Ok(Data([]))
+read_from!(fd, count) -> (
+  (bytes, answer) = fd_read!(fd, 65536 - (65536 - count))
+  filled(bytes, outcome(answer).map_err(read_error))
+)
+
+# Some of `bytes` to what `fd` names: how many went.
+put! : (Fd, List(U8)) -> Result(Nat, WriteError)
+put!(fd, bytes) -> (
+  went = fd_put!(fd, bytes)
+  outcome(went).map_err(write_error)
+)
+
+# What the target answers: a number, or an error number that far short of
+# the top of a word, as the target makes what Darwin says `-errno`. No error is more than
+# 4095, so an answer that far from the top or nearer is one.
+outcome : Nat -> Result(Nat, Nat)
+outcome(answer) -> answered(answer, answer - 18446744073709547520)
+
+answered : (Nat, Nat) -> Result(Nat, Nat)
+answered(answer, 0) -> Ok(answer)
+answered(answer, Succ(_)) -> Err(18446744073709551615 - (answer - 1))
+
+# What an error number of Darwin's is, to what met it.
+open_error : Nat -> OpenError
+open_error(1) -> Denied
+open_error(2) -> NotFound
+open_error(9) -> Denied
+open_error(13) -> Denied
+open_error(17) -> AlreadyExists
+open_error(18) -> Escapes
+open_error(20) -> NotADirectory
+open_error(21) -> IsADirectory
+open_error(28) -> NoSpace
+open_error(45) -> Unsupported
+open_error(62) -> Escapes
+open_error(69) -> NoSpace
+open_error(code) -> Other(code)
+
+read_error : Nat -> ReadError
+read_error(21) -> IsADirectory
+read_error(code) -> Other(code)
+
+# A write to a pipe nobody reads is `BrokenPipe`: the target ignores
+# `SIGPIPE` before anything runs, so the write answers rather than ending the
+# program from inside it.
+write_error : Nat -> WriteError
+write_error(28) -> NoSpace
+write_error(32) -> BrokenPipe
+write_error(69) -> NoSpace
+write_error(code) -> Other(code)
+
+close_error : Nat -> CloseError
+close_error(28) -> NoSpace
+close_error(69) -> NoSpace
+close_error(code) -> Other(code)
 
 # What `dbg(value)` is in a build asked for with `--debug`: `value`, after
 # writing it on standard error, behind `at`, which says where the `dbg` is
