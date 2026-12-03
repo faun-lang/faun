@@ -12,9 +12,7 @@ every operation is looked at once and those past theirs handed back, so
 adding and finishing one costs nothing more. Timers, rarer and wanting to be
 on time, are kept in deadline order, and the nearer of the two is
 `epoll_wait`'s timeout. A descriptor stays registered between operations,
-armed with `EPOLLONESHOT` and re-armed with `EPOLL_CTL_MOD`; one whose
-operation timed out stays registered, and a report nothing waits for is
-passed over. A listener or
+armed with `EPOLLONESHOT` and re-armed with `EPOLL_CTL_MOD`. A listener or
 connection goes into custody through a routine that uses it up and does
 nothing outside, and its event makes it again. A program's loop is one
 function calling itself last, which runs in constant stack; the entry
