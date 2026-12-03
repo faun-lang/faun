@@ -469,6 +469,9 @@ Epoll : [Epoll(Fd)].(
   # most for one: as many as 64 at once, twelve bytes each.
   events! : (Epoll, Nat) -> (List(U8), Nat)
   events!(Epoll(fd), timeout) -> poller_wait!(fd, timeout, 768)
+
+  unwatch! : (Epoll, Nat) -> Nat
+  unwatch!(Epoll(fd), watched) -> poller_control!(fd, 2, descriptor(watched), epoll_event(0, watched))
 )
 
 # Report a descriptor once, until it is armed again.
@@ -522,13 +525,17 @@ ready_fds : (List(U8), Nat, List(Nat)) -> List(Nat)
 ready_fds(events, at, found) if at + 12 > events.len() -> found.reverse()
 ready_fds(events, at, found) -> ready_fds(events, at + 12, found.prepend([4, 5, 6, 7].fold(0, |fd, k| fd + events.get(at + k).ok_or(0).to_nat() * 256.pow(k - 4))))
 
-# An operation past its deadline, handed back as timed out. Its descriptor
-# stays registered, armed for one report: closing the connection takes it
-# out, adding it again arms it afresh, and a report nothing waits for any
-# more is passed over, after which it reports nothing until it is armed.
+# An operation past its deadline, handed back as timed out, its descriptor
+# no longer waited on.
 expire! : (Epoll, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-expire!(epoll, state, fd, Receiving(_, _, payload)) -> Fired(Poller(epoll, unpend(state, fd)), Received(TcpStream(descriptor(fd)), Err(TimedOut), payload))
-expire!(epoll, state, fd, Sending(_, _, payload)) -> Fired(Poller(epoll, unpend(state, fd)), Sent(TcpStream(descriptor(fd)), Err(TimedOut), payload))
+expire!(epoll, state, fd, Receiving(_, _, payload)) -> (
+  unwatched = epoll.unwatch!(fd)
+  Fired(Poller(epoll, unpend(state, fd)), Received(TcpStream(descriptor(fd)), Err(TimedOut), payload))
+)
+expire!(epoll, state, fd, Sending(_, _, payload)) -> (
+  unwatched = epoll.unwatch!(fd)
+  Fired(Poller(epoll, unpend(state, fd)), Sent(TcpStream(descriptor(fd)), Err(TimedOut), payload))
+)
 expire!(epoll, state, _, _) -> next!(epoll, state)
 
 # Do what `fd` was waited on for, now Linux says it will not wait.

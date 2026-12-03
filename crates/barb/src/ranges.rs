@@ -49,6 +49,9 @@ pub(super) struct Ranges {
     pub arguments: Vec<Vec<Bounds>>,
     /// What each definition is handed, by definition.
     pub takes: Vec<Vec<Bounds>>,
+    /// Whether anything calls each definition, by definition: one nothing
+    /// calls is handed nothing, and what it reads is said to be anything.
+    pub called: Vec<bool>,
     /// And what each answers.
     pub answers: Vec<Bounds>,
     /// What each constructor field holds, by its place in the field pool.
@@ -81,6 +84,7 @@ pub(super) fn fields(
 /// reached is a term nothing knows, and so is a parameter nothing was ever
 /// handed.
 fn mapped(program: &Program, assumed: &Assumed, solution: Solution) -> Ranges {
+    let called = solution.takes.iter().map(Option::is_some).collect();
     let takes = solution
         .takes
         .into_iter()
@@ -115,6 +119,7 @@ fn mapped(program: &Program, assumed: &Assumed, solution: Solution) -> Ranges {
         matched: known(solution.matched),
         arguments: solution.arguments.into_iter().map(known).collect(),
         takes,
+        called,
         answers: solution.answers.into_iter().map(anything).collect(),
         fields,
     }
