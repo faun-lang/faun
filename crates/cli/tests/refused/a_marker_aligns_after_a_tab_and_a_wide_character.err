@@ -1,0 +1,5 @@
+error: unknown name `unknown`
+ --> a_marker_aligns_after_a_tab_and_a_wide_character.fn:2:21
+  |
+2 |     host.println!("猫 ${unknown}")
+  |                         ^^^^^^^
