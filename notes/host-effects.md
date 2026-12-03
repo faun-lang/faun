@@ -14,6 +14,8 @@ main!(host) -> ...
 - Host APIs are defined by target, and statically structural. A program uses whatever host interfaces it requires, without naming or dispatching on the target
 - If a target cannot provide an operation with the required semantics, it omits that operation. Compatibility checked at compile time
 - Targets can expose extra functionality, e.g. NES hardware, or microcontroller GPIO. Programs using those interfaces can only compile on compatible targets
+- What hosts share has one type on every host that has it, in tiers: the streams and files every host has, the generator and the monotonic clock a host with an operating system adds, and sockets with the poller. `crates/cli/tests/host-surface/` spells out each tier, every method's type written, and each target checks the tiers it answers for and refuses the rest, so a host drifting from the others fails a test rather than a program that ran elsewhere
+- An extra is a type of its own a host alone can make, such as a file watcher, rather than a method or an option added to a shared type: nothing shared changes when one host gains something, and a program reaching for it on another host is refused naming exactly what is missing
 - Effectful host operations are explicit `!` calls. No host operation, cleanup callback, constructor/destructor, or other observable effect runs implicitly
 - Host modules can define opaque resource types for identify bearing external state, e.g. files, sockets, OS handles, Vulkan buffers, command buffers, Metal objects, etc.
 - Resources are unforgeable and linear. they cannot be copied or silently dropped. an effect can either borrow or consume them.
