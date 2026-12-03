@@ -16,7 +16,7 @@
 # A `File` is a resource: what opens one is the program's to close, once,
 # on every way it goes on, and nothing is asked of it afterwards.
 
-import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
+import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Pending.*, Polling, Step.*, polling, pend, timed, unpend, readied, poller_step, poller_due, timer_keys, nanos, sockaddr, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
 
 export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, Listen, TcpListener, TcpStream, Poller, Source.*, Event.*, Ip.*, Address, BindError, AcceptError, ReceiveError, SendError, PollError, Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError}
@@ -53,7 +53,7 @@ Host : {args: List(Str)}.(
   open_poller! : Host -> Result(Poller(c), PollError)
   open_poller!(host) -> (
     opened = poller_open!(host, close_on_exec)
-    polling(outcome(opened))
+    opened_poller(outcome(opened))
   )
 
   # The monotonic clock: moments to measure between, never the time of day.
@@ -251,11 +251,11 @@ stream_socket = 524289
 bound! : (Address, Result(Nat, Nat)) -> Result(TcpListener, BindError)
 bound!(_, Err(code)) -> Err(bind_error(code))
 bound!(address, Ok(fd)) -> (
-  listener = TcpListener(Fd(U32.of_nat(fd)))
-  reused = listener.option!(1, 2, [1, 0, 0, 0])
-  named = listener.bind_to!(address)
-  listening = listener.listen_on!(1024)
-  settled!(listener, outcome(reused).and_then(|_| outcome(named)).and_then(|_| outcome(listening)))
+  socket = descriptor(fd)
+  reused = socket_option!(socket, 1, 2, [1, 0, 0, 0])
+  named = socket_bind!(socket, sockaddr(address))
+  listening = socket_listen!(socket, 1024)
+  settled!(TcpListener(socket), outcome(reused).and_then(|_| outcome(named)).and_then(|_| outcome(listening)))
 )
 
 settled! : (TcpListener, Result(Nat, Nat)) -> Result(TcpListener, BindError)
@@ -284,15 +284,6 @@ TcpListener : [TcpListener(Fd)].(
     closed = listener_close!(listener)
     outcome(closed).map_ok(|_| {}).map_err(close_error)
   )
-
-  option! : (TcpListener, Nat, Nat, List(U8)) -> Nat
-  option!(TcpListener(fd), level, name, value) -> socket_option!(fd, level, name, value)
-
-  bind_to! : (TcpListener, Address) -> Nat
-  bind_to!(TcpListener(fd), address) -> socket_bind!(fd, sockaddr(address))
-
-  listen_on! : (TcpListener, Nat) -> Nat
-  listen_on!(TcpListener(fd), backlog) -> socket_listen!(fd, backlog)
 )
 
 # Closed in any program it starts.
@@ -383,9 +374,9 @@ send_error(104) -> Reset
 send_error(110) -> TimedOut
 send_error(code) -> Other(code)
 
-polling : Result(Nat, Nat) -> Result(Poller(c), PollError)
-polling(Err(code)) -> Err(Other(code))
-polling(Ok(fd)) -> Ok(Poller(Epoll(descriptor(fd)), {pending: Map.empty, timers: SortedMap.empty, ready: [], expired: [], counter: 0, soonest: forever}))
+opened_poller : Result(Nat, Nat) -> Result(Poller(c), PollError)
+opened_poller(Err(code)) -> Err(Other(code))
+opened_poller(Ok(fd)) -> Ok(Poller(Epoll(descriptor(fd)), polling))
 
 # What a program asks a poller to do, carrying `c`, the program's own word
 # for what to do once it is done: wait for a connection; receive up to a
@@ -397,22 +388,6 @@ Source(c) : [Accept(TcpListener, c), Receive(TcpStream, Nat, Duration, c), Send(
 # What a poller hands back once a source is done: the listener or
 # connection it held, what the operation answered, and the source's `c`.
 Event(c) : [Accepted(TcpListener, Result(TcpStream, AcceptError), c), Received(TcpStream, Result(Chunk, ReceiveError), c), Sent(TcpStream, Result(Nat, SendError), c), Timer(c)]
-
-# What a poller waits on, by descriptor or by a timer's number: what is
-# to be done once it is ready, and when to give up, in the clock's
-# nanoseconds.
-Pending(c) : [Accepting(c), Receiving(Nat, U64, c), Sending(List(U8), U64, c), Waiting(U64, c)]
-
-# What a poller holds besides its descriptor: what it waits on by key;
-# its timers by deadline; descriptors Linux said are ready and operations
-# found past their deadlines, each still to be handed back; how many timers
-# it has numbered; and no later than when the soonest operation's deadline
-# passes. An operation's deadline is kept with it alone, so adding one and
-# finishing one cost nothing more: once `soonest` passes, every operation is
-# looked at once, those past their deadline handed back as timed out, and
-# `soonest` found again from the rest. Timers, fewer and wanting to be on
-# time, are kept in deadline order.
-Polling(c) = {pending: Map(Nat, Pending(c)), timers: SortedMap((U64, Nat), {}), ready: List(Nat), expired: List((Nat, U64)), counter: Nat, soonest: U64}
 
 # A poller: Linux's `epoll`, and what it holds in custody. Each source a
 # program adds is waited on until it is done, and then handed back in one
@@ -464,14 +439,6 @@ Poller(c) : [Poller(Epoll, Polling(c))].(
   )
 )
 
-# Timers are numbered from here up, past any descriptor.
-timer_keys : Nat
-timer_keys = 4294967296
-
-# Later than any deadline: no operation is waiting with one.
-forever : U64
-forever = U64.of_nat(18446744073709551615)
-
 descriptor : Nat -> Fd
 descriptor(fd) -> Fd(U32.of_nat(fd))
 
@@ -482,71 +449,6 @@ deadline!(within) -> (
   now = clock.now!()
   nanos(now.plus(within))
 )
-
-nanos : Instant -> U64
-nanos(Instant(at)) -> at
-
-# `state` waiting on `key` for `pending`, which gives up at `deadline`, or
-# never where that is nought.
-pend : (Polling(c), Nat, Pending(c), U64) -> Polling(c)
-pend(state, key, pending, deadline) -> {
-  pending: state.pending.insert(key, pending),
-  timers: state.timers,
-  ready: state.ready,
-  expired: state.expired,
-  counter: state.counter,
-  soonest: (deadline == U64.zero).select(state.soonest, state.soonest.min(deadline)),
-}
-
-# `state` with a timer for `payload` at `deadline`, numbered next.
-timed : (Polling(c), U64, c) -> Polling(c)
-timed(state, deadline, payload) -> (
-  key = timer_keys + state.counter
-  {
-    pending: state.pending.insert(key, Waiting(deadline, payload)),
-    timers: state.timers.insert((deadline, key), {}),
-    ready: state.ready,
-    expired: state.expired,
-    counter: state.counter + 1,
-    soonest: state.soonest,
-  }
-)
-
-# `state` no longer waiting on `key`.
-unpend : (Polling(c), Nat) -> Polling(c)
-unpend(state, key) -> {pending: state.pending.remove(key), timers: state.timers, ready: state.ready, expired: state.expired, counter: state.counter, soonest: state.soonest}
-
-# `state` with `ready` still to be done.
-readied : (Polling(c), List(Nat)) -> Polling(c)
-readied(state, ready) -> {pending: state.pending, timers: state.timers, ready, expired: state.expired, counter: state.counter, soonest: state.soonest}
-
-# `state` with `expired` still to be handed back.
-expiring : (Polling(c), List((Nat, U64))) -> Polling(c)
-expiring(state, expired) -> {pending: state.pending, timers: state.timers, ready: state.ready, expired, counter: state.counter, soonest: state.soonest}
-
-# `state` without the timer `key` at `deadline`, which has fired.
-untimed : (Polling(c), Nat, U64) -> Polling(c)
-untimed(state, key, deadline) -> {pending: state.pending.remove(key), timers: state.timers.remove((deadline, key)), ready: state.ready, expired: state.expired, counter: state.counter, soonest: state.soonest}
-
-# Every operation past its deadline at `now`, to be handed back, and the
-# soonest deadline of the rest.
-swept : (Polling(c), U64) -> Polling(c)
-swept(state, now) -> (
-  (expired, soonest) = state.pending.fold(([], forever), |(found, least), key, pending| sweep(found, least, key, deadline_of(pending), now))
-  {pending: state.pending, timers: state.timers, ready: state.ready, expired, counter: state.counter, soonest}
-)
-
-sweep : (List((Nat, U64)), U64, Nat, U64, U64) -> (List((Nat, U64)), U64)
-sweep(found, least, _, deadline, _) if deadline == U64.zero -> (found, least)
-sweep(found, least, key, deadline, now) if deadline <= now -> (found.prepend((key, deadline)), least)
-sweep(found, least, _, deadline, _) -> (found, least.min(deadline))
-
-# When an operation gives up; nought for one that never does, and for a
-# timer, which is kept in deadline order instead.
-deadline_of : Pending(c) -> U64
-deadline_of(Receiving(_, deadline, _)) -> deadline
-deadline_of(Sending(_, deadline, _)) -> deadline
-deadline_of(_) -> U64.zero
 
 # A poller's own descriptor, which closing it uses up.
 Epoll : [Epoll(Fd)].(
@@ -567,9 +469,6 @@ Epoll : [Epoll(Fd)].(
   # most for one: as many as 64 at once, twelve bytes each.
   events! : (Epoll, Nat) -> (List(U8), Nat)
   events!(Epoll(fd), timeout) -> poller_wait!(fd, timeout, 768)
-
-  unwatch! : (Epoll, Nat) -> Nat
-  unwatch!(Epoll(fd), watched) -> poller_control!(fd, 2, descriptor(watched), epoll_event(0, watched))
 )
 
 # Report a descriptor once, until it is armed again.
@@ -591,35 +490,24 @@ epoll_event(events, fd) -> le32(U32.wrap(events)).concat(le32(U32.wrap(fd))).con
 le32 : U32 -> List(U8)
 le32(word) -> [U8.wrap(word), U8.wrap(word >> 8), U8.wrap(word >> 16), U8.wrap(word >> 24)]
 
-# The next event: one ready descriptor's operation, done; or an operation
-# past its deadline, handed back; or a timer due; or, with none of those,
-# every operation looked at where the soonest deadline has passed; or Linux
-# asked which descriptors are ready, for no longer than the nearest
-# deadline.
+# The next event, as the shared bookkeeping says to find it: a ready
+# descriptor's operation, done; an operation past its deadline, handed back;
+# a timer due; or Linux asked which descriptors are ready, for no longer
+# than the nearest deadline.
 next! : (Epoll, Polling(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-next!(epoll, state is {ready: [fd, *rest], *}) -> perform!(epoll, readied(state, rest), fd, state.pending.get(fd))
-next!(epoll, state is {expired: [(key, deadline), *rest], *}) -> expire!(epoll, expiring(state, rest), (key, deadline), state.pending.get(key))
-next!(epoll, state) if state.pending.is_empty() -> Empty(Poller(epoll, state))
-next!(epoll, state) -> (
+next!(epoll, state) -> stepped!(epoll, poller_step(state))
+
+stepped! : (Epoll, Step(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+stepped!(epoll, Perform(state, fd, pending)) -> perform!(epoll, state, fd.to_nat(), pending)
+stepped!(epoll, Expire(state, fd, pending)) -> expire!(epoll, state, fd.to_nat(), pending)
+stepped!(epoll, Fire(state, payload)) -> Fired(Poller(epoll, state), Timer(payload))
+stepped!(epoll, Wait(state, timeout)) -> polled!(epoll, state, timeout)
+stepped!(epoll, Idle(state)) -> Empty(Poller(epoll, state))
+stepped!(epoll, Timed(state)) -> (
   clock = Monotonic
   now = clock.now!()
-  waited!(epoll, state, nanos(now), state.timers.first())
+  stepped!(epoll, poller_due(state, nanos(now)))
 )
-
-# What to do knowing it is `now` and the nearest timer is `first`.
-waited! : (Epoll, Polling(c), U64, Result(((U64, Nat), {}), [Empty])) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-waited!(epoll, state, now, Ok(((deadline, key), _))) if deadline <= now -> timer!(epoll, untimed(state, key, deadline), state.pending.get(key))
-waited!(epoll, state, now, _) if state.soonest <= now -> next!(epoll, swept(state, now))
-waited!(epoll, state, now, first) -> polled!(epoll, state, milliseconds(earliest(state.soonest, first) - now))
-
-earliest : (U64, Result(((U64, Nat), {}), [Empty])) -> U64
-earliest(soonest, Ok(((deadline, _), _))) -> soonest.min(deadline)
-earliest(soonest, Err(_)) -> soonest
-
-# Nanoseconds as milliseconds, rounded up so a wait never ends early, and
-# no more than a day.
-milliseconds : U64 -> Nat
-milliseconds(nanos) -> ((nanos.to_nat() + 999999) / 1000000).min(86400000)
 
 # Ask Linux which descriptors are ready, waiting `timeout` milliseconds at
 # most, and go on with them.
@@ -634,35 +522,26 @@ ready_fds : (List(U8), Nat, List(Nat)) -> List(Nat)
 ready_fds(events, at, found) if at + 12 > events.len() -> found.reverse()
 ready_fds(events, at, found) -> ready_fds(events, at + 12, found.prepend([4, 5, 6, 7].fold(0, |fd, k| fd + events.get(at + k).ok_or(0).to_nat() * 256.pow(k - 4))))
 
-# A timer due: handed back, unless it is gone.
-timer! : (Epoll, Polling(c), Result(Pending(c), [Missing])) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-timer!(epoll, state, Ok(Waiting(_, payload))) -> Fired(Poller(epoll, state), Timer(payload))
-timer!(epoll, state, _) -> next!(epoll, state)
-
-# An operation found past its deadline, handed back as timed out, unless
-# it was done since, or another with another deadline waits in its place.
-expire! : (Epoll, Polling(c), (Nat, U64), Result(Pending(c), [Missing])) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-expire!(epoll, state, (fd, deadline), Ok(Receiving(_, held, payload))) if held == deadline -> (
-  unwatched = epoll.unwatch!(fd)
-  Fired(Poller(epoll, unpend(state, fd)), Received(TcpStream(descriptor(fd)), Err(TimedOut), payload))
-)
-expire!(epoll, state, (fd, deadline), Ok(Sending(_, held, payload))) if held == deadline -> (
-  unwatched = epoll.unwatch!(fd)
-  Fired(Poller(epoll, unpend(state, fd)), Sent(TcpStream(descriptor(fd)), Err(TimedOut), payload))
-)
+# An operation past its deadline, handed back as timed out. Its descriptor
+# stays registered, armed for one report: closing the connection takes it
+# out, adding it again arms it afresh, and a report nothing waits for any
+# more is passed over, after which it reports nothing until it is armed.
+expire! : (Epoll, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+expire!(epoll, state, fd, Receiving(_, _, payload)) -> Fired(Poller(epoll, unpend(state, fd)), Received(TcpStream(descriptor(fd)), Err(TimedOut), payload))
+expire!(epoll, state, fd, Sending(_, _, payload)) -> Fired(Poller(epoll, unpend(state, fd)), Sent(TcpStream(descriptor(fd)), Err(TimedOut), payload))
 expire!(epoll, state, _, _) -> next!(epoll, state)
 
 # Do what `fd` was waited on for, now Linux says it will not wait.
-perform! : (Epoll, Polling(c), Nat, Result(Pending(c), [Missing])) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
-perform!(epoll, state, fd, Ok(Accepting(payload))) -> (
+perform! : (Epoll, Polling(c), Nat, Pending(c)) -> [Fired(Poller(c), Event(c)), Empty(Poller(c))]
+perform!(epoll, state, fd, Accepting(payload)) -> (
   accepted = socket_accept!(descriptor(fd), 0, 0, close_on_exec)
   accepted_now!(epoll, state, (fd, payload), outcome(accepted))
 )
-perform!(epoll, state, fd, Ok(Receiving(count, _, payload))) -> (
+perform!(epoll, state, fd, Receiving(count, _, payload)) -> (
   got = received!(descriptor(fd), count)
   Fired(Poller(epoll, unpend(state, fd)), Received(TcpStream(descriptor(fd)), got, payload))
 )
-perform!(epoll, state, fd, Ok(Sending(bytes, _, payload))) -> (
+perform!(epoll, state, fd, Sending(bytes, _, payload)) -> (
   went = socket_send!(descriptor(fd), bytes, no_wait, 0, 0)
   sent_now!(epoll, state, (fd, payload), outcome(went))
 )
