@@ -1,0 +1,114 @@
+# Writing numbers as the formats want them, and reading them back a byte
+# at a time. A reader takes the bytes left and answers what it read with
+# the bytes after it, or `Malformed`, so readers chain with `?`.
+
+export {
+  padded,
+  two,
+  year_text,
+  fraction,
+  trimmed,
+  digits,
+  some_digits,
+  byte,
+  optional_byte,
+  sign,
+  fraction_nanos,
+  ascii,
+}
+
+# `n` led by zeros to `width` digits, after a `-` where it is negative.
+padded : (Int, Nat) -> Str
+padded(n, width) -> (
+  text = n.abs().to_str()
+  zeros = "0".repeat(width - text.len())
+  n.is_negative().select("-", "").concat(zeros).concat(text)
+)
+expect padded(7, 2) == "07" & padded(-7, 3) == "-007" & padded(123, 2) == "123"
+
+# `n` as two digits at least.
+two : Nat -> Str
+two(n) -> padded(Int.of_nat(n), 2)
+
+# A year as ISO 8601 writes it: four digits from 0 to 9999, and otherwise
+# a sign and six digits, as its extended years are.
+year_text : Int -> Str
+year_text(year) if year.is_negative() -> "-".concat(padded(Int.of_nat(year.abs()), 6))
+year_text(year) if year > 9999 -> "+".concat(padded(year, 6))
+year_text(year) -> padded(year, 4)
+expect year_text(2024) == "2024" & year_text(5) == "0005"
+expect year_text(-5) == "-000005" & year_text(10000) == "+010000"
+
+# The decimals of a second `nanos` writes after a `.`, none where it is
+# whole: `.5` for half a second, `.000000001` for a nanosecond.
+fraction : Nat -> Str
+fraction(0) -> ""
+fraction(nanos) -> ".".concat(trimmed(padded(Int.of_nat(nanos), 9)))
+expect fraction(500000000) == ".5" & fraction(1) == ".000000001" & fraction(0) == ""
+
+# `text` without the zeros that end it.
+trimmed : Str -> Str
+trimmed(text) if text.ends_with("0") -> trimmed(text.drop_suffix("0"))
+trimmed(text) -> text
+
+# Exactly `count` decimal digits, as a number.
+digits : (List(U8), Nat) -> Result((Nat, List(U8)), [Malformed])
+digits(bytes, count) -> digits_into(bytes, count, 0)
+expect digits("2024-".to_utf8(), 4) == Ok((2024, ['-']))
+expect digits("20".to_utf8(), 4) == Err(Malformed)
+
+digits_into : (List(U8), Nat, Nat) -> Result((Nat, List(U8)), [Malformed])
+digits_into(bytes, 0, value) -> Ok((value, bytes))
+digits_into([b, *rest], Succ(count), value) if b.is_digit() ->
+  digits_into(rest, count, value * 10 + (b - '0').to_nat())
+digits_into(_, _, _) -> Err(Malformed)
+
+# One decimal digit or more, as many as there are, as a number.
+some_digits : List(U8) -> Result((Nat, List(U8)), [Malformed])
+some_digits([b, *rest]) if b.is_digit() -> Ok(more_digits(rest, (b - '0').to_nat()))
+some_digits(_) -> Err(Malformed)
+expect some_digits("12a".to_utf8()) == Ok((12, ['a']))
+
+more_digits : (List(U8), Nat) -> (Nat, List(U8))
+more_digits([b, *rest], value) if b.is_digit() -> more_digits(rest, value * 10 + (b - '0').to_nat())
+more_digits(bytes, value) -> (value, bytes)
+
+# The bytes after `wanted`, where they begin with it.
+byte : (List(U8), U8) -> Result(List(U8), [Malformed])
+byte([b, *rest], wanted) if b == wanted -> Ok(rest)
+byte(_, _) -> Err(Malformed)
+
+# Whether the bytes begin with `wanted`, and the bytes after it where they
+# do, or all of them.
+optional_byte : (List(U8), U8) -> (Bool, List(U8))
+optional_byte([b, *rest], wanted) if b == wanted -> (True, rest)
+optional_byte(bytes, _) -> (False, bytes)
+
+# A leading `+` or `-`, as 1 or -1, and the bytes after it. ISO 8601 also
+# allows U+2212, the minus sign.
+sign : List(U8) -> Result((Int, List(U8)), [Malformed])
+sign(['+', *rest]) -> Ok((1, rest))
+sign(['-', *rest]) -> Ok((-1, rest))
+sign([0xe2, 0x88, 0x92, *rest]) -> Ok((-1, rest))
+sign(_) -> Err(Malformed)
+
+# The decimals of a second after a `.` or a `,`, one to nine of them, as
+# nanoseconds; none where neither begins the bytes.
+fraction_nanos : List(U8) -> Result((Nat, List(U8)), [Malformed])
+fraction_nanos(['.' | ',', *rest]) -> decimals(rest, 0, 0)
+fraction_nanos(bytes) -> Ok((0, bytes))
+expect fraction_nanos(".5Z".to_utf8()) == Ok((500000000, ['Z']))
+expect fraction_nanos(",123456789".to_utf8()) == Ok((123456789, []))
+expect fraction_nanos(".".to_utf8()) == Err(Malformed)
+expect fraction_nanos(".1234567891".to_utf8()) == Err(Malformed)
+
+decimals : (List(U8), Nat, Nat) -> Result((Nat, List(U8)), [Malformed])
+decimals([b, *rest], count, value) if b.is_digit() & count < 9 ->
+  decimals(rest, count + 1, value * 10 + (b - '0').to_nat())
+decimals([b, *_], _, _) if b.is_digit() -> Err(Malformed)
+decimals(_, 0, _) -> Err(Malformed)
+decimals(bytes, count, value) -> Ok((value * 10.pow(9 - count), bytes))
+
+# Bytes known to be ASCII as text; anything else is dropped.
+ascii : List(U8) -> Str
+ascii(bytes) -> Str.from_ascii(bytes.filter(|b| b < 128)).ok_or("")

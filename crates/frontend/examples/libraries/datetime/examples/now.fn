@@ -1,0 +1,53 @@
+# The time now in the zones named on the command line, read from the
+# system's time zone database:
+#
+#     cd / && faun run .../examples/now.fn -- America/Toronto Asia/Kolkata
+#
+# `Files` opens nothing above where the program runs, so the database is
+# found from `/`, or with `--dir=PATH` beneath where it runs.
+
+package {
+  uses: {
+    datetime: "../src/datetime"
+  }
+}
+
+import datetime {TimeZone, TimeZoneDatabase, Zoned}
+import std.host {Host}
+
+main! : Host -> []
+main!(host) -> (
+  names = host.args.drop(1).filter(|arg| !arg.starts_with("--dir="))
+  dirs = host.args.filter(|arg| arg.starts_with("--dir=")).map(|arg| arg.drop_prefix("--dir="))
+  found = opened!(host, dirs)
+  now = host.wall_clock.now!()
+  status = shown!(host, found, now, names)
+  host.exit!(status)
+)
+
+opened! : (Host, List(Str)) -> Result(TimeZoneDatabase, [NotFound])
+opened!(host, [dir, *_]) -> TimeZoneDatabase.from_dir!(host.files, dir)
+opened!(host, []) -> TimeZoneDatabase.system!(host.files)
+
+shown! : (Host, Result(TimeZoneDatabase, [NotFound]), Timestamp, List(Str)) -> U8
+shown!(host, Err(_), _, _) -> (
+  told = host.println!("no time zone database found from here; run from / or pass --dir=PATH")
+  1
+)
+shown!(host, Ok(db), now, names) -> each!(host, db, now, names.is_empty().select(["America/Toronto"], names))
+
+each! : (Host, TimeZoneDatabase, Timestamp, List(Str)) -> U8
+each!(_, _, _, []) -> 0
+each!(host, db, now, [name, *rest]) -> (
+  zone = db.get!(name)
+  line = described(zone, now, name)
+  told = host.println!(line)
+  each!(host, db, now, rest)
+)
+
+described : (Result(TimeZone, _), Timestamp, Str) -> Str
+described(Ok(tz), now, _) -> Zoned.new(now, tz)
+  .map_err(|_| MissingField("%Y"))
+  .and_then(|zoned| zoned.format("%Y-%m-%d %H:%M:%S %Z (%:z)  ").map_ok(|text| text.concat(zoned.to_str())))
+  .ok_or("out of range")
+described(Err(error), _, name) -> "${name}: ${error}"
