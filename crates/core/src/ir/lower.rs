@@ -4795,6 +4795,18 @@ impl Lowering<'_> {
         answer
     }
 
+    /// Whether a call of `function` at `expr`, not going round, does not
+    /// come back where it is written: a held loop, its call of the function
+    /// holding it, and a call never made.
+    fn stays(&self, function: barb::FnId, expr: barb::ExprId) -> bool {
+        self.holding(function).is_some()
+            || self.onward.borrow().contains(&expr)
+            || matches!(
+                self.callees.get(function.index()),
+                Some(Callee::NeverCalled(_))
+            )
+    }
+
     fn expr_answer(
         &self,
         expr: barb::ExprId,
@@ -4814,12 +4826,9 @@ impl Lowering<'_> {
             // A call of itself in tail position goes round again rather
             // than answering here.
             barb::Expr::Call(..) if self.goes_round(expr) => Answer::Never,
-            // So does a held loop, and its call of the function holding it.
-            barb::Expr::Call(function, _)
-                if self.holding(function).is_some() || self.onward.borrow().contains(&expr) =>
-            {
-                Answer::Never
-            }
+            // So does a held loop, and its call of the function holding it;
+            // and a call never made does not come back where it is written.
+            barb::Expr::Call(function, _) if self.stays(function, expr) => Answer::Never,
             barb::Expr::Call(function, _) => {
                 let ty = self.barb.function(function).result;
                 self.answer(ty)
