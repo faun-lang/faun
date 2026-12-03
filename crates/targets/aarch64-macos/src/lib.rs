@@ -31,28 +31,6 @@ pub(crate) const ARG_COUNT: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Aarch64Macos;
 
-/// The routines this target answers for: the streams, files, exit, heap
-/// and arguments, the kernel's generator, and the monotonic clock.
-const PROVIDES: &[&str] = &[
-    "fd_put!",
-    "fd_read!",
-    "fd_open!",
-    "fd_close!",
-    "exit!",
-    "write_fd!",
-    "read_fd!",
-    "open_at!",
-    "write!",
-    "read_byte!",
-    "grow",
-    "argc",
-    "argv",
-    "random_fill!",
-    "random!",
-    "clock_now!",
-    "clock_sleep!",
-];
-
 impl Target for Aarch64Macos {
     fn name(&self) -> &'static str {
         "aarch64-macos"
@@ -67,8 +45,10 @@ impl Target for Aarch64Macos {
         47
     }
 
+    /// What Linux's host provides, sockets and the poller among them: the
+    /// poller's routines are `kqueue` and `kevent` here.
     fn provides(&self) -> &'static [&'static str] {
-        PROVIDES
+        faun_core::targets::LINUX
     }
 
     /// Every `AArch64` processor has scalar binary32 and binary64

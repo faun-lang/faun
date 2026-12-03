@@ -1,23 +1,23 @@
 # Events: the reactor, with completion-shaped custody
 
-**Status: the linear poller below is built on x86-64 Linux**, as
-`host.open_poller!()` with `Accept`, `Receive` and `Send` (each with a
-deadline) and `After`, completion-shaped as proposed here. Its custody is
-Faun code: what any host's poller holds and decides is in
-`hosts/common.fn`, as values and a pure step saying what to do next, a
-map from descriptor to what is waited for and the program's payload; the
-Linux host does what the step says over `epoll_create1`, `epoll_ctl` and
-`epoll_wait`, and another host would over its own kernel's. An operation's deadline is kept with it; once the soonest passes,
-every operation is looked at once and those past theirs handed back, so
-adding and finishing one costs nothing more. Timers, rarer and wanting to be
-on time, are kept in deadline order, and the nearer of the two is
-`epoll_wait`'s timeout. A descriptor stays registered between operations,
-armed with `EPOLLONESHOT` and re-armed with `EPOLL_CTL_MOD`. A listener or
-connection goes into custody through a routine that uses it up and does
-nothing outside, and its event makes it again. A program's loop is one
-function calling itself last, which runs in constant stack; the entry
-profile (`init!`, `handle!`) is not built. The rest is the brainstorm it
-was.
+**Status: the linear poller below is built on x86-64 Linux and Apple Silicon
+macOS**, as `host.open_poller!()` with `Accept`, `Receive` and `Send` (each
+with a deadline) and `After`, completion-shaped as proposed here. Its
+custody is Faun code: what any host's poller holds and decides is in
+`hosts/common.fn`, as values and a pure step saying what to do next, a map
+from descriptor to what is waited for and the program's payload; the Linux
+host does what the step says over `epoll_create1`, `epoll_ctl` and
+`epoll_wait`, and the macOS host over `kqueue` and `kevent`. An operation's
+deadline is kept with it; once the soonest passes, every operation is looked
+at once and those past theirs handed back, so adding and finishing one costs
+nothing more. Timers, rarer and wanting to be on time, are kept in deadline
+order, and the nearer of the two is `epoll_wait`'s timeout. A descriptor
+stays registered between operations, armed with `EPOLLONESHOT` and re-armed
+with `EPOLL_CTL_MOD`. A listener or connection goes into custody through a
+routine that uses it up and does nothing outside, and its event makes it
+again. A program's loop is one function calling itself last, which runs in
+constant stack; the entry profile (`init!`, `handle!`) is not built. The
+rest is the brainstorm it was.
 
 **Brainstorm, building on Ori's `design/reactor.md`.** Networking,
 audio and graphics all need a program that outlives one `main!` activation

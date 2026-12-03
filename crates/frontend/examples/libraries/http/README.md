@@ -65,5 +65,7 @@ runtime allocator's, and the next things to look at.
 
 - Bodies are read to their `Content-Length`; chunked requests are refused,
   and a request head over 64 KiB is malformed.
-- Linux only: the poller is `epoll`, and WASI preview 1 cannot listen.
+- Linux and macOS only: the poller is `epoll` on one and `kqueue` on the
+  other, and WASI preview 1 cannot listen. On an M4 MacBook Air, `ab -k -c100`
+  takes some 200,000 requests a second from `hello.fn`.
 - One thread: a slow `respond` delays every connection.

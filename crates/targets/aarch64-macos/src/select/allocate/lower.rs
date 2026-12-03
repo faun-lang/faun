@@ -35,6 +35,9 @@ const SYS_SIGALTSTACK: u64 = 53;
 const SYS_MMAP: u64 = 197;
 const SYS_OPENAT: u64 = 463;
 const SYS_SELECT: u64 = 93;
+const SYS_KEVENT: u64 = 363;
+/// A `struct kevent` is 32 bytes, two to the fifth.
+const KEVENT_SHIFT: u8 = 5;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 const SYS_GETENTROPY: u64 = 500;
 const PROT_READ_WRITE: u64 = 3;
@@ -1405,6 +1408,20 @@ impl<'a> Lowering<'a> {
                 self.kernel_answering(SYS_OPENAT);
             }
             (Opcode::Digits, Immediate::Run(run)) => crate::runs::emit(&mut self.asm, run),
+            (Opcode::Syscall, Immediate::Integer(number)) => self.kernel_answering(number),
+            (Opcode::PollerChange, _) => {
+                // The poller, an operation and a descriptor Linux's call
+                // reads, which the changes say here, and the changes:
+                // kevent(kq, changes, changes / 32, NULL, 0, NULL).
+                self.asm.mov(Reg::x(1), Reg::x(3));
+                self.asm
+                    .shift(ShiftKind::Lsr, Reg::x(2), Reg::x(4), KEVENT_SHIFT, true);
+                for n in 3..6 {
+                    self.asm.mov_imm(Reg::x(n), 0);
+                }
+                self.kernel_answering(SYS_KEVENT);
+            }
+            (Opcode::PollerWait, _) => self.poller_wait(),
             (Opcode::Exit, _) => self.kernel(SYS_EXIT),
             (Opcode::Clock, _) => self.clock(),
             (Opcode::Sleep, _) => self.sleep(),
@@ -1515,6 +1532,62 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+    }
+
+    /// `kevent` waiting on the poller in x0 for no longer than the
+    /// milliseconds in x1, writing as many events as the buffer at x2 of
+    /// x3 bytes holds: how many bytes they fill, or `-errno`. The timeout
+    /// is a `timespec` on the stack.
+    #[expect(clippy::too_many_lines, reason = "one step per instruction")]
+    fn poller_wait(&mut self) {
+        let (timeout, seconds, rest) = (Reg::x(1), Reg::x(6), Reg::x(7));
+        self.asm.mov_imm(rest, 1000);
+        self.asm.push(Inst::UDiv {
+            dst: seconds,
+            left: timeout,
+            right: rest,
+            wide: true,
+        });
+        self.asm.push(Inst::MulAdd {
+            dst: rest,
+            left: seconds,
+            right: rest,
+            add: timeout,
+            sub: true,
+            wide: true,
+        });
+        self.asm.mov_imm(Reg::x(5), 1_000_000);
+        self.asm.push(Inst::MulAdd {
+            dst: rest,
+            left: rest,
+            right: Reg::x(5),
+            add: Reg::ZR,
+            sub: false,
+            wide: true,
+        });
+        self.asm.add_imm(Reg::SP, Reg::SP, -16, true);
+        self.asm.store(MemWidth::B64, seconds, Reg::SP, 0);
+        self.asm.store(MemWidth::B64, rest, Reg::SP, 8);
+        // kevent(kq, NULL, 0, buffer, bytes / 32, &timeout)
+        self.asm
+            .shift(ShiftKind::Lsr, Reg::x(4), Reg::x(3), KEVENT_SHIFT, true);
+        self.asm.mov(Reg::x(3), Reg::x(2));
+        self.asm.mov_imm(Reg::x(1), 0);
+        self.asm.mov_imm(Reg::x(2), 0);
+        self.asm.mov(Reg::x(5), Reg::SP);
+        self.kernel_answering(SYS_KEVENT);
+        self.asm.add_imm(Reg::SP, Reg::SP, 16, true);
+        // A count of events, as the bytes they fill; `-errno` stays.
+        let done = self.asm.label();
+        self.asm.push(Inst::TestBit {
+            reg: Reg::x(0),
+            bit: 63,
+            set: true,
+            target: done,
+        });
+        self.asm
+            .shift(ShiftKind::Lsl, Reg::x(0), Reg::x(0), KEVENT_SHIFT, true);
+        self.asm.bind(done);
     }
 
     /// The monotonic clock in x0, in nanoseconds: the system counter over

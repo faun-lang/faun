@@ -44,6 +44,12 @@ target/release/faun build --target aarch64-macos crates/frontend/examples/hello.
   is the system counter over its frequency, read without asking the kernel;
   sleeping is `select` on nothing until the clock passes the deadline.
   Files open beneath where the program runs by `O_RESOLVE_BENEATH`.
+- Sockets are Darwin's, opened and then closed on `exec` by `fcntl`, which
+  Darwin's `socket` and `accept` have no flag for, their addresses laid out
+  with a length byte first. The poller is `kqueue`: the shared bookkeeping in
+  `hosts/common.fn` says what to do next, and the host registers each
+  descriptor for one report with `EV_ONESHOT` and reads what `kevent`
+  answers. The core's poller routines lower to `kevent` here.
 - A program whose calls can go round says `stack overflow` and ends with
   status 3 where the stack runs out, from a handler on a stack of its own;
   any other fault ends it as the fault would have.
