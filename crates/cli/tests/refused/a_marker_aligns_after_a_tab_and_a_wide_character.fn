@@ -1,0 +1,3 @@
+main!(host) -> (
+	host.println!("猫 ${unknown}")
+)

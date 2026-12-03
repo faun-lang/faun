@@ -23,6 +23,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::ast::Span;
 use crate::source::Source;
 
@@ -227,7 +229,30 @@ pub struct Location {
     pub width: usize,
 }
 
+const DIAGNOSTIC_TAB: &str = "    ";
+
+/// Display width after substituting each tab by four literal spaces. Source
+/// locations still count characters; only the displayed snippet uses cells.
+fn cells(text: &str) -> usize {
+    text.split('\t').map(UnicodeWidthStr::width).sum::<usize>()
+        + text.bytes().filter(|&byte| byte == b'\t').count() * DIAGNOSTIC_TAB.len()
+}
+
 impl Location {
+    fn display_marks(&self) -> (usize, usize) {
+        let mut chars = self.text.char_indices();
+        let start = chars
+            .nth(self.column - 1)
+            .map_or(self.text.len(), |(at, _)| at);
+        let end = chars
+            .nth(self.width - 1)
+            .map_or(self.text.len(), |(at, _)| at);
+        (
+            cells(&self.text[..start]) + 1,
+            cells(&self.text[start..end]).max(1),
+        )
+    }
+
     /// Resolve `span` in `source`.
     #[must_use]
     pub fn of(source: &Source, span: Span) -> Self {
@@ -409,7 +434,8 @@ impl Diagnostic {
         let at = &primary.location;
         // The gutter, ` | `, what is before the place, its marks, a space,
         // and the label.
-        let wide = gutter.len() + 3 + at.column - 1 + at.width + 1 + primary.text.chars().count();
+        let (column, width) = at.display_marks();
+        let wide = gutter.len() + 3 + column - 1 + width + 1 + cells(&primary.text);
         if primary.text != types.label() || wide <= WIDTH {
             return std::borrow::Cow::Borrowed(self);
         }
@@ -477,7 +503,7 @@ impl Diagnostic {
                 previous = Some(at.line);
                 let width = gutter.len();
                 let number = paint.with(GUTTER, format_args!("{:<width$} |", at.line));
-                write!(f, "\n{number} {}", at.text)?;
+                write!(f, "\n{number} {}", at.text.replace('\t', DIAGNOSTIC_TAB))?;
                 write_marks(f, gutter, line, paint)?;
             }
         }
@@ -585,11 +611,11 @@ fn write_marks(
     paint: Paint,
 ) -> fmt::Result {
     let mut labels = labels.to_vec();
-    labels.sort_by_key(|(_, label)| label.location.column);
+    labels.sort_by_key(|(_, label)| label.location.display_marks().0);
     let apart = labels.windows(2).all(|pair| {
-        let left = &pair[0].1.location;
-        let right = &pair[1].1.location;
-        left.column + left.width <= right.column
+        let (left, width) = pair[0].1.location.display_marks();
+        let (right, _) = pair[1].1.location.display_marks();
+        left + width <= right
     });
     let bar = paint.with(GUTTER, " | ");
     if !apart {
@@ -634,15 +660,15 @@ fn write_row(
 ) -> fmt::Result {
     let mut written = 1;
     for (primary, label) in labels {
-        let at = &label.location;
+        let (column, width) = label.location.display_marks();
         let mark = if *primary { "^" } else { "-" };
         write!(
             f,
             "{}{}",
-            " ".repeat(at.column - written),
-            paint.of(*primary, mark.repeat(at.width))
+            " ".repeat(column - written),
+            paint.of(*primary, mark.repeat(width))
         )?;
-        written = at.column + at.width;
+        written = column + width;
     }
     if !text.is_empty() {
         write!(f, " {}", paint.of(said_by_primary, text))?;
@@ -660,7 +686,7 @@ fn write_pipes(
 ) -> fmt::Result {
     let mut written = 1;
     for (index, (primary, label)) in labels.iter().enumerate() {
-        let column = label.location.column;
+        let (column, _) = label.location.display_marks();
         let last = index + 1 == labels.len();
         let mark = if last && !text.is_empty() { text } else { "|" };
         write!(

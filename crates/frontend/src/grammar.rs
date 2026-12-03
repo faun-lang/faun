@@ -271,6 +271,10 @@ impl Parser<'_> {
         let message = match token.kind {
             Kind::Error if token.start == token.end => "unterminated string literal".to_owned(),
             Kind::Error => format!("invalid token `{text}`"),
+            Kind::MissingExponentDigits => {
+                return SyntaxError::new(token.span(), "a decimal exponent needs digits")
+                    .help("write digits after the exponent marker and any sign, as in `1.0e+2`");
+            }
             Kind::Detached if matches!(text, "." | "..") => {
                 format!("`{text}` goes against what it joins: no space around it")
             }
