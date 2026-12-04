@@ -158,7 +158,7 @@ impl Relating<'_> {
             Kind::Const { .. } => true,
             Kind::Build { args, built, .. } => {
                 let from = match built {
-                    Built::Wrap(_) => Some(0),
+                    Built::Wrap => Some(0),
                     Built::Step(rest) | Built::Push(rest) => Some(*rest),
                     Built::Empty | Built::Tag(_) => None,
                 };
@@ -192,7 +192,7 @@ impl Relating<'_> {
         for &(site, field) in &arm.fields {
             self.bind(site, false);
             let stepped = matches!(field, Field::Rest)
-                || matches!((arm.test, field), (Test::Wrapper(_), Field::Whole));
+                || matches!((arm.test, field), (Test::Wrapper, Field::Whole));
             if stepped && let Some(from) = self.value(on) {
                 self.edges.push((site, from));
             }

@@ -1887,7 +1887,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         match &term.kind {
             Kind::Copy(from) => self.between(level, *from, Some(0), Some(0)),
             Kind::Build { args, built, .. } => match built {
-                Built::Wrap(_) => self.between(level, args[0], Some(0), Some(0)),
+                Built::Wrap => self.between(level, args[0], Some(0), Some(0)),
                 Built::Step(rest) | Built::Push(rest) => {
                     self.between(level, args[*rest], Some(1), Some(1));
                 }
@@ -2064,10 +2064,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 let fields = args.iter().map(|&arg| self.state.values[arg]).collect();
                 self.answered_record = Some(Rc::new(Record::of(*ctor, fields)));
                 match *built {
-                    Built::Wrap(promised) => args
+                    Built::Wrap => args
                         .first()
-                        .map_or(Bounds::ANY, |&arg| self.state.values[arg])
-                        .and(promised),
+                        .map_or(Bounds::ANY, |&arg| self.state.values[arg]),
                     Built::Empty => Bounds::at(0),
                     Built::Step(rest) => args
                         .get(rest)
@@ -2671,7 +2670,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     fn entered(&mut self, on: Var, arm: &Arm) -> bool {
         let held = self.state.values[on];
         let reached = match arm.test {
-            Test::Wrapper(_) => true,
+            Test::Wrapper => true,
             Test::Empty => held.low == 0,
             Test::Step(_) => held.high != Some(0),
             Test::Tag(tag) => held.low <= tag && held.high.is_none_or(|high| tag <= high),
@@ -2681,8 +2680,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         let level = self.state.values.len();
         match arm.test {
-            Test::Wrapper(promised) => {
-                self.bind_fields(on, arm, held.and(promised), Bounds::NOTHING);
+            Test::Wrapper => {
+                self.bind_fields(on, arm, held, Bounds::NOTHING);
                 // A wrapper is its field.
                 self.between(level, on, Some(0), Some(0));
             }
