@@ -185,11 +185,19 @@ definition's code and everything it calls, after canonicalizing, with no
 name or ID in it. A definition whose fingerprint is in the table is that
 routine. `just bless` writes the table from the standard, and the standard's
 float expectations run both with the instructions and walking every body
-(`Program::walk_floats`), which keeps it honest.
+(`test_support::walk_floats`, a test's switch and nothing else's), which
+keeps it honest.
 
-Barb also recognizes left rotations (`Facts::rotation`) and recursive tree
-builders and readers (`Facts::tree_role`). Both are listed with the other
-function facts below.
+Barb also recognizes left rotations (`Facts::rotation`), counts of a word's
+bits (`Facts::bit_count`: ones, trailing zeros and leading zeros, at a
+word's width) and recursive tree builders and readers (`Facts::tree_role`).
+They are listed with the other function facts below.
+
+Recognition turns on a definition's code and nothing else: every target is
+told of the same operations. Whether one is answered by an instruction or
+by walking its body is the machine tier's to choose. A machine with no
+float instructions calls the routine's body; one with no instruction for a
+count works the count out where it is asked, with shifts and masks.
 
 ### Recognized data
 
@@ -214,15 +222,16 @@ around one. Nothing marks it.
 
 ## Facts
 
-`program.analyze()` answers `Facts` about the program as it stands: a side
-table indexed by function, expression, and constructor field. The program
-itself stays plain Barb. A target with known guarantees asks
-`program.assuming(&assumed)`, where `Assumed` says what entry parameters,
-bodyless results and lengths can be, and whether floats are answered by
-instructions; float facts appear only then.
+`optimize` answers an `Optimized`: the program as it comes out, and its
+`Facts`, a side table indexed by function, expression, and constructor
+field. The program itself stays plain Barb. Facts belong to one revision of
+a program, since rewriting it renumbers what they are indexed by, and an
+`Optimized` holds both and lends out neither to change, so its facts are
+always of its program.
 
-Facts belong to one revision of the program. Function and expression IDs
-can change when it is rewritten, so analyze after optimizing.
+What every value the program builds can be is worked out from the code
+that builds it. What a value from outside can be is the target's to say,
+as part of the `Target` it is optimized for: see below.
 
 ### Facts about functions
 
@@ -234,7 +243,7 @@ can change when it is rewritten, so analyze after optimizing.
 | `rotation(f)`           | a recognized rotation and its width                |
 | `tree_role(f)`          | whether `f` builds or reads a tree                 |
 | `pure(f)`               | whether `f` has no effects                         |
-| `answered(f)`           | whether calls of `f` are answered without its body |
+| `bit_count(f)`          | the count of a word's bits `f` computes            |
 | `takes(f)`              | the range of each parameter, over every call       |
 | `answers(f)`            | the range of what `f` returns                      |
 
@@ -275,67 +284,123 @@ A frontend builds a `Program` and says nothing else about it:
 2. `set_entry` names the entry, which every program has, and
    `answered_by` names the routine a bodyless declaration reaches.
 
-Then:
+Then the tier lowering it for a target says what Barb is told of that
+target, and optimizes it:
 
-3. `validate(&program)` checks structure and returns a `Refusal` on
-   invalid input.
-4. `optimize(&mut program)` runs the schedule below.
-5. `program.analyze()` or `program.assuming(&assumed)` gives the `Facts`.
-   The tier lowering for a target asks `program.for_target(&assumed,
-   counted)` instead, for the program it lowers with its facts: where the
-   target says how small a number it holds narrowly (`Counted`), each
-   counted walk is split from a copy handed only numbers that small, a
-   trade of work for time only the target can price.
-6. `Program::render_analyzed` shows a program with its facts;
-   `faun emit barb` prints it from the command line.
+3. `optimize(program, &target)` checks the program's structure, runs the
+   schedule below, makes what the target trades work for time on, and
+   answers an `Optimized`: `program()` and `facts()`, always of each other.
+   A program that fails the checks is the frontend's mistake, and
+   optimizing it panics.
+4. `Optimized::render` shows the program with its facts; `faun emit barb`
+   prints it from the command line.
+
+A `Target` says four things, and nothing else of the target is read:
+
+| Field      | Says                                                      |
+| ---------- | --------------------------------------------------------- |
+| `routines` | what each routine answers, by its name, as a `Holds`      |
+| `entry`    | what the entry is handed, one `Holds` for each parameter  |
+| `longest`  | the most elements any list can hold                       |
+| `word`     | how many bits a machine word holds, where the target says |
+
+A `Holds` is shaped like the value's type: `Natural(bounds)` for a number,
+`Fields` for a record or a wrapper, `Elements` for a sequence, and
+`Anything` where nothing is said. A wrapper may be seen through. What a
+routine like `fd_read!` answers, `(List(U8), Nat)` in the host's words, is
+`Fields([Elements(Natural(0..=255)), Natural(word)])`; what the entry is
+handed, a `Host` holding `args: List(Str)`, is
+`Fields([Elements(Elements(Natural(0..=255)))])`. These are said of the
+values that come in and of nothing else: a constructor's fields are worked
+out from every place the program builds one, and from the values that come
+in, so a type a program builds only as `10` holds only 10. A `Holds` that
+does not fit the declared type is a target and a host module that have
+drifted apart, and optimizing panics with the routine's name.
+
+`longest` bounds every length and index, of the lists a program builds as
+well as those that come in. `word`, where a target gives one, is what the
+schedule trades work for time against: a counted walk handed numbers no
+wider than half a word is split from a copy handed only those, and on a
+word of 32 bits or more a walk holding a list is split too, and a front a
+counted walk builds is written over what follows it.
+
+The machine tier builds a `Target` from its routine contracts and the
+startup values its targets hand the entry (`faun_core::ir::barb_target`),
+so no bound is written twice.
 
 Barb is its own crate, `faun-barb`, read as `barb`, so what crosses the
 boundary is exactly what is `pub` here. The frontend depends on it to build
-a program; `faun-core`, the machine tier, depends on it to read one back
-with its facts and to lower it. Barb depends on nothing else of the
-compiler, and owns what the tiers below read in its words: `index`, the
-pools and ranges every tier keeps a program in; `float`, the IEEE 754
-operations it recognizes; and `Bounds`, what is known of a number, which
-machine IR holds a value at. The `test-support` feature adds `fixture`, a small standard
-library built with the builder, and `test_support`, the optimizer's single
-steps and the `canonical` and `fingerprint` that write the float table from
-the standard, for the tests of the tiers below; it also makes an ID from a
-position, which a program alone does otherwise. Only dev-dependencies turn
-it on.
+a program; `faun-core`, the machine tier, depends on it to optimize one for
+a target and to lower what comes out with its facts. Barb depends on
+nothing else of the compiler, and owns what the tiers below read in its
+words: `index`, the pools and ranges every tier keeps a program in;
+`float`, the IEEE 754 operations it recognizes; and `Bounds`, what is known
+of a number, which machine IR holds a value at. The `test-support` feature
+adds `fixture`, a small standard library built with the builder, and
+`test_support`: the schedule without a target, its single steps, a check
+of a program's structure, what analysis makes of a program with nothing
+known from outside, a program made for a target without the schedule, the
+switch that walks every float routine's body, and the `canonical` and
+`fingerprint` that write the float table from the standard, all for the
+tests of the tiers below; it also makes an ID from a position, which a
+program alone does otherwise. Only dev-dependencies turn it on.
 
 ## Optimization passes
 
 `optimize` runs a fixed list of stages once, in this order, with no
 switches. Each rewrites the program in place, and its output is plain
-Barb.
+Barb. Only the last reads the target.
 
-1. **Canonicalization.** Tidy every body alone, recognize floats, then
+1. **Sweep.** What the entry never reaches, such as the expectations
+   beside an application, is not worked on.
+2. **Canonicalization.** Tidy every body alone, recognize floats, then
    tidy again knowing what is recognized.
-2. **Building forward.** A walk like `map` builds its list front to back,
+3. **Building forward.** A walk like `map` builds its list front to back,
    in tail calls.
-3. **Descent.** A definition taking two numbers down together becomes its
+4. **Descent.** A definition taking two numbers down together becomes its
    base cases on their differences.
-4. **Constants.** A definition taking nothing that does work is folded
+5. **Lifting.** A call whose arguments are all known where it is written,
+   in a definition that may run more than once, is lifted with the closed
+   calls it reads into a constant of its own.
+6. **Constants.** A definition taking nothing that does work is folded
    where the budget allows, left to be inlined where it runs at most once,
    and otherwise worked out once in the entry and handed down as a
    parameter, so a walk naming it does not build it again every round.
-5. **Inlining.** Copy helpers into callers, so mutual recursion becomes
-   self-recursion.
-6. **Fusion.** A list built by one walk and read once by another is never
+7. **Inlining.** Copy helpers into callers, so mutual recursion becomes
+   self-recursion, applying arithmetic identities as it goes.
+8. **Fusion.** A list built by one walk and read once by another is never
    built.
-7. **First element.** A list read only for its first element stops once it
+9. **First element.** A list read only for its first element stops once it
    has it.
-8. **In place.** A walk rebuilding a list element by element becomes
-   indexed replacements.
-9. **Simplification.** Callee-first constant folding, identities, and
-   sharing repeated calls.
-10. **Specialization.** Copy a loop for each known value its callers pass,
-    where that decides a match.
-11. **Joining rounds.** Inline again where specializing left two
+10. **In place.** A walk rebuilding a list element by element becomes
+    indexed replacements.
+11. **Sinking.** Bindings a match's answer waits behind go into each arm of
+    the match taking it apart, so the two matches are one.
+12. **Simplification.** Callee-first constant folding, identities, and
+    sharing repeated calls.
+13. **Positions.** A list read only by its positions and its length is
+    never built.
+14. **Unbuilt constructions.** A value built only to be handed to a
+    definition that takes it apart goes to a copy taking its fields.
+15. **Specialization.** Copy a loop for each known value its callers pass,
+    where that decides a match, then bind what every caller hands alike.
+16. **Joining rounds.** Inline again where specializing left two
     definitions calling each other.
-12. **Sweep.** Drop what the entry doesn't reach.
-13. **Cleanup.** Drop unused pure work, and move work into the one arm that
+17. **Unread parameters.** A parameter nothing reads is no longer worked
+    out for it.
+18. **Sweep.** Drop what the entry doesn't reach.
+19. **Cleanup.** Drop unused pure work, and move work into the one arm that
     reads it.
+20. **For the target.** Where `word` says, split each counted walk from a
+    copy handed only narrow numbers; make each family of lists of numbers
+    a type of its own; and work out the facts.
+
+Several stages simplify or inline again only what they made: fusion and
+positions re-inline their new definitions, and positions, unbuilt
+constructions and specialization simplify each copy they keep. Inside a
+stage, a walk may be read again until nothing more is found: in place,
+specialization and unread parameters each go round to a fixed point, and
+fusion and unbuilt constructions read each definition they make in turn.
 
 Pure work may be dropped or moved. Calls reaching a bodyless declaration
 keep their order, count and path.

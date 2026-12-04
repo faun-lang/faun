@@ -55,16 +55,23 @@ changes.
 Bit counts are recognized by shape, as rotation is: a definition taking a
 word is read as arithmetic modulo its width, and its terms are matched
 against Hacker's Delight's branch-free count and the two counts of zeros
-built on it. A target says which counts it has instructions for, and Barb
-keeps only those definitions whole; the rest are inlined like any other.
-A count spelled another way, such as a loop clearing bits, runs its body.
+built on it. Every count is recognized on every target, and the
+definition is kept whole: a machine with the instruction writes it, and
+one without writes the same arithmetic where the count is asked, shifts
+and masks summed by a product on a wide word and by shifting on a narrow
+one. A count spelled another way, such as a loop clearing bits, runs its
+body.
 
-So the frontend API is just the program: types, functions, the entry,
-which declarations the target provides, and which bit counts it answers.
+What is recognized of a definition turns on its code alone, never on the
+target. So the frontend API is just the program: types, functions, the
+entry, and which declarations the target provides. What Barb is told of
+the target comes from the machine tier when it optimizes the program for
+one: what the routines answer and the entry is handed, how long a list can
+be, and how wide a word is.
 
 Every program has exactly one entry, and every optimization is rooted
-there: what it doesn't reach is dropped, and only its parameters come from
-outside. A library has no entry, so it stops at the frontend's checks and
+there: what it doesn't reach is dropped, and only its parameters and what
+its routines answer come from outside. A library has no entry, so it stops at the frontend's checks and
 never becomes Barb.
 
 ## Facts about data
@@ -84,10 +91,25 @@ A pass takes a Program and rewrites it in place. The output is always plain
 Barb.
 
 Facts are not handed from pass to pass. A pass asks for them when it needs
-them, and `program.analyze()` derives them from the program as it stands.
-Only recognition is cached on the Program, because rewriting a body keeps
-what it means. Expression IDs change on rewriting, so facts attach to
-functions, types and fields where they can. Reanalyze after optimizing.
+them, derived from the program as it stands. Only recognition is cached on
+the Program, because rewriting a body keeps what it means. Expression IDs
+change on rewriting, so `optimize` answers the program it made with its
+facts as one `Optimized`, which nothing rewrites again.
+
+What a value the program builds can be is worked out from the code that
+builds it, a constructor's fields from every place the program builds one.
+What a value from outside can be, what a routine answers or the entry is
+handed, is what the target says of that value and nothing more: no field
+is said to hold anything everywhere. So bytes read from a file are bytes
+because the routine reading them says so, and a byte the program builds is
+one because its arithmetic is taken modulo 256.
+
+Ranges are read only once the schedule is done. Read inside it, before
+simplifying, to write a comparison they decide as its answer, they cost
+compiling as much again on the programs with the most to range, for no
+program measurably faster; and a remainder they call redundant is often
+what kept its number that small, which analysis could no longer see once
+it were written as the dividend.
 
 Barb handles what it can prove at its level: list identities and fusion,
 recognized arithmetic, known values, lengths and ranges. Storage reuse,
@@ -97,7 +119,8 @@ registers belong to the target.
 ## The schedule
 
 `optimize` runs a fixed list of stages once, in this order. There are no
-switches.
+switches. A sweep goes first, so nothing the entry never reaches, such as
+the expectations beside an application, is worked on.
 
 Shape the program:
 
@@ -176,11 +199,22 @@ Fold what is known:
 
 Tidy up:
 
-12. **Sweep.** Drop definitions the entry doesn't reach.
-13. **Cleanup.** Drop unused pure work, move work into the one arm that
+12. **Unread parameters.** A parameter nothing reads is handed the
+    caller's own in place of what was worked out for it.
+13. **Sweep.** Drop definitions the entry doesn't reach.
+14. **Cleanup.** Drop unused pure work, move work into the one arm that
     reads it, work a pure read of a list out before an earlier write of it,
     and empty an element read out before it is written back changed, so
     each write can be in place, and compact the term arena.
+
+For the target:
+
+15. **Counted walks.** Where the target gives a word, a counted walk handed
+    numbers no wider than half a word is split from a copy handed only
+    those, so the copy's numbers are narrow; on a word of 32 bits or more a
+    walk holding a list is split too, and a front a counted walk builds is
+    written over what follows it. Then each family of lists of numbers is a
+    type of its own, and the facts are worked out.
 
 Pure work can be dropped or moved freely. Calls reaching a declaration are
 effects and keep their order, count and path.
