@@ -31,29 +31,42 @@ through a pointer.
 
 ### Measured, in Mesen
 
-Brick breaker, `crates/frontend/examples/nes/bricks`, at its first build:
-18,651 bytes of the cartridge's 32,762, and 99% of frames ready when the
-picture's end came. Its rules alone, under sim65, take 9,845 cycles a frame
-of the 29,780 a frame has.
+Brick breaker, `crates/frontend/examples/nes/bricks`: 13,915 bytes of the
+cartridge's 32,762, and 1,742 cycles of work a frame, 3,100 at most, of the
+29,780 a frame has. No frame is late. Its rules alone, under sim65, take
+706 cycles a frame.
 
-Its first build was 26,024 bytes, with more than twice as many frames
-late, for one count: `lay!(_, 48)` stops laying bricks by a clause for the
-last number, and the range analysis bounded no count that only an equality
-stops, so that one was a natural of any size and the cartridge carried the
-routines that add, divide and compare those. The analysis now widens a
-growing bound to a number the program tests a value for being, where a
-count stepping up to it settles; every other number in the game was
-bounded as written, with no width spelled.
+It began at 26,024 bytes and 26,249 cycles a frame, one frame in thirty
+late, and two changes to the compiler took it from there:
 
-What will not fit a frame yet, measured under sim65:
+- **One count was a natural of any size.** `lay!(_, 48)` stops laying
+  bricks by a clause for the last number, and the range analysis bounded
+  no count that only an equality stops, so the cartridge carried the
+  routines that add, divide and compare naturals. A parameter is now
+  widened to a number its definition tests it for being: 18,652 bytes.
+  Every other number in the game was bounded as written, with no width
+  spelled.
+- **A loop carried two values.** Preparation packed the rest into a cell
+  every time round, and so for a branch answering more than two; a game's
+  state is nine. An edge now carries what it is written with, each value
+  to a place of its own: 1,742 cycles where it was 26,249, and across the
+  suite the 6502 runs 61% fewer cycles in images 20% smaller.
 
-- **A loop carrying more than two values** boxes the rest in a heap cell
-  each time round, since `TRANSFER_COUNT` is two: 7,400 cycles a turn where
-  two values take 38. A game's state is such a loop.
-- **A small list built each turn** costs 5,300 cycles.
+What to aim for is a breakout written by hand in assembly,
+[NES-Breakout](https://github.com/rsandor/NES-Breakout): 2,289 bytes of
+program and 742 cycles a frame, with a title, a score, lives, a pause and
+bricks drawn as background. Brick breaker is six times its size and a
+little over twice its time, with none of those yet.
 
-Both are the code generator's to fix, and the cartridge's size is the wall
-after them.
+What costs most now, measured under sim65:
+
+- **A small list built each turn** costs 5,300 cycles, nearly all of it
+  the heap's: three sprites moved by `map` and laid out as a list take
+  43,700 cycles, more than a frame.
+- **A call past four arguments or one answer** still packs the rest into
+  a cell, as an edge did.
+- **Every cartridge carries the heap and the counting**, some 10 KiB,
+  whatever it allocates.
 
 ## Potential optimizations
 
