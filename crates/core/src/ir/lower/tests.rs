@@ -296,7 +296,8 @@ fn answer_analysis_restores_locals_after_nonreturning_bindings() {
     source.set_entry(entry);
     barb::validate(&source).unwrap();
     let facts = source.analyze();
-    let demand = Demand::discover(&source, &facts, &Routines::default(), entry).unwrap();
+    let routines = Routines::default();
+    let demand = Demand::discover(&source, &facts, &routines, entry).unwrap();
     let lowering = Lowering {
         floats: false,
         barb: &source,

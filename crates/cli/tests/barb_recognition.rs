@@ -17,13 +17,10 @@ fn optimized(package: &Package) -> barb::Program {
     program
 }
 
-/// The facts a target with float instructions reads, which name the float
-/// operations it answers.
+/// The facts any target reads, which name the float operations Barb
+/// recognized whether or not the target has instructions for them.
 fn with_floats(program: &barb::Program) -> barb::Facts {
-    program.assuming(&barb::Assumed {
-        floats: true,
-        ..barb::Assumed::default()
-    })
+    program.analyze()
 }
 
 #[test]
@@ -115,20 +112,20 @@ fn the_words_counts_of_their_bits_are_recognized_at_their_widths() {
     assert_eq!(found, expected);
 }
 
-/// A target keeps whole only the counts it has instructions for: x86-64's
-/// baseline has `bsf` and `bsr` but no `popcnt`, and the 6502 none.
+/// Every count is recognized by its shape whatever the target: x86-64's
+/// baseline has `bsf` and `bsr` but no `popcnt`, and the 6502 none, and
+/// both are told of the same counts. Which a machine writes as an
+/// instruction is the machine tier's to say.
 #[test]
-fn only_the_counts_a_target_answers_are_recognized() {
-    use barb::Count::{LeadingZeros, TrailingZeros};
+fn every_target_is_told_of_the_same_counts() {
     let package = every_bit_count();
-    let x86: Vec<_> = bit_counts(&package, &X86_64Linux).into_values().collect();
-    assert!(
-        x86.iter()
-            .all(|count| matches!(count.count, TrailingZeros | LeadingZeros)),
-        "{x86:?}"
+    let wasm = bit_counts(&package, &faun_wasm32_wasi::Wasm32Wasi);
+    assert!(!wasm.is_empty());
+    assert_eq!(bit_counts(&package, &X86_64Linux), wasm);
+    assert_eq!(
+        bit_counts(&package, &faun_mos6502_sim65::Mos6502Sim65),
+        wasm
     );
-    assert_eq!(x86.len(), 8);
-    assert!(bit_counts(&package, &faun_mos6502_sim65::Mos6502Sim65).is_empty());
 }
 
 /// Recognition is by shape: a program's own definitions written with the

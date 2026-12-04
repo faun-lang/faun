@@ -130,8 +130,7 @@ pub(super) struct Recognised {
     /// routine for.
     pub floats: Vec<Option<Float>>,
     pub rotations: Vec<Option<super::Rotation>>,
-    /// The count of a word's bits a definition works out, where a target
-    /// answers it.
+    /// The count of a word's bits a definition works out.
     pub counts: Vec<Option<super::BitCount>>,
 }
 
@@ -239,8 +238,9 @@ impl Facts {
 
     /// The count of a word's bits `id` is recognized as working out, where
     /// its input range fits the count's width: an answer a target with the
-    /// instruction gives in its place. Only the counts the program was told
-    /// a target answers are recognized; see [`Program::answer_counts`].
+    /// instruction gives in its place. Every count is recognized by its
+    /// shape; whether a target writes the instruction or walks the body is
+    /// the machine tier's to say.
     #[must_use]
     pub fn bit_count(&self, id: FnId) -> Option<super::BitCount> {
         let count = self.recognised.counts.get(id.index()).copied().flatten()?;
@@ -248,16 +248,6 @@ impl Facts {
         (count.bits == 64 || high < (1u64 << count.bits)).then_some(count)
     }
 
-    /// Whether a call to `id` is answered as what it was recognized as,
-    /// rather than by walking its body.
-    #[must_use]
-    pub fn answered(&self, id: FnId) -> bool {
-        self.operation(id).is_some()
-            || self.sequence_operation(id).is_some()
-            || self.float(id).is_some()
-            || self.rotation(id).is_some()
-            || self.bit_count(id).is_some()
-    }
     /// The IEEE 754 operation `id`'s code is recognized as: an answer a
     /// target with the instruction gives in its place, and one without it
     /// by walking the body.
@@ -336,12 +326,9 @@ impl Facts {
 #[must_use]
 pub(super) fn analyze(
     program: &Program,
-    mut recognised: Recognised,
+    recognised: Recognised,
     assumed: &super::Assumed,
 ) -> Facts {
-    if !assumed.floats {
-        recognised.floats.fill(None);
-    }
     let ranges = super::ranges::analyze(program, &recognised, assumed);
     let affine = super::affine::analyze(program, &recognised.operations);
     let pure = super::calls::pure(program, &recognised);

@@ -378,7 +378,7 @@ fn ask(
     )
     .unwrap_or_else(|error| panic!("{}", error.message));
     if by_definitions {
-        tests.barb.walk_floats();
+        barb::test_support::walk_floats(&mut tests.barb);
     }
     let count = tests.expectations.len();
     let mut barb = std::mem::take(&mut tests.barb);

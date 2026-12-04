@@ -95,8 +95,10 @@ impl std::fmt::Display for BitCount {
     }
 }
 
-/// Which counts a target answers with an instruction of its own, rather
-/// than by walking the definition: see [`Program::answer_counts`].
+/// Which counts a target answers with an instruction of its own.
+///
+/// Barb recognizes every count by its shape; the machine tier reads this to
+/// choose between the instruction and the definition's body.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Counts(u8);
 

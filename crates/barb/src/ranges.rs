@@ -162,10 +162,6 @@ pub struct Assumed {
     /// number wider than a word is held as a natural would be, so a list
     /// of such numbers is held as one of naturals is.
     pub word: Option<u16>,
-    /// Whether a recognized float operation is answered by a machine rather
-    /// than by its body. This selects native float lowering and range
-    /// assumptions; semantic recognition still reads the operation.
-    pub floats: bool,
 }
 
 impl Assumed {
