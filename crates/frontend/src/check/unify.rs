@@ -106,19 +106,16 @@ impl Mismatch {
                     .map(|tag| format!("`{}`", symbols.spelling(*tag)))
                     .collect();
                 let (subject, verb) = if tags.len() == 1 {
-                    (tags[0].clone(), "is")
+                    (tags[0].clone(), "is not a tag")
                 } else {
-                    (tags.join(" and "), "are")
+                    (tags.join(" and "), "are not tags")
                 };
                 let others = if self.written_rest() {
-                    "whose others are a caller's"
+                    ": its `*` stands for tags the caller chooses"
                 } else {
-                    "which admits no others"
+                    ""
                 };
-                format!(
-                    "{subject} {verb} not among the tags of `{}`, {others}",
-                    show(*row, symbols)
-                )
+                format!("{subject} {verb} of `{}`{others}", show(*row, symbols))
             }
         }
     }

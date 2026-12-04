@@ -1930,7 +1930,7 @@ impl Checker<'_> {
                 match tail.map(Ty::view) {
                     Some(View::Rigid(_)) if tagged => {
                         return Err(format!(
-                            "`{}` may hold tags a caller adds, which no pattern here matches: write a catch-all",
+                            "`{}` may hold tags a caller adds, so matching it needs a catch-all",
                             show(self.infer.resolve(ty), self.symbols)
                         ));
                     }
