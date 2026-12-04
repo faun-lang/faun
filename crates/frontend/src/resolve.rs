@@ -170,6 +170,29 @@ struct ConstraintAlias {
 
 type ConstraintAliases = HashMap<Symbol, ConstraintAlias>;
 
+/// An item to resolve, or an example written in a type's method block,
+/// which is resolved after the type, as though written after it.
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Item(&'a s::Item),
+    Example(&'a s::Expect),
+}
+
+/// `items` in the order they are resolved: each type's examples after it.
+fn in_order(items: &[s::Item]) -> impl Iterator<Item = Step<'_>> {
+    items.iter().flat_map(|item| {
+        let methods = match item {
+            s::Item::Data(data) => data.methods.as_slice(),
+            _ => &[],
+        };
+        let examples = methods.iter().filter_map(|method| match method {
+            s::MethodItem::Expect(expect) => Some(Step::Example(expect)),
+            _ => None,
+        });
+        std::iter::once(Step::Item(item)).chain(examples)
+    })
+}
+
 fn resolve_module(
     module: &LoadedModule,
     source: &str,
@@ -181,9 +204,9 @@ fn resolve_module(
     let mut expectations = Vec::new();
     let mut examples = Vec::new();
     let tree = &module.syntax.tree;
-    for item in &module.syntax.items {
-        match item {
-            s::Item::Data(data) => items.push(h::Item::Data(resolve_data(
+    for step in in_order(&module.syntax.items) {
+        match step {
+            Step::Item(s::Item::Data(data)) => items.push(h::Item::Data(resolve_data(
                 module.id,
                 data,
                 (source, tree),
@@ -191,13 +214,13 @@ fn resolve_module(
                 symbols,
                 sites,
             )?)),
-            s::Item::Signature(signature) => {
+            Step::Item(s::Item::Signature(signature)) => {
                 let name = global_value(module.id, signature.name, source, scope, symbols)?;
                 items.push(h::Item::Signature(resolve_signature(
                     module.id, signature, name, source, scope, symbols,
                 )?));
             }
-            s::Item::Clause(clause) => {
+            Step::Item(s::Item::Clause(clause)) => {
                 let name = global_value(module.id, clause.name, source, scope, symbols)?;
                 let clauses = resolve_clauses(
                     module.id,
@@ -210,7 +233,8 @@ fn resolve_module(
                 )?;
                 items.extend(clauses.into_iter().map(h::Item::Clause));
             }
-            s::Item::Expect(s::Expect { clause, example_of }) => {
+            Step::Item(s::Item::Expect(s::Expect { clause, example_of }))
+            | Step::Example(s::Expect { clause, example_of }) => {
                 let name = symbols.intern(&format!(
                     "{}$$expect {}",
                     symbols.text(module.namespace),
@@ -248,7 +272,7 @@ fn resolve_module(
                     examples.push((name, symbols.intern(&example.text(source))));
                 }
             }
-            s::Item::Alias(alias) => {
+            Step::Item(s::Item::Alias(alias)) => {
                 let local = symbols.intern(alias.name.text(source));
                 let canonical = scope.types[&local].canonical;
                 let ty = written_type(module.id, &alias.ty, source, scope, symbols)?;
@@ -263,7 +287,7 @@ fn resolve_module(
                     },
                 );
             }
-            s::Item::Constraints(alias) => {
+            Step::Item(s::Item::Constraints(alias)) => {
                 let local = symbols.intern(alias.name.text(source));
                 let canonical = scope.types[&local].canonical;
                 let mut parameters = Vec::with_capacity(alias.parameters.len());
@@ -299,7 +323,10 @@ fn resolve_module(
                     },
                 );
             }
-            s::Item::Header(_) | s::Item::Import(_) | s::Item::Exports(_) => {}
+            Step::Item(s::Item::Header(_) | s::Item::Import(_) | s::Item::Exports(_)) => {}
+            Step::Item(s::Item::Error(_)) => {
+                unreachable!("a module that did not parse is not loaded")
+            }
         }
     }
     let mut visible_methods: Vec<_> = scope
@@ -910,6 +937,8 @@ fn resolve_data(
                 )?;
                 methods.extend(clauses.into_iter().map(h::MethodItem::Clause));
             }
+            // An example is resolved after the type, as the module's.
+            s::MethodItem::Expect(_) => {}
         }
     }
     Ok(h::DataDecl {
@@ -1328,7 +1357,7 @@ fn resolve_clause(
         .map(|guard| resolver.condition(guard))
         .transpose()?;
     let guard = matched_alike(compared, written, resolver.sites);
-    let body = resolver.body(clause.body)?;
+    let body = resolver.clause_body(clause.body)?;
     resolver.all_read()?;
     let effects = tree[clause.patterns]
         .iter()
@@ -1346,7 +1375,8 @@ fn resolve_clause(
         .collect();
     Ok(h::Clause {
         site: resolver.sites.fresh(),
-        span: clause.span,
+        // Up to its answer, as a block's answer is where it ends.
+        span: clause.name.0.through(body.result.span),
         name,
         patterns,
         pattern_spans: tree[clause.patterns]
@@ -1487,6 +1517,12 @@ impl ClauseResolver<'_> {
         let tree = self.tree;
         let expression = &tree[id];
         let kind = match expression.kind {
+            // In parentheses, a condition binds as it would without them.
+            s::ExprKind::Paren(inner) => {
+                let mut asked = self.asked(inner)?;
+                asked.span = expression.span;
+                return Ok(asked);
+            }
             // A test, each `==name` in its pattern asked after it matches.
             s::ExprKind::Is(tested, pattern) => {
                 self.part_compared(pattern, tree[tested].span.text(self.source))?;
@@ -1553,7 +1589,7 @@ impl ClauseResolver<'_> {
     /// Refuse `==name` as a test's or an arm's whole pattern: it compares a
     /// part, and the whole value is compared with `==` between values.
     fn part_compared(&self, pattern: s::PatternId, value: &str) -> Result<(), Refusal> {
-        let s::Pattern::Equal { span, name } = self.tree[pattern] else {
+        let s::Pattern::Equal { span, name } = self.tree[self.tree.bare_pattern(pattern)] else {
             return Ok(());
         };
         let shown = name.text(self.source);
@@ -1701,26 +1737,159 @@ impl ClauseResolver<'_> {
         Ok((left, right))
     }
 
-    /// A body's bindings in order, then its answer: each binding's value
-    /// reads the names as they were, and what follows reads the ones it
-    /// binds, a name it rebinds shadowing the one before to the body's end.
-    fn body(&mut self, body: s::Body) -> Result<h::Body, Refusal> {
+    /// A clause's body: a block's lines, or one expression, its answer.
+    fn clause_body(&mut self, body: s::ExprId) -> Result<h::Body, Refusal> {
         let tree = self.tree;
-        let mut bindings = Vec::with_capacity(body.bindings.len());
-        for binding in &tree[body.bindings] {
-            let value = self.expr(binding.value)?;
+        match tree[body].kind {
+            s::ExprKind::Block(lines) => self.lines(&tree[lines], None),
+            _ => Ok(h::Body {
+                bindings: Vec::new(),
+                result: self.expr(body)?,
+            }),
+        }
+    }
+
+    /// A block's lines: those before its first leaving line bindings in
+    /// order, then that line holding the lines after it, or else the last
+    /// line, its answer where it is a value. Each binding's value reads the
+    /// names as they were, and what follows reads the ones it binds, a name
+    /// it rebinds shadowing the one before to the block's end. A value on
+    /// a line of its own binds `_`, or `{}` where it goes on with nothing;
+    /// lines ending in no value answer `{}`, written at the last line, or
+    /// at `nothing`'s span where there are no lines at all.
+    fn lines(
+        &mut self,
+        lines: &[s::Statement],
+        nothing: Option<s::Span>,
+    ) -> Result<h::Body, Refusal> {
+        let tree = self.tree;
+        let leaving = lines.iter().position(|line| line.leaves());
+        let (bound, answer) = match (leaving, lines.split_last()) {
+            (Some(leaving), _) => (&lines[..leaving], None),
+            (None, Some((&s::Statement::Value(answer), before))) => (before, Some(answer)),
+            (None, _) => (lines, None),
+        };
+        let mut bindings = Vec::with_capacity(bound.len());
+        for &line in bound {
+            let (pattern, value) = match line {
+                s::Statement::Binding { pattern, value } => (Some(pattern), value),
+                s::Statement::Value(value) => (None, value),
+                s::Statement::Else { .. } | s::Statement::If { .. } => {
+                    unreachable!("the lines before the first leaving one")
+                }
+            };
+            let resolved = self.expr(value)?;
             self.shadowing = Some(HashSet::default());
             self.binding = true;
-            let pattern = self.total_pattern(binding.pattern);
+            let pattern = match pattern {
+                Some(pattern) => self.total_pattern(pattern),
+                None if tree.goes_on(value) => self.pattern_written(&s::Pattern::Record {
+                    span: tree[value].span,
+                    fields: s::Run::empty(),
+                    open: false,
+                }),
+                None => self.pattern_written(&s::Pattern::Wild(tree[value].span)),
+            };
             self.binding = false;
             self.shadowing = None;
             bindings.push(h::Binding {
                 pattern: pattern?,
-                value,
+                value: resolved,
             });
         }
-        let result = self.expr(body.result)?;
+        let result = match (leaving, answer) {
+            (Some(leaving), _) => self.leaving(lines[leaving], &lines[leaving + 1..])?,
+            (None, Some(answer)) => self.expr(answer)?,
+            (None, None) => {
+                // The whole of the line it answers after, a binding's
+                // pattern too, where a mismatch is told.
+                let span = match lines.last() {
+                    Some(&s::Statement::Binding { pattern, value }) => {
+                        tree[pattern].span().through(tree[value].span)
+                    }
+                    _ => nothing.unwrap_or_default(),
+                };
+                h::Expr {
+                    site: self.sites.fresh(),
+                    span,
+                    kind: h::ExprKind::Record(Vec::new()),
+                }
+            }
+        };
         Ok(h::Body { bindings, result })
+    }
+
+    /// A leaving line, holding `rest`, the lines after it: an `if`. An
+    /// `else` line's lines go on where its condition holds, seeing what it
+    /// bound, and its leave where it fails; an `if` line's leave, seeing
+    /// what its condition bound, where it holds, and its lines where it
+    /// fails. It is written from the line to the answer of the lines after
+    /// it, or the line alone where none come after.
+    fn leaving(&mut self, line: s::Statement, rest: &[s::Statement]) -> Result<h::Expr, Refusal> {
+        let (s::Statement::Else {
+            span,
+            condition,
+            leave,
+        }
+        | s::Statement::If {
+            span,
+            condition,
+            leave,
+        }) = line
+        else {
+            unreachable!("a leaving line")
+        };
+        let before = self.locals.clone();
+        let condition = self.condition(condition);
+        let (kind, whole) = if let s::Statement::Else { .. } = line {
+            let yes = condition.and_then(|condition| {
+                let body = self.lines(rest, Some(span))?;
+                let whole = span.through(body.result.span);
+                let block = self.sites.expr(whole, h::ExprKind::Block(Box::new(body)));
+                Ok((condition, block, whole))
+            });
+            self.hide(&before);
+            self.locals.clone_from(&before);
+            let (condition, yes, whole) = yes?;
+            let otherwise = self.expr(leave)?;
+            let kind = h::ExprKind::If(Box::new(condition), Box::new(yes), Box::new(otherwise));
+            (kind, whole)
+        } else {
+            let leaving = condition.and_then(|condition| Ok((condition, self.expr(leave)?)));
+            self.hide(&before);
+            self.locals.clone_from(&before);
+            let (condition, leaving) = leaving?;
+            let body = self.lines(rest, Some(span))?;
+            let whole = span.through(body.result.span);
+            let rest = self.sites.expr(whole, h::ExprKind::Block(Box::new(body)));
+            let kind = h::ExprKind::If(Box::new(condition), Box::new(leaving), Box::new(rest));
+            (kind, whole)
+        };
+        self.locals.clone_from(&before);
+        Ok(h::Expr {
+            site: self.sites.fresh(),
+            span: whole,
+            kind,
+        })
+    }
+
+    /// A lambda of the parameters `parameters` resolves, which are its own
+    /// names, shadowing any around it of the same spelling, and `body`.
+    fn lambda(
+        &mut self,
+        parameters: impl FnOnce(&mut Self) -> Result<Vec<h::Pattern>, Refusal>,
+        body: s::ExprId,
+    ) -> Result<h::ExprKind, Refusal> {
+        let saved = std::mem::take(&mut self.locals);
+        let patterns = parameters(self);
+        let bound = std::mem::replace(&mut self.locals, saved.clone());
+        self.locals.extend(bound);
+        self.nested += 1;
+        let body = patterns.and_then(|patterns| Ok((patterns, self.expr(body)?)));
+        self.nested -= 1;
+        self.locals = saved;
+        let (patterns, body) = body?;
+        Ok(h::ExprKind::Lambda(patterns, Box::new(body)))
     }
 
     /// Either alternative, each binding the same names, which are the same
@@ -2114,6 +2283,7 @@ impl ClauseResolver<'_> {
                 }
                 Ok(h::Pattern::Bind(local))
             }
+            s::Pattern::Paren { pattern, .. } => self.pattern(*pattern),
             s::Pattern::As { name, pattern, .. } => {
                 let h::Pattern::Bind(local) = self.pattern_written(&s::Pattern::Bind(*name))?
                 else {
@@ -2126,6 +2296,12 @@ impl ClauseResolver<'_> {
 
     fn expr(&mut self, expression: s::ExprId) -> Result<h::Expr, Refusal> {
         let tree = self.tree;
+        // A value in parentheses is the value, written where they are.
+        if let s::ExprKind::Paren(inner) = tree[expression].kind {
+            let mut grouped = self.expr(inner)?;
+            grouped.span = tree[expression].span;
+            return Ok(grouped);
+        }
         // Alone, a test binds for nothing after it.
         if let s::ExprKind::Is(..) = tree[expression].kind {
             let before = self.locals.clone();
@@ -2265,34 +2441,40 @@ impl ClauseResolver<'_> {
             }
             // A lambda's parameters are its own names, shadowing any around
             // it of the same spelling.
-            s::ExprKind::Lambda(patterns, body) => {
-                let saved = std::mem::take(&mut self.locals);
-                let patterns = tree[patterns]
-                    .iter()
-                    .map(|&pattern| self.total_pattern(pattern))
-                    .collect::<Result<Vec<_>, _>>();
-                let parameters = std::mem::replace(&mut self.locals, saved.clone());
-                self.locals.extend(parameters);
-                self.nested += 1;
-                let body = patterns.and_then(|patterns| Ok((patterns, self.expr(body)?)));
-                self.nested -= 1;
-                self.locals = saved;
-                let (patterns, body) = body?;
-                h::ExprKind::Lambda(patterns, Box::new(body))
+            s::ExprKind::Lambda(patterns, body) => self.lambda(
+                |resolver| {
+                    tree[patterns]
+                        .iter()
+                        .map(|&pattern| resolver.total_pattern(pattern))
+                        .collect()
+                },
+                body,
+            )?,
+            // A section is a lambda of one parameter, named by its dot,
+            // which the chain's first receiver reads.
+            s::ExprKind::Section(body) => {
+                let start = usize::try_from(expression.span.start).expect("u32 fits usize");
+                let dot = s::Name(s::Span::new(start, start + 1));
+                self.lambda(
+                    |resolver| Ok(vec![resolver.pattern_written(&s::Pattern::Bind(dot))?]),
+                    body,
+                )?
             }
             // A block's names leave with it, as a lambda's do, and so do
             // those it bound again.
-            s::ExprKind::Block(body) => {
+            s::ExprKind::Block(lines) => {
                 let saved = self.locals.clone();
                 self.nested += 1;
-                let body = self.body(body);
+                let body = self.lines(&tree[lines], None);
                 self.nested -= 1;
                 self.locals = saved;
                 h::ExprKind::Block(Box::new(body?))
             }
+            s::ExprKind::Paren(_) => unreachable!("a value in parentheses is read as the value"),
             s::ExprKind::Call(head, arguments) => {
                 let applied = self.applied(head)?;
-                if matches!(tree[head].kind, s::ExprKind::Name(_)) && self.used_value(&applied.kind)
+                if matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
+                    && self.used_value(&applied.kind)
                 {
                     return Err(self.called_value(tree[head].span));
                 }
@@ -2377,50 +2559,6 @@ impl ClauseResolver<'_> {
                 let ((condition, yes), no) = no?;
                 h::ExprKind::If(Box::new(condition), Box::new(yes), Box::new(no))
             }
-            // Where its block answers, an `else` line is an `if`: the lines
-            // after it, seeing what its condition bound, where it holds, and
-            // what its `else` answers where it fails.
-            s::ExprKind::Else {
-                condition,
-                otherwise,
-                rest,
-            } => {
-                let before = self.locals.clone();
-                let condition = self.condition(condition);
-                let yes = condition.and_then(|condition| {
-                    let body = self.body(rest)?;
-                    let block = self
-                        .sites
-                        .expr(expression.span, h::ExprKind::Block(Box::new(body)));
-                    Ok((condition, block))
-                });
-                self.hide(&before);
-                self.locals.clone_from(&before);
-                let (condition, yes) = yes?;
-                let otherwise = self.expr(otherwise)?;
-                self.locals.clone_from(&before);
-                h::ExprKind::If(Box::new(condition), Box::new(yes), Box::new(otherwise))
-            }
-            // An `if` line is an `if` whose `then` leaves, seeing what its
-            // condition bound, and whose `else` is the lines after it.
-            s::ExprKind::Leave {
-                condition,
-                out,
-                rest,
-            } => {
-                let before = self.locals.clone();
-                let condition = self.condition(condition);
-                let leaving = condition.and_then(|condition| Ok((condition, self.expr(out)?)));
-                self.hide(&before);
-                self.locals.clone_from(&before);
-                let (condition, leaving) = leaving?;
-                let rest = self.body(rest)?;
-                let rest = self
-                    .sites
-                    .expr(expression.span, h::ExprKind::Block(Box::new(rest)));
-                self.locals.clone_from(&before);
-                h::ExprKind::If(Box::new(condition), Box::new(leaving), Box::new(rest))
-            }
             s::ExprKind::Return(value) => h::ExprKind::Return(Box::new(self.expr(value)?)),
             s::ExprKind::Match(value, arms) => {
                 let value = self.expr(value)?;
@@ -2476,7 +2614,10 @@ impl ClauseResolver<'_> {
     /// What a call's head names. A sum's own name applied is the
     /// constructor its clause's head took apart, in this copy of it.
     fn applied(&mut self, id: s::ExprId) -> Result<h::Expr, Refusal> {
-        let head = self.tree[id];
+        let head = s::Expr {
+            kind: self.tree[self.tree.bare(id)].kind,
+            ..self.tree[id]
+        };
         let s::ExprKind::Name(name) = head.kind else {
             return self.expr(id);
         };
@@ -2588,7 +2729,7 @@ impl ClauseResolver<'_> {
     /// The type variable a head spells, where it is a lowercase word naming
     /// no local and no value: only a `where` bound can mean it.
     fn type_variable(&mut self, head: s::ExprId) -> Option<Symbol> {
-        let s::ExprKind::Name(name) = self.tree[head].kind else {
+        let s::ExprKind::Name(name) = self.tree[self.tree.bare(head)].kind else {
             return None;
         };
         let text = name.text(self.source);
@@ -2722,7 +2863,7 @@ impl ClauseResolver<'_> {
         head: s::ExprId,
         member: s::Name,
     ) -> Option<Result<h::ExprKind, Refusal>> {
-        let s::ExprKind::Name(owner) = self.tree[head].kind else {
+        let s::ExprKind::Name(owner) = self.tree[self.tree.bare(head)].kind else {
             return None;
         };
         let owner_spelling = self.symbols.intern(owner.text(self.source));

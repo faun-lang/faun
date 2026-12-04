@@ -28,15 +28,36 @@ pub const ERRORS_SHOWN: usize = grammar::ERRORS_SHOWN;
 ///
 /// # Errors
 ///
-/// Every line that could not be read, up to [`ERRORS_SHOWN`], each with
-/// what it advises; or, where every line reads, the first that makes no
-/// item, the first expression no expression may be, or the first literal
-/// that does not decode.
+/// What [`parse_lenient`] finds, where it finds anything.
 pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
-    let tokens = lex::lex(source)
-        .map_err(|error| vec![SyntaxError::new(Span::default(), error.to_string())])?;
+    let (module, errors) = parse_lenient(source);
+    if errors.is_empty() {
+        Ok(module)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Read `source` into a module however much of it reads, with what is
+/// wrong.
+///
+/// Each line that does not read is an [`Item::Error`](ast::Item::Error).
+/// What is wrong is every line that could not be read, up to
+/// [`ERRORS_SHOWN`], each with what it advises; or, where every line reads,
+/// the first that makes no item, the first expression no expression may be,
+/// or the first literal that does not decode.
+#[must_use]
+pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
+    let tokens = match lex::lex(source) {
+        Ok(tokens) => tokens,
+        Err(error) => {
+            let refused = SyntaxError::new(Span::default(), error.to_string());
+            return (Module::default(), vec![refused]);
+        }
+    };
     let grammar::File {
         items,
+        refused,
         mut tree,
         mut errors,
     } = grammar::file(&tokens, source);
@@ -47,11 +68,15 @@ pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
                 "the file is read no further than its first {ERRORS_SHOWN} errors"
             ));
         }
-        return Err(errors);
+        return (Module { items, tree }, errors);
     }
-    let items = items.map_err(|error| vec![error])?;
-    lines::validate(&items, &mut tree, source).map_err(|error| vec![error])?;
-    literal::validate(&tokens, source)
-        .map_err(|error| vec![SyntaxError::new(error.span, error.message)])?;
-    Ok(Module { items, tree })
+    let refused = refused
+        .map_or_else(|| lines::validate(&items, &mut tree, source), Err)
+        .err()
+        .or_else(|| {
+            literal::validate(&tokens, source)
+                .err()
+                .map(|error| SyntaxError::new(error.span, error.message))
+        });
+    (Module { items, tree }, refused.into_iter().collect())
 }

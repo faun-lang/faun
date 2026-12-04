@@ -904,6 +904,7 @@ fn declarations(
             }
             // An expectation is named by nothing a program can write.
             Item::Header(_) | Item::Import(_) | Item::Exports(_) | Item::Expect(_) => {}
+            Item::Error(_) => unreachable!("a module that did not parse is not loaded"),
         }
     }
     Ok(own)
@@ -973,6 +974,8 @@ fn declare_data(
         let method_name = match method {
             MethodItem::Signature(signature) => signature.name,
             MethodItem::Clause(clause) => clause.name,
+            // An example names nothing.
+            MethodItem::Expect(_) => continue,
         };
         let spelling = symbols.intern(method_name.text(source));
         let canonical = symbols.intern(&format!(

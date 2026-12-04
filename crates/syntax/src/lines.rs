@@ -13,10 +13,10 @@
 //! is; such a form is refused wherever it stays an expression.
 
 use super::ast::{
-    AliasDecl, BinaryOp, Binding, Body, Bound, Clause, Constraint, ConstraintAliasDecl, DataDecl,
+    AliasDecl, BinaryOp, Bound, Clause, Constraint, ConstraintAliasDecl, DataDecl,
     DataRepresentation, Example, Expect, ExportsDecl, Expr, ExprId, ExprKind, HeaderDecl,
     ImportDecl, Item, MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Run,
-    SignatureDecl, Span, StringPart, Tree, Type, UnaryOp,
+    SignatureDecl, Span, Statement, StringPart, Tree, Type, UnaryOp,
 };
 use super::error::{Advised, SyntaxError};
 
@@ -67,9 +67,10 @@ impl Typed {
     }
 }
 
-/// A line of a block: a value, or `pattern = value`.
+/// A line of a block as the grammar reads it, before a binding's head is
+/// made the pattern it spells, which is once the block is read.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Statement {
+pub(crate) enum Written {
     Value(ExprId),
     Binding(ExprId, ExprId),
     /// `condition else otherwise`, written at `span`.
@@ -103,10 +104,17 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
     };
     let walked = items.iter().try_for_each(|item| match item {
         Item::Clause(clause) | Item::Expect(Expect { clause, .. }) => checked(clause),
-        Item::Data(data) => data.methods.iter().try_for_each(|method| match method {
-            MethodItem::Clause(clause) => checked(clause),
-            MethodItem::Signature(_) => Ok(()),
-        }),
+        // A type's examples are said after its methods.
+        Item::Data(data) => {
+            data.methods.iter().try_for_each(|method| match method {
+                MethodItem::Clause(clause) => checked(clause),
+                MethodItem::Signature(_) | MethodItem::Expect(_) => Ok(()),
+            })?;
+            data.methods.iter().try_for_each(|method| match method {
+                MethodItem::Expect(Expect { clause, .. }) => checked(clause),
+                MethodItem::Signature(_) | MethodItem::Clause(_) => Ok(()),
+            })
+        }
         _ => Ok(()),
     });
     tree.forget_suspects();
@@ -178,7 +186,6 @@ impl<'s> Grouping<'s> {
     /// `expect value`, an example of the definition directly above where
     /// there is one, as an `expect` in a method block must be.
     fn expect(&mut self, tree: &Tree, keyword: Span, value: ExprId) -> Result<(), SyntaxError> {
-        let body = body_of(tree, value);
         let example_of = self.example_of(keyword);
         if self.owner.is_some() && example_of.is_none() {
             return Err(SyntaxError::new(
@@ -191,11 +198,11 @@ impl<'s> Grouping<'s> {
             keyword,
             Item::Expect(Expect {
                 clause: Clause {
-                    span: keyword.through(tree[body.result].span),
+                    span: keyword.through(tree[value].span),
                     name: Name(keyword),
                     patterns: Run::empty(),
                     guard: None,
-                    body,
+                    body: value,
                 },
                 example_of,
             }),
@@ -220,16 +227,15 @@ impl<'s> Grouping<'s> {
             };
             return Err(SyntaxError::new(name.0, message));
         }
-        let body = body_of(tree, value);
         let patterns = parameters(tree, name, arguments, self.source)?;
         self.item(
             name.0,
             Item::Clause(Clause {
-                span: name.0.through(tree[body.result].span),
+                span: name.0.through(tree[value].span),
                 name,
                 patterns,
                 guard,
-                body,
+                body: value,
             }),
         )
     }
@@ -250,15 +256,14 @@ impl<'s> Grouping<'s> {
                 "a value is no effect: its name takes no `!`",
             ));
         }
-        let body = body_of(tree, value);
         self.item(
             name.0,
             Item::Clause(Clause {
-                span: name.0.through(tree[body.result].span),
+                span: name.0.through(tree[value].span),
                 name,
                 patterns: Run::empty(),
                 guard: None,
-                body,
+                body: value,
             }),
         )
     }
@@ -456,18 +461,15 @@ impl<'s> Grouping<'s> {
                 "a type takes no `where` constraints",
             ));
         }
-        // A method's examples are the module's expectations, written in
-        // the block only to be beside it: they follow the type.
-        let mut examples = Vec::new();
         let mut methods = Vec::new();
         if let Some((lines, _)) = typed.methods {
             for item in Grouping::new(self.source, Some(name)).group(tree, lines)? {
-                match item {
-                    Item::Signature(signature) => methods.push(MethodItem::Signature(signature)),
-                    Item::Clause(clause) => methods.push(MethodItem::Clause(clause)),
-                    Item::Expect(expect) => examples.push(expect),
+                methods.push(match item {
+                    Item::Signature(signature) => MethodItem::Signature(signature),
+                    Item::Clause(clause) => MethodItem::Clause(clause),
+                    Item::Expect(expect) => MethodItem::Expect(expect),
                     _ => unreachable!("a method block holds signatures, clauses and examples"),
-                }
+                });
             }
         }
         let representation = representation(typed.result)?;
@@ -480,9 +482,13 @@ impl<'s> Grouping<'s> {
                 representation,
                 methods,
             }),
-        )?;
-        self.items.extend(examples.into_iter().map(Item::Expect));
-        Ok(())
+        )
+    }
+
+    /// A line that could not be read, or made no item, written at `span`.
+    pub(crate) fn refused(&mut self, span: Span) {
+        self.items.push(Item::Error(span));
+        self.above = None;
     }
 }
 
@@ -501,170 +507,82 @@ fn representation(result: Type) -> Result<DataRepresentation, SyntaxError> {
     }
 }
 
-/// The body a clause's or an `expect`'s value makes: a block's lines, or
-/// the value alone.
-fn body_of(tree: &Tree, value: ExprId) -> Body {
-    match tree[value].kind {
-        ExprKind::Block(body) => body,
-        _ => Body {
-            bindings: Run::empty(),
-            result: value,
-        },
-    }
-}
-
-/// A block of its lines: the last, a value, is its answer, and each before
-/// it binds a pattern, or `_` where it is a value asked for what it does.
-/// Whether such a value is an effect, as only one may be, is asked once the
-/// items are made ([`thrown_away`]). Where a line leaves, it holds the
-/// lines after it, which go on where it does, those taken apart the same
-/// way; where none come after, the block answers `{}`.
+/// A block's lines, each binding's head made the pattern it spells.
 ///
 /// # Errors
 ///
-/// A binding whose head is no pattern.
-pub(crate) fn body(
+/// A binding whose head is no pattern: the first in the lines after the
+/// block's first leaving line, and then the first before it, as the lines
+/// after a leaving line are read as what it holds.
+pub(crate) fn statements(
     tree: &mut Tree,
-    lines: &[Statement],
+    lines: &[Written],
     source: &str,
-) -> Result<Body, SyntaxError> {
+) -> Result<Run<Statement>, SyntaxError> {
+    let made = tree.reserve(lines.len());
+    patterns_of(tree, made, 0, lines, source)?;
+    Ok(made)
+}
+
+/// Write `lines` into `made` from `at`, the lines after the first leaving
+/// line before those ahead of it.
+fn patterns_of(
+    tree: &mut Tree,
+    made: Run<Statement>,
+    at: usize,
+    lines: &[Written],
+    source: &str,
+) -> Result<(), SyntaxError> {
     let leaving = lines
         .iter()
-        .position(|line| matches!(line, Statement::Else(..) | Statement::If(..)));
-    let (bound, result) = match leaving {
-        Some(at) => (
-            &lines[..at],
-            held(tree, lines[at], &lines[at + 1..], source)?,
-        ),
-        None => match lines.split_last() {
-            Some((&Statement::Value(value), before)) => (before, value),
-            // The whole of the line it answers after, a binding's pattern
-            // too, where a mismatch is told.
-            last => {
-                let span = match last.map(|(line, _)| *line) {
-                    Some(Statement::Binding(bound, value)) => {
-                        tree[bound].span.through(tree[value].span)
-                    }
-                    line => line.map_or_else(Span::default, |line| statement_span(tree, line)),
-                };
-                let nothing = tree.add(Expr {
-                    span,
-                    kind: ExprKind::Record(Run::empty()),
-                });
-                (lines, nothing)
-            }
-        },
-    };
-    let bindings = tree.reserve(bound.len());
-    for (at, &line) in bound.iter().enumerate() {
-        let binding = binding(tree, line, source)?;
-        tree.set(bindings, at, binding);
-    }
-    Ok(Body { bindings, result })
-}
-
-/// A leaving line, holding `rest`, the lines after it.
-fn held(
-    tree: &mut Tree,
-    line: Statement,
-    rest: &[Statement],
-    source: &str,
-) -> Result<ExprId, SyntaxError> {
-    let span = statement_span(tree, line);
-    let rest_body = body(tree, rest, source)?;
-    if rest.is_empty() {
-        // A block answering `{}` after its last line, which is this one.
-        tree.expr_mut(rest_body.result).span = span;
-    }
-    let span = span.through(tree[rest_body.result].span);
-    let kind = match line {
-        Statement::Else(_, condition, otherwise) => ExprKind::Else {
-            condition,
-            otherwise,
-            rest: rest_body,
-        },
-        Statement::If(_, condition, out) => ExprKind::Leave {
-            condition,
-            out,
-            rest: rest_body,
-        },
-        _ => unreachable!("the line found leaves"),
-    };
-    Ok(tree.add(Expr { span, kind }))
-}
-
-/// Whether a line's value is one that goes on with nothing: arms, or an
-/// `if` whose branches each answer `{}`, as a block of bindings does.
-fn goes_on(tree: &Tree, value: ExprId) -> bool {
-    match tree[value].kind {
-        ExprKind::Match(..) => true,
-        ExprKind::If(_, yes, no) => answers_nothing(tree, yes) && answers_nothing(tree, no),
-        _ => false,
-    }
-}
-
-/// Whether a branch answers `{}`: written so, or a block whose answer is.
-fn answers_nothing(tree: &Tree, branch: ExprId) -> bool {
-    match tree[branch].kind {
-        ExprKind::Record(fields) => fields.is_empty(),
-        ExprKind::Block(body) => answers_nothing(tree, body.result),
-        _ => goes_on(tree, branch),
-    }
-}
-
-/// A block's line before its last as a binding: a value on a line of its
-/// own is thrown away, but arms there go on with nothing, so each that does
-/// not leave answers `{}`, and so does an `if` whose branches only bind.
-fn binding(tree: &mut Tree, line: Statement, source: &str) -> Result<Binding, SyntaxError> {
-    match line {
-        Statement::Value(value) if goes_on(tree, value) => Ok(Binding {
-            pattern: tree.add_pattern(Pattern::Record {
-                span: tree[value].span,
-                fields: Run::empty(),
-                open: false,
-            }),
-            value,
-            discarded: false,
-        }),
-        Statement::Value(value) => Ok(Binding {
-            pattern: tree.add_pattern(Pattern::Wild(tree[value].span)),
-            value,
-            discarded: true,
-        }),
-        Statement::Binding(bound, value) => Ok(Binding {
-            pattern: pattern(tree, bound, source)?,
-            value,
-            discarded: false,
-        }),
-        Statement::Else(..) | Statement::If(..) => {
-            unreachable!("a leaving line holds the lines after it")
+        .position(|line| matches!(line, Written::Else(..) | Written::If(..)));
+    let ahead = match leaving {
+        Some(leaving) => {
+            patterns_of(tree, made, at + leaving + 1, &lines[leaving + 1..], source)?;
+            leaving + 1
         }
+        None => lines.len(),
+    };
+    for (offset, &line) in lines[..ahead].iter().enumerate() {
+        let statement = match line {
+            Written::Value(value) => Statement::Value(value),
+            Written::Binding(bound, value) => Statement::Binding {
+                pattern: pattern(tree, bound, source)?,
+                value,
+            },
+            Written::Else(span, condition, leave) => Statement::Else {
+                span,
+                condition,
+                leave,
+            },
+            Written::If(span, condition, leave) => Statement::If {
+                span,
+                condition,
+                leave,
+            },
+        };
+        tree.set(made, at + offset, statement);
     }
+    Ok(())
 }
 
-/// Where `line` was written.
-fn statement_span(tree: &Tree, line: Statement) -> Span {
-    match line {
-        Statement::Value(value) | Statement::Binding(_, value) => tree[value].span,
-        Statement::Else(span, ..) | Statement::If(span, ..) => span,
-    }
-}
-
-/// Refuse a line of a body whose value nothing keeps, unless it is a call
+/// Refuse a line of a block whose value nothing keeps, unless it is a call
 /// written as an effect, its failure passed on with `?` or not, or a `dbg`,
 /// a line of its own for what it writes under `--debug`.
-fn thrown_away(tree: &Tree, body: Body, source: &str) -> Result<(), SyntaxError> {
-    for binding in tree[body.bindings]
-        .iter()
-        .filter(|binding| binding.discarded)
-    {
-        let value = binding.value;
-        let mut called = value;
+fn thrown_away(tree: &Tree, lines: &[Statement], source: &str) -> Result<(), SyntaxError> {
+    for &line in lines {
+        let Statement::Value(value) = line else {
+            continue;
+        };
+        if tree.goes_on(value) {
+            continue;
+        }
+        let mut called = tree.bare(value);
         while let ExprKind::Try(tried) = tree[called].kind {
-            called = tried;
+            called = tree.bare(tried);
         }
         let effect = match tree[called].kind {
-            ExprKind::Call(head, _) => matches!(tree[head].kind, ExprKind::Name(name)
+            ExprKind::Call(head, _) => matches!(tree[tree.bare(head)].kind, ExprKind::Name(name)
                 if name.is_effect(source) || name.text(source) == "dbg"),
             ExprKind::Method(_, name, _) => name.is_effect(source),
             _ => false,
@@ -854,6 +772,10 @@ pub(crate) fn pattern(
             }
             record(tree, span, fields, true, source)?
         }
+        ExprKind::Paren(inner) => Pattern::Paren {
+            span,
+            pattern: pattern(tree, inner, source)?,
+        },
         ExprKind::Tuple(members) => Pattern::Tuple {
             span,
             members: patterns(tree, members, source)?,
@@ -944,12 +866,44 @@ fn clause_expressions(tree: &Tree, clause: &Clause, source: &str) -> Result<(), 
     body_expressions(tree, clause.body, source)
 }
 
-fn body_expressions(tree: &Tree, body: Body, source: &str) -> Result<(), SyntaxError> {
-    thrown_away(tree, body, source)?;
-    for binding in &tree[body.bindings] {
-        expression(tree, binding.value, source, true)?;
+fn body_expressions(tree: &Tree, body: ExprId, source: &str) -> Result<(), SyntaxError> {
+    match tree[body].kind {
+        ExprKind::Block(lines) => lines_expressions(tree, &tree[lines], source),
+        _ => expression(tree, body, source, true),
     }
-    expression(tree, body.result, source, true)
+}
+
+/// [`expression`] for a block's lines: those before its first leaving line
+/// and what they throw away, then that line, then the lines after it the
+/// same way; and the last line, where it is a value, its answer.
+fn lines_expressions(tree: &Tree, lines: &[Statement], source: &str) -> Result<(), SyntaxError> {
+    let leaving = lines.iter().position(|line| line.leaves());
+    let (bound, answer) = match (leaving, lines.split_last()) {
+        (Some(leaving), _) => (&lines[..leaving], None),
+        (None, Some((&Statement::Value(answer), before))) => (before, Some(answer)),
+        (None, _) => (lines, None),
+    };
+    thrown_away(tree, bound, source)?;
+    for line in bound {
+        if let Statement::Value(value) | Statement::Binding { value, .. } = *line {
+            expression(tree, value, source, true)?;
+        }
+    }
+    if let Some(leaving) = leaving {
+        let (Statement::Else {
+            condition, leave, ..
+        }
+        | Statement::If {
+            condition, leave, ..
+        }) = lines[leaving]
+        else {
+            unreachable!("the line found leaves")
+        };
+        expression(tree, condition, source, false)?;
+        left_by(tree, leave, source)?;
+        return lines_expressions(tree, &lines[leaving + 1..], source);
+    }
+    answer.map_or(Ok(()), |answer| expression(tree, answer, source, true))
 }
 
 /// Refuse a pattern-only form anywhere in `expr`, and a leaving arm where
@@ -989,8 +943,9 @@ fn expression(tree: &Tree, expr: ExprId, source: &str, whole: bool) -> Result<()
                 "a record's rest names the record it updates: `{x: 1, *base}`",
             ))
         }
-        ExprKind::Lambda(_, body) => expression(tree, body, source, true),
-        ExprKind::Block(body) => body_expressions(tree, body, source),
+        ExprKind::Lambda(_, body) | ExprKind::Section(body) => expression(tree, body, source, true),
+        ExprKind::Paren(inner) => expression(tree, inner, source, whole),
+        ExprKind::Block(lines) => lines_expressions(tree, &tree[lines], source),
         ExprKind::Binary(operator @ (BinaryOp::And | BinaryOp::Or), left, right) => {
             if operator == BinaryOp::Or
                 && is_test(tree, left)
@@ -1050,22 +1005,6 @@ fn expression(tree: &Tree, expr: ExprId, source: &str, whole: bool) -> Result<()
             expression(tree, yes, source, whole)?;
             expression(tree, no, source, whole)
         }
-        // What the condition binds, the leave sees; the lines after it
-        // answer where it fails.
-        ExprKind::Else {
-            condition,
-            otherwise: out,
-            rest,
-        }
-        | ExprKind::Leave {
-            condition,
-            out,
-            rest,
-        } => {
-            expression(tree, condition, source, false)?;
-            left_by(tree, out, source)?;
-            body_expressions(tree, rest, source)
-        }
         ExprKind::Return(_) => Err(SyntaxError::new(
             span,
             "`return` stands only in a leaving line, `c else return x` or `if c return x`, \
@@ -1088,7 +1027,7 @@ fn left_by(tree: &Tree, leave: ExprId, source: &str) -> Result<(), SyntaxError> 
 
 /// Whether `expr` is a test, or a chain of `&` ending in one.
 fn is_test(tree: &Tree, expr: ExprId) -> bool {
-    match tree[expr].kind {
+    match tree[tree.bare(expr)].kind {
         ExprKind::Is(..) => true,
         ExprKind::Binary(BinaryOp::And, _, right) => is_test(tree, right),
         _ => false,
@@ -1098,7 +1037,7 @@ fn is_test(tree: &Tree, expr: ExprId) -> bool {
 /// Whether `expr` names a constructor, alone or applied: what an
 /// alternative after `is` would be.
 fn is_constructor(tree: &Tree, expr: ExprId, source: &str) -> bool {
-    match tree[expr].kind {
+    match tree[tree.bare(expr)].kind {
         ExprKind::Name(name) => is_type_name(name, source),
         ExprKind::Call(head, _) => is_constructor(tree, head, source),
         _ => false,
@@ -1110,7 +1049,7 @@ fn is_constructor(tree: &Tree, expr: ExprId, source: &str) -> bool {
 fn passed_on(tree: &Tree, expr: ExprId) -> Option<Span> {
     match tree[expr].kind {
         ExprKind::Try(_) => Some(tree[expr].span),
-        ExprKind::Lambda(..) => None,
+        ExprKind::Lambda(..) | ExprKind::Section(_) => None,
         _ => tree
             .try_for_each_child(expr, |inner| passed_on(tree, inner).map_or(Ok(()), Err))
             .err(),

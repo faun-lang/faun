@@ -113,6 +113,9 @@ pub enum Item {
     /// `expect body`: a claim the module makes of its definitions, which
     /// `faun test` runs.
     Expect(Expect),
+    /// A line that could not be read, or made no item: where it was
+    /// written. Only a lenient parse answers one.
+    Error(Span),
 }
 
 /// An `expect`: a clause of no parameters answering a `Bool`, named by its
@@ -278,6 +281,8 @@ pub struct ConstructorDecl {
 pub enum MethodItem {
     Signature(SignatureDecl),
     Clause(Clause),
+    /// An example of the method above it, written in the block.
+    Expect(Expect),
 }
 
 /// A signature such as `add : (Nat, Nat) -> Nat where Hashable(a)`.
@@ -372,7 +377,9 @@ pub struct Clause {
     pub name: Name,
     pub patterns: Run<PatternId>,
     pub guard: Option<ExprId>,
-    pub body: Body,
+    /// What follows `->`, or `=` for a value: a block of lines, or one
+    /// expression.
+    pub body: ExprId,
 }
 
 /// `pattern if guard -> body`: one way an `is` with arms goes.
@@ -390,27 +397,59 @@ impl Arm {
     }
 }
 
+/// One line of a block, as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Body {
-    pub bindings: Run<Binding>,
-    pub result: ExprId,
+pub enum Statement {
+    /// A value on a line of its own: the block's answer where it is the
+    /// last line, and otherwise asked for what it does.
+    Value(ExprId),
+    /// `pattern = value`.
+    Binding { pattern: PatternId, value: ExprId },
+    /// `condition else return value`, written at `span`: where the
+    /// condition fails, `leave` leaves; where it holds, the lines after it
+    /// go on, seeing what it bound.
+    Else {
+        span: Span,
+        condition: ExprId,
+        leave: ExprId,
+    },
+    /// `if condition return value`, written at `span`: where the condition
+    /// holds, `leave` leaves, seeing what it bound; where it fails, the
+    /// lines after it go on.
+    If {
+        span: Span,
+        condition: ExprId,
+        leave: ExprId,
+    },
 }
 
-impl Body {
-    /// Each line's value, then the answer.
-    pub(crate) fn exprs(self, tree: &Tree) -> impl Iterator<Item = ExprId> + '_ {
-        let values = tree[self.bindings].iter().map(|binding| binding.value);
-        values.chain([self.result])
+impl Statement {
+    /// The expressions it is written with, in order.
+    pub fn exprs(self) -> impl Iterator<Item = ExprId> {
+        let (first, second) = match self {
+            Self::Value(value) | Self::Binding { value, .. } => (value, None),
+            Self::Else {
+                condition, leave, ..
+            }
+            | Self::If {
+                condition, leave, ..
+            } => (condition, Some(leave)),
+        };
+        std::iter::once(first).chain(second)
+    }
+
+    /// Whether it leaves where its condition says: `else return` or
+    /// `if … return`.
+    #[must_use]
+    pub const fn leaves(self) -> bool {
+        matches!(self, Self::Else { .. } | Self::If { .. })
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Binding {
-    pub pattern: PatternId,
-    pub value: ExprId,
-    /// Written as a line of its own, whose answer nothing keeps: an effect
-    /// asked for what it does.
-    pub discarded: bool,
+impl Default for Statement {
+    fn default() -> Self {
+        Self::Value(ExprId::default())
+    }
 }
 
 /// A written integer. Its type and magnitude are deliberately not decided by
@@ -557,7 +596,7 @@ pub struct Tree {
     fields: Vec<Field>,
     pattern_fields: Vec<PatternField>,
     arms: Vec<Arm>,
-    bindings: Vec<Binding>,
+    statements: Vec<Statement>,
     /// Where each expression the parser may refuse in a clause begins, in
     /// order: a clause holding none of them is not walked to look for them.
     suspects: Vec<u32>,
@@ -593,7 +632,7 @@ held! {
     Field => fields,
     PatternField => pattern_fields,
     Arm => arms,
-    Binding => bindings,
+    Statement => statements,
 }
 
 /// Where the next node of a vector `len` long goes.
@@ -626,10 +665,18 @@ impl Tree {
             | ExprKind::Arms(_)
             | ExprKind::Match(..)
             | ExprKind::Return(_)
-            | ExprKind::Else { .. }
-            | ExprKind::Leave { .. }
             | ExprKind::Binary(BinaryOp::And | BinaryOp::Or, ..) => true,
-            ExprKind::Block(body) => self[body.bindings].iter().any(|line| line.discarded),
+            // A leaving line, or a value before the last line, which must
+            // be an effect.
+            ExprKind::Block(lines) => {
+                let lines = &self[lines];
+                lines.iter().any(|line| line.leaves())
+                    || lines.split_last().is_some_and(|(_, before)| {
+                        before
+                            .iter()
+                            .any(|line| matches!(line, Statement::Value(_)))
+                    })
+            }
             _ => false,
         }
     }
@@ -651,6 +698,57 @@ impl Tree {
     pub(crate) fn suspect_within(&self, span: Span) -> bool {
         let at = self.suspects.partition_point(|&start| start < span.start);
         self.suspects.get(at).is_some_and(|&start| start < span.end)
+    }
+
+    /// The expression `id` holds in parentheses, however many: `id` itself
+    /// where it is not parenthesized.
+    #[must_use]
+    pub fn bare(&self, mut id: ExprId) -> ExprId {
+        while let ExprKind::Paren(inner) = self[id].kind {
+            id = inner;
+        }
+        id
+    }
+
+    /// The pattern `id` holds in parentheses, however many.
+    #[must_use]
+    pub fn bare_pattern(&self, mut id: PatternId) -> PatternId {
+        while let Pattern::Paren { pattern, .. } = self[id] {
+            id = pattern;
+        }
+        id
+    }
+
+    /// Whether a value on a line of its own goes on with nothing, rather
+    /// than being asked for what it does: arms, or an `if` whose branches
+    /// each answer `{}`, as a block of bindings does.
+    #[must_use]
+    pub fn goes_on(&self, value: ExprId) -> bool {
+        match self[self.bare(value)].kind {
+            ExprKind::Match(..) => true,
+            ExprKind::If(_, yes, no) => self.answers_nothing(yes) && self.answers_nothing(no),
+            _ => false,
+        }
+    }
+
+    /// Whether a branch answers `{}`: written so, or a block whose answer
+    /// is, or that ends in no value at all.
+    fn answers_nothing(&self, branch: ExprId) -> bool {
+        let branch = self.bare(branch);
+        match self[branch].kind {
+            ExprKind::Record(fields) => fields.is_empty(),
+            ExprKind::Block(lines) => {
+                let lines = &self[lines];
+                if lines.iter().any(|line| line.leaves()) {
+                    return false;
+                }
+                match lines.last() {
+                    Some(&Statement::Value(answer)) => self.answers_nothing(answer),
+                    _ => true,
+                }
+            }
+            _ => self.goes_on(branch),
+        }
     }
 
     /// Let go of what only the parser asks.
@@ -702,11 +800,6 @@ impl Tree {
         self[run][at]
     }
 
-    /// The expression at `id`, to be changed in place.
-    pub(crate) fn expr_mut(&mut self, id: ExprId) -> &mut Expr {
-        &mut self.exprs[index(id.0)]
-    }
-
     /// Visit each expression directly inside `id`, in the order written,
     /// stopping at the first `visit` refuses. A walk matches the forms it
     /// has something to say of and leaves the rest to this.
@@ -749,6 +842,8 @@ impl Tree {
             }
             ExprKind::Tuple(members) => self[members].iter().copied().try_for_each(visit),
             ExprKind::Lambda(_, inner)
+            | ExprKind::Paren(inner)
+            | ExprKind::Section(inner)
             | ExprKind::Member(inner, _)
             | ExprKind::Unary(_, inner)
             | ExprKind::Try(inner)
@@ -778,21 +873,10 @@ impl Tree {
                 .iter()
                 .flat_map(|arm| arm.exprs())
                 .try_for_each(visit),
-            ExprKind::Else {
-                condition,
-                otherwise: out,
-                rest,
-            }
-            | ExprKind::Leave {
-                condition,
-                out,
-                rest,
-            } => {
-                visit(condition)?;
-                visit(out)?;
-                rest.exprs(self).try_for_each(visit)
-            }
-            ExprKind::Block(body) => body.exprs(self).try_for_each(visit),
+            ExprKind::Block(lines) => self[lines]
+                .iter()
+                .flat_map(|line| line.exprs())
+                .try_for_each(visit),
         }
     }
 }
@@ -828,7 +912,7 @@ impl Tree {
             Pattern::Record { fields, .. } => self[fields]
                 .iter()
                 .try_for_each(|field| visit(field.pattern)),
-            Pattern::As { pattern, .. } => visit(pattern),
+            Pattern::As { pattern, .. } | Pattern::Paren { pattern, .. } => visit(pattern),
             Pattern::Wild(_)
             | Pattern::Equal { .. }
             | Pattern::Bind(_)
@@ -934,6 +1018,11 @@ pub enum Pattern {
         span: Span,
         alternatives: Run<PatternId>,
     },
+    /// `(pattern)`: one pattern grouped.
+    Paren {
+        span: Span,
+        pattern: PatternId,
+    },
 }
 
 impl Pattern {
@@ -952,7 +1041,8 @@ impl Pattern {
             | Self::String { span, .. }
             | Self::As { span, .. }
             | Self::Equal { span, .. }
-            | Self::Or { span, .. } => *span,
+            | Self::Or { span, .. }
+            | Self::Paren { span, .. } => *span,
         }
     }
 }
@@ -997,28 +1087,19 @@ pub enum ExprKind {
     /// `( pattern -> value` … `)`: arms, read before an `is` takes them,
     /// and refused by the parser wherever no `is` does.
     Arms(Run<Arm>),
-    /// A block's line `condition else otherwise`, holding the lines after
-    /// it: where the condition holds, those lines answer, seeing what it
-    /// bound; where it fails, `otherwise` leaves.
-    Else {
-        condition: ExprId,
-        otherwise: ExprId,
-        rest: Body,
-    },
-    /// A block's line `if condition return value`, holding the lines after
-    /// it: where the condition holds, `out` leaves, seeing what it bound;
-    /// where it fails, those lines answer.
-    Leave {
-        condition: ExprId,
-        out: ExprId,
-        rest: Body,
-    },
     /// `return value`: the answer of the clause or lambda, which stands
     /// only where a line's `else` leaves.
     Return(ExprId),
-    /// `(x = f(y)` … `x + 1)`: bindings, then the answer, in parentheses.
-    /// Its names are seen by its later lines and its answer alone.
-    Block(Body),
+    /// `(x = f(y)` … `x + 1)`: lines in parentheses, the last its answer
+    /// where it is a value. Its names are seen by its later lines alone.
+    Block(Run<Statement>),
+    /// `(value)`: one value grouped.
+    Paren(ExprId),
+    /// `.name…`, a call's argument reading members from the argument a
+    /// lambda of one parameter is handed: `.trim().len()`. The chain's
+    /// first receiver is a [`ExprKind::Name`] spelled by the dot itself,
+    /// which no name written can be.
+    Section(ExprId),
     /// `_`, or a rest with nothing after its `*`: read as an expression
     /// before its line says it is a pattern, and refused by the parser
     /// wherever it is not one, so it never leaves the parser.

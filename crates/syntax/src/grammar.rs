@@ -15,12 +15,12 @@ use super::ast::Item;
 use super::ast::{
     Align, Arm, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export, ExportsDecl,
     Exposure, Expr, ExprId, ExprKind, Field, HeaderDecl, HeaderField, HeaderKind, HeaderValue,
-    Held, ImportDecl, Name, Numeral, NumeralKind, Pattern, Run, Span, StringPart, Tree, Type,
-    UnaryOp, Width,
+    Held, ImportDecl, Name, Numeral, NumeralKind, Run, Span, StringPart, Tree, Type, UnaryOp,
+    Width,
 };
 use super::error::{Advised, SyntaxError};
 use super::lex::{Kind, Token};
-use super::lines::{self, Grouping, Line, Statement, Typed};
+use super::lines::{self, Grouping, Line, Typed, Written};
 
 type Parsed<T> = Result<T, SyntaxError>;
 
@@ -39,29 +39,35 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> File {
         tree: Tree::default(),
         stacks: Stacks::default(),
     };
-    // Each line is made an item as it is read, until one cannot be: no
-    // file's worth of lines is kept. Where a line cannot be read, what
-    // the lines make is not asked.
+    // Each line is made an item as it is read: no file's worth of lines
+    // is kept. A line that cannot be read, or makes no item, is an error
+    // item where it is written.
     let mut grouping = Grouping::new(source, None);
-    let mut grouped = Ok(());
-    parser.lines(false, |parser, line| {
-        if grouped.is_ok() && parser.errors.is_empty() {
-            grouped = grouping.line(&mut parser.tree, line);
+    let mut refused = None;
+    parser.lines(false, |parser, line, span| match line {
+        Some(line) => {
+            if let Err(error) = grouping.line(&mut parser.tree, line) {
+                grouping.refused(span);
+                refused.get_or_insert(error);
+            }
         }
+        None => grouping.refused(span),
     });
     File {
-        items: grouped.map(|()| grouping.items()),
+        items: grouping.items(),
+        refused,
         tree: parser.tree,
         errors: parser.errors,
     }
 }
 
-/// What a file's tokens are read as: its items, or why its lines make
-/// none; the expressions and patterns they hold; and the error of each
-/// line that could not be read, which, where there are any, are what is
-/// said.
+/// What a file's tokens are read as: its items, the first line read that
+/// made none, the expressions and patterns they hold, and the error of
+/// each line that could not be read, which, where there are any, are what
+/// is said.
 pub(crate) struct File {
-    pub(crate) items: Result<Vec<Item>, SyntaxError>,
+    pub(crate) items: Vec<Item>,
+    pub(crate) refused: Option<SyntaxError>,
     pub(crate) tree: Tree,
     pub(crate) errors: Vec<SyntaxError>,
 }
@@ -434,7 +440,9 @@ impl Parser<'_> {
 
     /// Lines up to the end of the file, or of a method block, each read or
     /// its error kept and the rest of it passed over.
-    fn lines(&mut self, block: bool, mut each: impl FnMut(&mut Self, Line)) {
+    /// Each line is handed to `each` with where it is written, or `None`
+    /// where it could not be read.
+    fn lines(&mut self, block: bool, mut each: impl FnMut(&mut Self, Option<Line>, Span)) {
         loop {
             match self.peek() {
                 Kind::Eof => return,
@@ -451,7 +459,10 @@ impl Parser<'_> {
                 .line()
                 .and_then(|line| self.line_end(block).map(|()| line))
             {
-                Ok(line) => each(self, line),
+                Ok(line) => {
+                    let span = self.written_since(start);
+                    each(self, Some(line), span);
+                }
                 Err(error) => {
                     self.errors.push(error);
                     // Past so many, what is read is no longer what was
@@ -459,6 +470,8 @@ impl Parser<'_> {
                     // before it: the rest goes unread.
                     if self.errors.len() >= ERRORS_SHOWN {
                         self.seek(self.tokens.len() - 1);
+                        let span = self.written_since(start);
+                        each(self, None, span);
                         return;
                     }
                     // The whole line is passed over, from its start, so
@@ -466,9 +479,21 @@ impl Parser<'_> {
                     self.seek(start);
                     self.stacks.truncate(marks);
                     self.pass_line(block);
+                    let span = self.written_since(start);
+                    each(self, None, span);
                 }
             }
         }
+    }
+
+    /// Where the tokens from the `start`th to the one before the current
+    /// one are written.
+    fn written_since(&self, start: usize) -> Span {
+        let first = self.tokens[start].span();
+        self.at
+            .checked_sub(1)
+            .filter(|&last| last >= start)
+            .map_or(first, |last| first.through(self.tokens[last].span()))
     }
 
     fn line_end(&mut self, block: bool) -> Parsed<()> {
@@ -644,7 +669,7 @@ impl Parser<'_> {
     /// A block's line: a value, a binding or a leaving line. Where it
     /// begins `if`, the token after the condition says whether it is the
     /// ternary or a line leaving where its condition holds.
-    fn statement(&mut self) -> Parsed<Statement> {
+    fn statement(&mut self) -> Parsed<Written> {
         self.no_expect_in_a_block()?;
         self.no_loop()?;
         if self.peek() != Kind::KwIf {
@@ -657,10 +682,10 @@ impl Parser<'_> {
             self.note("`return`");
             let ternary = self.if_after(keyword, condition)?;
             self.after_ternary()?;
-            return Ok(Statement::Value(ternary));
+            return Ok(Written::Value(ternary));
         }
         let out = self.leaving()?;
-        Ok(Statement::If(
+        Ok(Written::If(
             keyword.span().through(self.tree[out].span),
             condition,
             out,
@@ -729,7 +754,7 @@ impl Parser<'_> {
 
     /// The statement `value` begins: a binding, `condition else otherwise`,
     /// or a value.
-    fn statement_after(&mut self, value: ExprId) -> Parsed<Statement> {
+    fn statement_after(&mut self, value: ExprId) -> Parsed<Written> {
         if self.eat(Kind::Eq).is_some() {
             let bound = self.expr()?;
             if self.peek() == Kind::KwElse {
@@ -739,17 +764,17 @@ impl Parser<'_> {
                 )
                 .help("to leave where a test fails, write the test on a line of its own: `c else return x`"));
             }
-            return Ok(Statement::Binding(value, bound));
+            return Ok(Written::Binding(value, bound));
         }
         if self.eat(Kind::KwElse).is_some() {
             let otherwise = self.leaving()?;
-            return Ok(Statement::Else(
+            return Ok(Written::Else(
                 self.tree[value].span.through(self.tree[otherwise].span),
                 value,
                 otherwise,
             ));
         }
-        Ok(Statement::Value(value))
+        Ok(Written::Value(value))
     }
 
     fn package(&mut self) -> Parsed<HeaderDecl> {
@@ -879,8 +904,10 @@ impl Parser<'_> {
         let methods = match self.peek() {
             Kind::DotParen => {
                 self.bump();
+                // A method line that cannot be read is said, and passed
+                // over.
                 let mut lines = Vec::new();
-                self.lines(true, |_, line| lines.push(line));
+                self.lines(true, |_, line, _| lines.extend(line));
                 let close = self.expect(Kind::RParen, "`)`")?;
                 Some((lines, close.span()))
             }
@@ -1420,10 +1447,8 @@ impl Parser<'_> {
             let whole = self.binary_from(body, 0).ok();
             return Err(self.operator_after_section(operator, body, whole));
         }
-        let bound = self.tree.add_pattern(Pattern::Bind(parameter));
-        let parameters = self.tree.run(&[bound]);
         let span = dot.span().through(self.tree[body].span);
-        Ok(self.add(span, ExprKind::Lambda(parameters, body)))
+        Ok(self.add(span, ExprKind::Section(body)))
     }
 
     /// Why a section meets an operator: it is a chain of members. The
@@ -1606,16 +1631,14 @@ impl Parser<'_> {
             }
             Kind::Newline => self.lines_from(open, first),
             _ => {
-                let Statement::Value(first) = first else {
+                let Written::Value(first) = first else {
                     return self.lines_from(open, first);
                 };
                 self.note("`,`");
                 self.note("`then`");
                 self.note("a new line");
                 let close = self.expect(Kind::RParen, "`)`")?;
-                // Grouped, it is written from its parentheses.
-                self.tree.expr_mut(first).span = open.span().through(close.span());
-                Ok(first)
+                Ok(self.add(open.span().through(close.span()), ExprKind::Paren(first)))
             }
         }
     }
@@ -1691,7 +1714,7 @@ impl Parser<'_> {
     }
 
     /// The rest of a block, after its first line.
-    fn lines_from(&mut self, open: Token, first: Statement) -> Parsed<ExprId> {
+    fn lines_from(&mut self, open: Token, first: Written) -> Parsed<ExprId> {
         let mark = self.stacks.statements.len();
         self.stacks.statements.push(first);
         while self.eat(Kind::Newline).is_some() {
@@ -1709,9 +1732,10 @@ impl Parser<'_> {
         }
         self.note("a new line");
         let close = self.expect(Kind::RParen, "`)`")?;
-        let body = lines::body(&mut self.tree, &self.stacks.statements[mark..], self.source)?;
+        let lines =
+            lines::statements(&mut self.tree, &self.stacks.statements[mark..], self.source)?;
         self.stacks.statements.truncate(mark);
-        Ok(self.add(open.span().through(close.span()), ExprKind::Block(body)))
+        Ok(self.add(open.span().through(close.span()), ExprKind::Block(lines)))
     }
 
     fn string(&mut self) -> Parsed<ExprId> {
@@ -1900,7 +1924,7 @@ struct Stacks {
     fields: Vec<Field>,
     names: Vec<Name>,
     parts: Vec<StringPart>,
-    statements: Vec<Statement>,
+    statements: Vec<Written>,
 }
 
 impl Stacks {
@@ -1946,13 +1970,13 @@ enum Operand {
 
 /// The value `line` is, where `what` must be one: a binding and a leaving
 /// line stand only as a block's lines.
-fn value_of(tree: &Tree, line: Statement, what: &str) -> Parsed<ExprId> {
+fn value_of(tree: &Tree, line: Written, what: &str) -> Parsed<ExprId> {
     let (span, kind) = match line {
-        Statement::Value(value) => return Ok(value),
-        Statement::Binding(pattern, value) => {
+        Written::Value(value) => return Ok(value),
+        Written::Binding(pattern, value) => {
             (tree[pattern].span.through(tree[value].span), "a binding")
         }
-        Statement::Else(span, ..) | Statement::If(span, ..) => (span, "a leaving line"),
+        Written::Else(span, ..) | Written::If(span, ..) => (span, "a leaving line"),
     };
     Err(
         SyntaxError::new(span, format!("{what} is a value, and this is {kind}"))
@@ -2000,11 +2024,11 @@ fn nearest_unordered(
     expression: ExprId,
     op: BinaryOp,
 ) -> Option<(BinaryOp, ExprId, ExprId)> {
+    // Parenthesized, it is a group, and orders what is in it.
     let ExprKind::Binary(before, left, right) = tree[expression].kind else {
         return None;
     };
-    // Parenthesized, it begins before its left side does.
-    if !combines_values(before) || tree[expression].span.start != tree[left].span.start {
+    if !combines_values(before) {
         return None;
     }
     nearest_unordered(tree, right, op)
@@ -2023,8 +2047,7 @@ fn leading_unordered(
     let ExprKind::Binary(after, left, right) = tree[expression].kind else {
         return None;
     };
-    (tree[expression].span.start == tree[left].span.start && unordered(op, after))
-        .then_some((after, left, right))
+    unordered(op, after).then_some((after, left, right))
 }
 
 /// Whether an operator works its operands into a value of their kind:
