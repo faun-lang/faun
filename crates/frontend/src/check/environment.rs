@@ -544,43 +544,32 @@ impl<'a> Checker<'a> {
         let Some(module) = program.functions.first().map(|function| function.module) else {
             return Ok(());
         };
-        for (function, parameters, result, written) in [
-            (
-                self.prelude.int_of_nat,
-                vec![self.prelude.nat],
-                self.prelude.int,
-                "Int.of_nat : Nat -> Int",
-            ),
-            (
-                self.prelude.int_neg,
-                vec![self.prelude.int],
-                self.prelude.int,
-                "Int.neg : Int -> Int",
-            ),
-        ] {
-            let Some(scheme) = self.values.get(&function) else {
-                return Err(failure(
-                    module,
-                    crate::ast::Span::default(),
-                    format!("the prelude must define `{written}` for integer literals"),
-                ));
-            };
-            let expected = Ty::function(
-                parameters
-                    .into_iter()
-                    .map(|name| Ty::named(name, Vec::new()))
-                    .collect(),
-                Ty::named(result, Vec::new()),
-            );
-            if scheme.ty != expected {
-                return Err(failure(
-                    module,
-                    crate::ast::Span::default(),
-                    format!("the prelude must define `{written}` for integer literals"),
-                ));
+        let nat = Ty::named(self.prelude.nat, Vec::new());
+        let int = Ty::named(self.prelude.int, Vec::new());
+        // An integer numeral is what `from_nat` answers `Ok` with, refusing
+        // with whatever it refuses with, and is negated through `neg`.
+        let narrows = |ty: Ty| match ty.view() {
+            View::Function([taken], answer) => {
+                *taken == nat
+                    && matches!(answer.view(), View::Named(result, [ok, _])
+                        if result == self.prelude.result && *ok == int)
             }
-        }
-        Ok(())
+            _ => false,
+        };
+        let negates = |ty: Ty| ty == Ty::function(vec![int], int);
+        let defined = |function: Symbol| self.values.get(&function).map(|scheme| scheme.ty);
+        let missing = if !defined(self.prelude.int_from_nat).is_some_and(narrows) {
+            "Int.from_nat : Nat -> Result(Int, e)"
+        } else if !defined(self.prelude.int_neg).is_some_and(negates) {
+            "Int.neg : Int -> Int"
+        } else {
+            return Ok(());
+        };
+        Err(failure(
+            module,
+            crate::ast::Span::default(),
+            format!("the prelude must define `{missing}` for integer literals"),
+        ))
     }
 }
 
