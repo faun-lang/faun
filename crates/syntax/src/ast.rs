@@ -283,6 +283,9 @@ pub enum MethodItem {
     Clause(Clause),
     /// An example of the method above it, written in the block.
     Expect(Expect),
+    /// A line that could not be read, or made no method: where it was
+    /// written. Only a lenient parse answers one.
+    Error(Span),
 }
 
 /// A signature such as `add : (Nat, Nat) -> Nat where Hashable(a)`.
