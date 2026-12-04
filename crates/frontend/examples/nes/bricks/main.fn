@@ -1,0 +1,76 @@
+# Brick breaker for the Nintendo Entertainment System: left and right on
+# the first controller move the paddle. The rules are `game.fn`'s; this is
+# what reads the controller, says where the sprites go, and waits for each
+# frame.
+#
+# Build it and open it in an emulator:
+#
+#     faun build --target mos6502-nes -o bricks main.fn
+#
+# or, where Mesen is on the path, `faun run --target mos6502-nes main.fn`.
+
+import game {start, step, brick_x, brick_y}
+
+# The pictures, sixteen bytes each: a ball in the first colour, a length of
+# paddle in the second and a brick in the third.
+tiles : List(U8)
+tiles = [
+  60, 126, 255, 255, 255, 255, 126, 60, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 0,
+  254, 254, 254, 254, 254, 254, 254, 0, 254, 254, 254, 254, 254, 254, 254, 0,
+]
+
+# Black behind everything; the sprites' colours are white, blue and red.
+colours : List(U8)
+colours = [
+  15, 0, 16, 48, 15, 0, 16, 48, 15, 0, 16, 48, 15, 0, 16, 48,
+  15, 48, 33, 22, 15, 0, 16, 48, 15, 0, 16, 48, 15, 0, 16, 48,
+]
+
+steering(True, _) -> Left
+steering(_, True) -> Right
+steering(_, _) -> Still
+
+# The ball is the first sprite, the paddle the next three, and the bricks
+# the 48 after.
+draw!(ppu, game) -> (
+  ppu.sprite!(0, game.bx, game.by, 0)
+  ppu.sprite!(1, game.px, 208, 1)
+  ppu.sprite!(2, game.px + 8, 208, 1)
+  ppu.sprite!(3, game.px + 16, 208, 1)
+)
+
+erase!(_, Missed) -> {}
+erase!(ppu, Broke(brick)) -> ppu.hide_sprite!(U8.wrap(4 + brick))
+
+# Every brick from `brick` on, standing.
+lay!(_, 48) -> {}
+lay!(ppu, brick) -> (
+  ppu.sprite!(U8.wrap(4 + brick), U8.wrap(brick_x(brick)), U8.wrap(brick_y(brick)), 2)
+  lay!(ppu, brick + 1)
+)
+
+# A new wall once the last brick is broken.
+restock!(ppu, 0) -> lay!(ppu, 0)
+restock!(_, _) -> {}
+
+restocked(game) if game.left == 0 -> {bricks: start.bricks, left: start.left, *game}
+restocked(game) -> game
+
+play!(ppu, pad, game) -> (
+  held = pad.read!()
+  (next, struck) = step(game, steering(held.left(), held.right()))
+  erase!(ppu, struck)
+  draw!(ppu, next)
+  restock!(ppu, next.left)
+  ppu.wait_frame!()
+  play!(ppu, pad, restocked(next))
+)
+
+main!(host) -> (
+  host.ppu.load_sprite_tiles!(tiles)
+  host.ppu.palette!(colours)
+  lay!(host.ppu, 0)
+  host.ppu.show!()
+  play!(host.ppu, host.pad, start)
+)

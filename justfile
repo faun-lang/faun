@@ -110,6 +110,15 @@ bless:
 test-std:
     FAUN_STD=crates/frontend/standard cargo run -q -- test crates/frontend/standard/standard.fn
 
+# Play the cartridges the tests build in Mesen, without a window: what a console does with a program
+test-nes:
+    nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored all
+
+# Build a program as a Nintendo cartridge and open it in Mesen: `just play crates/frontend/examples/nes/bricks/main.fn`
+[positional-arguments]
+play *args:
+    nix develop .#nes --command cargo run -q --release -p faun -- run --target mos6502-nes "$@"
+
 # Build the release binary
 build:
     cargo build --release

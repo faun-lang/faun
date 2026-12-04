@@ -1,0 +1,30 @@
+# A ball the first controller moves.
+
+ball : List(U8)
+ball = [60, 126, 255, 255, 255, 255, 126, 60, 0, 0, 0, 0, 0, 0, 0, 0]
+
+colours : List(U8)
+colours = [
+  15, 0, 16, 48, 15, 0, 16, 48, 15, 0, 16, 48, 15, 0, 16, 48,
+  15, 22, 39, 48, 15, 0, 16, 48, 15, 0, 16, 48, 15, 0, 16, 48,
+]
+
+moved(at, back, on) if back -> at - 1
+moved(at, back, on) if on -> at + 1
+moved(at, _, _) -> at
+
+play!(ppu, pad, x, y) -> (
+  held = pad.read!()
+  nx = moved(x, held.left(), held.right())
+  ny = moved(y, held.up(), held.down())
+  ppu.sprite!(0, nx, ny, 0)
+  ppu.wait_frame!()
+  play!(ppu, pad, nx, ny)
+)
+
+main!(host) -> (
+  host.ppu.load_sprite_tiles!(ball)
+  host.ppu.palette!(colours)
+  host.ppu.show!()
+  play!(host.ppu, host.pad, 120, 112)
+)

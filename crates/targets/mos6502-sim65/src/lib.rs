@@ -1,4 +1,8 @@
-//! MOS 6502 under cc65's sim65.
+//! The MOS 6502: under cc65's sim65, and in a Nintendo Entertainment System.
+//!
+//! One code generator writes for both, and `machine` says where they
+//! differ; what follows is sim65's, and `nes` says what a cartridge has
+//! instead.
 //!
 //! A word is sixteen bits, the width of an address, and the registers are
 //! eight, so every word operation is two byte operations with a carry.
@@ -27,6 +31,8 @@ mod asm;
 mod calls;
 mod image;
 mod lower;
+mod machine;
+mod nes;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +42,9 @@ use std::path::{Path, PathBuf};
 use faun_core::ir::{Budget, Op, Program, RegionId};
 use faun_core::targets::{Target, startup_parameters, write_image};
 
+use machine::Machine;
+pub use nes::Mos6502Nes;
+
 /// Where sim65 loads the image, and the zero-page pairs below it.
 const LOAD: u16 = 0x0200;
 
@@ -44,9 +53,9 @@ const LOAD: u16 = 0x0200;
 const CSP: u8 = 0x02;
 const CSTACK_TOP: u16 = 0xFE00;
 
-/// The frame pointer, and the stack of frames it walks down.
+/// The frame pointer, which walks down the stack of frames from where the
+/// machine says its top is: under sim65, a page below the C stack's.
 const FP: u8 = 0x04;
-const FRAMES_TOP: u16 = 0xFD00;
 
 /// Scratch pairs: every two-operand form works through these.
 const T0: u8 = 0x06;
@@ -112,36 +121,17 @@ impl Target for Mos6502Sim65 {
     }
 
     fn budget(&self) -> Budget {
-        Budget::new(usize::from(ARG_COUNT), 1, TRANSFER_COUNT)
+        budget()
     }
 
     fn limits(&self, program: &Program) -> Result<(), String> {
         startup_parameters(program, self.name())?;
-        for function in program.functions() {
-            let name = program.name(function.name);
-            if function.params.len() > usize::from(ARG_COUNT) {
-                return Err(format!(
-                    "mos6502-sim65 function `{name}` has {} parameters; at most {ARG_COUNT} are supported",
-                    function.params.len()
-                ));
-            }
-            if function.returns.classes().len() > 1 {
-                return Err(format!(
-                    "mos6502-sim65 function `{name}` has {} results; at most 1 is supported",
-                    function.returns.classes().len()
-                ));
-            }
-            if let Some(body) = function.body() {
-                region_limits(program, name, body)?;
-            }
-        }
-        lower::check_frames(program)?;
-        // Only laying the code out says how large it is.
-        lower::lower(program).map(|_| ())
+        limits(program, Machine::Sim65)
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
-        let code = lower::lower(program).expect("an accepted program fits the machine");
+        let code =
+            lower::lower(program, Machine::Sim65).expect("an accepted program fits the machine");
         image::image(&code, program)
     }
 
@@ -151,12 +141,50 @@ impl Target for Mos6502Sim65 {
     }
 }
 
+/// What the code generator carries across each boundary, whichever machine
+/// it writes for.
+fn budget() -> Budget {
+    Budget::new(usize::from(ARG_COUNT), 1, TRANSFER_COUNT)
+}
+
+/// What the code generator holds a program to, whichever machine it writes
+/// for: its calling convention, its frames, and an image that fits.
+fn limits(program: &Program, machine: Machine) -> Result<(), String> {
+    let target = machine.name();
+    for function in program.functions() {
+        let name = program.name(function.name);
+        if function.params.len() > usize::from(ARG_COUNT) {
+            return Err(format!(
+                "{target} function `{name}` has {} parameters; at most {ARG_COUNT} are supported",
+                function.params.len()
+            ));
+        }
+        if function.returns.classes().len() > 1 {
+            return Err(format!(
+                "{target} function `{name}` has {} results; at most 1 is supported",
+                function.returns.classes().len()
+            ));
+        }
+        if let Some(body) = function.body() {
+            region_limits(program, target, name, body)?;
+        }
+    }
+    lower::check_frames(program, machine)?;
+    // Only laying the code out says how large it is.
+    lower::lower(program, machine).map(|_| ())
+}
+
 /// Values a region edge carries: one per scratch pair.
 const TRANSFER_COUNT: usize = 2;
 
 /// All nested region edges use at most the two scratch pairs. Function
 /// parameters arrive in separate argument pairs and are checked separately.
-fn region_limits(program: &Program, name: &str, body: RegionId) -> Result<(), String> {
+fn region_limits(
+    program: &Program,
+    target: &str,
+    name: &str,
+    body: RegionId,
+) -> Result<(), String> {
     let mut regions = vec![body];
     while let Some(region) = regions.pop() {
         for (op, results) in program.walk(region) {
@@ -173,7 +201,7 @@ fn region_limits(program: &Program, name: &str, body: RegionId) -> Result<(), St
                     regions.push(body);
                     if initial.len() > TRANSFER_COUNT {
                         return Err(format!(
-                            "mos6502-sim65 function `{name}` region {} has {} loop parameters; at most {TRANSFER_COUNT} are supported",
+                            "{target} function `{name}` region {} has {} loop parameters; at most {TRANSFER_COUNT} are supported",
                             region.index(),
                             initial.len()
                         ));
@@ -184,7 +212,7 @@ fn region_limits(program: &Program, name: &str, body: RegionId) -> Result<(), St
             };
             if count > TRANSFER_COUNT {
                 return Err(format!(
-                    "mos6502-sim65 function `{name}` region {} has {count} {kind}; at most {TRANSFER_COUNT} are supported",
+                    "{target} function `{name}` region {} has {count} {kind}; at most {TRANSFER_COUNT} are supported",
                     region.index()
                 ));
             }
