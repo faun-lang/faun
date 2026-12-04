@@ -43,15 +43,12 @@ draw!(ppu, game) -> (
 erase!(_, Missed) -> {}
 erase!(ppu, Broke(brick)) -> ppu.hide_sprite!(U8.wrap(4 + brick))
 
-# Every brick from `brick` on, standing. The count stops by `<`, which
-# says it never passes 48 and so fits a byte; stopped by a clause for 48
-# alone it has no bound the compiler finds, and every sum on it is worked
-# out as a number of any size.
-lay!(ppu, brick) if brick < 48 -> (
+# Every brick from `brick` on, standing.
+lay!(_, 48) -> {}
+lay!(ppu, brick) -> (
   ppu.sprite!(U8.wrap(4 + brick), U8.wrap(brick_x(brick)), U8.wrap(brick_y(brick)), 2)
   lay!(ppu, brick + 1)
 )
-lay!(_, _) -> {}
 
 # A new wall once the last brick is broken.
 restock!(ppu, 0) -> lay!(ppu, 0)
