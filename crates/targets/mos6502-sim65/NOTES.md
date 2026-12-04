@@ -44,8 +44,8 @@ nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored a
 
 ### Measured, in Mesen
 
-Brick breaker, `crates/frontend/examples/nes/bricks`: 11,596 bytes of the
-cartridge's 32,762, and 1,495 cycles of work a frame, 2,546 at most, of the
+Brick breaker, `crates/frontend/examples/nes/bricks`: 11,386 bytes of the
+cartridge's 32,762, and 1,464 cycles of work a frame, 2,495 at most, of the
 29,780 a frame has. No frame is late.
 
 It began at 26,024 bytes and 26,249 cycles a frame, one frame in thirty
@@ -74,10 +74,12 @@ twice its time, with none of those yet.
 
 [NESFab](https://pubby.games/nesfab.html) is a language made for the NES,
 and three kernels written in both are in
-`crates/frontend/examples/nes/kernels`, with how they are measured. A byte
-counted and summed takes 1.14 times NESFab's cycles, 256 bytes filled and
-summed 1.03, and sixteen records moved 2.83; they began at 2.42, 6.86 and
-11.67. What brought them down, in the order it was done:
+`crates/frontend/examples/nes/kernels`, with how they are measured, and
+eight kernels written in both are there now. A byte counted and summed
+takes 1.14 times NESFab's cycles, 256 bytes filled and summed 1.03, and
+sixteen records moved 2.68; they began at 2.42, 6.86 and 11.67. The five
+added since are from 1.01 to 8.30. What brought them down, in the order
+it was done:
 
 - **A loop's next values in their parameters' places**, through the
   conversions Barb's ranges put between a sum and the `continue` carrying
@@ -111,11 +113,24 @@ summed 1.03, and sixteen records moved 2.83; they began at 2.42, 6.86 and
   the arms: a record with one field changed moves only that field.
 - **`Y` stepped down as well as up**, and a saturating subtraction that
   cannot borrow written as a subtraction.
+- **A program said to be its target's word wide** whatever it holds. One
+  with no number laid out by the word never was, so the last optimizing
+  left a word known before the program runs as it stood. This is in the
+  pipeline every target shares.
+- **A loop that may leave from its step asking where it goes round**, as
+  one that may not already did: a search. This is machine IR's, for
+  every target.
+- **A pair moved by bytes**: eight places or more are a byte moved, and
+  seven is eight one way and one back.
+- **Sixteen-bit fields reached through a pair and `Y`**, as bytes were.
+- **A condition of two tests written as two branches.** Where a branch's
+  answer is only asked whether it is nought, its arms jump to where the
+  reader would have gone.
 
-Across the suite the 6502 runs 12% fewer cycles for them and its images
-are 10% smaller. Brick breaker's cartridge is 11,596 bytes and its frame
-1,495 cycles, 2,546 at most; they were 12,306 and 1,741 before the last
-of these, and 13,915 and 1,742 before the first.
+Across the suite the 6502 runs a quarter fewer cycles for them and its
+images are 15% smaller: 1.74 times C's cycles, where it began at 2.42.
+Brick breaker's cartridge is 11,386 bytes and its frame 1,464 cycles,
+2,495 at most; they were 13,915 and 1,742 before the first of these.
 
 Compiling for the 6502 takes 14% fewer instructions than it did before
 any of this.
@@ -127,9 +142,12 @@ once to say whether the program fits and once to write it.
 
 What costs most now:
 
-- **A condition of two tests** joined by `|` or `&` is worked out as a
-  one or a nought, kept, and tested: some 19 cycles where two compares
-  and two branches are 8.
+- **A walk that does not know how long its list is** counts by sixteen
+  bits and works each element's address out afresh, where a pointer
+  stepped from one to the next would do: a fold, a search past 256.
+- **A list is on the heap**, where one whose length never changes could
+  lie at an address known before the program runs, each field reached by
+  `X` alone.
 - **A field changed down one arm of a branch** is copied to where the
   branch answers, where the unchanged one could give up its place.
 - **A function keeps what a call outlives in its frame**, even where the
