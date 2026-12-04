@@ -793,3 +793,103 @@ fn two_byte_elements_put_last_first_are_copied_where_they_are_put() {
     }
     no_live_objects(&legalized, &evaluation, config);
 }
+
+/// `made(n)`: a perfect tree `n` deep, each leaf the one object of seven
+/// laid out before the program runs.
+fn define_made(source: &mut Program, made: FunctionId) {
+    source.define(made, |b, args| {
+        let zero = b.constant(Class::Word, 0);
+        let done = b.compare(Relation::Equal, args[0], zero);
+        let tree = b.if_(
+            done,
+            &[Class::Cell],
+            |b| {
+                let leaf = b.shape(&[Class::fixed(8)]);
+                let seven = b.known(Known {
+                    tag: Some(0),
+                    shape: leaf,
+                    count: 1,
+                    leaves: KnownLeaves::numbers(&[7]),
+                });
+                b.yield_(&[seven]);
+            },
+            |b| {
+                let one = b.constant(Class::Word, 1);
+                let less = b.binary(Binary::Sub, args[0], one);
+                let left = b.call_one(made, &[less]);
+                let right = b.call_one(made, &[less]);
+                let node = b.shape(&[Class::Cell, Class::Cell]);
+                let tree = b.cell(1, node, &[left, right]);
+                b.yield_(&[tree]);
+            },
+        )[0];
+        b.ret(&[tree]);
+    });
+}
+
+/// `sum(tree)`: what the leaves of a tree `made` builds add to.
+fn define_sum(source: &mut Program, sum: FunctionId) {
+    source.define(sum, |b, args| {
+        let tag = b.cell_tag(args[0]);
+        let zero = b.constant(Class::Word, 0);
+        let leaf = b.compare(Relation::Equal, tag, zero);
+        let total = b.if_(
+            leaf,
+            &[Class::Word],
+            |b| {
+                let shape = b.shape(&[Class::fixed(8)]);
+                let n = b.cell_field((Class::fixed(8), shape), args[0], 0);
+                let n = b.convert(Class::Word, n);
+                b.yield_(&[n]);
+            },
+            |b| {
+                let node = b.shape(&[Class::Cell, Class::Cell]);
+                let left = b.cell_field((Class::Cell, node), args[0], 0);
+                let right = b.cell_field((Class::Cell, node), args[0], 1);
+                let left = b.call_one(sum, &[left]);
+                let right = b.call_one(sum, &[right]);
+                let total = b.binary(Binary::Add, left, right);
+                b.yield_(&[total]);
+            },
+        )[0];
+        b.ret(&[total]);
+    });
+}
+
+/// A tree a region constructor builds may hold objects laid out before the
+/// program runs: each read where it lies, its fields where any object's
+/// are, and freed with nothing when the region is.
+#[test]
+fn a_region_constructor_holds_objects_laid_out_before_the_program_runs() {
+    let (mut source, main) = Program::new("main");
+    let made = source.declare("made", &[Class::Word], &[Class::Cell]);
+    let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
+    define_made(&mut source, made);
+    define_sum(&mut source, sum);
+    source.define(main, |b, _| {
+        let depth = b.constant(Class::Word, 6);
+        let tree = b.call_one(made, &[depth]);
+        let total = b.call_one(sum, &[tree]);
+        b.ret(&[total]);
+    });
+    let config = Config {
+        word_bits: 64,
+        heap_bytes: 4096,
+        grows: true,
+        inline_small: true,
+        inline_counts: false,
+        join_routines: false,
+        digit_runs: false,
+        size_classes: false,
+    };
+    let legalized = legalize(&source, config).unwrap();
+    assert!(
+        legalized
+            .functions()
+            .iter()
+            .any(|function| legalized.name(function.name) == "region.bump"),
+        "made builds in a region"
+    );
+    let evaluation = run(&legalized, main, &[], 64);
+    assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(7u32 << 6)]);
+}

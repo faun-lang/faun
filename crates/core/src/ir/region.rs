@@ -71,6 +71,10 @@ fn constructor(p: &Program, id: FunctionId, packed: &[Packed]) -> bool {
             {
                 builds |= !fields.is_empty();
             }
+            // An object laid out before the program runs is read where it
+            // lies, its fields where any object's are, and never freed:
+            // a node may hold it as a field however its region is freed.
+            Op::Known(_) => {}
             ref op if scalar(op) => {}
             _ => return false,
         }
@@ -103,6 +107,15 @@ const fn counts(op: &Op) -> bool {
     matches!(op, Op::Claim { .. } | Op::Release { .. })
 }
 
+/// Whether a constructor's instruction may answer a cell: one it builds,
+/// one a call or a branch answers, or one laid out before the program runs.
+const fn answers_cell(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Cell { .. } | Op::Call { .. } | Op::If { .. } | Op::Known(_)
+    )
+}
+
 /// Every cell created here becomes a field or an outgoing value in the
 /// same region. This rules out accumulating discarded intermediate trees,
 /// including paths that return early while another subtree is live.
@@ -125,7 +138,7 @@ fn connected(p: &Program, region: RegionId, exit: super::Exit) -> bool {
             }
         }
         for &v in results.iter().filter(|&&v| p.class(v) == Class::Cell) {
-            if !matches!(op, Op::Cell { .. } | Op::Call { .. } | Op::If { .. }) {
+            if !answers_cell(op) {
                 return false;
             }
             live.insert(v);

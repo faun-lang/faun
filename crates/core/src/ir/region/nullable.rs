@@ -41,6 +41,11 @@ fn tags(p: &Program, id: FunctionId) -> Option<Tags> {
     let mut empty = None;
     let mut payload = None;
     for op in p.every(p.function(id).body()?) {
+        // An object laid out before the program runs is laid out as any
+        // other is, header and all, which no node of this layout has.
+        if matches!(op, Op::Known(_)) {
+            return None;
+        }
         if let Op::Cell { tag, fields, .. } = *op {
             let slot = if fields.is_empty() {
                 &mut empty
