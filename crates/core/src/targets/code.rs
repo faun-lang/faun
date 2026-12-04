@@ -148,6 +148,70 @@ impl<I> Code<I> {
         self.insts.splice(at..=at, with);
     }
 
+    /// Put each run of `runs` where the instruction at its position was, as
+    /// [`Self::replace`] would one at a time, in one pass: what is rewritten
+    /// is the code once and each label once, however many runs there are,
+    /// where replacing each moved every instruction and label after it.
+    ///
+    /// # Panics
+    ///
+    /// If two runs replace one instruction, or a position has none.
+    pub fn replace_all(&mut self, mut runs: Vec<(usize, Vec<I>)>) {
+        if runs.is_empty() {
+            return;
+        }
+        runs.sort_by_key(|&(at, _)| at);
+        assert!(
+            runs.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "one run for each instruction replaced"
+        );
+        assert!(
+            runs.last().is_some_and(|&(at, _)| at < self.insts.len()),
+            "an instruction to replace"
+        );
+        let (moved, grown) = Self::moved_by(self.insts.len(), &runs);
+        for position in self
+            .labels
+            .iter_mut()
+            .chain([&mut self.last_bound])
+            .flatten()
+        {
+            *position = moved[*position];
+        }
+        let old = std::mem::take(&mut self.insts);
+        let mut runs = runs.into_iter().peekable();
+        let mut insts = Vec::with_capacity(old.len() + grown);
+        for (at, inst) in old.into_iter().enumerate() {
+            match runs.next_if(|&(replaced, _)| replaced == at) {
+                Some((_, run)) => insts.extend(run),
+                None => insts.push(inst),
+            }
+        }
+        self.insts = insts;
+    }
+
+    /// Where each of `count` positions stands once `runs`, in order, take
+    /// the places of theirs, a label before a replaced instruction before
+    /// the first of its run; and how many instructions are added in all.
+    fn moved_by(count: usize, runs: &[(usize, Vec<I>)]) -> (Vec<usize>, usize) {
+        let mut moved = Vec::with_capacity(count + 1);
+        // Instructions put in, and those they took the places of, so far:
+        // never more taken than stood before.
+        let (mut added, mut taken) = (0, 0);
+        let mut next = runs.iter().peekable();
+        for at in 0..=count {
+            moved.push(at + added - taken);
+            if let Some(&&(replaced, ref run)) = next.peek()
+                && replaced == at
+            {
+                added += run.len();
+                taken += 1;
+                next.next();
+            }
+        }
+        (moved, added.saturating_sub(taken))
+    }
+
     /// Keep the instructions `kept` says to, in order, and move every label
     /// that stood before a dropped one.
     ///
@@ -249,6 +313,36 @@ mod tests {
         assert_eq!(code.position(middle), Some(0));
         assert_eq!(code.position(end), Some(1));
         assert!(code.labelled_from(1) && !code.labelled_from(2));
+    }
+
+    /// Runs put in place all at once land where putting them in one at a
+    /// time from the last puts them, and so do the labels around them: a
+    /// run shrinking the code, first, one growing it, and one as long as
+    /// what it replaces.
+    #[test]
+    fn runs_replaced_together_are_runs_replaced_one_by_one() {
+        let build = || {
+            let mut code = Code::default();
+            let labels: Vec<_> = (0..6).map(|_| code.label()).collect();
+            for (at, inst) in ['a', 'b', 'c', 'd', 'e'].into_iter().enumerate() {
+                code.bind(labels[at]);
+                code.push(inst);
+            }
+            code.bind(labels[5]);
+            (code, labels)
+        };
+        let runs = vec![(0, vec![]), (1, vec!['x', 'y', 'z']), (2, vec!['m'])];
+        let (mut together, labels) = build();
+        together.replace_all(runs.clone());
+        let (mut one_by_one, _) = build();
+        for (at, run) in runs.into_iter().rev() {
+            one_by_one.replace(at, run);
+        }
+        assert_eq!(together.insts(), one_by_one.insts());
+        assert_eq!(together.insts(), ['x', 'y', 'z', 'm', 'd', 'e']);
+        for &label in &labels {
+            assert_eq!(together.position(label), one_by_one.position(label));
+        }
     }
 
     #[test]
