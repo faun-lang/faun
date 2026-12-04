@@ -197,6 +197,7 @@ fn lowered(
         callees,
         refused: std::cell::RefCell::default(),
         forming: std::cell::Cell::new(false),
+        formed_calls: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
@@ -691,10 +692,7 @@ fn never_called(machine: &mut Program) -> FunctionId {
 fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
     let program = demand.program;
     let looping = loops(demand, entry);
-    let sites: Vec<Vec<(barb::FnId, barb::ExprId)>> = program
-        .function_ids()
-        .map(|id| outside_calls(program, &demand.reached, id))
-        .collect();
+    let sites = outside_calls(program, &demand.reached);
     let mut hosts: Vec<Option<(barb::FnId, barb::ExprId)>> = (0..sites.len())
         .map(|at| match sites[at].as_slice() {
             &[site] if looping[at] => Some(site),
@@ -765,26 +763,31 @@ fn goes_round_or_leaves(program: &barb::Program, id: barb::FnId) -> bool {
             .all(|expr| tails.contains(expr))
 }
 
-/// Every call of `id` from a function reached other than itself, and where.
+/// Every call of each definition from a function reached other than
+/// itself, and where, by the definition called: one walk of the program.
 fn outside_calls(
     program: &barb::Program,
     reached: &[bool],
-    id: barb::FnId,
-) -> Vec<(barb::FnId, barb::ExprId)> {
-    let mut found = Vec::new();
+) -> Vec<Vec<(barb::FnId, barb::ExprId)>> {
+    let mut found = vec![Vec::new(); program.functions().len()];
     for (caller, &reached) in program.function_ids().zip(reached) {
-        let Some(body) = program
-            .function(caller)
-            .body()
-            .filter(|_| reached && caller != id)
-        else {
+        let Some(body) = program.function(caller).body().filter(|_| reached) else {
             continue;
         };
-        found.extend(
-            calls_of(program, body, id)
-                .into_iter()
-                .map(|expr| (caller, expr)),
-        );
+        let mut waiting = vec![body];
+        while let Some(body) = waiting.pop() {
+            for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
+                match program.expr(expr) {
+                    barb::Expr::Call(callee, _) if callee != caller => {
+                        found[callee.index()].push((caller, expr));
+                    }
+                    barb::Expr::Match(_, arms) => {
+                        waiting.extend(program.arms(arms).iter().map(|arm| arm.body));
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
     found
 }
@@ -2412,6 +2415,9 @@ struct Lowering<'a> {
     /// formed of known parts alone are laid out in the image: a table
     /// written out in the source is, however large, and nothing builds it.
     forming: std::cell::Cell<bool>,
+    /// What each constant called so far answers, where it answers a value
+    /// formed of known parts.
+    formed_calls: std::cell::RefCell<std::collections::HashMap<barb::FnId, Option<Rc<Formed>>>>,
     /// The function being lowered as a loop, and the calls of itself in
     /// tail position, each of which goes round again rather than calling.
     looping: std::cell::RefCell<Option<(barb::FnId, Vec<barb::ExprId>)>>,
@@ -2532,9 +2538,7 @@ impl Lowering<'_> {
                 } else {
                     params.to_vec()
                 };
-                let mut locals = self.parameters(b, id, &params);
-                let mut statics = vec![None; locals.len()];
-                let answer = self.body(b, body, &mut locals, &mut statics);
+                let answer = self.function_answer(b, (id, body), &params);
                 returned(b, answer, &destination)
             })?;
         } else {
@@ -2979,20 +2983,73 @@ impl Lowering<'_> {
             barb::Expr::Static(value) => Some(Rc::new(Formed::Constant(value))),
             barb::Expr::Atom(atom) => Self::formed_of(atom, statics),
             barb::Expr::Call(function, args) if self.barb.atoms(args).is_empty() => {
-                let body = self.barb.function(function).body()?;
-                if !self.barb.bindings(body.bindings).is_empty() {
-                    return None;
-                }
-                let barb::Expr::Static(value) = self.barb.expr(body.tail) else {
-                    return None;
-                };
-                Some(Rc::new(Formed::Constant(value)))
+                self.formed_call(b, function)
             }
             barb::Expr::Con(ctor, args) if self.forming.get() => {
                 self.formed_con(b, expr, ctor, self.barb.atoms(args), statics)
             }
             _ => None,
         }
+    }
+
+    /// What a constant answers, where it answers a value formed of known
+    /// parts: worked out once for each, however many call it.
+    fn formed_call(&self, b: &mut super::Builder, function: barb::FnId) -> Option<Rc<Formed>> {
+        if let Some(formed) = self.formed_calls.borrow().get(&function) {
+            return formed.clone();
+        }
+        let body = self
+            .barb
+            .function(function)
+            .body()
+            .filter(|_| self.barb.params(function).is_empty());
+        let formed = body.and_then(|body| {
+            let forming = self.forming.replace(true);
+            let mut statics: Vec<Option<Fact>> = Vec::new();
+            for &binding in self.barb.bindings(body.bindings) {
+                let formed = self.formed(b, binding, &statics);
+                statics.push(formed.map(Fact::Formed));
+            }
+            let formed = self.formed(b, body.tail, &statics);
+            self.forming.set(forming);
+            formed
+        });
+        self.formed_calls
+            .borrow_mut()
+            .insert(function, formed.clone());
+        formed
+    }
+
+    /// What the function `id`'s `body` answers, handed `params`. A
+    /// constant formed of known parts answers it laid out, as what calls it
+    /// would read it.
+    fn function_answer(
+        &self,
+        b: &mut super::Builder,
+        (id, body): (barb::FnId, barb::Body),
+        params: &[ValueId],
+    ) -> Answer<Held> {
+        if let Some(held) = self.formed_constant(b, id, body) {
+            return Answer::Value(held);
+        }
+        let mut locals = self.parameters(b, id, params);
+        let mut statics = vec![None; locals.len()];
+        self.body(b, body, &mut locals, &mut statics)
+    }
+
+    /// What the constant `id` answers held as its type is, where it is
+    /// formed of known parts and held as more than one number.
+    fn formed_constant(
+        &self,
+        b: &mut super::Builder,
+        id: barb::FnId,
+        body: barb::Body,
+    ) -> Option<Held> {
+        if !self.forming.get() || !self.formed_aggregate(body.tail) {
+            return None;
+        }
+        let formed = self.formed_call(b, id)?;
+        self.formed_held(b, body.tail, &formed)
     }
 
     fn formed_of(atom: barb::Atom, statics: &[Option<Fact>]) -> Option<Rc<Formed>> {

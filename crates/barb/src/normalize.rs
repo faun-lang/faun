@@ -52,6 +52,10 @@ use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Operation, Program, Range, SequenceOperation,
 };
 
+/// How long a known sequence may be, in encoded bytes, before a push
+/// onto it is no longer worked out as a value.
+const LONG_REST: usize = 1024;
+
 /// What a walk does beyond rebuilding, substituting aliases and deciding
 /// what is already decided, which every walk does.
 #[derive(Clone, Copy, Default)]
@@ -841,9 +845,12 @@ impl Rewrite<'_> {
             value @ Expr::Static(..) => value,
             Expr::Con(ctor, fields) => {
                 let fields = self.args(fields, locals);
-                if let Some(held) = self.evaluated(&fields, scope, |evaluator, fields, budget| {
-                    evaluator.construct(ctor, &fields, budget)
-                }) {
+                if !self.long_push(ctor, &fields)
+                    && let Some(held) =
+                        self.evaluated(&fields, scope, |evaluator, fields, budget| {
+                            evaluator.construct(ctor, &fields, budget)
+                        })
+                {
                     return held;
                 }
                 Expr::Con(ctor, self.program.terms.hold_atoms(fields.into_iter()))
@@ -1772,6 +1779,26 @@ impl Rewrite<'_> {
 
     /// The known value a local was written as, in this scope or one
     /// around it.
+    /// Whether `ctor` pushes an element onto a known sequence already long:
+    /// one not worked out as a value here. Each push worked out copies its
+    /// rest, so a list written out a push at a time costs the square of its
+    /// length, which spent a definition's budget on one table and left
+    /// nothing for what follows it; the tier below lays such a list out as
+    /// it is written, whole, and copies nothing.
+    fn long_push(&self, ctor: super::CtorId, fields: &[Atom]) -> bool {
+        let owner = self.program.ctor(ctor).owner;
+        let super::TypeShape::Sequence {
+            push, recursive, ..
+        } = super::type_shape(self.program, owner)
+        else {
+            return false;
+        };
+        ctor == push
+            && self
+                .known(fields[recursive])
+                .is_some_and(|rest| self.program.constant(rest).encoded_len() > LONG_REST)
+    }
+
     fn known(&self, atom: Atom) -> Option<super::ConstId> {
         let Expr::Static(value) = self.written_as(atom)? else {
             return None;
