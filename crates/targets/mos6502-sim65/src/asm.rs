@@ -539,6 +539,10 @@ impl Assembler {
     /// for ones that agree with what it assumed; a loop's head, which its
     /// own body jumps back to, is bound with [`Self::bind_reentered`].
     pub(crate) fn bind(&mut self, label: Label) {
+        // A jump to the label about to stand just past it goes nowhere.
+        if self.jumps_to() == Some(label) {
+            self.code.remove(self.code.insts().len() - 1);
+        }
         self.branch_over_jump(label);
         let arriving = self.arriving[label.index()].take();
         self.state = match (arriving, self.unreached) {
@@ -596,6 +600,17 @@ impl Assembler {
         self.stepped = None;
         self.dying.clear();
         self.code.bind(label);
+    }
+
+    /// Where the instruction last written jumps, where it is a jump.
+    pub(crate) fn jumps_to(&self) -> Option<Label> {
+        match self.code.insts().last() {
+            Some(&Inst::Absolute {
+                mnemonic: Mnemonic::Jmp,
+                to,
+            }) => Some(to),
+            _ => None,
+        }
     }
 
     /// Say that nothing reads this byte once the branch about to be
@@ -1123,28 +1138,40 @@ impl Assembler {
     }
 
     /// Send a `jmp` that lands on another `jmp` straight to where that one
-    /// goes. The bytes are the same and the second jump's cycles are saved;
-    /// a label left with nothing naming it costs nothing.
+    /// goes, and a branch that lands on one likewise. The bytes are the
+    /// same and the second jump's cycles are saved; a label left with
+    /// nothing naming it costs nothing.
     fn thread_jumps(&mut self) {
         for at in 0..self.code.insts().len() {
             // Each step moves to a different jump, so a ring of them is the
             // only way to go on longer than there are instructions.
             for _ in 0..self.code.insts().len() {
-                let Inst::Absolute {
-                    mnemonic: Mnemonic::Jmp,
-                    to,
-                } = self.code.insts()[at]
-                else {
-                    break;
+                let (to, branch) = match self.code.insts()[at] {
+                    Inst::Absolute {
+                        mnemonic: Mnemonic::Jmp,
+                        to,
+                    } => (to, None),
+                    Inst::Branch { cc, to } => (to, Some(cc)),
+                    _ => break,
                 };
                 let landing = self
                     .code
                     .position(to)
                     .and_then(|id| self.code.insts().get(id))
                     .copied();
-                match landing {
-                    Some(next) if next.is_jump() && next != self.code.insts()[at] => {
+                match (landing, branch) {
+                    (Some(next), None) if next.is_jump() && next != self.code.insts()[at] => {
                         self.code.insts_mut()[at] = next;
+                    }
+                    // A branch landing on a jump to a label branches there.
+                    (
+                        Some(Inst::Absolute {
+                            mnemonic: Mnemonic::Jmp,
+                            to: on,
+                        }),
+                        Some(cc),
+                    ) if on != to => {
+                        self.code.insts_mut()[at] = Inst::Branch { cc, to: on };
                     }
                     _ => break,
                 }
