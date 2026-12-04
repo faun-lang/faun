@@ -15,19 +15,31 @@ Both sides leave the same answers: 32, 128 and 83.
 
 | Kernel | NESFab cycles | Faun cycles | Ratio | NESFab bytes | Faun bytes |
 | ------ | ------------- | ----------- | ----- | ------------ | ---------- |
-| count  | 886,621       | 1,503,810   | 1.70  | 38           | 145        |
-| array  | 849,526       | 1,629,803   | 1.92  | 64           | 8,772      |
-| move   | 146,035       | 1,001,901   | 6.86  | 238          | 9,311      |
+| count  | 886,621       | 1,015,115   | 1.14  | 38           | 94         |
+| array  | 849,526       | 878,633     | 1.03  | 64           | 8,534      |
+| move   | 146,035       | 413,115     | 2.83  | 238          | 8,816      |
 
 Before the 6502's loops were worked on they were 2.42, 6.86 and 11.67.
 NESFab was 1.8 built as it comes, which uses the 6502's unofficial
 instructions.
 
-What is left: NESFab keeps every variable at an address of its own and has
-no heap, so `array` and `move` are a few hundred bytes there and carry the
-heap's ten kilobytes here; and `move` takes each thing's four fields apart
-into values that cross two branches, where NESFab writes each field back
-where it lies.
+What is left:
+
+- **count** goes round in 25 cycles to NESFab's 22. NESFab leaves the
+  count in `A` from one turn to the next and knows the carry is clear
+  where the loop's own branch came round; here each turn reads the total
+  and the count from their places.
+- **array** is level: the fill is 39 cycles a byte to NESFab's 42 and the
+  sum 24 to its 23.
+- **move** is 200 cycles a thing to NESFab's 90, and 950 a frame around
+  them. `x >= 240 | x < 8` is worked out as a one or a nought and then
+  tested, where two branches would do; a field changed down one arm is
+  copied to where the branch answers; every field is written back, changed
+  or not; and the walk is a function called each frame, which keeps what
+  it is handed in its frame.
+- NESFab keeps every variable at an address of its own and has no heap, so
+  `array` and `move` are a few hundred bytes there and carry the heap's
+  nine kilobytes here.
 
 ## Measuring
 
