@@ -84,19 +84,14 @@ pub(crate) fn is_type_name(name: Name, source: &str) -> bool {
     name.is_capitalised(source)
 }
 
-/// The items `lines` make.
+/// Refuse what the grammar read but no expression may be, in the clauses
+/// of `items`: a pattern-only form left in an expression, a leave where
+/// none may stand, or a body that throws a value away.
 ///
 /// # Errors
 ///
-/// A head that is not the pattern or name its line needs, a line that
-/// belongs to nothing, a body that ends in a binding, or a pattern-only form
-/// left in an expression.
-pub(crate) fn items(
-    lines: Vec<Line>,
-    tree: &mut Tree,
-    source: &str,
-) -> Result<Vec<Item>, SyntaxError> {
-    let items = Grouping::new(tree, source, None).group(lines)?;
+/// The first such expression, in the order the items are written.
+pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<(), SyntaxError> {
     tree.find_suspects();
     // A clause is walked only where it holds an expression it may be
     // refused for.
@@ -107,26 +102,20 @@ pub(crate) fn items(
             Ok(())
         }
     };
-    for item in &items {
-        match item {
-            Item::Clause(clause) | Item::Expect(Expect { clause, .. }) => checked(clause)?,
-            Item::Data(data) => {
-                for method in &data.methods {
-                    if let MethodItem::Clause(clause) = method {
-                        checked(clause)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+    let walked = items.iter().try_for_each(|item| match item {
+        Item::Clause(clause) | Item::Expect(Expect { clause, .. }) => checked(clause),
+        Item::Data(data) => data.methods.iter().try_for_each(|method| match method {
+            MethodItem::Clause(clause) => checked(clause),
+            MethodItem::Signature(_) => Ok(()),
+        }),
+        _ => Ok(()),
+    });
     tree.forget_suspects();
-    Ok(items)
+    walked
 }
 
-/// Items from lines, a line apiece.
-struct Grouping<'t, 's> {
-    tree: &'t mut Tree,
+/// Items from lines, a line apiece, each given as it is read.
+pub(crate) struct Grouping<'s> {
     source: &'s str,
     /// The type whose method block these lines are, which holds only
     /// signatures, clauses and their examples.
@@ -137,10 +126,9 @@ struct Grouping<'t, 's> {
     above: Option<(Name, u32)>,
 }
 
-impl<'t, 's> Grouping<'t, 's> {
-    const fn new(tree: &'t mut Tree, source: &'s str, owner: Option<Name>) -> Self {
+impl<'s> Grouping<'s> {
+    pub(crate) const fn new(source: &'s str, owner: Option<Name>) -> Self {
         Self {
-            tree,
             source,
             owner,
             items: Vec::new(),
@@ -148,26 +136,32 @@ impl<'t, 's> Grouping<'t, 's> {
         }
     }
 
-    fn group(mut self, lines: Vec<Line>) -> Result<Vec<Item>, SyntaxError> {
+    fn group(mut self, tree: &mut Tree, lines: Vec<Line>) -> Result<Vec<Item>, SyntaxError> {
         self.items.reserve(lines.len());
         for line in lines {
-            self.line(line)?;
+            self.line(tree, line)?;
         }
         Ok(self.items)
     }
 
-    fn line(&mut self, line: Line) -> Result<(), SyntaxError> {
+    /// The items made so far.
+    pub(crate) fn items(self) -> Vec<Item> {
+        self.items
+    }
+
+    /// Make `line` an item, or its examples one.
+    pub(crate) fn line(&mut self, tree: &mut Tree, line: Line) -> Result<(), SyntaxError> {
         match line {
             Line::Header(header) => self.item(header.span, Item::Header(header)),
             Line::Import(import) => self.item(import.span, Item::Import(import)),
             Line::Exports(exports) => self.item(exports.span, Item::Exports(exports)),
-            Line::Expect(keyword, value) => self.expect(keyword, value),
-            Line::Clause { head, guard, body } => self.clause(head, guard, body),
-            Line::Value(head, value) => self.value(head, value),
-            Line::Typed(head, typed) => self.typed(head, typed),
+            Line::Expect(keyword, value) => self.expect(tree, keyword, value),
+            Line::Clause { head, guard, body } => self.clause(tree, head, guard, body),
+            Line::Value(head, value) => self.value(tree, head, value),
+            Line::Typed(head, typed) => self.typed(tree, head, typed),
             Line::Alias(head, ty) => {
-                let span = self.tree[head].span.through(ty.span());
-                let (name, params) = self.type_head(head)?;
+                let span = tree[head].span.through(ty.span());
+                let (name, params) = self.type_head(tree, head)?;
                 self.item(
                     span,
                     Item::Alias(AliasDecl {
@@ -178,14 +172,14 @@ impl<'t, 's> Grouping<'t, 's> {
                     }),
                 )
             }
-            Line::Constraints(head, constraints) => self.constraint_alias(head, constraints),
+            Line::Constraints(head, constraints) => self.constraint_alias(tree, head, constraints),
         }
     }
 
     /// `expect value`, an example of the definition directly above where
     /// there is one, as an `expect` in a method block must be.
-    fn expect(&mut self, keyword: Span, value: ExprId) -> Result<(), SyntaxError> {
-        let body = body_of(self.tree, value);
+    fn expect(&mut self, tree: &Tree, keyword: Span, value: ExprId) -> Result<(), SyntaxError> {
+        let body = body_of(tree, value);
         let example_of = self.example_of(keyword);
         if self.owner.is_some() && example_of.is_none() {
             return Err(SyntaxError::new(
@@ -198,7 +192,7 @@ impl<'t, 's> Grouping<'t, 's> {
             keyword,
             Item::Expect(Expect {
                 clause: Clause {
-                    span: keyword.through(self.tree[body.result].span),
+                    span: keyword.through(tree[body.result].span),
                     name: Name(keyword),
                     patterns: Run::empty(),
                     guard: None,
@@ -212,11 +206,12 @@ impl<'t, 's> Grouping<'t, 's> {
     /// A clause: its head's name and patterns, its guard, and its body.
     fn clause(
         &mut self,
+        tree: &mut Tree,
         head: ExprId,
         guard: Option<ExprId>,
         value: ExprId,
     ) -> Result<(), SyntaxError> {
-        let (name, arguments) = self.clause_head(head)?;
+        let (name, arguments) = self.clause_head(tree, head)?;
         if arguments.is_empty() {
             let text = name.text(self.source);
             let message = if text.ends_with('!') {
@@ -226,12 +221,12 @@ impl<'t, 's> Grouping<'t, 's> {
             };
             return Err(SyntaxError::new(name.0, message));
         }
-        let body = body_of(self.tree, value);
-        let patterns = parameters(self.tree, name, arguments, self.source)?;
+        let body = body_of(tree, value);
+        let patterns = parameters(tree, name, arguments, self.source)?;
         self.item(
             name.0,
             Item::Clause(Clause {
-                span: name.0.through(self.tree[body.result].span),
+                span: name.0.through(tree[body.result].span),
                 name,
                 patterns,
                 guard,
@@ -241,8 +236,8 @@ impl<'t, 's> Grouping<'t, 's> {
     }
 
     /// A value, `name = value`: a definition of no parameters.
-    fn value(&mut self, head: ExprId, value: ExprId) -> Result<(), SyntaxError> {
-        let Expr { span, kind } = self.tree[head];
+    fn value(&mut self, tree: &Tree, head: ExprId, value: ExprId) -> Result<(), SyntaxError> {
+        let Expr { span, kind } = tree[head];
         let ExprKind::Name(name) = kind else {
             return Err(SyntaxError::new(
                 span,
@@ -256,11 +251,11 @@ impl<'t, 's> Grouping<'t, 's> {
                 "a value is no effect: its name takes no `!`",
             ));
         }
-        let body = body_of(self.tree, value);
+        let body = body_of(tree, value);
         self.item(
             name.0,
             Item::Clause(Clause {
-                span: name.0.through(self.tree[body.result].span),
+                span: name.0.through(tree[body.result].span),
                 name,
                 patterns: Run::empty(),
                 guard: None,
@@ -271,11 +266,12 @@ impl<'t, 's> Grouping<'t, 's> {
 
     fn constraint_alias(
         &mut self,
+        tree: &Tree,
         head: ExprId,
         (constraints, end): (Vec<Constraint>, Span),
     ) -> Result<(), SyntaxError> {
-        let span = self.tree[head].span;
-        let (name, Some(parameters)) = self.type_head(head)? else {
+        let span = tree[head].span;
+        let (name, Some(parameters)) = self.type_head(tree, head)? else {
             return Err(SyntaxError::new(
                 span,
                 "a constraint alias takes parameters: `Name(a) = where ...`",
@@ -341,10 +337,10 @@ impl<'t, 's> Grouping<'t, 's> {
     }
 
     /// A clause's name and what it is applied to: `name(patterns)`.
-    fn clause_head(&self, head: ExprId) -> Result<(Name, Run<ExprId>), SyntaxError> {
-        let Expr { span, kind } = self.tree[head];
+    fn clause_head(&self, tree: &Tree, head: ExprId) -> Result<(Name, Run<ExprId>), SyntaxError> {
+        let Expr { span, kind } = tree[head];
         if let ExprKind::Call(callee, arguments) = kind
-            && let ExprKind::Name(name) = self.tree[callee].kind
+            && let ExprKind::Name(name) = tree[callee].kind
             && !is_type_name(name, self.source)
         {
             return Ok((name, arguments));
@@ -356,8 +352,8 @@ impl<'t, 's> Grouping<'t, 's> {
     }
 
     /// The name `expr` is, where it is a type's.
-    fn type_name(&self, expr: ExprId) -> Option<Name> {
-        match self.tree[expr].kind {
+    fn type_name(&self, tree: &Tree, expr: ExprId) -> Option<Name> {
+        match tree[expr].kind {
             ExprKind::Name(name) if is_type_name(name, self.source) => Some(name),
             _ => None,
         }
@@ -365,9 +361,13 @@ impl<'t, 's> Grouping<'t, 's> {
 
     /// A type's name and its parameters, if it is written with any:
     /// `Name`, or `Name(a, b)`.
-    fn type_head(&self, head: ExprId) -> Result<(Name, Option<Vec<Name>>), SyntaxError> {
-        let Expr { span, kind } = self.tree[head];
-        if let Some(name) = self.type_name(head) {
+    fn type_head(
+        &self,
+        tree: &Tree,
+        head: ExprId,
+    ) -> Result<(Name, Option<Vec<Name>>), SyntaxError> {
+        let Expr { span, kind } = tree[head];
+        if let Some(name) = self.type_name(tree, head) {
             return Ok((name, None));
         }
         let ExprKind::Call(callee, arguments) = kind else {
@@ -376,15 +376,15 @@ impl<'t, 's> Grouping<'t, 's> {
                 "a type's name, and its parameters if it has any",
             ));
         };
-        let Some(name) = self.type_name(callee) else {
+        let Some(name) = self.type_name(tree, callee) else {
             return Err(SyntaxError::new(
                 span,
                 "a type's name, and its parameters if it has any",
             ));
         };
-        let parameters = self.tree[arguments]
+        let parameters = tree[arguments]
             .iter()
-            .map(|&argument| match self.tree[argument].kind {
+            .map(|&argument| match tree[argument].kind {
                 ExprKind::Name(parameter)
                     if !is_type_name(parameter, self.source)
                         && !parameter.is_effect(self.source) =>
@@ -392,7 +392,7 @@ impl<'t, 's> Grouping<'t, 's> {
                     Ok(parameter)
                 }
                 _ => Err(SyntaxError::new(
-                    self.tree[argument].span,
+                    tree[argument].span,
                     "a type's parameter is a lowercase name",
                 )),
             })
@@ -402,10 +402,10 @@ impl<'t, 's> Grouping<'t, 's> {
 
     /// A signature or a data declaration, as its head is a term's name or
     /// a type's.
-    fn typed(&mut self, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
-        let Expr { span, kind } = self.tree[head];
+    fn typed(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
+        let Expr { span, kind } = tree[head];
         let callee = match kind {
-            ExprKind::Call(callee, _) => Some(self.tree[callee].kind),
+            ExprKind::Call(callee, _) => Some(tree[callee].kind),
             _ => None,
         };
         match (kind, callee) {
@@ -436,15 +436,15 @@ impl<'t, 's> Grouping<'t, 's> {
                         "write `{name} : ...` with the parameters' types, and the parameters where it is defined, `{name}(...) -> ...`"
                     )))
             }
-            _ => self.data(head, typed),
+            _ => self.data(tree, head, typed),
         }
     }
 
     /// `Name(a) : type .(methods)`: a data declaration, whose type in
     /// brackets is its constructors.
-    fn data(&mut self, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
-        let span = self.tree[head].span.through(typed.end());
-        let (name, params) = self.type_head(head)?;
+    fn data(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
+        let span = tree[head].span.through(typed.end());
+        let (name, params) = self.type_head(tree, head)?;
         if let Some(parameter) = typed.parameters.first() {
             return Err(SyntaxError::new(
                 parameter.span(),
@@ -462,7 +462,7 @@ impl<'t, 's> Grouping<'t, 's> {
         let mut examples = Vec::new();
         let mut methods = Vec::new();
         if let Some((lines, _)) = typed.methods {
-            for item in Grouping::new(self.tree, self.source, Some(name)).group(lines)? {
+            for item in Grouping::new(self.source, Some(name)).group(tree, lines)? {
                 match item {
                     Item::Signature(signature) => methods.push(MethodItem::Signature(signature)),
                     Item::Clause(clause) => methods.push(MethodItem::Clause(clause)),

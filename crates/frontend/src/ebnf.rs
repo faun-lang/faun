@@ -505,7 +505,7 @@ fn sources() -> Vec<(String, String)> {
 fn agree(grammar: &Grammar, label: &str, source: &str) -> bool {
     let tokens = lex::lex(source).expect("a small source");
     let grammar_reads = grammar.reads(&tokens);
-    let parser_reads = super::grammar::file(&tokens, source).2.is_empty();
+    let parser_reads = super::grammar::file(&tokens, source).errors.is_empty();
     assert_eq!(
         grammar_reads.is_ok(),
         parser_reads,
