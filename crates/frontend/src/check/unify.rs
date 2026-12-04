@@ -209,9 +209,19 @@ impl Infer {
                 resolved
             }
             View::Rigid(_) => ty,
-            View::Named(name, arguments) => Ty::named(name, self.resolve_all(arguments)),
+            View::Named(name, arguments) => {
+                let resolved = self.resolve_all(arguments);
+                if resolved == arguments {
+                    return ty;
+                }
+                Ty::named(name, resolved)
+            }
             View::Function(parameters, result) => {
-                Ty::function(self.resolve_all(parameters), self.resolve(result))
+                let (resolved, answer) = (self.resolve_all(parameters), self.resolve(result));
+                if resolved == parameters && answer == result {
+                    return ty;
+                }
+                Ty::function(resolved, answer)
             }
             // A row is resolved flat: a tail bound to a row gives up its
             // tags, so what comes back ends in an unbound tail or none.
@@ -245,7 +255,13 @@ impl Infer {
                 };
                 Ty::record(fields, tail)
             }
-            View::Tuple(members) => Ty::tuple(self.resolve_all(members)),
+            View::Tuple(members) => {
+                let resolved = self.resolve_all(members);
+                if resolved == members {
+                    return ty;
+                }
+                Ty::tuple(resolved)
+            }
         }
     }
 

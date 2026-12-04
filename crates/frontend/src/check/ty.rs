@@ -268,11 +268,12 @@ impl Eq for Ty {}
 
 impl Hash for Ty {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match self.0 {
-            Repr::Var(index) => (0u8, index).hash(state),
-            Repr::Rigid(index) => (1u8, index).hash(state),
-            Repr::Made(node) => (2u8, node.number).hash(state),
-        }
+        let (kind, number) = match self.0 {
+            Repr::Var(index) => (0, index),
+            Repr::Rigid(index) => (1, index),
+            Repr::Made(node) => (2, node.number),
+        };
+        state.write_u64(kind << 32 | u64::from(number));
     }
 }
 
