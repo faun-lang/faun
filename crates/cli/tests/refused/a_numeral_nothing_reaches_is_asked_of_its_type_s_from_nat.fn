@@ -1,0 +1,7 @@
+import std.host {Host}
+
+low : a -> U8 where a.to_nat : a -> Nat
+low(_) -> 300
+
+main! : Host -> []
+main!(host) -> host.exit!(0)

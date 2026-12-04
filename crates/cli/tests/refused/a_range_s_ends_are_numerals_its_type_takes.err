@@ -4,4 +4,4 @@ error: `300` is out of range for `U8`
 4 | byte(0..300) -> True
   | ^^^^^^^^^^^^^^^^^^^^
   |
-  = note: a `U8` takes numerals below 256
+  = note: `U8.from_nat(300)` is `Err(TooBig)`

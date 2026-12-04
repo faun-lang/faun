@@ -64,6 +64,7 @@ mod library;
 mod linearity;
 pub mod literal;
 pub mod modules;
+mod narrow;
 pub mod packages;
 mod parse;
 mod pattern_compile;
@@ -522,6 +523,7 @@ fn checked_after(
     whole.functions.extend(typed.functions);
     whole.data.extend(typed.data);
     whole.members.extend(typed.members);
+    whole.narrowed.extend(typed.narrowed);
     exhaustive::check(whole, from, cx)
 }
 

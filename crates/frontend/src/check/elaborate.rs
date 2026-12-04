@@ -13,6 +13,7 @@ pub(super) fn finish(
     sites: &mut h::Sites,
 ) -> t::Program {
     let mut members = std::mem::take(&mut facts.unsigned_members);
+    let narrowed = std::mem::take(&mut facts.narrowed);
     let mut elaborator = Elaborator {
         facts,
         prelude,
@@ -68,6 +69,7 @@ pub(super) fn finish(
         functions,
         data: program.data,
         members,
+        narrowed,
     }
 }
 

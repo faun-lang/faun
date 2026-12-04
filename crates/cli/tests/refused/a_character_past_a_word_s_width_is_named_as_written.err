@@ -4,4 +4,4 @@ error: `'😀'` (U+1F600, 128512) is out of range for `U16`
 7 | main!(host) -> host.exit!(U8.of_nat(unit('😀').to_nat()))
   |                                          ^^^^
   |
-  = note: a `U16` takes numerals below 65536
+  = note: `U16.from_nat(128512)` is `Err(TooBig)`

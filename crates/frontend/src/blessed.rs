@@ -74,7 +74,8 @@ pub struct PreludeIds {
     pub result: Symbol,
     pub result_ok: Symbol,
     pub result_err: Symbol,
-    /// The fixed-width words a numeral may be, each built with its `of_nat`.
+    /// The fixed-width words a numeral may be, each what its `from_nat`
+    /// answers for the number written.
     pub words: Vec<Word>,
     /// The floats a decimal numeral may be, each built with its
     /// `of_decimal`, the first the one nothing else decides.
@@ -91,17 +92,18 @@ pub struct Float {
     pub neg: Symbol,
 }
 
-/// A prelude word a numeral may be: the type, how a natural becomes one,
-/// and the numerals it takes, which its module declares as
-/// `numerals_below`.
+/// A prelude word a numeral may be: the type, and its `from_nat`.
+///
+/// `from_nat` says whether a natural is one and which: a numeral of the
+/// word is what it answers `Ok` with for the number written, worked out
+/// where it is compiled.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Word {
     pub ty: Symbol,
     pub name: String,
-    pub of_nat: Symbol,
+    pub from_nat: Symbol,
     /// What a numeral pattern of the word is tested with.
     pub equals: Symbol,
-    pub below: BigUint,
 }
 
 impl PreludeIds {
@@ -216,6 +218,15 @@ pub enum LiteralExpr {
     Bytes(Vec<u8>),
     Construct(Symbol, Vec<Self>),
     Call(Symbol, Vec<Self>),
+    /// What a type's `from_nat`, the definition named, answers `Ok` with
+    /// for the number written: worked out where the numeral's type is
+    /// known whole, and refused there where the answer is `Err`.
+    Narrowed {
+        from_nat: Symbol,
+        written: BigUint,
+        /// Written as a character literal, which is how a refusal names it.
+        character: bool,
+    },
 }
 
 /// A decimal numeral, `digits / 10^scale`, as the float context selected:
@@ -252,23 +263,16 @@ pub fn numeral(
     prelude: &PreludeIds,
 ) -> Result<LiteralExpr, LiteralElaborationError> {
     if let NumeralType::Word(word) = ty {
-        // What may be written, not what may be computed: `of_nat` wraps,
-        // and a numeral that would wrap is refused.
         if negative {
             return Err(LiteralElaborationError::Negative(word.name.clone()));
         }
-        if magnitude >= word.below {
-            return Err(LiteralElaborationError::TooLarge {
-                written: magnitude,
-                character,
-                name: word.name.clone(),
-                below: word.below.clone(),
-            });
-        }
-        return Ok(LiteralExpr::Call(
-            word.of_nat,
-            vec![LiteralExpr::Natural(magnitude)],
-        ));
+        // Whether the word takes the number is its `from_nat`'s to say,
+        // which is asked where every definition has been checked.
+        return Ok(LiteralExpr::Narrowed {
+            from_nat: word.from_nat,
+            written: magnitude,
+            character,
+        });
     }
     let natural = LiteralExpr::Natural(magnitude);
     match (ty, negative) {
@@ -316,13 +320,14 @@ pub enum LiteralElaborationError {
     NegativeNat,
     /// A word has no negative numerals.
     Negative(String),
-    /// A numeral a word's `of_nat` would wrap.
+    /// A numeral its type's `from_nat` answers `Err` for.
     TooLarge {
         written: BigUint,
         /// Written as a character literal, whose scalar `written` is.
         character: bool,
         name: String,
-        below: BigUint,
+        /// What `from_nat` answered, as the source would write it.
+        answered: String,
     },
     /// A character literal at a `U8` that UTF-8 writes as more than one
     /// byte.
@@ -370,9 +375,12 @@ impl LiteralElaborationError {
     #[must_use]
     pub fn note(&self) -> Option<String> {
         match self {
-            Self::TooLarge { name, below, .. } => {
-                Some(format!("a `{name}` takes numerals below {below}"))
-            }
+            Self::TooLarge {
+                written,
+                name,
+                answered,
+                ..
+            } => Some(format!("`{name}.from_nat({written})` is `{answered}`")),
             Self::NotOneByte { scalar, .. } => {
                 let mut encoded = [0; 4];
                 let bytes = scalar.encode_utf8(&mut encoded).as_bytes();
@@ -431,45 +439,16 @@ pub fn string(bytes: &[u8], prelude: &PreludeIds) -> LiteralExpr {
     )
 }
 
-/// The word the prelude exports as `name`, where it has an `of_nat` and its
-/// module declares `numerals_below` as a numeral.
+/// The word the prelude exports as `name`, where it has a `from_nat`.
 fn word(program: &Modules<'_>, name: &str) -> Option<Word> {
     let binding = binding(program, name).ok()?;
-    let of_nat = method(program, &binding, name, "of_nat").ok()?;
+    let from_nat = method(program, &binding, name, "from_nat").ok()?;
     let equals = method(program, &binding, name, "equals").ok()?;
-    let local = symbol(program.symbols, name).ok()?;
-    let module = program.modules.iter().find(|module| {
-        module
-            .scope
-            .types
-            .get(&local)
-            .is_some_and(|found| found.canonical == binding.canonical)
-            && module.syntax.items.iter().any(|item| {
-                matches!(item, crate::ast::Item::Data(data)
-                if program.sources.get(module.source).is_some_and(|source| {
-                    data.name.text(source.text()) == name
-                }))
-            })
-    })?;
-    let source = program.sources.get(module.source)?.text();
-    let below = module.syntax.items.iter().find_map(|item| match item {
-        crate::ast::Item::Clause(clause) if clause.name.text(source) == "numerals_below" => {
-            let tree = &module.syntax.tree;
-            match tree[tree.bare(clause.body)].kind {
-                crate::ast::ExprKind::Number(numeral) => {
-                    crate::literal::magnitude(numeral, source).ok()
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    })?;
     Some(Word {
         ty: binding.canonical,
         name: name.to_owned(),
-        of_nat,
+        from_nat,
         equals,
-        below,
     })
 }
 

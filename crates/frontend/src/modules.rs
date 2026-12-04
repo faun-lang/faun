@@ -133,7 +133,6 @@ impl LoadedProgram {
     /// Its modules, as what is loaded so far is seen.
     pub(crate) fn view(&self) -> Modules<'_> {
         Modules {
-            sources: &self.sources,
             symbols: &self.symbols,
             modules: &self.modules,
             prelude: self.prelude,
@@ -145,7 +144,6 @@ impl LoadedProgram {
 /// into: a whole program, or the standard package alone.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Modules<'a> {
-    pub sources: &'a Sources,
     pub symbols: &'a Symbols,
     /// Each module, by identity.
     #[expect(
@@ -280,7 +278,6 @@ impl Loader {
     /// The modules loaded so far.
     pub(crate) fn view(&self) -> Modules<'_> {
         Modules {
-            sources: &self.sources,
             symbols: &self.symbols,
             modules: &self.pending,
             prelude: self.prelude(),

@@ -6,13 +6,6 @@ use crate::float::{Float, Format, Operation};
 
 pub(super) const KNOWN: &[(u128, Float)] = &[
     (
-        0x0e6a_f736_2c6b_d146_70f5_a230_1ab7_11ae,
-        Float {
-            operation: Operation::Sub,
-            format: Format::Binary64,
-        },
-    ),
-    (
         0x3426_1db0_592f_8fa7_d171_4418_5f10_9db5,
         Float {
             operation: Operation::Mul,
@@ -41,6 +34,13 @@ pub(super) const KNOWN: &[(u128, Float)] = &[
         },
     ),
     (
+        0x8ee3_ab5e_a780_93cc_0899_5d74_bec6_3078,
+        Float {
+            operation: Operation::Sub,
+            format: Format::Binary64,
+        },
+    ),
+    (
         0x9329_e53d_d92c_387d_aa86_c80a_f787_c2bb,
         Float {
             operation: Operation::Sqrt,
@@ -51,13 +51,6 @@ pub(super) const KNOWN: &[(u128, Float)] = &[
         0x94b1_8cfa_a619_b187_44b0_d295_1cb0_7fd8,
         Float {
             operation: Operation::Mul,
-            format: Format::Binary32,
-        },
-    ),
-    (
-        0xaf59_aba0_4315_dc10_d1f5_d96f_5373_0e54,
-        Float {
-            operation: Operation::Sub,
             format: Format::Binary32,
         },
     ),
@@ -73,6 +66,13 @@ pub(super) const KNOWN: &[(u128, Float)] = &[
         Float {
             operation: Operation::Div,
             format: Format::Binary64,
+        },
+    ),
+    (
+        0xd532_5c49_5a0b_c329_03f1_ca4d_243c_9ab0,
+        Float {
+            operation: Operation::Sub,
+            format: Format::Binary32,
         },
     ),
 ];

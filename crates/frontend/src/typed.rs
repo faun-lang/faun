@@ -20,6 +20,19 @@ pub struct Program {
     pub data: HashMap<Symbol, crate::declarations::Data>,
     #[serde(serialize_with = "crate::sorted::map")]
     pub members: HashMap<(Symbol, Symbol), Symbol>,
+    /// Each numeral written at a type whose `from_nat` says whether it
+    /// takes the number: asked once every definition is checked, of all a
+    /// package writes, whether or not anything reaches the numeral.
+    pub narrowed: Vec<Written>,
+}
+
+/// A numeral at the type named, and where it is written.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Written {
+    pub module: ModuleId,
+    pub span: Span,
+    pub ty: Symbol,
+    pub numeral: LiteralExpr,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

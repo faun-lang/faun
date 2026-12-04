@@ -1,0 +1,7 @@
+error: `300` is out of range for `U8`
+ --> a_numeral_nothing_reaches_is_asked_of_its_type_s_from_nat.fn:4:11
+  |
+4 | low(_) -> 300
+  |           ^^^
+  |
+  = note: `U8.from_nat(300)` is `Err(TooBig)`
