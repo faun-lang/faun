@@ -47,6 +47,101 @@ enum FrameAction {
     Leave,
 }
 
+/// Every instruction in `region`, however deep, with what it answers;
+/// every value a region in it hands on; and every value a loop in it
+/// takes, which the loop writes each time round.
+fn within_loop<'p>(
+    program: &'p Program,
+    region: RegionId,
+    ops: &mut Vec<(&'p Op, &'p [ValueId])>,
+    handed: &mut Vec<ValueId>,
+    taken: &mut Vec<ValueId>,
+) {
+    handed.extend_from_slice(program.outgoing(region));
+    for (op, results) in program.walk(region) {
+        ops.push((op, results));
+        match *op {
+            Op::If {
+                then_region,
+                else_region,
+                ..
+            } => {
+                within_loop(program, then_region, ops, handed, taken);
+                within_loop(program, else_region, ops, handed, taken);
+            }
+            Op::Loop { body, .. } => {
+                taken.extend_from_slice(program.values(program.region(body).params));
+                within_loop(program, body, ops, handed, taken);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A pair an address is reached through while a loop runs.
+#[derive(Clone)]
+struct Base {
+    /// The loop's body.
+    body: RegionId,
+    pair: u8,
+    /// What is added up into the pair where the loop begins, each with
+    /// whether it is read as two bytes.
+    fixed: Vec<(ValueId, bool)>,
+    /// The number added last.
+    least: u8,
+}
+
+/// The regions an instruction holds: a branch's two, a loop's body.
+fn nested(op: &Op) -> Vec<RegionId> {
+    match *op {
+        Op::If {
+            then_region,
+            else_region,
+            ..
+        } => vec![then_region, else_region],
+        Op::Loop { body, .. } => vec![body],
+        _ => Vec::new(),
+    }
+}
+
+/// The offsets `address` is read or written at, where every instruction
+/// reading it loads or stores a single byte there and nothing more.
+fn byte_reads(program: &Program, ops: &[(&Op, &[ValueId])], address: ValueId) -> Option<Vec<u8>> {
+    let mut offsets = Vec::new();
+    for &(op, _) in ops {
+        match *op {
+            Op::Load {
+                width: Width::Byte,
+                address: at,
+                offset,
+            } if at == address => offsets.push(displacement(offset)),
+            Op::Store {
+                width: Width::Byte,
+                address: at,
+                offset,
+                value,
+            } if at == address && value != address => offsets.push(displacement(offset)),
+            _ if program.operands(op).any(|read| read == address) => return None,
+            _ => {}
+        }
+    }
+    Some(offsets)
+}
+
+/// An address a loop reaches as a pair and a byte: see `Lowering::reach`.
+struct Reach {
+    address: ValueId,
+    /// The byte the loop changes.
+    index: ValueId,
+    /// What the loop does not change, added up into the pair, each with
+    /// whether it is read as two bytes.
+    fixed: Vec<(ValueId, bool)>,
+    /// What the address was worked out through, now never worked out.
+    through: Vec<ValueId>,
+    /// The least offset a byte is read or written at, added into the pair.
+    least: u8,
+}
+
 /// What a move across a region's edge still has to read: a value where it
 /// lives, or the one held aside in `T1` to break a ring.
 #[derive(Clone, Copy)]
@@ -290,6 +385,34 @@ fn path_to_continue(
         }
     }
     false
+}
+
+/// Whether the loop goes round along `path` only where `value` was found
+/// less than a limit `small` accepts: one of the branches the path takes
+/// is the one a comparison of the two sends it down when it holds.
+fn tested_below(
+    program: &Program,
+    path: &[(RegionId, usize)],
+    value: ValueId,
+    small: impl Fn(ValueId) -> bool,
+) -> bool {
+    path.windows(2).any(|step| {
+        let ((region, index), (taken, _)) = (step[0], step[1]);
+        let Op::If {
+            condition,
+            then_region,
+            ..
+        } = program.ops(region)[index]
+        else {
+            return false;
+        };
+        then_region == taken
+            && program.walk(region).any(|(op, results)| {
+                results == [condition]
+                    && matches!(*op, Op::Compare { relation: Relation::Less, left, right }
+                        if left == value && small(right))
+            })
+    })
 }
 
 /// Every value an operation reads, nested regions excluded.
@@ -597,6 +720,21 @@ struct Lowering<'a> {
     /// What each conversion that changes nothing a place holds converts,
     /// by value index: see [`Self::carried_over`].
     alias: Vec<Option<ValueId>>,
+    /// For an address worked out in a loop as something the loop does not
+    /// change and a byte it does, by the address's value index: the pair
+    /// holding the first, the byte, and how far into what the pair points
+    /// at the byte counts from. See [`Self::reach`].
+    reached: Vec<Option<(u8, ValueId, u8)>>,
+    /// The values a reached address was worked out through, which nothing
+    /// else reads and so nothing works out, by value index.
+    unbuilt: Vec<bool>,
+    /// For a loop's body, each pair a reached address goes through, what is
+    /// added up into it where the loop begins, each read as wide or not,
+    /// and the number added last.
+    bases: Vec<Base>,
+    /// Which loop parameters are counts read as a byte though their class
+    /// says more, by value index: see [`Self::narrow_counts`].
+    counts: Vec<bool>,
     /// Whether each value was given a slot of the frame, by value index: a
     /// value given no place at all still says the first slot.
     framed: Vec<bool>,
@@ -641,6 +779,10 @@ impl<'a> Lowering<'a> {
             overflow: None,
             measured: false,
             alias: vec![None; program.values_count()],
+            reached: vec![None; program.values_count()],
+            unbuilt: vec![false; program.values_count()],
+            bases: Vec::new(),
+            counts: vec![false; program.values_count()],
             framed: vec![false; program.values_count()],
             lent: Vec::new(),
             kept: Vec::new(),
@@ -1047,6 +1189,7 @@ impl Lowering<'_> {
         // Value numbers are unique across the program, so what one function
         // marks cannot be mistaken for another's.
         self.mark(body, &uses);
+        self.narrow_counts(body, &mut Vec::new());
         self.alias_region(body);
         let shared = self.share(body);
 
@@ -1100,6 +1243,7 @@ impl Lowering<'_> {
             if spans.calls.iter().any(|&call| from < call && call <= to) {
                 continue;
             }
+            self.lend_bases(body, (from, to), &mut homes, plan);
             let mut read: Vec<(u16, Vec<ValueId>)> = Vec::new();
             let mut written: Vec<u16> = Vec::new();
             self.frame_reads(body, &mut read, &mut written);
@@ -1125,6 +1269,173 @@ impl Lowering<'_> {
                 self.kept.push((body, slot, pair, values));
             }
         }
+    }
+
+    /// Give each address the loop `body` reaches as a pair and a byte a pair
+    /// free for as long as the loop runs, while there are any.
+    fn lend_bases(
+        &mut self,
+        body: RegionId,
+        span: (usize, usize),
+        homes: &mut Vec<Vec<(usize, usize)>>,
+        plan: &mut Plan,
+    ) {
+        for reach in self.reach(body) {
+            let Some(at) = free(homes, span, usize::from(HOME_COUNT)) else {
+                break;
+            };
+            let pair = HOMES + 2 * u8::try_from(at).expect("fewer pairs than a byte counts");
+            if at == plan.homes.len() {
+                plan.homes.push(pair);
+            }
+            self.reached[reach.address.index()] = Some((pair, reach.index, reach.least));
+            for value in reach.through {
+                self.unbuilt[value.index()] = true;
+            }
+            self.bases.push(Base {
+                body,
+                pair,
+                fixed: reach.fixed,
+                least: reach.least,
+            });
+        }
+    }
+
+    /// The addresses the loop `body` works out, each time round, as
+    /// something it does not change and a byte it does, and reads or
+    /// writes single bytes at and nothing else.
+    ///
+    /// A list's element is at where the list is, and where it starts, and
+    /// which element it is: two sixteen-bit sums every time round, forty
+    /// cycles, to say what `(pair),y` says in none where the pair holds
+    /// the first two and `Y` the third. So the sums of what the loop does
+    /// not change are made once, into a pair of their own, where the loop
+    /// begins, and the sums in the loop are never made.
+    fn reach(&self, body: RegionId) -> Vec<Reach> {
+        let program = self.program;
+        let (mut ops, mut handed) = (Vec::new(), Vec::new());
+        let mut taken = program.values(program.region(body).params).to_vec();
+        within_loop(program, body, &mut ops, &mut handed, &mut taken);
+        let made = |value: ValueId| ops.iter().find(|(_, results)| results.contains(&value));
+        let inside = |value: ValueId| made(value).is_some() || taken.contains(&value);
+        let readers = |value: ValueId| {
+            ops.iter()
+                .filter(|(op, _)| program.operands(op).any(|read| read == value))
+                .count()
+                + handed.iter().filter(|&&held| held == value).count()
+        };
+        let mut found: Vec<Reach> = Vec::new();
+        for &(op, _) in &ops {
+            let (Op::Load { address, .. } | Op::Store { address, .. }) = *op else {
+                continue;
+            };
+            if self.reached[address.index()].is_some()
+                || found.iter().any(|reach| reach.address == address)
+            {
+                continue;
+            }
+            // Every reader a byte's load or store at the address.
+            let Some(offsets) =
+                byte_reads(program, &ops, address).filter(|_| !handed.contains(&address))
+            else {
+                continue;
+            };
+            let Some(mut reach) = self.summed(address, &made, &inside, &readers) else {
+                continue;
+            };
+            let least = *offsets.iter().min().expect("a reader");
+            let most = *offsets.iter().max().expect("a reader");
+            // `Y` counts on from the byte for each offset past the least,
+            // and must not wrap.
+            let room = 255 - self.at_most(reach.index).map_or(255, |high| high.min(255));
+            if most - least > 3 || u64::from(most - least) > room {
+                continue;
+            }
+            reach.least = least;
+            found.push(reach);
+        }
+        found
+    }
+
+    /// `address` as the sum of values `inside` says the loop does not
+    /// change and one byte it does, where it is worked out so and nothing
+    /// else reads what it is worked out through.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the two sums an element's address is, taken apart one after the other"
+    )]
+    fn summed<'p>(
+        &self,
+        address: ValueId,
+        made: &impl Fn(ValueId) -> Option<&'p (&'p Op, &'p [ValueId])>,
+        inside: &impl Fn(ValueId) -> bool,
+        readers: &impl Fn(ValueId) -> usize,
+    ) -> Option<Reach> {
+        let mut reach = Reach {
+            address,
+            index: address,
+            fixed: Vec::new(),
+            through: Vec::new(),
+            least: 0,
+        };
+        // What the loop does not change: a value from before it, seen
+        // through conversions in it that change nothing a place holds.
+        let fixed = |value: ValueId, through: &mut Vec<ValueId>| -> Option<(ValueId, bool)> {
+            let mut from = value;
+            let mut seen = Vec::new();
+            while inside(from) {
+                // Read by the sum alone, it goes unbuilt with the sum.
+                if readers(from) == 1 {
+                    seen.push(from);
+                }
+                from = self.alias[from.index()]?;
+            }
+            through.extend(seen);
+            Some((from, self.wide(value)))
+        };
+        let mut sum = address;
+        let mut index = None;
+        // At most two sums: the list and where it starts, then the element.
+        for _ in 0..2 {
+            // Back through conversions to the sum.
+            while let Some(from) = self.alias[sum.index()] {
+                if !inside(sum) {
+                    return None;
+                }
+                reach.through.push(sum);
+                sum = from;
+                if readers(sum) != 1 {
+                    return None;
+                }
+            }
+            let &(
+                &Op::Binary {
+                    op: Binary::Add,
+                    left,
+                    right,
+                },
+                _,
+            ) = made(sum)?
+            else {
+                return None;
+            };
+            reach.through.push(sum);
+            let (kept, other) = match fixed(left, &mut reach.through) {
+                Some(kept) => (kept, right),
+                None => (fixed(right, &mut reach.through)?, left),
+            };
+            reach.fixed.push(kept);
+            if !self.wide(other) && bits(self.program.class(other)) > 0 {
+                index = Some(other);
+                break;
+            }
+            if readers(other) != 1 {
+                return None;
+            }
+            sum = other;
+        }
+        reach.index = index?;
+        Some(reach)
     }
 
     /// The frame slot a value was given, where it was given one.
@@ -1157,30 +1468,33 @@ impl Lowering<'_> {
                 }
             }
         };
-        // A conversion living where what it converts lives writes nothing.
-        let mut writing = |value: ValueId| {
-            if !self.alias[value.index()].is_some_and(|from| self.same_place(from, value)) {
-                written.extend(self.framed_at(value));
-            }
+        // A conversion living where what it converts lives writes nothing,
+        // and is read from wherever that is kept.
+        let lives_there = |value: ValueId| {
+            self.alias[value.index()].is_some_and(|from| self.same_place(from, value))
         };
         for &param in program.values(program.region(region).params) {
-            writing(param);
+            written.extend(self.framed_at(param));
         }
         for &value in program.outgoing(region) {
             reading(value);
         }
         let mut inner = Vec::new();
         for (op, results) in program.walk(region) {
+            inner.extend(nested(op));
+            if results
+                .first()
+                .is_some_and(|result| self.unbuilt[result.index()])
+            {
+                continue;
+            }
             program.operands(op).for_each(&mut reading);
-            results.iter().copied().for_each(&mut writing);
-            match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => inner.extend([then_region, else_region]),
-                Op::Loop { body, .. } => inner.push(body),
-                _ => {}
+            for &result in results {
+                if lives_there(result) {
+                    reading(result);
+                } else {
+                    written.extend(self.framed_at(result));
+                }
             }
         }
         for region in inner {
@@ -1368,6 +1682,94 @@ impl Lowering<'_> {
         for &value in program.outgoing(region) {
             spans.touch(value, *at);
         }
+    }
+
+    /// Read as a byte every loop parameter in `region`, however deep, that
+    /// is never more than one can hold, whatever its class says.
+    ///
+    /// A loop that asks whether to go round where it goes round counts to
+    /// its limit and stops: the count reaches 256 only on the way out, and
+    /// its class, which is every number it is worked out as, says nine
+    /// bits for a count that is never more than 255 where anything reads
+    /// it. A parameter starts as what the loop is handed and is after that
+    /// only what a `continue` carries, so one that starts within a byte and
+    /// is carried only under a test that it is below 256 is always within
+    /// one. Its place still holds two: its next value may be worked out
+    /// there, and that is the one that reaches 256.
+    fn narrow_counts(&mut self, region: RegionId, small: &mut Vec<ValueId>) {
+        let program = self.program;
+        for (op, _) in program.walk(region) {
+            match *op {
+                Op::If {
+                    condition,
+                    then_region,
+                    else_region,
+                } => {
+                    // What a test found below 256 is within a byte for as
+                    // long as the branch it sends that way.
+                    let found = program.walk(region).find_map(|(op, results)| match *op {
+                        Op::Compare {
+                            relation: Relation::Less,
+                            left,
+                            right,
+                        } if results == [condition] && self.within(right, 256) => Some(left),
+                        _ => None,
+                    });
+                    small.extend(found);
+                    self.narrow_counts(then_region, small);
+                    if found.is_some() {
+                        small.pop();
+                    }
+                    self.narrow_counts(else_region, small);
+                }
+                Op::Loop { initial, body } => {
+                    self.narrow_loop(program.values(initial), body, small);
+                    self.narrow_counts(body, small);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn narrow_loop(&mut self, initial: &[ValueId], body: RegionId, small: &[ValueId]) {
+        let program = self.program;
+        let mut path = Vec::new();
+        if continues(program, body) != 1 || !path_to_continue(program, body, &mut path) {
+            return;
+        }
+        let (innermost, _) = *path.last().expect("a path to the continue");
+        let carried = program.outgoing(innermost).to_vec();
+        let params = program.values(program.region(body).params).to_vec();
+        for (slot, (&param, &next)) in params.iter().zip(&carried).enumerate() {
+            let starts_within = initial
+                .get(slot)
+                .is_some_and(|&start| self.within(start, 255) || small.contains(&start));
+            if bits(program.class(param)) > 8
+                && starts_within
+                && tested_below(program, &path, next, |limit| self.within(limit, 256))
+            {
+                self.needs[param.index()] = self.needs[param.index()].min(8);
+                self.counts[param.index()] = true;
+            }
+        }
+    }
+
+    /// Whether a value is never more than `most`, by its class or by being
+    /// a number known before the program runs.
+    fn within(&self, value: ValueId, most: u64) -> bool {
+        self.at_most(value).is_some_and(|high| high <= most)
+    }
+
+    /// The most a value can be, where its class or its being a number
+    /// known before the program runs says.
+    fn at_most(&self, value: ValueId) -> Option<u64> {
+        if let Source::Const(known) = self.source[value.index()] {
+            return Some(known);
+        }
+        self.program
+            .class(value)
+            .facts()
+            .and_then(|facts| facts.high)
     }
 
     /// The value a conversion reads, where the conversion changes nothing a
@@ -2120,9 +2522,11 @@ impl Lowering<'_> {
                 Operand::Imm(u16::try_from(word).expect("a word this target can hold"))
             }
             Source::Addr(id) => Operand::Imm(self.address(id)),
+            // A count read as a byte has nought above it in its pair, made
+            // so where its loop begins, so both bytes there are its own.
             Source::Home(home) => Operand::Zp {
                 at: home,
-                wide: self.wide(value),
+                wide: self.wide(value) || self.counts[value.index()],
             },
             Source::Slot(_) => {
                 self.read(scratch, value);
@@ -2522,27 +2926,18 @@ impl Lowering<'_> {
 
         let program = self.program;
         let params = program.values(program.region(body).params);
-        // What the loop reads out of the frame every time round is read
-        // once, into a pair it has to itself while the loop runs.
-        let kept: Vec<(u16, u8, Vec<ValueId>)> = self
-            .kept
-            .iter()
-            .filter(|(held, ..)| *held == body)
-            .map(|(_, slot, pair, values)| (*slot, *pair, values.clone()))
-            .collect();
-        for (slot, pair, values) in &kept {
-            let (base, index) = Self::slot(*slot);
-            self.asm.ldy_imm(index);
-            self.asm.lda_ind_y(base);
-            self.asm.sta_zp(*pair);
-            self.asm.iny();
-            self.asm.lda_ind_y(base);
-            self.asm.sta_zp(*pair + 1);
-            for value in values {
-                self.source[value.index()] = Source::Home(*pair);
+        let kept = self.keep_slots(body);
+        self.base_pairs(body);
+        self.transfer(initial, params);
+        // A count read as a byte starts with nought above it in its pair:
+        // its next value is worked out there in both.
+        for &param in params {
+            if let (true, Source::Home(home)) =
+                (self.counts[param.index()], self.source[param.index()])
+            {
+                self.asm.carry(Held::Imm(0), home + 1);
             }
         }
-        self.transfer(initial, params);
         self.asm.bind_reentered(head);
         self.loops
             .push((params.to_vec(), head, results.to_vec(), end));
@@ -2568,16 +2963,105 @@ impl Lowering<'_> {
         PTR
     }
 
+    /// Read what the loop `body` reads out of the frame every time round
+    /// into the pair kept for each, once, and say it lives there: each
+    /// slot kept, with its pair and the values read from it.
+    fn keep_slots(&mut self, body: RegionId) -> Vec<(u16, u8, Vec<ValueId>)> {
+        let kept: Vec<(u16, u8, Vec<ValueId>)> = self
+            .kept
+            .iter()
+            .filter(|(held, ..)| *held == body)
+            .map(|(_, slot, pair, values)| (*slot, *pair, values.clone()))
+            .collect();
+        for (slot, pair, values) in &kept {
+            let (base, index) = Self::slot(*slot);
+            self.asm.ldy_imm(index);
+            self.asm.lda_ind_y(base);
+            self.asm.sta_zp(*pair);
+            self.asm.iny();
+            self.asm.lda_ind_y(base);
+            self.asm.sta_zp(*pair + 1);
+            for value in values {
+                self.source[value.index()] = Source::Home(*pair);
+            }
+        }
+        kept
+    }
+
+    /// Add up, where the loop `body` begins, what each address it reaches
+    /// through a pair is of that the loop does not change.
+    fn base_pairs(&mut self, body: RegionId) {
+        let bases: Vec<Base> = self
+            .bases
+            .iter()
+            .filter(|base| base.body == body)
+            .cloned()
+            .collect();
+        for Base {
+            pair, fixed, least, ..
+        } in bases
+        {
+            let mut first = true;
+            for (value, wide) in fixed {
+                let from = match self.operand(value, T0) {
+                    Operand::Zp { at, .. } => Operand::Zp { at, wide },
+                    known @ Operand::Imm(_) => known,
+                };
+                if std::mem::take(&mut first) {
+                    self.asm.carry(from.byte(0), pair);
+                    self.asm.carry(from.byte(1), pair + 1);
+                } else {
+                    self.add_into(pair, from);
+                }
+            }
+            if least > 0 {
+                self.add_into(pair, Operand::Imm(u16::from(least)));
+            }
+        }
+    }
+
+    /// A pair with something added to it, both bytes.
+    fn add_into(&mut self, pair: u8, from: Operand) {
+        self.asm.clc();
+        self.asm.lda_zp(pair);
+        self.accumulate(Binary::Add, from.byte(0));
+        self.asm.sta_zp(pair);
+        self.asm.lda_zp(pair + 1);
+        self.accumulate(Binary::Add, from.byte(1));
+        self.asm.sta_zp(pair + 1);
+    }
+
+    /// The pair an address is reached through, with `Y` saying how far on:
+    /// the pair a loop keeps for it and the byte the loop changes, where it
+    /// reaches the address so, and otherwise the address itself and the
+    /// offset alone. `Y` is set last, after anything that might use it.
+    fn reaching(&mut self, address: ValueId, offset: Offset) -> u8 {
+        let at = displacement(offset);
+        let Some((pair, index, least)) = self.reached[address.index()] else {
+            let base = self.pointer(address);
+            self.asm.ldy_imm(at);
+            return base;
+        };
+        match self.operand(index, T1) {
+            Operand::Imm(known) => self.asm.ldy_imm(known.to_le_bytes()[0] + (at - least)),
+            Operand::Zp { at: byte, .. } => {
+                self.asm.ldy_zp(byte);
+                for _ in least..at {
+                    self.asm.iny();
+                }
+            }
+        }
+        pair
+    }
+
     fn load_at(&mut self, width: Width, address: ValueId, offset: Offset, result: ValueId) {
-        let base = self.pointer(address);
+        let base = self.reaching(address, offset);
         // The answer goes where it lives, unless that is the pair it is
         // being read through, whose low half the high one still needs.
         let dest = match self.dest(result) {
             dest if dest == base => T0,
             dest => dest,
         };
-        let at = displacement(offset);
-        self.asm.ldy_imm(at);
         self.asm.lda_ind_y(base);
         self.asm.sta_zp(dest);
         if width == Width::Byte {
@@ -2592,9 +3076,7 @@ impl Lowering<'_> {
 
     fn store_at(&mut self, width: Width, address: ValueId, offset: Offset, value: ValueId) {
         let from = self.operand(value, T0);
-        let base = self.pointer(address);
-        let at = displacement(offset);
-        self.asm.ldy_imm(at);
+        let base = self.reaching(address, offset);
         self.load(from.byte(0));
         self.asm.sta_ind_y(base);
         if matches!(width, Width::Word) {
@@ -2826,7 +3308,9 @@ impl Lowering<'_> {
         }
         // A step of one over a pair the result already occupies is an
         // increment, which carries into the high byte only on a wrap.
-        if let (Operand::Zp { at, .. }, Operand::Imm(1), Width::Word) = (left, right, width)
+        // Both bytes have to be the value's: a byte in a pair says nothing
+        // of the byte above it.
+        if let (Operand::Zp { at, wide: true }, Operand::Imm(1), Width::Word) = (left, right, width)
             && matches!(op, Binary::Add | Binary::Sub)
             && at == dest
         {
@@ -3351,6 +3835,13 @@ impl Lowering<'_> {
     )]
     fn instruction(&mut self, op: &Op, results: &[ValueId]) {
         let program = self.program;
+        // What a reached address was worked out through is never read.
+        if results
+            .first()
+            .is_some_and(|result| self.unbuilt[result.index()])
+        {
+            return;
+        }
         match op {
             Op::NaturalConstant(_) => unreachable!("target acceptance rejects arbitrary precision"),
             Op::Float { .. } => unreachable!("this target says it computes no floats"),
