@@ -1,4 +1,4 @@
-error: a section is a chain of members, and stops before `|`
+error: a section, `.member`, cannot contain `|`
  --> a_section_reads_its_argument_once.fn:4:32
   |
 4 | expect [3, 8].filter(.is_odd() | .is_even()) == [3, 8]

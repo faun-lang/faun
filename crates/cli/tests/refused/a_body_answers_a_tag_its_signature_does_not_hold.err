@@ -1,4 +1,4 @@
-error: `Nope` is not among the tags of `[Empty]`, which admits no others
+error: `Nope` is not a tag of `[Empty]`
  --> a_body_answers_a_tag_its_signature_does_not_hold.fn:4:18
   |
 4 | first([]) -> Err(Nope)

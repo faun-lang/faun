@@ -2277,7 +2277,7 @@ pub(crate) fn surface_type(
             .copied()
             .ok_or_else(|| error("data field contains an unbound type variable")),
         h::Type::Hole => Err(error(
-            "`_` stands for a type only in a function's signature",
+            "`_` cannot stand for a type here: it is allowed only in a function's signature",
         )),
         h::Type::Function(parameters, result) => Ok(Type::function(Signature {
             parameters: parameters

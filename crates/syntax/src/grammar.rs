@@ -1436,7 +1436,7 @@ impl Parser<'_> {
         let spelled_at = operator.text(self.source);
         let error = SyntaxError::new(
             operator.span(),
-            format!("a section is a chain of members, and stops before `{spelled_at}`"),
+            format!("a section, `.member`, cannot contain `{spelled_at}`"),
         );
         // The text after the chain may read the argument again, as a second
         // section would, or be too long to offer whole.

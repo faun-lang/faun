@@ -1,4 +1,4 @@
-error: a section is a chain of members, and stops before `>=`
+error: a section, `.member`, cannot contain `>=`
  --> a_section_stops_before_an_operator.fn:4:37
   |
 4 | expect [{damage: 8}].filter(.damage >= 5) == [{damage: 8}]

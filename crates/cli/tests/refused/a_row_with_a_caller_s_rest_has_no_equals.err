@@ -1,4 +1,4 @@
-error: `[A, *]` may hold tags a caller adds, which it cannot say `equals` of
+error: `[A, *]` has no `equals`: its `*` stands for tags the caller chooses
  --> a_row_with_a_caller_s_rest_has_no_equals.fn:3:15
   |
 3 | same(a, b) -> a == b

@@ -1822,7 +1822,9 @@ impl Checker<'_> {
             return Err(failure(
                 pending.module,
                 pending.span,
-                format!("a record with `*` has no `{spelled}`: its other fields are a caller's"),
+                format!(
+                    "a record with `*` has no `{spelled}`: the `*` stands for fields the caller chooses"
+                ),
             ));
         }
         // A row's rest nothing else fills closes to nothing, but may be
@@ -1836,7 +1838,7 @@ impl Checker<'_> {
                         pending.module,
                         pending.span,
                         format!(
-                            "`{}` may hold tags a caller adds, which it cannot say `{spelled}` of",
+                            "`{}` has no `{spelled}`: its `*` stands for tags the caller chooses",
                             show(receiver, self.symbols)
                         ),
                     ));

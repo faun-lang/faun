@@ -1,5 +1,7 @@
-error: arms stand after an `is`, which says what they match: `value is (P then a` … `)`
+error: these arms have no `is` before them
  --> arms_stand_after_an_is.fn:6:5
   |
 6 |     0 then 1
   |     ^
+  |
+  = help: write the value they match first: `value is (pattern then result` … `)`
