@@ -511,10 +511,10 @@ pub fn dependencies(root: &Path) -> Result<Vec<(String, String, bool, Location)>
     }) else {
         return Ok(Vec::new());
     };
-    header_fields(header, file)?
+    header_fields(header, &module.tree, file)?
         .into_iter()
         .map(|(dependency, for_tests)| {
-            let written = decoded(&dependency.path, file)
+            let written = decoded(&module.tree[dependency.path], file)
                 .map_err(|message| Diagnostic::new(message).at(file, dependency.span))?;
             Ok((
                 dependency.name.text(&text).to_owned(),

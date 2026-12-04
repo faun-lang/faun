@@ -133,7 +133,7 @@ fn versioned(text: &str) -> Result<String, Diagnostic> {
     let Some(header) = header else {
         return Ok(format!("package {{{version}}}\n\n{text}"));
     };
-    let named = header.fields.iter().any(|field| {
+    let named = module.tree[header.fields].iter().any(|field| {
         field.name.text(text) == "faun" && matches!(field.value, HeaderValue::Text(_))
     });
     if named {

@@ -228,24 +228,28 @@ fn parentheses_nest_without_trying_each_reading_again() {
     ));
 }
 
-/// A tag row may end in `*`, as a record does: last, once, unnamed, with
-/// or without a comma after it, and alone.
-#[test]
-fn a_tag_row_may_end_in_a_star() {
-    use super::ast::Type;
-    let rows = |source: &str| match parse(source).unwrap().items.pop() {
-        Some(Item::Signature(signature)) => signature
-            .parameters
-            .into_iter()
-            .map(|ty| match ty {
-                Type::Variants {
+/// Each tag row a signature's parameters are, as how many tags it holds
+/// and whether it is open.
+fn rows(source: &str) -> Vec<(usize, bool)> {
+    let mut module = parse(source).unwrap();
+    match module.items.pop() {
+        Some(Item::Signature(signature)) => module.tree[signature.parameters]
+            .iter()
+            .map(|&ty| match module.tree[ty] {
+                super::ast::Type::Variants {
                     constructors, open, ..
                 } => (constructors.len(), open),
                 other => panic!("expected a tag row, found {other:?}"),
             })
-            .collect::<Vec<_>>(),
+            .collect(),
         other => panic!("expected a signature, found {other:?}"),
-    };
+    }
+}
+
+/// A tag row may end in `*`, as a record does: last, once, unnamed, with
+/// or without a comma after it, and alone.
+#[test]
+fn a_tag_row_may_end_in_a_star() {
     assert_eq!(
         rows("f : ([A, B(Nat), *], [A, *,], [*], [A], [A,], []) -> Nat\n"),
         [

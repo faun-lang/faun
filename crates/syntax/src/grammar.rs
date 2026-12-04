@@ -15,8 +15,8 @@ use super::ast::Item;
 use super::ast::{
     Align, Arm, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export, ExportsDecl,
     Exposure, Expr, ExprId, ExprKind, Field, HeaderDecl, HeaderField, HeaderKind, HeaderValue,
-    Held, ImportDecl, Name, Numeral, NumeralKind, Run, Span, StringPart, Tree, Type, UnaryOp,
-    Width,
+    Held, ImportDecl, Name, Numeral, NumeralKind, Run, Span, StringPart, Tree, Type, TypeField,
+    TypeId, UnaryOp, Width,
 };
 use super::error::{Advised, SyntaxError};
 use super::lex::{Kind, Token};
@@ -784,7 +784,7 @@ impl Parser<'_> {
         Ok(HeaderDecl {
             span: start.span().through(close.span()),
             kind: HeaderKind::Package,
-            fields,
+            fields: self.tree.run(&fields),
         })
     }
 
@@ -809,7 +809,10 @@ impl Parser<'_> {
                 },
             )?;
             let close = self.expect(Kind::RBrace, "`}`")?;
-            (HeaderValue::Packages(dependencies), close.span())
+            (
+                HeaderValue::Packages(self.tree.run(&dependencies)),
+                close.span(),
+            )
         } else {
             self.note("`{`");
             let (text, close) = self.text("a string")?;
@@ -824,14 +827,14 @@ impl Parser<'_> {
 
     /// A string of plain text, no splices: its text's spans, and where it
     /// closes.
-    fn text(&mut self, what: &'static str) -> Parsed<(Vec<Span>, Span)> {
+    fn text(&mut self, what: &'static str) -> Parsed<(Run<Span>, Span)> {
         self.expect(Kind::StrStart, what)?;
         let mut text = Vec::new();
         while let Some(part) = self.eat(Kind::StrText) {
             text.push(part.span());
         }
         let close = self.expect(Kind::StrEnd, "the string's closing quote")?;
-        Ok((text, close.span()))
+        Ok((self.tree.run(&text), close.span()))
     }
 
     fn import(&mut self) -> Parsed<ImportDecl> {
@@ -857,8 +860,8 @@ impl Parser<'_> {
         let close = self.expect(Kind::RBrace, "`}`")?;
         Ok(ImportDecl {
             span: start.span().through(close.span()),
-            path,
-            exposures,
+            path: self.tree.run(&path),
+            exposures: self.tree.run(&exposures),
         })
     }
 
@@ -875,7 +878,7 @@ impl Parser<'_> {
         let close = self.expect(Kind::RBrace, "`}`")?;
         Ok(ExportsDecl {
             span: start.span().through(close.span()),
-            exports,
+            exports: self.tree.run(&exports),
         })
     }
 
@@ -915,20 +918,35 @@ impl Parser<'_> {
 
     /// A signature's `type`: a function type's parameters and result, or the
     /// result alone.
-    fn signature(&mut self) -> Parsed<(Vec<Type>, Type)> {
+    fn signature(&mut self) -> Parsed<(Run<TypeId>, TypeId)> {
         let (parameters, result) = self.function()?;
         Ok((parameters.unwrap_or_default(), result))
     }
 
     /// `types`: one or more.
-    fn types(&mut self) -> Parsed<Vec<Type>> {
-        Ok(self.separated(true, begins_type, "a type", Self::ty)?.0)
+    fn types(&mut self) -> Parsed<Run<TypeId>> {
+        Ok(self.listed_types()?.0)
+    }
+
+    /// Types parted by commas, one or more, held as one run, and whether a
+    /// comma follows the last.
+    fn listed_types(&mut self) -> Parsed<(Run<TypeId>, bool)> {
+        let mark = self.stacks.types.len();
+        let (_, trailing) = self.listed(true, begins_type, "a type", |parser| {
+            let ty = parser.ty()?;
+            parser.stacks.types.push(ty);
+            Ok(())
+        })?;
+        Ok((
+            finish(&mut self.tree, &mut self.stacks.types, mark),
+            trailing,
+        ))
     }
 
     /// `constraints`: after `where`, constraints parted by commas. A comma
     /// never ends a line, so a list of one constraint to a line is one
     /// line, and the last takes no comma: the line would run on.
-    fn constraints(&mut self) -> Parsed<(Vec<Constraint>, Span)> {
+    fn constraints(&mut self) -> Parsed<(Run<Constraint>, Span)> {
         self.bump();
         let mut constraints = vec![self.constraint()?];
         while let Some(comma) = self.eat(Kind::Comma) {
@@ -947,7 +965,7 @@ impl Parser<'_> {
             constraints.push(self.constraint()?);
         }
         self.note("`,`");
-        self.constrained(constraints)
+        self.constrained(&constraints)
     }
 
     /// `constraint`: an alias applied, `Name(a)`, or a member's type,
@@ -978,7 +996,7 @@ impl Parser<'_> {
         self.expect(Kind::Colon, "`:`")?;
         let (parameters, result) = self.signature()?;
         Ok(Constraint::Member {
-            span: variable.span().through(result.span()),
+            span: variable.span().through(self.tree[result].span()),
             variable: name(variable),
             member: name(member),
             parameters,
@@ -987,55 +1005,55 @@ impl Parser<'_> {
     }
 
     /// Constraints and where they end, if there are any.
-    fn constrained(&mut self, constraints: Vec<Constraint>) -> Parsed<(Vec<Constraint>, Span)> {
+    fn constrained(&mut self, constraints: &[Constraint]) -> Parsed<(Run<Constraint>, Span)> {
         let end = constraints.last().map(Constraint::span).ok_or_else(|| {
             self.note("a constraint");
             self.fail()
         })?;
-        Ok((constraints, end))
+        Ok((self.tree.run(constraints), end))
     }
 
     /// `type`.
-    fn ty(&mut self) -> Parsed<Type> {
+    fn ty(&mut self) -> Parsed<TypeId> {
         let start = self.current.span();
         Ok(match self.function()? {
             (None, ty) => ty,
-            (Some(parameters), result) => Type::Function {
-                span: start.through(result.span()),
+            (Some(parameters), result) => self.tree.add_type(Type::Function {
+                span: start.through(self.tree[result].span()),
                 parameters,
-                result: Box::new(result),
-            },
+                result,
+            }),
         })
     }
 
     /// `type`: an operand, and the parameters it is if an arrow follows.
-    fn function(&mut self) -> Parsed<(Option<Vec<Type>>, Type)> {
+    fn function(&mut self) -> Parsed<(Option<Run<TypeId>>, TypeId)> {
         let operand = self.type_operand()?;
         if self.eat(Kind::Arrow).is_none() {
             self.note("`->`");
-            return Ok((None, Self::alone(operand)?));
+            return Ok((None, self.alone(operand)?));
         }
         let parameters = match operand {
             Operand::Listed { members, .. } => members,
-            Operand::One(ty) => vec![ty],
+            Operand::One(ty) => self.tree.run(&[ty]),
         };
         let result = self.type_operand()?;
-        Ok((Some(parameters), Self::alone(result)?))
+        Ok((Some(parameters), self.alone(result)?))
     }
 
     /// A type operand with no arrow after it: parenthesized, one type
     /// grouped or a tuple.
-    fn alone(operand: Operand) -> Parsed<Type> {
+    fn alone(&mut self, operand: Operand) -> Parsed<TypeId> {
         match operand {
             Operand::One(ty) => Ok(ty),
             Operand::Listed {
-                mut members,
+                members,
                 span,
                 trailing,
             } => match members.len() {
-                1 if !trailing => Ok(members.pop().expect("one type")),
+                1 if !trailing => Ok(self.tree.get(members, 0)),
                 1 => Err(one_tuple(span)),
-                _ => Ok(Type::Tuple { span, members }),
+                _ => Ok(self.tree.add_type(Type::Tuple { span, members })),
             },
         }
     }
@@ -1046,18 +1064,19 @@ impl Parser<'_> {
             Kind::TypeIdent => {
                 let head = self.bump();
                 let (arguments, end) = self.type_arguments(head.span())?;
-                named_type(head, arguments, end)
+                self.named_type(head, arguments, end)
             }
             Kind::Ident => {
                 let variable = self.bump();
-                named_type(variable, Vec::new(), variable.span())
+                self.named_type(variable, Run::empty(), variable.span())
             }
-            Kind::Wild => Type::Hole {
-                span: self.bump().span(),
-            },
+            Kind::Wild => {
+                let span = self.bump().span();
+                self.tree.add_type(Type::Hole { span })
+            }
             Kind::LParen => {
                 let open = self.bump();
-                let (members, trailing) = self.separated(true, begins_type, "a type", Self::ty)?;
+                let (members, trailing) = self.listed_types()?;
                 let close = self.expect(Kind::RParen, "`)`")?;
                 return Ok(Operand::Listed {
                     members,
@@ -1076,7 +1095,7 @@ impl Parser<'_> {
 
     /// `[A, B(x)]`: a tag row's constructors, or with `*`, `[A, *]`, open
     /// to tags a caller's row holds besides.
-    fn variants(&mut self) -> Parsed<Type> {
+    fn variants(&mut self) -> Parsed<TypeId> {
         let (constructors, open, span) = self.row(&TAGS, |parser| {
             let head = parser.bump();
             let (fields, end) = parser.type_arguments(head.span())?;
@@ -1086,23 +1105,29 @@ impl Parser<'_> {
             };
             Ok((constructor, head.span().through(end)))
         })?;
-        Ok(Type::Variants {
+        let constructors = self.tree.run(&constructors);
+        Ok(self.tree.add_type(Type::Variants {
             span,
             constructors,
             open,
-        })
+        }))
     }
 
     /// `{x: A}`, or `{x: A, *}`, open to more fields.
-    fn record_type(&mut self) -> Parsed<Type> {
+    fn record_type(&mut self) -> Parsed<TypeId> {
         let (fields, open, span) = self.row(&FIELDS, |parser| {
             let field = parser.bump();
             parser.expect(Kind::Colon, "`:`")?;
             let ty = parser.ty()?;
-            let written = field.span().through(ty.span());
-            Ok(((name(field), ty), written))
+            let written = field.span().through(parser.tree[ty].span());
+            let field = TypeField {
+                name: name(field),
+                ty,
+            };
+            Ok((field, written))
         })?;
-        Ok(Type::Record { span, fields, open })
+        let fields = self.tree.run(&fields);
+        Ok(self.tree.add_type(Type::Record { span, fields, open }))
     }
 
     /// A row's members, each read by `member` with where it is written,
@@ -1184,9 +1209,9 @@ impl Parser<'_> {
 
     /// A type name's arguments, `(A, B)`, if it is given any, and where it
     /// ends, from `end` where it is given none.
-    fn type_arguments(&mut self, end: Span) -> Parsed<(Vec<Type>, Span)> {
+    fn type_arguments(&mut self, end: Span) -> Parsed<(Run<TypeId>, Span)> {
         if self.eat(Kind::CallParen).is_none() {
-            return Ok((Vec::new(), end));
+            return Ok((Run::empty(), end));
         }
         let arguments = self.types()?;
         let close = self.expect(Kind::RParen, "`)`")?;
@@ -1867,6 +1892,15 @@ impl Parser<'_> {
         Ok(self.add(span, ExprKind::Ending(front, last)))
     }
 
+    /// Hold the type `token` names, applied to `arguments`, ending at `end`.
+    fn named_type(&mut self, token: Token, arguments: Run<TypeId>, end: Span) -> TypeId {
+        self.tree.add_type(Type::Named {
+            span: token.span().through(end),
+            name: name(token),
+            arguments,
+        })
+    }
+
     /// Hold an expression written at `span`.
     fn add(&mut self, span: Span, kind: ExprKind) -> ExprId {
         self.tree.add(Expr { span, kind })
@@ -1917,11 +1951,12 @@ struct Stacks {
     names: Vec<Name>,
     parts: Vec<StringPart>,
     statements: Vec<Written>,
+    types: Vec<TypeId>,
 }
 
 impl Stacks {
     /// How many each holds, to go back to where a line was refused.
-    const fn marks(&self) -> [usize; 6] {
+    const fn marks(&self) -> [usize; 7] {
         [
             self.exprs.len(),
             self.arms.len(),
@@ -1929,10 +1964,12 @@ impl Stacks {
             self.names.len(),
             self.parts.len(),
             self.statements.len(),
+            self.types.len(),
         ]
     }
 
-    fn truncate(&mut self, [exprs, arms, fields, names, parts, statements]: [usize; 6]) {
+    fn truncate(&mut self, [exprs, arms, fields, names, parts, statements, types]: [usize; 7]) {
+        self.types.truncate(types);
         self.exprs.truncate(exprs);
         self.arms.truncate(arms);
         self.fields.truncate(fields);
@@ -1951,13 +1988,14 @@ fn finish<T: Held>(tree: &mut Tree, stack: &mut Vec<T>, mark: usize) -> Run<T> {
 
 /// A type operand: parenthesized types, which are a function type's
 /// parameters where an arrow follows, or one type.
+#[derive(Clone, Copy)]
 enum Operand {
     Listed {
-        members: Vec<Type>,
+        members: Run<TypeId>,
         span: Span,
         trailing: bool,
     },
-    One(Type),
+    One(TypeId),
 }
 
 /// The value `line` is, where `what` must be one: a binding and a leaving
@@ -1986,14 +2024,6 @@ fn one_tuple(span: Span) -> SyntaxError {
 
 fn name(token: Token) -> Name {
     Name(token.span())
-}
-
-fn named_type(token: Token, arguments: Vec<Type>, end: Span) -> Type {
-    Type::Named {
-        span: token.span().through(end),
-        name: name(token),
-        arguments,
-    }
 }
 
 fn numeral(token: Token) -> Numeral {

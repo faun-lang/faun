@@ -68,7 +68,7 @@ fn a_type_s_examples_stay_in_its_method_block() {
         panic!("a type");
     };
     assert!(matches!(
-        data.methods[..],
+        module.tree[data.methods],
         [
             MethodItem::Signature(_),
             MethodItem::Clause(_),
@@ -99,7 +99,7 @@ fn a_lenient_parse_answers_the_lines_that_read_and_an_error_item_for_each_that_d
         panic!("the type is kept: {:?}", module.items);
     };
     assert!(matches!(
-        data.methods[..],
+        module.tree[data.methods],
         [MethodItem::Error(_), MethodItem::Clause(_)]
     ));
 }
