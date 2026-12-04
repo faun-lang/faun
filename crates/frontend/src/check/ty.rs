@@ -2,9 +2,9 @@
 //!
 //! A [`Ty`] is a variable, flexible or rigid, held in place, or a handle to
 //! the one copy of a type made of other types, the way a [`Symbol`] is to
-//! its name: copying one copies a word, two are equal when they are the
-//! same copy, and hashing one hashes the number it was given when first
-//! made. Every expression a program writes has a type, and the ten
+//! its name: copying one copies two words, two are equal when they are
+//! the same copy, and hashing one hashes the number it was given when
+//! first made. Every expression a program writes has a type, and the ten
 //! thousand numerals of a table share the one `Int` rather than each
 //! holding its own.
 //!
