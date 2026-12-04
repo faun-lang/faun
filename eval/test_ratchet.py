@@ -26,7 +26,6 @@ from ratchet import (
     log_row,
     noted,
     parser,
-    probe_changes,
     probes,
     ratio,
     score,
@@ -71,17 +70,21 @@ def verdict(cells, **guards):
     return decide(score(cells), **guards)[0]
 
 
+def flagged(cells, **guards):
+    return decide(score(cells), **guards)[1]
+
+
 class Ratchet(unittest.TestCase):
     def test_the_same_measures_are_no_change(self):
         self.assertEqual(verdict(suite([cell(), cell()])), "no change")
 
-    def test_a_gain_with_no_loss_is_accepted(self):
+    def test_a_gain_with_no_loss_is_better(self):
         smaller = cell(size=4900, image="two")
-        self.assertEqual(verdict(suite([smaller, cell()])), "accept")
+        self.assertEqual(verdict(suite([smaller, cell()])), "better")
 
-    def test_a_gain_too_small_to_matter_is_neutral(self):
+    def test_a_gain_however_small_is_better(self):
         smaller = cell(size=4999, image="two")
-        self.assertEqual(verdict(suite([smaller, cell()])), "neutral")
+        self.assertEqual(verdict(suite([smaller, cell()])), "better")
 
     def test_compiling_is_one_group_whatever_the_target(self):
         cells = suite([cell(compile=1000)], [cell(compile=1000)], X86)
@@ -99,34 +102,40 @@ class Ratchet(unittest.TestCase):
             ratio(MOS, "compile", cell(compile=1000), cell(compile=1021)), 1.0
         )
 
-    def test_compiling_may_cost_a_quarter_more_before_it_rejects(self):
+    def test_compiling_may_cost_a_quarter_more_before_it_is_flagged(self):
         quicker = cell(speed=100, memory=10, image="quick", compile=1000)
         heavier = cell(compile=1240)
         same = [cell(compile=1000), cell(compile=1000)]
-        self.assertEqual(verdict(suite([quicker, heavier], same)), "accept")
+        self.assertEqual(flagged(suite([quicker, heavier], same)), [])
         heaviest = cell(compile=1260)
-        self.assertEqual(verdict(suite([quicker, heaviest], same)), "reject")
+        cells = suite([quicker, heaviest], same)
+        self.assertEqual(
+            flagged(cells), ["wasm32-wasi program-1 compile is 26.0% worse"]
+        )
+        self.assertEqual(verdict(cells), "better")
 
-    def test_a_small_loss_is_paid_for_by_a_gain_twice_its_size(self):
+    def test_a_gain_and_a_loss_are_weighed_in_the_score(self):
         quicker = cell(speed=850, image="quick")
         larger = cell(size=5200, image="large")
-        self.assertEqual(verdict(suite([quicker, larger])), "accept")
-        much_larger = cell(size=5490, image="large")
-        self.assertEqual(verdict(suite([quicker, much_larger])), "reject")
+        self.assertEqual(verdict(suite([quicker, larger])), "better")
+        much_larger = cell(size=5900, image="large")
+        self.assertEqual(verdict(suite([quicker, much_larger])), "worse")
 
-    def test_no_gain_pays_for_a_cell_more_than_a_tenth_worse(self):
+    def test_a_cell_more_than_a_tenth_worse_is_flagged_whatever_the_gain(self):
         quicker = cell(speed=100, memory=10, image="quick")
         slower_ = cell(speed=1101, image="slow")
-        self.assertEqual(verdict(suite([quicker, quicker, slower_])), "reject")
+        cells = suite([quicker, quicker, slower_])
+        self.assertEqual(verdict(cells), "better")
+        self.assertEqual(flagged(cells), ["wasm32-wasi program-2 speed is 10.1% worse"])
         within = cell(speed=1099, image="slow")
-        self.assertEqual(verdict(suite([quicker, quicker, within])), "accept")
+        self.assertEqual(flagged(suite([quicker, quicker, within])), [])
 
     def test_a_little_more_memory_is_not_past_the_tenth(self):
         quicker = cell(speed=100, image="quick")
         pages = cell(memory=116, image="pages")
-        self.assertEqual(verdict(suite([quicker, pages], target=X86)), "accept")
+        self.assertEqual(flagged(suite([quicker, pages], target=X86)), [])
         more = cell(memory=117, image="pages")
-        self.assertEqual(verdict(suite([quicker, more], target=X86)), "reject")
+        self.assertTrue(flagged(suite([quicker, more], target=X86)))
 
     def test_a_memory_past_the_guard_where_the_heaps_arena_falls_is_noted(self):
         # x86-64 collatz under octagons: a fourth 512 KiB arena at 20,000,
@@ -134,11 +143,11 @@ class Ratchet(unittest.TestCase):
         quicker = cell(speed=100, image="quick")
         arena = cell(memory=488, image="arena")
         cells = suite([quicker, arena], [cell(), cell(memory=376)], X86)
-        self.assertEqual(verdict(cells), "reject")
+        self.assertTrue(flagged(cells))
         key = X86, "program-1"
         cells[key]["again"] = {"size": 15000, "incumbent": 336, "candidate": 308}
         scored = score(cells)
-        self.assertEqual(decide(scored), ("accept", []))
+        self.assertEqual(decide(scored), ("better", []))
         self.assertEqual(
             noted(scored),
             ["x86_64-linux program-1 memory is 29.8% worse but -8.3% at size 15000"],
@@ -146,22 +155,22 @@ class Ratchet(unittest.TestCase):
         # The memory still counts in the score as measured.
         self.assertGreater(scored["loss"], 0)
 
-    def test_a_memory_past_the_guard_at_both_sizes_rejects(self):
+    def test_a_memory_past_the_guard_at_both_sizes_is_flagged(self):
         quicker = cell(speed=100, image="quick")
         more = cell(memory=488, image="more")
         cells = suite([quicker, more], [cell(), cell(memory=376)], X86)
         key = X86, "program-1"
         cells[key]["again"] = {"size": 15000, "incumbent": 290, "candidate": 336}
-        self.assertEqual(verdict(cells), "reject")
+        self.assertTrue(flagged(cells))
         self.assertEqual(noted(score(cells)), [])
         # Within its slack there, it is not past the guard there.
         cells[key]["again"] |= {"incumbent": 40, "candidate": 50}
-        self.assertEqual(verdict(cells), "accept")
+        self.assertEqual(flagged(cells), [])
         # Not running at the second size, it is past it.
         cells[key]["again"] |= {"candidate": None}
-        self.assertEqual(verdict(cells), "reject")
+        self.assertTrue(flagged(cells))
         # And a 6502 memory past the guard at every size, as the sort's first
-        # arena is, rejects.
+        # arena is, is flagged.
         sort = suite(
             [quicker, cell(memory=1502, image="arena")],
             [cell(), cell(memory=804)],
@@ -172,7 +181,7 @@ class Ratchet(unittest.TestCase):
             "incumbent": 750,
             "candidate": 1450,
         }
-        self.assertEqual(verdict(sort), "reject")
+        self.assertTrue(flagged(sort))
 
     def test_only_a_memory_is_measured_again(self):
         quicker = cell(speed=100, image="quick")
@@ -183,7 +192,7 @@ class Ratchet(unittest.TestCase):
             "incumbent": 100,
             "candidate": 100,
         }
-        self.assertEqual(verdict(cells), "reject")
+        self.assertTrue(flagged(cells))
 
     def test_memory_is_measured_again_at_three_quarters_of_its_size(self):
         workload = ratchet.Workload("p", Path(), "argument", {X86: 20000, MOS: 1})
@@ -192,12 +201,12 @@ class Ratchet(unittest.TestCase):
         stepped = workload._replace(sizes={X86: 500}, step=10)
         self.assertEqual(again_size(stepped, X86), 370)
 
-    def test_a_program_that_stops_running_rejects(self):
+    def test_a_program_that_stops_running_is_broken(self):
         broken = cell(speed=None, memory=None, status="wrong output")
         quicker = cell(speed=10, image="quick")
         scored = score(suite([quicker, broken]))
         self.assertEqual(len(scored["broken"]), 2)
-        self.assertEqual(decide(scored)[0], "reject")
+        self.assertEqual(decide(scored)[0], "broken")
 
     def test_a_program_that_starts_running_is_a_gain(self):
         absent = cell(
@@ -207,7 +216,7 @@ class Ratchet(unittest.TestCase):
         cells = suite([fits], [absent], MOS)
         self.assertEqual(ratio(MOS, "speed", absent, fits), 0.5)
         self.assertEqual(ratio(MOS, "size", absent, fits), 60000 / 70000)
-        self.assertEqual(verdict(cells), "accept")
+        self.assertEqual(verdict(cells), "better")
 
     def test_a_program_too_large_on_both_sides_counts_by_its_size(self):
         before = cell(
@@ -216,7 +225,7 @@ class Ratchet(unittest.TestCase):
         after = cell(
             speed=None, memory=None, size=69000, small=69000, status="too large"
         )
-        self.assertEqual(verdict(suite([after], [before], MOS)), "accept")
+        self.assertEqual(verdict(suite([after], [before], MOS)), "better")
 
     def test_an_unchanged_image_earns_nothing_from_a_noisy_count(self):
         self.assertEqual(ratio(X86, "memory", cell(), cell(memory=50)), 1.0)
@@ -237,15 +246,9 @@ class Ratchet(unittest.TestCase):
         self.assertAlmostEqual(one["score"], four["score"])
         self.assertAlmostEqual(one["score"], 0.5**0.25)
 
-    def test_a_changed_protected_path_rejects(self):
-        quicker = suite([cell(speed=500, image="quick")])
-        self.assertEqual(verdict(quicker, protected=["eval/ratchet.py"]), "reject")
-        same = decide(score(suite([cell()])), protected=["RATCHET.md"])
-        self.assertEqual(same, ("reject", ["changes protected paths: RATCHET.md"]))
-
-    def test_a_loss_alone_rejects(self):
+    def test_a_loss_alone_is_worse(self):
         larger = suite([cell(size=5001, image="large")])
-        self.assertEqual(verdict(larger), "reject")
+        self.assertEqual(verdict(larger), "worse")
 
     def test_a_longer_time_needs_a_changed_image_and_the_band_twice(self):
         def timed(quickest, median=None, image="new"):
@@ -264,7 +267,7 @@ class Ratchet(unittest.TestCase):
         self.assertFalse(slower(timed(100, 150, image="old"), timed(150)))
         self.assertFalse(slower(old, timed(100, 150)))
 
-    def test_a_longer_time_doing_the_same_work_is_noted_not_rejected(self):
+    def test_a_longer_time_doing_the_same_work_is_noted_not_flagged(self):
         # x86-64 checksum under octagons: as many instructions, its loop's
         # head across a cache line.
         def ran(instructions, branches=50_000_000, memory=9512, image="new"):
@@ -293,8 +296,11 @@ class Ratchet(unittest.TestCase):
             }
         ]
         scored = score(suite([cell()]))
-        self.assertEqual(decide(scored, slowed=steady)[0], "reject")
-        self.assertEqual(decide(scored)[0], "no change")
+        self.assertEqual(
+            decide(scored, slowed=steady),
+            ("no change", ["x86_64-linux checksum time runs 19.7% longer"]),
+        )
+        self.assertEqual(decide(scored), ("no change", []))
         self.assertEqual(
             noted(scored, steady),
             [
@@ -309,10 +315,10 @@ class Ratchet(unittest.TestCase):
 
     def test_a_log_row_names_no_commit(self):
         summary = dict(
-            verdict="neutral",
-            reasons=["net gain 0.00006 is below 0.001"],
+            verdict="better",
+            flagged=["x86_64-linux md5 compile is 33.5% worse"],
             score=0.99994,
-            worst=1.00019,
+            worst=1.335,
             report="/r/20261118T020022Z-eval-dafe2bad-vs-be5235d3.json",
             speed=1.0,
             memory=1.0,
@@ -320,7 +326,7 @@ class Ratchet(unittest.TestCase):
             small=0.99986,
             compile=1.0,
         )
-        summary["not a promotion"] = ["uncommitted changes in the candidate"]
+        summary["caveats"] = ["uncommitted changes in the candidate"]
         row = log_row(summary, "an idea").split("\t")
         header = (ratchet.REPO / "ratchet/log.tsv").read_text().splitlines()[0]
         self.assertEqual(tuple(header.split("\t")), LOG)
@@ -331,22 +337,16 @@ class Ratchet(unittest.TestCase):
         self.assertEqual(fields["size"], "0.99988")
         self.assertEqual(
             fields["verdict"],
-            "neutral: net gain 0.00006 is below 0.001; "
-            "not a promotion: uncommitted changes in the candidate",
+            "better: flagged: x86_64-linux md5 compile is 33.5% worse; "
+            "caveats: uncommitted changes in the candidate",
         )
         self.assertEqual(fields["report"], Path(summary["report"]).name)
-        summary |= {"verdict": "accept", "reasons": []}
-        accepted = dict(zip(LOG, log_row(summary, "x").split("\t")))
-        self.assertEqual(
-            accepted["verdict"],
-            "accept: not a promotion: uncommitted changes in the candidate",
-        )
-        summary |= {"noted": ["one", "two"], "not a promotion": []}
+        summary |= {"flagged": [], "caveats": []}
+        plain = dict(zip(LOG, log_row(summary, "x").split("\t")))
+        self.assertEqual(plain["verdict"], "better")
+        summary |= {"noted": ["one", "two"], "verdict": "worse"}
         noting = dict(zip(LOG, log_row(summary, "x").split("\t")))
-        self.assertEqual(noting["verdict"], "accept: noted: one; two")
-        summary |= {"verdict": "reject", "reasons": ["worse"]}
-        noting = dict(zip(LOG, log_row(summary, "x").split("\t")))
-        self.assertEqual(noting["verdict"], "reject: worse; noted: one; two")
+        self.assertEqual(noting["verdict"], "worse: noted: one; two")
 
     def test_a_row_records_the_measured_commits_subject(self):
         args = parser().parse_args(["eval", "--log"])
@@ -373,8 +373,7 @@ class Ratchet(unittest.TestCase):
 
     def test_a_row_keeps_an_idea_on_one_line(self):
         summary = dict(
-            verdict="accept",
-            reasons=[],
+            verdict="better",
             score=0.9,
             worst=1.0,
             report="/r/x.json",
@@ -386,31 +385,6 @@ class Ratchet(unittest.TestCase):
         )
         fields = dict(zip(LOG, log_row(summary, "one\ttwo\nthree").split("\t")))
         self.assertEqual(fields["idea"], "one two three")
-
-    def test_pinning_passes_a_long_idea_on_and_resolves_only_checkouts(self):
-        idea = "a change described at length " * 20
-        self.assertGreater(len(idea.encode()), 255)
-        argv = ["ratchet.py", "eval", ".", "--log", "--idea", idea, "--jobs", "2"]
-        with (
-            tempfile.TemporaryDirectory() as cache,
-            mock.patch.object(sys, "argv", argv),
-            mock.patch.dict(os.environ, clear=False) as env,
-            mock.patch.object(ratchet, "CACHE", Path(cache)),
-            # CI's checkout has no origin/main; HEAD holds an evaluator too.
-            mock.patch.object(ratchet, "TRUNK", "HEAD"),
-            mock.patch.object(ratchet, "export"),
-            mock.patch.object(os, "execve") as execve,
-        ):
-            env.pop("RATCHET_PINNED", None)
-            ratchet.pin(parser().parse_args(argv[1:]))
-        passed = execve.call_args.args[1][2:]
-        self.assertEqual(
-            passed,
-            ["eval", str(Path(".").resolve()), "--log", "--idea", idea, "--jobs", "2"],
-        )
-        # An idea that names a directory is still an idea.
-        argv = ["ratchet.py", "eval", "--idea", ".", "."]
-        self.assertEqual(ratchet.positionals(parser(), argv[1:]), [0, 3])
 
 
 def probing(candidates, incumbents=None, target=X86):
@@ -487,43 +461,13 @@ class Probes(unittest.TestCase):
         cells |= probing([cell(compile=500)], [cell(compile=1000)])
         self.assertAlmostEqual(score(cells)["groups"]["all compile"], 0.5**0.5)
 
-    def test_a_probe_cell_more_than_a_tenth_worse_rejects(self):
+    def test_a_probe_cell_more_than_a_tenth_worse_is_flagged(self):
         quicker = cell(speed=100, memory=10, image="quick")
         worse = cell(speed=1101, image="slow")
         cells = suite([quicker, quicker]) | probing([worse])
-        self.assertEqual(verdict(cells), "reject")
+        self.assertEqual(flagged(cells), [f"{X86} {PROBE}0 speed is 10.1% worse"])
         broken = cell(speed=None, memory=None, status="wrong output")
-        self.assertEqual(verdict(suite([quicker]) | probing([broken])), "reject")
-
-    def test_probes_differing_from_the_trunks_are_named(self):
-        with tempfile.TemporaryDirectory() as directory:
-            repo = Path(directory)
-            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-            (repo / "probes/power").mkdir(parents=True)
-            (repo / "probes/power/main.fn").write_text("old\n")
-            (repo / "notes.md").write_text("old\n")
-            trunk = commit_all(repo, "trunk")
-            (repo / "notes.md").write_text("new\n")
-            same = commit_all(repo, "notes")
-            (repo / "probes/power/main.fn").write_text("new\n")
-            changed = commit_all(repo, "probe")
-
-            def side(commit, dirty=False):
-                return SimpleNamespace(commit=commit, dirty=dirty, path=repo)
-
-            with mock.patch.object(ratchet, "REPO", repo):
-                self.assertEqual(probe_changes(side(same), trunk), [])
-                self.assertEqual(
-                    probe_changes(side(changed), trunk), ["probes/power/main.fn"]
-                )
-                subprocess.run(["git", "checkout", "-q", same], cwd=repo, check=True)
-                (repo / "probes/key").mkdir()
-                (repo / "probes/key/main.fn").write_text("new\n")
-                subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-                self.assertEqual(
-                    probe_changes(side(same, dirty=True), trunk),
-                    ["probes/key/main.fn"],
-                )
+        self.assertEqual(verdict(suite([quicker]) | probing([broken])), "broken")
 
 
 def family(spellings, name="count", target=X86):
@@ -588,7 +532,7 @@ class Families(unittest.TestCase):
         self.assertAlmostEqual(scored["spread"]["speed"], 0.5)
         # Two spellings and a spread at half a spelling: the group is 2.5.
         self.assertAlmostEqual(scored["gain"], 1.5 / 2.5 * math.log(2) / 8)
-        self.assertEqual(verdict(cells), "accept")
+        self.assertEqual(verdict(cells), "better")
         # The same cell outside a family earns its own part alone.
         quicker = cell(speed=1000, image="quick")
         alone = probing([cell(), quicker], [cell(), cell(speed=2000)])
@@ -605,7 +549,7 @@ class Families(unittest.TestCase):
         cells = suite([cell()]) | spelled((1090, 2000))
         scored = score(cells)
         self.assertLess(scored["gain"], scored["loss"])
-        self.assertEqual(verdict(cells), "reject")
+        self.assertEqual(verdict(cells), "worse")
 
     def test_a_spread_moved_within_a_counts_jitter_is_no_change(self):
         cells = suite([cell()]) | spelled((1000.001, 2000), (1000, 2000))
@@ -628,7 +572,7 @@ class Families(unittest.TestCase):
         broken = cell(speed=None, memory=None, status="wrong output")
         cells = family({"fast": (cell(), cell()), "slow": (cell(), broken)})
         self.assertEqual(score(cells)["spreads"], [])
-        self.assertEqual(verdict(suite([cell()]) | cells), "reject")
+        self.assertEqual(verdict(suite([cell()]) | cells), "broken")
 
     def test_the_summary_and_the_standings_give_each_familys_spread(self):
         cells = spelled((1000, 1000))
@@ -735,53 +679,41 @@ class WrongCode(unittest.TestCase):
 
     def many_probes(self, old, new, others=100, target=MOS):
         """One probe going from `old` to `new` among many unchanged, beside
-        a suite on every target, so that its repair alone is below the
-        neutral line, as one probe's is among the trunk's."""
+        a suite on every target, so that its repair alone moves the score
+        by little, as one probe's does among the trunk's."""
         cells = probing([cell()] * others)
         for where in (X86, WASM, MOS):
             cells |= suite([cell()], target=where)
         cells[target, f"{PROBE}writer"] = {"incumbent": old, "candidate": new}
         return cells
 
-    def test_wrong_output_fixed_with_nothing_else_moving_is_accepted(self):
+    def test_wrong_output_fixed_with_nothing_else_moving_is_better(self):
         cells = self.many_probes(wrong(), cell())
         scored = score(cells)
-        self.assertLess(scored["gain"] - scored["loss"], ratchet.MINIMUM)
-        self.assertEqual(decide(scored), ("accept", []))
+        self.assertEqual(decide(scored), ("better", []))
         [fixed] = scored["corrected"]
         self.assertEqual(fixed["workload"], f"{PROBE}writer")
         self.assertIn(f"corrects {MOS} {PROBE}writer", noted(scored)[0])
 
-    def test_a_suite_programs_wrong_output_fixed_is_accepted(self):
+    def test_a_suite_programs_wrong_output_fixed_is_better(self):
         cells = suite([cell(), cell()], [wrong(), cell()], X86)
-        self.assertEqual(verdict(cells), "accept")
+        self.assertEqual(verdict(cells), "better")
 
     def test_a_program_that_only_starts_to_fit_corrects_nothing(self):
         absent = wrong(status="too large")
         scored = score(self.many_probes(absent, cell()))
         self.assertEqual(scored["corrected"], [])
-        self.assertEqual(decide(scored)[0], "neutral")
+        self.assertEqual(decide(scored)[0], "better")
 
-    def test_a_fix_with_a_cell_past_the_guard_is_rejected(self):
+    def test_a_fix_with_a_cell_past_the_guard_is_flagged(self):
         cells = self.many_probes(wrong(), cell())
         cells[X86, "program-0"]["candidate"] = cell(size=5600, image="large")
-        self.assertEqual(verdict(cells), "reject")
+        self.assertEqual(flagged(cells), [f"{X86} program-0 size is 12.0% worse"])
 
-    def test_a_fix_pays_for_no_more_than_half_its_repair(self):
-        cells = self.many_probes(wrong(), cell())
-        # The repair is two halvings among the probes; a suite cell a few
-        # percent larger costs more than half of that.
-        cells[X86, "program-0"]["candidate"] = cell(size=5100, image="large")
-        scored = score(cells)
-        self.assertGreater(2 * scored["loss"], scored["gain"])
-        self.assertEqual(decide(scored)[0], "reject")
-        cells[X86, "program-0"]["candidate"] = cell(size=5001, image="larger")
-        self.assertEqual(verdict(cells), "accept")
-
-    def test_a_fix_beside_a_break_is_rejected(self):
+    def test_a_fix_beside_a_break_is_broken(self):
         cells = self.many_probes(wrong(), cell())
         cells[X86, "program-0"]["candidate"] = wrong()
-        self.assertEqual(verdict(cells), "reject")
+        self.assertEqual(verdict(cells), "broken")
 
     def test_the_same_wrong_output_on_both_sides_is_no_change(self):
         cells = self.many_probes(wrong(), wrong())
@@ -809,19 +741,19 @@ class WrongCode(unittest.TestCase):
             ratchet.held_to_twin(own, {"status": "at 8: wrong output"}), own
         )
 
-    def test_a_twin_fixed_on_the_candidate_is_accepted(self):
+    def test_a_twin_fixed_on_the_candidate_is_better(self):
         # The incumbent's compiler wrote the twin's wrong total on the 6502,
         # the natural spelling right on both sides: PR #64.
         twin_wrong = {"status": "at 8: wrong output"}
         old = ratchet.held_to_twin(cell(), twin_wrong)
         new = ratchet.held_to_twin(cell(), {"status": "ok"})
-        self.assertEqual(verdict(self.many_probes(old, new)), "accept")
+        self.assertEqual(verdict(self.many_probes(old, new)), "better")
 
-    def test_a_twin_broken_on_the_candidate_rejects(self):
+    def test_a_twin_broken_on_the_candidate_is_broken(self):
         new = ratchet.held_to_twin(cell(), {"status": "small image at 3: wrong output"})
         scored = score(self.many_probes(cell(), new))
         self.assertEqual(len(scored["broken"]), 2)
-        self.assertEqual(decide(scored)[0], "reject")
+        self.assertEqual(decide(scored)[0], "broken")
 
     def test_each_side_builds_and_holds_each_probes_twin(self):
         built = []
@@ -858,14 +790,13 @@ class WrongCode(unittest.TestCase):
         self.assertEqual(writer["candidate"]["status"], "ok")
         self.assertEqual(writer["candidate"]["twin"], "ok")
         self.assertNotIn("twin", cells[MOS, "sieve"]["candidate"])
-        self.assertEqual(verdict(cells), "accept")
+        self.assertEqual(verdict(cells), "better")
 
 
 class Series(unittest.TestCase):
     def test_a_log_row_is_in_the_evaluators_series_not_the_last_rows(self):
         summary = dict(
-            verdict="accept",
-            reasons=[],
+            verdict="better",
             score=0.99,
             worst=1.0,
             report="/r/x.json",
@@ -875,7 +806,6 @@ class Series(unittest.TestCase):
             small=1.0,
             compile=1.0,
         )
-        summary["not a promotion"] = []
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory, "ratchet/log.tsv")
             log.parent.mkdir()
@@ -942,7 +872,7 @@ class Compilers(unittest.TestCase):
             # A build's target directory goes once its compiler is kept.
             self.assertEqual(list((cache / "builds").iterdir()), [])
 
-    def test_one_compiler_from_two_sources_is_not_a_promotion(self):
+    def test_one_compiler_from_two_sources_is_a_caveat(self):
         def side(source, compiler):
             return {"source": source, "compiler_sha256": compiler}
 

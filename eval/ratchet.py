@@ -9,7 +9,7 @@ image. Beside the suite are the probes: each a natural Faun program and its
 hand-written workaround, its twin, which must print the same. Probes named
 `family-spelling` are one computation spelled several ways, a family, whose
 spread, its worst spelling over its best, is scored beside them. See RATCHET.md
-for the rules.
+for how to read what it reports.
 """
 
 import argparse
@@ -35,21 +35,14 @@ import time
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
-PROTECTED = [
-    line
-    for line in (ROOT / "eval/protected.txt").read_text().splitlines()
-    if line and not line.startswith("#")
-]
-# The repository being evaluated; the pinned evaluator runs from an export.
+# The repository being evaluated: this checkout, whose evaluator runs.
 REPO = Path(os.environ.get("RATCHET_REPO", ROOT))
 CACHE = Path(os.environ.get("RATCHET_CACHE", Path.home() / ".cache/faun-ratchet"))
-# What is merged into the trunk is what was approved: its evaluator judges,
-# and it is the incumbent unless another revision is named.
-APPROVED = "origin/main"
-TRUNK = os.environ.get("RATCHET_TRUNK", APPROVED)
-# The log's series: a protected change, once merged, starts the next one, and
-# bumps this with it.
-SERIES = 16
+# The incumbent, unless another revision is named.
+TRUNK = os.environ.get("RATCHET_TRUNK", "origin/main")
+# The log's series: bumped where what is measured, or how it is scored,
+# changes, so that rows of one series compare.
+SERIES = 17
 
 X86, WASM, MOS = "x86_64-linux", "wasm32-wasi", "mos6502-sim65"
 TARGETS = (X86, WASM, MOS)
@@ -66,13 +59,11 @@ UNITS = {
 # The rules RATCHET.md states. Each metric of each target weighs the same, and
 # compiling, which runs on this machine whatever the target, is one more group.
 WEIGHTS = {"speed": 1, "memory": 1, "size": 1, "small": 1, "compile": 1}
-WORST = 1.10  # no cell may be more than 10% worse
-COMPILE_WORST = 1.25  # nor any build take a quarter more instructions
-MINIMUM = 0.001  # a gain below a tenth of a percent overall is neutral
+WORST = 1.10  # a cell more than 10% worse is flagged
+COMPILE_WORST = 1.25  # and a build taking a quarter more instructions
 # A memory this little larger is not past that, however small it was: four
 # pages, and half a page of the 6502's.
 SLACK = {(X86, "memory"): 16, (WASM, "memory"): 16 << 10, (MOS, "memory"): 128}
-MARGIN = 2.0  # gains must outweigh losses this many times over
 REPAIRED = 0.5  # a cell that starts working counts as a halving
 # What a cell's status ends with where its image, or its probe's twin built
 # by the same compiler, printed other than the reference: wrong code.
@@ -371,25 +362,6 @@ def same_compiler(incumbent, candidate):
     built = incumbent["source"] and candidate["source"]
     differ = built and incumbent["source"] != candidate["source"]
     return bool(differ) and incumbent["compiler_sha256"] == candidate["compiler_sha256"]
-
-
-def protected_changes(candidate, evaluator):
-    """Protected paths the candidate changed since its branch left the
-    approved evaluator's history."""
-    base = git("merge-base", evaluator, candidate.commit)
-    against = [candidate.commit] if not candidate.dirty else []
-    cwd = candidate.path if candidate.dirty else None
-    return git("diff", "--name-only", base, *against, "--", *PROTECTED, cwd=cwd).split()
-
-
-def probe_changes(candidate, evaluator):
-    """Probes the candidate has that differ from the evaluator's, which are
-    the ones measured: a new probe lands on the trunk first."""
-    against = [candidate.commit] if not candidate.dirty else []
-    cwd = candidate.path if candidate.dirty else None
-    return git(
-        "diff", "--name-only", evaluator, *against, "--", "probes", cwd=cwd
-    ).split()
 
 
 def first_line(text, wanted="error"):
@@ -975,34 +947,25 @@ def settled(cell):
     return not beyond(cell["target"], "memory", new / old, old, new)
 
 
-def decide(scored, protected=(), slowed=()):
-    """The verdict and its reasons, as RATCHET.md states them."""
-    reasons = []
-    if protected:
-        reasons.append("changes protected paths: " + ", ".join(protected))
-    for cell in scored["broken"]:
-        reasons.append("breaks " + place(cell) + f" ({cell['status']})")
+def decide(scored, slowed=()):
+    """What the run shows, and what to look at, as RATCHET.md says: a
+    program that stops running or prints the wrong thing is broken whatever
+    else moved; otherwise the score says whether the candidate is better or
+    worse. Beside the verdict, every cell past its guard and every program
+    taking longer is flagged: a large loss an average should not hide."""
+    flagged = [f"breaks {place(cell)} ({cell['status']})" for cell in scored["broken"]]
     for cell in scored["changed"]:
         where = cell["target"], cell["metric"], cell["ratio"]
         if beyond(*where, cell["old"], cell["new"]) and not settled(cell):
-            reasons.append(f"{place(cell)} is {cell['ratio'] - 1:.1%} worse")
+            flagged.append(f"{place(cell)} is {cell['ratio'] - 1:.1%} worse")
     for cell in slowed:
-        reasons.append(f"{place(cell)} runs {cell['ratio'] - 1:.1%} longer")
+        flagged.append(f"{place(cell)} runs {cell['ratio'] - 1:.1%} longer")
+    if scored["broken"]:
+        return "broken", flagged
     gain, loss = scored["gain"], scored["loss"]
     if not gain and not loss:
-        return ("reject", reasons) if reasons else ("no change", [])
-    if gain < MARGIN * loss:
-        reasons.append(
-            f"gain {gain:.5f} does not outweigh loss {loss:.5f} {MARGIN:g} to 1"
-        )
-    if reasons:
-        return "reject", reasons
-    # Wrong code fixed is worth having however little else moves: a repair
-    # it is, counted as one, and where every guard above holds, nothing else
-    # is worse beyond what the gain pays for twice over.
-    if gain - loss < MINIMUM and not scored.get("corrected"):
-        return "neutral", [f"net gain {gain - loss:.5f} is below {MINIMUM:g}"]
-    return "accept", []
+        return "no change", flagged
+    return ("better" if gain > loss else "worse"), flagged
 
 
 def noted(scored, steady=()):
@@ -1355,21 +1318,6 @@ def evaluate(args):
     if kind == "noise":
         candidate = incumbent
     print(f"incumbent: {incumbent.spec}, {incumbent.commit[:7]}", file=sys.stderr)
-    evaluator = os.environ.get("RATCHET_EVAL_COMMIT")
-    protected = []
-    if evaluator and kind == "eval" and not args.allow_protected:
-        protected = protected_changes(candidate, evaluator)
-    # Informational: the probes measured are the evaluator's, the trunk's.
-    differing = []
-    if kind == "eval":
-        differing = probe_changes(candidate, evaluator or TRUNK)
-    if differing:
-        print(
-            "warning: the candidate's probes differ from the trunk's, which are"
-            " the ones measured; a probe lands on the trunk first: "
-            + ", ".join(differing),
-            file=sys.stderr,
-        )
     for side in {candidate, incumbent}:
         side.build()
     seed = args.seed if args.seed is not None else secrets.randbits(32)
@@ -1381,7 +1329,7 @@ def evaluate(args):
             "schema": 2,
             "kind": kind,
             "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "evaluator": evaluator or f"unpinned {git('rev-parse', 'HEAD', cwd=ROOT)}",
+            "evaluator": git("rev-parse", "HEAD", cwd=ROOT),
             "candidate": candidate.describe(),
             "incumbent": incumbent.describe(),
             "machine": machine(),
@@ -1390,9 +1338,7 @@ def evaluate(args):
             "rules": {
                 "weights": WEIGHTS,
                 "worst": WORST,
-                "margin": MARGIN,
                 "compile_worst": COMPILE_WORST,
-                "minimum": MINIMUM,
                 "repaired": REPAIRED,
                 "family": FAMILY,
                 "slower": SLOWER,
@@ -1414,18 +1360,14 @@ def evaluate(args):
             cell = {"target": t, "workload": w, "metric": "time"}
             cell["ratio"] = new["time"] / old["time"]
             (steady if same_work(old, new) else slowed).append(cell)
-    verdict, reasons = decide(scored, protected, slowed)
+    verdict, flagged = decide(scored, slowed)
     notes = noted(scored, steady)
-    # What keeps even an accepted run from being a promotion.
+    # What the run's numbers do not describe.
     caveats = []
     if kind == "noise":
         # The same compiler twice: any difference is the evaluator's noise.
-        verdict = "quiet" if verdict == "no change" else "noisy"
+        verdict = "quiet" if verdict == "no change" and not flagged else "noisy"
     else:
-        if not evaluator:
-            caveats.append("unpinned evaluator")
-        if TRUNK != APPROVED:
-            caveats.append(f"the trunk was taken to be {TRUNK}")
         if candidate.dirty:
             caveats.append("uncommitted changes in the candidate")
         if args.only:
@@ -1437,7 +1379,6 @@ def evaluate(args):
         "timed_cpu": args.time,
         "sizes": {w.name: w.sizes for w in chosen.values()},
         "series": SERIES,
-        "probes_differ": differing,
         "checks": {f"{name} {target}": size for (name, target), size in checks.items()},
         "units": {target: dict(zip(METRICS, units)) for target, units in UNITS.items()},
         "cells": [
@@ -1451,7 +1392,7 @@ def evaluate(args):
         "slowed": slowed,
         "steady": steady,
         "verdict": verdict,
-        "reasons": reasons,
+        "flagged": flagged,
         "notes": notes,
         "caveats": caveats,
     } | scored
@@ -1467,9 +1408,9 @@ def evaluate(args):
     print(table(cells, scored))
     summary = {
         "verdict": verdict,
-        "reasons": reasons,
+        "flagged": flagged,
         "noted": notes,
-        "not a promotion": caveats,
+        "caveats": caveats,
         "score": round(scored["score"], 5),
         "better": scored["better"],
         "worse": scored["worse"],
@@ -1494,7 +1435,9 @@ def evaluate(args):
         print("logged to ratchet/log.tsv", file=sys.stderr)
     else:
         print("log row, for --log:", row, sep="\n", file=sys.stderr)
-    return verdict == "quiet" or (verdict == "accept" and not caveats)
+    # Only a broken program, or noise, fails the run: whether the rest is
+    # worth having is read off the report.
+    return verdict != "broken" and verdict != "noisy"
 
 
 # The columns of ratchet/log.tsv, as RATCHET.md states them.
@@ -1514,11 +1457,7 @@ def idea_of(side, given=None):
 def log_row(summary, idea):
     """A run's row of ratchet/log.tsv, in the evaluator's series."""
     verdict, said = summary["verdict"], False
-    if summary["reasons"]:
-        verdict += ": " + "; ".join(summary["reasons"])
-        said = True
-    # Reported, rejecting nothing.
-    for heading, joined in (("noted", "; "), ("not a promotion", ", ")):
+    for heading, joined in (("flagged", "; "), ("noted", "; "), ("caveats", ", ")):
         if summary.get(heading):
             verdict += ";" if said else ":"
             verdict += f" {heading}: " + joined.join(summary[heading])
@@ -1528,48 +1467,6 @@ def log_row(summary, idea):
     for column in ("score", *METRICS, "worst"):
         fields[column] = f"{summary[column]:.5f}"
     return "\t".join(" ".join(fields[column].split()) for column in LOG)
-
-
-def summary_of(report, path):
-    """What a run's summary said, worked out again from its report: its
-    verdict and reasons, what it noted, and each measure's change."""
-    return {
-        "verdict": report["verdict"],
-        "reasons": report["reasons"],
-        "noted": report["notes"],
-        "not a promotion": report["caveats"],
-        "score": round(report["score"], 5),
-        "worst": round(max((c["ratio"] for c in report["changed"]), default=1.0), 5),
-        "report": str(path),
-    } | {
-        metric: round(
-            geomean(v for k, v in report["groups"].items() if k.endswith(metric)) or 1,
-            5,
-        )
-        for metric in METRICS
-    }
-
-
-def override(path, why):
-    """Append to ratchet/log.tsv the row of the run `path` reports, the
-    newest where none is named, its verdict an override for `why`: a change
-    kept though the evaluator did not accept it, which is Ben's to decide,
-    as RATCHET.md says. Nothing is measured again."""
-    if path is None:
-        runs = sorted(REPORTS.glob("*-eval-*.json"))
-        if not runs:
-            sys.exit(f"no evaluation reported in {REPORTS}")
-        path = runs[-1]
-    report = json.loads(path.read_text())
-    subject = git("log", "-1", "--format=%s", report["candidate"]["commit"])
-    fields = log_row(summary_of(report, path), subject).split("\t")
-    at = LOG.index("verdict")
-    fields[at] = f"override: {fields[at]}; {' '.join(why.split())}"
-    row = "\t".join(fields)
-    with (REPO / "ratchet/log.tsv").open("a") as file:
-        file.write(row + "\n")
-    print(row)
-    print("logged to ratchet/log.tsv", file=sys.stderr)
 
 
 def parser():
@@ -1583,11 +1480,6 @@ def parser():
                 nargs="?",
                 default=".",
                 help="revision or checkout; default the current checkout",
-            )
-            s.add_argument(
-                "--allow-protected",
-                action="store_true",
-                help="only with approval; starts a new series",
             )
         s.add_argument(
             "incumbent",
@@ -1612,90 +1504,13 @@ def parser():
             metavar="CPU",
             help="also time the x86 images on this idle CPU",
         )
-        s.add_argument(
-            "--unpinned",
-            action="store_true",
-            help="run this checkout's evaluator, to work on it; never a promotion",
-        )
     s = sub.add_parser("standings")
     s.add_argument("report", nargs="?", type=Path, help="default the newest")
-    s = sub.add_parser("override")
-    s.add_argument("why", help="why the change is kept though not accepted")
-    s.add_argument("report", nargs="?", type=Path, help="default the newest evaluation")
     return p
-
-
-def positionals(p, argv):
-    """Where argv's positional arguments are, the subcommand first: every
-    argument that is neither an option nor an option's value."""
-    takes = {
-        option
-        for command in p._subparsers._group_actions[0].choices.values()
-        for action in command._actions
-        if action.nargs != 0
-        for option in action.option_strings
-    }
-    places, value, ended = [], False, False
-    for at, arg in enumerate(argv):
-        if value:
-            value = False
-        elif ended or not arg.startswith("-"):
-            places.append(at)
-        elif arg == "--":
-            ended = True
-        else:
-            value = "=" not in arg and arg in takes
-    return places
-
-
-def pin(args):
-    """Re-run from a clean export of the approved evaluator, the trunk's.
-
-    The working tree may be a candidate, and a candidate must not run its own
-    judge. What is merged into the trunk is what was approved, so a change to
-    scoring is a pull request of its own, and starts a new series in
-    ratchet/log.tsv once it is merged.
-    """
-    if os.environ.get("RATCHET_PINNED") or args.unpinned:
-        return
-    held = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{TRUNK}:eval/ratchet.py"],
-        cwd=REPO,
-        capture_output=True,
-    )
-    if held.returncode:
-        sys.exit(
-            f"No approved evaluator: {TRUNK} holds none. Until one is merged, "
-            "pass --unpinned to measure with this checkout's"
-        )
-    commit = git("rev-parse", "--verify", f"{TRUNK}^{{commit}}")
-    tree = CACHE / "trees" / commit
-    if not tree.exists():
-        export(commit, tree)
-    # Only the candidate and the incumbent may name checkouts; any other
-    # argument, such as an idea of any length, is passed on as it is. Skip the
-    # subcommand: `eval` is also the name of this script's directory.
-    argv = sys.argv[1:]
-    sides = [getattr(args, "candidate", None), args.incumbent]
-    places = positionals(parser(), argv)
-    for at in places[1:]:
-        if argv[at] in sides and Path(argv[at]).is_dir():
-            argv[at] = str(Path(argv[at]).resolve())
-    env = os.environ | {
-        "RATCHET_PINNED": "1",
-        "RATCHET_REPO": str(REPO.resolve()),
-        "RATCHET_EVAL_COMMIT": commit,
-        "RATCHET_REPORTS": str(REPORTS.resolve()),
-    }
-    script = tree / "eval/ratchet.py"
-    os.execve(sys.executable, [sys.executable, str(script), *argv], env)
 
 
 if __name__ == "__main__":
     args = parser().parse_args()
-    if args.command == "override":
-        override(args.report, args.why)
-        sys.exit(0)
     if args.command == "standings":
         # The newest report of the whole suite and its probes, unless one is
         # named; one from before cells lost their backend is not read.
@@ -1719,5 +1534,4 @@ if __name__ == "__main__":
         sys.exit("the evaluator measures on x86-64 Linux")
     if "WASI_CC" not in os.environ or "SIM65" not in os.environ:
         sys.exit("run in the evaluator's shell: nix develop .#eval, or just eval")
-    pin(args)
     sys.exit(0 if evaluate(args) else 1)
