@@ -62,7 +62,7 @@ macro_rules! counted {
 /// branching: the two wrapping rungs work something out from the count
 /// without asking anything about it, and the guarded ones ask, with
 /// limits small enough that what the guard proves is a few bits.
-pub(super) const LADDER: [(&str, &str); 8] = [
+pub(super) const LADDER: [(&str, &str); 9] = [
     ("a constant", EXIT_ZERO),
     ("the count", counted!("  host.exit!(U8.of_nat(count))")),
     (
@@ -87,12 +87,33 @@ pub(super) const LADDER: [(&str, &str); 8] = [
     ),
     // `a` feeds both `b` and the final addition: a target with one
     // accumulator has to choose which side to load first, and need not
-    // store the side it already holds.
+    // store the side it already holds. `b` is `a` with the count's bits
+    // turned over rather than the count added, so that no rearranging of
+    // sums makes the three one product: what is asked is where two values
+    // wanted twice are kept, and that stays the question.
     (
         "a shared intermediate",
         counted!(
-            "  kept = if count < 32 then count else host.exit!(0)\n  a = kept + 3\n  b = a + kept\n  host.exit!(U8.of_nat(a + b))"
+            "  kept = if count < 32 then count else host.exit!(0)\n  a = kept + 3\n  b = a.xor(kept)\n  host.exit!(U8.of_nat(a + b))"
         ),
+    ),
+    // The first loop: a count going down to nought and a total going up
+    // by it. By hand it is the total in the accumulator, the count where
+    // it is stepped, and three instructions a turn.
+    (
+        "a count down",
+        "import std.host {Host}
+
+         total : (Nat, Nat) -> Nat
+         total(0, sum) -> sum
+         total(left, sum) -> total(left - 1, sum + left)
+
+         main! : Host -> []
+         main!(host) -> (
+           count = host.args.len()
+           kept = if count < 12 then count else host.exit!(0)
+           host.exit!(U8.of_nat(total(kept, 0)))
+         )",
     ),
     (
         "a greeting",
@@ -151,7 +172,8 @@ const SIZES: &[(&str, [usize; 3])] = &[
     ("the low bits of a sum", [131, 32, 159]),
     ("the count under a guard", [137, 41, 170]),
     ("the count and more", [142, 46, 173]),
-    ("a shared intermediate", [149, 54, 187]),
+    ("a shared intermediate", [152, 54, 185]),
+    ("a count down", [171, 88, 245]),
     ("a greeting", [178, 51, 140]),
     // Built at the tier a target reads, and written favouring size, as
     // the rest are.
@@ -3043,9 +3065,14 @@ fn the_ladder_answers_what_its_programs_say() {
                 // below the eighth and throwing the rest away.
                 "the count and a constant" => i32::from(argc.wrapping_add(4) % 256),
                 "the low bits of a sum" => i32::from(argc.wrapping_mul(2) % 256),
-                // `a = n + 3`, `b = a + n`, then `a + b`.
-                "a shared intermediate" if argc < 32 => 3 * i32::from(argc) + 6,
-                "a constant" | "a shared intermediate" | "a greeting" => 0,
+                // `a = n + 3`, `b = a ^ n`, then `a + b`.
+                "a shared intermediate" if argc < 32 => {
+                    let a = i32::from(argc) + 3;
+                    a + (a ^ i32::from(argc))
+                }
+                // One to the count, added up.
+                "a count down" if argc < 12 => i32::from(argc * (argc + 1) / 2),
+                "a constant" | "a shared intermediate" | "a count down" | "a greeting" => 0,
                 // Under the ceiling, the count, and four past it where the
                 // rung asks for that. At or above it neither guarded rung
                 // has the bits to say anything, so both leave with nought.
