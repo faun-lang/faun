@@ -258,6 +258,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
         brackets: Vec::new(),
         space_before: false,
         newline_before: false,
+        last: None,
     }
     .run())
 }
@@ -271,6 +272,8 @@ struct Lexer<'a> {
     brackets: Vec<Bracket>,
     space_before: bool,
     newline_before: bool,
+    /// The kind of the last token pushed, a line's end among them.
+    last: Option<Kind>,
 }
 
 impl Lexer<'_> {
@@ -282,20 +285,28 @@ impl Lexer<'_> {
                 self.push(Kind::Eof, start);
                 return self.out;
             };
-            let kind = match byte {
+            match byte {
                 b'"' => {
                     self.at += 1;
                     self.push(Kind::StrStart, start);
                     self.string();
-                    continue;
                 }
-                b'\'' => self.char_literal(),
-                b'0'..=b'9' => self.number(),
-                b'a'..=b'z' | b'_' => self.word(),
+                b'\'' => {
+                    let kind = self.char_literal();
+                    self.plain(kind, start);
+                }
+                b'0'..=b'9' => {
+                    let kind = self.number();
+                    self.plain(kind, start);
+                }
+                b'a'..=b'z' | b'_' => {
+                    let kind = self.word();
+                    self.plain(kind, start);
+                }
                 b'A'..=b'Z' => {
                     self.at += 1;
                     self.eat_word_chars();
-                    Kind::TypeIdent
+                    self.plain(Kind::TypeIdent, start);
                 }
                 b'}' => {
                     self.at += 1;
@@ -304,13 +315,12 @@ impl Lexer<'_> {
                             self.modes.pop();
                             self.push(Kind::SpliceEnd, start);
                             self.string();
-                            continue;
                         }
                         Some(Mode::Splice { depth }) => {
                             *depth -= 1;
-                            Kind::RBrace
+                            self.push(Kind::RBrace, start);
                         }
-                        None => Kind::RBrace,
+                        None => self.push(Kind::RBrace, start),
                     }
                 }
                 b'{' => {
@@ -318,24 +328,44 @@ impl Lexer<'_> {
                     if let Some(Mode::Splice { depth }) = self.modes.last_mut() {
                         *depth += 1;
                     }
-                    Kind::LBrace
+                    self.push(Kind::LBrace, start);
                 }
-                _ => self.punctuation(),
-            };
-            self.push(kind, start);
+                _ => self.punctuation(start),
+            }
         }
     }
 
+    /// Push a token that is no bracket and is read the same whatever it is
+    /// against: a word, a numeral, or an error.
+    fn plain(&mut self, kind: Kind, start: usize) {
+        self.break_line(kind);
+        self.put(kind, start);
+    }
+
+    /// Push the token `kind`, lexed from `start`: after the line's end
+    /// before it, if one ends there, read by what it is against, and
+    /// opening or closing the bracket it is. Each caller names its kind, so
+    /// that, inlined, what does not concern that kind falls away.
+    #[expect(
+        clippy::inline_always,
+        reason = "inlined where its kind is known, it is only that kind's work"
+    )]
+    #[inline(always)]
     fn push(&mut self, kind: Kind, start: usize) {
-        if self.newline_before && self.ends_line_before(kind) {
-            let at = self.out.last().expect("a token before a line break").end;
-            self.out.push(Token {
-                kind: Kind::Newline,
-                start: at,
-                end: at,
-            });
-        }
-        let kind = self.classify(kind);
+        self.break_line(kind);
+        // Only these are read by what they are against.
+        let kind = match kind {
+            Kind::LParen
+            | Kind::Dot
+            | Kind::DotDot
+            | Kind::DotStar
+            | Kind::Question
+            | Kind::Minus
+            | Kind::Star
+            | Kind::EqEq
+            | Kind::Bang => self.classify(kind),
+            kind => kind,
+        };
         match kind {
             // A method block's lines, or a block's: a plain `(` may hold
             // one, where a call's cannot.
@@ -349,11 +379,31 @@ impl Lexer<'_> {
             }
             _ => {}
         }
+        self.put(kind, start);
+    }
+
+    /// End the line before `kind`, just lexed, where a line break before it
+    /// does.
+    fn break_line(&mut self, kind: Kind) {
+        if self.newline_before && self.ends_line_before(kind) {
+            let at = self.out.last().expect("a token before a line break").end;
+            self.out.push(Token {
+                kind: Kind::Newline,
+                start: at,
+                end: at,
+            });
+            self.last = Some(Kind::Newline);
+        }
+    }
+
+    /// Append the token `kind`, from `start` to here.
+    fn put(&mut self, kind: Kind, start: usize) {
         self.out.push(Token {
             kind,
             start: u32::try_from(start).expect("source length checked before lexing"),
             end: u32::try_from(self.at).expect("source length checked before lexing"),
         });
+        self.last = Some(kind);
         self.space_before = false;
         self.newline_before = false;
     }
@@ -362,19 +412,13 @@ impl Lexer<'_> {
     /// operand opens a call, and `.`, `..`, `.*` and `?` must be against what
     /// they join.
     fn classify(&self, kind: Kind) -> Kind {
-        let operand = self.out.last().is_some_and(|last| last.kind.ends_line());
+        let operand = self.last.is_some_and(Kind::ends_line);
         let (before, after) = (self.space_before, self.space_after());
         match kind {
             Kind::LParen if operand && !before => Kind::CallParen,
             // A section's dot begins an argument, after the call's `(` or a
             // `,`, touching the member it reads from the argument.
-            Kind::Dot
-                if !after
-                    && self
-                        .out
-                        .last()
-                        .is_some_and(|last| matches!(last.kind, Kind::CallParen | Kind::Comma)) =>
-            {
+            Kind::Dot if !after && matches!(self.last, Some(Kind::CallParen | Kind::Comma)) => {
                 Kind::Dot
             }
             Kind::Dot if before && !self.newline_before || after => Kind::Detached,
@@ -408,7 +452,7 @@ impl Lexer<'_> {
         let guard = kind == Kind::KwIf && items;
         lines
             && kind != Kind::Eof
-            && self.out.last().is_some_and(|last| last.kind.ends_line())
+            && self.last.is_some_and(Kind::ends_line)
             && (!kind.continues_line() && !guard && (kind != Kind::Minus || held_minus))
     }
 
@@ -598,19 +642,18 @@ impl Lexer<'_> {
         let start = self.at;
         self.at += 1;
         self.eat_word_chars();
-        let text = &self.src[start..self.at];
-        let kind = match text {
-            "_" => return Kind::Wild,
-            "if" => Kind::KwIf,
-            "then" => Kind::KwThen,
-            "else" => Kind::KwElse,
-            "is" => Kind::KwIs,
-            "return" => Kind::KwReturn,
-            "package" => Kind::KwPackage,
-            "import" => Kind::KwImport,
-            "export" => Kind::KwExport,
-            "where" => Kind::KwWhere,
-            "expect" => Kind::KwExpect,
+        let kind = match &self.bytes[start..self.at] {
+            b"_" => return Kind::Wild,
+            b"if" => Kind::KwIf,
+            b"then" => Kind::KwThen,
+            b"else" => Kind::KwElse,
+            b"is" => Kind::KwIs,
+            b"return" => Kind::KwReturn,
+            b"package" => Kind::KwPackage,
+            b"import" => Kind::KwImport,
+            b"export" => Kind::KwExport,
+            b"where" => Kind::KwWhere,
+            b"expect" => Kind::KwExpect,
             _ => Kind::Ident,
         };
         if kind != Kind::Ident {
@@ -624,16 +667,16 @@ impl Lexer<'_> {
         Kind::Ident
     }
 
-    fn punctuation(&mut self) -> Kind {
+    fn punctuation(&mut self, start: usize) {
+        let next = self.bytes.get(self.at + 1).copied();
         let two = |lexer: &mut Self, kind: Kind| {
             lexer.at += 2;
-            kind
+            lexer.push(kind, start);
         };
         let one = |lexer: &mut Self, kind: Kind| {
             lexer.at += 1;
-            kind
+            lexer.push(kind, start);
         };
-        let next = self.bytes.get(self.at + 1).copied();
         match self.bytes[self.at] {
             b'-' if next == Some(b'>') => two(self, Kind::Arrow),
             b'-' => one(self, Kind::Minus),
@@ -668,15 +711,27 @@ impl Lexer<'_> {
             _ => {
                 let c = self.src[self.at..].chars().next().expect("a character");
                 self.at += c.len_utf8();
-                Kind::Error
+                self.plain(Kind::Error, start);
             }
         }
     }
 }
 
-const fn is_word_char(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+fn is_word_char(byte: u8) -> bool {
+    WORD[usize::from(byte)]
 }
+
+/// Which bytes a word is made of: letters, digits and `_`.
+static WORD: [bool; 256] = {
+    let mut word = [false; 256];
+    let mut byte = 0;
+    while byte < word.len() {
+        // `0`–`9`, `A`–`Z`, `_` and `a`–`z`.
+        word[byte] = matches!(byte, 48..=57 | 65..=90 | 95 | 97..=122);
+        byte += 1;
+    }
+    word
+};
 
 #[cfg(test)]
 mod tests {
