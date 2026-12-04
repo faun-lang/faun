@@ -1,0 +1,123 @@
+# The Faun source of a module of time zones: each zone's TZif bytes read
+# as `TimeZone.of_tzif` reads them, and written out as the values they
+# are, so a program naming a zone holds it with nothing to read or parse,
+# and holds no zone it does not name. `tools/tzdb.fn` writes the library's
+# own `tzdb` module with it, from the database Jiff bundles.
+
+import time_zone {Tzif, parse_tzif}
+import posix {LocalType}
+
+export {tzdb_source}
+
+# The source of a module holding each of `zones`, a canonical name and its
+# TZif bytes, and each alias of `aliases`, an alias and the zone it names,
+# from the database's `release`; and the block the library's root module
+# imports and exports them by. A zone whose bytes are not TZif is named.
+tzdb_source : (Str, List((Str, List(U8))), List((Str, Str))) -> Result((Str, Str), [Malformed(Str)])
+tzdb_source(release, zones, aliases) -> (
+  read = zones.try_map(|(name, bytes)| parse_tzif(bytes).map_ok(|tzif| (name, tzif)).map_err(|_| Malformed(name)))?
+  names = zones.map(|(name, _)| name).concat(aliases.map(|(alias, _)| alias)).sort()
+  identifiers = names.map(identifier)
+  listed = ["bundled_zone", "bundled_zones", "bundled_aliases"].concat(identifiers).map(|name| "  ${name},").join("\n")
+  module = [
+    header(release, zones.len(), aliases.len()).concat("export {\n${listed}\n}\n"),
+    read.map(|(name, tzif)| zone_source(name, tzif)).join("\n"),
+    aliases.map(|(alias, of)| "${identifier(alias)} : TimeZone\n${identifier(alias)} = Zone(\"${alias}\", tzif_${identifier(of)})\n").join("\n"),
+    lookup(zones.map(|(name, _)| name).sort(), aliases),
+  ].join("\n")
+  root = "import tzdb {\n${listed}\n}\n\nexport {\n${listed}\n}\n"
+  Ok((module, root))
+)
+
+header : (Str, Nat, Nat) -> Str
+header(release, zones, aliases) -> "# The IANA time zone database, release ${release}, as Jiff bundles it:
+# ${zones} zones and ${aliases} aliases of them, each a `TimeZone` held as
+# the values its TZif file says, so a program naming one holds it alone.
+# Written by `tools/tzdb.fn`; written again for each release, never by
+# hand.
+
+import time_zone {TimeZone.*, Tzif}
+
+"
+
+# A zone, and its TZif's values, each local time written where it is
+# kept: named once and kept by many transitions, it would be a value each
+# zone hands round, and held as one, where written out it is part of the
+# one value its zone is.
+zone_source : (Str, Tzif) -> Str
+zone_source(name, tzif) -> (
+  id = identifier(name)
+  transitions = tzif.transitions.map(|it| "    {at: ${it.at}, kind: ${local_source(it.kind)}},").join("\n")
+  [
+    "${id} : TimeZone\n${id} = Zone(\"${name}\", tzif_${id})\n",
+    "tzif_${id} : Tzif\ntzif_${id} = {\n  initial: ${local_source(tzif.initial)},\n  transitions: [\n${transitions}\n  ],\n  rule: ${rule_source(tzif.rule)},\n}\n",
+  ].join("\n")
+)
+
+local_source : LocalType -> Str
+local_source(kind) -> "{offset: ${kind.offset}, dst: ${bool_source(kind.dst)}, abbreviation: ${quoted(kind.abbreviation)}}"
+
+bool_source : Bool -> Str
+bool_source(True) -> "True"
+bool_source(False) -> "False"
+
+rule_source : [NoRule, Rule(PosixTz)] -> Str
+rule_source(NoRule) -> "NoRule"
+rule_source(Rule(tz)) -> "Rule({std: ${local_source(tz.std)}, dst: ${dst_source(tz.dst)}})"
+
+dst_source : [NoDst, Dst(LocalType, PosixRule, PosixRule)] -> Str
+dst_source(NoDst) -> "NoDst"
+dst_source(Dst(kind, start, end)) -> "Dst(${local_source(kind)}, ${change_source(start)}, ${change_source(end)})"
+
+change_source : PosixRule -> Str
+change_source(change) -> "{day: ${day_source(change.day)}, time: ${change.time}}"
+
+day_source : [Julian(Nat), Zero(Nat), Week(Nat, Nat, Nat)] -> Str
+day_source(Julian(n)) -> "Julian(${n})"
+day_source(Zero(n)) -> "Zero(${n})"
+day_source(Week(month, week, day)) -> "Week(${month}, ${week}, ${day})"
+
+# A POSIX rule's change of clocks: on what day, at what time.
+PosixRule = {day: [Julian(Nat), Zero(Nat), Week(Nat, Nat, Nat)], time: Int}
+
+PosixTz = {std: LocalType, dst: [NoDst, Dst(LocalType, PosixRule, PosixRule)]}
+
+# Every zone in a list, each alias by the zone it names, and a zone by
+# its name. The list holds each zone's values once, read only there, where
+# held by its aliases too they were handed down from where the program
+# starts, every zone's at once.
+lookup : (List(Str), List((Str, Str))) -> Str
+lookup(names, aliases) -> (
+  listed = names.map(|name| "  ${identifier(name)},").join("\n")
+  aliased = aliases.map(|(alias, of)| "  (\"${alias}\", \"${of}\"),").join("\n")
+  "# Every zone the database holds, but aliases, in order of name.\nbundled_zones : List(TimeZone)\nbundled_zones = [\n${listed}\n]\n\n# Each alias, and the zone it names.\nbundled_aliases : List((Str, Str))\nbundled_aliases = [\n${aliased}\n]\n\n# The zone `name` names, such as `America/Toronto`, an alias under its own\n# name: what `TimeZoneDatabase.get!` reads from the system's files, with\n# none read.\nbundled_zone : Str -> Result(TimeZone, [NotFound])\nbundled_zone(name) -> (\n  of = bundled_aliases.find(|(alias, _)| alias == name).map_ok(|(_, zone)| zone).ok_or(name)\n  found = bundled_zones.find(|zone| zone.name() == of).map_err(|_| NotFound)?\n  Ok(renamed(found, name))\n)\n\nrenamed : (TimeZone, Str) -> TimeZone\nrenamed(Zone(_, tzif), name) -> Zone(name, tzif)\nrenamed(zone, _) -> zone\n"
+)
+
+# `text` as a string literal.
+quoted : Str -> Str
+quoted(text) -> "\"".concat(text.split("\\").join("\\\\").split("\"").join("\\\"")).concat("\"")
+
+# `America/Port-au-Prince` as `america_port_au_prince`, `Etc/GMT+5` as
+# `etc_gmt_plus_5` and `Etc/GMT-5` as `etc_gmt_minus_5`.
+identifier : Str -> Str
+identifier(name) -> (
+  bytes = name.to_utf8()
+  spelled = bytes.enumerate().map(|(at, byte)| spelled_byte(byte, bytes.get(at + 1).ok_or(U8.of_nat(0))))
+  collapsed(spelled.join(""))
+)
+
+spelled_byte : (U8, U8) -> Str
+spelled_byte(byte, _) if byte >= 65 & byte <= 90 -> Str.from_ascii([byte + 32]).ok_or("")
+spelled_byte(byte, _) if (byte >= 97 & byte <= 122) | (byte >= 48 & byte <= 57) -> Str.from_ascii([byte]).ok_or("")
+spelled_byte(43, _) -> "_plus_"
+spelled_byte(45, next) if next >= 48 & next <= 57 -> "_minus_"
+spelled_byte(_, _) -> "_"
+
+collapsed : Str -> Str
+collapsed(text) if text.split("__").len() > 1 -> collapsed(text.split("__").join("_"))
+collapsed(text) -> text
+
+expect identifier("America/Port-au-Prince") == "america_port_au_prince"
+expect identifier("Etc/GMT+5") == "etc_gmt_plus_5"
+expect identifier("Etc/GMT-5") == "etc_gmt_minus_5"
+expect quoted("a\"b") == "\"a\\\"b\""

@@ -5,29 +5,22 @@ civil dates and times with no zone, spans of mixed calendar and clock
 units, time zones from UTC to the IANA database, and an exact moment read
 in a zone. It builds on the standard library's `Timestamp`, an exact
 moment, and `Duration`, an exact length, which play Jiff's `Timestamp` and
-`SignedDuration`. Everything is pure but reading the time zone database,
-which takes the `Files` capability.
+`SignedDuration`. The IANA time zone database is bundled, every zone a
+value a program names, such as `america_toronto`, holding the zones it
+names and no others; zones can also be read from the system's files, with
+the `Files` capability. Everything else is pure.
 
 The snippet assumes `datetime` is declared in `package.uses`.
 
 ```ruby ignore
-import datetime {TimeZone, TimeZoneDatabase, Zoned, Span}
+import datetime {TimeZone, Zoned, Span, america_toronto}
 import std.host {Host}
 
 main! : Host -> []
 main!(host) -> (
-  zone = toronto!(host)
   now = host.wall_clock.now!()
-  told = host.println!("${zone.map_ok(|tz| next_week(now, tz))}")
+  told = host.println!("${next_week(now, america_toronto)}")
   host.exit!(0)
-)
-
-# Toronto's zone from the system's database.
-toronto! : Host -> Result(TimeZone, _)
-toronto!(host) -> (
-  found = TimeZoneDatabase.system!(host.files)
-  db = found?
-  db.get!("America/Toronto")
 )
 
 # This time next week in `tz`, and how long that is: across a change of
@@ -40,12 +33,14 @@ next_week(now, tz) -> (
 )
 ```
 
-Only `toronto!` touches a file; the rest is pure, and is tested with a
-zone handed in.
+Reading the clock is the only effect; `next_week` is pure, and is tested
+with any zone handed in.
 
 - [`examples/basic.fn`](examples/basic.fn) sets a meeting in New York,
   reads it in Paris, moves it, counts the time to it and writes it as
   text, with zones from POSIX TZ strings so it needs no files.
+- [`examples/zones.fn`](examples/zones.fn) prints the time now in four
+  bundled zones, and checks fixed moments in them.
 - [`examples/now.fn`](examples/now.fn) prints the time now in the zones
   named on its command line, read from the system's database:
   `cd / && faun run .../now.fn -- America/Toronto Asia/Kolkata`.
@@ -143,9 +138,31 @@ An `Offset` is seconds east of UTC, within 25:59:59 either way:
 `Offset.from_hours(-5)`, `Offset.from_seconds(19800)`,
 `Offset.from_str("+05:30")`.
 
-### The database
+### The bundled database
 
-Zones are read from a `TimeZoneDatabase`, Jiff's name: a value a program
+Every zone of the IANA database, release 2025b, is a value of the library:
+`america_toronto`, `asia_kolkata`, `etc_gmt_plus_5` (the zone `Etc/GMT+5`),
+598 in all, an alias such as `america_montreal` holding its zone's rules
+under its own name. A program imports the zones it names, and holds those
+alone: one naming two zones builds in under half a second and is some
+125 KB. `bundled_zone("America/Toronto")` finds one by a name known only as
+the program runs, an alias under its own name, and `bundled_zones` lists
+every zone but the aliases, which `bundled_aliases` pairs with the zones
+they name. Either holds every zone: for now such a program takes some two
+seconds to build and is some 3.5 MB, since the compiler writes a table of
+records as code that builds it, not yet as data laid out in the image.
+
+A bundled zone is the zone `TimeZone.of_tzif` reads from its file, read
+when the module was written and held as the values it reads to, so nothing
+is read or parsed as a program runs. The module, `src/tzdb.fn`, is written
+by [`tools/tzdb.fn`](tools/tzdb.fn) from the database Jiff bundles in its
+`jiff-tzdb` crate, and the IANA release it was built from, whose links say
+which names are aliases. It is written again for each release, never by
+hand; the tool's comment says how.
+
+### The system's database
+
+Zones can be read from a `TimeZoneDatabase`, Jiff's name: a value a program
 makes once, with `Files`, and hands to whatever needs zones, so pure code
 never touches the filesystem.
 

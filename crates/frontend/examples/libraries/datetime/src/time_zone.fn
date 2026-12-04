@@ -13,7 +13,7 @@ import posix {PosixTz, LocalType, local_type_at, read_posix}
 import days {seconds_per_day}
 import text {ascii}
 
-export {TimeZone, TimeZoneDatabase, AmbiguousOffset.*, OffsetInfo, TzifError, toronto}
+export {TimeZone.*, TimeZoneDatabase, AmbiguousOffset.*, OffsetInfo, TzifError, Tzif, parse_tzif, toronto}
 
 # What a zone says of a moment: its offset, whether it is daylight saving
 # time, and the abbreviation its clocks show, such as `EDT`. Jiff's
