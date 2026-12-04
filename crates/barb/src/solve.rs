@@ -695,9 +695,21 @@ fn visit_term(term: &Term, each: &mut impl FnMut(&Term)) {
 /// field copied into itself, or an answer read back by the call that
 /// answers it, keeps what it was widened to, which narrowing cannot take
 /// back. What holds between two values is widened only to the widths.
+///
+/// What a definition is handed is widened besides to a number the
+/// definition tests that parameter for being. A count stepping up to a
+/// number and stopping there by that test settles at it: once no more than
+/// the number, a count found not to be it is less, so its step is no more
+/// than it either, which no bound past it would ever show. Only the
+/// parameter tested stops there: every number a program tests anything for
+/// being, taken as a stop for every growing bound, made a bound with none
+/// climb through all of them.
 struct Thresholds {
     bounds: Vec<Bound>,
     relations: Vec<Bound>,
+    /// The numbers each definition tests each of its parameters for being,
+    /// least first, by definition and parameter; none for most.
+    tested: Vec<Vec<Vec<Bound>>>,
 }
 
 impl Thresholds {
@@ -720,7 +732,24 @@ impl Thresholds {
         bounds.extend(numeric.divisors.iter().map(|&below| Bound::from(below)));
         bounds.sort_unstable();
         bounds.dedup();
-        Self { bounds, relations }
+        let mut tested: Vec<Vec<Vec<Bound>>> = vec![Vec::new(); numeric.functions.len()];
+        for &(function, param, number) in &numeric.tested {
+            let params = &mut tested[function];
+            if params.len() <= param {
+                params.resize(param + 1, Vec::new());
+            }
+            params[param].push(Bound::from(number));
+        }
+        Self {
+            bounds,
+            relations,
+            tested,
+        }
+    }
+
+    /// The numbers `function` tests each of its parameters for being.
+    fn tested(&self, function: usize) -> &[Vec<Bound>] {
+        &self.tested[function]
     }
 
     fn above(&self, bound: Bound) -> Bound {
@@ -769,9 +798,21 @@ impl Entry {
     /// Take in what one call hands, widened where `widen` says. Answers
     /// whether anything grew.
     fn hand<D: Domain>(&mut self, handed: &Handed<D>, widen: Option<&Thresholds>) -> bool {
+        self.hand_stopping(handed, widen, &[])
+    }
+
+    /// [`Self::hand`], each parameter's bound stopping, where it is
+    /// widened, at the least of `stops` for it that it has not passed.
+    fn hand_stopping<D: Domain>(
+        &mut self,
+        handed: &Handed<D>,
+        widen: Option<&Thresholds>,
+        stops: &[Vec<Bound>],
+    ) -> bool {
         let mut grew = false;
-        for (held, &found) in self.values.iter_mut().zip(&handed.values) {
-            grew |= settle(held, found, widen);
+        for (at, (held, &found)) in self.values.iter_mut().zip(&handed.values).enumerate() {
+            let stops = stops.get(at).map_or(&[][..], Vec::as_slice);
+            grew |= settle_stopping(held, found, widen, stops);
         }
         for ((held, found), value) in self
             .records
@@ -1055,7 +1096,8 @@ impl<D: Domain> Propagation<D> {
         }
         for (called, handed) in found.calls {
             let wide = (widen && self.grown.wide(Held::Entry(called))).then_some(&plan.thresholds);
-            if self.entries[called].hand(&handed, wide) {
+            let stops = plan.thresholds.tested(called);
+            if self.entries[called].hand_stopping(&handed, wide, stops) {
                 self.grown.grew(plan, Held::Entry(called));
                 again.push(called);
             }
@@ -1312,6 +1354,17 @@ fn walk<D: Domain>(
 /// Widen `held` by `found`, answering whether that changed it. Where
 /// `widen` says, a bound that grows is widened in the direction it grew.
 fn settle(held: &mut Option<Bounds>, found: Bounds, widen: Option<&Thresholds>) -> bool {
+    settle_stopping(held, found, widen, &[])
+}
+
+/// [`settle`], a bound that is widened stopping at the least of `stops` it
+/// has not passed, where that is before the next threshold.
+fn settle_stopping(
+    held: &mut Option<Bounds>,
+    found: Bounds,
+    widen: Option<&Thresholds>,
+    stops: &[Bound],
+) -> bool {
     // Nothing yet, held or found, is no bound to have moved: the first
     // thing found is what is held, however late it is found.
     let before = match *held {
@@ -1335,13 +1388,22 @@ fn settle(held: &mut Option<Bounds>, found: Bounds, widen: Option<&Thresholds>) 
         high: if after.high == before.high {
             before.high
         } else {
-            after.high.and_then(|high| {
-                let wide = thresholds.above(Bound::from(high));
-                (wide < INFINITE).then(|| u64::try_from(wide).unwrap_or(u64::MAX))
-            })
+            after
+                .high
+                .and_then(|high| widened(thresholds, Bound::from(high), stops))
         },
     }));
     *held != Some(before)
+}
+
+/// Where a greatest that grew to `high` is widened to: the next threshold,
+/// or the least of `stops` it has not passed where that comes first; none
+/// past the widest.
+fn widened(thresholds: &Thresholds, high: Bound, stops: &[Bound]) -> Option<u64> {
+    let next = thresholds.above(high);
+    let stop = stops.iter().copied().filter(|&stop| stop >= high).min();
+    let wide = stop.map_or(next, |stop| stop.min(next));
+    (wide < INFINITE).then(|| u64::try_from(wide).unwrap_or(u64::MAX))
 }
 
 /// What holds of every value in scope: each one's bounds, and each pack's

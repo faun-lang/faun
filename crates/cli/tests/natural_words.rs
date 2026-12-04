@@ -86,6 +86,46 @@ fn a_position_below_a_length_is_a_word() {
 }
 
 #[test]
+fn a_count_up_to_the_number_that_stops_it_is_a_word() {
+    // `spread(48, sum)` stops the count by a clause for the number it
+    // reaches. Being 48 or less and found not to be 48, it is 47 or less,
+    // so one more is 48 or less again: stepping by one from nought, it
+    // never passes. Only a bound that stops at 48 on its way up shows it.
+    as_cheap(
+        "counted-up-to",
+        3,
+        r"
+        spread : (Nat, Nat) -> Nat
+        spread(48, sum) -> sum
+        spread(at, sum) -> spread(at + 1, (sum + at * 7) % 251)
+
+        step : (List(U8), Nat, Nat) -> Nat
+        step(input, at, total) -> (
+          if at >= input.len() return total
+          step(input, at + 1, total + spread(0, input.get(at).ok_or(0).to_nat()))
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, 0)
+        ",
+        r"
+        spread : (U64, Nat) -> Nat
+        spread(48, sum) -> sum
+        spread(at, sum) -> spread(at + 1, (sum + at.to_nat() * 7) % 251)
+
+        step : (List(U8), Nat, Nat) -> Nat
+        step(input, at, total) -> (
+          if at >= input.len() return total
+          step(input, at + 1, total + spread(U64.of_nat(0), input.get(at).ok_or(0).to_nat()))
+        )
+
+        walk : List(U8) -> Nat
+        walk(input) -> step(input, 0, 0)
+        ",
+    );
+}
+
+#[test]
 fn a_symbol_found_in_a_table_is_a_word() {
     // `bases.get(symbol + 1).ok_or(value + 1) <= value` holds only where
     // the get found an element: had it found none, the default would be
