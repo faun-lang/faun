@@ -71,7 +71,7 @@ pub(crate) fn lower_built_to_machine_ir(
 /// fields, for a target whose word is wide enough to hold them in registers:
 /// see [`ir::spread`].
 fn spread(program: ir::Program, routines: &platform::Routines) -> ir::Program {
-    if routines.word().is_some_and(|bits| bits >= 32) {
+    if routines.word() >= 32 {
         ir::spread(&program)
     } else {
         program
