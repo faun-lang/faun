@@ -117,10 +117,6 @@ enum Reading {
 struct Facts {
     values: HashMap<Symbol, InferredScheme>,
     expressions: HashMap<h::SiteId, InferredType>,
-    /// The sites written more than once, as a path update writes its base
-    /// once for each field it reaches through: elaborated once each, so
-    /// their type is read where every other's is taken.
-    repeated: HashSet<h::SiteId>,
     clauses: HashMap<h::SiteId, (crate::typed::Signature, Vec<InferredBound>)>,
     literals: HashMap<h::SiteId, LiteralExpr>,
     methods: HashMap<h::SiteId, Symbol>,
@@ -907,14 +903,11 @@ impl Checker<'_> {
                 Some((function.name, self.public_scheme(function.name, scheme)))
             })
             .collect();
-        let mut expressions = HashMap::default();
-        for (_, _, site, ty) in &self.expression_types {
-            let ty = public_type(&self.infer.resolve(ty));
-            if expressions.insert(*site, ty).is_some() {
-                self.checked.repeated.insert(*site);
-            }
-        }
-        self.checked.expressions = expressions;
+        self.checked.expressions = self
+            .expression_types
+            .iter()
+            .map(|(_, _, site, ty)| (*site, public_type(&self.infer.resolve(ty))))
+            .collect();
         self.checked.widenings = self
             .widenings
             .iter()
