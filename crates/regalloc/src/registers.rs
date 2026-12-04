@@ -21,6 +21,8 @@ mod banks_tests;
 mod distance;
 mod spills;
 
+use std::collections::VecDeque;
+
 use rustc_hash::FxHashMap as HashMap;
 
 use distance::Distances;
@@ -628,19 +630,35 @@ fn live_out<R: Register>(
     let mut live_in = vec![BitSet::new(bound); blocks.len()];
     let mut live_out = live_in.clone();
     let mut incoming = BitSet::new(bound);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (at, &id) in blocks.iter().enumerate().rev() {
-            for successor in successors(code.blocks[id].terminator).into_iter().flatten() {
-                live_out[at].union_with(&live_in[numbering.position[successor.index()]]);
-            }
-            incoming.clone_from(&live_out[at]);
-            incoming.subtract(&defs[at]);
-            incoming.union_with(&uses[at]);
-            if incoming != live_in[at] {
-                live_in[at].clone_from(&incoming);
-                changed = true;
+    // Propagate live-in changes only to the predecessors that read them.
+    // Seed every block, including disconnected ones, in reverse block order.
+    let mut predecessors = vec![Vec::new(); blocks.len()];
+    for (at, &id) in blocks.iter().enumerate() {
+        for successor in successors(code.blocks[id].terminator).into_iter().flatten() {
+            predecessors[numbering.position[successor.index()]].push(at);
+        }
+    }
+    let mut pending: VecDeque<_> = (0..blocks.len()).rev().collect();
+    let mut queued = vec![true; blocks.len()];
+    while let Some(at) = pending.pop_front() {
+        queued[at] = false;
+        for successor in successors(code.blocks[blocks[at]].terminator)
+            .into_iter()
+            .flatten()
+        {
+            live_out[at].union_with(&live_in[numbering.position[successor.index()]]);
+        }
+        // Live-out can grow even when the new values are all defined here.
+        incoming.clone_from(&live_out[at]);
+        incoming.subtract(&defs[at]);
+        incoming.union_with(&uses[at]);
+        if incoming != live_in[at] {
+            live_in[at].clone_from(&incoming);
+            for &predecessor in &predecessors[at] {
+                if !queued[predecessor] {
+                    queued[predecessor] = true;
+                    pending.push_back(predecessor);
+                }
             }
         }
     }
@@ -3422,6 +3440,73 @@ mod tests {
             terminator: Terminator::Halt,
         });
         code
+    }
+
+    fn solve_live_out(code: &Code<Two>, blocks: &[BlockId]) -> Vec<BitSet<Local>> {
+        let mut numbering = Numbering {
+            local: vec![None; code.values],
+            position: vec![0; code.blocks.len()],
+        };
+        let bound = numbering.number(code, blocks).len();
+        live_out(code, blocks, bound, &numbering)
+    }
+
+    #[test]
+    fn live_out_grows_even_if_live_in_does_not() {
+        let mut code = made_then_read(1, &[0]);
+        let define = BlockId::at(0);
+        let read = code.blocks.push(Block {
+            instructions: Range::of(1, 1),
+            ..code.blocks[define]
+        });
+        code.blocks[define].instructions = Range::of(0, 1);
+        code.blocks[define].terminator = Terminator::Jump {
+            target: read,
+            args: Range::EMPTY,
+        };
+
+        let empty = BitSet::new(1);
+        let mut live = empty.clone();
+        live.insert(Local::at(0));
+        assert_eq!(
+            solve_live_out(&code, &[define, read]),
+            [live.clone(), empty.clone()]
+        );
+        // In this order the definition is processed before the use and must be revisited.
+        assert_eq!(solve_live_out(&code, &[read, define]), [empty, live]);
+    }
+
+    #[test]
+    fn a_disconnected_self_loop_still_propagates_liveness() {
+        let mut code = made_then_read(1, &[0]);
+        let entry = BlockId::at(0);
+        code.blocks[entry].instructions = Range::EMPTY;
+        let define = BlockId::at(1);
+        let read = BlockId::at(2);
+        code.blocks.push(Block {
+            instructions: Range::of(0, 1),
+            terminator: Terminator::Jump {
+                target: read,
+                args: Range::EMPTY,
+            },
+            ..code.blocks[entry]
+        });
+        code.blocks.push(Block {
+            instructions: Range::of(1, 1),
+            terminator: Terminator::Jump {
+                target: read,
+                args: Range::EMPTY,
+            },
+            ..code.blocks[entry]
+        });
+
+        let empty = BitSet::new(1);
+        let mut live = empty.clone();
+        live.insert(Local::at(0));
+        assert_eq!(
+            solve_live_out(&code, &[entry, define, read]),
+            [empty, live.clone(), live]
+        );
     }
 
     /// Whether `value` waits in memory at any point.
