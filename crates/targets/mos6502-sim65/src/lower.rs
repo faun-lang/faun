@@ -1127,6 +1127,18 @@ impl Lowering<'_> {
         }
     }
 
+    /// The frame slot a value was given, where it was given one.
+    fn framed_at(&self, value: ValueId) -> Option<u16> {
+        match self.source[value.index()] {
+            Source::Slot(slot)
+                if self.framed[value.index()] && bits(self.program.class(value)) > 0 =>
+            {
+                Some(slot)
+            }
+            _ => None,
+        }
+    }
+
     /// The frame slots `region` reads, however deep, with each value read
     /// from one as often as it is read, and the slots anything in it is
     /// written to.
@@ -1137,21 +1149,20 @@ impl Lowering<'_> {
         written: &mut Vec<u16>,
     ) {
         let program = self.program;
-        // The slot a value was given, where it was given one.
-        let slot = |value: ValueId| match self.source[value.index()] {
-            Source::Slot(slot) if self.framed[value.index()] => Some(slot),
-            _ => None,
-        };
         let mut reading = |value: ValueId| {
-            let Some(slot) = slot(value).filter(|_| bits(program.class(value)) > 0) else {
-                return;
-            };
-            match read.iter_mut().find(|(held, _)| *held == slot) {
-                Some((_, values)) => values.push(value),
-                None => read.push((slot, vec![value])),
+            if let Some(slot) = self.framed_at(value) {
+                match read.iter_mut().find(|(held, _)| *held == slot) {
+                    Some((_, values)) => values.push(value),
+                    None => read.push((slot, vec![value])),
+                }
             }
         };
-        let mut writing = |value: ValueId| written.extend(slot(value));
+        // A conversion living where what it converts lives writes nothing.
+        let mut writing = |value: ValueId| {
+            if !self.alias[value.index()].is_some_and(|from| self.same_place(from, value)) {
+                written.extend(self.framed_at(value));
+            }
+        };
         for &param in program.values(program.region(region).params) {
             writing(param);
         }
