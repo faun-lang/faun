@@ -4,4 +4,4 @@ error: `300` is out of range for `U8`
 7 | main!(host) -> host.exit!(U8.of_nat(byte(300).to_nat()))
   |                                          ^^^
   |
-  = note: a `U8` takes numerals below 256
+  = note: `U8.from_nat(300)` is `Err(TooBig)`

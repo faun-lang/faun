@@ -57,6 +57,36 @@ pub(crate) fn lower_package_to_barb(
         .map_err(|error| cx.told(error))
 }
 
+/// One definition and what it reaches as Barb, to be asked what it answers
+/// where it is compiled.
+pub(crate) struct Definition {
+    pub(crate) program: barb::Program,
+    pub(crate) function: FnId,
+    /// The constructor each of Barb's is, of those a type declares.
+    pub(crate) constructors: HashMap<CtorId, Symbol>,
+}
+
+/// Emit `program`, which is what its entry reaches and nothing else, as
+/// Barb: the entry is one definition, taking whatever it takes.
+///
+/// # Errors
+///
+/// Reports Barb construction failures.
+pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, Refusal> {
+    let mut lowerer = Lowerer::new(program, cx, None)?;
+    let function = lowerer.emit()?;
+    let constructors = lowerer
+        .constructor_ids
+        .iter()
+        .map(|((name, _), id)| (*id, *name))
+        .collect();
+    Ok(Definition {
+        program: lowerer.output,
+        function,
+        constructors,
+    })
+}
+
 /// How a widening rebuilds each constructor, or a product's fields.
 type Widening = Vec<(Option<Symbol>, Vec<(Type, Type)>)>;
 
@@ -120,6 +150,12 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower(mut self) -> Result<barb::Program, Refusal> {
+        self.emit()?;
+        Ok(self.output)
+    }
+
+    /// Emit the whole program, answering which definition its entry is.
+    fn emit(&mut self) -> Result<FnId, Refusal> {
         self.declare_types();
         self.define_types()?;
         self.declare_functions();
@@ -138,8 +174,9 @@ impl<'a> Lowerer<'a> {
             .expect("only an application, which has an entry, is lowered to Barb");
         // What is lowered is a Barb program by construction; Barb checks
         // it again before optimizing, and a refusal there is a mistake here.
-        self.output.set_entry(self.function_ids[entry]);
-        Ok(self.output)
+        let entry = self.function_ids[entry];
+        self.output.set_entry(entry);
+        Ok(entry)
     }
 
     /// Find every type the program holds, each of which Barb declares.

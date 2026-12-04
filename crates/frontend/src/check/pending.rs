@@ -511,8 +511,9 @@ impl Checker<'_> {
         })
     }
 
-    /// A numeral at the type its position gave it: a natural, or a call of
-    /// the type's `of_nat`, or for a decimal its float's `of_decimal`.
+    /// A numeral at the type its position gave it: a natural, an integer
+    /// through `Int.of_nat`, what a word's `from_nat` answers for it, or
+    /// for a decimal a call of its float's `of_decimal`.
     fn elaborate(&mut self, numeral: &PendingNumeral) -> Result<(), Refusal> {
         let ty = self.infer.resolve(numeral.ty);
         let float = match ty.view() {
@@ -608,6 +609,16 @@ impl Checker<'_> {
             self.prelude,
         )
         .map_err(refuse)?;
+        // Whether the type takes the number waits on its `from_nat`, which
+        // may be checked with this numeral: asked once all are.
+        if let (NumeralType::Word(word), blessed::LiteralExpr::Narrowed { .. }) = (kind, &value) {
+            self.checked.narrowed.push(crate::typed::Written {
+                module: numeral.module,
+                span: numeral.span,
+                ty: word.ty,
+                numeral: value.clone(),
+            });
+        }
         if let Some(site) = numeral.site {
             self.checked.literals.insert(site, value);
         }
@@ -720,21 +731,27 @@ impl Checker<'_> {
         }
     }
 
-    /// A numeral of a generic type is built through that type's `of_nat`,
-    /// and `neg` where it is negated, at each specialization: the component
-    /// owes both as bounds, and the numeral waits for its type.
+    /// A numeral of a generic type is what that type's `from_nat` answers
+    /// for the number written, negated through its `neg` where it is
+    /// written so, at each specialization: the component owes both as
+    /// bounds, and the numeral waits for its type. A decimal is built
+    /// through its type's `of_decimal`.
     fn defer_numeral(&mut self, numeral: &PendingNumeral) -> Result<(), Refusal> {
         let (builder, asked) = if numeral.scale.is_some() {
             ("of_decimal", Asked::Decimal)
         } else {
-            ("of_nat", Asked::Natural)
+            ("from_nat", Asked::Natural)
         };
         let builder = self.method_symbol(numeral.module, numeral.span, builder)?;
         let nat = Ty::named(self.prelude.nat, Vec::new());
-        let arguments = if numeral.scale.is_some() {
-            vec![nat, nat]
+        // `from_nat` answers a `Result` of the type, refusing with whatever
+        // the type refuses with.
+        let (arguments, result) = if numeral.scale.is_some() {
+            (vec![nat, nat], numeral.ty)
         } else {
-            vec![nat]
+            let refused = self.infer.fresh();
+            let result = Ty::named(self.prelude.result, vec![numeral.ty, refused]);
+            (vec![nat], result)
         };
         self.pending_methods.push(PendingMethod {
             site: None,
@@ -743,7 +760,7 @@ impl Checker<'_> {
             name: builder,
             receiver: numeral.ty,
             arguments,
-            result: numeral.ty,
+            result,
             reach: Reach::Type,
             resolved: false,
             owed: None,
