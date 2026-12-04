@@ -44,10 +44,9 @@ nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored a
 
 ### Measured, in Mesen
 
-Brick breaker, `crates/frontend/examples/nes/bricks`: 12,306 bytes of the
-cartridge's 32,762, and 1,741 cycles of work a frame, 2,959 at most, of the
-29,780 a frame has. No frame is late. Its rules alone, under sim65, take
-706 cycles a frame.
+Brick breaker, `crates/frontend/examples/nes/bricks`: 11,596 bytes of the
+cartridge's 32,762, and 1,495 cycles of work a frame, 2,546 at most, of the
+29,780 a frame has. No frame is late.
 
 It began at 26,024 bytes and 26,249 cycles a frame, one frame in thirty
 late, and two changes to the compiler took it from there:
@@ -68,16 +67,16 @@ late, and two changes to the compiler took it from there:
 What to aim for is a breakout written by hand in assembly,
 [NES-Breakout](https://github.com/rsandor/NES-Breakout): 2,289 bytes of
 program and 742 cycles a frame, with a title, a score, lives, a pause and
-bricks drawn as background. Brick breaker is five times its size and a
-little over twice its time, with none of those yet.
+bricks drawn as background. Brick breaker is five times its size and
+twice its time, with none of those yet.
 
 ### Beside NESFab
 
 [NESFab](https://pubby.games/nesfab.html) is a language made for the NES,
 and three kernels written in both are in
 `crates/frontend/examples/nes/kernels`, with how they are measured. A byte
-counted and summed takes 1.70 times NESFab's cycles, 256 bytes filled and
-summed 1.92, and sixteen records moved 6.86; they began at 2.42, 6.86 and
+counted and summed takes 1.14 times NESFab's cycles, 256 bytes filled and
+summed 1.03, and sixteen records moved 2.83; they began at 2.42, 6.86 and
 11.67. What brought them down, in the order it was done:
 
 - **A loop's next values in their parameters' places**, through the
@@ -92,27 +91,59 @@ summed 1.92, and sixteen records moved 6.86; they began at 2.42, 6.86 and
 - **A count never past 255 read as a byte**, and a list's elements
   reached through a pair and `Y`: what an address is of that the loop
   does not change is added up once, and `Y` is the element.
+- **A loop going round by the branch that tests it**, a byte stepped
+  where it lives, and a carry into a high half by stepping it.
+- **Nothing worked out above the bits anything reads**, asked back from
+  a value's readers and round loops: a total read as a byte has no high
+  half. NESFab does this too.
+- **A comparison settled by low bytes** where its two numbers are known
+  to lie within one stretch of 256: a count to 256 is a byte stepped and
+  branched on. This is from Barb's ranges, which NESFab has no like of:
+  there the count is written as a byte that wraps.
+- **A store nothing reads taken back** by the assembler, within a run
+  nothing branches into or out of: written over before it was read, or
+  to a place the lowering says its last reader has read.
+- **A function answering four values in pairs.** One answering a list
+  made a cell on the heap to carry its two words for every call, some
+  4,500 cycles with giving it back.
+- **A branch's answer that is one value down every arm** living where
+  that value does, found through the conversions and the branches inside
+  the arms: a record with one field changed moves only that field.
+- **`Y` stepped down as well as up**, and a saturating subtraction that
+  cannot borrow written as a subtraction.
 
-Across the suite the 6502 runs 10% fewer cycles for them and its images
-are 8% smaller. Brick breaker's cartridge is 12,306 bytes for them, and
-its frame the 1,741 cycles it was: its time is in a frame's worth of
-straight code, which no loop's bettering reaches.
+Across the suite the 6502 runs 12% fewer cycles for them and its images
+are 10% smaller. Brick breaker's cartridge is 11,596 bytes and its frame
+1,495 cycles, 2,546 at most; they were 12,306 and 1,741 before the last
+of these, and 13,915 and 1,742 before the first.
+
+Compiling for the 6502 takes 14% fewer instructions than it did before
+any of this.
+Laying a program out takes two rounds, the heap's start being after the
+code, and each worked out afresh where every function keeps what it
+holds, as did measuring the frames: seven times a program. It is worked
+out once and each round starts from a copy. It is still done twice over,
+once to say whether the program fits and once to write it.
 
 What costs most now:
 
-- **Sixteen records moved** take 620 cycles each to NESFab's 90. Each
-  thing's four fields are taken apart into values that cross two
-  branches, each branch handing four on, and are put back together to be
-  written.
+- **A condition of two tests** joined by `|` or `&` is worked out as a
+  one or a nought, kept, and tested: some 19 cycles where two compares
+  and two branches are 8.
+- **A field changed down one arm of a branch** is copied to where the
+  branch answers, where the unchanged one could give up its place.
+- **A function keeps what a call outlives in its frame**, even where the
+  call is down an arm seldom taken: the walk over sixteen records spends
+  950 cycles a frame around its loop so.
+- **A count kept in a place** is read from it and written back each turn,
+  where `X` could hold it.
 - **A small list built each turn** costs 5,300 cycles, nearly all of it
   the heap's.
-- **A call past four arguments or one answer** still packs the rest into
-  a cell.
+- **A call past four arguments or four answers** still packs the rest
+  into a cell.
 - **Every cartridge that builds a list carries the heap and the
   counting**, some 9 KiB. NESFab has neither: every variable has an
   address of its own, and nothing calls itself.
-- **Compiling for the 6502 takes 5% longer**: the order a region is
-  emitted in is asked for more often than it is kept.
 
 ## Potential optimizations
 
