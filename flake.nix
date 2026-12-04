@@ -139,6 +139,15 @@
             WASI_CC = wasiCc;
             SIM65 = "${sim65}/bin/sim65";
           };
+          # What `just test-nes` and `just play` run a cartridge in: Mesen, a
+          # Nintendo Entertainment System. Kept out of the default shell as
+          # the evaluator's tools are, being a gigabyte to fetch.
+          nes = pkgs.mkShell {
+            packages = tools ++ [
+              pkgs.python3
+              pkgs.mesen
+            ];
+          };
         }
       );
     };

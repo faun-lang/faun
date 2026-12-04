@@ -1,0 +1,191 @@
+# The host mos6502-nes supplies, mounted at `std.host`: a Nintendo
+# Entertainment System, with a cartridge that has no mapper. `Host` is the
+# authority a program is handed, and it has no fields: a console starts a
+# program with nothing.
+#
+# A console has no streams and no files. It has a picture, drawn sixty times
+# a second, and controllers. The picture may only be changed in the moment
+# after one is drawn and before the next begins, which is shorter than a
+# program can keep to, so nothing here writes the picture: a program says
+# where its sprites are and what its colours are, which is written in the
+# console's memory, and `wait_frame!` comes back once the cartridge has
+# shown it all at once. The loop a game runs is then one effect calling
+# itself last: read the controller, work out what follows, say where the
+# sprites are, wait for the frame.
+#
+# The cartridge's pictures are memory too, which a program fills from bytes
+# it holds before it shows anything; there is no second file of them.
+#
+# Nothing here is a resource: nothing is opened, so nothing is closed.
+
+import bounds {Printable}
+
+export {Host, Ppu, Pad, Buttons}
+
+Host : {}.(
+  # Stop with `status`, which a console has nowhere to hand: the picture
+  # stays as it was, and the status is kept where a debugger or a test
+  # reads it. A game never asks this; a test of one does, to say how it
+  # went.
+  exit! : (Host, U8) -> []
+
+  # The picture.
+  ppu : Host -> Ppu
+  ppu(_) -> Ppu
+
+  # The first controller.
+  pad : Host -> Pad
+  pad(_) -> Pad
+)
+
+# The picture: the sprites, their pictures and the colours.
+Ppu : [Ppu].(
+  # Fill the sprites' pictures from `tiles`, sixteen bytes to a picture of
+  # eight dots by eight, from the first picture on: the low bit of each
+  # dot's colour a row to a byte, then the high bit the same way. Only
+  # before `show!`, while nothing is drawn: after it the pictures are
+  # being read sixty times a second, and writing them tears what is shown.
+  load_sprite_tiles! : (Ppu, List(U8)) -> {}
+  load_sprite_tiles!(_, tiles) -> (
+    poke!(Bus, vram_address, 16)
+    poke!(Bus, vram_address, 0)
+    tiles.each!(Bus, send!)
+  )
+
+  # The colours, from the first on, at the next frame: the background's
+  # sixteen and then the sprites' sixteen, in fours, the first of the
+  # background's being what shows where nothing is drawn and the first of
+  # every other four being see-through. A colour is one of the console's
+  # 64, by its number. Any past the thirty-second are left out.
+  palette! : (Ppu, List(U8)) -> {}
+  palette!(_, colours) -> (
+    colours!(Bus, colours, 0)
+    poke!(Bus, palette_changed, 1)
+  )
+
+  # Sprite `slot`, of the 64 there are, at `x` across and `y` down from
+  # the top left, showing picture `tile` in the sprites' first four
+  # colours. The console draws a sprite a row lower than it is put, and one
+  # put 239 down or lower is off the screen.
+  sprite! : (Ppu, U8, U8, U8, U8) -> {}
+  sprite!(_, slot, x, y, tile) -> (
+    at = sprites + slot.and(63).to_nat() * 4
+    poke!(Bus, U16.wrap(at), y)
+    poke!(Bus, U16.wrap(at + 1), tile)
+    poke!(Bus, U16.wrap(at + 2), 0)
+    poke!(Bus, U16.wrap(at + 3), x)
+  )
+
+  # Sprite `slot` off the screen, as every one starts.
+  hide_sprite! : (Ppu, U8) -> {}
+  hide_sprite!(_, slot) -> poke!(Bus, U16.wrap(sprites + slot.and(63).to_nat() * 4), 255)
+
+  # Draw the picture from the next frame on: the sprites, and the
+  # background, which is blank until something draws on it.
+  show! : Ppu -> {}
+  show!(_) -> poke!(Bus, mask, 30)
+
+  # Say the frame is ready, and come back once it has been shown: the
+  # sprites and colours as last set are then on the screen, and the
+  # controllers have been read. A program that takes longer than a frame
+  # to come back here shows the last one it finished meanwhile.
+  wait_frame! : Ppu -> {}
+  wait_frame!(_) -> frame_shown!(Bus)
+)
+
+# The first controller.
+Pad : [Pad].(
+  # What was held when the last frame was shown.
+  read! : Pad -> Buttons
+  read!(_) -> (
+    held = peek!(Bus, pad_one)
+    Buttons(held)
+  )
+)
+
+# What a controller had held: each button is asked by its name.
+Buttons : [Buttons(U8)].(
+  a : Buttons -> Bool
+  a(Buttons(held)) -> held.and(128) != 0
+
+  b : Buttons -> Bool
+  b(Buttons(held)) -> held.and(64) != 0
+
+  select : Buttons -> Bool
+  select(Buttons(held)) -> held.and(32) != 0
+
+  start : Buttons -> Bool
+  start(Buttons(held)) -> held.and(16) != 0
+
+  up : Buttons -> Bool
+  up(Buttons(held)) -> held.and(8) != 0
+
+  down : Buttons -> Bool
+  down(Buttons(held)) -> held.and(4) != 0
+
+  left : Buttons -> Bool
+  left(Buttons(held)) -> held.and(2) != 0
+
+  right : Buttons -> Bool
+  right(Buttons(held)) -> held.and(1) != 0
+)
+
+# What the console's memory is asked with. Only this module makes one, so
+# no program reads or writes an address of its own choosing.
+Bus : [Bus]
+
+# What the target answers for: a byte written where an address names, the
+# byte read there, and the wait for a frame to be shown.
+poke! : (Bus, U16, U8) -> {}
+peek! : (Bus, U16) -> U8
+frame_shown! : Bus -> {}
+
+# Where the cartridge keeps what a program sets, which its routine at each
+# frame's end reads: the numbers `crates/targets/mos6502-sim65/src/nes.rs`
+# names.
+sprites : Nat
+sprites = 512
+
+pad_one : U16
+pad_one = 770
+
+mask : U16
+mask = 772
+
+palette_changed : U16
+palette_changed = 775
+
+palette : Nat
+palette = 800
+
+# The console's own registers for its picture memory: where the next byte
+# goes, high half first, and the byte, after which it steps on by one.
+vram_address : U16
+vram_address = 8198
+
+vram_data : U16
+vram_data = 8199
+
+# The next byte of the picture memory.
+send! : (Bus, U8) -> {}
+send!(bus, byte) -> poke!(bus, vram_data, byte)
+
+# Each of `colours` where the cartridge keeps the palette, from place `at`
+# on, as far as the thirty-second.
+colours! : (Bus, List(U8), Nat) -> {}
+colours!(_, [], _) -> {}
+colours!(_, _, 32) -> {}
+colours!(bus, [colour, *rest], at) -> (
+  poke!(bus, U16.wrap(palette + at), colour)
+  colours!(bus, rest, at + 1)
+)
+
+# What `dbg(value)` is in a build asked for with `--debug`: `value`. A
+# console has nowhere to write it.
+dbg_shown : (Str, a) -> a where Printable(a)
+dbg_shown(_, value) -> value
+
+# What `dbg(value)` is in any other build: `value`, which must be one a
+# build with `--debug` could write.
+dbg_hidden : (Str, a) -> a where Printable(a)
+dbg_hidden(_, value) -> value

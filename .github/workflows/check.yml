@@ -41,3 +41,18 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: nix develop --command just test
+
+  # The cartridges the tests build, played in an emulator, which is a
+  # gigabyte the other jobs need not fetch.
+  nes:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: nix develop --command just test-nes

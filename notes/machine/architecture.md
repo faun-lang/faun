@@ -6,7 +6,9 @@ targets at the bottom. A Faun program is checked and made first-order in
 the frontend, optimized as Barb, given a representation in machine IR, and
 written out by a target for x86-64 Linux, wasm32 WASI, or the 6502 under
 cc65's sim65 simulator. A fourth, for Apple Silicon macOS, takes only a
-baseline so far: exiting, the argument count and writes of static data. How values are counted and reused in memory is in
+baseline so far: exiting, the argument count and writes of static data. The 6502's code generator
+writes for a second machine too, a Nintendo Entertainment System, whose
+cartridge is the same instructions around a different memory and host. How values are counted and reused in memory is in
 [memory](memory.md).
 
 ## The tiers
@@ -56,7 +58,9 @@ budget, then legalizes it: every count, allocation and buffer becomes
 loads, stores and calls to routines generated in machine IR. Then it emits.
 x86-64 allocates registers and writes a static ELF that makes system calls
 itself; wasm32 writes a module importing WASI; the 6502 target holds a
-16-bit word as two bytes and writes a sim65 image.
+16-bit word as two bytes and writes a sim65 image, or as `mos6502-nes` a
+cartridge: its [notes](../../crates/targets/mos6502-sim65/NOTES.md) say how
+the two machines differ.
 
 The crates follow the tiers, each depending only on those above it, and
 one crate joins them:

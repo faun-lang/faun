@@ -299,7 +299,8 @@ pub(crate) enum Operand {
     Zero(u8),
     /// The byte at the address in a zero-page pair, stepped by `Y`.
     Indirect(u8),
-    /// An address written out, for the simulator's hooks.
+    /// An address written out: one of the simulator's hooks, a routine a
+    /// cartridge carries, or a byte of a console's memory.
     Abs(u16),
 }
 
@@ -383,8 +384,10 @@ const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
         (M::Lda, O::Imm(_)) => 0xA9,
         (M::Lda, O::Zero(_)) => 0xA5,
         (M::Lda, O::Indirect(_)) => 0xB1,
+        (M::Lda, O::Abs(_)) => 0xAD,
         (M::Sta, O::Zero(_)) => 0x85,
         (M::Sta, O::Indirect(_)) => 0x91,
+        (M::Sta, O::Abs(_)) => 0x8D,
         (M::Ldx, O::Imm(_)) => 0xA2,
         (M::Ldx, O::Zero(_)) => 0xA6,
         (M::Stx, O::Zero(_)) => 0x86,
@@ -1114,6 +1117,20 @@ impl Assembler {
 
     pub(crate) fn stx_zp(&mut self, at: u8) {
         self.op(Mnemonic::Stx, Operand::Zero(at));
+    }
+
+    /// `a = [at]`, and its mirror, for a byte of a machine's memory at an
+    /// address known before the program runs. What is there may change
+    /// without the program writing it, so nothing is remembered of it. A
+    /// store this way reads nothing first, where one through a pointer reads
+    /// the byte it is about to write, which a register that counts its
+    /// reads would count.
+    pub(crate) fn lda_abs(&mut self, at: u16) {
+        self.op(Mnemonic::Lda, Operand::Abs(at));
+    }
+
+    pub(crate) fn sta_abs(&mut self, at: u16) {
+        self.op(Mnemonic::Sta, Operand::Abs(at));
     }
 
     /// `a = [pair + y]`, and its mirror: the only way to reach a computed

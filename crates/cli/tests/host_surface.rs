@@ -14,11 +14,14 @@ mod support;
 use std::path::Path;
 use support::faun;
 
-const TARGETS: [&str; 4] = [
+const TARGETS: [&str; 5] = [
     "x86_64-linux",
     "aarch64-macos",
     "wasm32-wasi",
     "mos6502-sim65",
+    // A console has none of what the others share: a picture and
+    // controllers are its own.
+    "mos6502-nes",
 ];
 
 /// Each tier, and the targets that answer for it.

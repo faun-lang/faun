@@ -20,7 +20,7 @@ use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::Packages;
 use faun_frontend::{Failure, Reporting, Side};
-use faun_mos6502_sim65::Mos6502Sim65;
+use faun_mos6502_sim65::{Mos6502Nes, Mos6502Sim65};
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
 use fetch::Fetcher;
@@ -34,7 +34,13 @@ use fetch::Fetcher;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Every target this binary compiles for.
-const TARGETS: [&dyn Target; 4] = [&X86_64Linux, &Wasm32Wasi, &Mos6502Sim65, &Aarch64Macos];
+const TARGETS: [&dyn Target; 5] = [
+    &X86_64Linux,
+    &Wasm32Wasi,
+    &Mos6502Sim65,
+    &Mos6502Nes,
+    &Aarch64Macos,
+];
 
 /// The target running on this machine, which `--target` defaults to.
 const NATIVE: Option<&dyn Target> = if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
@@ -334,6 +340,8 @@ fn runner(target: &dyn Target) -> Result<&'static [&'static str], Diagnostic> {
     match target.name() {
         "wasm32-wasi" => Ok(&["wasmtime", "run", "--dir", "."]),
         "mos6502-sim65" => Ok(&["sim65"]),
+        // An emulator's window, which runs the cartridge until it is shut.
+        "mos6502-nes" => Ok(&["Mesen"]),
         name => Err(
             Diagnostic::new(format!("{name} programs do not run on this machine"))
                 .help(format!("cross-compile with `faun build --target {name}`")),
