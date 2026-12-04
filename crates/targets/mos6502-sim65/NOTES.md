@@ -77,8 +77,8 @@ and three kernels written in both are in
 `crates/frontend/examples/nes/kernels`, with how they are measured, and
 eight kernels written in both are there now. A byte counted and summed
 takes 1.14 times NESFab's cycles, 256 bytes filled and summed 1.03, and
-sixteen records moved 2.68; they began at 2.42, 6.86 and 11.67. The five
-added since are from 1.01 to 8.30. What brought them down, in the order
+sixteen records moved 2.67; they began at 2.42, 6.86 and 11.67. The five
+added since are from 1.01 to 8.27. What brought them down, in the order
 it was done:
 
 - **A loop's next values in their parameters' places**, through the
@@ -117,9 +117,16 @@ it was done:
   with no number laid out by the word never was, so the last optimizing
   left a word known before the program runs as it stood. This is in the
   pipeline every target shares.
-- **A loop that may leave from its step asking where it goes round**, as
-  one that may not already did: a search. This is machine IR's, for
-  every target.
+- **A loop certain to go round begun without asking.** Written with
+  its question at the bottom a loop has it a second time before, for the
+  walk over before it starts; a count from nought to a length that is
+  never nought has no such walk, and is a body and a question after it.
+  This is machine IR's, for every target, and makes each a little
+  smaller.
+- **A loop that may leave from its step asking where it goes round**, a
+  search, where it is certain to go round. Where it is not, its header,
+  the longer for what the step reads, would be written twice, which
+  made every image larger for no gain the suite showed.
 - **A pair moved by bytes**: eight places or more are a byte moved, and
   seven is eight one way and one back.
 - **Sixteen-bit fields reached through a pair and `Y`**, as bytes were.
@@ -142,6 +149,10 @@ once to say whether the program fits and once to write it.
 
 What costs most now:
 
+- **A loop that may not go round has its question twice**, once before
+  it. Begun by a jump to the one at the bottom it would have it once,
+  for three cycles at the start: a layout each code generator would
+  choose, since machine IR has no jump into a loop.
 - **A walk that does not know how long its list is** counts by sixteen
   bits and works each element's address out afresh, where a pointer
   stepped from one to the next would do: a fold, a search past 256.
