@@ -92,20 +92,75 @@ enum Reading {
     Tag(Symbol),
 }
 
+/// What checking found at each site, by site: the sites a checking writes
+/// are numbered one after another, so what it finds lies in a vector from
+/// the first rather than in a table.
+#[derive(Debug)]
+struct SiteMap<T> {
+    first: u32,
+    found: Vec<Option<T>>,
+}
+
+impl<T> Default for SiteMap<T> {
+    fn default() -> Self {
+        Self {
+            first: 0,
+            found: Vec::new(),
+        }
+    }
+}
+
+impl<T> SiteMap<T> {
+    fn at(&self, site: h::SiteId) -> Option<usize> {
+        let at = usize::try_from(site.0.checked_sub(self.first)?).ok()?;
+        (at < self.found.len()).then_some(at)
+    }
+
+    fn get(&self, site: h::SiteId) -> Option<&T> {
+        self.found[self.at(site)?].as_ref()
+    }
+
+    fn insert(&mut self, site: h::SiteId, value: T) {
+        if self.found.is_empty() {
+            self.first = site.0;
+        } else if site.0 < self.first {
+            let before = usize::try_from(self.first - site.0).expect("a site fits");
+            self.found
+                .splice(0..0, std::iter::repeat_with(|| None).take(before));
+            self.first = site.0;
+        }
+        let at = usize::try_from(site.0 - self.first).expect("a site fits");
+        if at >= self.found.len() {
+            self.found.resize_with(at + 1, || None);
+        }
+        self.found[at] = Some(value);
+    }
+}
+
+impl<T> FromIterator<(h::SiteId, T)> for SiteMap<T> {
+    fn from_iter<I: IntoIterator<Item = (h::SiteId, T)>>(items: I) -> Self {
+        let mut map = Self::default();
+        for (site, value) in items {
+            map.insert(site, value);
+        }
+        map
+    }
+}
+
 // Inference's temporary facts. Finishing checking consumes these into typed HIR;
 // no downstream pass joins syntax to side tables.
 #[derive(Default)]
 struct Facts {
     values: HashMap<Symbol, InferredScheme>,
-    expressions: HashMap<h::SiteId, Ty>,
+    expressions: SiteMap<Ty>,
     clauses: HashMap<h::SiteId, (crate::typed::Signature, Vec<InferredBound>)>,
-    literals: HashMap<h::SiteId, LiteralExpr>,
+    literals: SiteMap<LiteralExpr>,
     methods: HashMap<h::SiteId, Symbol>,
     projections: HashMap<h::SiteId, Symbol>,
     widenings: HashMap<h::SiteId, Ty>,
     readings: HashMap<h::SiteId, Reading>,
     bound_sites: HashMap<h::SiteId, (Ty, Symbol)>,
-    deferred_numerals: HashMap<h::SiteId, crate::typed::Numeral>,
+    deferred_numerals: SiteMap<crate::typed::Numeral>,
     /// Each `to_str` showing a failed expectation's side whose type, or a
     /// part of it, has none: the name of the type that has none.
     unshown: HashMap<h::SiteId, String>,
