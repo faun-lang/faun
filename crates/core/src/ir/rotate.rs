@@ -25,6 +25,14 @@
 //! that stops at what it was looking for, or at the end. It leaves by
 //! answering where the question's answer does, which inside the loop
 //! written again is leaving it with that.
+//!
+//! A loop started with what its question is certain to send round is
+//! begun without asking: it is a body and a question after it, as one
+//! written to run at least once is, and nothing is written twice. A loop
+//! whose step may leave is written again only then. Its header is the
+//! longer for what the step reads, and written twice it made every
+//! program a little larger for a gain only a search of known length
+//! showed.
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
@@ -37,7 +45,44 @@ const HEADER: usize = 8;
 /// Rewrite every loop of that shape in `source`.
 #[must_use]
 pub fn rotate(source: &Program) -> Program {
-    rewrite::rebuild(source, &mut Rotate::default())
+    rewrite::rebuild(
+        source,
+        &mut Rotate {
+            known: known(source),
+            ..Rotate::default()
+        },
+    )
+}
+
+/// The least and the most each value can be: by its class, or, where it is
+/// a number known before the program runs, or one read at a class that
+/// holds all it can be, by that. A count started at nought is handed to
+/// its loop at the class the count goes round at, which says only how far
+/// it gets.
+fn known(source: &Program) -> Vec<Option<(u64, u64)>> {
+    let mut known = vec![None; source.values_count()];
+    for body in source.functions().iter().filter_map(super::Function::body) {
+        for (op, results) in source.walk_within(body) {
+            let &[result] = results else {
+                continue;
+            };
+            let own = source
+                .class(result)
+                .facts()
+                .and_then(|facts| Some((facts.low, facts.high?)));
+            known[result.index()] = match *op {
+                Op::Constant { value } => Some((value, value)),
+                Op::Convert { value } => match (known[value.index()], own) {
+                    (Some(inner), Some(outer)) if outer.0 <= inner.0 && inner.1 <= outer.1 => {
+                        Some(inner)
+                    }
+                    _ => own,
+                },
+                _ => own,
+            };
+        }
+    }
+    known
 }
 
 /// A loop's body read as a header, a question, an answer and a step.
@@ -50,6 +95,8 @@ struct Shape {
     answer: RegionId,
     step: RegionId,
     answer_first: bool,
+    /// Whether the step may leave the loop itself, by answering.
+    leaves: bool,
     /// The header's constants the step reads, written again where it
     /// begins: anything else of the header it reads would have to go round
     /// with it, which a machine with few registers to carry a loop in may
@@ -64,6 +111,8 @@ struct Rotate {
     rotating: Vec<(usize, usize, Shape)>,
     depth: usize,
     branches: usize,
+    /// What [`known`] found of the program being read.
+    known: Vec<Option<(u64, u64)>>,
 }
 
 impl Pass for Rotate {
@@ -78,15 +127,22 @@ impl Pass for Rotate {
             return false;
         };
         self.depth += 1;
-        match shape(rebuild.source(), body) {
-            Some(shape) => {
+        let found = shape(rebuild.source(), body).map(|shape| {
+            let certain =
+                self.asked(rebuild.source(), &shape, initial) == Some(!shape.answer_first);
+            (shape, certain)
+        });
+        match found {
+            // A step that may leave is written again only where nothing
+            // is written twice for it: where the loop is begun unasked.
+            Some((shape, certain)) if certain || !shape.leaves => {
                 let initial = rebuild.args(initial);
-                let fresh = self.rotated(rebuild, b, &shape, &initial, results);
+                let fresh = self.rotated(rebuild, b, &shape, (&initial, certain), results);
                 for (&was, now) in results.iter().zip(fresh) {
                     rebuild.stands_for(was, now);
                 }
             }
-            None => rebuild.copy(b, op, results, self),
+            _ => rebuild.copy(b, op, results, self),
         }
         self.depth -= 1;
         true
@@ -117,6 +173,55 @@ impl Pass for Rotate {
 }
 
 impl Rotate {
+    /// What the question of `shape` comes to for a loop started with
+    /// `initial`, where what is known of the numbers it compares says: the
+    /// least and the most each can be, a parameter's being what starts it.
+    ///
+    /// A count from nought to a length that is never nought is below it
+    /// the first time, whatever the length is; so the loop is a body and a
+    /// question after it, as one written to run at least once is.
+    fn asked(&self, source: &Program, shape: &Shape, initial: super::Range) -> Option<bool> {
+        let initial = source.values(initial);
+        let (op, _) = shape
+            .header
+            .iter()
+            .find(|(_, results)| results.contains(&shape.condition))?;
+        let Op::Compare {
+            relation,
+            left,
+            right,
+        } = *op
+        else {
+            return None;
+        };
+        let bounds = |value: ValueId| -> Option<(u64, u64)> {
+            let value = match shape.params.iter().position(|&param| param == value) {
+                Some(at) => *initial.get(at)?,
+                None => value,
+            };
+            match shape
+                .header
+                .iter()
+                .find(|(_, results)| results.contains(&value))
+            {
+                Some((Op::Constant { value }, _)) => Some((*value, *value)),
+                Some(_) => None,
+                None => self.known[value.index()].or_else(|| {
+                    let facts = source.class(value).facts()?;
+                    Some((facts.low, facts.high?))
+                }),
+            }
+        };
+        let ((least, most), (low, high)) = (bounds(left)?, bounds(right)?);
+        match relation {
+            super::Relation::Less if most < low => Some(true),
+            super::Relation::Less if least >= high => Some(false),
+            super::Relation::Equal if most < low || high < least => Some(false),
+            super::Relation::Equal if least == most && low == high && least == low => Some(true),
+            _ => None,
+        }
+    }
+
     /// Where the step goes round with `next`: the header and question
     /// again, then the answer, leaving, or going round.
     fn bottom(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, shape: &Shape, next: &[ValueId]) {
@@ -165,10 +270,17 @@ impl Rotate {
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
         shape: &Shape,
-        initial: &[ValueId],
+        (initial, certain): (&[ValueId], bool),
         results: &[ValueId],
     ) -> Vec<ValueId> {
         let initial = at_classes(rebuild.source(), b, initial, &shape.params);
+        // Started with what the question is certain to send round, the
+        // loop is begun without asking: there is nothing to guard against,
+        // and nothing to answer before the first time round.
+        if certain {
+            let classes = rebuild.classes(results);
+            return self.going_round(rebuild, b, shape, (&initial, &classes));
+        }
         for (&param, &now) in shape.params.iter().zip(&initial) {
             rebuild.stands_for(param, now);
         }
@@ -287,6 +399,10 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
         answer,
         step,
         answer_first,
+        leaves: source
+            .region(step)
+            .terminator
+            .is_some_and(|exit| exit.exit == Exit::Yield),
         constants,
     })
 }
