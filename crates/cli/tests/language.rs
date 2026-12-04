@@ -73,6 +73,18 @@ const RUNNING: &[(&str, &str, u32)] = &[
         232,
     ),
     (
+        "a numeral at a signature's variable is what the type handed answers, as one inferred is",
+        "bumped : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e)
+         bumped(x) -> x + 3
+         
+         lowered : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e), a.neg : a -> a
+         lowered(x) -> x + -3
+         
+         main! : Host -> []
+         main!(host) -> host.exit!(bumped(U8.wrap(4)) + U8.wrap(bumped(10) + lowered(-1).abs()))",
+        24,
+    ),
+    (
         "a record holding itself through another record is held whole there",
         "import std.host {Host, File}
          
