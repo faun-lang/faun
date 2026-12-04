@@ -412,7 +412,7 @@ fn prepare_counting<T: Target + ?Sized>(
     // as the target carries.
     let program = &crate::ir::merge_ifs(program, target.budget().transfers());
     let compared = crate::ir::lower_word_comparisons(program, target.word());
-    let prepared = crate::ir::legalize(
+    let mut prepared = crate::ir::legalize(
         compared.as_ref().unwrap_or(program),
         crate::ir::natural::Config {
             word_bits: target.word(),
@@ -437,6 +437,11 @@ fn prepare_counting<T: Target + ?Sized>(
             size_classes: speed && target.word() != 16,
         },
     )?;
+    // From here the program is this target's, whether or not it holds
+    // anything laid out by its word: saying so is what lets a word known
+    // before the program runs be worked with as the number it is.
+    let word_bits = target.word();
+    prepared.bind_layout(Layout { word_bits })?;
     // The natural runtime multiplies digits a word by a word into two,
     // which a target without such an instruction has written in halves.
     let prepared = if target.multiplies_wide() {

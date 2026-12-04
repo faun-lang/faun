@@ -485,6 +485,9 @@ pub(crate) struct Assembler {
     /// it lives, which sets them as loading it would: kept for the run of
     /// instructions after the step that leave both them and the byte be.
     stepped: Option<u8>,
+    /// Bytes said dead as of the next branch: what the comparison before
+    /// it is the last to read.
+    dying: Vec<u8>,
 }
 
 impl Assembler {
@@ -591,7 +594,15 @@ impl Assembler {
         self.unreached = false;
         self.stored = [0; 4];
         self.stepped = None;
+        self.dying.clear();
         self.code.bind(label);
+    }
+
+    /// Say that nothing reads this byte once the branch about to be
+    /// written is: see [`Self::dead`]. Forgotten where anything lands or
+    /// jumps first.
+    pub(crate) fn dies_at_branch(&mut self, at: u8) {
+        self.dying.push(at);
     }
 
     /// Whether a store to this byte is still unread.
@@ -1512,6 +1523,9 @@ impl Assembler {
     /// written where it is never taken, and ends what runs on where it
     /// always is.
     pub(crate) fn branch(&mut self, cc: Cc, label: Label) {
+        while let Some(at) = self.dying.pop() {
+            self.dead(at);
+        }
         match self.state.decides(cc) {
             Some(false) => {}
             Some(true) => {
@@ -1544,6 +1558,7 @@ impl Assembler {
         self.unreached |= mnemonic == Mnemonic::Jmp;
         self.stored = [0; 4];
         self.stepped = None;
+        self.dying.clear();
         self.code.push(Inst::Absolute { mnemonic, to });
     }
 }

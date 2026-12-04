@@ -88,7 +88,7 @@ impl Program {
         Ok(())
     }
 
-    pub(super) fn bind_layout(&mut self, layout: super::Layout) -> Result<(), String> {
+    pub(crate) fn bind_layout(&mut self, layout: super::Layout) -> Result<(), String> {
         self.check_layout(layout)?;
         self.layout = Some(layout);
         Ok(())
