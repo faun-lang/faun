@@ -44,8 +44,8 @@ nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored a
 
 ### Measured, in Mesen
 
-Brick breaker, `crates/frontend/examples/nes/bricks`: 13,915 bytes of the
-cartridge's 32,762, and 1,742 cycles of work a frame, 3,100 at most, of the
+Brick breaker, `crates/frontend/examples/nes/bricks`: 12,306 bytes of the
+cartridge's 32,762, and 1,741 cycles of work a frame, 2,959 at most, of the
 29,780 a frame has. No frame is late. Its rules alone, under sim65, take
 706 cycles a frame.
 
@@ -68,18 +68,51 @@ late, and two changes to the compiler took it from there:
 What to aim for is a breakout written by hand in assembly,
 [NES-Breakout](https://github.com/rsandor/NES-Breakout): 2,289 bytes of
 program and 742 cycles a frame, with a title, a score, lives, a pause and
-bricks drawn as background. Brick breaker is six times its size and a
+bricks drawn as background. Brick breaker is five times its size and a
 little over twice its time, with none of those yet.
 
-What costs most now, measured under sim65:
+### Beside NESFab
 
+[NESFab](https://pubby.games/nesfab.html) is a language made for the NES,
+and three kernels written in both are in
+`crates/frontend/examples/nes/kernels`, with how they are measured. A byte
+counted and summed takes 1.70 times NESFab's cycles, 256 bytes filled and
+summed 1.92, and sixteen records moved 6.86; they began at 2.42, 6.86 and
+11.67. What brought them down, in the order it was done:
+
+- **A loop's next values in their parameters' places**, through the
+  conversions Barb's ranges put between a sum and the `continue` carrying
+  it, and worked out as late as what reads them allows.
+- **What a loop reads out of the frame kept in a pair** while it runs: a
+  value a call outlives lives in the frame, twenty cycles a read.
+- **A byte times a known number** doubled and added in the accumulator.
+- **A conversion that changes nothing a place holds** living where what
+  it converts lives, wherever that is, and an address in a pair read
+  through that pair.
+- **A count never past 255 read as a byte**, and a list's elements
+  reached through a pair and `Y`: what an address is of that the loop
+  does not change is added up once, and `Y` is the element.
+
+Across the suite the 6502 runs 10% fewer cycles for them and its images
+are 8% smaller. Brick breaker's cartridge is 12,306 bytes for them, and
+its frame the 1,741 cycles it was: its time is in a frame's worth of
+straight code, which no loop's bettering reaches.
+
+What costs most now:
+
+- **Sixteen records moved** take 620 cycles each to NESFab's 90. Each
+  thing's four fields are taken apart into values that cross two
+  branches, each branch handing four on, and are put back together to be
+  written.
 - **A small list built each turn** costs 5,300 cycles, nearly all of it
-  the heap's: three sprites moved by `map` and laid out as a list take
-  43,700 cycles, more than a frame.
+  the heap's.
 - **A call past four arguments or one answer** still packs the rest into
-  a cell, as an edge did.
-- **Every cartridge carries the heap and the counting**, some 10 KiB,
-  whatever it allocates.
+  a cell.
+- **Every cartridge that builds a list carries the heap and the
+  counting**, some 9 KiB. NESFab has neither: every variable has an
+  address of its own, and nothing calls itself.
+- **Compiling for the 6502 takes 5% longer**: the order a region is
+  emitted in is asked for more often than it is kept.
 
 ## Potential optimizations
 

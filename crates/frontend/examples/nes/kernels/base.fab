@@ -1,0 +1,6 @@
+// Nothing but the seed read and the marker: what every kernel's time includes.
+mode main()
+    U seed = {$4016}() & 1
+    {$4444}(seed)
+    while true
+        nmi
