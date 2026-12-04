@@ -628,7 +628,7 @@ fn reduced_program(held: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> Progr
     p.set_entry(main);
     let mut program = library.program;
     validate(&program).unwrap();
-    optimize(&mut program);
+    schedule(&mut program);
     program
 }
 

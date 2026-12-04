@@ -4,7 +4,7 @@ use super::evaluate::{CannotFold, Evaluator};
 use super::normalize::fold_with_limits;
 use super::{
     Body, ConstantView, Expr, ExprId, FnId, FoldLimits, InlineLimits, Program, TypeId, Value,
-    arithmetic, decode, fold, normalize_with_limits, optimize, validate,
+    arithmetic, decode, fold, normalize_with_limits, schedule, validate,
 };
 
 /// `Nat`, `Bool` and their arithmetic, as a source library writes them. A
@@ -60,7 +60,7 @@ fn schedules() -> Vec<(&'static str, Stages)> {
         ("simplifying", super::normalize::simplify),
         ("unread parameters", super::unread::unread),
         ("cleanup", super::cleanup::cleanup),
-        ("everything", optimize),
+        ("everything", schedule),
     ]
 }
 
@@ -199,7 +199,7 @@ fn algebraic_arithmetic_collects_constants_in_safe_directions() {
         entered.set_entry(probe.1);
         validate(&entered).unwrap();
         let mut optimized = entered.clone();
-        optimize(&mut optimized);
+        schedule(&mut optimized);
         validate(&optimized).unwrap();
         assert_normalized_arithmetic(&entered, &optimized, ty, probe);
     }
@@ -423,7 +423,7 @@ fn normalization_and_cleanup_keep_effects_on_their_original_paths() {
     let test = program.declare("test", &[ty], ty);
     program.define(test, |b, args| b.call(helper, args));
     program.set_entry(test);
-    optimize(&mut program);
+    schedule(&mut program);
     for (n, effect) in [(0, "zero_effect"), (1, "successor_effect")] {
         let mut trace = vec![];
         run(

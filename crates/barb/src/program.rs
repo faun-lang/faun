@@ -214,16 +214,17 @@ impl Program {
     }
 
     /// What every term, parameter, result and field can hold, as the
-    /// program alone says.
+    /// program alone says: nothing known of anything from outside it.
+    #[cfg(test)]
     #[must_use]
-    pub fn analyze(&self) -> Facts {
+    pub(crate) fn analyze(&self) -> Facts {
         self.assuming(&super::Assumed::default())
     }
 
     /// What analysis finds when values from outside the program are what
-    /// `assumed` says. The tier that knows a target asks this.
+    /// `assumed` says.
     #[must_use]
-    pub fn assuming(&self, assumed: &super::Assumed) -> Facts {
+    pub(crate) fn assuming(&self, assumed: &super::Assumed) -> Facts {
         super::facts::analyze(self, self.recognition().into_owned(), assumed)
     }
 
@@ -232,34 +233,28 @@ impl Program {
     /// counted walk, a copy with each such walk split from one handed only
     /// numbers that small. Whether that trade is worth it, and how small,
     /// is the target's to say; the rewrite is Barb's.
-    #[must_use]
-    pub fn for_target(
-        &self,
+    pub(crate) fn for_target(
+        self,
         assumed: &super::Assumed,
         counted: Option<super::Counted>,
-    ) -> (Cow<'_, Self>, Facts) {
-        let fronted = counted
-            .filter(|counted| counted.fronts)
-            .and_then(|_| super::fronts::fronts(self));
-        let split = counted.and_then(
-            |super::Counted {
-                 most,
-                 lists,
-                 longest,
-                 ..
-             }| {
-                super::split::counted(fronted.as_ref().unwrap_or(self), most, lists, longest)
-            },
-        );
-        let program = match (split, fronted) {
-            (Some(program), _) | (None, Some(program)) => Cow::Owned(program),
-            (None, None) => Cow::Borrowed(self),
-        };
+    ) -> (Self, Facts) {
+        let mut program = self;
+        if let Some(counted) = counted {
+            if counted.fronts
+                && let Some(fronted) = super::fronts::fronts(&program)
+            {
+                program = fronted;
+            }
+            if let Some(split) =
+                super::split::counted(&program, counted.most, counted.lists, counted.longest)
+            {
+                program = split;
+            }
+        }
         // Each family of lists of numbers is then a type of its own, held
         // as its own elements say: see `instances`.
         if let Some(split) = super::instances::split(&program, assumed) {
-            let facts = split.assuming(assumed);
-            return (Cow::Owned(split), facts);
+            program = split;
         }
         let facts = program.assuming(assumed);
         (program, facts)
@@ -337,7 +332,7 @@ impl Program {
     ///
     /// # Panics
     ///
-    /// If no entry was set, which [`super::validate`] refuses.
+    /// If no entry was set, which [`super::optimize`] refuses.
     #[must_use]
     pub const fn entry(&self) -> FnId {
         self.entry

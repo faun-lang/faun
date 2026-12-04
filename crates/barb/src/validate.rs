@@ -71,7 +71,7 @@ impl From<Refusal> for String {
 /// # Panics
 ///
 /// If the program outgrew the four billion names or arguments it may have.
-pub fn validate(program: &Program) -> Result<(), Refusal> {
+pub(crate) fn validate(program: &Program) -> Result<(), Refusal> {
     if program.entry.is_none() {
         return Err(Refusal::of_program(
             "a program needs an entry: the function a target enters".to_owned(),
