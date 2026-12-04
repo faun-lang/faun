@@ -1,0 +1,42 @@
+# The time now in a few zones of the bundled database, each named in the
+# program, so the program holds those zones alone and reads no file:
+#
+#     faun run examples/zones.fn
+
+package {
+  uses: {
+    datetime: "../src/datetime"
+  }
+}
+
+import datetime {Zoned, TimeZone, america_toronto, asia_kolkata, australia_lord_howe, europe_london, bundled_zone}
+import std.host {Host}
+
+main! : Host -> []
+main!(host) -> (
+  now = host.wall_clock.now!()
+  lines = [america_toronto, asia_kolkata, australia_lord_howe, europe_london].map(|zone| shown(now, zone)).join("\n")
+  told = host.println!(lines)
+  host.exit!(0)
+)
+
+# `now` read in `zone`, as RFC 9557 writes it.
+shown : (Timestamp, TimeZone) -> Str
+shown(now, zone) -> Zoned.new(now, zone).map_ok(|zoned| zoned.to_str()).ok_or("out of range")
+
+# 2025-12-02T15:04:05Z, and the 2025-07-01 noon UTC, in summer up north.
+winter : Timestamp
+winter = Timestamp.of_unix_secs(1764687845)
+
+summer : Timestamp
+summer = Timestamp.of_unix_secs(1751371200)
+
+expect shown(winter, america_toronto) == "2025-12-02T10:04:05-05:00[America/Toronto]"
+expect shown(summer, america_toronto) == "2025-07-01T08:00:00-04:00[America/Toronto]"
+expect shown(winter, asia_kolkata) == "2025-12-02T20:34:05+05:30[Asia/Kolkata]"
+expect shown(winter, australia_lord_howe) == "2025-12-03T02:04:05+11:00[Australia/Lord_Howe]"
+expect shown(summer, europe_london) == "2025-07-01T13:00:00+01:00[Europe/London]"
+# An alias holds its zone's rules under its own name, and a zone is found
+# by its name too.
+expect bundled_zone("America/Montreal").map_ok(|zone| shown(winter, zone)) == Ok("2025-12-02T10:04:05-05:00[America/Montreal]")
+expect bundled_zone("Nowhere/Else").is_err()
