@@ -1,0 +1,7 @@
+error: a numeral cannot be a `Money`
+  --> a_numeral_in_a_signed_definition_is_refused_at_a_type_taking_none.fn:15:18
+   |
+15 | bumped(x) -> x + 3
+   |                  ^
+   |
+   = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`
