@@ -720,6 +720,39 @@ impl Lexer<'_> {
     }
 }
 
+/// The comments in `source`, each from its `#` to the end of its line.
+///
+/// A comment is space to the parser, so none is a token; each stands in a
+/// gap between two of `tokens`, which [`lex`] made of `source`, where only
+/// space and comments do.
+///
+/// # Panics
+///
+/// Panics where `tokens` were not made of `source`.
+pub fn comments<'a>(source: &'a str, tokens: &'a [Token]) -> impl Iterator<Item = Span> + 'a {
+    let ends = std::iter::once(0).chain(tokens.iter().map(|token| token.end));
+    let gaps = ends.zip(tokens.iter().map(|token| token.start));
+    gaps.flat_map(move |(from, to)| {
+        let gap = Span {
+            start: from,
+            end: to,
+        }
+        .text(source);
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            let hash = at + gap[at..].find('#')?;
+            let end = gap[hash..]
+                .find(['\n', '\r'])
+                .map_or(gap.len(), |length| hash + length);
+            at = end;
+            Some(Span::new(
+                usize::try_from(from).expect("u32 fits usize") + hash,
+                usize::try_from(from).expect("u32 fits usize") + end,
+            ))
+        })
+    })
+}
+
 /// A byte offset in a source, which [`lex`] has checked is smaller than
 /// 4 GiB before lexing it.
 #[expect(
