@@ -135,7 +135,9 @@ impl Ty {
     #[must_use]
     pub fn record(fields: Vec<(Symbol, Self)>, tail: Option<Self>) -> Self {
         let mut fields = fields.into_boxed_slice();
-        fields.sort_by_key(|(name, _)| *name);
+        if !fields.is_sorted_by_key(|(name, _)| *name) {
+            fields.sort_by_key(|(name, _)| *name);
+        }
         Self::make(Kind::Record(fields, tail))
     }
 
