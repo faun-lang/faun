@@ -14,11 +14,10 @@ use super::{Assumed, Bounds, Holds};
 /// machine, as Barb reads them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
-    /// How many bits a machine word holds, where the target says. Where it
-    /// says, a counted walk is split from a copy handed numbers half a word
-    /// wide, and a list of numbers wider than a word is held as one of
-    /// naturals is.
-    pub word: Option<u16>,
+    /// How many bits a machine word holds. A counted walk is split from a
+    /// copy handed numbers half a word wide, and a list of numbers wider
+    /// than a word is held as one of naturals is.
+    pub word: u16,
     /// The most elements any list can hold: no list is longer than memory
     /// allows, so every length and every index into one is no more.
     pub longest: u64,
@@ -44,7 +43,7 @@ impl Target {
                 low: 0,
                 high: Some(most),
             }),
-            word: self.word,
+            word: Some(self.word),
         }
     }
 
@@ -52,9 +51,8 @@ impl Target {
     /// worked out of one still fits a word with room to spare: sixteen bits
     /// above the longest list's length.
     pub(crate) fn handed_length(&self) -> Option<u64> {
-        let word = self.word?;
         let bits = u16::try_from(u64::BITS - self.longest.leading_zeros()).ok()?;
-        (bits + 16 <= word).then_some(self.longest)
+        (bits + 16 <= self.word).then_some(self.longest)
     }
 
     /// What the target trades work for time on: a counted walk handed
@@ -63,14 +61,13 @@ impl Target {
     /// too, and a front a counted walk builds is written over what follows
     /// it, only where a word is at least 32 bits: a 16-bit target cannot
     /// spare the room.
-    pub(crate) fn counted(&self) -> Option<Counted> {
-        let word = self.word?;
-        let half = (1u64 << (word / 2)) - 1;
-        Some(Counted {
+    pub(crate) fn counted(&self) -> Counted {
+        let half = (1u64 << (self.word / 2)) - 1;
+        Counted {
             most: self.longest.min(half),
-            lists: word >= 32,
+            lists: self.word >= 32,
             longest: Some(self.longest),
-            fronts: word >= 32,
-        })
+            fronts: self.word >= 32,
+        }
     }
 }

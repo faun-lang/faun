@@ -280,12 +280,14 @@ fn held_bounds(class: Class) -> barb::Bounds {
 /// A source program naming anything outside the set it was read with is not a
 /// program any target can be handed, and one naming something in it that
 /// its own target does not answer for is refused by the target.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Routines {
     contracts: Vec<Routine>,
     startup: Vec<Startup>,
-    /// How many bits a host word is, once a target has said.
-    word: Option<u16>,
+    /// How many bits a host word is: 64 until a target says otherwise. A
+    /// routine answering a word answers [`Class::Word`] until then, and a
+    /// number that wide once a target has said.
+    word: u16,
     /// How many bits of address a program's memory lies below, once a
     /// target has said: see [`Self::with_address`].
     address: Option<u16>,
@@ -295,6 +297,25 @@ pub struct Routines {
     /// Which counts of a word's bits its machine answers with instructions
     /// of its own: see [`Self::with_counts`].
     counts: barb::Counts,
+}
+
+/// How many bits a word holds where nothing says otherwise: every machine
+/// the compiler targets says, and a table built without one, as a test's
+/// is, is a 64-bit machine's.
+const DEFAULT_WORD: u16 = 64;
+
+impl Default for Routines {
+    /// No routines, on a machine of 64-bit words.
+    fn default() -> Self {
+        Self {
+            contracts: Vec::new(),
+            startup: Vec::new(),
+            word: DEFAULT_WORD,
+            address: None,
+            floats: false,
+            counts: barb::Counts::NONE,
+        }
+    }
 }
 
 impl Routines {
@@ -568,7 +589,7 @@ impl Routines {
         Self {
             contracts,
             startup,
-            word: None,
+            word: DEFAULT_WORD,
             address: None,
             floats: false,
             counts: barb::Counts::NONE,
@@ -589,13 +610,13 @@ impl Routines {
                 value.class = Class::fixed(bits);
             }
         }
-        self.word = Some(bits);
+        self.word = bits;
         self
     }
 
-    /// How many bits a host word is, once a target has said.
+    /// How many bits a host word is.
     #[must_use]
-    pub const fn word(&self) -> Option<u16> {
+    pub const fn word(&self) -> u16 {
         self.word
     }
 
@@ -648,7 +669,7 @@ impl Routines {
     /// above any count.
     #[must_use]
     pub fn word_bounds(&self) -> barb::Bounds {
-        held_bounds(self.word.map_or(Class::Word, Class::fixed))
+        held_bounds(Class::fixed(self.word))
     }
 
     /// What a sequence's length can be. A sequence is held in memory, and
@@ -661,7 +682,7 @@ impl Routines {
     /// eight, a count of bits, still fits a word.
     #[must_use]
     pub fn length(&self) -> barb::Bounds {
-        let word = held_bounds(self.word.map_or(Class::Word, Class::fixed));
+        let word = held_bounds(Class::fixed(self.word));
         let memory = self
             .address
             .filter(|&bits| bits < 64)

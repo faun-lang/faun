@@ -268,7 +268,7 @@ fn entry_parameters(
 /// The routine making the arguments a list of strings, which does nothing
 /// else, so a call of it nothing reads goes.
 fn making_arguments(machine: &mut Program, routines: &Routines, bytes: Class) -> FunctionId {
-    let word = u64::from(routines.word().unwrap_or(64) / 8);
+    let word = u64::from(routines.word() / 8);
     let made = machine.declare(
         MAKE_ARGUMENTS,
         &[Class::Word, Class::Address],
@@ -643,7 +643,7 @@ fn declare<'a>(
             continue;
         }
         if let Some(count) = facts.bit_count(id) {
-            let word = routines.word().unwrap_or(64);
+            let word = routines.word();
             callees.push(Callee::Count(
                 count,
                 word,
@@ -756,7 +756,7 @@ fn declare<'a>(
 /// worked out a word at a time, which costs more than a natural's arithmetic
 /// on the small numbers it mostly is; there a length is handed on as it is.
 fn handed_length(routines: &Routines) -> Option<u64> {
-    let word = routines.word()?;
+    let word = routines.word();
     let most = routines.length().high?;
     let bits = u16::try_from(u64::BITS - most.leading_zeros()).ok()?;
     (bits + 16 <= word).then_some(most)
