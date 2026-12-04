@@ -11,6 +11,7 @@
 //! A line that cannot be read is an error, and reading goes on from the next
 //! line, so one file's errors are all found at once.
 
+use super::ast::Item;
 use super::ast::{
     Align, Arm, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export, ExportsDecl,
     Exposure, Expr, ExprId, ExprKind, Field, HeaderDecl, HeaderField, HeaderKind, HeaderValue,
@@ -19,7 +20,7 @@ use super::ast::{
 };
 use super::diagnostic::{Advice, Advised};
 use super::lex::{Kind, Token};
-use super::lines::{self, Line, Statement, Typed};
+use super::lines::{self, Grouping, Line, Statement, Typed};
 
 /// Why a line could not be read, or could not be made an item: held apart,
 /// so that what reads a line, which answers one of these where it fails,
@@ -70,13 +71,11 @@ impl Advised for SyntaxError {
 
 type Parsed<T> = Result<T, SyntaxError>;
 
-/// The lines of the file `tokens` lex, and the error of each line that
-/// could not be read.
 /// How many syntax errors a file is read for: the rest of it is passed over
 /// once there are this many.
 pub(crate) const ERRORS_SHOWN: usize = 20;
 
-pub(crate) fn file(tokens: &[Token], source: &str) -> (Vec<Line>, Tree, Vec<SyntaxError>) {
+pub(crate) fn file(tokens: &[Token], source: &str) -> File {
     let mut parser = Parser {
         tokens,
         source,
@@ -87,8 +86,31 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> (Vec<Line>, Tree, Vec<Synt
         tree: Tree::default(),
         stacks: Stacks::default(),
     };
-    let lines = parser.lines(false);
-    (lines, parser.tree, parser.errors)
+    // Each line is made an item as it is read, until one cannot be: no
+    // file's worth of lines is kept. Where a line cannot be read, what
+    // the lines make is not asked.
+    let mut grouping = Grouping::new(source, None);
+    let mut grouped = Ok(());
+    parser.lines(false, |parser, line| {
+        if grouped.is_ok() && parser.errors.is_empty() {
+            grouped = grouping.line(&mut parser.tree, line);
+        }
+    });
+    File {
+        items: grouped.map(|()| grouping.items()),
+        tree: parser.tree,
+        errors: parser.errors,
+    }
+}
+
+/// What a file's tokens are read as: its items, or why its lines make
+/// none; the expressions and patterns they hold; and the error of each
+/// line that could not be read, which, where there are any, are what is
+/// said.
+pub(crate) struct File {
+    pub(crate) items: Result<Vec<Item>, SyntaxError>,
+    pub(crate) tree: Tree,
+    pub(crate) errors: Vec<SyntaxError>,
 }
 
 struct Parser<'a> {
@@ -455,12 +477,11 @@ impl Parser<'_> {
 
     /// Lines up to the end of the file, or of a method block, each read or
     /// its error kept and the rest of it passed over.
-    fn lines(&mut self, block: bool) -> Vec<Line> {
-        let mut lines = Vec::new();
+    fn lines(&mut self, block: bool, mut each: impl FnMut(&mut Self, Line)) {
         loop {
             match self.peek() {
-                Kind::Eof => return lines,
-                Kind::RParen if block => return lines,
+                Kind::Eof => return,
+                Kind::RParen if block => return,
                 Kind::Newline => {
                     self.bump();
                     continue;
@@ -473,7 +494,7 @@ impl Parser<'_> {
                 .line()
                 .and_then(|line| self.line_end(block).map(|()| line))
             {
-                Ok(line) => lines.push(line),
+                Ok(line) => each(self, line),
                 Err(error) => {
                     self.errors.push(error);
                     // Past so many, what is read is no longer what was
@@ -481,7 +502,7 @@ impl Parser<'_> {
                     // before it: the rest goes unread.
                     if self.errors.len() >= ERRORS_SHOWN {
                         self.seek(self.tokens.len() - 1);
-                        return lines;
+                        return;
                     }
                     // The whole line is passed over, from its start, so
                     // the rest of a block the error is in is passed too.
@@ -901,7 +922,8 @@ impl Parser<'_> {
         let methods = match self.peek() {
             Kind::DotParen => {
                 self.bump();
-                let lines = self.lines(true);
+                let mut lines = Vec::new();
+                self.lines(true, |_, line| lines.push(line));
                 let close = self.expect(Kind::RParen, "`)`")?;
                 Some((lines, close.span()))
             }
