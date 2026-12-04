@@ -140,7 +140,7 @@ An `Offset` is seconds east of UTC, within 25:59:59 either way:
 
 ### The bundled database
 
-Every zone of the IANA database, release 2025b, is a value of the library:
+Every zone of the IANA database, release 2026f, is a value of the library:
 `america_toronto`, `asia_kolkata`, `etc_gmt_plus_5` (the zone `Etc/GMT+5`),
 598 in all, an alias such as `america_montreal` holding its zone's rules
 under its own name. A program imports the zones it names, and holds those
