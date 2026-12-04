@@ -5,7 +5,7 @@
 //! infer authority or providers from coincidental spellings elsewhere.
 
 use crate::ast::Span;
-use crate::check::InferredType;
+use crate::check::Ty;
 use crate::context::Context;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
@@ -138,7 +138,7 @@ pub(crate) fn check_application_abi(
         let message = "the application ABI requires `Host` to wrap a record of startup values";
         return Err(refused(message.to_owned()));
     }
-    let named = |name| InferredType::Named(name, Vec::new());
+    let named = |name| Ty::named(name, Vec::new());
     let required = [
         (
             main.symbol,
@@ -165,11 +165,8 @@ pub(crate) fn check_application_abi(
 }
 
 /// An effect taking `parameters` and answering nothing, `[]`.
-fn effect(parameters: Vec<InferredType>) -> InferredType {
-    InferredType::Function(
-        parameters,
-        Box::new(InferredType::Variants(Vec::new(), None)),
-    )
+fn effect(parameters: Vec<Ty>) -> Ty {
+    Ty::function(parameters, Ty::variants(Vec::new(), None))
 }
 
 /// An application's entry point: the `main!` its entry module defines.

@@ -33,7 +33,7 @@ use num_bigint::BigUint;
 
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
-use crate::check::{InferredType, failure};
+use crate::check::{Ty, View, failure};
 use crate::context::Context;
 use crate::diagnostic::Advised;
 use crate::diagnostic::{Diagnostic, Refusal};
@@ -42,7 +42,7 @@ use crate::typed as t;
 use crate::{Symbol, Symbols};
 
 /// A column's type, where checking knew one.
-type Column = Option<InferredType>;
+type Column = Option<Ty>;
 
 /// How many missing cases are looked for: enough to count those a
 /// diagnostic leaves unnamed, few enough to stay cheap however many there
@@ -72,7 +72,7 @@ fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), Refusa
             .signature
             .parameters
             .iter()
-            .cloned()
+            .copied()
             .map(Some)
             .collect();
         let rows: Vec<Vec<t::Pattern>> = clauses
@@ -103,7 +103,7 @@ fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), Refusa
                 .collect();
             let ends = from_the_end(&rows, 1);
             let rows = rows.iter().map(|row| checker.row(row, &ends)).collect();
-            let column = [Some(value.ty.clone())];
+            let column = [Some(value.ty)];
             let missing = checker.missing(rows, &column, ENUMERATED);
             if !missing.is_empty() {
                 return Err(checker.uncovered_match(function.module, value, arms, &missing, &ends));
@@ -362,12 +362,16 @@ impl<'a> Coverage<'a> {
     /// The types of `constructor`'s fields in a column of type `owner`.
     fn field_types(&self, owner: &Column, constructor: Symbol, arity: usize) -> Vec<Column> {
         let found = owner.as_ref().and_then(|owner| {
-            let InferredType::Named(name, arguments) = owner else {
+            let View::Named(name, arguments) = owner.view() else {
                 return None;
             };
-            let (parameters, fields) = self.declarations.get(name)?;
+            let (parameters, fields) = self.declarations.get(&name)?;
             let fields = fields.get(&constructor)?;
-            let bound: HashMap<_, _> = parameters.iter().copied().zip(arguments).collect();
+            let bound: HashMap<_, _> = parameters
+                .iter()
+                .copied()
+                .zip(arguments.iter().copied())
+                .collect();
             Some(fields.iter().map(|field| written(field, &bound)).collect())
         });
         found.unwrap_or_else(|| vec![None; arity])
@@ -526,7 +530,7 @@ impl<'a> Coverage<'a> {
         columns: &[Column],
         budget: usize,
     ) -> Vec<Vec<Pattern>> {
-        let Some(InferredType::Variants(tags, tail)) = &columns[0] else {
+        let Some(View::Variants(tags, tail)) = columns[0].map(Ty::view) else {
             // A row checking did not settle: nothing to enumerate.
             return Vec::new();
         };
@@ -552,8 +556,8 @@ impl<'a> Coverage<'a> {
                     Some(fields)
                 })
                 .collect();
-            let mut nested: Vec<Column> = field_types.iter().cloned().map(Some).collect();
-            nested.extend(columns[1..].iter().cloned());
+            let mut nested: Vec<Column> = field_types.iter().copied().map(Some).collect();
+            nested.extend(columns[1..].iter().copied());
             let left = budget - found.len();
             found.extend(
                 self.missing_under(specialized, &nested, arity, left, |fields| {
@@ -577,11 +581,9 @@ impl<'a> Coverage<'a> {
         budget: usize,
     ) -> Vec<Vec<Pattern>> {
         let (names, field_types): (Vec<Symbol>, Vec<Column>) =
-            if let Some(InferredType::Record(fields, _)) = &columns[0] {
-                let mut fields: Vec<_> = fields
-                    .iter()
-                    .map(|(name, ty)| (*name, Some(ty.clone())))
-                    .collect();
+            if let Some(View::Record(fields, _)) = columns[0].map(Ty::view) {
+                let mut fields: Vec<_> =
+                    fields.iter().map(|(name, ty)| (*name, Some(*ty))).collect();
                 self.symbols.sort_named(&mut fields);
                 fields.into_iter().unzip()
             } else {
@@ -620,7 +622,7 @@ impl<'a> Coverage<'a> {
             })
             .collect();
         let mut nested = field_types;
-        nested.extend(columns[1..].iter().cloned());
+        nested.extend(columns[1..].iter().copied());
         self.missing_under(rows, &nested, arity, budget, |fields| {
             Pattern::Record(names.iter().copied().zip(fields).collect())
         })
@@ -646,13 +648,13 @@ impl<'a> Coverage<'a> {
                 members
             })
             .collect();
-        let mut nested: Vec<Column> = match &columns[0] {
-            Some(InferredType::Tuple(members)) if members.len() == arity => {
-                members.iter().cloned().map(Some).collect()
+        let mut nested: Vec<Column> = match columns[0].map(Ty::view) {
+            Some(View::Tuple(members)) if members.len() == arity => {
+                members.iter().copied().map(Some).collect()
             }
             _ => vec![None; arity],
         };
-        nested.extend(columns[1..].iter().cloned());
+        nested.extend(columns[1..].iter().copied());
         self.missing_under(rows, &nested, arity, budget, Pattern::Tuple)
     }
 
@@ -678,7 +680,7 @@ impl<'a> Coverage<'a> {
                 })
                 .collect();
             let mut nested = self.field_types(&columns[0], constructor, arity);
-            nested.extend(columns[1..].iter().cloned());
+            nested.extend(columns[1..].iter().copied());
             let left = budget - found.len();
             found.extend(
                 self.missing_under(specialized, &nested, arity, left, |fields| {
@@ -892,7 +894,7 @@ impl Coverage<'_> {
         let parameters = first.patterns.len();
         let columns = &first.signature.parameters;
         let headline = match columns.as_slice() {
-            [only] => self.every(only),
+            [only] => self.every(*only),
             _ => "every case".to_owned(),
         };
         let message = format!("`{spelled}` does not handle {headline}");
@@ -936,7 +938,7 @@ impl Coverage<'_> {
         missing: &[Vec<Pattern>],
         ends: &[bool],
     ) -> Refusal {
-        let message = format!("this `is` does not handle {}", self.every(&value.ty));
+        let message = format!("this `is` does not handle {}", self.every(value.ty));
         let cases = self.cases(missing, ends, 1);
         let mut refusal = failure(module, value.span, message).label(cases.label("arm"));
         if matches!(cases, Missing::Several(..))
@@ -953,25 +955,23 @@ impl Coverage<'_> {
 
     /// What a headline says the patterns do not handle every one of, by the
     /// type they take apart.
-    fn every(&self, ty: &InferredType) -> String {
-        match ty {
-            InferredType::Named(name, _) if *name == self.prelude.list => "every list".to_owned(),
-            InferredType::Named(name, _)
-                if *name == self.prelude.nat || *name == self.prelude.int =>
-            {
+    fn every(&self, ty: Ty) -> String {
+        match ty.view() {
+            View::Named(name, _) if name == self.prelude.list => "every list".to_owned(),
+            View::Named(name, _) if name == self.prelude.nat || name == self.prelude.int => {
                 "every number".to_owned()
             }
-            InferredType::Named(name, _) if *name == self.prelude.str_ => "every string".to_owned(),
-            InferredType::Named(name, _)
-                if self.declarations.contains_key(name)
+            View::Named(name, _) if name == self.prelude.str_ => "every string".to_owned(),
+            View::Named(name, _)
+                if self.declarations.contains_key(&name)
                     && self
                         .constructors
-                        .get(name)
+                        .get(&name)
                         .is_some_and(|held| held.len() > 1) =>
             {
-                format!("every tag of `{}`", self.symbols.spelling(*name))
+                format!("every tag of `{}`", self.symbols.spelling(name))
             }
-            InferredType::Variants(..) => "every tag".to_owned(),
+            View::Variants(..) => "every tag".to_owned(),
             _ => "every case".to_owned(),
         }
     }
@@ -1119,49 +1119,30 @@ fn name_span(clause: Span, spans: &[Span], text: &str) -> Option<Span> {
 }
 
 /// A type written in a declaration, over its parameters' bindings.
-fn written(ty: &h::Type, bound: &HashMap<Symbol, &InferredType>) -> Column {
+fn written(ty: &h::Type, bound: &HashMap<Symbol, Ty>) -> Column {
+    let all = |types: &[h::Type]| -> Option<Vec<Ty>> {
+        types.iter().map(|ty| written(ty, bound)).collect()
+    };
     Some(match ty {
-        h::Type::Named(name, arguments) => InferredType::Named(
-            *name,
-            arguments
-                .iter()
-                .map(|argument| written(argument, bound))
-                .collect::<Option<_>>()?,
-        ),
-        h::Type::Variable(variable) => (*bound.get(variable)?).clone(),
+        h::Type::Named(name, arguments) => Ty::named(*name, all(arguments)?),
+        h::Type::Variable(variable) => *bound.get(variable)?,
         h::Type::Hole => return None,
-        h::Type::Function(parameters, result) => InferredType::Function(
-            parameters
-                .iter()
-                .map(|parameter| written(parameter, bound))
-                .collect::<Option<_>>()?,
-            Box::new(written(result, bound)?),
-        ),
-        h::Type::Variants(tags, _) => InferredType::Variants(
+        h::Type::Function(parameters, result) => {
+            Ty::function(all(parameters)?, written(result, bound)?)
+        }
+        h::Type::Variants(tags, _) => Ty::variants(
             tags.iter()
-                .map(|tag| {
-                    let fields = tag
-                        .fields
-                        .iter()
-                        .map(|field| written(field, bound))
-                        .collect::<Option<_>>()?;
-                    Some((tag.name, fields))
-                })
+                .map(|tag| Some((tag.name, all(&tag.fields)?)))
                 .collect::<Option<_>>()?,
             None,
         ),
-        h::Type::Record(fields, _) => InferredType::Record(
+        h::Type::Record(fields, _) => Ty::record(
             fields
                 .iter()
                 .map(|(name, field)| Some((*name, written(field, bound)?)))
                 .collect::<Option<_>>()?,
             None,
         ),
-        h::Type::Tuple(members) => InferredType::Tuple(
-            members
-                .iter()
-                .map(|member| written(member, bound))
-                .collect::<Option<_>>()?,
-        ),
+        h::Type::Tuple(members) => Ty::tuple(all(members)?),
     })
 }

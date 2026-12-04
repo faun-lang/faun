@@ -22,7 +22,7 @@ use num_bigint::BigUint;
 
 use crate::blessed::NumeralType;
 use crate::blessed::{LiteralExpr, PreludeIds};
-use crate::check::{InferredBound, InferredScheme, InferredType, TypeVariable};
+use crate::check::{InferredBound, InferredScheme, Ty, TypeVariable, View};
 use crate::context::Context;
 use crate::diagnostic::{Advised, Diagnostic, Refusal};
 use crate::hir as h;
@@ -617,6 +617,9 @@ struct Specializer<'a> {
 
 impl<'a> Specializer<'a> {
     fn new(program: &'a t::Program, cx: &'a Context) -> Self {
+        // A concrete row's tags are in the order of their names, which are
+        // this compilation's: what an earlier one worked out is not.
+        CONCRETE.with(|made| made.borrow_mut().clear());
         let constructors = program
             .data
             .values()
@@ -1372,7 +1375,7 @@ impl<'a> Specializer<'a> {
     /// rest nothing pinned holds no tags instead.
     fn site_type(
         &self,
-        template: &InferredType,
+        template: &Ty,
         substitution: &HashMap<TypeVariable, Type>,
     ) -> Result<Type, Refusal> {
         let mut free = Vec::new();
@@ -1508,10 +1511,10 @@ impl<'a> Specializer<'a> {
                     None
                 };
                 if let Some(field) = field {
-                    let InferredType::Function(_, result) = &bound.ty else {
+                    let View::Function(_, result) = bound.ty.view() else {
                         return Err("a field bound reads a value".to_owned());
                     };
-                    match_type(result, field, substitution).map_err(|failure| failure.message)?;
+                    match_type(&result, field, substitution).map_err(|failure| failure.message)?;
                     continue;
                 }
                 let target = self
@@ -1527,9 +1530,10 @@ impl<'a> Specializer<'a> {
                     .get(&target)
                     .map(|function| &function.scheme)
                     .ok_or("a bound's implementation has no scheme")?;
-                let InferredType::Function(parameters, result) = &scheme.ty else {
+                let View::Function(parameters, result) = scheme.ty.view() else {
                     continue;
                 };
+                let result = &result;
                 // The implementation at this owner: fixed by its receiver,
                 // or for a member of the type, by what it answers.
                 let mut fixed = HashMap::default();
@@ -1837,45 +1841,31 @@ fn convert_pattern(pattern: &t::Pattern) -> Pattern {
 }
 
 /// The type variables of `ty` that stand for types, not for a row's rest.
-fn ordinary_variables(ty: &InferredType, output: &mut Vec<TypeVariable>) {
-    match ty {
-        InferredType::Variable(variable) => output.push(*variable),
-        InferredType::Named(_, arguments) => {
-            for argument in arguments {
-                ordinary_variables(argument, output);
-            }
+fn ordinary_variables(ty: &Ty, output: &mut Vec<TypeVariable>) {
+    if !ty.has_variables() {
+        return;
+    }
+    let tail = |tail: Option<Ty>| tail.filter(|tail| tail.as_variable().is_none());
+    let parts: Vec<Ty> = match ty.view() {
+        View::Var(_) | View::Rigid(_) => {
+            output.extend(ty.as_variable());
+            return;
         }
-        InferredType::Function(parameters, result) => {
-            for parameter in parameters {
-                ordinary_variables(parameter, output);
-            }
-            ordinary_variables(result, output);
-        }
-        InferredType::Variants(tags, tail) => {
-            for field in tags.iter().flat_map(|(_, fields)| fields) {
-                ordinary_variables(field, output);
-            }
-            if let Some(tail) = tail.as_deref()
-                && !matches!(tail, InferredType::Variable(_))
-            {
-                ordinary_variables(tail, output);
-            }
-        }
-        InferredType::Record(fields, tail) => {
-            for (_, field) in fields {
-                ordinary_variables(field, output);
-            }
-            if let Some(tail) = tail.as_deref()
-                && !matches!(tail, InferredType::Variable(_))
-            {
-                ordinary_variables(tail, output);
-            }
-        }
-        InferredType::Tuple(members) => {
-            for member in members {
-                ordinary_variables(member, output);
-            }
-        }
+        View::Named(_, parts) | View::Tuple(parts) => parts.to_vec(),
+        View::Function(parameters, result) => parameters.iter().copied().chain([result]).collect(),
+        View::Variants(tags, rest) => tags
+            .iter()
+            .flat_map(|(_, fields)| fields.iter().copied())
+            .chain(tail(rest))
+            .collect(),
+        View::Record(fields, rest) => fields
+            .iter()
+            .map(|(_, field)| *field)
+            .chain(tail(rest))
+            .collect(),
+    };
+    for part in &parts {
+        ordinary_variables(part, output);
     }
 }
 
@@ -1894,8 +1884,8 @@ fn concrete_scheme(scheme: &InferredScheme, symbols: &Symbols) -> Result<Type, R
 /// whether either side learnt anything. A part neither knows yet, or rows
 /// neither side knows in full, wait for a later round.
 fn meet(
-    bound: &InferredType,
-    implementation: &InferredType,
+    bound: &Ty,
+    implementation: &Ty,
     (known, fixed): (
         &mut HashMap<TypeVariable, Type>,
         &mut HashMap<TypeVariable, Type>,
@@ -1905,7 +1895,7 @@ fn meet(
     /// Match `template` against `concrete` where it fits, learning nothing
     /// where it does not; answers whether it learnt anything.
     fn learn(
-        template: &InferredType,
+        template: &Ty,
         concrete: Type,
         substitution: &mut HashMap<TypeVariable, Type>,
     ) -> bool {
@@ -1927,78 +1917,99 @@ fn meet(
         return true;
     }
     let mut learnt = false;
-    let mut each = |bounds: &[InferredType], implementations: &[InferredType]| {
+    let mut each = |bounds: &[Ty], implementations: &[Ty]| {
         for (bound, implementation) in bounds.iter().zip(implementations) {
             learnt |= meet(bound, implementation, (&mut *known, &mut *fixed), symbols);
         }
     };
-    match (bound, implementation) {
-        (InferredType::Named(a, bounds), InferredType::Named(b, implementations))
+    match (bound.view(), implementation.view()) {
+        (View::Named(a, bounds), View::Named(b, implementations))
             if a == b && bounds.len() == implementations.len() =>
         {
             each(bounds, implementations);
         }
-        (InferredType::Tuple(bounds), InferredType::Tuple(implementations))
+        (View::Tuple(bounds), View::Tuple(implementations))
             if bounds.len() == implementations.len() =>
         {
             each(bounds, implementations);
         }
         (
-            InferredType::Function(bounds, bound_result),
-            InferredType::Function(implementations, implementation_result),
+            View::Function(bounds, bound_result),
+            View::Function(implementations, implementation_result),
         ) if bounds.len() == implementations.len() => {
             each(bounds, implementations);
-            learnt |= meet(bound_result, implementation_result, (known, fixed), symbols);
+            learnt |= meet(
+                &bound_result,
+                &implementation_result,
+                (known, fixed),
+                symbols,
+            );
         }
         _ => {}
     }
     learnt
 }
 
+thread_local! {
+    /// The concrete type each type holding no variable stands for in the
+    /// compilation being specialized, which no substitution changes: worked
+    /// out once, however many expressions are of it.
+    static CONCRETE: std::cell::RefCell<HashMap<Ty, Type>> = std::cell::RefCell::default();
+}
+
 fn substitute_type(
-    ty: &InferredType,
+    ty: &Ty,
     substitution: &HashMap<TypeVariable, Type>,
     symbols: &Symbols,
 ) -> Result<Type, Refusal> {
-    match ty {
-        InferredType::Variable(variable) => substitution
-            .get(variable)
-            .copied()
+    if ty.has_variables() {
+        return substituted(*ty, substitution, symbols);
+    }
+    if let Some(found) = CONCRETE.with(|made| made.borrow().get(ty).copied()) {
+        return Ok(found);
+    }
+    let concrete = substituted(*ty, substitution, symbols)?;
+    CONCRETE.with(|made| made.borrow_mut().insert(*ty, concrete));
+    Ok(concrete)
+}
+
+fn substituted(
+    ty: Ty,
+    substitution: &HashMap<TypeVariable, Type>,
+    symbols: &Symbols,
+) -> Result<Type, Refusal> {
+    let all = |types: &[Ty]| -> Result<Vec<Type>, Refusal> {
+        types
+            .iter()
+            .map(|ty| substitute_type(ty, substitution, symbols))
+            .collect()
+    };
+    match ty.view() {
+        View::Var(_) | View::Rigid(_) => ty
+            .as_variable()
+            .and_then(|variable| substitution.get(&variable).copied())
             .ok_or_else(|| error("specialization left an unresolved type variable")),
-        InferredType::Named(name, arguments) => Ok(Type::named(
-            *name,
-            arguments
-                .iter()
-                .map(|argument| substitute_type(argument, substitution, symbols))
-                .collect::<Result<_, _>>()?,
-        )),
-        InferredType::Function(parameters, result) => Ok(Type::function(Signature {
-            parameters: parameters
-                .iter()
-                .map(|parameter| substitute_type(parameter, substitution, symbols))
-                .collect::<Result<_, _>>()?,
-            result: substitute_type(result, substitution, symbols)?,
+        View::Named(name, arguments) => Ok(Type::named(name, all(arguments)?)),
+        View::Function(parameters, result) => Ok(Type::function(Signature {
+            parameters: all(parameters)?,
+            result: substitute_type(&result, substitution, symbols)?,
         })),
         // A rest nothing pinned holds no tags: no value the program builds
         // carries one it did not write.
-        InferredType::Variants(tags, tail) => {
+        View::Variants(tags, tail) => {
             let mut row = tags
                 .iter()
-                .map(|(label, fields)| {
-                    let fields = fields
-                        .iter()
-                        .map(|field| substitute_type(field, substitution, symbols))
-                        .collect::<Result<_, _>>()?;
-                    Ok((*label, fields))
-                })
+                .map(|(label, fields)| Ok((*label, all(fields)?)))
                 .collect::<Result<Vec<_>, Refusal>>()?;
-            let rest = match tail.as_deref() {
+            let rest = match tail {
                 None => Type::empty(),
-                Some(InferredType::Variable(variable)) => substitution
-                    .get(variable)
-                    .copied()
-                    .unwrap_or_else(Type::empty),
-                Some(other) => substitute_type(other, substitution, symbols)?,
+                Some(tail) => match tail.as_variable() {
+                    Some(variable) => substitution
+                        .get(&variable)
+                        .copied()
+                        .unwrap_or_else(Type::empty),
+                    None => substitute_type(&tail, substitution, symbols)?,
+                },
             };
             let TypeKind::Variants(more) = rest.kind() else {
                 return Err(error("the rest of a tag row is not a row"));
@@ -2007,18 +2018,18 @@ fn substitute_type(
             Ok(Type::row(row, symbols))
         }
         // A record's rest nothing pinned holds no fields.
-        InferredType::Record(fields, tail) => {
+        View::Record(fields, tail) => {
             let mut record = fields
                 .iter()
                 .map(|(name, ty)| Ok((*name, substitute_type(ty, substitution, symbols)?)))
                 .collect::<Result<Vec<_>, Refusal>>()?;
-            let rest = match tail.as_deref() {
-                None => Type::new(TypeKind::Record(Vec::new())),
-                Some(InferredType::Variable(variable)) => substitution
-                    .get(variable)
-                    .copied()
-                    .unwrap_or_else(|| Type::new(TypeKind::Record(Vec::new()))),
-                Some(other) => substitute_type(other, substitution, symbols)?,
+            let empty = || Type::new(TypeKind::Record(Vec::new()));
+            let rest = match tail {
+                None => empty(),
+                Some(tail) => match tail.as_variable() {
+                    Some(variable) => substitution.get(&variable).copied().unwrap_or_else(empty),
+                    None => substitute_type(&tail, substitution, symbols)?,
+                },
             };
             let TypeKind::Record(more) = rest.kind() else {
                 return Err(error("the rest of a record is not a record"));
@@ -2026,30 +2037,25 @@ fn substitute_type(
             record.extend(more);
             Ok(Type::record(record, symbols))
         }
-        InferredType::Tuple(members) => Ok(Type::tuple(
-            members
-                .iter()
-                .map(|member| substitute_type(member, substitution, symbols))
-                .collect::<Result<_, _>>()?,
-        )),
+        View::Tuple(members) => Ok(Type::tuple(all(members)?)),
     }
 }
 
 /// Match a checked signature without wrapping and cloning its concrete type.
 fn match_signature(
-    template: &InferredType,
+    template: &Ty,
     concrete: &Signature,
     substitution: &mut HashMap<TypeVariable, Type>,
 ) -> Result<(), Refusal> {
-    let InferredType::Function(parameters, result) = template else {
+    let View::Function(parameters, result) = template.view() else {
         return Err(error("a checked function has a non-function type"));
     };
-    match_parameters(parameters, result, concrete, substitution)
+    match_parameters(parameters, &result, concrete, substitution)
 }
 
 fn match_parameters(
-    parameters: &[InferredType],
-    result: &InferredType,
+    parameters: &[Ty],
+    result: &Ty,
     concrete: &Signature,
     substitution: &mut HashMap<TypeVariable, Type>,
 ) -> Result<(), Refusal> {
@@ -2063,33 +2069,34 @@ fn match_parameters(
 }
 
 fn match_type(
-    template: &InferredType,
+    template: &Ty,
     concrete: Type,
     substitution: &mut HashMap<TypeVariable, Type>,
 ) -> Result<(), Refusal> {
-    match (template, concrete.kind()) {
-        (InferredType::Variable(variable), _) => {
-            if let Some(previous) = substitution.get(variable) {
+    match (template.view(), concrete.kind()) {
+        (View::Var(_) | View::Rigid(_), _) => {
+            let variable = template.as_variable().expect("a variable");
+            if let Some(previous) = substitution.get(&variable) {
                 if *previous != concrete {
                     return Err(error(
                         "one type variable received incompatible specializations",
                     ));
                 }
             } else {
-                substitution.insert(*variable, concrete);
+                substitution.insert(variable, concrete);
             }
             Ok(())
         }
-        (InferredType::Named(a, aa), TypeKind::Named(b, ba)) if a == b && aa.len() == ba.len() => {
+        (View::Named(a, aa), TypeKind::Named(b, ba)) if a == *b && aa.len() == ba.len() => {
             for (a, b) in aa.iter().zip(ba) {
                 match_type(a, *b, substitution)?;
             }
             Ok(())
         }
-        (InferredType::Function(..), TypeKind::Function(signature)) => {
+        (View::Function(..), TypeKind::Function(signature)) => {
             match_signature(template, signature, substitution)
         }
-        (InferredType::Variants(tags, tail), TypeKind::Variants(concrete)) => {
+        (View::Variants(tags, tail), TypeKind::Variants(concrete)) => {
             for (label, fields) in tags {
                 let Some((_, held)) = concrete.iter().find(|(found, _)| found == label) else {
                     return Err(error("a concrete tag row lacks a tag its use holds"));
@@ -2106,13 +2113,13 @@ fn match_type(
                 .filter(|(label, _)| !tags.iter().any(|(found, _)| found == label))
                 .cloned()
                 .collect();
-            match tail.as_deref() {
-                Some(tail) => match_type(tail, Type::new(TypeKind::Variants(rest)), substitution),
+            match tail {
+                Some(tail) => match_type(&tail, Type::new(TypeKind::Variants(rest)), substitution),
                 None if rest.is_empty() => Ok(()),
                 None => Err(error("a closed tag row received more tags")),
             }
         }
-        (InferredType::Record(fields, tail), TypeKind::Record(concrete)) => {
+        (View::Record(fields, tail), TypeKind::Record(concrete)) => {
             for (name, field) in fields {
                 let Some((_, held)) = concrete.iter().find(|(found, _)| found == name) else {
                     return Err(error("a concrete record lacks a field its use has"));
@@ -2124,13 +2131,13 @@ fn match_type(
                 .filter(|(name, _)| !fields.iter().any(|(found, _)| found == name))
                 .copied()
                 .collect();
-            match tail.as_deref() {
-                Some(tail) => match_type(tail, Type::new(TypeKind::Record(rest)), substitution),
+            match tail {
+                Some(tail) => match_type(&tail, Type::new(TypeKind::Record(rest)), substitution),
                 None if rest.is_empty() => Ok(()),
                 None => Err(error("a closed record received more fields")),
             }
         }
-        (InferredType::Tuple(a), TypeKind::Tuple(b)) if a.len() == b.len() => {
+        (View::Tuple(a), TypeKind::Tuple(b)) if a.len() == b.len() => {
             for (a, b) in a.iter().zip(b) {
                 match_type(a, *b, substitution)?;
             }
@@ -2145,11 +2152,11 @@ fn scheme_result(
     result: Type,
     symbols: &Symbols,
 ) -> Result<Signature, Refusal> {
-    let InferredType::Function(_, template_result) = &scheme.ty else {
+    let View::Function(_, template_result) = scheme.ty.view() else {
         return Err(error("literal helper is not a function"));
     };
     let mut substitution = HashMap::default();
-    match_type(template_result, result, &mut substitution)?;
+    match_type(&template_result, result, &mut substitution)?;
     substitute_type(&scheme.ty, &substitution, symbols)?.into_signature()
 }
 

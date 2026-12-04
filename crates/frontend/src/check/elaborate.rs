@@ -1,6 +1,6 @@
 //! Consume inference facts into typed HIR before releasing the resolved syntax.
 
-use super::{Facts, InferredType, Reading};
+use super::{Facts, Reading, Ty};
 use crate::ast::{BinaryOp, Span};
 use crate::blessed::{self, PreludeIds};
 use crate::hir as h;
@@ -171,7 +171,7 @@ impl Elaborator<'_> {
     fn target(&self, site: h::SiteId, bare: bool) -> t::Target {
         if let Some((owner, member)) = self.facts.bound_sites.get(&site) {
             t::Target::Bound {
-                owner: owner.clone(),
+                owner: *owner,
                 member: *member,
                 bare,
             }
@@ -180,7 +180,7 @@ impl Elaborator<'_> {
         }
     }
 
-    const fn generated(&mut self, span: Span, ty: InferredType, kind: t::ExprKind) -> t::Expr {
+    const fn generated(&mut self, span: Span, ty: Ty, kind: t::ExprKind) -> t::Expr {
         t::Expr {
             site: self.sites.fresh(),
             span,
@@ -193,7 +193,7 @@ impl Elaborator<'_> {
         let (site, span) = (expression.site, expression.span);
         let expression = self.written_expr(expression);
         if let Some(target) = self.facts.widenings.get(&site) {
-            let target = target.clone();
+            let target = *target;
             self.generated(span, target, t::ExprKind::Widen(Box::new(expression)))
         } else {
             expression
@@ -246,7 +246,7 @@ impl Elaborator<'_> {
                                 let literal = blessed::string(&bytes, self.prelude);
                                 pieces.push(self.generated(
                                     span,
-                                    ty.clone(),
+                                    ty,
                                     t::ExprKind::Literal(literal),
                                 ));
                             }
@@ -258,7 +258,7 @@ impl Elaborator<'_> {
                     for piece in pieces {
                         joined = self.generated(
                             span,
-                            ty.clone(),
+                            ty,
                             t::ExprKind::Method(
                                 t::Target::Direct(self.prelude.str_concat),
                                 vec![joined, piece],
@@ -272,7 +272,7 @@ impl Elaborator<'_> {
                         Some(rest) => self.expr(*rest),
                         None => self.generated(
                             span,
-                            ty.clone(),
+                            ty,
                             t::ExprKind::Construct(self.prelude.list_nil, Vec::new()),
                         ),
                     };
@@ -280,7 +280,7 @@ impl Elaborator<'_> {
                         let head = self.expr(element);
                         tail = self.generated(
                             span,
-                            ty.clone(),
+                            ty,
                             t::ExprKind::Construct(self.prelude.list_cons, vec![head, tail]),
                         );
                     }
@@ -388,8 +388,7 @@ impl Elaborator<'_> {
                         _ => None,
                     };
                     if let Some((answer, view)) = view {
-                        let compared =
-                            self.generated(span, InferredType::Named(answer, Vec::new()), call);
+                        let compared = self.generated(span, Ty::named(answer, Vec::new()), call);
                         t::ExprKind::Method(t::Target::Direct(view), vec![compared])
                     } else {
                         call
