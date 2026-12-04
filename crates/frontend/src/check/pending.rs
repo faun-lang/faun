@@ -5,15 +5,15 @@
 //! of a binding, a clause, or a group of definitions inferred together.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::rc::Rc;
 
 use super::joins::never;
-use super::unify::{Scheme, Ty, free_variables, replaced, show, show_apart, ty_embeds};
+use super::unify::{Scheme, free_variables, replaced, show, show_apart, ty_embeds};
 use super::{
     Asked, Bound, Checker, Finish, Marks, MethodImpl, Misfit, PendingMethod, PendingNumeral,
     PendingTag, Places, Reach, Reading, apply_signature, extra_arguments, failure,
     missing_arguments,
 };
+use super::{Ty, View};
 use crate::blessed::{self, NumeralType};
 use crate::declarations as n;
 use crate::diagnostic::{Advised, Refusal, counted, given};
@@ -60,7 +60,7 @@ impl Checker<'_> {
             dual: dual.clone(),
             fields,
             field_sites,
-            result: result.clone(),
+            result,
             resolved: false,
         });
         result
@@ -84,19 +84,15 @@ impl Checker<'_> {
             .subsume(field, wanted)
             .map_err(|reason| self.mismatch(pending.module, span, field, wanted, &reason))?;
         if widened {
-            self.widenings
-                .push((pending.module, span, site, wanted.clone()));
+            self.widenings.push((pending.module, span, site, *wanted));
         }
         Ok(())
     }
 
     /// A value of any row holding `label` with these fields: open, so it
     /// flows to whatever handles more.
-    pub(super) fn tag(&mut self, label: Symbol, fields: Rc<[Ty]>) -> Ty {
-        Ty::Variants(
-            Rc::from([(label, fields)]),
-            Some(Rc::new(self.infer.fresh())),
-        )
+    pub(super) fn tag(&mut self, label: Symbol, fields: Vec<Ty>) -> Ty {
+        Ty::variants(vec![(label, fields)], Some(self.infer.fresh()))
     }
 
     /// A call of `name` on `receiver`, a method's where the member is
@@ -140,7 +136,7 @@ impl Checker<'_> {
             name,
             receiver,
             arguments,
-            result: result.clone(),
+            result,
             reach: if member { Reach::Bare } else { Reach::Called },
             resolved: false,
             owed: None,
@@ -171,15 +167,15 @@ impl Checker<'_> {
         };
         for bound in bounds {
             let bound = bound.substituted(replacements);
-            let Ty::Function(parameters, result) = bound.ty else {
+            let View::Function(parameters, result) = bound.ty.view() else {
                 continue;
             };
             let skipped = usize::from(!bound.associated);
-            let asked = self.infer.resolve(&Ty::Function(
-                std::iter::once(bound.owner.clone())
-                    .chain(parameters.iter().skip(skipped).cloned())
+            let asked = self.infer.resolve(Ty::function(
+                std::iter::once(bound.owner)
+                    .chain(parameters.iter().skip(skipped).copied())
                     .collect(),
-                result.clone(),
+                result,
             ));
             if self.owed_again(bound.member, definition, &asked, (module, span))? {
                 continue;
@@ -190,8 +186,8 @@ impl Checker<'_> {
                 span,
                 name: bound.member,
                 receiver: bound.owner,
-                arguments: parameters.iter().skip(skipped).cloned().collect(),
-                result: Rc::unwrap_or_clone(result),
+                arguments: parameters.iter().skip(skipped).copied().collect(),
+                result,
                 reach: if bound.associated {
                     Reach::Type
                 } else if bound.bare {
@@ -231,16 +227,16 @@ impl Checker<'_> {
             let pending = &self.pending_methods[index];
             if pending.name == member && pending.owed.is_some_and(|(owner, _)| owner == definition)
             {
-                let earlier = self.infer.resolve(&Ty::Function(
-                    std::iter::once(pending.receiver.clone())
-                        .chain(pending.arguments.iter().cloned())
+                let earlier = self.infer.resolve(Ty::function(
+                    std::iter::once(pending.receiver)
+                        .chain(pending.arguments.iter().copied())
                         .collect(),
-                    Rc::new(pending.result.clone()),
+                    pending.result,
                 ));
                 if earlier == *asked {
                     return Ok(true);
                 }
-                if ty_embeds(&earlier, asked) {
+                if ty_embeds(earlier, asked) {
                     let name = self.symbols.spelling(member);
                     return Err(failure(
                         module,
@@ -288,18 +284,18 @@ impl Checker<'_> {
     /// known only there.
     fn stored_function(&self, handings: usize) -> Result<(), Refusal> {
         for handing in &self.handings[handings..] {
-            let resolved = self.infer.resolve(&handing.ty);
-            if matches!(resolved, Ty::Function(..)) || !holds_function(&resolved) {
+            let resolved = self.infer.resolve(handing.ty);
+            if matches!(resolved.view(), View::Function(..)) || !holds_function(&resolved) {
                 continue;
             }
             let handed_function = handing
                 .handed
                 .iter()
-                .any(|ty| matches!(self.infer.resolve(ty), Ty::Function(..)));
+                .any(|ty| matches!(self.infer.resolve(ty).view(), View::Function(..)));
             if !handed_function {
                 continue;
             }
-            let message = format!("`{}` holds a function", show(&resolved, self.symbols));
+            let message = format!("`{}` holds a function", show(resolved, self.symbols));
             return Err(Refusal::at(handing.module, handing.span, message)
                 .note("data may not store functions; a function is passed into a call"));
         }
@@ -360,7 +356,7 @@ impl Checker<'_> {
             }
             _ => HashSet::default(),
         };
-        let is_generic = |checker: &Self, generic: &HashSet<u32>, ty: &Ty| matches!(checker.infer.resolve(ty), Ty::Var(variable) if generic.contains(&variable));
+        let is_generic = |checker: &Self, generic: &HashSet<u32>, ty: &Ty| matches!(checker.infer.resolve(ty).view(), View::Var(variable) if generic.contains(&variable));
         // Spread once, before the first default: nothing to spread from
         // where nothing is generic.
         let mut spread = generic.is_empty();
@@ -380,7 +376,7 @@ impl Checker<'_> {
                     let numeral = &self.pending_numerals[index];
                     !numeral.resolved
                         && numeral.negative == negative
-                        && matches!(self.infer.resolve(&numeral.ty), Ty::Var(_))
+                        && matches!(self.infer.resolve(numeral.ty).view(), View::Var(_))
                         && !is_generic(self, &generic, &numeral.ty)
                 })
             };
@@ -390,7 +386,7 @@ impl Checker<'_> {
                     pending.numeral.is_some()
                         && !pending.resolved
                         && (pending.numeral == Some(Asked::Negation)) == negative
-                        && matches!(self.infer.resolve(&pending.receiver), Ty::Var(_))
+                        && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_))
                         && !is_generic(self, &generic, &pending.receiver)
                 })
             };
@@ -401,17 +397,11 @@ impl Checker<'_> {
                     let numeral = &self.pending_numerals[index];
                     let decimal = numeral.scale.is_some();
                     let at = (numeral.module, numeral.span);
-                    (
-                        numeral.module,
-                        numeral.span,
-                        numeral.ty.clone(),
-                        decimal,
-                        at,
-                    )
+                    (numeral.module, numeral.span, numeral.ty, decimal, at)
                 });
                 let carried = || {
                     let pending = &self.pending_methods[owed(negative)?];
-                    let ty = pending.receiver.clone();
+                    let ty = pending.receiver;
                     let decimal = self.owes_decimal(method_start, &ty);
                     let at = pending.origin.unwrap_or((pending.module, pending.span));
                     Some((pending.module, pending.span, ty, decimal, at))
@@ -430,7 +420,7 @@ impl Checker<'_> {
                 continue;
             }
             let default = match (decimal, self.prelude.floats.first()) {
-                (true, Some(float)) => Ty::Named(float.ty, Rc::default()),
+                (true, Some(float)) => Ty::named(float.ty, Vec::new()),
                 (true, None) => {
                     return Err(failure(
                         module,
@@ -438,8 +428,8 @@ impl Checker<'_> {
                         "a decimal numeral is a float, and no float is in the prelude",
                     ));
                 }
-                (false, _) if negated => Ty::Named(self.prelude.int, Rc::default()),
-                (false, _) => Ty::Named(self.prelude.nat, Rc::default()),
+                (false, _) if negated => Ty::named(self.prelude.int, Vec::new()),
+                (false, _) => Ty::named(self.prelude.nat, Vec::new()),
             };
             let marked = self.mark_defaulted(method_start, written, &default);
             self.unify_at(module, span, &ty, &default)?;
@@ -487,9 +477,9 @@ impl Checker<'_> {
             let pending = &self.pending_methods[index];
             if !pending.resolved
                 && pending.defaulted.is_none()
-                && matches!(self.infer.resolve(&pending.receiver), Ty::Var(_))
+                && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_))
             {
-                self.pending_methods[index].defaulted = Some((written, default.clone()));
+                self.pending_methods[index].defaulted = Some((written, *default));
                 marked.push(index);
             }
         }
@@ -501,8 +491,10 @@ impl Checker<'_> {
     fn unmark(&mut self, marked: &[usize]) {
         for &index in marked {
             if matches!(
-                self.infer.resolve(&self.pending_methods[index].receiver),
-                Ty::Var(_)
+                self.infer
+                    .resolve(self.pending_methods[index].receiver)
+                    .view(),
+                View::Var(_)
             ) {
                 self.pending_methods[index].defaulted = None;
             }
@@ -515,18 +507,16 @@ impl Checker<'_> {
         let receiver = self.infer.resolve(receiver);
         self.pending_methods[start..].iter().any(|pending| {
             pending.numeral == Some(Asked::Decimal)
-                && self.infer.resolve(&pending.receiver) == receiver
+                && self.infer.resolve(pending.receiver) == receiver
         })
     }
 
     /// A numeral at the type its position gave it: a natural, or a call of
     /// the type's `of_nat`, or for a decimal its float's `of_decimal`.
     fn elaborate(&mut self, numeral: &PendingNumeral) -> Result<(), Refusal> {
-        let ty = self.infer.resolve(&numeral.ty);
-        let float = match &ty {
-            Ty::Named(name, arguments) if arguments.is_empty() => {
-                self.prelude.floats.iter().find(|float| float.ty == *name)
-            }
+        let ty = self.infer.resolve(numeral.ty);
+        let float = match ty.view() {
+            View::Named(name, []) => self.prelude.floats.iter().find(|float| float.ty == name),
             _ => None,
         };
         match (numeral.scale, float) {
@@ -545,7 +535,7 @@ impl Checker<'_> {
                     numeral.span,
                     format!(
                         "a decimal numeral cannot be a `{}`: it is a float, an `F32` or an `F64`",
-                        show(&ty, self.symbols)
+                        show(ty, self.symbols)
                     ),
                 ));
             }
@@ -561,14 +551,14 @@ impl Checker<'_> {
             }
             (None, None) => {}
         }
-        let kind = match ty {
-            Ty::Named(name, ref arguments) if name == self.prelude.nat && arguments.is_empty() => {
+        let kind = match ty.view() {
+            View::Named(name, arguments) if name == self.prelude.nat && arguments.is_empty() => {
                 NumeralType::Nat
             }
-            Ty::Named(name, ref arguments) if name == self.prelude.int && arguments.is_empty() => {
+            View::Named(name, arguments) if name == self.prelude.int && arguments.is_empty() => {
                 NumeralType::Int
             }
-            Ty::Named(name, ref arguments)
+            View::Named(name, arguments)
                 if arguments.is_empty()
                     && self.prelude.words.iter().any(|word| word.ty == name) =>
             {
@@ -584,18 +574,18 @@ impl Checker<'_> {
             // is inserted to make one fit anything else.
             // A type that converts from a `Nat` is told so; one that does
             // not is told no conversion that is not there.
-            other => {
-                let shown = show(&other, self.symbols);
+            _ => {
+                let shown = show(ty, self.symbols);
                 let message = format!("a numeral cannot be a `{shown}`");
                 let refused = failure(numeral.module, numeral.span, message)
                     .label(format!("expected `{shown}`, found a numeral"))
                     .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`");
-                let converts = matches!(&other, Ty::Named(owner, _)
+                let converts = matches!(ty.view(), View::Named(owner, _)
                     if self.symbols.find("of_nat").and_then(|of_nat| self.methods.get(&of_nat))
-                        .is_some_and(|owned| owned.iter().any(|method| method.owner == *owner)));
+                        .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));
                 return Err(if converts {
                     refused.help(format!("make one from a `Nat` with `{shown}.of_nat`"))
-                } else if never(&other) {
+                } else if never(&ty) {
                     refused.note(
                         "nothing is a `[]`: a body of that type ends with a call that never answers, as `host.exit!(0)`",
                     )
@@ -629,7 +619,7 @@ impl Checker<'_> {
     fn finish_binding(&mut self, marks: Marks) -> Result<(), Refusal> {
         for index in marks.numerals..self.pending_numerals.len() {
             let numeral = self.pending_numerals[index].clone();
-            if numeral.resolved || matches!(self.infer.resolve(&numeral.ty), Ty::Var(_)) {
+            if numeral.resolved || matches!(self.infer.resolve(numeral.ty).view(), View::Var(_)) {
                 continue;
             }
             self.elaborate(&numeral)?;
@@ -648,7 +638,7 @@ impl Checker<'_> {
     fn generic_variables(&self, types: &[Ty], names: &HashSet<Symbol>) -> HashSet<u32> {
         let mut generic: HashSet<u32> = types
             .iter()
-            .flat_map(|ty| free_variables(&self.infer.resolve(ty)))
+            .flat_map(|ty| free_variables(self.infer.resolve(ty)))
             .collect();
         let fixed = self.fixed(names);
         generic.retain(|variable| !fixed.contains(variable));
@@ -665,7 +655,7 @@ impl Checker<'_> {
             if pending.resolved || pending.reach != Reach::Called {
                 continue;
             }
-            let Ty::Var(receiver) = self.infer.resolve(&pending.receiver) else {
+            let View::Var(receiver) = self.infer.resolve(pending.receiver).view() else {
                 continue;
             };
             if !generic.contains(&receiver) {
@@ -679,17 +669,17 @@ impl Checker<'_> {
                 .iter()
                 .filter(|implementation| visible.contains(&implementation.target))
                 .filter_map(|implementation| {
-                    self.infer
-                        .probe(|trial| match trial.instantiate(&implementation.scheme) {
-                            Ty::Function(parameters, result)
+                    self.infer.probe(|trial| {
+                        match trial.instantiate(&implementation.scheme).view() {
+                            View::Function(parameters, result)
                                 if parameters.len() == pending.arguments.len() + 1 =>
                             {
-                                let receiver = trial.resolve(&parameters[0]);
+                                let receiver = trial.resolve(parameters[0]);
                                 let shape = |ty: &Ty| {
                                     let ty = trial.resolve(ty);
                                     if ty == receiver {
                                         Some(None)
-                                    } else if free_variables(&ty).is_empty() {
+                                    } else if free_variables(ty).is_empty() {
                                         Some(Some(ty))
                                     } else {
                                         None
@@ -701,7 +691,8 @@ impl Checker<'_> {
                                 ))
                             }
                             _ => None,
-                        })
+                        }
+                    })
                 })
                 .collect();
             let Some((first_arguments, first_result)) = shapes.first().cloned() else {
@@ -715,16 +706,16 @@ impl Checker<'_> {
                     position,
                     shapes.iter().map(|(arguments, _)| &arguments[at]).collect(),
                 ) {
-                    let linked = position.clone().flatten().unwrap_or(Ty::Var(receiver));
-                    let _ = self.infer.unify(&pending.arguments[at], &linked);
+                    let linked = (*position).flatten().unwrap_or_else(|| Ty::var(receiver));
+                    let _ = self.infer.unify(pending.arguments[at], linked);
                 }
             }
             if shared(
                 &first_result,
                 shapes.iter().map(|(_, result)| result).collect(),
             ) {
-                let linked = first_result.flatten().unwrap_or(Ty::Var(receiver));
-                let _ = self.infer.unify(&pending.result, &linked);
+                let linked = first_result.flatten().unwrap_or_else(|| Ty::var(receiver));
+                let _ = self.infer.unify(pending.result, linked);
             }
         }
     }
@@ -739,9 +730,9 @@ impl Checker<'_> {
             ("of_nat", Asked::Natural)
         };
         let builder = self.method_symbol(numeral.module, numeral.span, builder)?;
-        let nat = Ty::Named(self.prelude.nat, Rc::default());
+        let nat = Ty::named(self.prelude.nat, Vec::new());
         let arguments = if numeral.scale.is_some() {
-            vec![nat.clone(), nat]
+            vec![nat, nat]
         } else {
             vec![nat]
         };
@@ -750,9 +741,9 @@ impl Checker<'_> {
             module: numeral.module,
             span: numeral.span,
             name: builder,
-            receiver: numeral.ty.clone(),
+            receiver: numeral.ty,
             arguments,
-            result: numeral.ty.clone(),
+            result: numeral.ty,
             reach: Reach::Type,
             resolved: false,
             owed: None,
@@ -770,9 +761,9 @@ impl Checker<'_> {
                 module: numeral.module,
                 span: numeral.span,
                 name: neg,
-                receiver: numeral.ty.clone(),
+                receiver: numeral.ty,
                 arguments: Vec::new(),
-                result: numeral.ty.clone(),
+                result: numeral.ty,
                 reach: Reach::Called,
                 resolved: false,
                 owed: None,
@@ -809,25 +800,25 @@ impl Checker<'_> {
             if pending.resolved {
                 continue;
             }
-            let owner = self.infer.resolve(&pending.receiver);
+            let owner = self.infer.resolve(pending.receiver);
             let mut parameters = pending.arguments.clone();
             if pending.reach != Reach::Type {
-                parameters.insert(0, owner.clone());
+                parameters.insert(0, owner);
             }
-            let ty = Ty::Function(parameters.into(), Rc::new(pending.result.clone()));
+            let ty = Ty::function(parameters, pending.result);
             match bounds.iter().position(|bound| {
                 bound.member == pending.name
                     && bound.associated == (pending.reach == Reach::Type)
                     && bound.bare == (pending.reach == Reach::Bare)
-                    && self.infer.resolve(&bound.owner) == owner
+                    && self.infer.resolve(bound.owner) == owner
             }) {
                 Some(at) => {
                     bounds[at].numeral = bounds[at].numeral.or(pending.numeral);
-                    let existing = bounds[at].ty.clone();
+                    let existing = bounds[at].ty;
                     self.unify_at(pending.module, pending.span, &ty, &existing)?;
                 }
                 None => bounds.push(Bound {
-                    owner: owner.clone(),
+                    owner,
                     member: pending.name,
                     ty,
                     associated: pending.reach == Reach::Type,
@@ -881,9 +872,9 @@ impl Checker<'_> {
                 continue;
             }
             let pending = self.pending_tags[index].clone();
-            match self.infer.resolve(&pending.result) {
-                Ty::Var(_) => continue,
-                Ty::Variants(tags, _) => {
+            match self.infer.resolve(pending.result).view() {
+                View::Var(_) => continue,
+                View::Variants(tags, _) => {
                     let fields = pending.fields.clone().unwrap_or_default();
                     // Where the row already holds the tag, each field flows
                     // into what the row says it holds.
@@ -897,9 +888,9 @@ impl Checker<'_> {
                             {
                                 self.field_flows(&pending, at, field, wanted)?;
                             }
-                            wanted.clone()
+                            wanted.to_vec()
                         }
-                        _ => fields.into(),
+                        _ => fields,
                     };
                     let row = self.tag(pending.dual.spelling, fields);
                     self.unify_at(pending.module, pending.span, &row, &pending.result)?;
@@ -926,13 +917,13 @@ impl Checker<'_> {
             if pending.resolved {
                 continue;
             }
-            let wanted = match self.infer.resolve(&pending.ty) {
-                Ty::Var(_) if !default => continue,
-                Ty::Function(parameters, _) => {
-                    let row = self.tag(pending.label, parameters.clone());
-                    Ty::Function(parameters, Rc::new(row))
+            let wanted = match self.infer.resolve(pending.ty).view() {
+                View::Var(_) if !default => continue,
+                View::Function(parameters, _) => {
+                    let row = self.tag(pending.label, parameters.to_vec());
+                    Ty::function(parameters.to_vec(), row)
                 }
-                _ => self.tag(pending.label, Rc::default()),
+                _ => self.tag(pending.label, Vec::new()),
             };
             // The position wants its type; the tag is what is there.
             self.unify_at(pending.module, pending.span, &wanted, &pending.ty)?;
@@ -948,10 +939,10 @@ impl Checker<'_> {
         let chosen = match pending.dual.candidates.as_slice() {
             [only] => *only,
             candidates => {
-                let head = match self.infer.resolve(&pending.result) {
-                    Ty::Named(head, _) => Some(head),
-                    Ty::Function(_, result) => match *result {
-                        Ty::Named(head, _) => Some(head),
+                let head = match self.infer.resolve(pending.result).view() {
+                    View::Named(head, _) => Some(head),
+                    View::Function(_, result) => match result.view() {
+                        View::Named(head, _) => Some(head),
                         _ => None,
                     },
                     _ => None,
@@ -1003,10 +994,10 @@ impl Checker<'_> {
         // Where the position already has a type, that the constructor
         // builds another is the whole of what is wrong.
         let builds = |checker: &mut Self, built: &Ty| {
-            let wanted = checker.infer.resolve(&pending.result);
-            checker.infer.unify(&pending.result, built).map_err(|_| {
+            let wanted = checker.infer.resolve(pending.result);
+            checker.infer.unify(pending.result, built).map_err(|_| {
                 let (wanted, built) =
-                    show_apart(&wanted, &checker.infer.resolve(built), checker.symbols);
+                    show_apart(wanted, checker.infer.resolve(built), checker.symbols);
                 failure(pending.module, pending.span, "mismatched types")
                     .expected_found(wanted, built.clone())
                     .note(format!(
@@ -1018,9 +1009,9 @@ impl Checker<'_> {
         match &pending.fields {
             None => builds(self, &ty)?,
             Some(fields) => {
-                let (parameters, result) = match ty {
-                    Ty::Function(parameters, result) => (parameters, Rc::unwrap_or_clone(result)),
-                    result => (Rc::default(), result),
+                let (parameters, result) = match ty.view() {
+                    View::Function(parameters, result) => (parameters, result),
+                    _ => (&[][..], ty),
                 };
                 if parameters.len() != fields.len() {
                     return Err(failure(
@@ -1049,12 +1040,12 @@ impl Checker<'_> {
     /// The type a declared constructor builds.
     fn constructor_owner(&self, constructor: Symbol) -> Option<Symbol> {
         let scheme = self.constructors.get(&constructor)?;
-        let result = match &scheme.ty {
-            Ty::Function(_, result) => result.as_ref(),
-            result => result,
+        let result = match scheme.ty.view() {
+            View::Function(_, result) => result,
+            _ => scheme.ty,
         };
-        match result {
-            Ty::Named(owner, _) => Some(*owner),
+        match result.view() {
+            View::Named(owner, _) => Some(owner),
             _ => None,
         }
     }
@@ -1131,16 +1122,16 @@ impl Checker<'_> {
                 // waits for the receiver, and is no guess at a method.
                 let may_be_field = pending.reach == Reach::Bare
                     && pending.arguments.is_empty()
-                    && matches!(self.infer.resolve(&pending.receiver), Ty::Var(_));
+                    && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_));
                 // A receiver not yet known is taken for a type in scope
                 // whose method fits only once its definition is done, as
                 // what follows may make it a type not in scope with such a
                 // method of its own, as `host.stdout` is; and a generic one
                 // never is, owing the method as a bound.
-                let unknown = matches!(self.infer.resolve(&pending.receiver), Ty::Var(_));
+                let unknown = matches!(self.infer.resolve(pending.receiver).view(), View::Var(_));
                 let generic_receiver = matches!(
-                    self.infer.resolve(&pending.receiver),
-                    Ty::Var(variable) if generic.contains(&variable)
+                    self.infer.resolve(pending.receiver).view(),
+                    View::Var(variable) if generic.contains(&variable)
                 );
                 let waits = unknown && (pass == Pass::Waiting || generic_receiver);
                 // The one method the receiver has is applied whether or not
@@ -1167,7 +1158,7 @@ impl Checker<'_> {
                     // any record or declared type having the field.
                     [] if pending.reach == Reach::Bare
                         && pending.arguments.is_empty()
-                        && matches!(self.infer.resolve(&pending.receiver), Ty::Var(_)) =>
+                        && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_)) =>
                     {
                         if final_pass && !generic_receiver {
                             let projection = Self::projection(pending.name);
@@ -1180,8 +1171,8 @@ impl Checker<'_> {
                     }
                     // A receiver not yet known may be one that has it, or a
                     // generic one owing it as a bound.
-                    [] if match self.infer.resolve(&pending.receiver) {
-                        Ty::Var(variable) => !final_pass || generic.contains(&variable),
+                    [] if match self.infer.resolve(pending.receiver).view() {
+                        View::Var(variable) => !final_pass || generic.contains(&variable),
                         _ => false,
                     } =>
                     {
@@ -1207,17 +1198,16 @@ impl Checker<'_> {
                     }
                     [] => {
                         let name = self.symbols.text(pending.name);
-                        let refused = match self.infer.resolve(&pending.receiver) {
-                            Ty::Var(_) => {
+                        let receiver = self.infer.resolve(pending.receiver);
+                        let refused = match receiver.view() {
+                            View::Var(_) => {
                                 let message = format!("no field or method `{name}` is in scope");
                                 failure(pending.module, pending.span, message)
                             }
                             // A signature's variable has only what its bounds give.
-                            Ty::Rigid(_) => self.unbounded(&pending),
-                            receiver if let Some(refused) = self.unordered(&pending, &receiver) => {
-                                refused
-                            }
-                            receiver => self.lacking(&pending, &receiver),
+                            View::Rigid(_) => self.unbounded(&pending),
+                            _ if let Some(refused) = self.unordered(&pending, &receiver) => refused,
+                            _ => self.lacking(&pending, &receiver),
                         };
                         return Err(refused);
                     }
@@ -1240,8 +1230,8 @@ impl Checker<'_> {
             }
             if !progress {
                 let waiting = next.iter().find(|index| {
-                    !matches!(self.infer.resolve(&self.pending_methods[**index].receiver),
-                        Ty::Var(variable) if generic.contains(&variable))
+                    !matches!(self.infer.resolve(self.pending_methods[**index].receiver).view(),
+                        View::Var(variable) if generic.contains(&variable))
                 });
                 if final_pass && let Some(&index) = waiting {
                     let pending = self.pending_methods[index].clone();
@@ -1291,7 +1281,7 @@ impl Checker<'_> {
             .methods
             .get(&pending.name)
             .is_some_and(|implementations| implementations.iter().any(|it| it.owner == int));
-        if *receiver == Ty::Named(self.prelude.nat, Rc::default()) && int_has {
+        if *receiver == Ty::named(self.prelude.nat, Vec::new()) && int_has {
             let help = if pending.defaulted.is_some() {
                 "`Nat` has no negative numbers: use `Int` here, for example with a signature, or by writing `Int.of_nat(…)`"
             } else {
@@ -1309,7 +1299,7 @@ impl Checker<'_> {
         let site = self.pending_methods[root]
             .site
             .expect("a shown side is a written call");
-        let receiver = show(&self.infer.resolve(&pending.receiver), self.symbols);
+        let receiver = show(self.infer.resolve(pending.receiver), self.symbols);
         self.checked.unshown.entry(site).or_insert(receiver);
     }
 
@@ -1318,11 +1308,11 @@ impl Checker<'_> {
     /// body in the type's block, a `where` bound asking the same of each
     /// variable the type takes.
     fn derivable(&self, member: Symbol, receiver: &Ty) -> Option<String> {
-        let Ty::Named(owner, _) = receiver else {
+        let View::Named(owner, _) = receiver.view() else {
             return None;
         };
-        let data = self.data.get(owner).or_else(|| self.earlier.get(owner))?;
-        let name = self.symbols.spelling(*owner);
+        let data = self.data.get(&owner).or_else(|| self.earlier.get(&owner))?;
+        let name = self.symbols.spelling(owner);
         let variables: Vec<_> = data
             .parameters
             .iter()
@@ -1379,7 +1369,7 @@ impl Checker<'_> {
     /// type derives, it is that type that cannot have one derived, and
     /// writes its own; asked elsewhere, the order is by a key.
     fn unordered(&self, pending: &PendingMethod, receiver: &Ty) -> Option<Refusal> {
-        let Ty::Record(fields, _) = receiver else {
+        let View::Record(fields, _) = receiver.view() else {
             return None;
         };
         if self.prelude.cmp != Some(pending.name) {
@@ -1450,11 +1440,11 @@ impl Checker<'_> {
             .chain(constructors)
             .find_map(|(constructor, wraps)| {
                 let scheme = self.constructors.get(&constructor)?;
-                let Ty::Function(fields, _) = &scheme.ty else {
+                let View::Function(fields, _) = scheme.ty.view() else {
                     return None;
                 };
-                fields.iter().find_map(|field| match field {
-                    Ty::Record(fields, None) => Some(Held {
+                fields.iter().find_map(|field| match field.view() {
+                    View::Record(fields, None) => Some(Held {
                         constructor,
                         wraps,
                         first: self.named(fields).first().copied(),
@@ -1496,7 +1486,7 @@ impl Checker<'_> {
         let note = if std::ptr::eq(asked, pending) {
             format!("more than one type has `{member}`, and nothing here says which this value is")
         } else {
-            let receiver = show(&self.infer.resolve(&asked.receiver), self.symbols);
+            let receiver = show(self.infer.resolve(asked.receiver), self.symbols);
             let owner = self.symbols.text(asked.name);
             format!(
                 "`{receiver}`'s `{owner}` asks the `{member}` of its `_`, and nothing here says what that is"
@@ -1512,11 +1502,11 @@ impl Checker<'_> {
     /// and the alias it asks through is what to write.
     fn unbounded(&self, pending: &PendingMethod) -> Refusal {
         let member = self.symbols.text(pending.name);
-        let receiver = self.infer.resolve(&pending.receiver);
+        let receiver = self.infer.resolve(pending.receiver);
         let variable = self
             .current_names
             .iter()
-            .find(|(_, ty)| self.infer.resolve(ty) == receiver)
+            .find(|(_, ty)| self.infer.resolve(*ty) == receiver)
             .map(|(name, _)| self.symbols.text(*name));
         let message = variable.map_or_else(
             || format!("a type variable has no field or method `{member}`"),
@@ -1551,23 +1541,23 @@ impl Checker<'_> {
         let names: HashMap<u32, Symbol> = self
             .current_names
             .iter()
-            .filter_map(|(name, ty)| match self.infer.resolve(ty) {
-                Ty::Rigid(variable) => Some((variable, *name)),
+            .filter_map(|(name, ty)| match self.infer.resolve(ty).view() {
+                View::Rigid(variable) => Some((variable, *name)),
                 _ => None,
             })
             .collect();
-        let parameters: Rc<[Ty]> = std::iter::once(&pending.receiver)
+        let parameters: Vec<Ty> = std::iter::once(&pending.receiver)
             .chain(&pending.arguments)
             .map(|ty| self.infer.resolve(ty))
             .collect();
-        let ty = Ty::Function(parameters, Rc::new(self.infer.resolve(&pending.result)));
-        let known = replaced(&ty, &|leaf| match leaf {
-            Ty::Rigid(variable) => names
-                .get(variable)
-                .map(|name| Ty::Named(*name, Rc::default())),
+        let ty = Ty::function(parameters, self.infer.resolve(pending.result));
+        let known = replaced(ty, &|leaf| match leaf.view() {
+            View::Rigid(variable) => names
+                .get(&variable)
+                .map(|name| Ty::named(*name, Vec::new())),
             _ => None,
         });
-        let shown = show(&known, self.symbols);
+        let shown = show(known, self.symbols);
         let member = self.symbols.text(pending.name);
         (!shown.contains(['_', '\''])).then(|| format!("{variable}.{member} : {shown}"))
     }
@@ -1576,10 +1566,10 @@ impl Checker<'_> {
         if pending.reach != Reach::Bare || !pending.arguments.is_empty() {
             return Vec::new();
         }
-        let receiver = self.infer.resolve(&pending.receiver);
+        let receiver = self.infer.resolve(pending.receiver);
         // A closed record without the field has none, and is refused as
         // having no such member.
-        if let Ty::Record(fields, tail) = &receiver {
+        if let View::Record(fields, tail) = receiver.view() {
             let has = tail.is_some() || fields.iter().any(|(name, _)| *name == pending.name);
             return if has {
                 vec![Self::projection(pending.name)]
@@ -1594,7 +1584,7 @@ impl Checker<'_> {
         // a record having the field: which declared types have a field of
         // that name says nothing of it, and one declared anywhere would
         // otherwise change what an unrelated projection means.
-        let Ty::Named(owner, _) = receiver else {
+        let View::Named(owner, _) = receiver.view() else {
             return Vec::new();
         };
         fields
@@ -1615,7 +1605,7 @@ impl Checker<'_> {
         if pending.reach != Reach::Bare || !pending.arguments.is_empty() {
             return None;
         }
-        let Ty::Named(owner, _) = self.infer.resolve(&pending.receiver) else {
+        let View::Named(owner, _) = self.infer.resolve(pending.receiver).view() else {
             return None;
         };
         let fields = self.fields.get(&pending.name)?;
@@ -1631,8 +1621,8 @@ impl Checker<'_> {
         !generic.is_empty()
             && unresolved.iter().any(|&index| {
                 matches!(
-                    self.infer.resolve(&self.pending_methods[index].receiver),
-                    Ty::Var(variable) if !generic.contains(&variable)
+                    self.infer.resolve(self.pending_methods[index].receiver).view(),
+                    View::Var(variable) if !generic.contains(&variable)
                 )
             })
     }
@@ -1648,15 +1638,15 @@ impl Checker<'_> {
             // record does.
             let bound: Vec<u32> = generic
                 .iter()
-                .flat_map(|&variable| free_variables(&self.infer.resolve(&Ty::Var(variable))))
+                .flat_map(|&variable| free_variables(self.infer.resolve(Ty::var(variable))))
                 .collect();
             generic.extend(bound);
             for pending in &self.pending_methods[start..] {
-                let receiver = free_variables(&self.infer.resolve(&pending.receiver));
+                let receiver = free_variables(self.infer.resolve(pending.receiver));
                 if receiver.iter().any(|variable| generic.contains(variable)) {
                     generic.extend(receiver);
                     for ty in pending.arguments.iter().chain([&pending.result]) {
-                        generic.extend(free_variables(&self.infer.resolve(ty)));
+                        generic.extend(free_variables(self.infer.resolve(ty)));
                     }
                 }
             }
@@ -1674,12 +1664,12 @@ impl Checker<'_> {
         let (field, rest) = (u32::MAX, u32::MAX - 1);
         Scheme {
             variables: vec![field, rest],
-            ty: Ty::Function(
-                Rc::from([Ty::Record(
-                    Rc::from([(name, Ty::Var(field))]),
-                    Some(Rc::new(Ty::Var(rest))),
-                )]),
-                Rc::new(Ty::Var(field)),
+            ty: Ty::function(
+                vec![Ty::record(
+                    vec![(name, Ty::var(field))],
+                    Some(Ty::var(rest)),
+                )],
+                Ty::var(field),
             ),
         }
     }
@@ -1698,13 +1688,13 @@ impl Checker<'_> {
         pending: &PendingMethod,
         final_pass: bool,
     ) -> Result<Option<bool>, Refusal> {
-        let receiver = self.infer.resolve(&pending.receiver);
-        let components = match &receiver {
-            Ty::Tuple(members) => members.clone(),
-            Ty::Record(fields, _) => fields.iter().map(|(_, ty)| ty.clone()).collect(),
-            Ty::Variants(tags, _) => tags
+        let receiver = self.infer.resolve(pending.receiver);
+        let components = match receiver.view() {
+            View::Tuple(members) => members.to_vec(),
+            View::Record(fields, _) => fields.iter().map(|(_, ty)| *ty).collect(),
+            View::Variants(tags, _) => tags
                 .iter()
-                .flat_map(|(_, fields)| fields.iter().cloned())
+                .flat_map(|(_, fields)| fields.iter().copied())
                 .collect(),
             _ => return Ok(Some(false)),
         };
@@ -1715,21 +1705,21 @@ impl Checker<'_> {
         // `hash_into` feeds each component to a hasher and answers it fed:
         // what it answers is whatever hasher it was handed.
         let hashing = is(self.prelude.hash_into)
-            && matches!(receiver, Ty::Tuple(_) | Ty::Record(..))
+            && matches!(receiver.view(), View::Tuple(_) | View::Record(..))
             && pending.arguments.len() == 1;
         let answer = if is(self.prelude.equals) {
-            Ty::Named(self.prelude.bool_, Rc::default())
-        } else if is(self.prelude.cmp) && matches!(receiver, Ty::Tuple(_)) {
-            Ty::Named(self.prelude.order, Rc::default())
+            Ty::named(self.prelude.bool_, Vec::new())
+        } else if is(self.prelude.cmp) && matches!(receiver.view(), View::Tuple(_)) {
+            Ty::named(self.prelude.order, Vec::new())
         } else if is(self.prelude.to_str) {
-            Ty::Named(self.prelude.str_, Rc::default())
+            Ty::named(self.prelude.str_, Vec::new())
         } else if hashing {
-            pending.arguments[0].clone()
+            pending.arguments[0]
         } else {
             return Ok(Some(false));
         };
-        if let Ty::Record(_, Some(tail)) = &receiver {
-            if !final_pass && matches!(**tail, Ty::Var(_)) {
+        if let View::Record(_, Some(tail)) = receiver.view() {
+            if !final_pass && matches!(tail.view(), View::Var(_)) {
                 return Ok(None);
             }
             return Err(failure(
@@ -1740,17 +1730,17 @@ impl Checker<'_> {
         }
         // A row's rest nothing else fills closes to nothing, but may be
         // filled yet until checking is done.
-        if let Ty::Variants(_, Some(tail)) = &receiver {
-            match &**tail {
-                Ty::Var(_) if !final_pass => return Ok(None),
-                Ty::Var(_) => {}
+        if let View::Variants(_, Some(tail)) = receiver.view() {
+            match tail.view() {
+                View::Var(_) if !final_pass => return Ok(None),
+                View::Var(_) => {}
                 _ => {
                     return Err(failure(
                         pending.module,
                         pending.span,
                         format!(
                             "`{}` may hold tags a caller adds, which it cannot say `{spelled}` of",
-                            show(&receiver, self.symbols)
+                            show(receiver, self.symbols)
                         ),
                     ));
                 }
@@ -1766,29 +1756,29 @@ impl Checker<'_> {
             _ => return Ok(Some(false)),
         }
         self.unify_at(pending.module, pending.span, &answer, &pending.result)?;
-        for component in components.iter() {
+        for component in &components {
             let arguments = if unary {
                 Vec::new()
             } else if hashing {
-                vec![answer.clone()]
+                vec![answer]
             } else {
-                vec![component.clone()]
+                vec![*component]
             };
             self.pending_methods.push(PendingMethod {
                 site: None,
                 module: pending.module,
                 span: pending.span,
                 name: pending.name,
-                receiver: component.clone(),
+                receiver: *component,
                 arguments,
-                result: answer.clone(),
+                result: answer,
                 reach: Reach::Called,
                 resolved: false,
                 owed: None,
                 owing: None,
                 numeral: None,
                 origin: pending.origin,
-                defaulted: pending.defaulted.clone(),
+                defaulted: pending.defaulted,
                 places: None,
                 shown: pending.shown,
             });
@@ -1805,7 +1795,7 @@ impl Checker<'_> {
             .methods
             .get(&pending.name)
             .map_or(&[][..], Vec::as_slice);
-        let receiver = self.infer.resolve(&pending.receiver);
+        let receiver = self.infer.resolve(pending.receiver);
         // A rigid receiver is a signed body's own variable: what it has is
         // what its bounds say. One not yet known may be such a variable too,
         // so a bound is as much a candidate for it as a declared method.
@@ -1815,9 +1805,9 @@ impl Checker<'_> {
             .filter(|bound| {
                 bound.member == pending.name
                     && bound.associated == (pending.reach == Reach::Type)
-                    && match &receiver {
-                        Ty::Rigid(_) => self.infer.resolve(&bound.owner) == receiver,
-                        Ty::Var(_) => true,
+                    && match receiver.view() {
+                        View::Rigid(_) => self.infer.resolve(bound.owner) == receiver,
+                        View::Var(_) => true,
                         _ => false,
                     }
             })
@@ -1826,11 +1816,11 @@ impl Checker<'_> {
                 target: pending.name,
                 scheme: Scheme {
                     variables: Vec::new(),
-                    ty: bound.ty.clone(),
+                    ty: bound.ty,
                 },
                 bound: true,
             });
-        if let Ty::Rigid(_) = receiver {
+        if let View::Rigid(_) = receiver.view() {
             return bounded.collect();
         }
         // A value's own type's methods are its, wherever the value went and
@@ -1839,9 +1829,9 @@ impl Checker<'_> {
         let visible = &self.visible_methods[&pending.module];
         implementations
             .iter()
-            .filter(|implementation| match &receiver {
-                Ty::Named(owner, _) => implementation.owner == *owner,
-                Ty::Var(_) => visible.contains(&implementation.target),
+            .filter(|implementation| match receiver.view() {
+                View::Named(owner, _) => implementation.owner == owner,
+                View::Var(_) => visible.contains(&implementation.target),
                 _ => false,
             })
             .cloned()
@@ -1911,7 +1901,7 @@ impl Checker<'_> {
         let refused =
             failure(module, argument, "mismatched types").expected_found(wanted.clone(), given);
         let Some(member) = places.member else {
-            let receiver = show(&self.infer.resolve(&pending.receiver), self.symbols);
+            let receiver = show(self.infer.resolve(pending.receiver), self.symbols);
             return if receiver == wanted {
                 refused.also(
                     module,
@@ -2000,7 +1990,7 @@ impl Checker<'_> {
                     pending.module,
                     pending.span,
                     site,
-                    pending.receiver.clone(),
+                    pending.receiver,
                     pending.name,
                 ));
             }
@@ -2021,7 +2011,7 @@ impl Checker<'_> {
 
 /// Whether an inferred type holds a function anywhere, itself included.
 fn holds_function(ty: &Ty) -> bool {
-    matches!(ty, Ty::Function(..)) || ty.parts().into_iter().any(holds_function)
+    matches!(ty.view(), View::Function(..)) || ty.parts().iter().any(holds_function)
 }
 
 /// Where the argument at `at`, the receiver first, is written.

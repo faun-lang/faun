@@ -45,7 +45,6 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
-use std::rc::Rc;
 
 use super::blessed::{self, LiteralExpr, PreludeIds};
 use super::context::Context;
@@ -54,30 +53,12 @@ use super::hir as h;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct TypeVariable {
-    index: u32,
-    rigid: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum InferredType {
-    Variable(TypeVariable),
-    Named(Symbol, Vec<Self>),
-    Function(Vec<Self>, Box<Self>),
-    /// A tag row: the tags it holds, and a variable standing for the tags a
-    /// caller may add, where it is open.
-    Variants(Vec<(Symbol, Vec<Self>)>, Option<Box<Self>>),
-    /// A record's fields, and where it is open the rest of a caller's.
-    Record(Vec<(Symbol, Self)>, Option<Box<Self>>),
-    /// A positional product of two or more.
-    Tuple(Vec<Self>),
-}
+pub use ty::{Ty, TypeVariable, View};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InferredScheme {
     pub variables: Vec<TypeVariable>,
-    pub ty: InferredType,
+    pub ty: Ty,
     /// What every type the variables stand for must have.
     pub bounds: Vec<InferredBound>,
 }
@@ -87,9 +68,9 @@ pub struct InferredScheme {
 /// `a.zero : a` is, is a function of nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InferredBound {
-    pub owner: InferredType,
+    pub owner: Ty,
     pub member: Symbol,
-    pub ty: InferredType,
+    pub ty: Ty,
     /// Reached through the type rather than as a method of a value.
     pub associated: bool,
     /// Named on a value with no call, `x.name`: met by a field of that
@@ -116,14 +97,14 @@ enum Reading {
 #[derive(Default)]
 struct Facts {
     values: HashMap<Symbol, InferredScheme>,
-    expressions: HashMap<h::SiteId, InferredType>,
+    expressions: HashMap<h::SiteId, Ty>,
     clauses: HashMap<h::SiteId, (crate::typed::Signature, Vec<InferredBound>)>,
     literals: HashMap<h::SiteId, LiteralExpr>,
     methods: HashMap<h::SiteId, Symbol>,
     projections: HashMap<h::SiteId, Symbol>,
-    widenings: HashMap<h::SiteId, InferredType>,
+    widenings: HashMap<h::SiteId, Ty>,
     readings: HashMap<h::SiteId, Reading>,
-    bound_sites: HashMap<h::SiteId, (InferredType, Symbol)>,
+    bound_sites: HashMap<h::SiteId, (Ty, Symbol)>,
     deferred_numerals: HashMap<h::SiteId, crate::typed::Numeral>,
     /// Each `to_str` showing a failed expectation's side whose type, or a
     /// part of it, has none: the name of the type that has none.
@@ -141,14 +122,12 @@ mod environment;
 mod joins;
 mod pending;
 mod precedence;
+mod ty;
 mod unify;
 
 use components::{binary_member, components, unary_member};
 use joins::{Join, Meeting, PendingWay, Ways};
-use unify::{
-    Infer, Mismatch, Scheme, Ty, free_scheme, free_variables, public_type, show, show_apart,
-    substitute,
-};
+use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, show, show_apart, substitute};
 
 /// Infer every definition, check declared signatures, resolve methods, and
 /// elaborate literals: `program` as typed HIR.
@@ -233,7 +212,7 @@ impl Environment {
     /// inference has bound is then written into the types themselves.
     pub(crate) fn close(&mut self) {
         let infer = &self.infer;
-        let close = |scheme: &mut Scheme| scheme.ty = infer.resolve(&scheme.ty);
+        let close = |scheme: &mut Scheme| scheme.ty = infer.resolve(scheme.ty);
         self.values.values_mut().for_each(close);
         self.constructors.values_mut().for_each(close);
         for method in self.methods.values_mut().flatten() {
@@ -243,8 +222,8 @@ impl Environment {
             close(&mut field.scheme);
         }
         for bound in self.bounds.values_mut().flatten() {
-            bound.owner = infer.resolve(&bound.owner);
-            bound.ty = infer.resolve(&bound.ty);
+            bound.owner = infer.resolve(bound.owner);
+            bound.ty = infer.resolve(bound.ty);
         }
     }
 }
@@ -351,9 +330,9 @@ enum Asked {
 impl Bound {
     fn substituted(&self, replacements: &HashMap<u32, Ty>) -> Self {
         Self {
-            owner: substitute(&self.owner, replacements),
+            owner: substitute(self.owner, replacements),
             member: self.member,
-            ty: substitute(&self.ty, replacements),
+            ty: substitute(self.ty, replacements),
             associated: self.associated,
             bare: self.bare,
             through: self.through,
@@ -428,8 +407,8 @@ struct Places {
 /// function of one number stands for a function of another: a callback
 /// written with too few or too many.
 fn callback_counts(wanted: &Ty, given: &Ty) -> Option<(usize, usize)> {
-    match (wanted, given) {
-        (Ty::Function(handed, _), Ty::Function(takes, _)) if handed.len() != takes.len() => {
+    match (wanted.view(), given.view()) {
+        (View::Function(handed, _), View::Function(takes, _)) if handed.len() != takes.len() => {
             Some((handed.len(), takes.len()))
         }
         _ => None,
@@ -737,16 +716,16 @@ impl Checker<'_> {
                     self.signed_type(&signature, &mut HashMap::default())
                 } else {
                     let parameters = (0..arity).map(|_| self.infer.fresh()).collect();
-                    Ty::Function(parameters, Rc::new(self.infer.fresh()))
+                    Ty::function(parameters, self.infer.fresh())
                 };
                 self.set_value(
                     *name,
                     Scheme {
                         variables: Vec::new(),
-                        ty: ty.clone(),
+                        ty,
                     },
                 );
-                monotypes.insert(*name, ty.clone());
+                monotypes.insert(*name, ty);
                 self.register_unsigned(
                     &methods,
                     *name,
@@ -759,26 +738,22 @@ impl Checker<'_> {
             // A definition's clauses answer one join, its result.
             for name in &component {
                 let function = definitions[name];
-                let Ty::Function(_, result) = self.infer.resolve(&monotypes[name]) else {
+                let View::Function(_, result) = self.infer.resolve(monotypes[name]).view() else {
                     unreachable!("a definition's type is a function")
                 };
                 let ways = Ways::Answers(None);
-                let join = self.join(
-                    function.module,
-                    function.clauses[0].span,
-                    ways,
-                    (*result).clone(),
-                );
+                let join = self.join(function.module, function.clauses[0].span, ways, result);
                 for clause in &function.clauses {
                     self.check_clause(function.module, clause, &monotypes[name], Some(join))?;
                 }
                 self.close_join(join)?;
             }
-            let types: Vec<Ty> = monotypes.values().cloned().collect();
+            let types: Vec<Ty> = monotypes.values().copied().collect();
             let names = component_name_set(&monotypes);
             self.finish_pending(marks, Finish::Unsigned(&types, &names))?;
             for name in &component {
-                let Ty::Function(parameters, _) = self.infer.resolve(&monotypes[name]) else {
+                let View::Function(parameters, _) = self.infer.resolve(monotypes[name]).view()
+                else {
                     continue;
                 };
                 let function = definitions[name];
@@ -794,8 +769,8 @@ impl Checker<'_> {
                 }
             }
             for name in &component {
-                if let Ty::Function(_, result) = self.infer.resolve(&monotypes[name])
-                    && matches!(*result, Ty::Function(..))
+                if let View::Function(_, result) = self.infer.resolve(monotypes[name]).view()
+                    && matches!(result.view(), View::Function(..))
                 {
                     let (module, clause) =
                         (definitions[name].module, &definitions[name].clauses[0]);
@@ -810,8 +785,8 @@ impl Checker<'_> {
                 .inferred_bounds(marks)?
                 .into_iter()
                 .map(|bound| Bound {
-                    owner: self.infer.resolve(&bound.owner),
-                    ty: self.infer.resolve(&bound.ty),
+                    owner: self.infer.resolve(bound.owner),
+                    ty: self.infer.resolve(bound.ty),
                     ..bound
                 })
                 .collect();
@@ -831,12 +806,12 @@ impl Checker<'_> {
             }
             let fixed = self.fixed(&names);
             for name in component {
-                let ty = self.infer.resolve(&monotypes[&name]);
+                let ty = self.infer.resolve(monotypes[&name]);
                 let mut scheme = self.generalize(&ty, &fixed);
                 // A variable only a bound mentions is quantified too.
                 let mentioned = bounds
                     .iter()
-                    .flat_map(|bound| free_variables(&self.infer.resolve(&bound.ty)));
+                    .flat_map(|bound| free_variables(self.infer.resolve(bound.ty)));
                 for variable in mentioned {
                     if !fixed.contains(&variable) && !scheme.variables.contains(&variable) {
                         scheme.variables.push(variable);
@@ -878,7 +853,7 @@ impl Checker<'_> {
                         names
                             .iter()
                             .filter_map(|(spelled, variable)| {
-                                rigid.get(variable).map(|ty| (*spelled, ty.clone()))
+                                rigid.get(variable).map(|ty| (*spelled, *ty))
                             })
                             .collect()
                     })
@@ -906,28 +881,26 @@ impl Checker<'_> {
         self.checked.expressions = self
             .expression_types
             .iter()
-            .map(|(_, _, site, ty)| (*site, public_type(&self.infer.resolve(ty))))
+            .map(|(_, _, site, ty)| (*site, self.infer.resolve(ty)))
             .collect();
         self.checked.widenings = self
             .widenings
             .iter()
-            .map(|(_, _, site, ty)| (*site, public_type(&self.infer.resolve(ty))))
+            .map(|(_, _, site, ty)| (*site, self.infer.resolve(ty)))
             .collect();
         self.checked.clauses = self
             .clause_types
             .iter()
             .map(|(_, _, site, ty, bounds)| {
-                let InferredType::Function(parameters, result) =
-                    public_type(&self.infer.resolve(ty))
-                else {
+                let View::Function(parameters, result) = self.infer.resolve(ty).view() else {
                     unreachable!("a checked clause has a function type")
                 };
                 (
                     *site,
                     (
                         crate::typed::Signature {
-                            parameters,
-                            result: *result,
+                            parameters: parameters.to_vec(),
+                            result,
                         },
                         bounds
                             .iter()
@@ -940,9 +913,7 @@ impl Checker<'_> {
         self.checked.bound_sites = self
             .bound_sites
             .iter()
-            .map(|(_, _, site, owner, member)| {
-                (*site, (public_type(&self.infer.resolve(owner)), *member))
-            })
+            .map(|(_, _, site, owner, member)| (*site, (self.infer.resolve(owner), *member)))
             .collect();
         self.checked.unsigned_members = methods
             .iter()
@@ -957,9 +928,9 @@ impl Checker<'_> {
 
     fn public_bound(&self, bound: &Bound) -> InferredBound {
         InferredBound {
-            owner: public_type(&self.infer.resolve(&bound.owner)),
+            owner: self.infer.resolve(bound.owner),
             member: bound.member,
-            ty: public_type(&self.infer.resolve(&bound.ty)),
+            ty: self.infer.resolve(bound.ty),
             associated: bound.associated,
             bare: bound.bare,
         }
@@ -986,7 +957,7 @@ impl Checker<'_> {
                     rigid: false,
                 })
                 .collect(),
-            ty: public_type(&self.infer.resolve(&scheme.ty)),
+            ty: self.infer.resolve(scheme.ty),
         }
     }
 
@@ -1017,10 +988,10 @@ impl Checker<'_> {
             module,
             clause.span,
             clause.site,
-            function.clone(),
+            *function,
             self.current.clone(),
         ));
-        let Ty::Function(parameters, result) = self.infer.resolve(function) else {
+        let View::Function(parameters, result) = self.infer.resolve(function).view() else {
             return Err(failure(module, clause.span, "definition is not a function"));
         };
         if parameters.len() != clause.patterns.len() {
@@ -1047,7 +1018,7 @@ impl Checker<'_> {
         }
         let own = join.is_none();
         let ways = Ways::Answers(self.written_result);
-        let join = join.unwrap_or_else(|| self.join(module, clause.span, ways, (*result).clone()));
+        let join = join.unwrap_or_else(|| self.join(module, clause.span, ways, result));
         self.answers.push(Some(join));
         let checked = self.clause_body(module, clause, &mut locals, (join, marks));
         self.answers.pop();
@@ -1086,11 +1057,11 @@ impl Checker<'_> {
             self.pending_closings.push(PendingClosing {
                 module,
                 span: binding.value.span,
-                ty: value.clone(),
+                ty: value,
                 rows: vec![(binding.pattern.clone(), false)],
             });
             self.finish_pending(marks, Finish::Binding)?;
-            if matches!(self.infer.resolve(&value), Ty::Function(..)) {
+            if matches!(self.infer.resolve(value).view(), View::Function(..)) {
                 let message = "a function may only be passed straight into a call";
                 return Err(failure(module, binding.value.span, message)
                     .label("bound here")
@@ -1100,8 +1071,7 @@ impl Checker<'_> {
                 let ty = locals[local.index()]
                     .as_ref()
                     .expect("pattern binding installs its local")
-                    .ty
-                    .clone();
+                    .ty;
                 // A local holds one value, built once at one type, so it
                 // is not generalized: a use at another type, a wider row
                 // most of all, would read that value as something it is not.
@@ -1157,8 +1127,7 @@ impl Checker<'_> {
             let ty = locals[local.index()]
                 .as_ref()
                 .expect("pattern binding installs its local")
-                .ty
-                .clone();
+                .ty;
             locals[local.index()] = Some(Scheme {
                 variables: Vec::new(),
                 ty,
@@ -1179,16 +1148,16 @@ impl Checker<'_> {
         match pattern {
             h::Pattern::Wild => Ok(()),
             h::Pattern::String(_) => {
-                let str_ = Ty::Named(self.prelude.str_, Rc::default());
+                let str_ = Ty::named(self.prelude.str_, Vec::new());
                 self.unify_pattern_at(module, span, expected, &str_)
             }
             // Every alternative of an `|` binds the same local, at one type.
             h::Pattern::Bind(local) => {
                 if let Some(bound) = &locals[local.index()] {
-                    let bound = bound.ty.clone();
-                    return self.infer.unify(expected, &bound).map_err(|_| {
-                        let first = show(&self.infer.resolve(&bound), self.symbols);
-                        let other = show(&self.infer.resolve(expected), self.symbols);
+                    let bound = bound.ty;
+                    return self.infer.unify(expected, bound).map_err(|_| {
+                        let first = show(self.infer.resolve(bound), self.symbols);
+                        let other = show(self.infer.resolve(expected), self.symbols);
                         let message = "the alternatives of this `|` bind a name at different types";
                         failure(module, span, message).label(format!(
                             "bound as `{first}` by one alternative and as `{other}` by another"
@@ -1197,7 +1166,7 @@ impl Checker<'_> {
                 }
                 locals[local.index()] = Some(Scheme {
                     variables: Vec::new(),
-                    ty: expected.clone(),
+                    ty: *expected,
                 });
                 Ok(())
             }
@@ -1216,9 +1185,9 @@ impl Checker<'_> {
                     return Err(failure(module, span, "constructor has no declared type"));
                 };
                 let ty = self.infer.instantiate(&scheme);
-                let (parameters, result) = match ty {
-                    Ty::Function(parameters, result) => (parameters, Rc::unwrap_or_clone(result)),
-                    result => (Rc::default(), result),
+                let (parameters, result) = match ty.view() {
+                    View::Function(parameters, result) => (parameters, result),
+                    _ => (&[][..], ty),
                 };
                 if fields.len() != parameters.len() {
                     return Err(failure(
@@ -1242,7 +1211,7 @@ impl Checker<'_> {
                     dual: dual.clone(),
                     fields: Some(field_types.clone()),
                     field_sites: Vec::new(),
-                    result: expected.clone(),
+                    result: *expected,
                     resolved: false,
                 });
                 for (field, ty) in fields.iter().zip(&field_types) {
@@ -1253,9 +1222,9 @@ impl Checker<'_> {
             // A tag pattern says the scrutinee is a row holding this tag.
             h::Pattern::Tag(label, fields) => {
                 let field_types: Vec<_> = fields.iter().map(|_| self.infer.fresh()).collect();
-                let row = Ty::Variants(
-                    Rc::from([(*label, field_types.clone().into())]),
-                    Some(Rc::new(self.infer.fresh())),
+                let row = Ty::variants(
+                    vec![(*label, field_types.clone())],
+                    Some(self.infer.fresh()),
                 );
                 self.unify_pattern_at(module, span, expected, &row)?;
                 for (field, ty) in fields.iter().zip(&field_types) {
@@ -1276,7 +1245,7 @@ impl Checker<'_> {
                     negative: *negative,
                     scale: None,
                     character: *character,
-                    ty: expected.clone(),
+                    ty: *expected,
                     resolved: false,
                 });
                 Ok(())
@@ -1291,7 +1260,7 @@ impl Checker<'_> {
                         negative: bound.negative,
                         scale: None,
                         character: bound.character,
-                        ty: expected.clone(),
+                        ty: *expected,
                         resolved: false,
                     });
                 }
@@ -1299,7 +1268,7 @@ impl Checker<'_> {
             }
             h::Pattern::List(elements, rest) => {
                 let element = self.infer.fresh();
-                self.unify_pattern_at(module, span, expected, &self.list_type(element.clone()))?;
+                self.unify_pattern_at(module, span, expected, &self.list_type(element))?;
                 for pattern in elements {
                     self.pattern(module, pattern, &element, locals, span)?;
                 }
@@ -1310,7 +1279,7 @@ impl Checker<'_> {
             }
             h::Pattern::Ending(front, last) => {
                 let element = self.infer.fresh();
-                self.unify_pattern_at(module, span, expected, &self.list_type(element.clone()))?;
+                self.unify_pattern_at(module, span, expected, &self.list_type(element))?;
                 self.pattern(module, front, expected, locals, span)?;
                 for pattern in last {
                     self.pattern(module, pattern, &element, locals, span)?;
@@ -1323,12 +1292,12 @@ impl Checker<'_> {
                     .iter()
                     .map(|(name, _)| (*name, self.infer.fresh()))
                     .collect();
-                let rest = open.then(|| Rc::new(self.infer.fresh()));
+                let rest = open.then(|| self.infer.fresh());
                 self.unify_pattern_at(
                     module,
                     span,
                     expected,
-                    &Ty::Record(field_types.clone().into(), rest),
+                    &Ty::record(field_types.clone(), rest),
                 )?;
                 for ((_, pattern), (_, ty)) in fields.iter().zip(field_types) {
                     self.pattern(module, pattern, &ty, locals, span)?;
@@ -1337,12 +1306,7 @@ impl Checker<'_> {
             }
             h::Pattern::Tuple(members) => {
                 let member_types: Vec<_> = members.iter().map(|_| self.infer.fresh()).collect();
-                self.unify_pattern_at(
-                    module,
-                    span,
-                    expected,
-                    &Ty::Tuple(member_types.clone().into()),
-                )?;
+                self.unify_pattern_at(module, span, expected, &Ty::tuple(member_types.clone()))?;
                 for (member, ty) in members.iter().zip(&member_types) {
                     self.pattern(module, member, ty, locals, span)?;
                 }
@@ -1361,7 +1325,7 @@ impl Checker<'_> {
         let ty = self.infer_expr(module, expression, locals)?;
         self.note_handing(module, expression, &ty, children);
         self.expression_types
-            .push((module, expression.span, expression.site, ty.clone()));
+            .push((module, expression.span, expression.site, ty));
         Ok(ty)
     }
 
@@ -1392,7 +1356,7 @@ impl Checker<'_> {
                 .rev()
                 .find(|(_, _, site, _)| *site == child.site);
             if let Some((_, _, _, ty)) = found {
-                handed_types.push(ty.clone());
+                handed_types.push(*ty);
             }
         }
         if handed_types.is_empty() {
@@ -1401,7 +1365,7 @@ impl Checker<'_> {
         self.handings.push(Handing {
             module,
             span: expression.span,
-            ty: ty.clone(),
+            ty: *ty,
             handed: handed_types,
         });
     }
@@ -1509,12 +1473,7 @@ impl Checker<'_> {
             h::ExprKind::Match(value, arms) => {
                 let tested = self.expr(module, value, locals)?;
                 let answer = self.infer.fresh();
-                let join = self.join(
-                    module,
-                    expression.span,
-                    Ways::Arms(value.span),
-                    answer.clone(),
-                );
+                let join = self.join(module, expression.span, Ways::Arms(value.span), answer);
                 for arm in arms {
                     self.tested_pattern(module, &arm.pattern, &tested, locals, value.span)?;
                     if let Some(guard) = &arm.guard {
@@ -1547,7 +1506,7 @@ impl Checker<'_> {
                 let bool_ = self.bool_type();
                 self.unify_at(module, condition.span, &asked, &bool_)?;
                 let answer = self.infer.fresh();
-                let join = self.join(module, expression.span, Ways::Branches, answer.clone());
+                let join = self.join(module, expression.span, Ways::Branches, answer);
                 for branch in [yes, no] {
                     let answered = self.expr(module, branch, locals)?;
                     self.way(join, module, branch, &answered, Meeting::Unified)?;
@@ -1564,7 +1523,7 @@ impl Checker<'_> {
                     module,
                     span: expression.span,
                     label: *label,
-                    ty: ty.clone(),
+                    ty,
                     resolved: false,
                 });
                 Ok(ty)
@@ -1589,7 +1548,7 @@ impl Checker<'_> {
                     negative: false,
                     scale: None,
                     character,
-                    ty: ty.clone(),
+                    ty,
                     resolved: false,
                 });
                 Ok(ty)
@@ -1604,7 +1563,7 @@ impl Checker<'_> {
                     negative: false,
                     scale: Some(*scale),
                     character: false,
-                    ty: ty.clone(),
+                    ty,
                     resolved: false,
                 });
                 Ok(ty)
@@ -1614,7 +1573,7 @@ impl Checker<'_> {
                 for part in parts {
                     if let h::StringPart::Splice(splice) = part {
                         let value = self.expr(module, splice, locals)?;
-                        let str_ = Ty::Named(self.prelude.str_, Rc::default());
+                        let str_ = Ty::named(self.prelude.str_, Vec::new());
                         self.unify_at(module, splice.span, &value, &str_)?;
                     }
                 }
@@ -1634,7 +1593,7 @@ impl Checker<'_> {
                         .literals
                         .insert(expression.site, blessed::string(&bytes, self.prelude));
                 }
-                Ok(Ty::Named(self.prelude.str_, Rc::default()))
+                Ok(Ty::named(self.prelude.str_, Vec::new()))
             }
             h::ExprKind::List(elements, rest) => {
                 let element = self.infer.fresh();
@@ -1655,14 +1614,14 @@ impl Checker<'_> {
                     inferred.push((*name, self.expr(module, value, locals)?));
                 }
                 inferred.sort_by_key(|(name, _)| *name);
-                Ok(Ty::Record(inferred.into(), None))
+                Ok(Ty::record(inferred, None))
             }
             h::ExprKind::Tuple(members) => {
                 let mut inferred = Vec::with_capacity(members.len());
                 for member in members {
                     inferred.push(self.expr(module, member, locals)?);
                 }
-                Ok(Ty::Tuple(inferred.into()))
+                Ok(Ty::tuple(inferred))
             }
             // An update replaces values; it adds no field and retypes none, so
             // the record must have each field named, at the value's type.
@@ -1673,7 +1632,7 @@ impl Checker<'_> {
                     named.push((*name, self.expr(module, value, locals)?));
                 }
                 named.sort_by_key(|(name, _)| *name);
-                let shape = Ty::Record(named.into(), Some(Rc::new(self.infer.fresh())));
+                let shape = Ty::record(named, Some(self.infer.fresh()));
                 self.unify_at(module, expression.span, &updated, &shape)?;
                 Ok(updated)
             }
@@ -1694,7 +1653,7 @@ impl Checker<'_> {
                     self.pattern(module, pattern, parameter, locals, expression.span)?;
                 }
                 let answer = self.infer.fresh();
-                let join = self.join(module, body.span, Ways::Answers(None), answer.clone());
+                let join = self.join(module, body.span, Ways::Answers(None), answer);
                 self.answers.push(Some(join));
                 let result = self.expr(module, body, locals);
                 self.answers.pop();
@@ -1705,14 +1664,14 @@ impl Checker<'_> {
                     self.pending_closings.push(PendingClosing {
                         module,
                         span: expression.span,
-                        ty: parameter.clone(),
+                        ty: *parameter,
                         rows: vec![(pattern.clone(), false)],
                     });
                 }
                 for local in bound {
                     locals[local.index()] = None;
                 }
-                Ok(Ty::Function(parameters.into(), Rc::new(answer)))
+                Ok(Ty::function(parameters, answer))
             }
             h::ExprKind::Call(head, arguments) if matches!(head.kind, h::ExprKind::Dual(_)) => {
                 let h::ExprKind::Dual(dual) = &head.kind else {
@@ -1736,7 +1695,7 @@ impl Checker<'_> {
                 for argument in arguments {
                     fields.push(self.expr(module, argument, locals)?);
                 }
-                Ok(self.tag(label, fields.into()))
+                Ok(self.tag(label, fields))
             }
             h::ExprKind::Call(head, arguments) => {
                 let head_type = self.expr(module, head, locals)?;
@@ -1746,7 +1705,7 @@ impl Checker<'_> {
                 }
                 // A known function is held to its arguments one at a time,
                 // so what does not fit is told where it is written.
-                if let Ty::Function(parameters, result) = self.infer.resolve(&head_type) {
+                if let View::Function(parameters, result) = self.infer.resolve(head_type).view() {
                     if parameters.len() != arguments.len() {
                         let call = (
                             expression.span,
@@ -1754,17 +1713,17 @@ impl Checker<'_> {
                             &arguments[..],
                             &argument_types[..],
                         );
-                        return Err(self.miscounted_call(module, call, &parameters));
+                        return Err(self.miscounted_call(module, call, parameters));
                     }
                     let given = arguments.iter().zip(&argument_types);
                     for ((argument, ty), parameter) in given.zip(parameters.iter()) {
                         self.unify_at(module, argument.span, ty, parameter)
                             .map_err(|refused| self.misfit_argument(refused, module, head))?;
                     }
-                    return Ok(Rc::unwrap_or_clone(result));
+                    return Ok(result);
                 }
                 let result = self.infer.fresh();
-                let function = Ty::Function(argument_types.into(), Rc::new(result.clone()));
+                let function = Ty::function(argument_types, result);
                 self.unify_at(module, expression.span, &function, &head_type)?;
                 Ok(result)
             }
@@ -1807,7 +1766,7 @@ impl Checker<'_> {
                     negative: true,
                     scale,
                     character,
-                    ty: ty.clone(),
+                    ty,
                     resolved: false,
                 });
                 Ok(ty)
@@ -1861,7 +1820,7 @@ impl Checker<'_> {
                         | super::ast::BinaryOp::GreaterEqual
                 ) {
                     // Each ordering operator is a fixed view of one `cmp`.
-                    let order = Ty::Named(self.prelude.order, Rc::default());
+                    let order = Ty::named(self.prelude.order, Vec::new());
                     self.unify_at(module, expression.span, &result, &order)?;
                     Ok(self.bool_type())
                 } else {
@@ -1899,27 +1858,34 @@ impl Checker<'_> {
         {
             return Ok(());
         }
-        match self.infer.resolve(ty) {
-            Ty::Variants(tags, tail) => {
+        match self.infer.resolve(ty).view() {
+            View::Variants(tags, tail) => {
                 let tagged = rows
                     .iter()
                     .any(|(pattern, _)| matches!(pattern, h::Pattern::Tag(..)));
-                match tail.as_deref() {
-                    Some(Ty::Rigid(_)) if tagged => {
+                let closed = || {
+                    let tags = tags
+                        .iter()
+                        .map(|(name, fields)| (*name, fields.to_vec()))
+                        .collect();
+                    Ty::variants(tags, None)
+                };
+                match tail.map(Ty::view) {
+                    Some(View::Rigid(_)) if tagged => {
                         return Err(format!(
                             "`{}` may hold tags a caller adds, which no pattern here matches: write a catch-all",
-                            show(&Ty::Variants(tags, tail.clone()), self.symbols)
+                            show(self.infer.resolve(ty), self.symbols)
                         ));
                     }
                     Some(_) if tagged => {
-                        let resolved = Ty::Variants(tags.clone(), tail.clone());
+                        let resolved = self.infer.resolve(ty);
                         self.infer
-                            .unify(&resolved, &Ty::Variants(tags.clone(), None))
+                            .unify(resolved, closed())
                             .map_err(|reason| reason.describe(self.symbols))?;
                     }
                     _ => {}
                 }
-                for (label, fields) in tags.iter() {
+                for (label, fields) in tags {
                     let taken: Vec<_> = rows
                         .iter()
                         .filter_map(|(pattern, guarded)| match pattern {
@@ -1932,7 +1898,7 @@ impl Checker<'_> {
                     self.close_fields(fields, &taken)?;
                 }
             }
-            Ty::Named(..) => {
+            View::Named(..) => {
                 let mut constructors: Vec<Symbol> = Vec::new();
                 for (pattern, _) in &rows {
                     if let h::Pattern::Constructor(constructor, _) = pattern
@@ -1945,12 +1911,13 @@ impl Checker<'_> {
                     let Some(scheme) = self.constructors.get(&constructor).cloned() else {
                         continue;
                     };
-                    let (fields, result) = match self.infer.instantiate(&scheme) {
-                        Ty::Function(fields, result) => (fields, Rc::unwrap_or_clone(result)),
-                        result => (Rc::default(), result),
+                    let instantiated = self.infer.instantiate(&scheme);
+                    let (fields, result) = match instantiated.view() {
+                        View::Function(fields, result) => (fields, result),
+                        _ => (&[][..], instantiated),
                     };
                     self.infer
-                        .unify(ty, &result)
+                        .unify(ty, result)
                         .map_err(|reason| reason.describe(self.symbols))?;
                     let taken: Vec<_> = rows
                         .iter()
@@ -1961,11 +1928,11 @@ impl Checker<'_> {
                             _ => None,
                         })
                         .collect();
-                    self.close_fields(&fields, &taken)?;
+                    self.close_fields(fields, &taken)?;
                 }
             }
-            Ty::Record(fields, _) => {
-                for (name, field) in fields.iter() {
+            View::Record(fields, _) => {
+                for (name, field) in fields {
                     // A record pattern not naming the field takes any.
                     let column = rows
                         .iter()
@@ -1982,7 +1949,7 @@ impl Checker<'_> {
                     self.close_rows(field, column)?;
                 }
             }
-            Ty::Tuple(members) => {
+            View::Tuple(members) => {
                 for (at, member) in members.iter().enumerate() {
                     let column = rows
                         .iter()
@@ -1996,7 +1963,7 @@ impl Checker<'_> {
                     self.close_rows(member, column)?;
                 }
             }
-            Ty::Var(_) | Ty::Rigid(_) | Ty::Function(..) => {}
+            View::Var(_) | View::Rigid(_) | View::Function(..) => {}
         }
         Ok(())
     }
@@ -2068,7 +2035,7 @@ impl Checker<'_> {
                 checker.symbols.text(member)
             )
         };
-        let Some(owner) = self.current_names.get(&variable).cloned() else {
+        let Some(owner) = self.current_names.get(&variable).copied() else {
             return Err(failure(
                 module,
                 span,
@@ -2090,7 +2057,7 @@ impl Checker<'_> {
                 format!("no `where` bound gives `{}`", spelled(self)),
             ));
         };
-        let Ty::Function(parameters, result) = bound.ty else {
+        let View::Function(parameters, result) = bound.ty.view() else {
             unreachable!("a bound's member is a function")
         };
         let arguments = match arguments {
@@ -2135,7 +2102,7 @@ impl Checker<'_> {
             self.unify_at(module, argument.span, &given, parameter)?;
         }
         self.bound_sites.push((module, span, site, owner, member));
-        Ok(Rc::unwrap_or_clone(result))
+        Ok(result)
     }
 
     /// An argument that does not fit `head`'s parameter, pointing as Rust
@@ -2182,18 +2149,18 @@ impl Checker<'_> {
             let extra: Vec<_> = arguments[taken..]
                 .iter()
                 .zip(&argument_types[taken..])
-                .map(|(argument, ty)| (argument.span, show(&self.infer.resolve(ty), self.symbols)))
+                .map(|(argument, ty)| (argument.span, show(self.infer.resolve(ty), self.symbols)))
                 .collect();
             return extra_arguments(refusal, module, &extra);
         }
         let symbols = self.symbols;
         let missing: Vec<String> = self.infer.probe(|trial| {
             for (argument, parameter) in argument_types.iter().zip(parameters) {
-                let _ = trial.unify(argument, parameter);
+                let _ = trial.unify(*argument, parameter);
             }
             parameters[handed..]
                 .iter()
-                .map(|parameter| show(&trial.resolve(parameter), symbols))
+                .map(|parameter| show(trial.resolve(parameter), symbols))
                 .collect()
         });
         let parenthesized = super::ast::Span {
@@ -2239,7 +2206,7 @@ impl Checker<'_> {
         let marks = self.clause_marks.unwrap_or_else(|| self.marks());
         let taken = self.expr(module, value, locals)?;
         let (ok, error) = (self.infer.fresh(), self.infer.fresh());
-        let result = Ty::Named(self.prelude.result, Rc::from([ok.clone(), error.clone()]));
+        let result = Ty::named(self.prelude.result, vec![ok, error]);
         self.unify_at(module, value.span, &taken, &result)?;
         // As for a clause's answer: the producer's own row, once what it
         // waits on is settled, is what joins the answer's.
@@ -2255,23 +2222,23 @@ impl Checker<'_> {
         self.join_met(join);
         let answer = self.join_answer(join);
         let answered_error = self.infer.fresh();
-        let answered = Ty::Named(
+        let answered = Ty::named(
             self.prelude.result,
-            Rc::from([self.infer.fresh(), answered_error.clone()]),
+            vec![self.infer.fresh(), answered_error],
         );
-        self.infer.unify(&answer, &answered).map_err(|_| {
+        self.infer.unify(answer, answered).map_err(|_| {
             failure(
                 module,
                 span,
                 format!(
                     "`?` answers an `Err` early, but this answers `{}`",
-                    show(&self.infer.resolve(&answer), self.symbols)
+                    show(self.infer.resolve(answer), self.symbols)
                 ),
             )
             .help("answer a `Result` here, or take the value apart with `is` rather than `?`")
         })?;
         self.infer
-            .subsume(&error, &answered_error)
+            .subsume(error, answered_error)
             .map_err(|reason| failure(module, span, reason.describe(self.symbols)))?;
         Ok(ok)
     }
@@ -2335,8 +2302,8 @@ impl Checker<'_> {
         if let Some(counts) = callback_counts(&self.infer.resolve(expected), &actual) {
             return miscounted_callback(module, span, counts);
         }
-        let nothing = matches!(&actual, Ty::Record(fields, None) if fields.is_empty());
-        let (expected, actual) = show_apart(&self.infer.resolve(expected), &actual, self.symbols);
+        let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
+        let (expected, actual) = show_apart(self.infer.resolve(expected), actual, self.symbols);
         let error = failure(module, span, "mismatched types");
         let error = error.expected_found(expected, actual);
         let error = if nothing {
@@ -2351,17 +2318,17 @@ impl Checker<'_> {
     }
 
     fn bool_type(&self) -> Ty {
-        Ty::Named(self.prelude.bool_, Rc::default())
+        Ty::named(self.prelude.bool_, Vec::new())
     }
 
     fn list_type(&self, element: Ty) -> Ty {
-        Ty::Named(self.prelude.list, Rc::from([element]))
+        Ty::named(self.prelude.list, vec![element])
     }
 
     /// `ty`'s scheme, quantifying every variable in it but those `fixed`.
     fn generalize(&self, ty: &Ty, fixed: &HashSet<u32>) -> Scheme {
         let ty = self.infer.resolve(ty);
-        let mut variables = free_variables(&ty);
+        let mut variables = free_variables(ty);
         variables.retain(|variable| !fixed.contains(variable));
         Scheme { variables, ty }
     }
@@ -2397,7 +2364,7 @@ fn apply_signature(
     symbols: &Symbols,
 ) -> Result<HashMap<u32, Ty>, Misfit> {
     let (instantiated, replacements) = infer.instantiated(scheme);
-    let Ty::Function(parameters, result) = instantiated else {
+    let View::Function(parameters, result) = instantiated.view() else {
         return Err(Misfit::Said(
             "a method declaration is not a function".to_string(),
         ));
@@ -2415,18 +2382,18 @@ fn apply_signature(
             .collect();
         let missing = infer.probe(|trial| {
             for (argument, parameter) in handed.iter().zip(parameters.iter()) {
-                let _ = trial.unify(argument, parameter);
+                let _ = trial.unify(**argument, parameter);
             }
             parameters
                 .iter()
                 .skip(handed.len())
-                .map(|parameter| show(&trial.resolve(parameter), symbols))
+                .map(|parameter| show(trial.resolve(parameter), symbols))
                 .collect()
         });
         let extra = handed
             .iter()
             .skip(parameters.len())
-            .map(|argument| show(&infer.resolve(argument), symbols))
+            .map(|argument| show(infer.resolve(*argument), symbols))
             .collect();
         return Err(Misfit::Count {
             taken: parameters.len() - receiver,
@@ -2446,7 +2413,7 @@ fn apply_signature(
         infer.unify(argument, parameter).map_err(|_| {
             let (parameter, argument) = (infer.resolve(parameter), infer.resolve(argument));
             let callback = callback_counts(&parameter, &argument);
-            let (wanted, given) = show_apart(&parameter, &argument, symbols);
+            let (wanted, given) = show_apart(parameter, argument, symbols);
             Misfit::Argument {
                 at,
                 wanted,
@@ -2455,12 +2422,12 @@ fn apply_signature(
             }
         })?;
     }
-    let wanted = infer.resolve(&pending.result);
-    infer.unify(&pending.result, &result).map_err(|reason| {
+    let wanted = infer.resolve(pending.result);
+    infer.unify(pending.result, result).map_err(|reason| {
         if let Mismatch::NotAmong { .. } = reason {
             return Misfit::Said(reason.describe(symbols));
         }
-        let (wanted, answered) = show_apart(&wanted, &infer.resolve(&result), symbols);
+        let (wanted, answered) = show_apart(wanted, infer.resolve(result), symbols);
         Misfit::Said(format!(
             "`{}` answers `{answered}`, where `{wanted}` is wanted",
             symbols.text(pending.name),
@@ -2670,7 +2637,7 @@ mod tests {
             assert!(
                 expressions
                     .iter()
-                    .any(|expr| expr.ty == InferredType::Named(ty, Vec::new())
+                    .any(|expr| expr.ty == Ty::named(ty, Vec::new())
                         && matches!(expr.kind, crate::typed::ExprKind::Literal(_)))
             );
         }
@@ -2782,10 +2749,10 @@ mod tests {
             .unwrap()
             .scheme;
         assert_eq!(scheme.variables.len(), 1);
-        let InferredType::Function(parameters, result) = &scheme.ty else {
+        let View::Function(parameters, result) = scheme.ty.view() else {
             panic!("id function type")
         };
-        assert_eq!(parameters, std::slice::from_ref(result.as_ref()));
+        assert_eq!(parameters, [result]);
     }
 
     #[test]

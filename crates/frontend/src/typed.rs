@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ast::Span;
 use crate::blessed::LiteralExpr;
-use crate::check::{InferredBound, InferredScheme, InferredType};
+use crate::check::{InferredBound, InferredScheme, Ty};
 use crate::hir::{self as h, LocalId, SiteId};
 use crate::{ModuleId, Symbol};
 
@@ -62,8 +62,8 @@ impl Clause {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Signature {
-    pub parameters: Vec<InferredType>,
-    pub result: InferredType,
+    pub parameters: Vec<Ty>,
+    pub result: Ty,
 }
 
 pub type Pattern = h::Pattern<Decided>;
@@ -105,7 +105,7 @@ pub struct Binding {
 pub struct Expr {
     pub site: SiteId,
     pub span: Span,
-    pub ty: InferredType,
+    pub ty: Ty,
     pub kind: ExprKind,
 }
 
@@ -182,7 +182,7 @@ pub enum Target {
     /// member. A `bare` one, named with no call, is `owner`'s field where it
     /// has one.
     Bound {
-        owner: InferredType,
+        owner: Ty,
         member: Symbol,
         bare: bool,
     },

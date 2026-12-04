@@ -12,10 +12,9 @@
 //! type, as any way does: a call through a generic receiver, whose answer
 //! is `[]` only once a caller says what the receiver is, is one.
 
-use std::rc::Rc;
-
-use super::unify::{Mismatch, OTHER_REST, Ty, rests_tags, show, show_apart};
+use super::unify::{Mismatch, OTHER_REST, rests_tags, show, show_apart};
 use super::{Checker, Marks};
+use super::{Ty, View};
 use crate::ModuleId;
 use crate::ast::Span;
 use crate::diagnostic::{Advised, Refusal};
@@ -76,7 +75,7 @@ pub(super) struct PendingWay {
 
 /// Whether `ty`, resolved, is `[]`.
 pub(super) fn never(ty: &Ty) -> bool {
-    matches!(ty, Ty::Variants(tags, None) if tags.is_empty())
+    matches!(ty.view(), View::Variants(tags, None) if tags.is_empty())
 }
 
 /// Whether `expression` may turn out never to answer once what it waits
@@ -103,7 +102,7 @@ impl Checker<'_> {
     /// A join answering `answer`, at `span`. An answer already decided,
     /// as a signature's is, counts as a way of its type.
     pub(super) fn join(&mut self, module: ModuleId, span: Span, ways: Ways, answer: Ty) -> usize {
-        let met = !matches!(self.infer.resolve(&answer), Ty::Var(_));
+        let met = !matches!(self.infer.resolve(answer).view(), View::Var(_));
         self.joins.push(Join {
             module,
             span,
@@ -118,7 +117,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn join_answer(&self, join: usize) -> Ty {
-        self.joins[join].answer.clone()
+        self.joins[join].answer
     }
 
     /// Note that a way of another type than `[]` met `join`'s answer, as a
@@ -142,13 +141,13 @@ impl Checker<'_> {
         if never(&resolved) {
             return Ok(());
         }
-        if matches!(resolved, Ty::Var(_)) && may_never_answer(expression) {
+        if matches!(resolved.view(), View::Var(_)) && may_never_answer(expression) {
             self.joins[join].waiting += 1;
             self.pending_ways.push(PendingWay {
                 join,
                 module,
                 span: expression.span,
-                ty: ty.clone(),
+                ty: *ty,
                 meeting,
                 resolved: false,
             });
@@ -173,23 +172,23 @@ impl Checker<'_> {
         meeting: Meeting,
     ) -> Result<(), Refusal> {
         self.joins[join].met = true;
-        let answer = self.joins[join].answer.clone();
+        let answer = self.joins[join].answer;
         match meeting {
             Meeting::Unified => self
                 .infer
-                .unify(ty, &answer)
+                .unify(ty, answer)
                 .map_err(|reason| self.unmet(join, module, span, ty, &reason))?,
             Meeting::Subsumed(site) => {
                 let widened = self
                     .infer
-                    .subsume(ty, &answer)
+                    .subsume(ty, answer)
                     .map_err(|reason| self.unmet(join, module, span, ty, &reason))?;
                 if widened {
                     self.widenings.push((module, span, site, answer));
                 }
             }
         }
-        self.joins[join].answered.push((span, ty.clone()));
+        self.joins[join].answered.push((span, *ty));
         Ok(())
     }
 
@@ -212,7 +211,7 @@ impl Checker<'_> {
             ..
         } = self.joins[join];
         let refused = self.mismatch(module, span, ty, answer, reason);
-        let shown = |ty: &Ty| show(&self.infer.resolve(ty), self.symbols);
+        let shown = |ty: &Ty| show(self.infer.resolve(ty), self.symbols);
         let among = matches!(reason, Mismatch::NotAmong { .. });
         match ways {
             Ways::Branches if !among => match answered.first() {
@@ -237,8 +236,8 @@ impl Checker<'_> {
             ),
             Ways::Answers(Some(written)) => {
                 let (expected, _) = show_apart(
-                    &self.infer.resolve(answer),
-                    &self.infer.resolve(ty),
+                    self.infer.resolve(answer),
+                    self.infer.resolve(ty),
                     self.symbols,
                 );
                 let refused = refused.also(
@@ -250,7 +249,7 @@ impl Checker<'_> {
                 // rest it was given only where the answer's type is
                 // worked out from it.
                 let refused = if matches!(reason, Mismatch::Reason(OTHER_REST)) {
-                    let row = if rests_tags(&self.infer.resolve(answer)) {
+                    let row = if rests_tags(self.infer.resolve(answer)) {
                         "row"
                     } else {
                         "record"
@@ -288,8 +287,8 @@ impl Checker<'_> {
         if !closed || waiting > 0 || met {
             return Ok(());
         }
-        let answer = answer.clone();
-        let never = Ty::Variants(Rc::default(), None);
+        let answer = *answer;
+        let never = Ty::variants(Vec::new(), None);
         self.unify_at(module, span, &never, &answer)
     }
 
@@ -305,8 +304,8 @@ impl Checker<'_> {
                 if way.resolved {
                     continue;
                 }
-                let resolved = self.infer.resolve(&way.ty);
-                if matches!(resolved, Ty::Var(_)) && !flush {
+                let resolved = self.infer.resolve(way.ty);
+                if matches!(resolved.view(), View::Var(_)) && !flush {
                     continue;
                 }
                 self.pending_ways[index].resolved = true;
