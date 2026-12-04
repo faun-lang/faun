@@ -807,7 +807,11 @@ impl Tree {
         clippy::too_many_lines,
         reason = "one arm per expression form, so a new form must say what is inside it"
     )]
-    pub(crate) fn try_for_each_child<E>(
+    ///
+    /// # Errors
+    ///
+    /// The first refusal `visit` answers.
+    pub fn try_for_each_child<E>(
         &self,
         id: ExprId,
         mut visit: impl FnMut(ExprId) -> Result<(), E>,
@@ -882,6 +886,14 @@ impl Tree {
 }
 
 impl Tree {
+    /// Visit each expression directly inside `id`, in the order written.
+    pub fn for_each_child(&self, id: ExprId, mut visit: impl FnMut(ExprId)) {
+        let _: Result<(), std::convert::Infallible> = self.try_for_each_child(id, |child| {
+            visit(child);
+            Ok(())
+        });
+    }
+
     /// Visit each pattern directly inside `id`, in the order written,
     /// stopping at the first `visit` refuses.
     ///
