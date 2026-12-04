@@ -3006,6 +3006,34 @@ impl Lowering<'_> {
         true
     }
 
+    /// A byte multiplied by a number known before the program runs, by
+    /// doubling and adding in the accumulator: from the number's top bit
+    /// down, the sum so far is doubled, and the byte added where the bit is
+    /// set. Seven is two doublings and two additions, 17 cycles where the
+    /// loop that finds the bits as it runs takes some sixty. Only the low
+    /// byte of the product is kept, so only the number's low byte counts.
+    /// The original remains in its home until the final store, so the
+    /// result may share that home without losing the addend.
+    fn multiply_by(&mut self, value: ValueId, by: u16, result: ValueId) -> bool {
+        let by = by.to_le_bytes()[0];
+        if self.needed(result) > 8 || by < 2 {
+            return false;
+        }
+        let from = self.operand(value, T0);
+        let dest = self.dest(result);
+        self.load(from.byte(0));
+        for bit in (0..by.ilog2()).rev() {
+            self.asm.asl();
+            if by >> bit & 1 == 1 {
+                self.asm.clc();
+                self.accumulate(Binary::Add, from.byte(0));
+            }
+        }
+        self.asm.sta_zp(dest);
+        self.commit(result, dest);
+        true
+    }
+
     /// Keep a byte sum's ninth bit in carry while dividing it by two.
     /// Both source bytes are consumed before the answer is written, so the
     /// answer may share either source's home.
@@ -3323,6 +3351,14 @@ impl Lowering<'_> {
                         _ => None,
                     };
                     if scaled.is_some_and(|value| self.multiply_by_three(value, results[0])) {
+                        return;
+                    }
+                    let known = match (self.constant(*left), self.constant(*right)) {
+                        (Some(by), _) => Some((*right, by)),
+                        (_, Some(by)) => Some((*left, by)),
+                        _ => None,
+                    };
+                    if known.is_some_and(|(value, by)| self.multiply_by(value, by, results[0])) {
                         return;
                     }
                     if self.needed(results[0]) <= 8 {
