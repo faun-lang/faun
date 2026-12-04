@@ -9,7 +9,7 @@ package {
   }
 }
 
-import datetime {Zoned, TimeZone, america_toronto, asia_kolkata, australia_lord_howe, europe_london, bundled_zone}
+import datetime {Zoned, TimeZone, america_edmonton, america_toronto, asia_kolkata, australia_lord_howe, europe_london, bundled_zone}
 import std.host {Host}
 
 main! : Host -> []
@@ -40,3 +40,6 @@ expect shown(summer, europe_london) == "2025-07-01T13:00:00+01:00[Europe/London]
 # by its name too.
 expect bundled_zone("America/Montreal").map_ok(|zone| shown(winter, zone)) == Ok("2025-12-02T10:04:05-05:00[America/Montreal]")
 expect bundled_zone("Nowhere/Else").is_err()
+
+# Alberta did not return to UTC-07:00 in November 2026.
+expect shown(Timestamp.of_unix_secs(1802001600), america_edmonton) == "2027-02-07T06:00:00-06:00[America/Edmonton]"
