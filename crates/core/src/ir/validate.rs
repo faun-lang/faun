@@ -110,8 +110,8 @@ impl References<'_> {
             let class = p.shaped(known.shape)[at % per.max(1)];
             let fits = match leaf {
                 super::KnownLeaf::Object(object) => {
-                    reference(&p.known.pool, *object, "known object")?;
-                    let tagged = p.known.pool[*object].tag.is_some();
+                    reference(&p.known.pool, object, "known object")?;
+                    let tagged = p.known.pool[object].tag.is_some();
                     (class == Class::Cell && tagged) || (class == Class::Buffer && !tagged)
                 }
                 super::KnownLeaf::Natural(_) => class == Class::Natural,
@@ -195,27 +195,6 @@ impl References<'_> {
             Op::Constant { .. } => {}
             Op::BufferEmpty { shape } => reference(&p.shapes, shape, "shape")?,
             Op::Known(id) => self.known(id)?,
-            Op::BufferKnown {
-                elements,
-                shape,
-                bytes,
-            } => {
-                reference(&p.shapes, shape, "shape")?;
-                self.datum(elements)?;
-                let len = p.datum_bytes(elements).len();
-                let leaves = p.shaped(shape);
-                if leaves.is_empty()
-                    || !leaves
-                        .iter()
-                        .all(|class| matches!(class, Class::Held(_) | Class::Word | Class::Natural))
-                {
-                    return Err("a known buffer's elements are not scalars".into());
-                }
-                let element = leaves.len() * usize::from(bytes);
-                if !(1..=8).contains(&bytes) || !len.is_multiple_of(element) {
-                    return Err("a known buffer's bytes are not whole elements".into());
-                }
-            }
             Op::NaturalConstant(id) => self.natural_datum(id)?,
             Op::AddressOf(id) => return self.datum(id).map(|_| ()),
             Op::Cell { fields, shape, .. } => {
@@ -533,7 +512,7 @@ impl Checker<'_> {
                 self.require(cell, Class::Cell)?;
                 self.leaf(results, index, shape)?;
             }
-            Op::BufferEmpty { .. } | Op::BufferKnown { .. } => {
+            Op::BufferEmpty { .. } => {
                 self.results(results, &[Class::Buffer])?;
             }
             Op::Known(id) => {

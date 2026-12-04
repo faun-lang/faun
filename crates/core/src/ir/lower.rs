@@ -59,8 +59,6 @@ use crate::platform::{Built, Returns, Routine, Routines, Takes, reads, takes as 
 
 #[path = "lower/constant_calls.rs"]
 mod constant_calls;
-#[path = "lower/inline_bytes.rs"]
-mod inline_bytes;
 #[path = "lower/modular_powers.rs"]
 mod modular_powers;
 
@@ -187,7 +185,6 @@ fn lowered(
     let bytes = argument_bytes(program, facts, entry, &demand.carries);
 
     let lowering = Lowering {
-        native_inline_bytes: routines.word() == Some(64),
         floats: routines.floats(),
         barb: program,
         facts,
@@ -2394,7 +2391,6 @@ fn returned(
 }
 
 struct Lowering<'a> {
-    native_inline_bytes: bool,
     /// Whether the machine compares IEEE values itself, so that a float
     /// comparison is one comparison rather than one on bit patterns.
     floats: bool,
@@ -2921,6 +2917,29 @@ impl Lowering<'_> {
         matches!(self.barb.expr(expr), barb::Expr::Static(_)) && self.aggregate(expr)
     }
 
+    /// Whether `ty` holds bytes: a sequence, under any wrappers, held as a
+    /// buffer, whose element is carried in at most eight bits. What it is
+    /// called, and whether its bytes spell text, does not matter: a row
+    /// stores its length apart from its bytes.
+    pub(super) fn holds_bytes(&self, ty: barb::TypeId) -> bool {
+        if self.carries[ty.index()] != Storage::Seq {
+            return false;
+        }
+        let Some(list) = peeled(self.barb, ty) else {
+            return false;
+        };
+        let barb::TypeShape::Sequence {
+            push, recursive, ..
+        } = barb::type_shape(self.barb, list)
+        else {
+            return false;
+        };
+        matches!(
+            self.field_carried(push, 1 - recursive),
+            Some(Carried::One(byte)) if byte.width().is_some_and(|bits| (1..=8).contains(&bits))
+        )
+    }
+
     /// What a body answers, where it answers a value formed of known parts,
     /// laid out whole.
     fn formed_tail(
@@ -3098,7 +3117,7 @@ impl Lowering<'_> {
                     tag: Some(self.barb.tag(ctor)),
                     shape,
                     count: 1,
-                    leaves: fields.into(),
+                    leaves: super::KnownLeaves::new(fields),
                 });
                 leaves(vec![super::KnownLeaf::Object(id)])
             }
@@ -3135,7 +3154,7 @@ impl Lowering<'_> {
                 tag: None,
                 shape,
                 count: 0,
-                leaves: Box::new([]),
+                leaves: super::KnownLeaves::new(Vec::new()),
             });
             return Some(Rc::new(Formed::Leaves(Rc::from(vec![
                 super::KnownLeaf::Object(none),
@@ -3218,13 +3237,13 @@ impl Lowering<'_> {
         };
         let base = b.known_of(base).clone();
         let mut leaves: Vec<super::KnownLeaf> = elements.concat();
-        leaves.extend(base.leaves.iter().cloned());
+        leaves.extend(base.leaves.iter());
         let count = u32::try_from(elements.len()).ok()? + base.count;
         let id = b.known_object(super::Known {
             tag: None,
             shape: base.shape,
             count,
-            leaves: leaves.into(),
+            leaves: super::KnownLeaves::new(leaves),
         });
         Some(vec![
             super::KnownLeaf::Object(id),
@@ -3587,7 +3606,7 @@ impl Lowering<'_> {
             tag: Some(self.barb.tag(ctor.constructor())),
             shape,
             count: 1,
-            leaves: leaves.into(),
+            leaves: super::KnownLeaves::new(leaves),
         }))
     }
 
@@ -3686,7 +3705,7 @@ impl Lowering<'_> {
                             tag: None,
                             shape: empty,
                             count: 0,
-                            leaves: Box::new([]),
+                            leaves: super::KnownLeaves::new(Vec::new()),
                         }))
                     }
                     None => super::KnownLeaf::Number(0),
@@ -3722,7 +3741,7 @@ impl Lowering<'_> {
             tag: None,
             shape,
             count,
-            leaves: leaves.into(),
+            leaves: super::KnownLeaves::new(leaves),
         });
         Some([
             super::KnownLeaf::Object(buffer),
@@ -3805,20 +3824,7 @@ impl Lowering<'_> {
             return [b.buffer_empty(shape), none, none];
         }
         // Laid out before the program runs, however long: nothing is built,
-        // and its size is its bytes. A byte read as a natural is one held in
-        // place on every target, as `laid_out` allows, so it holds no claim.
-        if let Some(Carried::One(class @ (Class::Held(_) | Class::Natural | Class::Word))) =
-            self.field_carried(push, usize::from(recursive == 0))
-        {
-            let shape = b.shape(&[class]);
-            let data = b.data(&bytes);
-            let start = b.constant(Class::Word, 0);
-            let len = b.constant(
-                Class::Word,
-                u64::try_from(bytes.len()).expect("a length fits 64 bits"),
-            );
-            return [b.buffer_known(data, shape, 1), start, len];
-        }
+        // and its size is its bytes.
         let known = self.known_held(b, value);
         known.expect("bytes held as no number are a count, laid out")
     }
@@ -3855,30 +3861,7 @@ impl Lowering<'_> {
         let elements = spine.elements();
         let shape = self.element_shape(b, push, usize::from(recursive == 0));
         let len = u64::try_from(elements.len()).expect("a length fits 64 bits");
-        // Only elements of numbers alone may be laid out, which the first
-        // says; their constants, built to lay them out, are left for
-        // pruning.
-        let numbers = elements.first().is_some_and(|fields| {
-            let first = self.static_element(b, fields, (push, recursive));
-            !first.is_empty()
-                && first
-                    .iter()
-                    .all(|&v| matches!(b.class(v), Class::Held(_) | Class::Natural))
-        });
-        if numbers {
-            let built: Vec<Vec<ValueId>> = elements
-                .iter()
-                .map(|fields| self.static_element(b, fields, (push, recursive)))
-                .collect();
-            if let Some(known) = Self::laid_out(b, shape, &built) {
-                let start = b.constant(Class::Word, 0);
-                return [known, start, b.constant(Class::Word, len)];
-            }
-        }
         if let Some(sequence) = self.known_held(b, value) {
-            return sequence;
-        }
-        if let Some(sequence) = self.inline_rows(b, &elements, shape, push, recursive) {
             return sequence;
         }
         // Each element built just before it is pushed, from the last, so
@@ -3915,44 +3898,6 @@ impl Lowering<'_> {
             }
         }
         values
-    }
-
-    /// Known elements whose every leaf is a number known outright, laid out
-    /// before the program runs, each leaf in as few bytes as the widest
-    /// takes: nothing builds them, and reading one reads the image. A
-    /// natural leaf is laid out only where it is small enough to be held in
-    /// place on every target, since then it holds no claim. The constants
-    /// the elements were first written as are left for pruning.
-    fn laid_out(
-        b: &mut super::Builder,
-        shape: ShapeId,
-        elements: &[Vec<ValueId>],
-    ) -> Option<ValueId> {
-        let first = elements.first()?;
-        if first.is_empty()
-            || !first
-                .iter()
-                .all(|&v| matches!(b.class(v), Class::Held(_) | Class::Natural))
-        {
-            return None;
-        }
-        let numbers = elements
-            .iter()
-            .flatten()
-            .map(|&value| {
-                let n = b.known_number(value)?;
-                (b.class(value) != Class::Natural || n < super::natural::half(16)).then_some(n)
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let widest = numbers.iter().copied().max().unwrap_or(0);
-        let bytes = u8::try_from((u64::BITS - widest.leading_zeros()).div_ceil(8).max(1))
-            .expect("a number of at most eight bytes");
-        let data: Vec<u8> = numbers
-            .iter()
-            .flat_map(|n| n.to_le_bytes()[..usize::from(bytes)].to_vec())
-            .collect();
-        let data = b.data(&data);
-        Some(b.buffer_known(data, shape, bytes))
     }
 
     /// Record the first thing this tier cannot lay out. Emission has no
