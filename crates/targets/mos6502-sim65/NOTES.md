@@ -36,12 +36,14 @@ Brick breaker, `crates/frontend/examples/nes/bricks`, at its first build:
 picture's end came. Its rules alone, under sim65, take 9,845 cycles a frame
 of the 29,780 a frame has.
 
-One count in it was first stopped by a clause for its last number,
-`lay!(_, 48)`, rather than by `brick < 48`. Nothing bounds a count that
-only an equality stops, so it was a natural of any size, and the cartridge
-carried the routines that add, divide and compare those: 26,024 bytes, and
-more than twice as many frames late. Every other number in the game was
-bounded as written.
+Its first build was 26,024 bytes, with more than twice as many frames
+late, for one count: `lay!(_, 48)` stops laying bricks by a clause for the
+last number, and the range analysis bounded no count that only an equality
+stops, so that one was a natural of any size and the cartridge carried the
+routines that add, divide and compare those. The analysis now widens a
+growing bound to a number the program tests a value for being, where a
+count stepping up to it settles; every other number in the game was
+bounded as written, with no width spelled.
 
 What will not fit a frame yet, measured under sim65:
 
@@ -51,8 +53,7 @@ What will not fit a frame yet, measured under sim65:
 - **A small list built each turn** costs 5,300 cycles.
 
 Both are the code generator's to fix, and the cartridge's size is the wall
-after them. A count up to a number, stopped by equality with it, is the
-range analysis's: stepping by one from below, it never passes.
+after them.
 
 ## Potential optimizations
 
