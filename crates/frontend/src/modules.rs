@@ -976,6 +976,7 @@ fn declare_data(
             MethodItem::Clause(clause) => clause.name,
             // An example names nothing.
             MethodItem::Expect(_) => continue,
+            MethodItem::Error(_) => unreachable!("a module that did not parse is not loaded"),
         };
         let spelling = symbols.intern(method_name.text(source));
         let canonical = symbols.intern(&format!(

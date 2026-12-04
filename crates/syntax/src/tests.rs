@@ -91,6 +91,17 @@ fn a_lenient_parse_answers_the_lines_that_read_and_an_error_item_for_each_that_d
     };
     assert_eq!(span.text(source), "g(x) -> @");
     assert!(parse(source).is_err());
+    // A method line too: the type is kept, and the line is an error there.
+    let source = "Box : [Box(Nat)].(\n  get(Box(n)) -> @\n  put(Box(n)) -> n\n)\n";
+    let (module, errors) = parse_lenient(source);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let [Item::Data(data)] = &module.items[..] else {
+        panic!("the type is kept: {:?}", module.items);
+    };
+    assert!(matches!(
+        data.methods[..],
+        [MethodItem::Error(_), MethodItem::Clause(_)]
+    ));
 }
 
 #[test]

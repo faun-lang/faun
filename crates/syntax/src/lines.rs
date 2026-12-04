@@ -44,13 +44,18 @@ pub(crate) enum Line {
     Constraints(ExprId, (Vec<Constraint>, Span)),
 }
 
+/// A line as read, or `None` where it could not be, and where it is
+/// written.
+pub(crate) type Read = (Option<Line>, Span);
+
 /// `: parameters -> result where constraints .(methods)`.
 #[derive(Debug)]
 pub(crate) struct Typed {
     pub(crate) parameters: Vec<Type>,
     pub(crate) result: Type,
     pub(crate) constraints: Option<(Vec<Constraint>, Span)>,
-    pub(crate) methods: Option<(Vec<Line>, Span)>,
+    /// The block's lines, and where it ends.
+    pub(crate) methods: Option<(Vec<Read>, Span)>,
 }
 
 impl Typed {
@@ -108,11 +113,11 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
         Item::Data(data) => {
             data.methods.iter().try_for_each(|method| match method {
                 MethodItem::Clause(clause) => checked(clause),
-                MethodItem::Signature(_) | MethodItem::Expect(_) => Ok(()),
+                MethodItem::Signature(_) | MethodItem::Expect(_) | MethodItem::Error(_) => Ok(()),
             })?;
             data.methods.iter().try_for_each(|method| match method {
                 MethodItem::Expect(Expect { clause, .. }) => checked(clause),
-                MethodItem::Signature(_) | MethodItem::Clause(_) => Ok(()),
+                MethodItem::Signature(_) | MethodItem::Clause(_) | MethodItem::Error(_) => Ok(()),
             })
         }
         _ => Ok(()),
@@ -131,6 +136,8 @@ pub(crate) struct Grouping<'s> {
     /// The definition the last item was, or an example of, and where that
     /// item ends: what an `expect` directly beneath is an example of.
     above: Option<(Name, u32)>,
+    /// The first line that made no item.
+    refused: Option<SyntaxError>,
 }
 
 impl<'s> Grouping<'s> {
@@ -140,24 +147,38 @@ impl<'s> Grouping<'s> {
             owner,
             items: Vec::new(),
             above: None,
+            refused: None,
         }
     }
 
-    fn group(mut self, tree: &mut Tree, lines: Vec<Line>) -> Result<Vec<Item>, SyntaxError> {
+    fn group(mut self, tree: &mut Tree, lines: Vec<Read>) -> Self {
         self.items.reserve(lines.len());
-        for line in lines {
-            self.line(tree, line)?;
+        for (line, span) in lines {
+            self.take(tree, line, span);
         }
-        Ok(self.items)
+        self
     }
 
-    /// The items made so far.
-    pub(crate) fn items(self) -> Vec<Item> {
-        self.items
+    /// The items made, and the first line that made none.
+    pub(crate) fn finish(self) -> (Vec<Item>, Option<SyntaxError>) {
+        (self.items, self.refused)
     }
 
-    /// Make `line` an item, or its examples one.
-    pub(crate) fn line(&mut self, tree: &mut Tree, line: Line) -> Result<(), SyntaxError> {
+    /// Make `line`, written at `span`, an item: an error item where it
+    /// could not be read, or makes none.
+    pub(crate) fn take(&mut self, tree: &mut Tree, line: Option<Line>, span: Span) {
+        match line.map(|line| self.line(tree, line)) {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                self.error_item(span);
+                self.refused.get_or_insert(error);
+            }
+            None => self.error_item(span),
+        }
+    }
+
+    /// Make `line` an item.
+    fn line(&mut self, tree: &mut Tree, line: Line) -> Result<(), SyntaxError> {
         match line {
             Line::Header(header) => self.item(header.span, Item::Header(header)),
             Line::Import(import) => self.item(import.span, Item::Import(import)),
@@ -461,17 +482,9 @@ impl<'s> Grouping<'s> {
                 "a type takes no `where` constraints",
             ));
         }
-        let mut methods = Vec::new();
-        if let Some((lines, _)) = typed.methods {
-            for item in Grouping::new(self.source, Some(name)).group(tree, lines)? {
-                methods.push(match item {
-                    Item::Signature(signature) => MethodItem::Signature(signature),
-                    Item::Clause(clause) => MethodItem::Clause(clause),
-                    Item::Expect(expect) => MethodItem::Expect(expect),
-                    _ => unreachable!("a method block holds signatures, clauses and examples"),
-                });
-            }
-        }
+        let methods = typed
+            .methods
+            .map_or_else(Vec::new, |(lines, _)| self.methods(tree, name, lines));
         let representation = representation(typed.result)?;
         self.item(
             span,
@@ -485,8 +498,28 @@ impl<'s> Grouping<'s> {
         )
     }
 
+    /// The methods of the type `owner`, a line of its block apiece.
+    fn methods(&mut self, tree: &mut Tree, owner: Name, lines: Vec<Read>) -> Vec<MethodItem> {
+        let (items, refused) = Grouping::new(self.source, Some(owner))
+            .group(tree, lines)
+            .finish();
+        if let Some(refused) = refused {
+            self.refused.get_or_insert(refused);
+        }
+        items
+            .into_iter()
+            .map(|item| match item {
+                Item::Signature(signature) => MethodItem::Signature(signature),
+                Item::Clause(clause) => MethodItem::Clause(clause),
+                Item::Expect(expect) => MethodItem::Expect(expect),
+                Item::Error(span) => MethodItem::Error(span),
+                _ => unreachable!("a method block holds signatures, clauses and examples"),
+            })
+            .collect()
+    }
+
     /// A line that could not be read, or made no item, written at `span`.
-    pub(crate) fn refused(&mut self, span: Span) {
+    fn error_item(&mut self, span: Span) {
         self.items.push(Item::Error(span));
         self.above = None;
     }

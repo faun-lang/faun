@@ -939,6 +939,7 @@ fn resolve_data(
             }
             // An example is resolved after the type, as the module's.
             s::MethodItem::Expect(_) => {}
+            s::MethodItem::Error(_) => unreachable!("a module that did not parse is not loaded"),
         }
     }
     Ok(h::DataDecl {

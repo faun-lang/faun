@@ -48,7 +48,7 @@ pub fn walk_item<V: Visit + ?Sized>(visitor: &mut V, tree: &Tree, item: &Item) {
                 match method {
                     MethodItem::Clause(clause) => visitor.clause(tree, clause),
                     MethodItem::Expect(expect) => visitor.clause(tree, &expect.clause),
-                    MethodItem::Signature(_) => {}
+                    MethodItem::Signature(_) | MethodItem::Error(_) => {}
                 }
             }
         }
