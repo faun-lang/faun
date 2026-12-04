@@ -1,7 +1,7 @@
-error: this `File` is used after it was used up
+error: this `File` is used after it was consumed
   --> a_file_read_after_it_is_closed.fn:15:11
    |
 14 |   closed = file.close!()
-   |            ---- used up here
+   |            ---- consumed here
 15 |   bytes = file.read!(4)
    |           ^^^^ used again here

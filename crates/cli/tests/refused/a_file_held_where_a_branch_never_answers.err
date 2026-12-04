@@ -1,10 +1,10 @@
-error: the `File` from `Files.open!` is neither used up nor answered on every way `main!` goes on
+error: `main!` does not consume or return the `File` from `Files.open!` on every path
   --> a_file_held_where_a_branch_never_answers.fn:7:12
    |
 7  |   opened = host.files.open!("a.txt", Read)
-   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is made here
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
 ...
 10 |       n = if host.args.len() > 1 then 3 else host.exit!(2)
-   |                                              ------------- still held where this never answers
+   |                                              ------------- not consumed before this call, which never returns
    |
-   = help: use it up before, as `close!` does
+   = help: consume it first, as `close!` does

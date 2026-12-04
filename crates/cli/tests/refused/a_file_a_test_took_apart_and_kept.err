@@ -1,9 +1,9 @@
-error: the `File` from `Files.open!` is neither used up nor answered on every way `program!` goes on
+error: `program!` does not consume or return the `File` from `Files.open!` on every path
   --> a_file_a_test_took_apart_and_kept.fn:11:12
    |
 11 |   opened = files.open!("a.tmp", Overwrite)
-   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is made here
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
 12 |   if opened is Ok(file) then 1 else 0
-   |   ----------------------------------- still held where `program!` answers
+   |   ----------------------------------- not consumed before `program!` returns
    |
-   = help: use it up, as `close!` does, or answer it
+   = help: consume it, as `close!` does, or return it
