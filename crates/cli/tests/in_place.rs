@@ -308,10 +308,9 @@ fn shown(list: &[u64]) -> String {
 /// Whether `package` writes a front over its list on wide targets alone.
 fn assert_written_over(package: &Package) {
     let platform = faun_driver::platform(&X86_64Linux);
-    let mut barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
-    barb::optimize(&mut barb);
+    let barb = faun_frontend::lower_to_barb(&package.entry(), &platform).unwrap();
     let written = |routines| {
-        faun_core::lower_to_machine_ir(&barb, &routines)
+        faun_core::lower_to_machine_ir(&faun_core::optimize(barb.clone(), &routines), &routines)
             .unwrap()
             .render()
     };

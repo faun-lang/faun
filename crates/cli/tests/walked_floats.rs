@@ -112,7 +112,7 @@ fn image(source: &Path, backend: Backend, walked: bool) -> Vec<u8> {
     if walked {
         barb::test_support::walk_floats(&mut program);
     }
-    barb::optimize(&mut program);
+    let program = faun_driver::optimize(program, target);
     let built = faun_core::lower_to_machine_ir(&program, &target.routines())
         .and_then(|ir| target.compile_machine_ir_with(&ir, Favour::Speed, SymbolTable::Omitted));
     built.unwrap_or_else(|error| panic!("{} on {backend:?}: {error}", source.display()))

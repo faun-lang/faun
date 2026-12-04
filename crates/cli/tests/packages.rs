@@ -63,8 +63,7 @@ fn an_application_builds_only_what_main_reaches() {
     let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
         .unwrap();
     assert!(barb.render().contains("unused(v0: Nat) -> Nat ="));
-    let mut optimized = barb.clone();
-    barb::optimize(&mut optimized);
+    let optimized = faun_driver::optimize(barb.clone(), &X86_64Linux);
     let machine = faun_core::lower_to_machine_ir(&optimized, &X86_64Linux.routines()).unwrap();
     assert!(!machine.render().contains("unused"));
     faun_driver::compile_barb(barb, &X86_64Linux, Favour::Speed, SymbolTable::Omitted).unwrap();
@@ -97,10 +96,9 @@ fn a_guard_worked_out_into_a_bool_bounds_what_its_match_builds() {
          \x20 host.exit!(U8.of_nat(digits))\n\
          )\n",
     );
-    let mut barb =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-            .unwrap();
-    barb::optimize(&mut barb);
+    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64Linux);
     let machine = faun_core::lower_to_machine_ir(&barb, &X86_64Linux.routines()).unwrap();
     let rendered = machine.render();
     assert!(rendered.contains("count(v0: 0..3999)"), "{rendered}");
@@ -120,12 +118,11 @@ fn what_a_loop_asks_of_a_value_every_caller_hands_it_is_folded() {
          main! : Host -> []\n\
          main!(host) -> host.exit!(U8.of_nat(seek(\"a.txt\".to_utf8(), host.args.len())))\n",
     );
-    let mut barb =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-            .unwrap();
+    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        .unwrap();
     assert!(barb.render().contains("List.any"));
-    barb::optimize(&mut barb);
-    let rendered = barb.render();
+    let barb = faun_driver::optimize(barb, &X86_64Linux);
+    let rendered = barb.program().render();
     assert!(!rendered.contains("List.any"), "{rendered}");
 }
 
@@ -153,11 +150,10 @@ fn a_loop_handed_different_strings_is_copied_for_each_where_that_decides_somethi
              )\n"
         ),
     );
-    let mut barb =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-            .unwrap();
-    barb::optimize(&mut barb);
-    let rendered = barb.render();
+    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64Linux);
+    let rendered = barb.program().render();
     assert!(!rendered.contains("List.any"), "{rendered}");
     assert!(!rendered.contains("\nseek("), "{rendered}");
     // Knowing its string decides nothing in `count`, so there is one.

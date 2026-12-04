@@ -63,7 +63,6 @@ fn first_order(program: Program) -> Result<d::Program, Refusal> {
         entry: program.entry,
         functions,
         data: program.data,
-        written: program.written,
     })
 }
 
@@ -774,7 +773,6 @@ mod tests {
                 },
             ],
             data: HashMap::default(),
-            written: HashMap::default(),
         })
         .unwrap();
         assert!(program.entry.is_none());

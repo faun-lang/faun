@@ -478,8 +478,8 @@ fn try_run_spending(
     streams: &mut Streams,
     fuel: u64,
 ) -> Result<(u32, u64), Error> {
-    barb::optimize(barb);
-    let machine = faun_core::lower_to_machine_ir(barb, &X86_64Linux.routines())
+    let optimized = faun_driver::optimize(std::mem::take(barb), &X86_64Linux);
+    let machine = faun_core::lower_to_machine_ir(&optimized, &X86_64Linux.routines())
         .unwrap_or_else(|error| panic!("{error}"));
     let prepared = X86_64Linux
         .prepare(&machine)

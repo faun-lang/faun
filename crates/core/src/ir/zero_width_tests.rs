@@ -44,7 +44,7 @@ impl Hosted {
     /// Lower after running `stages`.
     fn lower(mut self, routines: &Routines, stages: impl FnOnce(&mut barb::Program)) -> Program {
         stages(&mut self.library.program);
-        let program = crate::lower_to_machine_ir(&self.library.program, routines).unwrap();
+        let program = crate::lower_built_to_machine_ir(&self.library.program, routines).unwrap();
         validate(&program).unwrap();
         program
     }
@@ -70,7 +70,11 @@ fn written(b: &mut Builder, (zero, succ): (CtorId, CtorId), n: usize) -> Atom {
 
 /// Every stage, or none of them.
 fn stages(optimized: bool) -> fn(&mut barb::Program) {
-    if optimized { barb::optimize } else { |_| {} }
+    if optimized {
+        barb::test_support::schedule
+    } else {
+        |_| {}
+    }
 }
 
 /// Inlining and folding, without the laws that would decide a remainder
@@ -409,7 +413,7 @@ fn comparison_programs(word_bits: u16, order: [&str; 2], probe: Probe) -> (Progr
     // Inlining, without the laws or folding that would decide the comparison.
     barb::test_support::structural(&mut p);
     barb::test_support::normalize(&mut p);
-    let lowered = crate::ir::lower(&p, &routines).unwrap();
+    let lowered = crate::ir::lower_built(&p, &routines).unwrap();
     validate(&lowered).unwrap();
     let optimized = crate::ir::optimize(&lowered);
     validate(&optimized).unwrap();

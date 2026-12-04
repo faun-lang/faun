@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use barb::{Atom, Builder, CtorId, FnId, TypeId};
 
+use crate::Symbol;
 use crate::blessed::PreludeIds;
 use crate::context::Context;
 use crate::diagnostic::{Diagnostic, Refusal};
@@ -18,7 +19,6 @@ use crate::hir::LocalId;
 use crate::pattern_compile::{self as p, Decision, Unpack, Value};
 use crate::platform::Platform;
 use crate::specialize::{self, Connective, FunctionKey, Type, TypeKind};
-use crate::{ModuleId, Symbol};
 
 /// Specialize what `entry`, a monomorphic parameterless function, reaches
 /// and emit Barb, for a test to read one definition's lowering.
@@ -136,26 +136,10 @@ impl<'a> Lowerer<'a> {
             .entry
             .as_ref()
             .expect("only an application, which has an entry, is lowered to Barb");
+        // What is lowered is a Barb program by construction; Barb checks
+        // it again before optimizing, and a refusal there is a mistake here.
         self.output.set_entry(self.function_ids[entry]);
-        barb::validate(&self.output).map_err(|refusal| self.refused(refusal))?;
         Ok(self.output)
-    }
-
-    /// A refusal, placed at the definition it names.
-    fn refused(&self, refusal: barb::Refusal) -> Refusal {
-        let definition = refusal.function.and_then(|function| {
-            let (key, _) = self.function_ids.iter().find(|(_, id)| **id == function)?;
-            self.definition_site(key.name)
-        });
-        Refusal {
-            at: definition,
-            ..Refusal::from(refusal.message)
-        }
-    }
-
-    /// Where the first clause defining `name` is written.
-    fn definition_site(&self, name: Symbol) -> Option<(ModuleId, crate::ast::Span)> {
-        self.program.written.get(&name).copied()
     }
 
     /// Find every type the program holds, each of which Barb declares.
@@ -1564,7 +1548,7 @@ mod tests {
         for suffix in ["$$natural", "$$integer", "$$text"] {
             let entry = named(&checked, suffix);
             let program = program(&checked, entry).unwrap();
-            barb::validate(&program).unwrap();
+            barb::test_support::validate(&program).unwrap();
             if suffix == "$$text" {
                 // Text is a wrapper around a sequence, which is all a
                 // backend needs to hold it as bytes.
@@ -1592,7 +1576,7 @@ mod tests {
         let program = crate::callbacks::lower(specialized, &cx).unwrap();
         let program = p::compile(program, &cx).unwrap();
         let mut program = lower_package_to_barb(program, &cx, &crate::test_platform()).unwrap();
-        barb::optimize(&mut program);
+        barb::test_support::schedule(&mut program);
         let rendered = program.render();
         // `Host` holds what its target hands the program; `main!` is the
         // entry as written, and a routine is asked with the `Host` it was
@@ -1626,8 +1610,8 @@ mod tests {
         for (suffix, expected) in [("$$natural_arithmetic", 14), ("$$signed_arithmetic", 8)] {
             let entry = named(&checked, suffix);
             let mut program = program(&checked, entry).unwrap();
-            barb::optimize(&mut program);
-            barb::validate(&program).unwrap();
+            barb::test_support::schedule(&mut program);
+            barb::test_support::validate(&program).unwrap();
             let body = program.function(program.entry()).body().unwrap();
             let barb::Expr::Static(value) = program.expr(body.tail) else {
                 panic!("{suffix} did not fold\n{}", program.render());
@@ -1645,7 +1629,7 @@ mod tests {
         for suffix in ["$$mapped", "$$combined", "$$signed_sum"] {
             let entry = named(&checked, suffix);
             let program = program(&checked, entry).unwrap();
-            barb::validate(&program).unwrap();
+            barb::test_support::validate(&program).unwrap();
         }
         let choose = named(&checked, "$$choose");
         assert!(program(&checked, choose).is_err());
@@ -1662,7 +1646,7 @@ mod tests {
         ] {
             let entry = named(&checked, suffix);
             let program = program(&checked, entry).unwrap();
-            barb::validate(&program).unwrap();
+            barb::test_support::validate(&program).unwrap();
             if suffix == "$$record_entry" {
                 let rendered = program.render();
                 assert!(rendered.find("= 22").unwrap() < rendered.find("= 20").unwrap());

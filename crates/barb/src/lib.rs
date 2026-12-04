@@ -30,20 +30,22 @@
 //!
 //! # What a program has to be
 //!
-//! [`validate`] answers most of it: every call and construction saturated,
-//! every name a term reads bound by something above it, every match with an
-//! arm per constructor in the order the declaration gave them. A program
-//! built rather than written gets these checks too. Whether a definition
-//! stops is not asked; see [`optimize`] for what that allows. This is not a full type checker or a validator for corrupted arenas:
-//! frontend typing and the pool-construction invariants remain preconditions.
+//! [`optimize`] checks most of it before anything else: every call and
+//! construction saturated, every name a term reads bound by something above
+//! it, every match with an arm per constructor in the order the declaration
+//! gave them. A program built rather than written gets these checks too, and
+//! one that fails them is a frontend's mistake, so optimizing it panics.
+//! Whether a definition stops is not asked; see [`optimize`] for what that
+//! allows. This is not a full type checker or a validator for corrupted
+//! arenas: frontend typing and the pool-construction invariants remain
+//! preconditions.
 //!
 //! Two other things must come from outside, because nothing here can see them:
 //!
-//! - **What a name with no body does.** Such a name is something outside
-//!   answers for, and nothing about it can be read. Barb knows no target, so
-//!   it takes no range for one, nor for what the entry is handed: the tier
-//!   lowering the program says what it assumes of values from outside, as
-//!   an [`Assumed`], and the analysis it asks for is its own.
+//! - **What a name with no body answers.** Such a name is something outside
+//!   answers for, and nothing about it can be read, nor about what the entry
+//!   is handed: the tier lowering the program says what those values hold,
+//!   as a [`Target`]'s [`Holds`], and nothing else of them is assumed.
 //! - **What effects those names perform.** Calls reaching a bodyless name
 //!   are observable even if their answers are unused. Their order, path and
 //!   multiplicity are preserved without a world-state argument.
@@ -78,14 +80,15 @@
 //!
 //! # API and pass order
 //!
-//! Build with [`Program`] and [`Builder`], call [`validate`], then [`optimize`].
-//! Analyze the resulting program with [`Program::analyze`] or, when lowering
-//! supplies external guarantees, [`Program::assuming`]; the tier lowering it
-//! for a target asks [`Program::for_target`], which also makes what the
-//! target trades work for time on. [`Facts`] records
-//! recognized operations, value ranges and affine summaries for that revision.
-//! [`optimize`] documents the ordered rewrite schedule. The adjacent README
-//! describes tier responsibilities, recognition and the API in more detail.
+//! Build with [`Program`] and [`Builder`], then [`optimize`] it for a
+//! [`Target`]: what comes out is an [`Optimized`] program and its [`Facts`],
+//! the recognized operations, value ranges and affine summaries of exactly
+//! that program, which is never rewritten again. What is recognized of a
+//! definition turns on its code alone; only the values from outside the
+//! program, how wide a word is and how long a list can be are read of the
+//! target. [`optimize`] documents the ordered rewrite schedule. The adjacent
+//! README describes tier responsibilities, recognition and the API in more
+//! detail.
 //!
 //! # Code organization
 //!
@@ -148,6 +151,7 @@ mod solve;
 mod specialize;
 mod split;
 mod sweep;
+mod target;
 mod terms;
 mod tree;
 mod types;
@@ -166,7 +170,8 @@ pub use constant::{
     Constant, ConstantView, ConstructionError, ConstructorView, NaturalView, SpineView, TooWide,
     Value,
 };
-pub use ranges::{Assumed, bounds_of_constants};
+pub(crate) use ranges::Assumed;
+pub use ranges::bounds_of_constants;
 // `Shape` is how the constant codec reads an encoding, which is a different
 // question from how a value is held. Representation selection asks
 // `TypeShape`, so nothing outside this tier needs this one.
@@ -176,7 +181,9 @@ pub use facts::{Facts, Operation, SequenceOperation};
 pub use float_compare::FloatComparison;
 pub use holds::Holds;
 pub use rotation::Rotation;
-pub use split::{AS_LENGTH, Counted, TOO_LONG};
+pub(crate) use split::Counted;
+pub use split::{AS_LENGTH, TOO_LONG};
+pub use target::Target;
 pub use tree::TreeRole;
 
 pub(crate) use inline::InlineLimits;
@@ -190,19 +197,55 @@ pub(crate) use normalize::fold;
 #[cfg(test)]
 pub(crate) use normalize::normalize_with_limits;
 pub(crate) use normalize::structural;
-pub use optimize::optimize;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use optimize::schedule;
+pub use optimize::{Optimized, optimize};
 pub(crate) use program::shape;
 pub use program::{Program, type_shape};
 pub use program::{single_field, single_field_constant};
 pub use types::TypeShape;
-pub use validate::{Refusal, validate};
+pub use validate::Refusal;
+pub(crate) use validate::validate;
 
 /// Individual optimizer steps, for the tests of the tiers below to build
 /// their inputs with, and what writing the table of the standard's float
 /// code takes.
 #[cfg(feature = "test-support")]
 pub mod test_support {
-    use super::{FnId, InlineLimits, Program, normalize};
+    use super::{FnId, InlineLimits, Optimized, Program, Refusal, Target, normalize};
+
+    /// Check `program` as [`optimize`](super::optimize) does first.
+    ///
+    /// # Errors
+    /// Where it is not a valid Barb program.
+    pub fn validate(program: &Program) -> Result<(), Refusal> {
+        super::validate(program)
+    }
+
+    /// `program` as [`optimize`](super::optimize) makes it for `target`, but
+    /// for the schedule: what is lowered of shapes the schedule would have
+    /// rewritten, and is known of them there.
+    ///
+    /// # Panics
+    /// Where `program` is not a valid Barb program.
+    #[must_use]
+    pub fn unoptimized(program: Program, target: &Target) -> Optimized {
+        super::optimize::unoptimized(program, target)
+    }
+
+    /// What is known of `program` as it stands, with nothing known of any
+    /// value from outside it: for a test reading what analysis makes of a
+    /// shape, which no target need be named for.
+    #[must_use]
+    pub fn analyze(program: &Program) -> super::Facts {
+        program.assuming(&super::Assumed::default())
+    }
+
+    /// Run the schedule of [`optimize`](super::optimize) on `program` and
+    /// nothing else: no target is read.
+    pub fn schedule(program: &mut Program) {
+        super::schedule(program);
+    }
 
     /// Rewrite every body alone, as Barb does before it recognizes floats.
     pub fn canonical(program: &mut Program) {

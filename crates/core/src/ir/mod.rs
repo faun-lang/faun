@@ -106,7 +106,10 @@ pub use high_products::expand_high_products;
 pub use layout::Layout;
 pub use legalize::legalize;
 pub(crate) use lower::Prepared;
+pub use lower::barb_target;
 pub use lower::{MAKE_ARGUMENTS, lower, lower_counting_arguments};
+#[cfg(test)]
+pub(crate) use lower::{built, lower_built};
 pub use merge_ifs::merge_ifs;
 pub use model::{
     Binary, Class, DataId, Definition, Direction, Exit, Function, FunctionId, Known, KnownId,

@@ -389,15 +389,15 @@ fn execute<T>(
 
 /// Print one stage of a program.
 fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
-    let mut barb = faun_frontend::lower_to_barb_using(
+    let barb = faun_frontend::lower_to_barb_using(
         source,
         &faun_driver::platform(target),
         &fetched(source)?,
     )?;
-    barb::optimize(&mut barb);
+    let barb = faun_driver::optimize(barb, target);
     let machine = || faun_driver::machine_ir(&barb, target).map_err(Diagnostic::new);
     let text = match stage {
-        Stage::Barb => barb.render_analyzed(&barb.analyze()),
+        Stage::Barb => barb.render(),
         Stage::Machine => machine()?.render(),
         Stage::Claims => faun_core::ir::elide_claims(
             &faun_core::ir::place_claims(&machine()?, target.word(), true),

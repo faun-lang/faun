@@ -198,7 +198,7 @@ fn a_recognized_walk_folds_to_its_operation() {
                 });
                 builder.call(start, &[x, y])
             });
-            optimize(&mut program);
+            schedule(&mut program);
             let main = program.entry();
             let body = program.function(main).body().unwrap();
             let Expr::Static(answer) = program.expr(body.tail) else {
