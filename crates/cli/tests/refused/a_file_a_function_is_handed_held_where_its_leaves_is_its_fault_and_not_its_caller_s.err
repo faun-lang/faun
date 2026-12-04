@@ -1,9 +1,9 @@
-error: `use!` uses up the `File` in its first parameter on some ways it goes on and not others
+error: `use!` consumes the `File` in its first parameter on some paths and not others
   --> a_file_a_function_is_handed_held_where_its_leaves_is_its_fault_and_not_its_caller_s.fn:21:12
    |
 20 |   bytes = file.read!(4)?
-   |           -------------- still held where this `?` leaves
+   |           -------------- not consumed before this `?` returns early
 21 |   closed = file.close!()?
-   |            ^^^^ used up here
+   |            ^^^^ consumed here
    |
-   = help: use it up on every way the function goes on, or on none, where the caller does
+   = help: consume it on every path, or on none and leave it to the caller

@@ -334,9 +334,9 @@ impl<'a> Facts<'a> {
             .and_then(|ty| self.resource_in(*ty));
         let resource = self.called(resource, "resource");
         let label = if taken.is_some() {
-            "used up here".to_owned()
+            "consumed here".to_owned()
         } else {
-            "held here".to_owned()
+            "not consumed here".to_owned()
         };
         let (message, help) = disagreeing(name, &resource, parameter, partly.is_some());
         Refusal {
@@ -345,9 +345,11 @@ impl<'a> Facts<'a> {
             label,
             also: kept.filter(|_| taken.is_some()).map(|(at, leaving)| {
                 let still = match leaving {
-                    Leaving::Asking => "still held where this `?` leaves".to_owned(),
-                    Leaving::Answering => format!("still held where `{name}` answers"),
-                    Leaving::Ending => "still held where this never answers".to_owned(),
+                    Leaving::Asking => "not consumed before this `?` returns early".to_owned(),
+                    Leaving::Answering => format!("not consumed before `{name}` returns"),
+                    Leaving::Ending => {
+                        "not consumed before this call, which never returns".to_owned()
+                    }
                 };
                 (at, still)
             }),
@@ -829,11 +831,11 @@ impl<'f, 'a> Walk<'f, 'a> {
                 self.refused.push(Refusal {
                     at: self.answering,
                     message: format!(
-                        "a value holding a {resource} is named whole or taken apart, not both"
+                        "this pattern names a value containing a {resource} and destructures it at once"
                     ),
-                    label: "in the clause answering this".to_owned(),
+                    label: "in this clause".to_owned(),
                     also: None,
-                    help: Some("name the whole, or its parts".to_owned()),
+                    help: Some("name the whole value, or name its parts".to_owned()),
                 });
                 self.bind(pattern, ty, origins);
             }
@@ -1446,21 +1448,24 @@ impl<'f, 'a> Walk<'f, 'a> {
             return Refusal {
                 at: Some(gone),
                 message: format!(
-                    "this {resource} is used up in one arm of an `is` and not another"
+                    "this {resource} is consumed in one arm of an `is` and not another"
                 ),
                 label: self.gone_label(gone),
-                also: Some((place(expr), "another arm still holds it".to_owned())),
-                help: Some("use it up in every arm, or in none".to_owned()),
+                also: Some((place(expr), "another arm does not consume it".to_owned())),
+                help: Some("consume it in every arm, or in none".to_owned()),
             };
         }
         Refusal {
             at: Some(gone),
             message: format!(
-                "this {resource} is used up in one branch of an `if` and not the other"
+                "this {resource} is consumed in one branch of an `if` and not the other"
             ),
             label: self.gone_label(gone),
-            also: Some((place(expr), "the other branch still holds it".to_owned())),
-            help: Some("use it up in both branches, or in neither".to_owned()),
+            also: Some((
+                place(expr),
+                "the other branch does not consume it".to_owned(),
+            )),
+            help: Some("consume it in both branches, or in neither".to_owned()),
         }
     }
 
@@ -1562,10 +1567,10 @@ impl<'f, 'a> Walk<'f, 'a> {
         if self.guarded {
             self.refused.push(Refusal {
                 at: Some(at),
-                message: "a guard uses up a resource".to_owned(),
-                label: "used up here".to_owned(),
+                message: "a guard cannot consume a resource".to_owned(),
+                label: "consumed here".to_owned(),
                 also: None,
-                help: Some("use it up in the clause's body".to_owned()),
+                help: Some("consume it in the clause's body".to_owned()),
             });
         }
         self.held.push(Held {
@@ -1652,11 +1657,11 @@ impl<'f, 'a> Walk<'f, 'a> {
             .local(expr)
             .is_some_and(|held| self.fields.contains_key(&held));
         let message = if self.taken_apart.contains(&gone) {
-            format!("this {resource} is read whole after a test took it apart")
+            format!("this {resource} is used whole after a pattern destructured it")
         } else if partly {
-            format!("this value is read whole after a {resource} in it was used up")
+            format!("this value is used whole after a {resource} inside it was consumed")
         } else {
-            format!("this {resource} is used after it was used up")
+            format!("this {resource} is used after it was consumed")
         };
         Refusal {
             at: Some(place(expr)),
@@ -1671,9 +1676,9 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// by a test, its parts held by the names it bound.
     fn gone_label(&self, gone: Place) -> String {
         if self.taken_apart.contains(&gone) {
-            "taken apart here".to_owned()
+            "destructured here".to_owned()
         } else {
-            "used up here".to_owned()
+            "consumed here".to_owned()
         }
     }
 
@@ -1759,24 +1764,22 @@ impl<'f, 'a> Walk<'f, 'a> {
         let what = self.described(made);
         let (still, help) = match leaving {
             Leaving::Asking => (
-                "still held where this `?` leaves".to_owned(),
-                "use it up before asking `?` of anything: keep what a step answers, use it up, \
-                 then ask `?` of what was kept",
+                "not consumed before this `?` returns early".to_owned(),
+                "consume it before using `?`: bind the step's result, consume the resource, \
+                 then apply `?` to the result",
             ),
             Leaving::Answering => (
-                format!("still held where `{name}` answers"),
-                "use it up, as `close!` does, or answer it",
+                format!("not consumed before `{name}` returns"),
+                "consume it, as `close!` does, or return it",
             ),
             Leaving::Ending => (
-                "still held where this never answers".to_owned(),
-                "use it up before, as `close!` does",
+                "not consumed before this call, which never returns".to_owned(),
+                "consume it first, as `close!` does",
             ),
         };
         Refusal {
             at: Some(at),
-            message: format!(
-                "{what} is neither used up nor answered on every way `{name}` goes on"
-            ),
+            message: format!("`{name}` does not consume or return {what} on every path"),
             label: made_label(made, &resource),
             also: (end != at).then_some((end, still)),
             help: Some(help.to_owned()),
@@ -1816,17 +1819,15 @@ fn disagreeing(
     let ordinal = ordinal(parameter);
     if partly {
         (
-            format!(
-                "`{name}` uses up a {resource} its {ordinal} parameter holds and keeps another"
-            ),
-            "use up every one it holds, or none, where the caller does",
+            format!("`{name}` consumes one {resource} in its {ordinal} parameter and not another"),
+            "consume all of them, or none and leave them to the caller",
         )
     } else {
         (
             format!(
-                "`{name}` uses up the {resource} in its {ordinal} parameter on some ways it goes on and not others"
+                "`{name}` consumes the {resource} in its {ordinal} parameter on some paths and not others"
             ),
-            "use it up on every way the function goes on, or on none, where the caller does",
+            "consume it on every path, or on none and leave it to the caller",
         )
     }
 }
@@ -1834,7 +1835,7 @@ fn disagreeing(
 /// What is at the place `made` was made.
 fn made_label(made: Made, resource: &str) -> String {
     match made.by {
-        Maker::Built | Maker::Call(_) => format!("this {resource} is made here"),
+        Maker::Built | Maker::Call(_) => format!("this {resource} is created here"),
     }
 }
 
