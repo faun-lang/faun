@@ -81,8 +81,7 @@ pub(crate) enum Statement {
 
 /// Whether `name` is a type's or a constructor's.
 pub(crate) fn is_type_name(name: Name, source: &str) -> bool {
-    name.text(source)
-        .starts_with(|c: char| c.is_ascii_uppercase())
+    name.is_capitalised(source)
 }
 
 /// The items `lines` make.
@@ -388,7 +387,7 @@ impl<'t, 's> Grouping<'t, 's> {
             .map(|&argument| match self.tree[argument].kind {
                 ExprKind::Name(parameter)
                     if !is_type_name(parameter, self.source)
-                        && !parameter.text(self.source).ends_with('!') =>
+                        && !parameter.is_effect(self.source) =>
                 {
                     Ok(parameter)
                 }
@@ -667,8 +666,8 @@ fn thrown_away(tree: &Tree, body: Body, source: &str) -> Result<(), SyntaxError>
         }
         let effect = match tree[called].kind {
             ExprKind::Call(head, _) => matches!(tree[head].kind, ExprKind::Name(name)
-                if name.text(source).ends_with('!') || name.text(source) == "dbg"),
-            ExprKind::Method(_, name, _) => name.text(source).ends_with('!'),
+                if name.is_effect(source) || name.text(source) == "dbg"),
+            ExprKind::Method(_, name, _) => name.is_effect(source),
             _ => false,
         };
         if !effect {
@@ -698,8 +697,8 @@ fn parameters(
         let expr = tree.get(exprs, at);
         let Expr { span, kind } = tree[expr];
         let parameter = match kind {
-            ExprKind::Name(name) if name.text(source).ends_with('!') => {
-                if !clause.text(source).ends_with('!') {
+            ExprKind::Name(name) if name.is_effect(source) => {
+                if !clause.is_effect(source) {
                     return Err(SyntaxError::new(
                         span,
                         format!(
@@ -782,7 +781,7 @@ pub(crate) fn pattern(
         ExprKind::Name(name) if is_type_name(name, source) => {
             constructor(tree, None, name, Run::empty())?
         }
-        ExprKind::Name(name) if name.text(source).ends_with('!') => return Err(not_a_pattern()),
+        ExprKind::Name(name) if name.is_effect(source) => return Err(not_a_pattern()),
         ExprKind::Name(name) => Pattern::Bind(name),
         ExprKind::Number(numeral) if numeral.kind != NumeralKind::Decimal => Pattern::Number {
             span,

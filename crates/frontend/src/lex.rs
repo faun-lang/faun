@@ -253,7 +253,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
         src,
         bytes: src.as_bytes(),
         at: 0,
-        out: Vec::with_capacity(src.len() / 4),
+        // A token is two bytes or more in all but the densest text.
+        out: Vec::with_capacity(src.len() / 2 + 1),
         modes: Vec::new(),
         brackets: Vec::new(),
         space_before: false,
@@ -400,8 +401,8 @@ impl Lexer<'_> {
     fn put(&mut self, kind: Kind, start: usize) {
         self.out.push(Token {
             kind,
-            start: u32::try_from(start).expect("source length checked before lexing"),
-            end: u32::try_from(self.at).expect("source length checked before lexing"),
+            start: offset(start),
+            end: offset(self.at),
         });
         self.last = Some(kind);
         self.space_before = false;
@@ -715,6 +716,17 @@ impl Lexer<'_> {
             }
         }
     }
+}
+
+/// A byte offset in a source, which [`lex`] has checked is smaller than
+/// 4 GiB before lexing it.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "the source's length is checked against `u32` before it is lexed"
+)]
+const fn offset(at: usize) -> u32 {
+    at as u32
 }
 
 fn is_word_char(byte: u8) -> bool {
