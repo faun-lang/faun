@@ -87,6 +87,8 @@ struct Spans {
     first: Vec<usize>,
     last: Vec<usize>,
     calls: Vec<usize>,
+    /// Each loop's body, and where it begins and ends.
+    loops: Vec<(RegionId, usize, usize)>,
 }
 
 impl Spans {
@@ -573,6 +575,13 @@ struct Lowering<'a> {
     /// What each conversion that changes nothing a place holds converts,
     /// by value index: see [`Self::carried_over`].
     alias: Vec<Option<ValueId>>,
+    /// The spans of what each zero-page pair holds, in the function being
+    /// planned: what [`Self::place`] leaves for [`Self::lend`].
+    lent: Vec<Vec<(usize, usize)>>,
+    /// For a loop's body, the frame slots kept in a zero-page pair while
+    /// the loop runs, each with the pair and the values read from it
+    /// there: see [`Self::lend`].
+    kept: Vec<(RegionId, u16, u8, Vec<ValueId>)>,
 }
 
 /// The routine saying the stack overflowed, and what it hands the
@@ -607,6 +616,8 @@ impl<'a> Lowering<'a> {
             overflow: None,
             measured: false,
             alias: vec![None; program.values_count()],
+            lent: Vec::new(),
+            kept: Vec::new(),
         }
     }
 }
@@ -1035,11 +1046,110 @@ impl Lowering<'_> {
                 spans.touch(param, last);
             }
         }
-        let plan = self.place(&held, &spans)?;
+        let mut plan = self.place(&held, &spans)?;
         for (value, param) in shared {
             self.source[value.index()] = self.source[param.index()];
         }
+        self.lend(&spans, &mut plan);
         Ok(plan)
+    }
+
+    /// Keep what a loop reads out of the frame in a zero-page pair while it
+    /// runs, wherever a pair is free that long.
+    ///
+    /// A value a call outlives lives in the frame, where reading it costs
+    /// some twenty cycles to a pair's three, and a loop that calls nothing
+    /// may read it every time round: a list's start, a limit, a step. Such
+    /// a value is worked out before the loop and never written in it, so a
+    /// copy made on the way in is good until the way out, and nothing is
+    /// written back. A pair is free where nothing it holds is wanted while
+    /// the loop runs; a loop inside one that already keeps a slot reads the
+    /// same pair.
+    fn lend(&mut self, spans: &Spans, plan: &mut Plan) {
+        let mut loops = spans.loops.clone();
+        // Outer loops first, so an inner one finds what is already kept.
+        loops.sort_by_key(|&(_, from, to)| core::cmp::Reverse(to - from));
+        let mut homes = std::mem::take(&mut self.lent);
+        let mut outer: Vec<(usize, usize, u16)> = Vec::new();
+        for (body, from, to) in loops {
+            if spans.calls.iter().any(|&call| from < call && call <= to) {
+                continue;
+            }
+            let mut read: Vec<(u16, Vec<ValueId>)> = Vec::new();
+            let mut written: Vec<u16> = Vec::new();
+            self.frame_reads(body, &mut read, &mut written);
+            read.retain(|(slot, _)| {
+                !written.contains(slot)
+                    && !outer
+                        .iter()
+                        .any(|&(first, last, kept)| kept == *slot && first <= from && to <= last)
+            });
+            // Those read most first: the pairs may run out.
+            read.sort_by_key(|(slot, values)| (core::cmp::Reverse(values.len()), *slot));
+            for (slot, mut values) in read {
+                let Some(at) = free(&mut homes, (from, to), usize::from(HOME_COUNT)) else {
+                    break;
+                };
+                let pair = HOMES + 2 * u8::try_from(at).expect("fewer pairs than a byte counts");
+                if at == plan.homes.len() {
+                    plan.homes.push(pair);
+                }
+                values.sort_unstable_by_key(|value| value.index());
+                values.dedup();
+                outer.push((from, to, slot));
+                self.kept.push((body, slot, pair, values));
+            }
+        }
+    }
+
+    /// The frame slots `region` reads, however deep, with each value read
+    /// from one as often as it is read, and the slots anything in it is
+    /// written to.
+    fn frame_reads(
+        &self,
+        region: RegionId,
+        read: &mut Vec<(u16, Vec<ValueId>)>,
+        written: &mut Vec<u16>,
+    ) {
+        let program = self.program;
+        let mut reading = |value: ValueId| {
+            if let Source::Slot(slot) = self.source[value.index()]
+                && bits(program.class(value)) > 0
+            {
+                match read.iter_mut().find(|(held, _)| *held == slot) {
+                    Some((_, values)) => values.push(value),
+                    None => read.push((slot, vec![value])),
+                }
+            }
+        };
+        let mut writing = |value: ValueId| {
+            if let Source::Slot(slot) = self.source[value.index()] {
+                written.push(slot);
+            }
+        };
+        for &param in program.values(program.region(region).params) {
+            writing(param);
+        }
+        for &value in program.outgoing(region) {
+            reading(value);
+        }
+        let mut inner = Vec::new();
+        for (op, results) in program.walk(region) {
+            program.operands(op).for_each(&mut reading);
+            results.iter().copied().for_each(&mut writing);
+            match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => inner.extend([then_region, else_region]),
+                Op::Loop { body, .. } => inner.push(body),
+                _ => {}
+            }
+        }
+        for region in inner {
+            self.frame_reads(region, read, written);
+        }
     }
 
     /// The most used values get a zero-page pair and the rest frame slots,
@@ -1081,6 +1191,7 @@ impl Lowering<'_> {
             plan.frame = plan.frame.max(slot + 2);
             self.source[value.index()] = Source::Slot(slot);
         }
+        self.lent = homes;
         if slots.len() > MOST_SLOTS {
             return Err(format!(
                 "frame exceeds {} bytes: {} values are held at once past the zero page, and {MOST_SLOTS} fit",
@@ -1172,6 +1283,7 @@ impl Lowering<'_> {
             first: vec![usize::MAX; count],
             last: vec![0; count],
             calls: Vec::new(),
+            loops: Vec::new(),
         };
         let mut at = 0;
         self.span_region(body, &[], &mut at, &mut spans);
@@ -1210,6 +1322,7 @@ impl Lowering<'_> {
                     let inner = program.values(program.region(body).params).to_vec();
                     self.span_region(body, &inner, at, spans);
                     spans.widen(from, *at);
+                    spans.loops.push((body, from, *at));
                 }
                 _ => {}
             }
@@ -2387,6 +2500,26 @@ impl Lowering<'_> {
 
         let program = self.program;
         let params = program.values(program.region(body).params);
+        // What the loop reads out of the frame every time round is read
+        // once, into a pair it has to itself while the loop runs.
+        let kept: Vec<(u16, u8, Vec<ValueId>)> = self
+            .kept
+            .iter()
+            .filter(|(held, ..)| *held == body)
+            .map(|(_, slot, pair, values)| (*slot, *pair, values.clone()))
+            .collect();
+        for (slot, pair, values) in &kept {
+            let (base, index) = Self::slot(*slot);
+            self.asm.ldy_imm(index);
+            self.asm.lda_ind_y(base);
+            self.asm.sta_zp(*pair);
+            self.asm.iny();
+            self.asm.lda_ind_y(base);
+            self.asm.sta_zp(*pair + 1);
+            for value in values {
+                self.source[value.index()] = Source::Home(*pair);
+            }
+        }
         self.transfer(initial, params);
         self.asm.bind_reentered(head);
         self.loops
@@ -2394,6 +2527,11 @@ impl Lowering<'_> {
         self.region(body);
         self.loops.pop();
         self.asm.bind(end);
+        for (slot, _, values) in kept {
+            for value in values {
+                self.source[value.index()] = Source::Slot(slot);
+            }
+        }
     }
 
     fn load_at(&mut self, width: Width, address: ValueId, offset: Offset, result: ValueId) {
