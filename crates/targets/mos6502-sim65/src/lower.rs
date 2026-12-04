@@ -62,6 +62,28 @@ struct Plan {
     homes: Vec<u8>,
 }
 
+/// Each value sharing a place beside the one whose place it is, and which
+/// values share at all. A value may live with one that lives with another:
+/// each lives where the last of them does, which is the one given a place.
+fn rooted(
+    shared: &[(ValueId, ValueId)],
+) -> (
+    Vec<(ValueId, ValueId)>,
+    rustc_hash::FxHashMap<ValueId, ValueId>,
+) {
+    let with: rustc_hash::FxHashMap<ValueId, ValueId> = shared.iter().copied().collect();
+    let rooted = shared
+        .iter()
+        .map(|&(value, mut param)| {
+            while let Some(&next) = with.get(&param) {
+                param = next;
+            }
+            (value, param)
+        })
+        .collect();
+    (rooted, with)
+}
+
 /// The first of `places`, or a new one while fewer than `most` are taken,
 /// that holds nothing wanted while `span` is, now holding that too.
 fn free(places: &mut Vec<Vec<(usize, usize)>>, span: (usize, usize), most: usize) -> Option<usize> {
@@ -575,6 +597,9 @@ struct Lowering<'a> {
     /// What each conversion that changes nothing a place holds converts,
     /// by value index: see [`Self::carried_over`].
     alias: Vec<Option<ValueId>>,
+    /// Whether each value was given a slot of the frame, by value index: a
+    /// value given no place at all still says the first slot.
+    framed: Vec<bool>,
     /// The spans of what each zero-page pair holds, in the function being
     /// planned: what [`Self::place`] leaves for [`Self::lend`].
     lent: Vec<Vec<(usize, usize)>>,
@@ -616,6 +641,7 @@ impl<'a> Lowering<'a> {
             overflow: None,
             measured: false,
             alias: vec![None; program.values_count()],
+            framed: vec![false; program.values_count()],
             lent: Vec::new(),
             kept: Vec::new(),
         }
@@ -1027,13 +1053,11 @@ impl Lowering<'_> {
         // A fused comparison answers in the flags and a shared value lives
         // in the parameter's place, so neither needs one of its own. The
         // weight a shared value carried belongs to the parameter it joins.
+        let (shared, with) = rooted(&shared);
         for &(value, param) in &shared {
             weight[param.index()] += weight[value.index()];
         }
-        held.retain(|value| {
-            !self.fused.contains(&value.index())
-                && !shared.iter().any(|(shared, _)| shared == value)
-        });
+        held.retain(|value| !self.fused.contains(&value.index()) && !with.contains_key(value));
         held.sort_by_key(|value| (core::cmp::Reverse(weight[value.index()]), value.index()));
 
         // A shared value lives where its partner does, so the place has to
@@ -1049,6 +1073,7 @@ impl Lowering<'_> {
         let mut plan = self.place(&held, &spans)?;
         for (value, param) in shared {
             self.source[value.index()] = self.source[param.index()];
+            self.framed[value.index()] = self.framed[param.index()];
         }
         self.lend(&spans, &mut plan);
         Ok(plan)
@@ -1112,21 +1137,21 @@ impl Lowering<'_> {
         written: &mut Vec<u16>,
     ) {
         let program = self.program;
+        // The slot a value was given, where it was given one.
+        let slot = |value: ValueId| match self.source[value.index()] {
+            Source::Slot(slot) if self.framed[value.index()] => Some(slot),
+            _ => None,
+        };
         let mut reading = |value: ValueId| {
-            if let Source::Slot(slot) = self.source[value.index()]
-                && bits(program.class(value)) > 0
-            {
-                match read.iter_mut().find(|(held, _)| *held == slot) {
-                    Some((_, values)) => values.push(value),
-                    None => read.push((slot, vec![value])),
-                }
+            let Some(slot) = slot(value).filter(|_| bits(program.class(value)) > 0) else {
+                return;
+            };
+            match read.iter_mut().find(|(held, _)| *held == slot) {
+                Some((_, values)) => values.push(value),
+                None => read.push((slot, vec![value])),
             }
         };
-        let mut writing = |value: ValueId| {
-            if let Source::Slot(slot) = self.source[value.index()] {
-                written.push(slot);
-            }
-        };
+        let mut writing = |value: ValueId| written.extend(slot(value));
         for &param in program.values(program.region(region).params) {
             writing(param);
         }
@@ -1190,6 +1215,7 @@ impl Lowering<'_> {
             };
             plan.frame = plan.frame.max(slot + 2);
             self.source[value.index()] = Source::Slot(slot);
+            self.framed[value.index()] = true;
         }
         self.lent = homes;
         if slots.len() > MOST_SLOTS {
@@ -1668,7 +1694,7 @@ impl Lowering<'_> {
                         self.share_loop(body, &mut out);
                     }
                     Op::Convert { value } => {
-                        self.share_convert(region, value, results[0], &mut out);
+                        self.share_convert(value, results[0], &mut out);
                     }
                     _ => {}
                 }
@@ -1725,39 +1751,24 @@ impl Lowering<'_> {
         }
     }
 
-    /// A conversion that takes nothing off lives where what it converts
-    /// lives.
+    /// A conversion that changes nothing a place holds lives where what it
+    /// converts lives.
     ///
     /// Reading a value at a width it already fits is not something a machine
     /// does; it is something a program says. Where the two are in one place
-    /// nothing is said at all.
-    fn share_convert(
-        &self,
-        region: RegionId,
-        value: ValueId,
-        result: ValueId,
-        out: &mut Vec<(ValueId, ValueId)>,
-    ) {
-        // Nothing taken off, and nothing wanted that the source has not
-        // got: a place holding one byte is not a place a two-byte reader
-        // can be pointed at, however little the value in it needs.
-        if bits(self.program.class(result)) < self.stored(value)
-            || (self.wide(result) && !self.wide(value))
-        {
+    /// nothing is said at all. A value is written once, where it is worked
+    /// out, so its place holds it for as long as the conversion is wanted:
+    /// only a loop's parameter is written again, and its next value takes
+    /// its place early only once nothing reads a conversion of it either.
+    fn share_convert(&self, value: ValueId, result: ValueId, out: &mut Vec<(ValueId, ValueId)>) {
+        if self.alias[result.index()] != Some(value) || out.iter().any(|(v, _)| *v == result) {
             return;
         }
-        // What the region works out itself, so that nothing writes it again
-        // while the answer is still wanted -- a loop's parameter is written
-        // every time round.
-        if !written_in(self.program, region, value)
-            || !matches!(
-                self.source[value.index()],
-                Source::Home(_) | Source::Slot(_)
-            )
-            || out
-                .iter()
-                .any(|(v, p)| *v == value || *v == result || *p == result)
-        {
+        // A number known before the program runs has no place to share.
+        if matches!(
+            self.source[self.origin(value).index()],
+            Source::Const(_) | Source::Addr(_)
+        ) {
             return;
         }
         out.push((result, value));
@@ -2534,33 +2545,51 @@ impl Lowering<'_> {
         }
     }
 
-    fn load_at(&mut self, width: Width, address: ValueId, offset: Offset, result: ValueId) {
+    /// The zero-page pair an address is reached through: the pair it
+    /// lives in, where it lives in one, and otherwise `PTR`, read into.
+    fn pointer(&mut self, address: ValueId) -> u8 {
+        if let Source::Home(home) = self.source[address.index()]
+            && self.wide(address)
+        {
+            return home;
+        }
         self.read(PTR, address);
+        PTR
+    }
+
+    fn load_at(&mut self, width: Width, address: ValueId, offset: Offset, result: ValueId) {
+        let base = self.pointer(address);
+        // The answer goes where it lives, unless that is the pair it is
+        // being read through, whose low half the high one still needs.
+        let dest = match self.dest(result) {
+            dest if dest == base => T0,
+            dest => dest,
+        };
         let at = displacement(offset);
         self.asm.ldy_imm(at);
-        self.asm.lda_ind_y(PTR);
-        self.asm.sta_zp(T0);
+        self.asm.lda_ind_y(base);
+        self.asm.sta_zp(dest);
         if width == Width::Byte {
             self.asm.lda_imm(0);
         } else {
             self.asm.iny();
-            self.asm.lda_ind_y(PTR);
+            self.asm.lda_ind_y(base);
         }
-        self.asm.sta_zp(T0 + 1);
-        self.commit(result, T0);
+        self.asm.sta_zp(dest + 1);
+        self.commit(result, dest);
     }
 
     fn store_at(&mut self, width: Width, address: ValueId, offset: Offset, value: ValueId) {
-        self.read(T0, value);
-        self.read(PTR, address);
+        let from = self.operand(value, T0);
+        let base = self.pointer(address);
         let at = displacement(offset);
         self.asm.ldy_imm(at);
-        self.asm.lda_zp(T0);
-        self.asm.sta_ind_y(PTR);
+        self.load(from.byte(0));
+        self.asm.sta_ind_y(base);
         if matches!(width, Width::Word) {
             self.asm.iny();
-            self.asm.lda_zp(T0 + 1);
-            self.asm.sta_ind_y(PTR);
+            self.load(from.byte(1));
+            self.asm.sta_ind_y(base);
         }
     }
 
