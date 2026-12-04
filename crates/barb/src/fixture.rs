@@ -324,7 +324,7 @@ mod tests {
             b.con(succ, &[sum])
         });
         library.program.set_entry(main);
-        crate::optimize(&mut library.program);
+        crate::schedule(&mut library.program);
         // What the entry does not reach is gone, and the entry renumbered.
         let main = library.program.entry();
         let body = library.program.function(main).body().unwrap();

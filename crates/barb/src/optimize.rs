@@ -1,6 +1,81 @@
-//! A deliberately small, bounded schedule, not a fixed-point optimizer.
+//! A deliberately small, bounded schedule, not a fixed-point optimizer,
+//! and what lowering for a target makes of what it leaves.
 
-use super::{InlineLimits, Program};
+use super::{Facts, InlineLimits, Program, Target};
+
+/// A program optimized for a target, with what is known of it there.
+///
+/// The facts are of this program as it stands, and it is never rewritten
+/// again, so they are never of a program it was before.
+#[derive(Clone, Debug)]
+pub struct Optimized {
+    program: Program,
+    facts: Facts,
+}
+
+impl Optimized {
+    /// The program, as lowering reads it.
+    #[must_use]
+    pub const fn program(&self) -> &Program {
+        &self.program
+    }
+
+    /// What is known of the program on its target.
+    #[must_use]
+    pub const fn facts(&self) -> &Facts {
+        &self.facts
+    }
+
+    /// The program in text, each definition recognized as an operation
+    /// shown as that operation, with what is known of it.
+    #[must_use]
+    pub fn render(&self) -> String {
+        self.program.render_analyzed(&self.facts)
+    }
+}
+
+/// Optimize `program` for `target`: check it, run the schedule below, make
+/// what the target trades work for time on, and work out what is known of
+/// what comes out.
+///
+/// Only what the target says of values from outside the program, how wide
+/// its word is and how long a list can be is read of it. What is recognized
+/// of a definition turns on its code alone.
+///
+/// # Panics
+/// Where `program` is not a valid Barb program: what the frontend checks
+/// first, so a refusal here is the frontend's mistake.
+#[must_use]
+pub fn optimize(mut program: Program, target: &Target) -> Optimized {
+    checked(&program);
+    schedule(&mut program);
+    lowered(program, target)
+}
+
+/// [`optimize`] without the schedule, for the tests of the tiers below,
+/// which lower shapes the schedule would have rewritten.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub(crate) fn unoptimized(program: Program, target: &Target) -> Optimized {
+    checked(&program);
+    lowered(program, target)
+}
+
+fn checked(program: &Program) {
+    if let Err(refusal) = super::validate(program) {
+        panic!("Barb refuses the program it was handed: {refusal}");
+    }
+}
+
+/// `program` as the target lowers it, and what is known of it there: where
+/// the target holds numbers narrowly, each counted walk split from a copy
+/// handed only small numbers, and each family of lists of numbers a type of
+/// its own.
+fn lowered(program: Program, target: &Target) -> Optimized {
+    let assumed = target.assumed();
+    let (program, facts) = program.for_target(&assumed, target.counted());
+    Optimized { program, facts }
+}
 
 /// Optimize a validated program.
 ///
@@ -37,7 +112,7 @@ use super::{InlineLimits, Program};
 ///
 /// Cleanup rebuilds the term pools: discard saved expression IDs and body or
 /// range handles. Declaration and constant IDs are preserved.
-pub fn optimize(program: &mut Program) {
+pub(crate) fn schedule(program: &mut Program) {
     // What the entry never reaches, as the expectations beside an
     // application, is not worked on: worked out before the program runs,
     // an expectation's example can cost more than everything else.

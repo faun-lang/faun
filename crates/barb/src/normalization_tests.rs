@@ -308,7 +308,7 @@ fn at_most_is_one_comparison_the_other_way_round() {
     });
     program.set_entry(main);
     validate(&program).unwrap();
-    super::optimize(&mut program);
+    super::schedule(&mut program);
     validate(&program).unwrap();
     let rendered = program.render();
     let body = rendered

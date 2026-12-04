@@ -47,7 +47,7 @@ use super::{
 /// copy of it to run with narrow numbers, and whether a walk holding a list
 /// is copied too, rather than only a walk of numbers alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Counted {
+pub(crate) struct Counted {
     pub most: u64,
     pub lists: bool,
     /// The most elements a list can hold, where the target says: a walk

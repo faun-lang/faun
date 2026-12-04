@@ -46,7 +46,6 @@
 //!
 //! Targets without arbitrary-precision support reject that class explicitly.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -77,8 +76,25 @@ mod tests;
 /// # Errors
 ///
 /// Names the first type whose representation is not decided.
-pub fn lower(program: &barb::Program, routines: &Routines) -> Result<Program, String> {
-    Prepared::new(program, routines)?.made()
+pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program, String> {
+    Prepared::new(optimized, routines).made()
+}
+
+/// [`lower`], for a program built by hand and not optimized: what a test of
+/// a shape the schedule would have rewritten lowers.
+///
+/// # Errors
+/// As [`lower`].
+#[cfg(test)]
+pub(crate) fn lower_built(program: &barb::Program, routines: &Routines) -> Result<Program, String> {
+    lower(&built(program, routines), routines)
+}
+
+/// `program`, built by hand, as lowering for `routines` reads it, without
+/// the schedule.
+#[cfg(test)]
+pub(crate) fn built(program: &barb::Program, routines: &Routines) -> barb::Optimized {
+    barb::test_support::unoptimized(program.clone(), &barb_target(program, routines))
 }
 
 /// The same, where the program is known to read only how many arguments it
@@ -87,10 +103,10 @@ pub fn lower(program: &barb::Program, routines: &Routines) -> Result<Program, St
 /// # Errors
 /// As [`lower`].
 pub fn lower_counting_arguments(
-    program: &barb::Program,
+    optimized: &barb::Optimized,
     routines: &Routines,
 ) -> Result<Program, String> {
-    Prepared::new(program, routines)?.counted()
+    Prepared::new(optimized, routines).counted()
 }
 
 /// The name of the routine making the arguments a list, which a caller may
@@ -106,65 +122,30 @@ enum Arguments {
     Counted,
 }
 
-/// Target-specific Barb and its facts, shared by both ways of passing arguments.
+/// Barb optimized for the target and its facts, shared by both ways of
+/// passing arguments.
 pub(crate) struct Prepared<'a> {
-    program: Cow<'a, barb::Program>,
+    program: &'a barb::Program,
     routines: &'a Routines,
-    facts: barb::Facts,
+    facts: &'a barb::Facts,
 }
 
 impl<'a> Prepared<'a> {
-    pub(crate) fn new(program: &'a barb::Program, routines: &'a Routines) -> Result<Self, String> {
-        barb::validate(program)?;
-        // A counted walk handed numbers the target holds in half a word runs
-        // on a copy whose numbers analysis can then bound. What is assumed of
-        // values from outside is the same of the split program: the copies
-        // have bodies, and no type or the entry changes.
-        let (program, facts) =
-            program.for_target(&assumed(program, routines), counted_walks(routines));
-        Ok(Self {
-            program,
+    pub(crate) const fn new(optimized: &'a barb::Optimized, routines: &'a Routines) -> Self {
+        Self {
+            program: optimized.program(),
             routines,
-            facts,
-        })
+            facts: optimized.facts(),
+        }
     }
 
     pub(crate) fn made(&self) -> Result<Program, String> {
-        lowered(&self.program, self.routines, &self.facts, Arguments::Made)
+        lowered(self.program, self.routines, self.facts, Arguments::Made)
     }
 
     pub(crate) fn counted(&self) -> Result<Program, String> {
-        lowered(
-            &self.program,
-            self.routines,
-            &self.facts,
-            Arguments::Counted,
-        )
+        lowered(self.program, self.routines, self.facts, Arguments::Counted)
     }
-}
-
-/// The most a counted walk is handed for its copy to run with narrow
-/// numbers ([`barb::Counted`]), and whether a walk holding a list is
-/// copied: a list's length, and no more than half a word holds, so that two
-/// numbers it counts up multiplied still fit a word. A 16-bit target runs
-/// short of room before it runs short of time, and its narrow arithmetic is
-/// written out where a natural's is a call, so a copy costs a small
-/// program there as much as a tenth of its size: it copies only a walk of
-/// numbers alone, whose numbers are otherwise naturals of any size, and not
-/// one holding a list, whose length bounds what it counts already. Nor
-/// does it write a front over a list in place of building it, since the
-/// walk writing it counts with naturals there.
-fn counted_walks(routines: &Routines) -> Option<barb::Counted> {
-    let word = routines.word()?;
-    let half = (1u64 << (word / 2)) - 1;
-    let longest = routines.length().high;
-    let most = longest.map_or(half, |length| length.min(half));
-    Some(barb::Counted {
-        most,
-        lists: word >= 32,
-        longest,
-        fronts: word >= 32,
-    })
 }
 
 /// Lay out the prepared program with the selected way of passing arguments.
@@ -1996,21 +1977,19 @@ fn asks_with_authority(
         .is_some_and(|routine| routine.authority)
 }
 
-/// What the target says of values from outside the program: what each
-/// routine it answers for answers, and what it hands the entry.
-fn assumed(program: &barb::Program, routines: &Routines) -> barb::Assumed {
-    barb::Assumed {
+/// What Barb is told of the target `routines` describe, for `program`:
+/// what each routine it answers for answers, what it hands the entry, how
+/// wide its word is, and how long a list can be there.
+#[must_use]
+pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target {
+    barb::Target {
+        word: routines.word(),
+        longest: routines.length().high.unwrap_or(u64::MAX),
         routines: routines
             .all()
             .filter_map(|routine| Some((routine.name.clone(), answered(routine, routines)?)))
             .collect(),
         entry: handed(program, routines, program.entry()),
-        length: Some(routines.length()),
-        handed_length: handed_length(routines).map(|most| barb::Bounds {
-            low: 0,
-            high: Some(most),
-        }),
-        word: routines.word(),
     }
 }
 

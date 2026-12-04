@@ -14,7 +14,7 @@ fn unknown_or_overflowing_bounds_never_choose_a_machine_word() {
             let sum = b.call(add, &[n, n]);
             b.match_(sum, nat, |b, _, _| b.known(zero))
         });
-        let machine = lower(&source, &crate::platform::Routines::builtin()).unwrap();
+        let machine = lower_built(&source, &crate::platform::Routines::builtin()).unwrap();
         let body = machine.function(machine.entry()).body().unwrap();
         assert!(machine.walk(body).any(|(op, results)| {
             matches!(
@@ -43,7 +43,7 @@ fn an_unbounded_entry_result_is_not_silently_truncated() {
         .intern_natural(nat, &(BigUint::from(1u8) << 100usize))
         .unwrap();
     source.define(source.entry(), |b, _| b.known(value));
-    let error = lower(&source, &crate::platform::Routines::builtin()).unwrap_err();
+    let error = lower_built(&source, &crate::platform::Routines::builtin()).unwrap_err();
     assert!(error.contains("unbounded"), "{error}");
 }
 
@@ -98,12 +98,12 @@ fn runtime_arithmetic_survives_barb_lowering_as_operations() {
             b.call(world.exit, &[args[0], answer])
         });
         program.set_entry(main);
-        barb::validate(program).unwrap();
+        barb::test_support::validate(program).unwrap();
         // Isolate lowering from laws such as mod(n, n) = 0.
         barb::test_support::structural(program);
         barb::test_support::normalize(program);
         barb::test_support::fold(program);
-        let machine = crate::lower_to_machine_ir(program, &routines).unwrap();
+        let machine = crate::lower_built_to_machine_ir(program, &routines).unwrap();
         validate(&machine).unwrap();
         let body = machine.function(machine.entry()).body().unwrap();
         assert!(
@@ -174,10 +174,10 @@ fn an_early_exit_refines_the_continuation() {
     });
     p.set_entry(main);
     let mut program = library.program;
-    barb::validate(&program).unwrap();
+    barb::test_support::validate(&program).unwrap();
     barb::test_support::normalize(&mut program);
     barb::test_support::fold(&mut program);
-    let facts = program.analyze();
+    let facts = barb::test_support::analyze(&program);
     let body = program.function(program.entry()).body().unwrap();
     let sum = program.bindings(body.bindings).iter().copied().find(|expr| {
         matches!(program.expr(*expr), barb::Expr::Call(called, _) if facts.operation(called) == Some(barb::Operation::Add))
@@ -189,6 +189,6 @@ fn an_early_exit_refines_the_continuation() {
             high: Some(2)
         }
     );
-    let machine = lower(&program, &routines).unwrap();
+    let machine = lower_built(&program, &routines).unwrap();
     assert!((0..machine.values_count()).all(|at| machine.class(ValueId::at(at)) != Class::Natural));
 }

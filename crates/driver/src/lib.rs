@@ -5,11 +5,13 @@
 //! ```
 //!
 //! Each tier is a crate that does its one job and knows nothing of the
-//! next: the frontend reads a target only as a [`Platform`], Barb knows no
-//! target at all, and the machine tier and the targets never see source.
-//! What joins them is here. [`platform`] says what the frontend reads of a
-//! target, [`machine_ir`] lowers optimized Barb for one, and
-//! [`compile_barb`] takes an application's Barb all the way to its image.
+//! next: the frontend reads a target only as a [`Platform`], Barb reads of
+//! one only what the machine tier tells it of values from outside the
+//! program, and the machine tier and the targets never see source. What
+//! joins them is here. [`platform`] says what the frontend reads of a
+//! target, [`optimize`] optimizes Barb for one, [`machine_ir`] lowers it
+//! there, and [`compile_barb`] takes an application's Barb all the way to
+//! its image.
 //!
 //! Which targets exist, and which back end compiles for one, is the
 //! command's to say: this crate depends on no target, so a target's own
@@ -41,11 +43,20 @@ fn platform_for(name: &str, routines: &Routines) -> Platform {
     )
 }
 
+/// Optimize a frontend's Barb for `target`.
+///
+/// # Panics
+/// Where the frontend handed on a program Barb refuses.
+#[must_use]
+pub fn optimize(barb: barb::Program, target: &dyn Target) -> barb::Optimized {
+    faun_core::optimize(barb, &target.routines())
+}
+
 /// Lower optimized Barb to the machine IR `target` compiles.
 ///
 /// # Errors
 /// Names what the machine tier cannot represent.
-pub fn machine_ir(barb: &barb::Program, target: &dyn Target) -> Result<ir::Program, String> {
+pub fn machine_ir(barb: &barb::Optimized, target: &dyn Target) -> Result<ir::Program, String> {
     faun_core::lower_to_machine_ir(barb, &target.routines())
 }
 
@@ -64,9 +75,7 @@ pub fn compile_barb(
     favour: Favour,
     symbols: SymbolTable,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let mut barb = barb;
-    barb::optimize(&mut barb);
-    let machine = machine_ir(&barb, target).map_err(Diagnostic::new)?;
+    let machine = machine_ir(&optimize(barb, target), target).map_err(Diagnostic::new)?;
     target
         .compile_machine_ir_with(&machine, favour, symbols)
         .map_err(Diagnostic::new)
@@ -82,11 +91,11 @@ mod tests {
     fn lowers_the_host_entry_through_the_machine_boundary() {
         let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/main.fn");
         let platform = platform_for("x86_64-linux", &Routines::builtin());
-        let mut program = faun_frontend::lower_to_barb(&entry, &platform).unwrap();
-        barb::optimize(&mut program);
+        let program = faun_frontend::lower_to_barb(&entry, &platform).unwrap();
         for bits in [16, 32, 64] {
             let routines = Routines::builtin().with_word(bits);
-            let machine = faun_core::lower_to_machine_ir(&program, &routines).unwrap();
+            let optimized = faun_core::optimize(program.clone(), &routines);
+            let machine = faun_core::lower_to_machine_ir(&optimized, &routines).unwrap();
             // A program reading only how many arguments it has is handed
             // `argc` alone, into the entry's frame, as wide as its word.
             let entry = machine.entry();

@@ -856,9 +856,9 @@ fn running() -> Vec<(&'static str, Program, i32)> {
         ("an arm that comes back", false, 2),
         ("an arm that leaves", true, 1),
     ] {
-        let mut barb = programs::an_arm_that_leaves(leave);
-        barb::optimize(&mut barb);
-        let machine = faun_core::lower_to_machine_ir(&barb, &TARGET.routines()).expect("a program");
+        let routines = TARGET.routines();
+        let barb = faun_core::optimize(programs::an_arm_that_leaves(leave), &routines);
+        let machine = faun_core::lower_to_machine_ir(&barb, &routines).expect("a program");
         held.push((name, machine, answer));
     }
     for (name, text, answer) in WRITTEN {
@@ -2492,7 +2492,12 @@ fn it_lays_out_a_chain_as_the_number_it_builds() {
 #[test]
 fn it_runs_a_program_built_rather_than_written() {
     let barb = programs::two_and_two_in_barb();
-    let machine = faun_core::ir::lower(&barb, &TARGET.routines()).expect("a representable program");
+    let routines = TARGET.routines();
+    let built = barb::test_support::unoptimized(
+        barb.clone(),
+        &faun_core::ir::barb_target(&barb, &routines),
+    );
+    let machine = faun_core::ir::lower(&built, &routines).expect("a representable program");
     // Recognized addition becomes an instruction; only the entry survives.
     assert_eq!(
         machine

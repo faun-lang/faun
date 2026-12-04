@@ -210,10 +210,9 @@ fn taking_a_lists_first_elements_is_a_view_of_it() {
             "{input}"
         );
     }
-    let mut barb =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-            .unwrap();
-    barb::optimize(&mut barb);
+    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64Linux);
     let machine = faun_core::lower_to_machine_ir(&barb, &X86_64Linux.routines()).unwrap();
     assert!(!machine.render().contains("take_into"));
 }
@@ -237,11 +236,10 @@ fn pieces_made_only_to_be_joined_are_never_held_as_a_list() {
             "{input:?}"
         );
     }
-    let mut barb =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-            .unwrap();
-    barb::optimize(&mut barb);
-    let rendered = barb.render();
+    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64Linux);
+    let rendered = barb.program().render();
     assert!(!rendered.contains("-> List<Str>"), "{rendered}");
 }
 
@@ -279,10 +277,9 @@ fn the_first_element_and_a_fold_of_the_rest_build_no_list() {
             "{input:?}"
         );
     }
-    let mut barb =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-            .unwrap();
-    barb::optimize(&mut barb);
-    let rendered = barb.render();
+    let barb = faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
+        .unwrap();
+    let barb = faun_driver::optimize(barb, &X86_64Linux);
+    let rendered = barb.program().render();
     assert!(!rendered.contains("-> List<Nat>"), "{rendered}");
 }

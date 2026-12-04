@@ -22,16 +22,13 @@ use crate::hir::LocalId;
 use crate::specialize::{
     Connective, FunctionKey, Instance, Pattern, Signature, Split, Type, TypeKind,
 };
-use crate::{ModuleId, Symbol, Symbols};
+use crate::{Symbol, Symbols};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Program {
     pub(crate) entry: Option<FunctionKey>,
     pub(crate) functions: Vec<Function>,
     pub(crate) data: HashMap<Symbol, Data>,
-    /// Where each definition is written, which a refusal naming one by
-    /// name points at.
-    pub(crate) written: HashMap<Symbol, (ModuleId, crate::ast::Span)>,
 }
 
 #[derive(Clone, Debug)]
@@ -154,7 +151,6 @@ fn compiled(
         entry: program.entry,
         functions,
         data: program.data,
-        written: program.written,
     })
 }
 

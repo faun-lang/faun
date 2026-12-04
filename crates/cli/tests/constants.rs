@@ -31,12 +31,12 @@ const CRC: &str = r"
 ";
 
 fn optimized(package: &Package) -> barb::Program {
-    let mut program =
+    let program =
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
             .unwrap();
-    barb::optimize(&mut program);
-    barb::validate(&program).unwrap();
-    program
+    faun_driver::optimize(program, &X86_64Linux)
+        .program()
+        .clone()
 }
 
 /// Whether any definition is named `name`, or takes a parameter named so.

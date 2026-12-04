@@ -178,9 +178,6 @@ pub(crate) struct Program<F: Phase = Callable> {
     pub(crate) entry: Option<FunctionKey>,
     pub(crate) functions: Vec<Function<F>>,
     pub(crate) data: HashMap<Symbol, crate::declarations::Data>,
-    /// Where each definition is written, which a refusal naming one by
-    /// name points at.
-    pub(crate) written: HashMap<Symbol, (ModuleId, crate::ast::Span)>,
 }
 
 #[derive(Clone, Debug)]
@@ -718,11 +715,6 @@ impl<'a> Specializer<'a> {
                 .map(|function| function.expect("every requested function was specialized"))
                 .collect(),
             data: self.data,
-            written: self
-                .definitions
-                .values()
-                .map(|function| (function.name, (function.module, function.span)))
-                .collect(),
         };
         Ok(program)
     }

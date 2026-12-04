@@ -24,7 +24,7 @@ fn routines() -> Routines {
 }
 
 fn lower_program(source: &barb::Program) -> Result<Program, String> {
-    lower(&source.clone(), &routines())
+    lower_built(&source.clone(), &routines())
 }
 
 /// Natural arithmetic, the host, a byte held as eight flags and a signed
@@ -174,7 +174,7 @@ impl Standard {
         let mut program = std::mem::take(&mut self.library.program);
         program.define(main, |b, args| body(b, args[0], &self));
         program.set_entry(main);
-        barb::validate(&program).unwrap();
+        barb::test_support::validate(&program).unwrap();
         program
     }
 
@@ -208,10 +208,10 @@ fn unused_library_types_and_functions_do_not_need_runtime_representations() {
         s.exit(b, host, rest)
     });
     let mut optimized = source.clone();
-    barb::optimize(&mut optimized);
+    barb::test_support::schedule(&mut optimized);
     for machine in [
         lower_program(&source).unwrap(),
-        crate::lower_to_machine_ir(&optimized, &routines()).unwrap(),
+        crate::lower_built_to_machine_ir(&optimized, &routines()).unwrap(),
     ] {
         validate(&machine).unwrap();
         assert_eq!(bodies(&machine), 1, "only main is emitted");
@@ -259,8 +259,8 @@ fn default_pipeline_removes_folded_library_temporaries() {
             s.exit(b, host, status)
         });
         let mut optimized = source.clone();
-        barb::optimize(&mut optimized);
-        let machine = crate::lower_to_machine_ir(&optimized, &routines()).unwrap();
+        barb::test_support::schedule(&mut optimized);
+        let machine = crate::lower_built_to_machine_ir(&optimized, &routines()).unwrap();
         validate(&machine).unwrap();
         assert_eq!(bodies(&machine), 1);
         assert_eq!(externals(&machine), 1, "only exit remains");
@@ -274,7 +274,7 @@ fn default_pipeline_removes_folded_library_temporaries() {
         barb::test_support::structural(&mut uncleaned);
         barb::test_support::normalize(&mut uncleaned);
         barb::test_support::fold(&mut uncleaned);
-        let uncleaned = crate::lower_to_machine_ir(&uncleaned, &routines()).unwrap();
+        let uncleaned = crate::lower_built_to_machine_ir(&uncleaned, &routines()).unwrap();
         validate(&uncleaned).unwrap();
     }
 }
@@ -361,8 +361,8 @@ fn runtime_product(byte: bool) -> barb::Program {
 fn default_pipeline_accepts_runtime_product_programs() {
     for byte in [true, false] {
         let mut source = runtime_product(byte);
-        barb::optimize(&mut source);
-        let machine = crate::lower_to_machine_ir(&source, &routines()).unwrap();
+        barb::test_support::schedule(&mut source);
+        let machine = crate::lower_built_to_machine_ir(&source, &routines()).unwrap();
         validate(&machine).unwrap();
     }
 }
@@ -487,9 +487,9 @@ fn recognized_definition_bodies_do_not_demand_runtime_representations() {
         b.call(world.exit, &[args[0], sum])
     });
     source.set_entry(main);
-    let facts = source.analyze();
+    let facts = barb::test_support::analyze(&source);
     assert_eq!(facts.operation(add), Some(barb::Operation::Add));
-    let machine = lower(&source, &routines).unwrap();
+    let machine = lower_built(&source, &routines).unwrap();
     assert_eq!(bodies(&machine), 1, "add becomes an instruction");
 }
 

@@ -8,19 +8,17 @@ use faun_core::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use support::Package;
 
-fn optimized(package: &Package) -> barb::Program {
-    let mut program =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
-            .unwrap();
-    barb::optimize(&mut program);
-    barb::validate(&program).unwrap();
-    program
+/// `package` optimized for x86-64, whose facts name the float operations
+/// Barb recognized, as they would whether or not the target had
+/// instructions for them.
+fn optimized(package: &Package) -> barb::Optimized {
+    optimized_for(package, &X86_64Linux)
 }
 
-/// The facts any target reads, which name the float operations Barb
-/// recognized whether or not the target has instructions for them.
-fn with_floats(program: &barb::Program) -> barb::Facts {
-    program.analyze()
+fn optimized_for(package: &Package, target: &dyn Target) -> barb::Optimized {
+    let program =
+        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(target)).unwrap();
+    faun_driver::optimize(program, target)
 }
 
 #[test]
@@ -39,8 +37,8 @@ fn rotations_are_recognized_by_equations_with_a_checked_input_range() {
         "
             ),
         );
-        let program = optimized(&package);
-        let facts = program.analyze();
+        let optimized = optimized(&package);
+        let (program, facts) = (optimized.program(), optimized.facts());
         assert_eq!(
             program
                 .function_ids()
@@ -53,11 +51,8 @@ fn rotations_are_recognized_by_equations_with_a_checked_input_range() {
 /// What each definition `program` keeps is recognized as counting, by name,
 /// built for `target` and optimized.
 fn bit_counts(package: &Package, target: &dyn Target) -> BTreeMap<String, barb::BitCount> {
-    let mut program =
-        faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(target)).unwrap();
-    barb::optimize(&mut program);
-    barb::validate(&program).unwrap();
-    let facts = program.analyze();
+    let optimized = optimized_for(package, target);
+    let (program, facts) = (optimized.program(), optimized.facts());
     program
         .function_ids()
         .filter_map(|id| {
@@ -277,8 +272,8 @@ fn floating_sign_recognition_preserves_the_signed_zero_exception() {
         "
             ),
         );
-        let program = optimized(&package);
-        let facts = program.analyze();
+        let optimized = optimized(&package);
+        let (program, facts) = (optimized.program(), optimized.facts());
         let recognized = (0..program.exprs_count())
             .any(|at| facts.float_comparison(barb::ExprId::at(at)).is_some());
         assert_eq!(recognized, found);
@@ -289,10 +284,10 @@ fn floating_sign_recognition_preserves_the_signed_zero_exception() {
 fn final_tree_facts_identify_the_builder_and_reader_before_lowering() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../frontend/examples/benchmarks-game/binary-trees/main.fn");
-    let mut program =
+    let program =
         faun_frontend::lower_to_barb(&path, &faun_driver::platform(&X86_64Linux)).unwrap();
-    barb::optimize(&mut program);
-    let facts = program.analyze();
+    let optimized = faun_driver::optimize(program, &X86_64Linux);
+    let (program, facts) = (optimized.program(), optimized.facts());
     let roles: Vec<_> = program
         .function_ids()
         .map(|id| facts.tree_role(id))
@@ -315,15 +310,15 @@ fn float_doubling_is_rewritten_before_machine_lowering() {
         )
     ",
     );
-    let program = optimized(&package);
-    let facts = with_floats(&program);
+    let optimized = optimized(&package);
+    let (program, facts) = (optimized.program(), optimized.facts());
     let function = program
         .functions()
         .iter()
         .find(|f| program.name(f.name) == "twice")
         .unwrap();
     let mut adds = 0;
-    for expr in expressions(&program, function.body().unwrap()) {
+    for expr in expressions(program, function.body().unwrap()) {
         if let barb::Expr::Call(id, _) = expr
             && let Some(float) = facts.float(id)
         {
@@ -496,8 +491,8 @@ fn every_float_operation_is_recognized_by_its_code() {
     for (float, format) in FLOATS {
         for (method, operation) in OPERATIONS {
             let name = format!("{float}.{method}");
-            let program = optimized(&asking(float, method));
-            let facts = with_floats(&program);
+            let optimized = optimized(&asking(float, method));
+            let (program, facts) = (optimized.program(), optimized.facts());
             // A recognized definition is never inlined, so one swept from a
             // program asking it was not recognized either.
             let recognized = program

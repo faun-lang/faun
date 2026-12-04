@@ -139,7 +139,7 @@ const fn anything(held: Option<Bounds>) -> Bounds {
 /// target; these are asked of an analysis by the tier that knows the target,
 /// and what comes out belongs to that tier, never to the program.
 #[derive(Clone, Debug, Default)]
-pub struct Assumed {
+pub(crate) struct Assumed {
     /// What each routine a declaration with no body reaches answers, by the
     /// routine's name.
     pub routines: Vec<(String, Holds)>,
