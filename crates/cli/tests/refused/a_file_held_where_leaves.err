@@ -1,9 +1,9 @@
-error: the `File` from `Files.open!` is neither used up nor answered on every way `program!` goes on
+error: `program!` does not consume or return the `File` from `Files.open!` on every path
   --> a_file_held_where_leaves.fn:13:10
    |
 13 |   file = files.open!("a.txt", Read)?
-   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is made here
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^ this `File` is created here
 14 |   bytes = file.read!(4)?
-   |           -------------- still held where this `?` leaves
+   |           -------------- not consumed before this `?` returns early
    |
-   = help: use it up before asking `?` of anything: keep what a step answers, use it up, then ask `?` of what was kept
+   = help: consume it before using `?`: bind the step's result, consume the resource, then apply `?` to the result

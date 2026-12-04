@@ -84,16 +84,28 @@ usually enough. A second note needs a reason.
 
 ## Words
 
-The compiler's messages share a vocabulary with the notes: a function
-_answers_ a value, an argument is _handed_ to a call, a value is _taken
-apart_ by a pattern and a resource is _used up_. These are kept where they
-are the name of a rule the reader will meet again. Whether a diagnostic
-should prefer the words another language taught the reader, _returns_,
-_passed_ and _destructured_, is open: see below.
+Use the words another language taught the reader. The notes have their own
+vocabulary for some of these, which reads as a private dialect in an error.
 
-Avoid "stands", "admits", "asks" and "says" for what code does. They make
-the code sound as if it were speaking, and the reader has to translate:
-"cannot contain", "allows", "needs" and "is" say it directly.
+| In an error, write        | Not                       |
+| ------------------------- | ------------------------- |
+| returns                   | answers                   |
+| is passed, passes         | is handed, hands on       |
+| on every path             | on every way it goes on   |
+| returns early             | leaves                    |
+| is evaluated, is inferred | is worked out             |
+| consumes                  | uses up                   |
+| destructures, matches     | takes apart               |
+| needs, requires           | asks, asks for            |
+| contains, stores          | holds                     |
+| is created                | is made                   |
+| means, is allowed in      | stands for, stands in     |
+| catch-all                 | one that catches the rest |
+| cannot infer, ambiguous   | nothing decides           |
+
+Faun's own things keep Faun's names, since the reader will meet them
+again: a clause, a tag, a row and its `*`, an effect, a section, a guard,
+an arm. A number written in source is a numeral.
 
 ## Checking a message
 
@@ -110,11 +122,8 @@ says now. Read that diff: it is the review of a wording change.
 
 ## Open questions
 
-- **Which vocabulary.** "Answers", "handed" and "goes on" are the notes'
-  own words and read as unusual in an error to someone arriving from
-  another language. Changing them touches most messages about effects and
-  resources, such as "is neither used up nor answered on every way
-  `program!` goes on", so it is one decision and not a message at a time.
-- **The messages not yet reworded.** The first pass covered the messages
-  that state a rule as a maxim. Those about resources, tests and `==`
-  patterns still do.
+- **The messages not yet reworded.** The resource errors use the words
+  above. The rest still use the notes' vocabulary: about 170 message
+  strings, mostly about effects, patterns, tests and callbacks.
+- **Whether a numeral is a "number literal".** Rust and Elm say literal.
+  "Numeral" is shorter and is the notes' word everywhere.
