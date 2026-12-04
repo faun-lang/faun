@@ -100,7 +100,7 @@ pub struct Module {
     pub tree: Tree,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Header(HeaderDecl),
     Import(ImportDecl),
@@ -152,22 +152,22 @@ impl Example {
 /// `Name = Type`, or `Name(a) = Type`: a second spelling of a type, which
 /// mints nothing. Where it has parameters, each use applies it to as many
 /// types.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AliasDecl {
     pub span: Span,
     pub name: Name,
-    pub params: Vec<Name>,
-    pub ty: Type,
+    pub params: Run<Name>,
+    pub ty: TypeId,
 }
 
 /// `Name(a) = where ...`: a name for requirements a `where` clause may
 /// apply together, which is no type and mints nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConstraintAliasDecl {
     pub span: Span,
     pub name: Name,
-    pub parameters: Vec<Name>,
-    pub constraints: Vec<Constraint>,
+    pub parameters: Run<Name>,
+    pub constraints: Run<Constraint>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,101 +183,109 @@ pub enum HeaderKind {
 ///
 /// Whether a package builds a binary is whether its entry defines `main!`,
 /// not its header.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeaderDecl {
     pub span: Span,
     pub kind: HeaderKind,
-    pub fields: Vec<HeaderField>,
+    pub fields: Run<HeaderField>,
 }
 
 /// `name: "text"` or `name: {…}`, one field of a header.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeaderField {
     pub span: Span,
     pub name: Name,
     pub value: HeaderValue,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderValue {
     /// A string's text, as written, escapes and all.
-    Text(Vec<Span>),
+    Text(Run<Span>),
     /// Packages, each by the name it is imported as.
-    Packages(Vec<Dependency>),
+    Packages(Run<Dependency>),
 }
 
 /// `name: "path"`: the package whose root module is at `path`, a module
 /// base relative to the header's file, imported as `name`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dependency {
     pub span: Span,
     pub name: Name,
     /// The path's text, as written, escapes and all.
-    pub path: Vec<Span>,
+    pub path: Run<Span>,
 }
 
 /// `import foo.bar {Name, Other.*, source: local}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImportDecl {
     pub span: Span,
-    pub path: Vec<Name>,
-    pub exposures: Vec<Exposure>,
+    pub path: Run<Name>,
+    pub exposures: Run<Exposure>,
 }
 
 /// `export {Name, Other.*}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExportsDecl {
     pub span: Span,
-    pub exports: Vec<Export>,
+    pub exports: Run<Export>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exposure {
     pub exported: Name,
     pub local: Name,
     pub constructors: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Export {
     pub name: Name,
     pub constructors: bool,
 }
 
 /// `Name(a) : [First, Second(a)].(methods)` or `Name : Repr.(methods)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DataDecl {
     pub span: Span,
     pub name: Name,
-    pub params: Vec<Name>,
+    pub params: Run<Name>,
     pub representation: DataRepresentation,
-    pub methods: Vec<MethodItem>,
+    pub methods: Run<MethodItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DataRepresentation {
-    Sum(Vec<ConstructorDecl>),
-    Wrapper(Type),
+    Sum(Run<ConstructorDecl>),
+    Wrapper(TypeId),
 }
 
 impl DataDecl {
+    /// Its constructors: a sum's, or none for a wrapper.
     #[must_use]
-    pub fn constructors(&self) -> &[ConstructorDecl] {
-        match &self.representation {
+    pub const fn constructors(&self) -> Run<ConstructorDecl> {
+        match self.representation {
             DataRepresentation::Sum(constructors) => constructors,
-            DataRepresentation::Wrapper(_) => &[],
+            DataRepresentation::Wrapper(_) => Run::empty(),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConstructorDecl {
     pub name: Name,
-    pub fields: Vec<Type>,
+    pub fields: Run<TypeId>,
+}
+
+/// A record type's field: its name and its type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TypeField {
+    pub name: Name,
+    pub ty: TypeId,
 }
 
 /// A method-block item. Module directives and nested types cannot occur here.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MethodItem {
     Signature(SignatureDecl),
     Clause(Clause),
@@ -289,17 +297,17 @@ pub enum MethodItem {
 }
 
 /// A signature such as `add : (Nat, Nat) -> Nat where Hashable(a)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignatureDecl {
     pub span: Span,
     pub name: Name,
-    pub parameters: Vec<Type>,
-    pub result: Type,
-    pub constraints: Vec<Constraint>,
+    pub parameters: Run<TypeId>,
+    pub result: TypeId,
+    pub constraints: Run<Constraint>,
 }
 
 /// One requirement in a `where` clause.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Constraint {
     /// `a.add : (a, a) -> a`, a method every type `a` stands for must have; or
     /// `a.zero : a`, a value it must supply, read as `a.zero`.
@@ -307,14 +315,14 @@ pub enum Constraint {
         span: Span,
         variable: Name,
         member: Name,
-        parameters: Vec<Type>,
-        result: Type,
+        parameters: Run<TypeId>,
+        result: TypeId,
     },
     /// `Summable(a)`: a named conjunction of requirements, applied.
     Alias {
         span: Span,
         name: Name,
-        arguments: Vec<Type>,
+        arguments: Run<TypeId>,
     },
 }
 
@@ -327,34 +335,34 @@ impl Constraint {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     Named {
         span: Span,
         name: Name,
-        arguments: Vec<Self>,
+        arguments: Run<TypeId>,
     },
     Function {
         span: Span,
-        parameters: Vec<Self>,
-        result: Box<Self>,
+        parameters: Run<TypeId>,
+        result: TypeId,
     },
     /// `[A, B(T)]`, or with `*`, `[A, *]`: a tag row holding at least these
     /// tags, whatever else a caller's holds.
     Variants {
         span: Span,
-        constructors: Vec<ConstructorDecl>,
+        constructors: Run<ConstructorDecl>,
         open: bool,
     },
     /// `{x: T}`, or with `*`, `{x: T, *}`: a record with at least these
     /// fields, whatever else a caller's has.
     Record {
         span: Span,
-        fields: Vec<(Name, Self)>,
+        fields: Run<TypeField>,
         open: bool,
     },
     /// `(A, B)`: a positional product of two or more.
-    Tuple { span: Span, members: Vec<Self> },
+    Tuple { span: Span, members: Run<TypeId> },
     /// `_`: in a function's signature, whatever its clauses make it.
     Hole { span: Span },
 }
@@ -509,6 +517,10 @@ impl Numeral {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExprId(u32);
 
+/// A type's place in its module's [`Tree`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TypeId(u32);
+
 /// A pattern's place in its module's [`Tree`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PatternId(u32);
@@ -600,6 +612,16 @@ pub struct Tree {
     pattern_fields: Vec<PatternField>,
     arms: Vec<Arm>,
     statements: Vec<Statement>,
+    types: Vec<Type>,
+    type_runs: Vec<TypeId>,
+    constructors: Vec<ConstructorDecl>,
+    type_fields: Vec<TypeField>,
+    constraints: Vec<Constraint>,
+    methods: Vec<MethodItem>,
+    header_fields: Vec<HeaderField>,
+    dependencies: Vec<Dependency>,
+    exposures: Vec<Exposure>,
+    exports: Vec<Export>,
     /// Where each expression the parser may refuse in a clause begins, in
     /// order: a clause holding none of them is not walked to look for them.
     suspects: Vec<u32>,
@@ -636,6 +658,15 @@ held! {
     PatternField => pattern_fields,
     Arm => arms,
     Statement => statements,
+    TypeId => type_runs,
+    ConstructorDecl => constructors,
+    TypeField => type_fields,
+    Constraint => constraints,
+    MethodItem => methods,
+    HeaderField => header_fields,
+    Dependency => dependencies,
+    Exposure => exposures,
+    Export => exports,
 }
 
 /// Where the next node of a vector `len` long goes.
@@ -757,6 +788,13 @@ impl Tree {
     /// Let go of what only the parser asks.
     pub(crate) fn forget_suspects(&mut self) {
         self.suspects = Vec::new();
+    }
+
+    /// Hold `ty`, and say where.
+    pub(crate) fn add_type(&mut self, ty: Type) -> TypeId {
+        let id = TypeId(place(self.types.len()));
+        self.types.push(ty);
+        id
     }
 
     /// Hold `pattern`, and say where.
@@ -950,6 +988,13 @@ impl Index<ExprId> for Tree {
     type Output = Expr;
     fn index(&self, id: ExprId) -> &Expr {
         &self.exprs[index(id.0)]
+    }
+}
+
+impl Index<TypeId> for Tree {
+    type Output = Type;
+    fn index(&self, id: TypeId) -> &Type {
+        &self.types[index(id.0)]
     }
 }
 

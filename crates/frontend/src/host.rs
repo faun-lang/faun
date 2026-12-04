@@ -224,7 +224,7 @@ fn has_method_clause(
         .ok_or_else(|| Diagnostic::new("the selected host module has no loaded source"))?
         .text();
     Ok(module.syntax.items.iter().any(|item| {
-        matches!(item, crate::ast::Item::Data(data) if data.methods.iter().any(|method| {
+        matches!(item, crate::ast::Item::Data(data) if module.syntax.tree[data.methods].iter().any(|method| {
             matches!(method, crate::ast::MethodItem::Clause(clause)
                 if clause.name.text(source) == name)
         }))

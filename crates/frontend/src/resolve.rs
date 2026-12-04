@@ -130,7 +130,7 @@ fn values(
                     else {
                         continue;
                     };
-                    for method in &data.methods {
+                    for method in &module.syntax.tree[data.methods] {
                         if let s::MethodItem::Clause(clause) = method
                             && clause.patterns.is_empty()
                         {
@@ -179,10 +179,10 @@ enum Step<'a> {
 }
 
 /// `items` in the order they are resolved: each type's examples after it.
-fn in_order(items: &[s::Item]) -> impl Iterator<Item = Step<'_>> {
-    items.iter().flat_map(|item| {
+fn in_order<'a>(items: &'a [s::Item], tree: &'a s::Tree) -> impl Iterator<Item = Step<'a>> {
+    items.iter().flat_map(move |item| {
         let methods = match item {
-            s::Item::Data(data) => data.methods.as_slice(),
+            s::Item::Data(data) => &tree[data.methods],
             _ => &[],
         };
         let examples = methods.iter().filter_map(|method| match method {
@@ -204,7 +204,7 @@ fn resolve_module(
     let mut expectations = Vec::new();
     let mut examples = Vec::new();
     let tree = &module.syntax.tree;
-    for step in in_order(&module.syntax.items) {
+    for step in in_order(&module.syntax.items, tree) {
         match step {
             Step::Item(s::Item::Data(data)) => items.push(h::Item::Data(resolve_data(
                 module.id,
@@ -217,7 +217,12 @@ fn resolve_module(
             Step::Item(s::Item::Signature(signature)) => {
                 let name = global_value(module.id, signature.name, source, scope, symbols)?;
                 items.push(h::Item::Signature(resolve_signature(
-                    module.id, signature, name, source, scope, symbols,
+                    module.id,
+                    signature,
+                    name,
+                    (source, tree),
+                    scope,
+                    symbols,
                 )?));
             }
             Step::Item(s::Item::Clause(clause)) => {
@@ -275,8 +280,8 @@ fn resolve_module(
             Step::Item(s::Item::Alias(alias)) => {
                 let local = symbols.intern(alias.name.text(source));
                 let canonical = scope.types[&local].canonical;
-                let ty = written_type(module.id, &alias.ty, source, scope, symbols)?;
-                let parameters = alias_parameters(module.id, alias, &ty, source, symbols)?;
+                let ty = written_type(module.id, alias.ty, (source, tree), scope, symbols)?;
+                let parameters = alias_parameters(module.id, alias, &ty, (source, tree), symbols)?;
                 aliases.insert(
                     canonical,
                     Alias {
@@ -291,7 +296,7 @@ fn resolve_module(
                 let local = symbols.intern(alias.name.text(source));
                 let canonical = scope.types[&local].canonical;
                 let mut parameters = Vec::with_capacity(alias.parameters.len());
-                for parameter in &alias.parameters {
+                for parameter in &tree[alias.parameters] {
                     let parameter = symbols.intern(parameter.text(source));
                     if parameters.contains(&parameter) {
                         return Err(error(
@@ -306,11 +311,10 @@ fn resolve_module(
                     }
                     parameters.push(parameter);
                 }
-                let constraints = alias
-                    .constraints
+                let constraints = tree[alias.constraints]
                     .iter()
                     .map(|constraint| {
-                        resolve_constraint(module.id, constraint, source, scope, symbols)
+                        resolve_constraint(module.id, constraint, (source, tree), scope, symbols)
                     })
                     .collect::<Result<_, _>>()?;
                 constraint_aliases.insert(
@@ -352,12 +356,12 @@ fn alias_parameters(
     module: ModuleId,
     alias: &s::AliasDecl,
     ty: &h::Type,
-    source: &str,
+    (source, tree): (&str, &s::Tree),
     symbols: &mut Symbols,
 ) -> Result<Vec<Symbol>, Refusal> {
     let name = alias.name.text(source);
     let mut parameters = Vec::with_capacity(alias.params.len());
-    for parameter in &alias.params {
+    for parameter in &tree[alias.params] {
         let parameter = symbols.intern(parameter.text(source));
         if parameters.contains(&parameter) {
             let message = format!(
@@ -885,22 +889,20 @@ fn resolve_data(
             format!("unknown type `{}`", data.name.text(source)),
         )
     })?;
-    let parameters = data
-        .params
+    let parameters = tree[data.params]
         .iter()
         .map(|parameter| symbols.intern(parameter.text(source)))
         .collect();
-    let (constructors, wrapper) = match &data.representation {
+    let (constructors, wrapper) = match data.representation {
         s::DataRepresentation::Sum(constructors) => (
-            constructors
+            tree[constructors]
                 .iter()
                 .map(|constructor| {
                     let spelling = symbols.intern(constructor.name.text(source));
                     let name = binding.constructors[&spelling];
-                    let fields = constructor
-                        .fields
+                    let fields = tree[constructor.fields]
                         .iter()
-                        .map(|field| written_type(module, field, source, scope, symbols))
+                        .map(|&field| written_type(module, field, (source, tree), scope, symbols))
                         .collect::<Result<_, _>>()?;
                     Ok(h::ConstructorDecl { name, fields })
                 })
@@ -911,17 +913,22 @@ fn resolve_data(
             Vec::new(),
             Some(h::WrapperDecl {
                 constructor: binding.constructors[&local],
-                field: written_type(module, representation, source, scope, symbols)?,
+                field: written_type(module, representation, (source, tree), scope, symbols)?,
             }),
         ),
     };
     let mut methods = Vec::with_capacity(data.methods.len());
-    for method in &data.methods {
+    for method in &tree[data.methods] {
         match method {
             s::MethodItem::Signature(signature) => {
                 let name = method_name(module, signature.name, source, binding, symbols)?;
                 methods.push(h::MethodItem::Signature(resolve_signature(
-                    module, signature, name, source, scope, symbols,
+                    module,
+                    signature,
+                    name,
+                    (source, tree),
+                    scope,
+                    symbols,
                 )?));
             }
             s::MethodItem::Clause(clause) => {
@@ -956,7 +963,7 @@ fn resolve_signature(
     module: ModuleId,
     signature: &s::SignatureDecl,
     name: Symbol,
-    source: &str,
+    (source, tree): (&str, &s::Tree),
     scope: &Interface,
     symbols: &mut Symbols,
 ) -> Result<h::SignatureDecl, Refusal> {
@@ -964,17 +971,17 @@ fn resolve_signature(
         span: signature.span,
         name,
         spelling: symbols.intern(signature.name.text(source)),
-        parameters: signature
-            .parameters
+        parameters: tree[signature.parameters]
             .iter()
-            .map(|ty| resolve_type(module, ty, source, scope, symbols))
+            .map(|&ty| resolve_type(module, ty, (source, tree), scope, symbols))
             .collect::<Result<_, _>>()?,
-        result: resolve_type(module, &signature.result, source, scope, symbols)?,
-        result_span: Some(signature.result.span()),
-        constraints: signature
-            .constraints
+        result: resolve_type(module, signature.result, (source, tree), scope, symbols)?,
+        result_span: Some(tree[signature.result].span()),
+        constraints: tree[signature.constraints]
             .iter()
-            .map(|constraint| resolve_constraint(module, constraint, source, scope, symbols))
+            .map(|constraint| {
+                resolve_constraint(module, constraint, (source, tree), scope, symbols)
+            })
             .collect::<Result<_, Refusal>>()?,
     })
 }
@@ -982,7 +989,7 @@ fn resolve_signature(
 fn resolve_constraint(
     module: ModuleId,
     constraint: &s::Constraint,
-    source: &str,
+    (source, tree): (&str, &s::Tree),
     scope: &Interface,
     symbols: &mut Symbols,
 ) -> Result<h::Constraint, Refusal> {
@@ -997,11 +1004,17 @@ fn resolve_constraint(
             variable: symbols.intern(variable.text(source)),
             member: symbols.intern(member.text(source)),
             ty: h::Type::Function(
-                parameters
+                tree[*parameters]
                     .iter()
-                    .map(|ty| written_type(module, ty, source, scope, symbols))
+                    .map(|&ty| written_type(module, ty, (source, tree), scope, symbols))
                     .collect::<Result<_, _>>()?,
-                Box::new(written_type(module, result, source, scope, symbols)?),
+                Box::new(written_type(
+                    module,
+                    *result,
+                    (source, tree),
+                    scope,
+                    symbols,
+                )?),
             ),
             through: None,
         },
@@ -1020,9 +1033,9 @@ fn resolve_constraint(
             })?;
             h::Constraint::Alias {
                 name: binding.canonical,
-                arguments: arguments
+                arguments: tree[*arguments]
                     .iter()
-                    .map(|ty| written_type(module, ty, source, scope, symbols))
+                    .map(|&ty| written_type(module, ty, (source, tree), scope, symbols))
                     .collect::<Result<_, _>>()?,
             }
         }
@@ -1034,55 +1047,57 @@ fn resolve_constraint(
 /// nothing else has clauses to leave it to.
 fn written_type(
     module: ModuleId,
-    ty: &s::Type,
-    source: &str,
+    ty: s::TypeId,
+    (source, tree): (&str, &s::Tree),
     scope: &Interface,
     symbols: &mut Symbols,
 ) -> Result<h::Type, Refusal> {
-    if let Some(span) = hole(ty) {
+    if let Some(span) = hole(tree, ty) {
         return Err(error(
             module,
             span,
             "`_` stands for a type only in a function's signature, whose clauses say what it is",
         ));
     }
-    resolve_type(module, ty, source, scope, symbols)
+    resolve_type(module, ty, (source, tree), scope, symbols)
 }
 
 /// Where `ty` writes `_`, if it does.
-fn hole(ty: &s::Type) -> Option<crate::ast::Span> {
-    let each = |types: &[s::Type]| types.iter().find_map(hole);
-    match ty {
-        s::Type::Hole { span } => Some(*span),
+fn hole(tree: &s::Tree, ty: s::TypeId) -> Option<crate::ast::Span> {
+    let each = |types: s::Run<s::TypeId>| tree[types].iter().find_map(|&ty| hole(tree, ty));
+    match tree[ty] {
+        s::Type::Hole { span } => Some(span),
         s::Type::Named { arguments, .. } => each(arguments),
         s::Type::Tuple { members, .. } => each(members),
         s::Type::Function {
             parameters, result, ..
-        } => each(parameters).or_else(|| hole(result)),
-        s::Type::Variants { constructors, .. } => constructors
+        } => each(parameters).or_else(|| hole(tree, result)),
+        s::Type::Variants { constructors, .. } => tree[constructors]
             .iter()
-            .find_map(|constructor| each(&constructor.fields)),
-        s::Type::Record { fields, .. } => fields.iter().find_map(|(_, field)| hole(field)),
+            .find_map(|constructor| each(constructor.fields)),
+        s::Type::Record { fields, .. } => {
+            tree[fields].iter().find_map(|field| hole(tree, field.ty))
+        }
     }
 }
 
 fn resolve_type(
     module: ModuleId,
-    ty: &s::Type,
-    source: &str,
+    ty: s::TypeId,
+    (source, tree): (&str, &s::Tree),
     scope: &Interface,
     symbols: &mut Symbols,
 ) -> Result<h::Type, Refusal> {
-    match ty {
+    match tree[ty] {
         s::Type::Named {
             span,
             name,
             arguments,
         } => {
             let spelling = symbols.intern(name.text(source));
-            let arguments: Vec<h::Type> = arguments
+            let arguments: Vec<h::Type> = tree[arguments]
                 .iter()
-                .map(|argument| resolve_type(module, argument, source, scope, symbols))
+                .map(|&argument| resolve_type(module, argument, (source, tree), scope, symbols))
                 .collect::<Result<_, _>>()?;
             if name
                 .text(source)
@@ -1091,11 +1106,7 @@ fn resolve_type(
                 if arguments.is_empty() {
                     Ok(h::Type::Variable(spelling))
                 } else {
-                    Err(error(
-                        module,
-                        *span,
-                        "a type variable cannot take arguments",
-                    ))
+                    Err(error(module, span, "a type variable cannot take arguments"))
                 }
             } else {
                 scope
@@ -1105,7 +1116,7 @@ fn resolve_type(
                     .ok_or_else(|| {
                         error(
                             module,
-                            *span,
+                            span,
                             format!("unknown type `{}`", name.text(source)),
                         )
                     })
@@ -1114,51 +1125,58 @@ fn resolve_type(
         s::Type::Function {
             parameters, result, ..
         } => Ok(h::Type::Function(
-            parameters
+            tree[parameters]
                 .iter()
-                .map(|parameter| resolve_type(module, parameter, source, scope, symbols))
+                .map(|&parameter| resolve_type(module, parameter, (source, tree), scope, symbols))
                 .collect::<Result<_, _>>()?,
-            Box::new(resolve_type(module, result, source, scope, symbols)?),
+            Box::new(resolve_type(
+                module,
+                result,
+                (source, tree),
+                scope,
+                symbols,
+            )?),
         )),
         s::Type::Variants {
             constructors, open, ..
         } => Ok(h::Type::Variants(
-            constructors
+            tree[constructors]
                 .iter()
                 .map(|constructor| {
                     Ok(h::ConstructorDecl {
                         name: symbols.intern(constructor.name.text(source)),
-                        fields: constructor
-                            .fields
+                        fields: tree[constructor.fields]
                             .iter()
-                            .map(|field| resolve_type(module, field, source, scope, symbols))
+                            .map(|&field| {
+                                resolve_type(module, field, (source, tree), scope, symbols)
+                            })
                             .collect::<Result<_, _>>()?,
                     })
                 })
                 .collect::<Result<_, Refusal>>()?,
-            *open,
+            open,
         )),
         s::Type::Tuple { members, .. } => Ok(h::Type::Tuple(
-            members
+            tree[members]
                 .iter()
-                .map(|member| resolve_type(module, member, source, scope, symbols))
+                .map(|&member| resolve_type(module, member, (source, tree), scope, symbols))
                 .collect::<Result<_, _>>()?,
         )),
         s::Type::Record { fields, open, .. } => {
-            let mut resolved = fields
+            let mut resolved = tree[fields]
                 .iter()
-                .map(|(name, ty)| {
+                .map(|field| {
                     Ok((
-                        symbols.intern(name.text(source)),
-                        resolve_type(module, ty, source, scope, symbols)?,
+                        symbols.intern(field.name.text(source)),
+                        resolve_type(module, field.ty, (source, tree), scope, symbols)?,
                     ))
                 })
                 .collect::<Result<Vec<_>, Refusal>>()?;
-            if let Some(written) = twice(fields.iter().map(|(name, _)| *name), source) {
+            if let Some(written) = twice(tree[fields].iter().map(|field| field.name), source) {
                 return Err(repeated(module, written.0, written.text(source)));
             }
             resolved.sort_by_key(|(name, _)| *name);
-            Ok(h::Type::Record(resolved, *open))
+            Ok(h::Type::Record(resolved, open))
         }
         s::Type::Hole { .. } => Ok(h::Type::Hole),
     }
