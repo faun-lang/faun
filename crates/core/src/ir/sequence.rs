@@ -1148,18 +1148,20 @@ impl Runtime {
         placed: Placed,
     ) -> ValueId {
         let (fresh, capacity, stride, descriptor) = self.destination(b, total, layout);
-        let (first, at) = match placed {
+        // Where the elements end is where they start and how many there
+        // are: said outright for each placing, the end of the buffer or
+        // the count, rather than added back up from the start.
+        let (first, at, high) = match placed {
             Placed::AtEnd => {
                 let first = b.binary(Binary::Sub, capacity, total);
-                (first, b.binary(Binary::Sub, capacity, len))
+                (first, b.binary(Binary::Sub, capacity, len), capacity)
             }
             Placed::AtStart => {
                 let zero = number(b, 0);
-                (zero, zero)
+                (zero, zero, total)
             }
         };
         if layout.1.is_some() {
-            let high = b.binary(Binary::Add, first, total);
             b.store(Width::Word, fresh, Offset::Words(LOW), first);
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
