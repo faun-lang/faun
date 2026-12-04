@@ -94,6 +94,38 @@ fn reference<I: Id, T>(pool: &Pool<I, T>, id: I, what: &str) -> Result<(), Strin
 struct References<'a>(&'a Program);
 
 impl References<'_> {
+    /// A known object whose shape and leaves are its own: as many leaves as
+    /// its elements' shapes take, and every object named one that exists.
+    fn known(&self, id: super::KnownId) -> Result<(), String> {
+        let p = self.0;
+        reference(&p.known, id, "known object")?;
+        let known = &p.known[id];
+        reference(&p.shapes, known.shape, "shape")?;
+        let per = p.shaped(known.shape).len();
+        let count = usize::try_from(known.count).expect("a count fits");
+        if known.leaves.len() != per * count || (known.tag.is_some() && count != 1) {
+            return Err("a known object's leaves do not fill its shape".into());
+        }
+        for (at, leaf) in known.leaves.iter().enumerate() {
+            let class = p.shaped(known.shape)[at % per.max(1)];
+            let fits = match leaf {
+                super::KnownLeaf::Object(object) => {
+                    reference(&p.known, *object, "known object")?;
+                    let tagged = p.known[*object].tag.is_some();
+                    (class == Class::Cell && tagged) || (class == Class::Buffer && !tagged)
+                }
+                super::KnownLeaf::Natural(_) => class == Class::Natural,
+                super::KnownLeaf::Number(_) => {
+                    !matches!(class, Class::Cell | Class::Buffer | Class::Address)
+                }
+            };
+            if !fits {
+                return Err(format!("a known object's leaf {at} is not of its class"));
+            }
+        }
+        Ok(())
+    }
+
     fn value(&self, id: ValueId) -> Result<(), String> {
         reference(&self.0.classes, id, "value")
     }
@@ -162,6 +194,7 @@ impl References<'_> {
         match op {
             Op::Constant { .. } => {}
             Op::BufferEmpty { shape } => reference(&p.shapes, shape, "shape")?,
+            Op::Known(id) => self.known(id)?,
             Op::BufferKnown {
                 elements,
                 shape,
@@ -502,6 +535,14 @@ impl Checker<'_> {
             }
             Op::BufferEmpty { .. } | Op::BufferKnown { .. } => {
                 self.results(results, &[Class::Buffer])?;
+            }
+            Op::Known(id) => {
+                let class = if self.program.known(id).tag.is_some() {
+                    Class::Cell
+                } else {
+                    Class::Buffer
+                };
+                self.results(results, &[class])?;
             }
             Op::BufferPush { operands, shape } | Op::BufferAppend { operands, shape } => {
                 let operands = self.program.values(operands);

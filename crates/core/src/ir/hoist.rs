@@ -112,6 +112,7 @@ const fn pure(op: &Op) -> bool {
             | Op::CellField { .. }
             | Op::BufferEmpty { .. }
             | Op::BufferKnown { .. }
+            | Op::Known(_)
             | Op::BufferPush { .. }
             | Op::BufferAppend { .. }
             | Op::BufferReplace { .. }

@@ -87,3 +87,63 @@ fn a_constant_list_of_small_naturals_is_laid_out_in_the_image() {
         assert!(pushes < 16, "{target}: {pushes} pushes\n{machine}");
     }
 }
+
+#[test]
+fn a_constant_table_of_records_is_laid_out_in_the_image() {
+    // Three hundred records, each with a name, a list of tags, and a size
+    // that is a small number or one too wide for any word: far more than
+    // the tier above works out as one value, and every part of it known.
+    // It is laid out in the image whole, read where it lies, and a record
+    // grown from it grows a copy, on every target.
+    let package = Package::new("laid-out-records", &records_source());
+    prints_everywhere(&package, "row150 t3,u0 3 7 300");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+        .args(["emit", "machine"])
+        .arg(package.entry())
+        .output()
+        .unwrap();
+    let machine = String::from_utf8_lossy(&result.stdout);
+    let built = machine.matches("buffer_push").count() + machine.matches("= cell ").count();
+    assert!(built < 16, "{built} built\n{machine}");
+}
+
+/// Three hundred records, each with a name, two tags, and a size, small or
+/// too wide for any word, and a program reading one.
+fn records_source() -> String {
+    let rows: Vec<String> = (0..300)
+        .map(|at| {
+            let size = if at % 3 == 0 {
+                format!("Wide({})", 123_456_789_012_345_678_901_234_567_890u128 + at)
+            } else {
+                format!("Small({at})")
+            };
+            format!(
+                "  {{name: \"row{at}\", tags: [\"t{}\", \"u{}\"], size: {size}}},",
+                at % 7,
+                at % 5
+            )
+        })
+        .collect();
+    format!(
+        r#"
+        Size : [Small(Nat), Wide(Nat)]
+        rows : List({{name: Str, tags: List(Str), size: Size}})
+        rows = [
+        {}
+        ]
+
+        measure : Size -> Nat
+        measure(Small(n)) -> n
+        measure(Wide(n)) -> if n > 123456789012345678901234567000 then 7 else 8
+
+        main!(host) -> (
+          at = 149 + host.args.len()
+          row = rows.get(at).ok_or({{name: "none", tags: [], size: Small(0)}})
+          grown = row.tags.append("more")
+          printed = host.println!("${{row.name}} ${{row.tags.join(",")}} ${{grown.len()}} ${{measure(row.size)}} ${{rows.len()}}")
+          host.exit!(0)
+        )
+        "#,
+        rows.join("\n")
+    )
+}

@@ -837,6 +837,38 @@ impl<H: Host> Machine<'_, H> {
         Ok(left.mul(right))
     }
 
+    /// An object known before the program runs, built as the cells and
+    /// buffers this tier holds, everything it names built first.
+    fn known(&mut self, id: super::KnownId) -> Number {
+        let known = self.program.known(id).clone();
+        let leaves: Vec<Number> = known
+            .leaves
+            .iter()
+            .map(|leaf| match leaf {
+                super::KnownLeaf::Number(n) => Number::from(*n),
+                super::KnownLeaf::Natural(magnitude) => {
+                    Number::from(&BigUint::from_bytes_le(magnitude))
+                }
+                super::KnownLeaf::Object(object) => self.known(*object),
+            })
+            .collect();
+        if let Some(tag) = known.tag {
+            self.cells.push(CellValue {
+                tag,
+                fields: leaves,
+            });
+            return Number::from(self.cells.len());
+        }
+        let per = self.program.shaped(known.shape).len();
+        let elements = if per == 0 {
+            vec![Vec::new(); usize::try_from(known.count).expect("a count fits")]
+        } else {
+            leaves.chunks(per).map(<[Number]>::to_vec).collect()
+        };
+        self.buffers.push(elements);
+        Number::from(self.buffers.len())
+    }
+
     fn constant(&self, class: Class, value: u64) -> Result<Number, Error> {
         let value = Number::from(value);
         self.fit(class, &value)?;
@@ -918,6 +950,7 @@ impl<H: Host> Machine<'_, H> {
                 self.buffers.push(Vec::new());
                 Number::from(self.buffers.len())
             }
+            Op::Known(id) => self.known(id),
             // Nothing outside reads a buffer this tier has not laid out.
             Op::BufferKnown {
                 elements,

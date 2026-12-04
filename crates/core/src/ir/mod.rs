@@ -92,6 +92,7 @@ mod shifts;
 mod simplify;
 mod split;
 mod spread;
+mod statics;
 mod steady;
 mod uniqueness;
 mod validate;
@@ -108,8 +109,9 @@ pub(crate) use lower::Prepared;
 pub use lower::{MAKE_ARGUMENTS, lower, lower_counting_arguments};
 pub use merge_ifs::merge_ifs;
 pub use model::{
-    Binary, Class, DataId, Definition, Direction, Exit, Function, FunctionId, Offset, Op, Origin,
-    Range, Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, ValueId, Width,
+    Binary, Class, DataId, Definition, Direction, Exit, Function, FunctionId, Known, KnownId,
+    KnownLeaf, Offset, Op, Origin, Range, Region, RegionId, Relation, Returns, ShapeId, Span,
+    Terminator, ValueId, Width,
 };
 pub use optimize::optimize;
 pub use program::Program;

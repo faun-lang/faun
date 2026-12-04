@@ -139,6 +139,8 @@ pub(super) fn skeleton(source: &Program, declared: Declarations) -> Program {
         symbols: source.symbols.clone(),
         shapes: source.shapes.clone(),
         shaped: source.shaped.clone(),
+        known: source.known.clone(),
+        known_ids: source.known_ids.clone(),
     };
     for id in output.functions.ids() {
         if output.functions[id].body().is_some() {
@@ -308,6 +310,7 @@ impl<'a> Rebuild<'a> {
                 shape,
                 bytes,
             } => vec![b.buffer_known(elements, shape, bytes)],
+            Op::Known(id) => vec![b.push_known(id, self.source.class(results[0]))],
             Op::BufferPush { operands, shape } => {
                 let operands = self.args(operands);
                 let (sequence, fields) = operands.split_at(3);

@@ -76,17 +76,22 @@ main!(host) -> (
 "#;
     let machine = super::faun::lower(source, &super::TARGET).unwrap();
     let entry = machine.function(machine.entry()).body().unwrap();
-    // This program has one literal byte buffer, the backing for the rows.
-    // Its construction must dominate the loop that looks up each name.
+    // The table is one object laid out in the image, rows and all, named
+    // where the entry starts, before the loop that looks up each name.
     assert!(
         machine
             .walk(entry)
-            .any(|(op, _)| matches!(op, faun_core::ir::Op::BufferKnown { .. }))
+            .any(|(op, _)| matches!(op, faun_core::ir::Op::Known(_)))
     );
     assert_eq!(
         machine
             .every(entry)
-            .filter(|op| matches!(op, faun_core::ir::Op::BufferKnown { .. }))
+            .filter(|op| matches!(
+                op,
+                faun_core::ir::Op::Known(_)
+                    | faun_core::ir::Op::BufferKnown { .. }
+                    | faun_core::ir::Op::BufferPush { .. }
+            ))
             .count(),
         1
     );

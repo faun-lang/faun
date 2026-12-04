@@ -48,6 +48,9 @@ pub struct Program {
     /// `shaped`, one class per leaf.
     pub(super) shapes: Pool<ShapeId, Range>,
     pub(super) shaped: Vec<Class>,
+    /// Each object known whole before the program runs, each once.
+    pub(super) known: Pool<super::KnownId, super::Known>,
+    pub(super) known_ids: std::collections::HashMap<super::Known, super::KnownId>,
 }
 impl Program {
     /// The layout required by serialized data, if representation is bound.
@@ -209,7 +212,8 @@ impl Program {
             | Op::NaturalConstant(_)
             | Op::AddressOf(_)
             | Op::BufferEmpty { .. }
-            | Op::BufferKnown { .. } => (None, &[]),
+            | Op::BufferKnown { .. }
+            | Op::Known(_) => (None, &[]),
             Op::Cell { fields, .. }
             | Op::BufferPush {
                 operands: fields, ..
@@ -495,6 +499,22 @@ impl Program {
     /// If the program's data outgrows the 4 GiB a target can address.
     pub fn intern(&mut self, bytes: &[u8]) -> DataId {
         Self::place(&mut self.data, &mut self.spans, Origin::Data, bytes)
+    }
+
+    /// The id of `known`, the same for the same object every time.
+    pub(super) fn known_object(&mut self, known: super::Known) -> super::KnownId {
+        if let Some(&id) = self.known_ids.get(&known) {
+            return id;
+        }
+        let id = self.known.push(known.clone());
+        self.known_ids.insert(known, id);
+        id
+    }
+
+    /// The object known before the program runs that `id` names.
+    #[must_use]
+    pub fn known(&self, id: super::KnownId) -> &super::Known {
+        &self.known[id]
     }
 
     /// The same, for a datum the program writes to. Its initial contents are
