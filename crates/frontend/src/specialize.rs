@@ -1557,16 +1557,20 @@ impl<'a> Specializer<'a> {
                 };
                 let result = &result;
                 // The implementation at this owner: fixed by its receiver,
-                // or for a member of the type, by what it answers.
+                // or for a member of the type, by what it answers where
+                // that is the type itself. A member answering the type
+                // inside something else, as `from_nat` answers a `Result`
+                // of it, is fixed by meeting the bound, which names the
+                // owner where the member does.
                 let mut fixed = HashMap::default();
-                let pinned = if bound.associated {
-                    match_type(result, owner, &mut fixed)
-                } else {
-                    parameters
-                        .first()
-                        .map_or(Ok(()), |receiver| match_type(receiver, owner, &mut fixed))
-                };
-                if pinned.is_err() {
+                if bound.associated {
+                    if match_type(result, owner, &mut fixed).is_err() {
+                        fixed.clear();
+                    }
+                } else if parameters
+                    .first()
+                    .is_some_and(|receiver| match_type(receiver, owner, &mut fixed).is_err())
+                {
                     continue;
                 }
                 while meet(
