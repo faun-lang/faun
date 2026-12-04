@@ -570,6 +570,9 @@ struct Lowering<'a> {
     /// Whether a function making a frame checks that it stays clear of the
     /// heap, or of the image where nothing grows a heap.
     measured: bool,
+    /// What each conversion that changes nothing a place holds converts,
+    /// by value index: see [`Self::carried_over`].
+    alias: Vec<Option<ValueId>>,
 }
 
 /// The routine saying the stack overflowed, and what it hands the
@@ -603,6 +606,7 @@ impl<'a> Lowering<'a> {
             reserves: Vec::new(),
             overflow: None,
             measured: false,
+            alias: vec![None; program.values_count()],
         }
     }
 }
@@ -1006,6 +1010,7 @@ impl Lowering<'_> {
         // Value numbers are unique across the program, so what one function
         // marks cannot be mistaken for another's.
         self.mark(body, &uses);
+        self.alias_region(body);
         let shared = self.share(body);
 
         // A fused comparison answers in the flags and a shared value lives
@@ -1215,9 +1220,99 @@ impl Lowering<'_> {
         }
     }
 
+    /// The value a conversion reads, where the conversion changes nothing a
+    /// place holds: it takes nothing off that is there and wants nothing
+    /// that is not, so its answer may live where what it converts lives.
+    fn carried_over(&self, op: &Op, result: ValueId) -> Option<ValueId> {
+        let Op::Convert { value } = *op else {
+            return None;
+        };
+        let kept = bits(self.program.class(result));
+        if kept == 0 || bits(self.program.class(value)) == 0 {
+            return None;
+        }
+        let whole = if kept >= self.stored(value) {
+            // Nothing taken off: only a place of one byte read as two has
+            // a byte still to be made nought.
+            !self.wide(result) || self.wide(value)
+        } else {
+            // Taken off at a byte's edge, which is not reading the bytes
+            // above it.
+            kept.is_multiple_of(8)
+        };
+        whole.then_some(value)
+    }
+
+    /// What a value is a conversion of, through every conversion that
+    /// changes nothing a place holds: the value whose place it may share.
+    fn origin(&self, value: ValueId) -> ValueId {
+        let mut value = value;
+        while let Some(from) = self.alias[value.index()] {
+            value = from;
+        }
+        value
+    }
+
+    /// Note every conversion in `region`, however deep, that changes
+    /// nothing a place holds.
+    fn alias_region(&mut self, region: RegionId) {
+        let program = self.program;
+        for (op, results) in program.walk(region) {
+            match *op {
+                Op::Convert { .. } => {
+                    self.alias[results[0].index()] = self.carried_over(op, results[0]);
+                }
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.alias_region(then_region);
+                    self.alias_region(else_region);
+                }
+                Op::Loop { body, .. } => self.alias_region(body),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether `op`, or anything inside it, reads `param` or a conversion
+    /// of it that may be living in its place.
+    fn reads_place(&self, op: &Op, param: ValueId) -> bool {
+        let program = self.program;
+        program.operands(op).any(|read| self.origin(read) == param)
+            || match *op {
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.region_reads_place(then_region, param)
+                        || self.region_reads_place(else_region, param)
+                }
+                Op::Loop { body, .. } => self.region_reads_place(body, param),
+                _ => false,
+            }
+    }
+
+    fn region_reads_place(&self, region: RegionId, param: ValueId) -> bool {
+        let program = self.program;
+        program
+            .outgoing(region)
+            .iter()
+            .any(|&value| self.origin(value) == param)
+            || program
+                .ops(region)
+                .iter()
+                .any(|op| self.reads_place(op, param))
+    }
+
     /// The instructions a `continue` carries the results of, which are read
-    /// nowhere else in the region and so can be computed last.
-    fn deferred(&self, region: RegionId) -> Vec<usize> {
+    /// nowhere else in the region and so can be computed last: each a sum
+    /// or the like, with whatever conversions stand between it and the
+    /// `continue`, changing nothing a place holds, each read by the next
+    /// alone.
+    fn deferred(&self, region: RegionId) -> Vec<Vec<usize>> {
         let program = self.program;
         let Some(terminator) = program.region(region).terminator else {
             return Vec::new();
@@ -1227,15 +1322,36 @@ impl Lowering<'_> {
         }
         let carried = program.values(terminator.values);
         let ops = program.ops(region);
-        program
-            .walk(region)
-            .enumerate()
-            .filter_map(|(index, (op, results))| {
-                let (Op::Binary { .. }, [value]) = (op, results) else {
+        let results: Vec<&[ValueId]> = program.walk(region).map(|(_, results)| results).collect();
+        // The one instruction of the region reading `value`, where one does
+        // and nothing inside another does.
+        let reader = |value: ValueId| -> Option<usize> {
+            let mut readers = (0..ops.len()).filter(|&at| op_reads(program, &ops[at], value));
+            let only = readers.next()?;
+            (readers.next().is_none() && program.operands(&ops[only]).any(|read| read == value))
+                .then_some(only)
+        };
+        (0..ops.len())
+            .filter_map(|index| {
+                let (Op::Binary { .. }, [value]) = (&ops[index], results[index]) else {
                     return None;
                 };
-                let read_elsewhere = ops.iter().any(|op| op_reads(program, op, *value));
-                (carried.contains(value) && !read_elsewhere).then_some(index)
+                let mut unit = vec![index];
+                let mut value = *value;
+                // Each conversion on the way to the `continue` goes with it.
+                while !carried.contains(&value) {
+                    let next = reader(value)?;
+                    let [converted] = results[next] else {
+                        return None;
+                    };
+                    if self.alias[converted.index()] != Some(value) {
+                        return None;
+                    }
+                    unit.push(next);
+                    value = *converted;
+                }
+                let read_elsewhere = ops.iter().any(|op| op_reads(program, op, value));
+                (!read_elsewhere).then_some(unit)
             })
             .collect()
     }
@@ -1251,9 +1367,9 @@ impl Lowering<'_> {
         let results: Vec<&[ValueId]> = program.walk(region).map(|(_, results)| results).collect();
         let carried = program.outgoing(region);
 
-        // Which parameter the instruction at `index` would overwrite.
-        let overwrites = |index: usize| -> Option<ValueId> {
-            let [value] = results[index] else {
+        // Which parameter the instructions of `unit` would overwrite.
+        let overwrites = |unit: &[usize]| -> Option<ValueId> {
+            let [value] = results[*unit.last()?] else {
                 return None;
             };
             let slot = carried.iter().position(|carried| carried == value)?;
@@ -1261,9 +1377,12 @@ impl Lowering<'_> {
         };
         for _ in 0..deferred.len() {
             let clash = (0..deferred.len()).find_map(|a| {
-                let param = overwrites(deferred[a])?;
-                let b = (a + 1..deferred.len())
-                    .find(|&b| op_reads(program, &ops[deferred[b]], param))?;
+                let param = overwrites(&deferred[a])?;
+                let b = (a + 1..deferred.len()).find(|&b| {
+                    deferred[b]
+                        .iter()
+                        .any(|&at| self.reads_place(&ops[at], param))
+                })?;
                 Some((a, b))
             });
             let Some((a, b)) = clash else { break };
@@ -1271,9 +1390,142 @@ impl Lowering<'_> {
             deferred.insert(b, moved);
         }
 
-        let mut order: Vec<usize> = (0..ops.len()).filter(|i| !deferred.contains(i)).collect();
-        order.extend(deferred);
-        order
+        let late: Vec<usize> = deferred.into_iter().flatten().collect();
+        let mut order: Vec<usize> = (0..ops.len()).filter(|i| !late.contains(i)).collect();
+        order.extend(late);
+        self.sunk(region, params, order)
+    }
+
+    /// The arithmetic working `value` out in `region`, and the conversions
+    /// that change nothing a place holds between it and `value`, each read
+    /// by the next alone: where each is among the region's instructions,
+    /// the arithmetic first.
+    fn worked_out(&self, region: RegionId, value: ValueId) -> Option<Vec<usize>> {
+        let program = self.program;
+        let ops = program.ops(region);
+        let results: Vec<&[ValueId]> = program.walk(region).map(|(_, results)| results).collect();
+        let mut index = results.iter().position(|results| *results == [value])?;
+        let mut unit = vec![index];
+        while let Some(from) = self.alias[results[index][0].index()] {
+            let before = results.iter().position(|results| *results == [from])?;
+            let read_once = ops
+                .iter()
+                .enumerate()
+                .all(|(at, op)| at == index || !op_reads(program, op, from))
+                && !program.outgoing(region).contains(&from);
+            if !read_once {
+                return None;
+            }
+            unit.push(before);
+            index = before;
+        }
+        unit.reverse();
+        matches!(ops[index], Op::Binary { .. }).then_some(unit)
+    }
+
+    /// Where the arithmetic working `value` out in `region` may be moved to
+    /// so that it comes after whatever still reads `param`, whose place it
+    /// is to take: the instruction it then goes before, its first reader,
+    /// and the unit moved. Nothing where it is already late enough, or
+    /// where nothing between still reads the parameter.
+    fn sink(
+        &self,
+        region: RegionId,
+        descended: usize,
+        (value, param): (ValueId, ValueId),
+    ) -> Option<(usize, Vec<usize>)> {
+        let program = self.program;
+        let ops = program.ops(region);
+        let unit = self.worked_out(region, value)?;
+        let last = *unit.last().expect("a unit has its arithmetic");
+        let mut before = (last + 1..=descended.min(ops.len() - 1))
+            .find(|&at| op_reads(program, &ops[at], value))?;
+        // A comparison answering in the flags for the branch after it
+        // stays beside that branch.
+        if before > 0
+            && matches!(ops[before - 1], Op::Compare { .. })
+            && matches!(ops[before], Op::If { condition, .. }
+                if program.walk(region).nth(before - 1).is_some_and(|(_, results)| results == [condition]))
+        {
+            before -= 1;
+        }
+        let wanted = (unit[0] + 1..before)
+            .filter(|at| !unit.contains(at))
+            .any(|at| self.reads_place(&ops[at], param));
+        (before > last && wanted).then_some((before, unit))
+    }
+
+    /// Each unit [`Self::sunk`] moves in `region`, the instruction it goes
+    /// before, and the parameter its value becomes, in the order they are
+    /// to be worked out where several go before one instruction.
+    fn sinking(&self, region: RegionId, params: &[ValueId]) -> Vec<(usize, Vec<usize>, ValueId)> {
+        let program = self.program;
+        let mut path = Vec::new();
+        if params.is_empty() || !path_to_continue(program, region, &mut path) || path.len() < 2 {
+            return Vec::new();
+        }
+        let (innermost, _) = *path.last().expect("a path to the continue");
+        let descended = path[0].1;
+        let ops = program.ops(region);
+        let mut moved: Vec<(usize, Vec<usize>, ValueId)> = program
+            .outgoing(innermost)
+            .iter()
+            .zip(params)
+            .filter_map(|(&value, &param)| {
+                let (before, unit) = self.sink(region, descended, (value, param))?;
+                Some((before, unit, param))
+            })
+            .collect();
+        // One that overwrites a parameter goes after any other moved to the
+        // same place that still reads it.
+        for _ in 0..moved.len() {
+            let clash = (0..moved.len()).find_map(|a| {
+                let (before, _, param) = moved[a];
+                let b = (a + 1..moved.len()).find(|&b| {
+                    moved[b].0 == before
+                        && moved[b]
+                            .1
+                            .iter()
+                            .any(|&at| self.reads_place(&ops[at], param))
+                })?;
+                Some((a, b))
+            });
+            let Some((a, b)) = clash else { break };
+            let unit = moved.remove(a);
+            moved.insert(b, unit);
+        }
+        moved
+    }
+
+    /// `order`, with a parameter's next value worked out as late as it may
+    /// be where the loop goes round from inside a branch of this region.
+    ///
+    /// The next value is then read by the test that decides whether to go
+    /// round, so nothing defers it, and worked out where it was written it
+    /// comes before whatever still reads the parameter, which keeps it out
+    /// of the parameter's place. Just before its first reader it comes
+    /// after them. Arithmetic reads only values, so it may be worked out
+    /// anywhere before what reads it; a comparison answering in the flags
+    /// for the branch after it stays beside that branch.
+    fn sunk(&self, region: RegionId, params: &[ValueId], order: Vec<usize>) -> Vec<usize> {
+        let moved = self.sinking(region, params);
+        if moved.is_empty() {
+            return order;
+        }
+        let lifted: Vec<usize> = moved.iter().flat_map(|(_, unit, _)| unit.clone()).collect();
+        let mut sunk = Vec::with_capacity(order.len());
+        for index in order {
+            if lifted.contains(&index) {
+                continue;
+            }
+            for (before, unit, _) in &moved {
+                if *before == index {
+                    sunk.extend(unit);
+                }
+            }
+            sunk.push(index);
+        }
+        sunk
     }
 
     /// Loop parameters whose `continue` value can simply overwrite them, so
@@ -1400,6 +1652,12 @@ impl Lowering<'_> {
 
     fn share_loop(&self, body: RegionId, out: &mut Vec<(ValueId, ValueId)>) {
         let program = self.program;
+        let params = program.values(program.region(body).params).to_vec();
+        // A conversion of a parameter that changes nothing its place holds
+        // lives in that place: the parameter is written only where the loop
+        // goes round again, or where its next value is worked out in its
+        // place, which is allowed only once nothing more reads either.
+        self.share_conversions(body, &params, out);
         if continues(program, body) != 1 {
             return;
         }
@@ -1409,7 +1667,6 @@ impl Lowering<'_> {
         }
         let (innermost, _) = *path.last().expect("a path to the continue");
         let carried = program.outgoing(innermost).to_vec();
-        let params = program.values(program.region(body).params).to_vec();
         // The order each region on the path is emitted in, worked out the
         // first time a parameter asks: it is the same for every one of
         // them, and a loop may carry many.
@@ -1420,57 +1677,95 @@ impl Lowering<'_> {
                 continue;
             };
             if value == param
-                || params.contains(&value)
+                || params.contains(&self.origin(value))
                 || matches!(
                     self.source[value.index()],
                     Source::Const(_) | Source::Addr(_)
                 )
-                || out.iter().any(|(v, p)| *v == value || *p == param)
+                || out.iter().any(|(v, _)| *v == value)
             {
                 continue;
             }
-            if self.overwrites_safely(&path, &params, (value, param), &mut orders)
-                && !carried
-                    .iter()
-                    .enumerate()
-                    .any(|(other, &v)| other != slot && v == param)
+            // A parameter carried on into another's place is still wanted
+            // where the loop goes round, as it was.
+            if carried
+                .iter()
+                .enumerate()
+                .any(|(other, &v)| other != slot && self.origin(v) == param)
             {
-                out.push((value, param));
+                continue;
+            }
+            if let Some(unit) = self.overwrites_safely(&path, &params, (value, param), &mut orders)
+            {
+                out.extend(unit.into_iter().map(|value| (value, param)));
             }
         }
     }
 
-    /// Whether computing `value` may write straight into `param`'s place:
-    /// it is arithmetic, it runs on the way to the `continue`, and nothing
-    /// between it and the `continue` still reads the parameter. `orders`
-    /// keeps the order each region asked of is emitted in.
+    /// Every conversion in `region`, however deep, of one of `params` or of
+    /// a conversion of one, that changes nothing a place holds, lives where
+    /// the parameter does.
+    fn share_conversions(
+        &self,
+        region: RegionId,
+        params: &[ValueId],
+        out: &mut Vec<(ValueId, ValueId)>,
+    ) {
+        let program = self.program;
+        for (op, results) in program.walk(region) {
+            match *op {
+                Op::Convert { .. } => {
+                    let result = results[0];
+                    let param = self.origin(result);
+                    if param != result
+                        && params.contains(&param)
+                        && !out.iter().any(|(v, _)| *v == result)
+                    {
+                        out.push((result, param));
+                    }
+                }
+                Op::If {
+                    then_region,
+                    else_region,
+                    ..
+                } => {
+                    self.share_conversions(then_region, params, out);
+                    self.share_conversions(else_region, params, out);
+                }
+                Op::Loop { body, .. } => self.share_conversions(body, params, out),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether computing `value` may write straight into `param`'s place,
+    /// and if so every value that then lives there: it is arithmetic, with
+    /// whatever conversions that change nothing a place holds stand
+    /// between it and the `continue`; it runs on the way to the `continue`;
+    /// and nothing between it and the `continue` still reads the parameter
+    /// or a conversion living in its place. `orders` keeps the order each
+    /// region asked of is emitted in.
     fn overwrites_safely(
         &self,
         path: &[(RegionId, usize)],
         params: &[ValueId],
         (value, param): (ValueId, ValueId),
         orders: &mut Vec<(RegionId, Vec<usize>)>,
-    ) -> bool {
+    ) -> Option<Vec<ValueId>> {
         let program = self.program;
         // Where the value is computed, and how far down the path.
-        let defined = path.iter().enumerate().find_map(|(level, &(region, _))| {
-            let index = program
-                .walk(region)
-                .position(|(_, results)| results == [value])?;
-            Some((level, index))
-        });
-        let Some((level, index)) = defined else {
-            return false;
-        };
+        let level = path
+            .iter()
+            .position(|&(region, _)| program.walk(region).any(|(_, results)| results == [value]))?;
         let (region, descended) = path[level];
         let ops = program.ops(region);
-        if !matches!(ops[index], Op::Binary { .. }) {
-            return false;
-        }
+        // Back through the conversions to the arithmetic.
+        let unit = self.worked_out(region, value)?;
+        let index = unit[0];
         // Computed past the instruction the path descends into, so it never
         // runs on the way to this `continue`.
         if level + 1 < path.len() && index > descended {
-            return false;
+            return None;
         }
 
         // Nothing between the computation and the `continue` may read the
@@ -1486,14 +1781,15 @@ impl Lowering<'_> {
         let upto = (descended + 1).min(ops.len());
         let after = order[position + 1..]
             .iter()
-            .any(|&at| at < upto && op_reads(program, &ops[at], param));
+            .any(|&at| at < upto && self.reads_place(&ops[at], param));
         let deeper = path[level + 1..].iter().any(|&(region, _)| {
             program
                 .ops(region)
                 .iter()
-                .any(|op| op_reads(program, op, param))
+                .any(|op| self.reads_place(op, param))
         });
-        !after && !deeper
+        let results: Vec<&[ValueId]> = program.walk(region).map(|(_, results)| results).collect();
+        (!after && !deeper).then(|| unit.iter().map(|&at| results[at][0]).collect())
     }
 
     /// Mark adjacent producer/consumer pairs that can share machine state
@@ -2260,13 +2556,9 @@ impl Lowering<'_> {
     /// may be the high one.
     fn convert(&mut self, class: Class, value: ValueId, result: ValueId) {
         let kept = bits(class);
-        // Nothing to take off, nothing wanted that is not there, and
-        // already where it is going.
-        if kept >= self.stored(value)
-            && bits(self.program.class(value)) > 0
-            && (!self.wide(result) || self.wide(value))
-            && self.same_place(value, result)
-        {
+        // Nothing to take off that a place holds, nothing wanted that is
+        // not there, and already where it is going.
+        if self.same_place(value, result) && self.alias[result.index()] == Some(value) {
             return;
         }
         if kept <= 8 {
