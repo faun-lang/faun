@@ -23,26 +23,21 @@ fn cannot_silently_drop_a_second_pointer_result() {
     assert!(error.contains("function `pair` has 2 results"), "{error}");
 }
 
+/// A region's edge carries as many values as a program hands it, each to a
+/// place of its own: only a call is held to what the convention passes.
 #[test]
-fn region_transfer_limit_does_not_restrict_function_parameters() {
+fn a_region_edge_carries_more_values_than_a_call_passes() {
     let program = abi::function(4, 1);
     validate(&program).unwrap();
     Mos6502Sim65.accepts(&program).unwrap();
     Mos6502Sim65.emit(&program);
-    for (kind, diagnostic) in [
-        (Transfer::If, "3 if results"),
-        (Transfer::LoopState, "3 loop parameters"),
-        (Transfer::LoopResults, "3 loop results"),
-    ] {
-        let program = abi::region(kind, 3);
-        validate(&program).unwrap();
-        let error = Mos6502Sim65.accepts(&program).unwrap_err();
-        assert!(error.contains("function `main` region"), "{error}");
-        assert!(error.contains(diagnostic), "{error}");
-        let program = abi::region(kind, 2);
-        validate(&program).unwrap();
-        Mos6502Sim65.accepts(&program).unwrap();
-        Mos6502Sim65.emit(&program);
+    for kind in [Transfer::If, Transfer::LoopState, Transfer::LoopResults] {
+        for count in [2, 3, 9, 40] {
+            let program = abi::region(kind, count);
+            validate(&program).unwrap();
+            Mos6502Sim65.accepts(&program).unwrap();
+            Mos6502Sim65.emit(&program);
+        }
     }
 }
 
@@ -66,17 +61,19 @@ fn frame(pairs: usize) -> Program {
 
 #[test]
 fn checks_actual_spill_plan_before_emission() {
-    // Sixteen home pairs are not part of the byte-indexed software frame,
-    // and a slot is held by one value at a time.
-    let fitting = frame(16 + 255);
+    // Sixteen home pairs are not part of the software frame, a slot is
+    // held by one value at a time, and sixteen pages hold 2048 of them:
+    // 600 take five pages, which is as many as fit beside the code that
+    // fills them.
+    let fitting = frame(16 + 600);
     validate(&fitting).unwrap();
     Mos6502Sim65.accepts(&fitting).unwrap();
     Mos6502Sim65.emit(&fitting);
-    let oversized = frame(16 + 256);
+    let oversized = frame(16 + 2049);
     validate(&oversized).unwrap();
     let error = Mos6502Sim65.accepts(&oversized).unwrap_err();
     assert!(
-        error.contains("function `main`: frame exceeds 510 bytes"),
+        error.contains("function `main`: frame exceeds 4096 bytes"),
         "{error}"
     );
 }

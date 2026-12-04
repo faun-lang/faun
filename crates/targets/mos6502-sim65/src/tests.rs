@@ -48,6 +48,72 @@ fn byte_arithmetic_uses_the_6502_carry_and_early_exit_loop() {
     );
 }
 
+/// Four values a loop turns round in a ring each time it goes round, a
+/// fifth counted down beside them, and two pairs changing places as it
+/// leaves: every one lands where it was sent, though each move of a ring
+/// writes what another has yet to read.
+#[test]
+fn values_crossing_an_edge_in_a_ring_each_land_where_they_were_sent() {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let word = Class::Word;
+        let start: Vec<_> = [1, 2, 3, 4, 6]
+            .into_iter()
+            .map(|number| b.constant(word, number))
+            .collect();
+        let zero = b.constant(word, 0);
+        let one = b.constant(word, 1);
+        let left = b.loop_(&start, &[word; 4], |b, held| {
+            let &[first, second, third, fourth, turns] = held else {
+                unreachable!("five values go round")
+            };
+            let done = b.compare(Relation::Equal, turns, zero);
+            b.if_(
+                done,
+                &[],
+                |b| b.break_(&[second, first, fourth, third]),
+                |b| {
+                    let fewer = b.binary(Binary::Sub, turns, one);
+                    b.continue_(&[second, third, fourth, first, fewer]);
+                },
+            );
+        });
+        // Six turns of a ring of four leave 3, 4, 1, 2, which leave as 4,
+        // 3, 2, 1: weighed 1, 2, 4 and 8, that is 26.
+        let mut status = left[3];
+        for &next in left[..3].iter().rev() {
+            status = b.binary(Binary::Add, status, status);
+            status = b.binary(Binary::Add, status, next);
+        }
+        b.ret(&[status]);
+    });
+    let (status, _, said) = run_reporting(&program);
+    assert_eq!(status, Some(26), "{said}");
+}
+
+/// Seven hundred numbers held at once, each one more than the last, and
+/// then added up: far more than the two pages `FP` and `FQ` reach, so most
+/// are read back through the pointer to a page further on.
+#[test]
+fn a_frame_of_many_pages_holds_every_value_it_is_given() {
+    let (mut program, main) = Program::new("main");
+    program.define(main, |b, _| {
+        let one = b.constant(Class::Word, 1);
+        let mut held = vec![b.binary(Binary::Add, one, one)];
+        for _ in 2..700 {
+            let last = held[held.len() - 1];
+            held.push(b.binary(Binary::Add, last, one));
+        }
+        let total = held[1..]
+            .iter()
+            .fold(held[0], |total, &value| b.binary(Binary::Add, total, value));
+        b.ret(&[total]);
+    });
+    // 2 to 700 add up to 245,349, whose low byte is 101.
+    let (status, _, said) = run_reporting(&program);
+    assert_eq!(status, Some(101), "{said}");
+}
+
 #[test]
 fn narrow_equality_does_not_compare_known_zero_high_bytes() {
     let code = code(&faun_core::programs::arithmetic::widened_byte_average());

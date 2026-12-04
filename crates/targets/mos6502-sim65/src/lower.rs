@@ -2,7 +2,9 @@
 //!
 //! Every value that is not a constant or an address lives in a zero-page
 //! pair or a two-byte frame slot, reached as `(FP),Y`, or past the 256
-//! bytes that reaches as `(FQ),Y`, so a frame holds at most 255 of them.
+//! bytes that reaches through a pointer to the page of the frame it is
+//! in, the first of which is `FQ`: a frame holds as many as sixteen pages
+//! do.
 //! Two-operand forms read their operands into the scratch pairs and work
 //! there, which is unhurried and obviously correct.
 
@@ -21,9 +23,12 @@ use faun_core::ir::{
 /// A word here is the width of an address.
 const WORD: i32 = 2;
 
-/// The most two-byte slots a frame holds: as many as `FP` and `FQ` reach
-/// between them with `Y`.
-const MOST_SLOTS: usize = 255;
+/// The pages a frame may take: `FP` reaches the first with `Y`, and a
+/// zero-page pointer of its own each one after.
+const FRAME_PAGES: usize = 16;
+
+/// The most two-byte slots a frame holds: as many as its pages do.
+const MOST_SLOTS: usize = 128 * FRAME_PAGES;
 
 /// What a program whose calls went too deep says, on standard error, and
 /// the status it ends with: the one after the heap's, two.
@@ -40,6 +45,14 @@ const DEEPEST: u32 = 129;
 enum FrameAction {
     Enter,
     Leave,
+}
+
+/// What a move across a region's edge still has to read: a value where it
+/// lives, or the one held aside in `T1` to break a ring.
+#[derive(Clone, Copy)]
+enum Moved {
+    Value(ValueId),
+    Held,
 }
 
 /// Where a function keeps what it holds.
@@ -379,7 +392,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
 }
 
 /// Run the actual home/slot allocation, without emitting instructions: a
-/// frame holds what `FP` and `FQ` reach, at most 255 pairs at once.
+/// frame holds what `FP` and the pointers past it reach.
 /// This does not prove recursion stack depth or image/stack separation.
 pub(crate) fn check_frames(program: &Program, machine: Machine) -> Result<(), String> {
     let mut state = Lowering::new(program, machine, Assembler::new(0));
@@ -945,24 +958,32 @@ impl Lowering<'_> {
         self.asm.bytes(STACK_OVERFLOW_MESSAGE);
     }
 
-    /// Point `FQ` 256 bytes past `FP`, where a frame that large has slots
-    /// `FP` cannot reach with `Y`.
+    /// Point a pair at each page of the frame past the first, where a frame
+    /// that large has slots `FP` cannot reach with `Y`: `FQ` at the second,
+    /// and the pair after it at the third.
     fn reach_frame(&mut self) {
-        if self.frame <= 256 {
-            return;
+        for page in 1..self.frame.div_ceil(256) {
+            let page = u8::try_from(page).expect("a frame of a few pages");
+            let pair = Self::page(page);
+            self.asm.lda_zp(FP);
+            self.asm.sta_zp(pair);
+            self.asm.lda_zp(FP + 1);
+            self.asm.clc();
+            self.asm.adc_imm(page);
+            self.asm.sta_zp(pair + 1);
         }
-        self.asm.lda_zp(FP);
-        self.asm.sta_zp(FQ);
-        self.asm.lda_zp(FP + 1);
-        self.asm.clc();
-        self.asm.adc_imm(1);
-        self.asm.sta_zp(FQ + 1);
+    }
+
+    /// The pair pointing at page `page` of the frame, the first being
+    /// `FP`'s own.
+    const fn page(page: u8) -> u8 {
+        if page == 0 { FP } else { FQ + 2 * (page - 1) }
     }
 
     /// The pointer and index reaching the frame's byte `offset`.
     const fn slot(offset: u16) -> (u8, u8) {
         let [low, high] = offset.to_le_bytes();
-        (if high == 0 { FP } else { FQ }, low)
+        (Self::page(high), low)
     }
 
     /// Give every value the function holds a place. The most used get a
@@ -1057,7 +1078,8 @@ impl Lowering<'_> {
         }
         if slots.len() > MOST_SLOTS {
             return Err(format!(
-                "frame exceeds 510 bytes: {} values are held at once past the zero page, and {MOST_SLOTS} fit",
+                "frame exceeds {} bytes: {} values are held at once past the zero page, and {MOST_SLOTS} fit",
+                2 * MOST_SLOTS,
                 slots.len()
             ));
         }
@@ -1388,6 +1410,10 @@ impl Lowering<'_> {
         let (innermost, _) = *path.last().expect("a path to the continue");
         let carried = program.outgoing(innermost).to_vec();
         let params = program.values(program.region(body).params).to_vec();
+        // The order each region on the path is emitted in, worked out the
+        // first time a parameter asks: it is the same for every one of
+        // them, and a loop may carry many.
+        let mut orders: Vec<(RegionId, Vec<usize>)> = Vec::new();
 
         for (slot, &value) in carried.iter().enumerate() {
             let Some(&param) = params.get(slot) else {
@@ -1403,7 +1429,7 @@ impl Lowering<'_> {
             {
                 continue;
             }
-            if self.overwrites_safely(&path, &params, value, param)
+            if self.overwrites_safely(&path, &params, (value, param), &mut orders)
                 && !carried
                     .iter()
                     .enumerate()
@@ -1416,13 +1442,14 @@ impl Lowering<'_> {
 
     /// Whether computing `value` may write straight into `param`'s place:
     /// it is arithmetic, it runs on the way to the `continue`, and nothing
-    /// between it and the `continue` still reads the parameter.
+    /// between it and the `continue` still reads the parameter. `orders`
+    /// keeps the order each region asked of is emitted in.
     fn overwrites_safely(
         &self,
         path: &[(RegionId, usize)],
         params: &[ValueId],
-        value: ValueId,
-        param: ValueId,
+        (value, param): (ValueId, ValueId),
+        orders: &mut Vec<(RegionId, Vec<usize>)>,
     ) -> bool {
         let program = self.program;
         // Where the value is computed, and how far down the path.
@@ -1449,7 +1476,12 @@ impl Lowering<'_> {
         // Nothing between the computation and the `continue` may read the
         // parameter: the rest of this region in the order it is emitted, and
         // every deeper level in full.
-        let order = self.order(region, params);
+        let known = orders.iter().position(|&(held, _)| held == region);
+        let known = known.unwrap_or_else(|| {
+            orders.push((region, self.order(region, params)));
+            orders.len() - 1
+        });
+        let order = &orders[known].1;
         let position = order.iter().position(|&at| at == index).expect("emitted");
         let upto = (descended + 1).min(ops.len());
         let after = order[position + 1..]
@@ -1887,62 +1919,52 @@ impl Lowering<'_> {
     }
 
     /// Store each source into its destination as one simultaneous
-    /// assignment.
+    /// assignment, however many there are.
+    ///
+    /// A move is made once nothing still to be moved reads the place it
+    /// writes, so most need no scratch: each destination is written once,
+    /// and what is left when none is free is moves going round in a ring,
+    /// each writing what the next reads. One of a ring's sources is then
+    /// held aside in `T1`, which frees the move writing its place, and the
+    /// ring unwinds from there to the move that takes `T1`, before another
+    /// ring can want it.
     fn transfer(&mut self, sources: &[ValueId], destinations: &[ValueId]) {
-        assert!(sources.len() <= 2, "at most two values cross a region edge");
         // A value that already lives where it is going does not move, which
         // is what makes a coalesced loop parameter free -- unless it is one
         // byte and where it is going is two: it was written as one, and the
         // byte above it still has to be made nought.
-        let moving: Vec<bool> = sources
+        let mut pending: Vec<(Moved, ValueId)> = sources
             .iter()
             .zip(destinations)
-            .map(|(&source, &destination)| {
+            .filter(|&(&source, &destination)| {
                 !self.same_place(source, destination)
                     || (self.wide(destination) && !self.wide(source))
             })
+            .map(|(&source, &destination)| (Moved::Value(source), destination))
             .collect();
-        // Writing one destination can only disturb another pair's source
-        // when the two share a place; short of that the moves are
-        // independent and need no scratch between them.
-        let tangled = destinations
-            .iter()
-            .enumerate()
-            .any(|(index, &destination)| {
-                sources
-                    .iter()
-                    .enumerate()
-                    .any(|(other, &source)| other != index && self.same_place(destination, source))
+        while !pending.is_empty() {
+            let free = (0..pending.len()).find(|&at| {
+                let destination = pending[at].1;
+                !pending.iter().enumerate().any(|(other, &(from, _))| {
+                    other != at
+                        && matches!(from, Moved::Value(source) if self.same_place(destination, source))
+                })
             });
-        if tangled {
-            self.transfer_through_scratch(sources, destinations, &moving);
-            return;
-        }
-        for (index, &source) in sources.iter().enumerate() {
-            if !moving[index] {
+            let Some(at) = free else {
+                let Moved::Value(source) = pending[0].0 else {
+                    unreachable!("a ring is unwound before the next is found")
+                };
+                self.read(T1, source);
+                pending[0].0 = Moved::Held;
                 continue;
-            }
-            let from = self.operand(source, T0);
-            self.put(destinations[index], from);
-        }
-    }
-
-    /// Every source read out before any destination is written, so that one
-    /// move cannot destroy another's input.
-    fn transfer_through_scratch(
-        &mut self,
-        sources: &[ValueId],
-        destinations: &[ValueId],
-        moving: &[bool],
-    ) {
-        for (index, &source) in sources.iter().enumerate() {
-            if moving[index] {
-                self.read(if index == 0 { T0 } else { T1 }, source);
-            }
-        }
-        for (index, &destination) in destinations.iter().enumerate() {
-            if moving[index] {
-                self.commit(destination, if index == 0 { T0 } else { T1 });
+            };
+            let (from, destination) = pending.remove(at);
+            match from {
+                Moved::Value(source) => {
+                    let from = self.operand(source, T0);
+                    self.put(destination, from);
+                }
+                Moved::Held => self.commit(destination, T1),
             }
         }
     }
