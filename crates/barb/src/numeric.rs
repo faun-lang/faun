@@ -50,6 +50,11 @@ pub(super) struct Numeric {
     /// Every number a remainder is taken by, less one: where a value kept
     /// below one by a remainder is widened to.
     pub divisors: Vec<u64>,
+    /// Every number a definition tests one of its own parameters for
+    /// being, as the definition, the parameter and the number: where that
+    /// parameter is widened to, since a count that stops on reaching a
+    /// number never passes it.
+    pub tested: Vec<(usize, usize, u64)>,
     /// The most any sequence's length can be, where anything says.
     pub length: Option<Bounds>,
     /// What a sequence built a push at a time is known to be no longer
@@ -236,6 +241,7 @@ pub(super) fn extract(
 ) -> Numeric {
     let entry = program.entry();
     let mut divisors = Vec::new();
+    let mut tested = Vec::new();
     let functions = (0..program.functions().len())
         .map(|at| {
             let id = FnId::at(at);
@@ -274,6 +280,9 @@ pub(super) fn extract(
                         known: vec![None; params.len()],
                         elements: vec![None; params.len()],
                         divisors: &mut divisors,
+                        function: at,
+                        params: params.len(),
+                        tested: &mut tested,
                     };
                     Answer::Body(reading.block(body))
                 }
@@ -287,6 +296,8 @@ pub(super) fn extract(
         .collect();
     divisors.sort_unstable();
     divisors.dedup();
+    tested.sort_unstable();
+    tested.dedup();
     // What comes in from outside was built where no walk sees it.
     let mut outside: Vec<TypeId> = Vec::new();
     for (at, function) in program.functions().iter().enumerate() {
@@ -306,6 +317,7 @@ pub(super) fn extract(
         slots: super::ranges::field_slots(program),
         outside: unknown(program, assumed, &outside),
         divisors,
+        tested,
         length: assumed.length,
         pushed: assumed.handed_length.and(assumed.length),
         terms: program.exprs_count(),
@@ -386,6 +398,11 @@ struct Reading<'a> {
     /// rest of a step of one.
     elements: Vec<Option<Rc<Elements>>>,
     divisors: &'a mut Vec<u64>,
+    /// Which definition this is, and how many parameters it takes: they
+    /// are the first values in scope.
+    function: usize,
+    params: usize,
+    tested: &'a mut Vec<(usize, usize, u64)>,
 }
 
 impl Reading<'_> {
@@ -555,6 +572,20 @@ impl Reading<'_> {
         }
     }
 
+    /// Note a parameter tested for being a number outright: either side
+    /// of the test may be the number.
+    fn test(&mut self, args: &[usize]) {
+        let &[left, right] = args else { return };
+        for (param, number) in [(left, right), (right, left)] {
+            if param < self.params
+                && let Some(number) = self.known[number]
+                && let Ok(number) = u64::try_from(number)
+            {
+                self.tested.push((self.function, param, number));
+            }
+        }
+    }
+
     fn call(&mut self, called: FnId, args: super::Range) -> Kind {
         let args = self.atoms(args);
         let operation = self.recognised.operations[called.index()];
@@ -564,6 +595,9 @@ impl Reading<'_> {
             && let Ok(below) = u64::try_from(divisor - 1)
         {
             self.divisors.push(below);
+        }
+        if matches!(operation, Some(Operation::Equals { .. })) {
+            self.test(&args);
         }
         let function = self.program.function(called);
         let float = function.float.and_then(|float| {

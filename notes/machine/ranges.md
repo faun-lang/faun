@@ -127,7 +127,16 @@ where the round going round reads it, each time round it grew within that
 round; past eight of either, a bound that moved jumps to the next
 threshold: a machine width, 2^8, 2^16, 2^32 or 2^64 less one, the most a
 sequence's length can be, or one less than a divisor the program names;
-and past the widest to none. A constraint between two parameters widens to
+and past the widest to none. What a definition is handed stops sooner at a
+number the definition tests that parameter for being: a count stepped up
+to 48 and stopped by a clause for 48 settles there, since no more than 48
+and found not to be it, it is 47 at most, and its step 48 again. A bound
+that had jumped past 48 could never show it, being unequal to a number
+taking it from a range only at the range's end. Only the parameter tested
+stops there: with every number a program tests anything for being a stop
+for every bound, a bound with none climbed through them all, and gzip
+compiled a tenth slower.
+A constraint between two parameters widens to
 the widths alone. Counting sweeps rather than walks keeps a value many
 callers each hand a little more from being taken for a value counting up,
 and a round counts afresh each time it is gone round, so a climb it began
