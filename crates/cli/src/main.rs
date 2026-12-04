@@ -369,7 +369,19 @@ fn execute<T>(
         if !runner.is_empty() {
             process.args(options).arg(&program);
         }
-        start(&mut process).map_err(|error| cannot("run", command, &error))
+        start(&mut process).map_err(|error| {
+            let said = cannot("run", command, &error);
+            // A runner that is not there is the likeliest thing to be
+            // wrong, and its name alone does not say what it was for.
+            if runner.is_empty() || error.kind() != io::ErrorKind::NotFound {
+                return said;
+            }
+            said.help(format!(
+                "{} programs run in `{}`, which is not on the path",
+                target.name(),
+                command.display()
+            ))
+        })
     });
     fs::remove_dir_all(&directory).map_err(|error| cannot("remove", &directory, &error))?;
     outcome
