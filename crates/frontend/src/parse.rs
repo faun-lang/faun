@@ -3,10 +3,6 @@ use std::fmt;
 use super::ast::Module;
 use super::ast::Span;
 use super::diagnostic::{Advice, Advised};
-use super::grammar;
-use super::lex;
-use super::lines;
-use super::literal;
 use super::source::SourceId;
 
 /// A lexical or grammatical error at a source position.
@@ -69,41 +65,29 @@ pub fn parse(source: &str) -> Result<Module, ParseError> {
 /// Panics only on a target whose address space cannot represent a `u32` byte
 /// offset; such a target cannot hold a maximum-size accepted source.
 pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError> {
-    let tokens = lex::lex(source).map_err(|error| error_at(source, 0, error.to_string()))?;
-    let grammar::File {
-        items,
-        mut tree,
-        mut errors,
-    } = grammar::file(&tokens, source);
-    let more = errors.len() >= grammar::ERRORS_SHOWN;
-    errors.truncate(grammar::ERRORS_SHOWN);
-    let mut errors = errors.into_iter().map(|error| syntax(source, error));
-    if let Some(mut first) = errors.next() {
+    let module = faun_syntax::parse(source).map_err(|errors| {
+        let mut errors = errors.into_iter().map(|error| syntax(source, error));
+        let mut first = errors.next().expect("a refused parse says why");
         first.also = errors.collect();
-        if more {
-            first.advice.notes.push(format!(
-                "the file is read no further than its first {} errors",
-                grammar::ERRORS_SHOWN
-            ));
-        }
-        return Err(first);
-    }
-    let items = items.map_err(|error| syntax(source, error))?;
-    lines::validate(&items, &mut tree, source).map_err(|error| syntax(source, error))?;
-    literal::validate(&tokens, source)
-        .map_err(|error| spanned(source, error.span, error.message))?;
+        first
+    })?;
     Ok(Module {
         source: source_id,
-        items,
-        tree,
+        items: module.items,
+        tree: module.tree,
     })
 }
 
-/// A line's syntax error, with what it advises.
-fn syntax(source: &str, error: grammar::SyntaxError) -> ParseError {
+/// A syntax error, with what it advises.
+fn syntax(source: &str, error: faun_syntax::SyntaxError) -> ParseError {
     let error = error.into_inner();
     let mut spanned = spanned(source, error.span, error.message);
-    spanned.advice = Box::new(error.advice);
+    spanned.advice = Box::new(Advice {
+        label: error.advice.label,
+        types: None,
+        notes: error.advice.notes,
+        help: error.advice.help,
+    });
     spanned
 }
 
