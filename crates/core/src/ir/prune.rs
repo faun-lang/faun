@@ -69,10 +69,7 @@ fn pack(program: &mut Program) {
             continue;
         };
         for op in program.every(body) {
-            if let Op::AddressOf(data)
-            | Op::NaturalConstant(data)
-            | Op::BufferKnown { elements: data, .. } = *op
-            {
+            if let Op::AddressOf(data) | Op::NaturalConstant(data) = *op {
                 named[data.index()] = true;
             }
         }

@@ -1220,7 +1220,6 @@ impl Selector<'_> {
                 | SourceOp::CellField { .. }
                 | SourceOp::BufferEmpty { .. }
                 | SourceOp::Known(_)
-                | SourceOp::BufferKnown { .. }
                 | SourceOp::BufferPush { .. }
                 | SourceOp::BufferAppend { .. }
                 | SourceOp::BufferReplace { .. }

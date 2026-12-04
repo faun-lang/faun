@@ -88,9 +88,7 @@ main!(host) -> (
             .every(entry)
             .filter(|op| matches!(
                 op,
-                faun_core::ir::Op::Known(_)
-                    | faun_core::ir::Op::BufferKnown { .. }
-                    | faun_core::ir::Op::BufferPush { .. }
+                faun_core::ir::Op::Known(_) | faun_core::ir::Op::BufferPush { .. }
             ))
             .count(),
         1

@@ -134,10 +134,7 @@ pub(super) fn immortal(source: &Program) -> Vec<bool> {
     let mut immortal = vec![false; source.values_count()];
     for body in source.functions().iter().filter_map(super::Function::body) {
         for (op, results) in source.walk_within(body) {
-            if matches!(
-                op,
-                Op::BufferKnown { .. } | Op::BufferEmpty { .. } | Op::Known(_)
-            ) {
+            if matches!(op, Op::BufferEmpty { .. } | Op::Known(_)) {
                 immortal[results[0].index()] = true;
             }
         }
@@ -249,7 +246,12 @@ fn skeleton(source: &Program) -> Program {
 /// immortal count, room for nothing, claims for nothing, and its stride. It
 /// names no descriptor, since it holds nothing a descriptor would describe.
 fn empty(packed: &Packed, word_bits: u16) -> Vec<u8> {
-    known(packed, (&[], 1), word_bits)
+    let word = usize::from(word_bits / 8);
+    let immortal = u64::MAX >> (64 - word_bits);
+    [0, immortal, 0, 0, 0, packed.size, 0]
+        .iter()
+        .flat_map(|value: &u64| value.to_le_bytes()[..word].to_vec())
+        .collect()
 }
 
 /// A cell with no fields laid out before the program runs: immortal, so
@@ -262,39 +264,6 @@ fn bare(tag: u32, word_bits: u16) -> Vec<u8> {
         .iter()
         .flat_map(|value: &u64| value.to_le_bytes()[..word].to_vec())
         .collect()
-}
-
-/// A buffer laid out before the program runs, holding one element per byte
-/// of `elements`, each that value in the element's one leaf: immortal, so
-/// nothing writes it or frees it, as [`sequence`] lays out any buffer.
-fn known(packed: &Packed, (elements, leaf_bytes): (&[u8], u8), word_bits: u16) -> Vec<u8> {
-    let word = usize::from(word_bits / 8);
-    let immortal = u64::MAX >> (64 - word_bits);
-    let leaves: Vec<_> = super::model::known_leaves(elements, leaf_bytes).collect();
-    // Only an empty buffer's element may carry nothing.
-    let per = packed.leaves.len().max(1);
-    let count = u64::try_from(leaves.len() / per).expect("a count fits 64 bits");
-    let mut bytes: Vec<u8> = [0, immortal, count, 0, count, packed.size, 0]
-        .iter()
-        .flat_map(|value: &u64| value.to_le_bytes()[..word].to_vec())
-        .collect();
-    for element in leaves.chunks(per) {
-        // A natural small enough to be held in place is twice itself.
-        let values: Vec<u64> = packed
-            .leaves
-            .iter()
-            .zip(element)
-            .map(|(leaf, &value)| {
-                if leaf.kind == super::packing::NATURAL {
-                    value * 2
-                } else {
-                    value
-                }
-            })
-            .collect();
-        bytes.extend_from_slice(&packed.lay(&values, word_bits));
-    }
-    bytes
 }
 
 /// A count as a word, however narrow it was held.
@@ -334,47 +303,24 @@ fn shapes_of<T: Ord>(source: &Program, wanted: impl Fn(Op) -> Option<T>) -> BTre
         .collect()
 }
 
-/// Each known buffer a program makes, by its elements and shape, and where
-/// it lies laid out.
-type Knowns = BTreeMap<(DataId, ShapeId), DataId>;
-
-/// The buffers a program knows before it runs, in the output's data: an
-/// empty one of each shape it makes one of, and each known one it makes.
-fn laid_out(
+/// An empty buffer of each shape a program makes one of, in the output's
+/// data.
+fn empties(
     source: &Program,
     output: &mut Program,
     packed: &[Packed],
     word_bits: u16,
-) -> (Vec<Option<DataId>>, Knowns) {
+) -> Vec<Option<DataId>> {
     let made = shapes_of(source, |op| match op {
         Op::BufferEmpty { shape } => Some(shape),
         _ => None,
     });
-    let empties = (0..packed.len())
+    (0..packed.len())
         .map(|at| {
             made.contains(&ShapeId::at(at))
                 .then(|| output.intern(&empty(&packed[at], word_bits)))
         })
-        .collect();
-    let knowns = shapes_of(source, |op| match op {
-        Op::BufferKnown {
-            elements,
-            shape,
-            bytes,
-        } => Some((elements, shape, bytes)),
-        _ => None,
-    })
-    .into_iter()
-    .map(|(elements, shape, bytes)| {
-        let laid = known(
-            &packed[shape.index()],
-            (source.datum_bytes(elements), bytes),
-            word_bits,
-        );
-        ((elements, shape), output.intern(&laid))
-    })
-    .collect();
-    (empties, knowns)
+        .collect()
 }
 
 /// Every shape a program holds laid out.
@@ -415,8 +361,6 @@ struct Shapes {
     /// immortal, so nothing ever writes it or frees it, and whatever is
     /// first put in it makes a buffer of its own.
     empties: Vec<Option<DataId>>,
-    /// Each known buffer the program makes, of each shape, laid out.
-    knowns: Knowns,
     /// The one cell of each constructor the program makes with no fields,
     /// by its tag, laid out.
     bare: BTreeMap<u32, DataId>,
@@ -444,7 +388,7 @@ impl Shapes {
                     .map(|bytes: Vec<u8>| output.intern(&bytes))
             })
             .collect();
-        let (empties, knowns) = laid_out(source, output, &packed, word_bits);
+        let empties = empties(source, output, &packed, word_bits);
         let bare = shapes_of(source, |op| match op {
             Op::Cell { tag, fields, .. } if fields.is_empty() => Some(tag),
             _ => None,
@@ -457,15 +401,9 @@ impl Shapes {
             packed,
             descriptors,
             empties,
-            knowns,
             bare,
             statics,
         })
-    }
-
-    /// Where the known buffer of `elements`, each of `shape`, lies.
-    fn known(&self, b: &mut Builder, elements: DataId, shape: ShapeId) -> ValueId {
-        b.address_of(self.knowns[&(elements, shape)])
     }
 
     /// Where the empty buffer of `shape` lies.
@@ -1314,9 +1252,6 @@ impl Pass<'_> {
             }
             Op::BufferEmpty { shape } => self.shapes.empty(b, shape),
             Op::Known(id) => self.shapes.statics.address(b, id),
-            Op::BufferKnown {
-                elements, shape, ..
-            } => self.shapes.known(b, elements, shape),
             Op::BufferRoom { count, shape } => {
                 let allocate = self.cells.expect("cell helpers were requested").allocate;
                 let size = self.shapes.packed(shape).size;

@@ -304,11 +304,6 @@ impl<'a> Rebuild<'a> {
             Op::Cell { tag, fields, shape } => vec![b.cell(tag, shape, &self.args(fields))],
             Op::CellTag { cell } => vec![b.cell_tag(self.value(cell))],
             Op::BufferEmpty { shape } => vec![b.buffer_empty(shape)],
-            Op::BufferKnown {
-                elements,
-                shape,
-                bytes,
-            } => vec![b.buffer_known(elements, shape, bytes)],
             Op::Known(id) => vec![b.push_known(id, self.source.class(results[0]))],
             Op::BufferPush { operands, shape } => {
                 let operands = self.args(operands);
