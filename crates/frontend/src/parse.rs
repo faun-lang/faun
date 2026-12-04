@@ -70,7 +70,11 @@ pub fn parse(source: &str) -> Result<Module, ParseError> {
 /// offset; such a target cannot hold a maximum-size accepted source.
 pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError> {
     let tokens = lex::lex(source).map_err(|error| error_at(source, 0, error.to_string()))?;
-    let (lines, mut tree, mut errors) = grammar::file(&tokens, source);
+    let grammar::File {
+        items,
+        mut tree,
+        mut errors,
+    } = grammar::file(&tokens, source);
     let more = errors.len() >= grammar::ERRORS_SHOWN;
     errors.truncate(grammar::ERRORS_SHOWN);
     let mut errors = errors.into_iter().map(|error| syntax(source, error));
@@ -84,7 +88,8 @@ pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError>
         }
         return Err(first);
     }
-    let items = lines::items(lines, &mut tree, source).map_err(|error| syntax(source, error))?;
+    let items = items.map_err(|error| syntax(source, error))?;
+    lines::validate(&items, &mut tree, source).map_err(|error| syntax(source, error))?;
     literal::validate(&tokens, source)
         .map_err(|error| spanned(source, error.span, error.message))?;
     Ok(Module {
