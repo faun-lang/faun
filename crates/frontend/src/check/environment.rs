@@ -3,9 +3,10 @@
 //! scheme with its bounds, and each method written without one.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::rc::Rc;
 
-use super::unify::{Scheme, Tags, Ty, free_variables};
+use super::Ty;
+use super::View;
+use super::unify::{Scheme, free_variables};
 use super::{
     Bound, Checker, Environment, Facts, FieldImpl, MethodImpl, UnsignedMethod, failure,
     first_order, has_hole, passable,
@@ -160,9 +161,9 @@ impl<'a> Checker<'a> {
         let arguments: Vec<_> = data
             .parameters
             .iter()
-            .map(|parameter| variables[parameter].clone())
+            .map(|parameter| variables[parameter])
             .collect();
-        let result = Ty::Named(data.name, arguments.into());
+        let result = Ty::named(data.name, arguments);
         for constructor in &data.constructors {
             let fields: Vec<_> = constructor
                 .fields
@@ -170,43 +171,43 @@ impl<'a> Checker<'a> {
                 .map(|field| self.surface_type(field, &mut variables))
                 .collect();
             let ty = if fields.is_empty() {
-                result.clone()
+                result
             } else {
-                Ty::Function(fields.into(), Rc::new(result.clone()))
+                Ty::function(fields, result)
             };
             self.constructors.insert(
                 constructor.name,
                 Scheme {
-                    variables: free_variables(&ty),
+                    variables: free_variables(ty),
                     ty,
                 },
             );
         }
         if let Some(wrapper) = &data.wrapper {
             let field = self.surface_type(&wrapper.field, &mut variables);
-            if matches!(&field, Ty::Record(_, Some(_))) {
+            if matches!(field.view(), View::Record(_, Some(_))) {
                 return Err(
                     failure(module, data.span, "a declared type's record is closed")
                         .help("write a record with `*` where it is taken, in a signature"),
                 );
             }
-            if let Ty::Record(fields, _) = &field {
-                for (name, field_ty) in fields.iter() {
-                    let ty = Ty::Function(Rc::from([result.clone()]), Rc::new(field_ty.clone()));
+            if let View::Record(fields, _) = field.view() {
+                for (name, field_ty) in fields {
+                    let ty = Ty::function(vec![result], *field_ty);
                     self.fields.entry(*name).or_default().push(FieldImpl {
                         owner: data.name,
                         scheme: Scheme {
-                            variables: free_variables(&ty),
+                            variables: free_variables(ty),
                             ty,
                         },
                     });
                 }
             }
-            let ty = Ty::Function(Rc::from([field]), Rc::new(result));
+            let ty = Ty::function(vec![field], result);
             self.constructors.insert(
                 wrapper.constructor,
                 Scheme {
-                    variables: free_variables(&ty),
+                    variables: free_variables(ty),
                     ty,
                 },
             );
@@ -249,11 +250,11 @@ impl<'a> Checker<'a> {
         }
         let mut variables = HashMap::default();
         let ty = self.signed_type(signature, &mut variables);
-        let ty = self.open_result_rows(&ty, true);
+        let ty = self.open_result_rows(ty, true);
         let bounds = self.written_bounds(module, signature, &mut variables)?;
-        let mut quantified = free_variables(&ty);
+        let mut quantified = free_variables(ty);
         for bound in &bounds {
-            for variable in free_variables(&bound.ty) {
+            for variable in free_variables(bound.ty) {
                 if !quantified.contains(&variable) {
                     quantified.push(variable);
                 }
@@ -269,8 +270,8 @@ impl<'a> Checker<'a> {
             signature.name,
             variables
                 .iter()
-                .filter_map(|(name, ty)| match ty {
-                    Ty::Var(variable) => Some((*name, *variable)),
+                .filter_map(|(name, ty)| match ty.view() {
+                    View::Var(variable) => Some((*name, variable)),
                     _ => None,
                 })
                 .collect(),
@@ -301,7 +302,7 @@ impl<'a> Checker<'a> {
             .map(|ty| self.surface_type(ty, variables))
             .collect();
         let result = self.surface_type(&signature.result, variables);
-        Ty::Function(parameters, Rc::new(result))
+        Ty::function(parameters, result)
     }
 
     /// The methods a type's block defines without a signature, by the
@@ -391,13 +392,13 @@ impl<'a> Checker<'a> {
                 if bound.is_some() {
                     continue;
                 }
-                let Some(owner) = variables.get(&variable).cloned() else {
+                let Some(owner) = variables.get(&variable).copied() else {
                     continue;
                 };
                 let ty = self.surface_type(ty, variables);
                 // A member taking the type first is a method of its values;
                 // anything else is reached through the type.
-                let associated = !matches!(&ty, Ty::Function(parameters, _)
+                let associated = !matches!(ty.view(), View::Function(parameters, _)
                     if parameters.first().is_some_and(|first| *first == owner));
                 *bound = Some(Bound {
                     owner,
@@ -444,83 +445,68 @@ impl<'a> Checker<'a> {
     /// variable they may widen. A row in a parameter is what a definition
     /// handles, and stays closed. The empty row is the type with no values
     /// rather than a failure row, and stays closed too.
-    fn open_result_rows(&mut self, ty: &Ty, positive: bool) -> Ty {
-        match ty {
-            Ty::Var(_) | Ty::Rigid(_) => ty.clone(),
-            Ty::Named(name, arguments) => Ty::Named(
-                *name,
-                arguments
+    fn open_result_rows(&mut self, ty: Ty, positive: bool) -> Ty {
+        let all = |this: &mut Self, types: &[Ty], positive| -> Vec<Ty> {
+            types
+                .iter()
+                .map(|ty| this.open_result_rows(*ty, positive))
+                .collect()
+        };
+        match ty.view() {
+            View::Var(_) | View::Rigid(_) => ty,
+            View::Named(name, arguments) => Ty::named(name, all(self, arguments, positive)),
+            View::Function(parameters, result) => {
+                let parameters = all(self, parameters, !positive);
+                Ty::function(parameters, self.open_result_rows(result, positive))
+            }
+            View::Variants(tags, tail) => {
+                let tags: Vec<_> = tags
                     .iter()
-                    .map(|ty| self.open_result_rows(ty, positive))
-                    .collect(),
-            ),
-            Ty::Function(parameters, result) => Ty::Function(
-                parameters
-                    .iter()
-                    .map(|ty| self.open_result_rows(ty, !positive))
-                    .collect(),
-                Rc::new(self.open_result_rows(result, positive)),
-            ),
-            Ty::Variants(tags, tail) => {
-                let tags: Tags = tags
-                    .iter()
-                    .map(|(name, fields)| {
-                        let fields = fields
-                            .iter()
-                            .map(|ty| self.open_result_rows(ty, positive))
-                            .collect();
-                        (*name, fields)
-                    })
+                    .map(|(name, fields)| (*name, all(self, fields, positive)))
                     .collect();
                 let tail = match tail {
-                    None if positive && !tags.is_empty() => Some(Rc::new(self.infer.fresh())),
-                    other => other.clone(),
+                    None if positive && !tags.is_empty() => Some(self.infer.fresh()),
+                    other => other,
                 };
-                Ty::Variants(tags.into(), tail)
+                Ty::variants(tags, tail)
             }
-            Ty::Record(fields, tail) => Ty::Record(
+            View::Record(fields, tail) => Ty::record(
                 fields
                     .iter()
-                    .map(|(name, ty)| (*name, self.open_result_rows(ty, positive)))
+                    .map(|(name, ty)| (*name, self.open_result_rows(*ty, positive)))
                     .collect(),
-                tail.clone(),
+                tail,
             ),
-            Ty::Tuple(members) => Ty::Tuple(
-                members
-                    .iter()
-                    .map(|ty| self.open_result_rows(ty, positive))
-                    .collect(),
-            ),
+            View::Tuple(members) => Ty::tuple(all(self, members, positive)),
         }
     }
 
     fn surface_type(&mut self, ty: &h::Type, variables: &mut HashMap<Symbol, Ty>) -> Ty {
         match ty {
-            h::Type::Named(name, arguments) => Ty::Named(
+            h::Type::Named(name, arguments) => Ty::named(
                 *name,
                 arguments
                     .iter()
                     .map(|ty| self.surface_type(ty, variables))
                     .collect(),
             ),
-            h::Type::Variable(name) => variables
-                .entry(*name)
-                .or_insert_with(|| self.infer.fresh())
-                .clone(),
+            h::Type::Variable(name) => {
+                *variables.entry(*name).or_insert_with(|| self.infer.fresh())
+            }
             // Whatever the clauses make it: a variable no scheme quantifies
             // until they have.
             h::Type::Hole => self.infer.fresh(),
-            h::Type::Function(parameters, result) => Ty::Function(
+            h::Type::Function(parameters, result) => Ty::function(
                 parameters
                     .iter()
                     .map(|ty| self.surface_type(ty, variables))
                     .collect(),
-                Rc::new(self.surface_type(result, variables)),
+                self.surface_type(result, variables),
             ),
             // A written row is closed, exactly these tags, unless it writes
             // `*`: a tail of its own, which the scheme quantifies, as a
             // record's is.
-            h::Type::Variants(constructors, open) => Ty::Variants(
+            h::Type::Variants(constructors, open) => Ty::variants(
                 constructors
                     .iter()
                     .map(|constructor| {
@@ -534,18 +520,18 @@ impl<'a> Checker<'a> {
                         )
                     })
                     .collect(),
-                open.then(|| Rc::new(self.infer.fresh())),
+                open.then(|| self.infer.fresh()),
             ),
             // `*` stands for whatever other fields a caller's record has:
             // a tail of its own, which the scheme quantifies.
-            h::Type::Record(fields, open) => Ty::Record(
+            h::Type::Record(fields, open) => Ty::record(
                 fields
                     .iter()
                     .map(|(name, ty)| (*name, self.surface_type(ty, variables)))
                     .collect(),
-                open.then(|| Rc::new(self.infer.fresh())),
+                open.then(|| self.infer.fresh()),
             ),
-            h::Type::Tuple(members) => Ty::Tuple(
+            h::Type::Tuple(members) => Ty::tuple(
                 members
                     .iter()
                     .map(|ty| self.surface_type(ty, variables))
@@ -579,12 +565,12 @@ impl<'a> Checker<'a> {
                     format!("the prelude must define `{written}` for integer literals"),
                 ));
             };
-            let expected = Ty::Function(
+            let expected = Ty::function(
                 parameters
                     .into_iter()
-                    .map(|name| Ty::Named(name, Rc::default()))
+                    .map(|name| Ty::named(name, Vec::new()))
                     .collect(),
-                Rc::new(Ty::Named(result, Rc::default())),
+                Ty::named(result, Vec::new()),
             );
             if scheme.ty != expected {
                 return Err(failure(

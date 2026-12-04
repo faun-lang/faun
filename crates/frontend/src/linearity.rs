@@ -129,13 +129,11 @@ fn resources(
                 return None;
             };
             let routine = platform.routine(symbols.text(provider))?;
-            let crate::check::InferredType::Function(parameters, _) = &function.scheme.ty else {
+            let crate::check::View::Function(parameters, _) = function.scheme.ty.view() else {
                 unreachable!("every definition has a function scheme")
             };
-            match parameters.first() {
-                Some(crate::check::InferredType::Named(resource, _)) if routine.consumes => {
-                    Some(*resource)
-                }
+            match parameters.first().map(|ty| ty.view()) {
+                Some(crate::check::View::Named(resource, _)) if routine.consumes => Some(resource),
                 _ => None,
             }
         })
