@@ -16,7 +16,7 @@ impl Program {
     /// The same, each definition `facts` recognizes as an operation shown
     /// as that operation rather than its body.
     #[must_use]
-    pub fn render_analyzed(&self, facts: &Facts) -> String {
+    pub(crate) fn render_analyzed(&self, facts: &Facts) -> String {
         self.rendered(Some(facts))
     }
 

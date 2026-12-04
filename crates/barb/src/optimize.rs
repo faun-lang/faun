@@ -77,34 +77,40 @@ fn lowered(program: Program, target: &Target) -> Optimized {
     Optimized { program, facts }
 }
 
-/// Optimize a validated program.
+/// The schedule [`optimize`] runs on a validated program, reading no target.
 ///
 /// Validation must precede this: laws and evaluation must not hide a
 /// malformed definition. A definition may never come back; a pass may leave
 /// out pure work nothing needs, and nothing else, as the module's rules say.
 ///
-/// The outer schedule runs once, in this order:
+/// It runs once, in this order:
 ///
-/// 1. Canonicalization: structural normalization of every body, before
+/// 1. Reachability sweep, so nothing the entry never reaches is worked on.
+/// 2. Canonicalization: structural normalization of every body, before
 ///    anything is recognized, then again with what is. Float operations
 ///    are recognized by their code in between.
-/// 2. Forward list construction.
-/// 3. Descent over natural numbers.
-/// 4. Constants: each taking nothing and doing work is folded, left where
+/// 3. Forward list construction.
+/// 4. Descent over natural numbers.
+/// 5. Closed calls lifted to constants of their own.
+/// 6. Constants: each taking nothing and doing work is folded, left where
 ///    it runs at most once, or worked out once in the entry and handed down.
-/// 5. Helper inlining with arithmetic identities.
-/// 6. Producer/consumer fusion.
-/// 7. First-element demand specialization.
-/// 8. List walks expressed through functional replacements.
-/// 9. Simplification, including constant evaluation and identities.
-/// 10. Specialization for constructions handed to a definition that takes
-///     them apart, then for known arguments, resimplifying changed
+/// 7. Helper inlining with arithmetic identities.
+/// 8. Producer/consumer fusion.
+/// 9. First-element demand specialization.
+/// 10. List walks expressed through functional replacements.
+/// 11. Bindings a match's answer waits behind sunk into the arms of the
+///     match taking it apart.
+/// 12. Simplification, including constant evaluation and identities.
+/// 13. Lists read only by position and length never built.
+/// 14. Constructions handed only to a definition that takes them apart
+///     handed as their fields.
+/// 15. Specialization for known arguments, resimplifying changed
 ///     definitions.
-/// 11. Joining recursive rounds through helper inlining.
-/// 12. Parameters nothing reads handed the caller's own in place of what
+/// 16. Joining recursive rounds through helper inlining.
+/// 17. Parameters nothing reads handed the caller's own in place of what
 ///     was worked out for them.
-/// 13. Reachability sweep.
-/// 14. Effect-safe cleanup.
+/// 18. Reachability sweep.
+/// 19. Effect-safe cleanup.
 ///
 /// Recognized induction equations are left intact. Cleanup removes aliases
 /// and unused pure bindings while preserving observable calls. Inlining and

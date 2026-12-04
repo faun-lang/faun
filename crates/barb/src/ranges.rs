@@ -194,16 +194,3 @@ pub(super) fn field_slots(program: &Program) -> usize {
 pub(super) fn slot(program: &Program, ctor: CtorId, at: usize) -> usize {
     program.ctor(ctor).fields.range().start + at
 }
-
-/// The values any of these constants can represent, using the same join as a
-/// match. For a sequence or a transparent wrapper around one, this is its
-/// element count. An empty set has no possible value.
-#[must_use]
-pub fn bounds_of_constants<'a>(
-    program: &Program,
-    values: impl IntoIterator<Item = super::Constant<'a>>,
-) -> Bounds {
-    values.into_iter().fold(Bounds::NOTHING, |held, value| {
-        held.or(super::numeric::constant_bounds(program, value))
-    })
-}

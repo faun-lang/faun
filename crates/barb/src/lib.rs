@@ -171,7 +171,6 @@ pub use constant::{
     Value,
 };
 pub(crate) use ranges::Assumed;
-pub use ranges::bounds_of_constants;
 // `Shape` is how the constant codec reads an encoding, which is a different
 // question from how a value is held. Representation selection asks
 // `TypeShape`, so nothing outside this tier needs this one.
