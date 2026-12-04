@@ -130,22 +130,33 @@ fn nested(op: &Op) -> Vec<RegionId> {
 }
 
 /// The offsets `address` is read or written at, where every instruction
-/// reading it loads or stores a single byte there and nothing more.
+/// reading it loads or stores there and nothing more: each byte's, so a
+/// pair's two.
 fn byte_reads(program: &Program, ops: &[(&Op, &[ValueId])], address: ValueId) -> Option<Vec<u8>> {
     let mut offsets = Vec::new();
+    let mut reached = |width: Width, offset: Offset| {
+        let first = displacement(offset);
+        offsets.push(first);
+        match width {
+            Width::Byte => {}
+            Width::Bits16 | Width::Word => offsets.push(first.checked_add(1)?),
+            Width::Bits32 => return None,
+        }
+        Some(())
+    };
     for &(op, _) in ops {
         match *op {
             Op::Load {
-                width: Width::Byte,
+                width,
                 address: at,
                 offset,
-            } if at == address => offsets.push(displacement(offset)),
+            } if at == address => reached(width, offset)?,
             Op::Store {
-                width: Width::Byte,
+                width,
                 address: at,
                 offset,
                 value,
-            } if at == address && value != address => offsets.push(displacement(offset)),
+            } if at == address && value != address => reached(width, offset)?,
             _ if program.operands(op).any(|read| read == address) => return None,
             _ => {}
         }
@@ -940,6 +951,8 @@ struct Lowering<'a> {
     /// Which values one thing reads, by value index, and the region each
     /// value written so far was worked out in: see [`Self::finished`].
     once: Vec<bool>,
+    /// The places a comparison waiting for its branch is the last to read.
+    dying: Vec<u8>,
     born: Vec<Option<RegionId>>,
     /// Which loop parameters are counts read as a byte though their class
     /// says more, by value index: see [`Self::narrow_counts`].
@@ -995,6 +1008,7 @@ impl<'a> Lowering<'a> {
             settled: false,
             unread: vec![false; program.values_count()],
             once: vec![false; program.values_count()],
+            dying: Vec::new(),
             born: vec![None; program.values_count()],
             counts: vec![false; program.values_count()],
             framed: vec![false; program.values_count()],
@@ -1498,6 +1512,47 @@ impl Lowering<'_> {
         }
     }
 
+    /// Leave unbuilt each of `through`, what the addresses the loop of
+    /// `body` reaches were worked out through, that nothing reads but a
+    /// load or a store reaching its address so, or what is itself left
+    /// unbuilt. Two addresses may share a part, an element's place moved
+    /// up before each field's offset is added, and the part is worked out
+    /// for neither; one read by anything else still is.
+    fn leave_unbuilt(&mut self, body: RegionId, mut through: Vec<ValueId>) {
+        if through.is_empty() {
+            return;
+        }
+        let program = self.program;
+        let (mut ops, mut handed, mut taken) = (Vec::new(), Vec::new(), Vec::new());
+        within_loop(program, body, &mut ops, &mut handed, &mut taken);
+        through.retain(|value| !handed.contains(value));
+        loop {
+            let before = through.len();
+            for &(op, results) in &ops {
+                let reaches = |value: ValueId| {
+                    matches!(*op, Op::Load { address, .. } if address == value)
+                        || matches!(*op, Op::Store { address, value: stored, .. }
+                            if address == value && stored != value)
+                };
+                let unbuilt = matches!(results, [result] if through.contains(result));
+                if unbuilt {
+                    continue;
+                }
+                for read in program.operands(op) {
+                    if !(reaches(read) && self.reached[read.index()].is_some()) {
+                        through.retain(|&value| value != read);
+                    }
+                }
+            }
+            if through.len() == before {
+                break;
+            }
+        }
+        for value in through {
+            self.unbuilt[value.index()] = true;
+        }
+    }
+
     /// Give each address a loop that calls nothing reaches as a pair and a
     /// byte a pair of its own for as long as the loop runs, before anything
     /// else is given one: the pairs taken, with the span each is held for.
@@ -1513,6 +1568,7 @@ impl Lowering<'_> {
             if spans.calls.iter().any(|&call| from < call && call <= to) {
                 continue;
             }
+            let mut through = Vec::new();
             for reach in self.reach(body) {
                 let Some(at) = free(&mut homes, (from, to), usize::from(HOME_COUNT) / 2) else {
                     break;
@@ -1524,9 +1580,7 @@ impl Lowering<'_> {
                     scale: reach.scale,
                     least: reach.least,
                 });
-                for value in reach.through {
-                    self.unbuilt[value.index()] = true;
-                }
+                through.extend(reach.through);
                 self.bases.push(Base {
                     body,
                     pair,
@@ -1534,6 +1588,7 @@ impl Lowering<'_> {
                     least: reach.least,
                 });
             }
+            self.leave_unbuilt(body, through);
         }
         homes
     }
@@ -1684,10 +1739,9 @@ impl Lowering<'_> {
             reach.scale = up;
             return true;
         }
-        // Something worked out here from such, read by this alone.
-        if value != reach.address && (loop_.readers)(value) != 1 {
-            return false;
-        }
+        // Something worked out here from such. Whether it is then worked
+        // out at all is asked once every address is known: it is not,
+        // where nothing reads it but what is not worked out either.
         reach.through.push(value);
         if let Some(from) = self.alias[value.index()] {
             return self.summed(from, up, loop_, reach);
@@ -3147,15 +3201,13 @@ impl Lowering<'_> {
     /// instruction's answer was not worked out there.
     fn finished(&mut self, region: RegionId, op: &Op, results: &[ValueId]) {
         let program = self.program;
-        // A comparison waiting for its branch, or an address reached
-        // another way, has read nothing yet; and with no store unread
-        // there is nothing to take back.
-        let written = self.asm.has_unread_stores()
-            && self.pending.is_none()
-            && !results
-                .first()
-                .is_some_and(|result| self.unbuilt[result.index()]);
-        if written {
+        // An address reached another way has read nothing yet; and with
+        // no store unread there is nothing to take back.
+        let unbuilt = results
+            .first()
+            .is_some_and(|result| self.unbuilt[result.index()]);
+        if self.asm.has_unread_stores() && !unbuilt {
+            let mut dead = Vec::new();
             for value in program.operands(op) {
                 if !self.once[value.index()] {
                     continue;
@@ -3174,6 +3226,16 @@ impl Lowering<'_> {
                         |result| matches!(self.source[result.index()], Source::Home(at) if at == home),
                     );
                 if last {
+                    dead.push(home);
+                }
+            }
+            // A comparison waiting for its branch reads when the branch is
+            // written, and its places are given up then: see
+            // [`Self::decide`].
+            if self.pending.is_some() {
+                self.dying = dead;
+            } else {
+                for home in dead {
                     self.asm.dead(home);
                     self.asm.dead(home + 1);
                 }
@@ -3259,6 +3321,15 @@ impl Lowering<'_> {
         // both are in hand before the comparison itself.
         let left = self.operand(left, T0);
         let right = self.operand(right, T1);
+        // Where one comparison of a byte and one branch settle it, what
+        // it reads is read by the time the branch is written, and a store
+        // of what it took from a register instead is taken back there.
+        let once = settled.is_some() || left.byte(1) == right.byte(1);
+        for home in std::mem::take(&mut self.dying) {
+            if once {
+                self.asm.dies_at_branch(home);
+            }
+        }
         match settled {
             None if wanted => self.holds(relation, left, right, target),
             None => self.holds_not(relation, left, right, target),
@@ -4073,20 +4144,15 @@ impl Lowering<'_> {
     /// byte, and moving down, at the high one.
     fn shifted(&mut self, direction: Direction, value: Operand, dest: u8, by: u16, width: Width) {
         if width == Width::Byte {
-            self.load(value.byte(0));
-            for _ in 0..by {
-                match direction {
-                    Direction::Up => self.asm.asl(),
-                    Direction::Down => self.asm.lsr(),
-                }
-            }
-            self.asm.sta_zp(dest);
-            return;
+            return self.shifted_byte(direction, value, dest, by);
         }
         let (first, second) = match direction {
             Direction::Up => (0, 1),
             Direction::Down => (1, 0),
         };
+        if self.shifted_by_bytes(direction, value, dest, by) {
+            return;
+        }
         self.load(value.byte(first));
         match direction {
             Direction::Up => self.asm.asl(),
@@ -4111,6 +4177,78 @@ impl Lowering<'_> {
                 }
             }
         }
+    }
+
+    /// A byte moved in the accumulator, a place at a time.
+    fn shifted_byte(&mut self, direction: Direction, value: Operand, dest: u8, by: u16) {
+        self.load(value.byte(0));
+        for _ in 0..by {
+            match direction {
+                Direction::Up => self.asm.asl(),
+                Direction::Down => self.asm.lsr(),
+            }
+        }
+        self.asm.sta_zp(dest);
+    }
+
+    /// A pair moved eight places or more, or seven, which is a byte's
+    /// move and the places left over: whether it was written so.
+    ///
+    /// Eight places up is the low byte where the high one was and nought
+    /// below it, and any more are the one byte moved up in the accumulator.
+    /// Seven is eight the one way and one back the other, the bit that
+    /// crosses going through the carry: twenty cycles, where a place at a
+    /// time through both bytes is seventy. Each half is read before the
+    /// other is written, so the pair may be moved where it lies.
+    fn shifted_by_bytes(
+        &mut self,
+        direction: Direction,
+        value: Operand,
+        dest: u8,
+        by: u16,
+    ) -> bool {
+        // The byte that crosses to the other half, and the half it leaves.
+        let (crosses, left) = match direction {
+            Direction::Up => (0, 1),
+            Direction::Down => (1, 0),
+        };
+        match by {
+            8..=15 => {
+                self.load(value.byte(crosses));
+                for _ in 8..by {
+                    match direction {
+                        Direction::Up => self.asm.asl(),
+                        Direction::Down => self.asm.lsr(),
+                    }
+                }
+                self.asm.sta_zp(dest + left);
+                self.asm.carry(Held::Imm(0), dest + crosses);
+            }
+            7 => {
+                // The one bit of the half left behind that stays, in the
+                // carry, then into the byte that crosses, whose own last
+                // bit goes on into what was nought.
+                self.load(value.byte(left));
+                match direction {
+                    Direction::Up => self.asm.lsr(),
+                    Direction::Down => self.asm.asl(),
+                }
+                self.load(value.byte(crosses));
+                match direction {
+                    Direction::Up => self.asm.ror(),
+                    Direction::Down => self.asm.rol(),
+                }
+                self.asm.sta_zp(dest + left);
+                self.asm.lda_imm(0);
+                match direction {
+                    Direction::Up => self.asm.ror(),
+                    Direction::Down => self.asm.rol(),
+                }
+                self.asm.sta_zp(dest + crosses);
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Use the accumulator's shift for a byte-sized multiplication by three.
@@ -4336,8 +4474,18 @@ impl Lowering<'_> {
     /// branch on carry could read. Against nought, a byte Z already
     /// reflects needs no compare at all.
     fn test_equal(&mut self, left: Held, right: Held) {
-        if nought(right) && self.asm.zero_reflects(left) {
-            return;
+        if nought(right) {
+            if self.asm.zero_reflects(left) {
+                return;
+            }
+            // Read into the accumulator, the byte has just set the flag:
+            // unless `X` holds it, and is compared without a read.
+            if matches!(left, Held::Zero(_)) && !self.asm.x_holds(left) {
+                self.load(left);
+                if self.asm.zero_reflects(left) {
+                    return;
+                }
+            }
         }
         self.compare_byte(left, right);
     }

@@ -20,6 +20,11 @@
 //! begins, so what goes round is what went round before. The answer is written twice, so only a loop whose
 //! header and answer hold no regions, and whose answer is a few
 //! instructions, is written again.
+//!
+//! The step may leave the loop too, from a branch of its own: a search
+//! that stops at what it was looking for, or at the end. It leaves by
+//! answering where the question's answer does, which inside the loop
+//! written again is leaving it with that.
 
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
@@ -52,16 +57,23 @@ struct Shape {
     constants: Vec<(Op, Vec<ValueId>)>,
 }
 
-/// Each loop being written again, by how deep it is, and how deep the walk
-/// is in loops.
+/// Each loop being written again, by how deep it is in loops and its step
+/// in branches, and how deep the walk is in each.
 #[derive(Default)]
 struct Rotate {
-    rotating: Vec<(usize, Shape)>,
+    rotating: Vec<(usize, usize, Shape)>,
     depth: usize,
+    branches: usize,
 }
 
 impl Pass for Rotate {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
+        if matches!(op, Op::If { .. }) {
+            self.branches += 1;
+            rebuild.copy(b, op, results, self);
+            self.branches -= 1;
+            return true;
+        }
         let Op::Loop { initial, body } = op else {
             return false;
         };
@@ -81,16 +93,26 @@ impl Pass for Rotate {
     }
 
     fn exit(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, terminator: Terminator) -> bool {
-        let Some((depth, shape)) = self.rotating.last() else {
+        let Some((depth, branches, shape)) = self.rotating.last() else {
             return false;
         };
-        if terminator.exit != Exit::Continue || *depth != self.depth {
+        if *depth != self.depth {
             return false;
         }
-        let shape = shape.clone();
-        let next = rebuild.args(terminator.values);
-        self.bottom(rebuild, b, &shape, &next);
-        true
+        match terminator.exit {
+            Exit::Continue => {
+                let shape = shape.clone();
+                let next = rebuild.args(terminator.values);
+                self.bottom(rebuild, b, &shape, &next);
+                true
+            }
+            // The step itself answering, which is the loop leaving.
+            Exit::Yield if *branches == self.branches => {
+                b.break_(&rebuild.args(terminator.values));
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -199,7 +221,8 @@ impl Rotate {
             for (op, results) in &shape.constants {
                 rebuild.copy(b, *op, results, self);
             }
-            self.rotating.push((self.depth, shape.clone()));
+            self.rotating
+                .push((self.depth, self.branches, shape.clone()));
             rebuild.region(b, shape.step, &[], self);
             self.rotating.pop();
         })
@@ -269,8 +292,9 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
 }
 
 /// Which of an `if`'s arms answers -- a few instructions holding no
-/// region, then a yield -- and which goes round, never yielding; and
-/// whether the answer is the first.
+/// region, then a yield -- and which goes round, yielding only where a
+/// branch of its own may go round instead; and whether the answer is the
+/// first.
 fn arms(
     source: &Program,
     then_region: RegionId,
@@ -289,6 +313,7 @@ fn arms(
             .region(arm)
             .terminator
             .is_none_or(|exit| exit.exit != Exit::Yield)
+            || source.walk(arm).any(|(op, _)| holds_region(*op))
     };
     if answers(then_region) && goes_round(else_region) {
         Some((then_region, else_region, true))

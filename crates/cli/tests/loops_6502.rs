@@ -265,3 +265,88 @@ fn records_turned_at_both_walls_land_alike() {
         printed_alike(&package, frames);
     }
 }
+
+/// Sixteen bits moved every number of places, up and down: a byte's move
+/// and the places left over at eight and more, seven by one place the
+/// other way, and the rest a place at a time.
+#[test]
+fn a_pair_moved_any_number_of_places_is_the_same_pair() {
+    let mut source = String::from("mix : U16 -> U16\n        mix(x) -> (\n          t0 = x\n");
+    for (at, by) in (0..16).enumerate() {
+        let power = 1u32 << by;
+        writeln!(
+            source,
+            "          t{} = t{at}.xor(x * {power}).xor((x / {power}) * 3)",
+            at + 1
+        )
+        .unwrap();
+    }
+    source.push_str(
+        r#"          t16
+        )
+
+        main!(host) -> (
+          x = Nat.from_str(host.args.get(1).ok_or("0")).ok_or(0)
+          printed = host.println!("${mix(U16.wrap(x))}")
+          host.exit!(0)
+        )"#,
+    );
+    let package = Package::new("loops-moved", &source);
+    for word in ["0", "1", "255", "256", "12345", "32768", "43690", "65535"] {
+        printed_alike(&package, word);
+    }
+}
+
+/// A search left at what it seeks or at the end, whichever comes first:
+/// the loop asks whether it is at the end where it goes round, and counts
+/// by a byte up to 256 elements and by more past them.
+#[test]
+fn a_search_stops_alike_wherever_what_it_seeks_is() {
+    let package = Package::new(
+        "loops-search",
+        r#"fill : (List(U8), Nat) -> List(U8)
+        fill(bytes, at) if at >= bytes.len() -> bytes
+        fill(bytes, at) -> fill(bytes.put(at, U8.wrap(at) * 7), at + 1)
+
+        find : (List(U8), Nat, U8) -> Nat
+        find(bytes, at, _) if at >= bytes.len() -> at
+        find(bytes, at, wanted) if bytes.get(at).ok_or(0) == wanted -> at
+        find(bytes, at, wanted) -> find(bytes, at + 1, wanted)
+
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or("0")).ok_or(0)
+          bytes = fill(List.repeat(0, n), 0)
+          printed = host.println!("${find(bytes, 0, 0)} ${find(bytes, 0, 7)} ${find(bytes, 0, 249)} ${find(bytes, 0, 3)} ${find(bytes, 1, 0)}")
+          host.exit!(0)
+        )"#,
+    );
+    for length in ["0", "1", "2", "36", "37", "255", "256", "257", "300"] {
+        printed_alike(&package, length);
+    }
+}
+
+/// Records of two sixteen-bit fields stepped in place, each field's two
+/// bytes reached through a pair and `Y`: at 64 records the last byte of
+/// the last lies 255 bytes from the list's start.
+#[test]
+fn records_of_pairs_step_alike_at_every_length() {
+    let package = Package::new(
+        "loops-glide",
+        r#"frames(things, 0) -> things
+        frames(things, Succ(left)) -> frames(things.map(|thing| {at: thing.at + thing.by, *thing}), left)
+
+        made : (Nat, Nat, List({at: U16, by: U16})) -> List({at: U16, by: U16})
+        made(at, most, things) if at >= most -> things
+        made(at, most, things) -> made(at + 1, most, things.append({at: U16.wrap(at * 1000), by: U16.wrap(at * 37 + 100)}))
+
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or("0")).ok_or(0)
+          things = frames(made(0, n, []), 7)
+          printed = host.println!("${things.fold(0, |sum, thing| sum.xor(thing.at).xor(thing.by * 3))}")
+          host.exit!(0)
+        )"#,
+    );
+    for length in ["0", "1", "8", "63", "64", "65", "90"] {
+        printed_alike(&package, length);
+    }
+}
