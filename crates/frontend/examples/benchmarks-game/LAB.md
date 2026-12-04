@@ -1,10 +1,9 @@
 # The x86 codegen experiment
 
-**Status:** this contract ran the x86 experiment up to its merge. What is
-accepted is now decided by [RATCHET.md](../../../../RATCHET.md), on every
-target, by counts that hold still on a busy machine, with small regressions
-paid for by larger gains. `just codegen-lab` remains for timing the game's
-own sizes on an idle machine.
+**Status:** this contract ran the x86 experiment up to its merge. Changes
+are now measured by [RATCHET.md](../../../../RATCHET.md)'s benchmark suite,
+on every target, by counts that hold still on a busy machine. `just
+codegen-lab` remains for timing the game's own sizes on an idle machine.
 
 **Prompt for a future iteration:**
 
