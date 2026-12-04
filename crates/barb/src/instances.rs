@@ -394,10 +394,7 @@ fn held_alike(
     let (first, copies, classes) = emit(program, found, &identity);
     // Only how wide each family's numbers are is wanted of it, which
     // intervals answer sooner than relations do.
-    let mut recognised = first.recognition().into_owned();
-    if !assumed.floats {
-        recognised.floats.fill(None);
-    }
+    let recognised = first.recognition().into_owned();
     let fields = super::ranges::fields(&first, &recognised, &copied(assumed, &copies));
     let buckets = by_class(&first, &fields, &classes).map(|(class, numbers)| {
         let widths = numbers

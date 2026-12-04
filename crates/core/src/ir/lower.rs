@@ -530,13 +530,11 @@ fn declare<'a>(
             callees.push(Callee::Rotation(rotation));
             continue;
         }
-        if let Some(float) = facts.float(id) {
+        if let Some(float) = float_here(facts, routines, id) {
             callees.push(Callee::Float(float));
             continue;
         }
-        if let Some(count) = facts.bit_count(id)
-            && routines.counts().has(count.count)
-        {
+        if let Some(count) = count_here(facts, routines, id) {
             callees.push(Callee::Count(count, routines.word().unwrap_or(64)));
             continue;
         }
@@ -720,6 +718,38 @@ fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
     hosts.iter().map(Option::is_some).collect()
 }
 
+/// The IEEE 754 operation a call of `id` is answered by, where Barb
+/// recognized one and the machine computes it itself. Barb recognizes the
+/// standard's float routines whatever the target; a machine without float
+/// instructions walks the routine's body as it would any definition's.
+fn float_here(
+    facts: &barb::Facts,
+    routines: &Routines,
+    id: barb::FnId,
+) -> Option<barb::float::Float> {
+    facts.float(id).filter(|_| routines.floats())
+}
+
+/// The count of a word's bits a call of `id` is answered by, where Barb
+/// recognized one and the machine works it out itself; otherwise the
+/// definition's body is walked.
+fn count_here(facts: &barb::Facts, routines: &Routines, id: barb::FnId) -> Option<barb::BitCount> {
+    facts
+        .bit_count(id)
+        .filter(|count| routines.counts().has(count.count))
+}
+
+/// Whether a call of `id` is answered here without walking its body: an
+/// operation, a sequence question or a rotation the tier below writes as
+/// what it is, and a float or a count the machine works out itself.
+fn answered_here(facts: &barb::Facts, routines: &Routines, id: barb::FnId) -> bool {
+    facts.operation(id).is_some()
+        || facts.sequence_operation(id).is_some()
+        || facts.rotation(id).is_some()
+        || float_here(facts, routines, id).is_some()
+        || count_here(facts, routines, id).is_some()
+}
+
 /// Which definitions reached are loops lowering may write where they are
 /// called: neither the entry nor answered by the tier below.
 fn loops(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
@@ -730,7 +760,7 @@ fn loops(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
             demand.reached[id.index()]
                 && id != entry
                 && facts.operation(id).is_none()
-                && facts.float(id).is_none()
+                && float_here(facts, demand.routines, id).is_none()
                 && facts.sequence_operation(id).is_none()
                 && goes_round_or_leaves(program, id)
         })
@@ -1142,6 +1172,7 @@ impl Held {
 struct Demand<'a> {
     program: &'a barb::Program,
     facts: &'a barb::Facts,
+    routines: &'a Routines,
     reached: Vec<bool>,
     waiting: Vec<barb::FnId>,
     /// Parameters whose values survive into the machine calling convention.
@@ -1157,12 +1188,13 @@ impl<'a> Demand<'a> {
     fn discover(
         program: &'a barb::Program,
         facts: &'a barb::Facts,
-        routines: &Routines,
+        routines: &'a Routines,
         entry: barb::FnId,
     ) -> Result<Self, String> {
         let mut demand = Self {
             program,
             facts,
+            routines,
             reached: vec![false; program.functions().len()],
             waiting: vec![entry],
             takes: read_before_walking(program, facts, routines),
@@ -1175,7 +1207,7 @@ impl<'a> Demand<'a> {
             }
             let function = program.function(id);
             demand.type_(function.result)?;
-            if !facts.answered(id)
+            if !answered_here(facts, routines, id)
                 && let Some(body) = function.body()
             {
                 demand.body(body)?;
@@ -1212,7 +1244,7 @@ impl<'a> Demand<'a> {
             let mut changed = false;
             for id in self.program.function_ids() {
                 let at = id.index();
-                if !self.reached[at] || self.facts.answered(id) {
+                if !self.reached[at] || answered_here(self.facts, self.routines, id) {
                     continue;
                 }
                 let Some(body) = self.program.function(id).body() else {
@@ -1807,8 +1839,10 @@ fn read_before_walking(
         .function_ids()
         .zip(program.functions())
         .map(|(id, function)| {
-            let mut takes =
-                vec![function.body().is_none() || facts.answered(id); program.params(id).len()];
+            let mut takes = vec![
+                function.body().is_none() || answered_here(facts, routines, id);
+                program.params(id).len()
+            ];
             if let Some(first) = takes.first_mut()
                 && asks_with_authority(program, routines, function)
             {
@@ -1842,7 +1876,6 @@ fn asks_with_authority(
 /// routine it answers for answers, and what it hands the entry.
 fn assumed(program: &barb::Program, routines: &Routines) -> barb::Assumed {
     let mut assumed = barb::Assumed {
-        floats: routines.floats(),
         word: routines.word(),
         ..barb::Assumed::default()
     };
