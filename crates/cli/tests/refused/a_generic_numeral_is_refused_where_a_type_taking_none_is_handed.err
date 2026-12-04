@@ -1,0 +1,10 @@
+error: a numeral cannot be a `Money`
+  --> a_generic_numeral_is_refused_where_a_type_taking_none_is_handed.fn:17:35
+   |
+14 | bumped(amount) -> amount + 3
+   |                            - this numeral would be a `Money`
+...
+17 | main!(host) -> host.exit!(U8.wrap(bumped(Money(4)).cents()))
+   |                                   ^^^^^^
+   |
+   = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`

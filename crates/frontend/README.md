@@ -71,6 +71,16 @@ the rest of the frontend uses the symbols it resolves, never a spelling.
 A numeral's position decides its type. Where nothing does, it's a `Nat`, a
 negated one an `Int`, and a decimal an `F64`.
 
+A numeral is a `Nat`. At an `Int` or a word it is shorthand for the type's
+constructor from a natural, `from_nat`, which answers a `Result`: the
+numeral is the value it answers `Ok` with, and where it answers `Err` the
+numeral is refused. That one blessing is more than a rewrite, as the answer
+has to be known where the numeral is compiled: `from_nat` is lowered to
+Barb and asked there, by the evaluator Barb folds constants with
+(`narrow.rs`). It still says nothing of what `from_nat` means, which is
+whatever its code answers. Only these types take a numeral, whatever
+another type defines.
+
 ### Sugar to standard calls
 
 Sugar is desugared as soon as the frontend knows enough, which for most of
@@ -78,8 +88,8 @@ it means once types are known.
 
 | Syntax                  | Becomes                                | Stage |
 | ----------------------- | -------------------------------------- | ----- |
-| a numeral at a word     | what its `from_nat` answers, a value   | 4     |
-| any other numeral       | `Int.of_nat` or `of_decimal`; `neg`    | 3     |
+| a numeral off `Nat`     | what its `from_nat` answers; `neg`     | 4     |
+| a decimal               | its float's `of_decimal`; `neg`        | 3     |
 | `a + b`, `-`, `*`, …    | `a.add(b)`, `sub`, `mul`, `div`, `mod` | 3     |
 | `a & b`, `\|`, `^`      | `a.and(b)`, `or`, `xor`, off `Bool`    | 3     |
 | `a == b`, `a != b`      | `a.equals(b)`, then `Bool.not`         | 3     |
