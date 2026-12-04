@@ -225,3 +225,43 @@ fn several_values_answered_come_back_alike() {
         printed_alike(&package, count);
     }
 }
+
+/// Records turned back at both walls, so that each field is answered by a
+/// branch inside a branch: unchanged down most arms, where the answer is
+/// the field itself and nothing moves, and changed down the others. The
+/// fields are written back from the last to the first reached, `Y`
+/// stepping down, and the one counted from sixteen is a subtraction that
+/// cannot borrow.
+#[test]
+fn records_turned_at_both_walls_land_alike() {
+    let package = Package::new(
+        "loops-walls",
+        r#"step : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
+        step(thing) -> turned({x: thing.x + thing.dx, y: thing.y + thing.dy, *thing})
+
+        turned : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
+        turned(thing) if thing.x >= 240 | thing.x < 8 -> turned_y({dx: 0 - thing.dx, *thing})
+        turned(thing) -> turned_y(thing)
+
+        turned_y : {x: U8, y: U8, dx: U8, dy: U8} -> {x: U8, y: U8, dx: U8, dy: U8}
+        turned_y(thing) if thing.y >= 220 | thing.y < 8 -> {dy: 0 - thing.dy, *thing}
+        turned_y(thing) -> thing
+
+        frames(things, 0) -> things
+        frames(things, Succ(left)) -> frames(things.map(step), left)
+
+        made : (Nat, List({x: U8, y: U8, dx: U8, dy: U8})) -> List({x: U8, y: U8, dx: U8, dy: U8})
+        made(16, things) -> things
+        made(at, things) -> made(at + 1, things.append({x: U8.wrap(at * 13 + 20), y: U8.wrap(at * 11 + 20), dx: U8.wrap(at % 3 + 1), dy: U8.wrap(at % 2 + 1)}))
+
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or("0")).ok_or(0)
+          things = frames(made(0, []), n)
+          printed = host.println!("${things.fold(0, |sum, thing| sum * 3 + thing.x + thing.y * 5 + thing.dx * 7 + thing.dy * 11)}")
+          host.exit!(0)
+        )"#,
+    );
+    for frames in ["0", "1", "40", "101", "250"] {
+        printed_alike(&package, frames);
+    }
+}
