@@ -1,11 +1,22 @@
-//! Faun's syntax: source text read into a tree.
+//! Faun's syntax: source text read into a tree of what is written.
 //!
 //! [`lex`] splits a source into tokens, and [`parse`] reads them into a
 //! [`Module`]: its items, and a [`Tree`](ast::Tree) holding every
 //! expression and pattern they are written with. Names and literals are
 //! byte ranges into the source; nothing is resolved or typed here.
 //!
-//! [`literal`] decodes what a literal's text says, where a reader asks.
+//! The tree is the source as written, for a formatter or a linter to read
+//! as much as for the compiler: a block holds its lines in order, leaving
+//! lines among them; parentheses and sections are nodes of their own; a
+//! type's examples stay in its method block; and every node has the span
+//! it is written at. Comments are space, and stand in the gaps between
+//! tokens, where [`lex::comments`] finds them. Nothing is desugared: the
+//! frontend does that as it resolves names.
+//!
+//! [`parse_lenient`] reads a source however much of it reads, each line
+//! that does not an error item, for tools that read a file as it is being
+//! written. [`visit`] walks what a module holds, and [`literal`] decodes
+//! what a literal's text says, where a reader asks.
 
 pub mod ast;
 mod error;
@@ -13,6 +24,10 @@ mod grammar;
 pub mod lex;
 mod lines;
 pub mod literal;
+pub mod visit;
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod ebnf;
