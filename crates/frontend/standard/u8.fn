@@ -220,7 +220,7 @@ U8 : Nat.(
   # checked narrowing. A numeral is what this answers for the number
   # written, worked out where it is compiled.
   from_nat : Nat -> Result(U8, [TooBig])
-  from_nat(n) if n < 0x100 -> Ok(U8(n))
+  from_nat(n) if n <= 0xff -> Ok(U8(n))
   from_nat(_) -> Err(TooBig)
   expect U8.from_nat(255) == Ok(255)
   expect U8.from_nat(256) == Err(TooBig)
