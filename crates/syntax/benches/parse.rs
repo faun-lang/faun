@@ -27,9 +27,12 @@ fn main() {
     benchmark("ctors", &constructors, LINES);
     // A table written out as data: the bundled time zone database, a module
     // of records and lists, as a large generated source is.
-    let tzdb = std::fs::read_to_string("examples/libraries/datetime/src/tzdb.fn")
-        .expect("the bundled time zone database is readable from the crate");
-    let items = faun_frontend::parse(&tzdb)
+    let tzdb = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../frontend/examples/libraries/datetime/src/tzdb.fn"
+    ))
+    .expect("the bundled time zone database is readable from the crate");
+    let items = faun_syntax::parse(&tzdb)
         .expect("the bundled time zone database parses")
         .items
         .len();
@@ -38,18 +41,18 @@ fn main() {
 
 /// Time lexing and parsing `source`, which holds `items` items.
 fn benchmark(name: &str, source: &str, items: usize) {
-    let tokens = faun_frontend::lex::lex(black_box(source)).expect("benchmark source lexes");
+    let tokens = faun_syntax::lex::lex(black_box(source)).expect("benchmark source lexes");
     black_box(tokens);
-    let module = faun_frontend::parse(black_box(source)).expect("benchmark source parses");
+    let module = faun_syntax::parse(black_box(source)).expect("benchmark source parses");
     assert_eq!(module.items.len(), items);
     black_box(module);
 
     let lex = best_of(|| {
-        let tokens = faun_frontend::lex::lex(black_box(source)).expect("benchmark source lexes");
+        let tokens = faun_syntax::lex::lex(black_box(source)).expect("benchmark source lexes");
         black_box(tokens);
     });
     let parse = best_of(|| {
-        let module = faun_frontend::parse(black_box(source)).expect("benchmark source parses");
+        let module = faun_syntax::parse(black_box(source)).expect("benchmark source parses");
         black_box(module);
     });
 
