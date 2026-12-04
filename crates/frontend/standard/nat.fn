@@ -10,11 +10,11 @@ Nat : [Zero, Succ(Nat)].(
   zero = 0
   expect Nat.zero == 0
 
-  # A numeral of a generic type is built through its type's `of_nat`, and a
-  # natural is already one.
-  of_nat : Nat -> Nat
-  of_nat(n) -> n
-  expect Nat.of_nat(3) == 3
+  # A numeral of a generic type is what its type's `from_nat` answers for
+  # the number written, and a natural is already one, whichever it is.
+  from_nat : Nat -> Result(Nat, [])
+  from_nat(n) -> Ok(n)
+  expect Nat.from_nat(3).ok_or(0) == 3
 
   # The natural itself, for operations generic over a natural projection.
   to_nat : Nat -> Nat

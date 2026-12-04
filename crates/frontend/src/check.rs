@@ -161,6 +161,8 @@ struct Facts {
     readings: HashMap<h::SiteId, Reading>,
     bound_sites: HashMap<h::SiteId, (Ty, Symbol)>,
     deferred_numerals: SiteMap<crate::typed::Numeral>,
+    /// Each numeral whose type's `from_nat` is yet to be asked for it.
+    narrowed: Vec<crate::typed::Written>,
     /// Each `to_str` showing a failed expectation's side whose type, or a
     /// part of it, has none: the name of the type that has none.
     unshown: HashMap<h::SiteId, String>,

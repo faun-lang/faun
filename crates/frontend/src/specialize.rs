@@ -17,6 +17,7 @@
 
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use num_bigint::BigUint;
 
@@ -26,6 +27,7 @@ use crate::check::{InferredBound, InferredScheme, Ty, TypeVariable, View};
 use crate::context::Context;
 use crate::diagnostic::{Advised, Diagnostic, Refusal};
 use crate::hir as h;
+use crate::narrow::{Narrowed, Narrowings};
 use crate::typed as t;
 use crate::{ModuleId, Symbol, Symbols};
 
@@ -498,6 +500,18 @@ pub(crate) fn monomorphize_from_entry(
     specializer.run(Some(entry), Vec::new())
 }
 
+/// Specialize what `key` reaches, and nothing else: one definition, to be
+/// asked what it answers where a numeral is compiled, within the
+/// compilation `narrowings` holds the answers of.
+pub(crate) fn monomorphize_definition<'a>(
+    program: &'a t::Program,
+    cx: &'a Context,
+    key: FunctionKey,
+    narrowings: Rc<Narrowings<'a>>,
+) -> Result<Program, Refusal> {
+    Specializer::within(program, cx, narrowings).run(Some(key), Vec::new())
+}
+
 /// Specialize a package: what its `main!` reaches, when it has one, then
 /// every definition of the package that can stand on its own, so that all
 /// the code it writes is checked whether or not anything calls it.
@@ -514,7 +528,15 @@ pub(crate) fn monomorphize_package(
     main: Option<&crate::host::Main>,
 ) -> Result<Program, Diagnostic> {
     let specialized = || {
-        let specializer = Specializer::new(program, cx);
+        let mut specializer = Specializer::new(program, cx);
+        // What the package writes is judged whether or not anything
+        // reaches it, a numeral as much as a definition.
+        for written in &program.narrowed {
+            if cx.package.contains(&written.module) {
+                let ty = Type::named(written.ty, Vec::new());
+                specializer.literal(written.module, written.span, &written.numeral, ty)?;
+            }
+        }
         let entry = main
             .map(|main| specializer.entry_key(main.symbol, Some(cx.host().host)))
             .transpose()?;
@@ -610,6 +632,8 @@ struct Specializer<'a> {
     /// The next local a test's literal is held in, numbered apart from
     /// every clause's own.
     test_locals: u32,
+    /// What each `from_nat` a numeral asked has answered.
+    narrowings: Rc<Narrowings<'a>>,
 }
 
 impl<'a> Specializer<'a> {
@@ -617,6 +641,11 @@ impl<'a> Specializer<'a> {
         // A concrete row's tags are in the order of their names, which are
         // this compilation's: what an earlier one worked out is not.
         CONCRETE.with(|made| made.borrow_mut().clear());
+        Self::within(program, cx, Rc::new(Narrowings::new(program, cx)))
+    }
+
+    /// A specializer within the compilation `narrowings` belongs to.
+    fn within(program: &'a t::Program, cx: &'a Context, narrowings: Rc<Narrowings<'a>>) -> Self {
         let constructors = program
             .data
             .values()
@@ -653,6 +682,7 @@ impl<'a> Specializer<'a> {
             made_at: HashMap::default(),
             current: None,
             test_locals: 1 << 30,
+            narrowings,
         }
     }
 
@@ -1715,6 +1745,15 @@ impl<'a> Specializer<'a> {
         expected: Type,
     ) -> Result<Expr, Refusal> {
         let kind = match literal {
+            LiteralExpr::Narrowed {
+                from_nat,
+                written,
+                character,
+            } => {
+                let value =
+                    self.narrowed(module, span, (*from_nat, written, *character), expected)?;
+                return self.literal(module, span, &value, expected);
+            }
             LiteralExpr::Natural(magnitude) => ExprKind::Natural(magnitude.clone()),
             LiteralExpr::Bytes(bytes) => ExprKind::Bytes(bytes.clone()),
             LiteralExpr::Construct(constructor, fields) => {
@@ -1763,6 +1802,67 @@ impl<'a> Specializer<'a> {
             ty: expected,
             kind,
         })
+    }
+
+    /// The literal building what `from_nat` answers `Ok` with for the
+    /// number `written` at `expected`, refused where it answers `Err`.
+    fn narrowed(
+        &self,
+        module: ModuleId,
+        span: crate::ast::Span,
+        (from_nat, written, character): (Symbol, &BigUint, bool),
+        expected: Type,
+    ) -> Result<LiteralExpr, Refusal> {
+        let name = match expected.kind() {
+            TypeKind::Named(name, _) => self.symbols.spelling(*name).to_string(),
+            _ => "its type".to_owned(),
+        };
+        let scheme = self
+            .definitions
+            .get(&from_nat)
+            .map(|function| &function.scheme)
+            .ok_or_else(|| error("`from_nat` has no inferred scheme"))?;
+        let ok = match scheme.ty.view() {
+            View::Function([_], answer) => match answer.view() {
+                View::Named(result, [ok, _]) if result == self.prelude.result => Some(*ok),
+                _ => None,
+            },
+            _ => None,
+        }
+        .ok_or_else(|| {
+            located(
+                module,
+                span,
+                &format!("a numeral asks `{name}.from_nat`, which is to take a `Nat` and answer a `Result`"),
+            )
+        })?;
+        let mut substitution = HashMap::default();
+        match_type(&ok, expected, &mut substitution)?;
+        let key = FunctionKey {
+            name: from_nat,
+            signature: substitute_type(&scheme.ty, &substitution, self.symbols)?
+                .into_signature()?,
+            instance: Instance::Written,
+        };
+        let asked = format!("{name}.from_nat");
+        match self
+            .narrowings
+            .narrowed(&key, &asked, written)
+            .map_err(|refusal| match refusal.at {
+                Some(_) => refusal,
+                None => refusal.placed(module, span),
+            })? {
+            Narrowed::Value(value) => Ok(value),
+            Narrowed::Refused(answered) => {
+                let failure = crate::blessed::LiteralElaborationError::TooLarge {
+                    written: written.clone(),
+                    character,
+                    name,
+                    answered,
+                };
+                Err(failure.advise(located(module, span, &failure.to_string())))
+            }
+        }
     }
 
     fn constructor_fields(&self, constructor: Symbol, result: Type) -> Result<Vec<Type>, Refusal> {
