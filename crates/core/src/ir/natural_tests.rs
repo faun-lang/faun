@@ -2,7 +2,7 @@ use num_bigint::BigUint;
 
 use super::evaluate::{self, Evaluation, Host, HostResult, Memory};
 use super::natural::{self, Config, Helper, Library, Needs};
-use super::{Binary, Builder, Class, DataId, FunctionId, Program, Relation};
+use super::{Binary, Builder, Class, DataId, FunctionId, Program, Relation, ValueId};
 
 const WORD: Class = Class::Word;
 const ADDRESS: Class = Class::Address;
@@ -143,12 +143,7 @@ fn data_address(p: &Program, datum: DataId) -> BigUint {
     BigUint::from(u64::from(p.datum(datum).start) + evaluate::DATA_BASE + 1)
 }
 
-fn observe_and_release(
-    b: &mut Builder<'_>,
-    lib: &Library,
-    observer: FunctionId,
-    value: super::ValueId,
-) {
+fn observe_and_release(b: &mut Builder<'_>, lib: &Library, observer: FunctionId, value: ValueId) {
     b.call(observer, &[value]);
     lib.release_value(b, value);
 }
@@ -662,18 +657,18 @@ fn repeat(b: &mut Builder<'_>, times: u64, body: impl FnOnce(&mut Builder<'_>)) 
     });
 }
 
-fn promote(b: &mut Builder<'_>, lib: &Library, value: u64) -> super::ValueId {
+fn promote(b: &mut Builder<'_>, lib: &Library, value: u64) -> ValueId {
     let value = b.constant(WORD, value);
     b.call_one(lib.require(Helper::FromWord), &[value])
 }
 
 /// A natural held as an object: `value` past where immediates stop.
-fn object(b: &mut Builder<'_>, lib: &Library, value: u64) -> super::ValueId {
+fn object(b: &mut Builder<'_>, lib: &Library, value: u64) -> ValueId {
     promote(b, lib, lib.half + value)
 }
 
 /// Where the object a natural's handle names lies: one before it.
-fn address(b: &mut Builder<'_>, handle: super::ValueId) -> super::ValueId {
+fn address(b: &mut Builder<'_>, handle: ValueId) -> ValueId {
     let held = b.convert(WORD, handle);
     let one = b.constant(WORD, 1);
     let at = b.binary(Binary::Sub, held, one);
@@ -685,7 +680,7 @@ fn past_half(bits: u16, value: u64) -> BigUint {
     BigUint::from(natural::half(bits) + value)
 }
 
-fn sentinel_pair(b: &mut Builder<'_>, first: DataId, last: DataId) -> super::ValueId {
+fn sentinel_pair(b: &mut Builder<'_>, first: DataId, last: DataId) -> ValueId {
     let first = b.address_of(first);
     let last = b.address_of(last);
     let first = b.load(super::Width::Byte, first, super::Offset::Bytes(0));
@@ -864,6 +859,99 @@ fn listed_blocks_are_reused_and_joined_before_the_heap_grows() {
         assert!(
             taken < 2048,
             "{taken} bytes: a second arena for {bits} bits"
+        );
+    }
+}
+
+/// Whether the `length` bytes from `left` and those from `right` share
+/// none.
+fn apart(
+    b: &mut Builder<'_>,
+    (left, left_bytes): (ValueId, u64),
+    (right, right_bytes): (ValueId, u64),
+) -> ValueId {
+    let (left, right) = (b.convert(WORD, left), b.convert(WORD, right));
+    let ends = |b: &mut Builder<'_>, at: ValueId, bytes: u64| {
+        let bytes = b.constant(WORD, bytes);
+        let end = b.binary(Binary::Add, at, bytes);
+        let one = b.constant(WORD, 1);
+        (end, b.binary(Binary::Add, at, one))
+    };
+    let (left_end, left_next) = ends(b, left, left_bytes);
+    let (right_end, right_next) = ends(b, right, right_bytes);
+    let before = b.compare(Relation::Less, right_end, left_next);
+    let after = b.compare(Relation::Less, left_end, right_next);
+    b.binary(Binary::Or, before, after)
+}
+
+/// Ask for the blocks [`a_search_after_the_lists_are_given_back_begins_at_a_block`]
+/// asks for, `word` bytes a word, and answer whether the last two share no
+/// memory.
+fn joined_and_over(
+    b: &mut Builder<'_>,
+    (lib, allocate): (&Library, FunctionId),
+    word: u64,
+) -> ValueId {
+    // Two blocks too large for a list, three small enough, and the rest of
+    // the arena's blocks, after its header of two words.
+    let (big, small) = (53, 23);
+    let rest = 4096 / word - 2 - 2 * big - 3 * small;
+    // Too large for the two joined, and not for the second and the listed
+    // three, which the search may join only once the lists are given back.
+    let (wanted, over) = (2 * big + 8, 2 * big - 6);
+    // A block of `words` words, header and all.
+    let ask = |b: &mut Builder<'_>, words: u64| {
+        let bytes = b.constant(WORD, words * word - (4 * word - 1));
+        b.call_one(allocate, &[bytes])
+    };
+    let first = ask(b, big);
+    let second = ask(b, big);
+    let listed: Vec<_> = (0..3).map(|_| ask(b, small)).collect();
+    ask(b, rest);
+    // The search now begins at the second.
+    b.call(lib.release, &[first]);
+    let first = ask(b, big);
+    for block in [first, second].into_iter().chain(listed) {
+        b.call(lib.release, &[block]);
+    }
+    let joined = ask(b, wanted);
+    // What lies in it is not a header that says it is free.
+    let one = b.constant(WORD, 1);
+    for at in 3..wanted {
+        let at = i32::try_from(at).expect("a few words");
+        b.store(super::Width::Word, joined, super::Offset::Words(at), one);
+    }
+    let other = ask(b, over);
+    apart(b, (joined, wanted * word), (other, over * word))
+}
+
+/// A search that finds no room goes round every arena, joining free blocks
+/// as it goes, and may join the block it began at into the one before it.
+/// Looking again once the size lists are given back, it begins at the
+/// first block, not inside that joined one: a block met there would be
+/// handed out while the joined one, which still counts it, is handed out
+/// again over it.
+#[test]
+fn a_search_after_the_lists_are_given_back_begins_at_a_block() {
+    for bits in [32, 64] {
+        let conf = Config {
+            heap_bytes: 4096,
+            grows: true,
+            size_classes: true,
+            ..config(bits)
+        };
+        let (mut p, lib, _) = program(conf, Needs::from([Helper::Allocate]));
+        let allocate = lib.require(Helper::Allocate);
+        let check = p.declare("check", &[], &[WORD]);
+        p.define(check, |b, _| {
+            let apart = joined_and_over(b, (&lib, allocate), u64::from(bits / 8));
+            b.ret(&[apart]);
+        });
+        let (evaluation, _) = run(&p, check, &[], bits);
+        assert_eq!(
+            evaluation.returned().unwrap(),
+            [BigUint::from(1u8)],
+            "{bits}"
         );
     }
 }
