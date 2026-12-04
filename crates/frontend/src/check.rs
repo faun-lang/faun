@@ -24,7 +24,7 @@
 //! is refused, as it would owe another each time. An unsigned component's
 //! methods still open on a variable it generalizes become its bounds, as do
 //! its field reads off one, met by a record or a declared type having the
-//! field, and its numerals of a generic type, through `of_nat`.
+//! field, and its numerals of a generic type, through `from_nat`.
 //! Specialization calls each concrete type's own member, or reads its field.
 //!
 //! [`type_check`] runs the parts in order, each in a module of its own:
@@ -356,7 +356,7 @@ struct Bound {
     member: Symbol,
     ty: Ty,
     /// Whether the member is reached through the type, `a.zero` or
-    /// `a.of_nat(n)`, rather than as a method of a value of it, which is
+    /// `a.from_nat(n)`, rather than as a method of a value of it, which is
     /// its type's first parameter.
     associated: bool,
     /// Whether the member is named on a value with no call, `x.name`: a

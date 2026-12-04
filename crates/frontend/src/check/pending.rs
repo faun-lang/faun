@@ -364,7 +364,7 @@ impl Checker<'_> {
         // negative one first since only `Int` holds it, and what that
         // settles may type the rest: in `-2 < 1` the `1` is compared with an
         // `Int`, so it is one. A numeral a definition used here carries in
-        // is owed as its type's `of_nat`, `of_decimal` or `neg`, and takes
+        // is owed as its type's `from_nat`, `of_decimal` or `neg`, and takes
         // its default as a written one does: `t = 200` used where nothing
         // types it is a `Nat`. One whose type only a generic receiver's
         // member reaches is as generic as the receiver, as the bound on it
