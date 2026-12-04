@@ -1,0 +1,23 @@
+// Sixteen boxes, and which of them a point moving past them touches, for many frames.
+struct Box
+    U x
+    U y
+
+vars
+    Box[16] boxes
+
+mode main()
+    U seed = {$4016}() & 1
+    for U at = 0; at < 16; at += 1
+        boxes[at].x = U(at * 13) + 20
+        boxes[at].y = U(at * 11) + 20
+    U hits = 0
+    for U left = 100 + seed; left != 0; left -= 1
+        U px = U(left * 3)
+        U py = U(left * 2)
+        for U at = 0; at < 16; at += 1
+            if px + 8 > boxes[at].x && px < boxes[at].x + 16 && py + 8 > boxes[at].y && py < boxes[at].y + 16
+                hits += 1
+    {$4444}(hits)
+    while true
+        nmi
