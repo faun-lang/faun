@@ -50,6 +50,29 @@ const RUNNING: &[(&str, &str, u32)] = &[
         6,
     ),
     (
+        "a bound on a constructor that can refuse is met by every type with one, refusing with its own",
+        "Level : Nat.(
+           from_nat : Nat -> Result(Level, [TooHigh])
+           from_nat(n) if n <= 9 -> Ok(Level(n))
+           from_nat(_) -> Err(TooHigh)
+         
+           rung : Level -> Nat
+           rung(Level(n)) -> n
+         )
+         
+         made : (Nat, a) -> a where a.from_nat : Nat -> Result(a, e)
+         made(n, otherwise) -> a.from_nat(n).ok_or(otherwise)
+         
+         main! : Host -> []
+         main!(host) -> (
+           level = made(7, Level(1)).rung() + made(12, Level(1)).rung()
+           byte = made(200, U8.wrap(1)).to_nat() + made(300, U8.wrap(1)).to_nat()
+           integer = made(20, -1).abs()
+           host.exit!(U8.wrap(level + byte + integer + made(3, 0)))
+         )",
+        232,
+    ),
+    (
         "a record holding itself through another record is held whole there",
         "import std.host {Host, File}
          

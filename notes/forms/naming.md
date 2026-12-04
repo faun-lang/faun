@@ -36,9 +36,9 @@ expect U8.wrap(300).to_nat() == 44
   than wrapping or rounding.
 - Use `of_` for exact value conversions such as `Int.of_nat`. Some
   existing `of_` operations lose information: the word types' `of_nat`
-  wraps and is still their numeral constructor. Some float conversions,
-  such as `F64.of_nat` and `F64.of_int`, round. For new modular conversions
-  prefer the explicit `wrap`.
+  wraps, and some float conversions, such as `F64.of_nat` and
+  `F64.of_int`, round. For new modular conversions prefer the explicit
+  `wrap`.
 - The word types' `wrap` accepts a source with `to_nat : a -> Nat`.
   Document `to_nat` as an exact natural value, never a clamp, a rounded
   approximation or an absolute value. `Nat.to_nat` is the identity;
@@ -48,6 +48,47 @@ expect U8.wrap(300).to_nat() == 44
   negative values have no exact natural projection.
 - `to_str` is also how a value prints itself: `"${value}"` calls it, and
   `Printable(a)` asks for it.
+
+### A conversion is an interface
+
+A generic function asks for a conversion by name, in a `where` clause, and
+takes every type that has one. So a conversion's name is an interface a
+type opts into, and offering one makes the type usable in more places:
+
+```ruby
+Level : Nat.(
+  from_nat : Nat -> Result(Level, [TooHigh])
+  from_nat(n) if n <= 9 -> Ok(Level(n))
+  from_nat(_) -> Err(TooHigh)
+
+  rung : Level -> Nat
+  rung(Level(n)) -> n
+)
+
+# `n` as whatever `otherwise` is, or `otherwise` where its type refuses.
+made : (Nat, a) -> a where a.from_nat : Nat -> Result(a, e)
+made(n, otherwise) -> a.from_nat(n).ok_or(otherwise)
+
+expect made(7, Level(1)).rung() == 7
+expect made(12, Level(1)).rung() == 1
+expect made(300, U8.wrap(1)) == 1
+expect made(20, -1) == 20
+```
+
+- Offer the checked `from_x` beside an `of_x` that cannot fail. The two
+  are redundant for a caller who knows the type and writes `Int.of_nat(n)`,
+  and that is fine: `from_x` is what generic code can ask of every type,
+  narrow or not. `Nat`, `Int` and the words all have a `from_nat`.
+- Where the conversion cannot fail, answer an empty error, `Result(T, [])`:
+  the signature then says it never refuses, as `Int.from_nat`'s does.
+- Let each type refuse with its own error. A bound leaves it a variable,
+  `Result(a, e)`, so a caller that names the type sees the type's reasons
+  and generic code handles any.
+- `from_nat` is also what a numeral asks. A numeral where an `Int` or a
+  word is wanted is the value that type's `from_nat` answers, worked out
+  where it is compiled ([numbers](../values/numbers.md)). Only the
+  prelude's integers take a numeral: a `from_nat` on a library's type
+  makes it one more type `made` takes, and does not make `3` a `Level`.
 
 There is no `as_` and no `into_`. Rust tells a borrowed view, `as_`, from
 a copy, `to_`, and from a conversion that takes ownership, `into_`; Faun's
