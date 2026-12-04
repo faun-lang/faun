@@ -241,6 +241,9 @@ pub(crate) struct MachineState {
     acc: Register,
     x: Register,
     flags: Flags,
+    /// What `Y` holds, where whoever loaded it said: something of theirs
+    /// to name it by, and how far past it `Y` has stepped since.
+    y: Option<(u32, u8)>,
 }
 
 impl MachineState {
@@ -254,6 +257,7 @@ impl MachineState {
             overflow: None,
             from: None,
         },
+        y: None,
     };
 
     pub(crate) fn join(self, other: Self) -> Self {
@@ -261,6 +265,7 @@ impl MachineState {
             acc: self.acc.join(other.acc),
             x: self.x.join(other.x),
             flags: self.flags.join(other.flags),
+            y: self.y.filter(|_| self.y == other.y),
         }
     }
 
@@ -653,10 +658,12 @@ impl Assembler {
             }
             M::Ldy => MachineState {
                 flags: before.flags.with_nz(self.number(operand)),
+                y: None,
                 ..before
             },
             M::Iny => MachineState {
                 flags: before.flags.with_nz(None),
+                y: before.y.map(|(named, past)| (named, past.wrapping_add(1))),
                 ..before
             },
             // What the stack pointer is, nothing here follows.
@@ -699,6 +706,7 @@ impl Assembler {
                 acc: overwritten(before.acc, operand),
                 x: overwritten(before.x, operand),
                 flags: before.flags.with_nz(None),
+                y: before.y,
             },
             // Calls may answer with anything. The jumps themselves preserve
             // state, but no emitted instruction follows them by fallthrough.
@@ -855,6 +863,7 @@ impl Assembler {
                 carry: result.map(|(_, carry)| carry),
                 ..before.flags.with_nz(number)
             },
+            y: before.y,
         }
     }
 
@@ -1163,6 +1172,19 @@ impl Assembler {
 
     pub(crate) fn ldy_imm(&mut self, value: u8) {
         self.op(Mnemonic::Ldy, Operand::Imm(value));
+    }
+
+    /// How far past what `named` names `Y` is, where it was last said to
+    /// hold that and nothing has loaded it since.
+    pub(crate) fn y_past(&self, named: u32) -> Option<u8> {
+        self.state
+            .y
+            .and_then(|(held, past)| (held == named).then_some(past))
+    }
+
+    /// Say that `Y` now holds what `named` names and `past` more.
+    pub(crate) const fn y_holds(&mut self, named: u32, past: u8) {
+        self.state.y = Some((named, past));
     }
 
     /// `y = [at]`: an index kept in a byte, for reaching through a pointer
