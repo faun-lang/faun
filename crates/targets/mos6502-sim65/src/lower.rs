@@ -291,6 +291,10 @@ enum Source {
     Slot(u16),
 }
 
+/// Where a branch answering by jumping goes: for nought, and for anything
+/// else.
+type Aim = (super::asm::Label, super::asm::Label);
+
 /// Where an instruction can read a value without copying it anywhere first.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operand {
@@ -913,7 +917,19 @@ struct Lowering<'a> {
         super::asm::Label,
     )>,
     /// An absent label means the arm falls into its continuation.
-    ifs: Vec<(Vec<ValueId>, Option<super::asm::Label>)>,
+    /// Each branch being written: what it answers into, where an arm
+    /// goes once it has, and, for one answering by jumping, where to for
+    /// nought and where to for anything else: see [`Self::aim`].
+    ifs: Vec<(Vec<ValueId>, Option<super::asm::Label>, Option<Aim>)>,
+    /// Where the branch about to be written is to answer by jumping, and
+    /// what the branch after it asks and where its arms then begin, where
+    /// it is that branch that reads the answer.
+    aimed: Option<(Option<(ValueId, Aim)>, Aim)>,
+    /// The answer of the branch last written, as where it jumped.
+    threaded: Option<(ValueId, Aim)>,
+    /// The value an arm's last branch answered by jumping, which the
+    /// arm's own answer is.
+    answered: Option<ValueId>,
     /// Path-local upper bounds established by enclosing comparisons.
     bounds: Vec<(ValueId, u64)>,
     /// For each function in a call cycle, how much of the hardware stack it
@@ -996,6 +1012,9 @@ impl<'a> Lowering<'a> {
             starts: Vec::new(),
             loops: Vec::new(),
             ifs: Vec::new(),
+            aimed: None,
+            threaded: None,
+            answered: None,
             bounds: Vec::new(),
             reserves: Vec::new(),
             overflow: None,
@@ -3178,14 +3197,91 @@ impl Lowering<'_> {
             .last()
             .map(|frame| frame.0.clone())
             .unwrap_or_default();
-        for index in self.order(region, &params) {
+        let order = self.order(region, &params);
+        for (at, &index) in order.iter().enumerate() {
             let (op, results) = steps[index];
+            let after = order[at + 1..].iter().map(|&later| steps[later]);
+            let answered = self.aim(region, (op, results), after);
             self.instruction(op, results);
+            self.answered = answered.or(self.answered);
             self.finished(region, op, results);
         }
         if let Some(terminator) = program.region(region).terminator {
             self.terminator(terminator);
         }
+    }
+
+    /// Have a branch answer by jumping where what it answers is only asked
+    /// whether it is nought, by the branch written next or by the arm it
+    /// ends answering so itself. The value it answers, in the second case.
+    ///
+    /// `a | b` is a branch on `a` answering one, or else whatever a branch
+    /// on `b` answers, and the `if` reading that is a third branch: a one
+    /// or a nought worked out, kept and tested, nineteen cycles where the
+    /// two comparisons and their branches are eight. An arm that answers a
+    /// number known before the program runs jumps to where the reader
+    /// would have gone for it, and the reader's arms begin there.
+    fn aim<'o>(
+        &mut self,
+        region: RegionId,
+        (op, results): (&Op, &[ValueId]),
+        after: impl Iterator<Item = (&'o Op, &'o [ValueId])>,
+    ) -> Option<ValueId> {
+        let (Op::If { .. }, &[answer]) = (op, results) else {
+            return None;
+        };
+        if !self.once[answer.index()] {
+            return None;
+        }
+        let nought = |value: ValueId| matches!(self.source[value.index()], Source::Const(0));
+        // What is written next: a number known before the program runs is
+        // nothing written.
+        let mut after =
+            after.filter(|(op, _)| !matches!(op, Op::Constant { .. } | Op::AddressOf(_)));
+        match after.next() {
+            Some((&Op::If { condition, .. }, _)) if condition == answer => {
+                let aim = (self.asm.label(), self.asm.label());
+                self.aimed = Some((Some((answer, aim)), aim));
+                None
+            }
+            // Asked whether it is nought, which is the same question the
+            // other way up.
+            Some((
+                &Op::Compare {
+                    relation: Relation::Equal,
+                    left,
+                    right,
+                },
+                &[asked],
+            )) if (left == answer && nought(right)) || (right == answer && nought(left)) => {
+                let read_next = matches!(after.next(),
+                    Some((&Op::If { condition, .. }, _)) if condition == asked);
+                if read_next && self.fused.contains(&asked.index()) {
+                    let aim = (self.asm.label(), self.asm.label());
+                    self.aimed = Some((Some((asked, (aim.1, aim.0))), aim));
+                }
+                None
+            }
+            None => self.aim_through(region, answer),
+            Some(_) => None,
+        }
+    }
+
+    /// [`Self::aim`] for a branch its arm ends by answering with, where
+    /// the arm's own branch answers by jumping: this one goes where that
+    /// does. The value it answers, where it does.
+    fn aim_through(&mut self, region: RegionId, answer: ValueId) -> Option<ValueId> {
+        let program = self.program;
+        let yields = program.region(region).terminator.is_some_and(|exit| {
+            exit.exit == Exit::Yield && program.values(exit.values) == [answer]
+        });
+        let &(_, _, Some(aim)) = self.ifs.last()? else {
+            return None;
+        };
+        yields.then(|| {
+            self.aimed = Some((None, aim));
+            answer
+        })
     }
 
     /// Tell the assembler which places the instruction just written was
@@ -3403,12 +3499,41 @@ impl Lowering<'_> {
         else_region: RegionId,
         results: &[ValueId],
     ) {
+        let aimed = self.aimed.take();
+        let into = aimed.map(|(_, aim)| aim);
+        self.arms(condition, [then_region, else_region], results, into);
+        if let Some((Some(threaded), _)) = aimed {
+            self.threaded = Some(threaded);
+        }
+    }
+
+    /// A branch's two arms, answering into `results` or, given `into`, by
+    /// jumping there: see [`Self::aim`].
+    fn arms(
+        &mut self,
+        condition: ValueId,
+        [then_region, else_region]: [RegionId; 2],
+        results: &[ValueId],
+        into: Option<Aim>,
+    ) {
         let comparison = self
             .pending
             .take_if(|(value, ..)| *value == condition)
             .map(|(_, relation, left, right)| (relation, left, right));
         let bound = self.comparison_bound(comparison);
-        let (then_yields, else_yields) = (self.yields(then_region), self.yields(else_region));
+        // An arm answering by jumping never runs into what follows.
+        let falls = |yields: bool| yields && into.is_none();
+        let (then_yields, else_yields) = (
+            falls(self.yields(then_region)),
+            falls(self.yields(else_region)),
+        );
+        if let Some((_, aim)) = self.threaded.take_if(|(value, _)| *value == condition) {
+            // A comparison that was waiting for this branch is never
+            // written, and reads nothing.
+            self.dying.clear();
+            self.entered(aim, [then_region, else_region], results, into);
+            return;
+        }
 
         // Put an arm that cannot reach the continuation before the one that
         // can. The yielding arm then runs straight into the instructions
@@ -3417,9 +3542,11 @@ impl Lowering<'_> {
         if then_yields && !else_yields {
             let continuing = self.asm.label();
             self.branch_if_true(condition, comparison, continuing);
+            self.ifs.push((results.to_vec(), None, into));
             self.region(else_region);
+            self.ifs.pop();
             self.asm.bind(continuing);
-            self.ifs.push((results.to_vec(), None));
+            self.ifs.push((results.to_vec(), None, into));
             self.region_below(then_region, bound);
             self.ifs.pop();
             return;
@@ -3431,13 +3558,46 @@ impl Lowering<'_> {
         // continuation has something to jump over. The else arm, written
         // last, runs straight into it.
         let over = then_yields && else_yields;
-        self.ifs.push((results.to_vec(), over.then_some(end)));
+        self.ifs.push((results.to_vec(), over.then_some(end), into));
         self.region_below(then_region, bound);
         self.ifs.pop();
         self.asm.bind(otherwise);
-        self.ifs.push((results.to_vec(), None));
+        self.ifs.push((results.to_vec(), None, into));
         self.region(else_region);
         self.ifs.pop();
+        self.asm.bind(end);
+    }
+
+    /// The arms of a branch on what the branch before it answered by
+    /// jumping: each begins where that one jumped for it, and nothing is
+    /// asked. The arm the last jump written goes to comes first, so that
+    /// jump is to the next instruction and is not written; but an arm
+    /// reaching what follows comes after one that does not, and runs into
+    /// it.
+    fn entered(
+        &mut self,
+        (nought, not): Aim,
+        [then_region, else_region]: [RegionId; 2],
+        results: &[ValueId],
+        into: Option<Aim>,
+    ) {
+        let falls = |state: &Self, region: RegionId| into.is_none() && state.yields(region);
+        let mut order = [(not, then_region), (nought, else_region)];
+        if self.asm.jumps_to() == Some(nought) {
+            order.swap(0, 1);
+        }
+        if falls(self, order[0].1) && !falls(self, order[1].1) {
+            order.swap(0, 1);
+        }
+        let end = self.asm.label();
+        let over = falls(self, order[0].1) && falls(self, order[1].1);
+        for (at, (label, region)) in order.into_iter().enumerate() {
+            self.asm.bind(label);
+            self.ifs
+                .push((results.to_vec(), (at == 0 && over).then_some(end), into));
+            self.region(region);
+            self.ifs.pop();
+        }
         self.asm.bind(end);
     }
 
@@ -4805,12 +4965,34 @@ impl Lowering<'_> {
         }
     }
 
+    /// Leave an arm of a branch that answers by jumping: to where `value`
+    /// being nought goes, or to where its being anything else does. An
+    /// arm whose last branch answered so for it has already gone.
+    fn answer_by_jumping(&mut self, value: ValueId, (nought, not): Aim) {
+        if self.answered.take() == Some(value) {
+            return;
+        }
+        match self.constant(value) {
+            Some(0) => self.asm.jmp(nought),
+            Some(_) => self.asm.jmp(not),
+            None => {
+                let held = self.operand(value, T0);
+                self.holds_not(Relation::Equal, held, Operand::Imm(0), not);
+                self.asm.jmp(nought);
+            }
+        }
+    }
+
     fn terminator(&mut self, terminator: Terminator) {
         let program = self.program;
         let values = program.values(terminator.values);
         match terminator.exit {
             Exit::Yield => {
-                let (results, end) = self.ifs.last().expect("a yield inside an if").clone();
+                let (results, end, aim) = self.ifs.last().expect("a yield inside an if").clone();
+                if let Some(aim) = aim {
+                    self.answer_by_jumping(values[0], aim);
+                    return;
+                }
                 self.transfer(values, &results);
                 if let Some(end) = end {
                     self.asm.jmp(end);
