@@ -1,27 +1,46 @@
 # Kernels beside NESFab
 
-Three small loops, each written here and in
+Small loops, each written here and in
 [NESFab](https://pubby.games/nesfab.html), a language made for the NES
 whose author says it writes better 6502 code than any compiler he has
 tested. Each is built as
 a cartridge and run in Mesen until it leaves its answer; `base` does
-nothing but start, and its cycles and bytes are taken off the others'.
-Both sides leave the same answers: 32, 128 and 83.
+nothing but start, and its cycles are taken off the others'.
+Both sides leave the same answers.
 
 - **count:** a byte counted to 201 and added into sixteen bits, 200 times.
 - **array:** 256 bytes filled with `at * 7 + left` and added up, 51 times.
 - **move:** sixteen things of four bytes, moved and turned back at the
   walls, 101 times.
+- **band:** 256 bytes, each asked whether it is inside a band and whether
+  it is at either edge, 41 times: conditions of two tests.
+- **find:** a byte looked for among 256 from the first, 200 times: a loop
+  left early.
+- **touch:** sixteen boxes and a point moving past them, each asked
+  whether it touches, 100 times: a condition of four tests on a record.
+- **glide:** eight things, each sixteen bits of place stepped by sixteen
+  of speed, 200 times.
+- **rand:** sixteen bits shifted and folded into themselves, 4,000 times.
 
-| Kernel | NESFab cycles | Faun cycles | Ratio | NESFab bytes | Faun bytes |
-| ------ | ------------- | ----------- | ----- | ------------ | ---------- |
-| count  | 886,621       | 1,015,115   | 1.14  | 38           | 94         |
-| array  | 849,526       | 878,633     | 1.03  | 64           | 8,534      |
-| move   | 146,035       | 413,115     | 2.83  | 238          | 8,816      |
+| Kernel | NESFab cycles | Faun cycles | Ratio | Faun bytes |
+| ------ | ------------- | ----------- | ----- | ---------- |
+| array  | 849,526       | 878,633     | 1.03  | 8,534      |
+| count  | 886,621       | 1,015,115   | 1.14  | 94         |
+| band   | 715,182       | 1,007,734   | 1.41  | 260        |
+| move   | 146,035       | 413,115     | 2.83  | 8,816      |
+| find   | 449,956       | 1,905,831   | 4.24  | 8,331      |
+| rand   | 416,144       | 1,815,578   | 4.36  | 329        |
+| touch  | 85,093        | 439,531     | 5.17  | 7,537      |
+| glide  | 42,983        | 506,821     | 11.79 | 8,515      |
 
-Before the 6502's loops were worked on they were 2.42, 6.86 and 11.67.
-NESFab was 1.8 built as it comes, which uses the 6502's unofficial
-instructions.
+The first three began at 2.42, 6.86 and 11.67, before the 6502's loops
+were worked on. NESFab was 1.8 built as it comes, which uses the 6502's
+unofficial instructions. Its `count`, `array` and `move` are 38, 64 and
+238 bytes.
+
+Faun's cycles and answers are recorded in `crates/cli/tests/nes.rs`,
+which a test holds them to: a change to the code generator shows there
+as the kernels it sped and the ones it slowed.
 
 What is left:
 
@@ -37,9 +56,11 @@ What is left:
   copied to where the branch answers; every field is written back, changed
   or not; and the walk is a function called each frame, which keeps what
   it is handed in its frame.
+- **band**, **find**, **touch**, **glide** and **rand** are as first
+  measured, with nothing yet done for them.
 - NESFab keeps every variable at an address of its own and has no heap, so
-  `array` and `move` are a few hundred bytes there and carry the heap's
-  nine kilobytes here.
+  a kernel with a list is a few hundred bytes there and carries the heap's
+  eight kilobytes here.
 
 ## Measuring
 

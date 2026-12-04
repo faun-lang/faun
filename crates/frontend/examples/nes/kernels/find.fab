@@ -1,0 +1,18 @@
+// Look for a byte among 256, from the first, for many bytes.
+vars
+    U[256] bytes
+
+mode main()
+    U seed = {$4016}() & 1
+    do for U at = 0; at != 0; at += 1
+        bytes[at] = U(at * 7)
+    U sum = 0
+    for U left = 200 + seed; left != 0; left -= 1
+        U wanted = U(left * 13)
+        U at = 0
+        while bytes[at] != wanted
+            at += 1
+        sum += at
+    {$4444}(sum)
+    while true
+        nmi
