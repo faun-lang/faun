@@ -227,6 +227,42 @@ fn only_a_program_that_calls_something_sets_the_stack() {
     assert!(held(&faun_core::programs::hello_world()), "one that writes");
 }
 
+/// Every value a function answers comes back as it left, each in its own
+/// pair: the fixture's status is how many did not.
+#[test]
+fn every_value_a_function_answers_comes_back() {
+    for params in [0, 1, 4] {
+        for returns in 1..=4 {
+            let program = faun_core::programs::abi::function(params, returns);
+            let (status, _, said) = run_reporting(&program);
+            assert_eq!(status, Some(0), "{params} -> {returns}: {said}");
+        }
+    }
+}
+
+/// Two addresses answered are two addresses, neither taken for the other.
+#[test]
+fn two_addresses_answered_are_each_their_own() {
+    let (mut program, main) = Program::new("main");
+    let left = program.intern(&[19]);
+    let right = program.intern(&[42]);
+    let pair = program.declare("pair", &[], &[Class::Address; 2]);
+    program.define(pair, |b, _| {
+        let left = b.address_of(left);
+        let right = b.address_of(right);
+        b.ret(&[left, right]);
+    });
+    program.define(main, |b, _| {
+        let pointers = b.call(pair, &[]);
+        let left = b.load(Width::Byte, pointers[0], Offset::Bytes(0));
+        let right = b.load(Width::Byte, pointers[1], Offset::Bytes(0));
+        let sum = b.binary(Binary::Add, left, right);
+        b.ret(&[sum]);
+    });
+    let (status, _, said) = run_reporting(&program);
+    assert_eq!(status, Some(61), "{said}");
+}
+
 /// Prepare `program` and run it under the simulator: its status, what it
 /// wrote on standard output, and what it wrote on standard error.
 ///

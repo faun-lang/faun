@@ -12,7 +12,7 @@ use super::asm::{Assembler, Cc, Half, Held, Mnemonic};
 use super::machine::Machine;
 use super::{
     ARG_COUNT, ARGC, ARGS, CSP, CSTACK_TOP, Code, FP, FQ, HEAP, HOME_COUNT, HOMES, HOOK_ARGS,
-    HOOK_CLOSE, HOOK_OPEN, HOOK_READ, HOOK_WRITE, PTR, R0, T0, T1, nes,
+    HOOK_CLOSE, HOOK_OPEN, HOOK_READ, HOOK_WRITE, PTR, R0, RESULT_COUNT, T0, T1, nes,
 };
 use crate::WORD_BITS;
 use faun_core::ir::{
@@ -294,6 +294,14 @@ enum Operand {
 }
 
 impl Operand {
+    /// Its low byte alone, as an operand with nought above it.
+    const fn low(self) -> Self {
+        match self {
+            Self::Imm(value) => Self::Imm(value & 0xFF),
+            Self::Zp { at, .. } => Self::Zp { at, wide: false },
+        }
+    }
+
     /// A scratch pair, which holds two bytes whatever is put in it.
     const fn pair(at: u8) -> Self {
         Self::Zp { at, wide: true }
@@ -448,7 +456,37 @@ fn tested_below(
     })
 }
 
-/// Every value an operation reads, nested regions excluded.
+/// Whether the low bytes of a comparison's two numbers settle it alone,
+/// and if they do, whether it holds when they are the same.
+///
+/// Numbers no more than 255 apart differ in their low bytes, so two that
+/// are both known to lie in one such stretch are the same number exactly
+/// when their low bytes are. And where the first is never more than the
+/// second, it is less wherever it is not the same. A count that goes up to
+/// 256 and stops is asked whether it is below 256 so, by whether its low
+/// byte has come round to nought, and its high byte is read by nobody.
+fn low_settles(
+    program: &Program,
+    relation: Relation,
+    left: ValueId,
+    right: ValueId,
+) -> Option<bool> {
+    let (first, second) = (program.class(left), program.class(right));
+    if bits(first) <= 8 && bits(second) <= 8 {
+        return None;
+    }
+    let (first, second) = (first.facts()?, second.facts()?);
+    let (most_first, most_second) = (first.high?, second.high?);
+    if most_first.max(most_second) - first.low.min(second.low) > 255 {
+        return None;
+    }
+    match relation {
+        Relation::Equal => Some(true),
+        Relation::Less if most_first <= second.low => Some(false),
+        Relation::Less | Relation::FloatNotAbove(_) => None,
+    }
+}
+
 /// How many bits of each value anything reads.
 ///
 /// A value may be able to be more than anything ever looks at: a sum
@@ -458,51 +496,168 @@ fn tested_below(
 /// carrying the second.
 fn reads(program: &Program) -> Vec<u16> {
     let mut needs = vec![0u16; program.values_count()];
-    let mut regions = Vec::new();
-    for function in program.functions() {
-        let Some(body) = function.body() else {
-            continue;
-        };
-        regions.push(body);
-        for (op, results) in program.walk_within(body) {
-            if let Op::If {
-                then_region,
-                else_region,
-                ..
-            } = *op
-            {
-                regions.extend([then_region, else_region]);
+    // What reads a value is asked before the value, so a pass settles
+    // everything but what goes round a loop, which takes one more.
+    loop {
+        let mut grew = false;
+        for function in program.functions() {
+            if let Some(body) = function.body() {
+                Reads {
+                    program,
+                    needs: &mut needs,
+                    grew: &mut grew,
+                }
+                .region(body, Edges::default());
             }
-            if let Op::Loop { body, .. } = *op {
-                regions.push(body);
-            }
-            // The simulator's exit hook reads only its one-byte status.
-            if let Some(value) = exit_status(program, op) {
-                needs[value.index()] = needs[value.index()].max(8);
-                continue;
-            }
-            // A conversion looks at the bits it keeps and no more.
-            if let Op::Convert { value } = *op {
-                let kept = bits(program.class(results[0])).min(bits(program.class(value)));
-                let at = value.index();
-                needs[at] = needs[at].max(kept);
-                continue;
-            }
-            program.operands(op).for_each(|value| {
-                let at = value.index();
-                needs[at] = needs[at].max(bits(program.class(value)));
-            });
+        }
+        if !grew {
+            return needs;
         }
     }
-    mark_region_outputs(program, &regions, &mut needs);
-    needs
 }
 
-/// What a region carries out of it is read whole wherever it lands.
-fn mark_region_outputs(program: &Program, regions: &[RegionId], needs: &mut [u16]) {
-    for &region in regions {
-        for &value in program.outgoing(region) {
-            needs[value.index()] = bits(program.class(value));
+/// Where what a region hands on lands: a branch's answers, the parameters
+/// of the loop it goes round, and that loop's answers.
+#[derive(Clone, Copy, Default)]
+struct Edges<'p> {
+    yields: &'p [ValueId],
+    params: &'p [ValueId],
+    breaks: &'p [ValueId],
+}
+
+/// How many bits of each value anything reads, worked back from what reads
+/// it.
+///
+/// The low bits of a sum, a difference, a product or a bitwise answer are
+/// worked out of the same low bits of what it is made from and nothing
+/// above them, so a value read only into such is read no further than
+/// their answers are. That holds round a loop: a total carried round and
+/// read at the end as a byte is a byte every time round, and its high
+/// half, which nothing ever looks at, is never worked out. Everything
+/// else, a comparison, a quotient, an address, a call, reads all of what
+/// it is given.
+struct Reads<'p, 'n> {
+    program: &'p Program,
+    needs: &'n mut [u16],
+    grew: &'n mut bool,
+}
+
+impl<'p> Reads<'p, '_> {
+    /// Say `value` is read as far as `wanted` bits, or all of it.
+    fn want(&mut self, value: ValueId, wanted: u16) {
+        let wanted = wanted.min(bits(self.program.class(value)));
+        if self.needs[value.index()] < wanted {
+            self.needs[value.index()] = wanted;
+            *self.grew = true;
+        }
+    }
+
+    fn region(&mut self, region: RegionId, edges: Edges<'p>) {
+        let program = self.program;
+        if let Some(terminator) = program.region(region).terminator {
+            let lands = match terminator.exit {
+                Exit::Yield => Some(edges.yields),
+                Exit::Continue => Some(edges.params),
+                Exit::Break => Some(edges.breaks),
+                Exit::Return => None,
+            };
+            for (at, &value) in program.values(terminator.values).iter().enumerate() {
+                // As far as where it lands is read; a function's answer,
+                // which its callers read, all of it.
+                let wanted = lands
+                    .and_then(|lands| lands.get(at))
+                    .map_or(u16::MAX, |landing| self.needs[landing.index()]);
+                self.want(value, wanted);
+            }
+        }
+        for (op, results) in program.walk(region).rev() {
+            self.instruction(op, results, edges);
+        }
+    }
+
+    /// A branch's arms and a loop's body, each read knowing where what it
+    /// hands on lands, and then what the branch or the loop itself reads.
+    fn nested(&mut self, op: &'p Op, results: &'p [ValueId], edges: Edges<'p>) {
+        let program = self.program;
+        match *op {
+            Op::If {
+                condition,
+                then_region,
+                else_region,
+            } => {
+                let inner = Edges {
+                    yields: results,
+                    ..edges
+                };
+                self.region(then_region, inner);
+                self.region(else_region, inner);
+                self.want(condition, u16::MAX);
+            }
+            Op::Loop { initial, body } => {
+                let params = program.values(program.region(body).params);
+                let inner = Edges {
+                    yields: &[],
+                    params,
+                    breaks: results,
+                };
+                self.region(body, inner);
+                for (&start, &param) in program.values(initial).iter().zip(params) {
+                    self.want(start, self.needs[param.index()]);
+                }
+            }
+            _ => unreachable!("only a branch or a loop holds regions"),
+        }
+    }
+
+    fn instruction(&mut self, op: &'p Op, results: &'p [ValueId], edges: Edges<'p>) {
+        let program = self.program;
+        let read = results
+            .first()
+            .map_or(0, |result| self.needs[result.index()]);
+        // The simulator's exit hook reads only its one-byte status.
+        if let Some(status) = exit_status(program, op) {
+            return self.want(status, 8);
+        }
+        match *op {
+            // A conversion looks at the bits it keeps and no more.
+            Op::Convert { value } => {
+                self.want(value, read.min(bits(program.class(results[0]))));
+            }
+            Op::Binary {
+                op: Binary::Add | Binary::Sub | Binary::Mul | Binary::And | Binary::Or | Binary::Xor,
+                left,
+                right,
+            } => {
+                self.want(left, read);
+                self.want(right, read);
+            }
+            // A comparison its low bytes settle reads those.
+            Op::Compare {
+                relation,
+                left,
+                right,
+            } if low_settles(program, relation, left, right).is_some() => {
+                self.want(left, 8);
+                self.want(right, 8);
+            }
+            Op::If { .. } | Op::Loop { .. } => self.nested(op, results, edges),
+            Op::Store {
+                width: Width::Byte,
+                address,
+                value,
+                ..
+            } => {
+                self.want(address, u16::MAX);
+                self.want(value, 8);
+            }
+            _ => self.want_whole(op),
+        }
+    }
+
+    /// Everything else reads all of what it is given.
+    fn want_whole(&mut self, op: &Op) {
+        for value in self.program.operands(op) {
+            self.want(value, u16::MAX);
         }
     }
 }
@@ -774,6 +929,10 @@ struct Lowering<'a> {
     /// Which values nothing reads, by value index: a place handed one
     /// across an edge is handed nothing.
     unread: Vec<bool>,
+    /// Which values one thing reads, by value index, and the region each
+    /// value written so far was worked out in: see [`Self::finished`].
+    once: Vec<bool>,
+    born: Vec<Option<RegionId>>,
     /// Which loop parameters are counts read as a byte though their class
     /// says more, by value index: see [`Self::narrow_counts`].
     counts: Vec<bool>,
@@ -827,6 +986,8 @@ impl<'a> Lowering<'a> {
             orders: std::cell::RefCell::default(),
             settled: false,
             unread: vec![false; program.values_count()],
+            once: vec![false; program.values_count()],
+            born: vec![None; program.values_count()],
             counts: vec![false; program.values_count()],
             framed: vec![false; program.values_count()],
             lent: Vec::new(),
@@ -1214,6 +1375,15 @@ impl Lowering<'_> {
         (Self::page(high), low)
     }
 
+    /// Note which of a function's values nothing reads, and which one
+    /// thing does.
+    fn count_readers(&mut self, held: &[ValueId], uses: &[u32]) {
+        for &value in held {
+            self.unread[value.index()] = uses[value.index()] == 0;
+            self.once[value.index()] = uses[value.index()] == 1;
+        }
+    }
+
     /// Give every value the function holds a place. The most used get a
     /// zero-page pair, where an instruction can reach them in three cycles
     /// rather than the twenty a frame slot costs; the rest get slots. Use
@@ -1234,11 +1404,9 @@ impl Lowering<'_> {
         // Value numbers are unique across the program, so what one function
         // marks cannot be mistaken for another's.
         self.mark(body, &uses);
-        for &value in &held {
-            self.unread[value.index()] = uses[value.index()] == 0;
-        }
+        self.count_readers(&held, &uses);
         self.settled = false;
-        self.narrow_counts(body, &mut Vec::new());
+        self.narrow_counts(body, &mut Vec::new(), &uses);
         self.alias_region(body);
         self.settled = true;
         let shared = self.share(body);
@@ -1796,7 +1964,7 @@ impl Lowering<'_> {
     /// is carried only under a test that it is below 256 is always within
     /// one. Its place still holds two: its next value may be worked out
     /// there, and that is the one that reaches 256.
-    fn narrow_counts(&mut self, region: RegionId, small: &mut Vec<ValueId>) {
+    fn narrow_counts(&mut self, region: RegionId, small: &mut Vec<ValueId>, uses: &[u32]) {
         let program = self.program;
         // Each value this region found below 256, by the test saying so.
         let mut tests: Vec<(ValueId, ValueId)> = Vec::new();
@@ -1818,22 +1986,28 @@ impl Lowering<'_> {
                         .iter()
                         .find_map(|&(test, left)| (test == condition).then_some(left));
                     small.extend(found);
-                    self.narrow_counts(then_region, small);
+                    self.narrow_counts(then_region, small, uses);
                     if found.is_some() {
                         small.pop();
                     }
-                    self.narrow_counts(else_region, small);
+                    self.narrow_counts(else_region, small, uses);
                 }
                 Op::Loop { initial, body } => {
-                    self.narrow_loop(program.values(initial), body, small);
-                    self.narrow_counts(body, small);
+                    self.narrow_loop(program.values(initial), body, small, uses);
+                    self.narrow_counts(body, small, uses);
                 }
                 _ => {}
             }
         }
     }
 
-    fn narrow_loop(&mut self, initial: &[ValueId], body: RegionId, small: &[ValueId]) {
+    fn narrow_loop(
+        &mut self,
+        initial: &[ValueId],
+        body: RegionId,
+        small: &[ValueId],
+        uses: &[u32],
+    ) {
         let program = self.program;
         let mut path = Vec::new();
         if continues(program, body) != 1 || !path_to_continue(program, body, &mut path) {
@@ -1852,6 +2026,14 @@ impl Lowering<'_> {
             {
                 self.needs[param.index()] = self.needs[param.index()].min(8);
                 self.counts[param.index()] = true;
+                // The count's next value was wanted as far as the count
+                // was before this found it a byte. Read by the test and by
+                // going round and nothing else, and the test settled by
+                // its low byte, it is a byte as well.
+                let settled = |limit| low_settles(program, Relation::Less, next, limit).is_some();
+                if uses[next.index()] == 2 && tested_below(program, &path, next, settled) {
+                    self.needs[next.index()] = self.needs[next.index()].min(8);
+                }
             }
         }
     }
@@ -2095,11 +2277,17 @@ impl Lowering<'_> {
     /// is to take: the instruction it then goes before, its first reader,
     /// and the unit moved. Nothing where it is already late enough, or
     /// where nothing between still reads the parameter.
+    ///
+    /// It is moved up to the test that reads it too, whatever is between,
+    /// where it reads none of the loop's other parameters: stepping a byte
+    /// where it lives leaves the flags saying whether it came to nought,
+    /// and what is worked out between would lose them.
     fn sink(
         &self,
         region: RegionId,
         descended: usize,
         (value, param): (ValueId, ValueId),
+        params: &[ValueId],
     ) -> Option<(usize, Vec<usize>)> {
         let program = self.program;
         let ops = program.ops(region);
@@ -2119,7 +2307,12 @@ impl Lowering<'_> {
         let wanted = (unit[0] + 1..before)
             .filter(|at| !unit.contains(at))
             .any(|at| self.reads_place(&ops[at], param));
-        (before > last && wanted).then_some((before, unit))
+        let tested = matches!(ops[before], Op::Compare { .. })
+            && op_reads(program, &ops[before], value)
+            && !params.iter().any(|&other| {
+                other != param && unit.iter().any(|&at| self.reads_place(&ops[at], other))
+            });
+        (before > last && (wanted || tested)).then_some((before, unit))
     }
 
     /// Each unit [`Self::sunk`] moves in `region`, the instruction it goes
@@ -2140,17 +2333,29 @@ impl Lowering<'_> {
         let (innermost, _) = *path.last().expect("a path to the continue");
         let descended = path[0].1;
         let ops = program.ops(region);
+        let mut tested = None;
         let mut moved: Vec<(usize, Vec<usize>, ValueId)> = program
             .outgoing(innermost)
             .iter()
             .zip(params)
             .filter_map(|(&value, &param)| {
-                let (before, unit) = self.sink(region, descended, (value, param))?;
+                let (before, unit) = self.sink(region, descended, (value, param), params)?;
+                if matches!(ops[before], Op::Compare { .. })
+                    && op_reads(program, &ops[before], value)
+                {
+                    tested = Some(param);
+                }
                 Some((before, unit, param))
             })
             .collect();
-        // One that overwrites a parameter goes after any other moved to the
-        // same place that still reads it.
+        self.tested_last(ops, &mut moved, tested);
+        self.overwriters_after(ops, &mut moved);
+        moved
+    }
+
+    /// One that overwrites a parameter goes after any other moved to the
+    /// same place that still reads it.
+    fn overwriters_after(&self, ops: &[Op], moved: &mut Vec<(usize, Vec<usize>, ValueId)>) {
         for _ in 0..moved.len() {
             let clash = (0..moved.len()).find_map(|a| {
                 let (before, _, param) = moved[a];
@@ -2167,7 +2372,34 @@ impl Lowering<'_> {
             let unit = moved.remove(a);
             moved.insert(b, unit);
         }
-        moved
+    }
+
+    /// Put the unit working out `tested`'s next value last of those moved
+    /// before the test that reads it, where no other there is to overwrite
+    /// what it reads: a byte stepped where it lives leaves the flags
+    /// saying whether it came to nought, which is then the test.
+    fn tested_last(
+        &self,
+        ops: &[Op],
+        moved: &mut Vec<(usize, Vec<usize>, ValueId)>,
+        tested: Option<ValueId>,
+    ) {
+        let Some(at) = moved
+            .iter()
+            .position(|&(_, _, param)| Some(param) == tested)
+        else {
+            return;
+        };
+        let (before, ref unit, _) = moved[at];
+        let free = moved.iter().all(|&(other, _, param)| {
+            Some(param) == tested
+                || other != before
+                || !unit.iter().any(|&at| self.reads_place(&ops[at], param))
+        });
+        if free {
+            let last = moved.remove(at);
+            moved.push(last);
+        }
     }
 
     /// `order`, with a parameter's next value worked out as late as it may
@@ -2827,9 +3059,55 @@ impl Lowering<'_> {
         for index in self.order(region, &params) {
             let (op, results) = steps[index];
             self.instruction(op, results);
+            self.finished(region, op, results);
         }
         if let Some(terminator) = program.region(region).terminator {
             self.terminator(terminator);
+        }
+    }
+
+    /// Tell the assembler which places the instruction just written was
+    /// the last to read, so that a store to one it took from a register
+    /// instead is taken back: see [`Assembler::dead`].
+    ///
+    /// A value one instruction reads, worked out in the region that
+    /// instruction is in, is read by nothing once that instruction is
+    /// written: nothing goes round to it again without its being worked
+    /// out again first. A value that is another under a new name, in the
+    /// other's place, is so read where the other is read by its renaming
+    /// alone, all the way back. And the place is given up only where the
+    /// instruction's answer was not worked out there.
+    fn finished(&mut self, region: RegionId, op: &Op, results: &[ValueId]) {
+        let program = self.program;
+        // A comparison waiting for its branch, or an address reached
+        // another way, has read nothing yet.
+        let written = self.pending.is_none()
+            && !results
+                .first()
+                .is_some_and(|result| self.unbuilt[result.index()]);
+        if written {
+            for value in program.operands(op) {
+                let Source::Home(home) = self.source[value.index()] else {
+                    continue;
+                };
+                let mut named = Some(value);
+                let mut alone = true;
+                while let Some(name) = named {
+                    alone &= self.once[name.index()] && self.born[name.index()] == Some(region);
+                    named = self.alias[name.index()];
+                }
+                let last = alone
+                    && !results.iter().any(
+                        |result| matches!(self.source[result.index()], Source::Home(at) if at == home),
+                    );
+                if last {
+                    self.asm.dead(home);
+                    self.asm.dead(home + 1);
+                }
+            }
+        }
+        for &result in results {
+            self.born[result.index()] = Some(region);
         }
     }
 
@@ -2894,6 +3172,30 @@ impl Lowering<'_> {
         }
     }
 
+    /// Branch to `target` when a comparison comes out as `wanted`, and fall
+    /// through when it does not: by its low bytes alone where those settle
+    /// it, see [`low_settles`].
+    fn decide(
+        &mut self,
+        (relation, left, right): (Relation, ValueId, ValueId),
+        wanted: bool,
+        target: super::asm::Label,
+    ) {
+        let settled = low_settles(self.program, relation, left, right);
+        // The operands may load, and the flags have to outlive that, so
+        // both are in hand before the comparison itself.
+        let left = self.operand(left, T0);
+        let right = self.operand(right, T1);
+        match settled {
+            None if wanted => self.holds(relation, left, right, target),
+            None => self.holds_not(relation, left, right, target),
+            Some(same) if same == wanted => {
+                self.holds(Relation::Equal, left.low(), right.low(), target);
+            }
+            Some(_) => self.holds_not(Relation::Equal, left.low(), right.low(), target),
+        }
+    }
+
     /// Branch when a condition is true.
     fn branch_if_true(
         &mut self,
@@ -2902,11 +3204,7 @@ impl Lowering<'_> {
         target: super::asm::Label,
     ) {
         if let Some((relation, left, right)) = comparison {
-            // The operands may load, and the flags have to outlive that, so
-            // both are in hand before the comparison itself.
-            let left = self.operand(left, T0);
-            let right = self.operand(right, T1);
-            self.holds(relation, left, right, target);
+            self.decide((relation, left, right), true, target);
             return;
         }
         self.read(T0, condition);
@@ -2923,9 +3221,7 @@ impl Lowering<'_> {
         target: super::asm::Label,
     ) {
         if let Some((relation, left, right)) = comparison {
-            let left = self.operand(left, T0);
-            let right = self.operand(right, T1);
-            self.holds_not(relation, left, right, target);
+            self.decide((relation, left, right), false, target);
             return;
         }
         self.read(T0, condition);
@@ -3343,8 +3639,10 @@ impl Lowering<'_> {
         let target = self.starts[function.index()];
         self.asm.jsr(target);
         self.reach_frame();
-        if let Some(&result) = results.first() {
-            self.commit(result, R0);
+        for (index, &result) in results.iter().enumerate() {
+            let index = u8::try_from(index).expect("a few results");
+            assert!(index < RESULT_COUNT, "at most four results");
+            self.commit(result, R0 + 2 * index);
         }
     }
 
@@ -3926,26 +4224,46 @@ impl Lowering<'_> {
         self.compare_byte(left, right);
     }
 
+    /// [`Self::holds`] of two whose high bytes are the same literal or
+    /// place, as narrow values' are, both nought: they tie, and the low
+    /// byte decides alone, by one branch with no label after it for
+    /// anything else to land on.
+    fn holds_low(
+        &mut self,
+        relation: Relation,
+        left: Operand,
+        right: Operand,
+        yes: super::asm::Label,
+    ) {
+        let held = match relation {
+            Relation::Equal => {
+                self.test_equal(left.byte(0), right.byte(0));
+                Cc::Equal
+            }
+            Relation::Less => {
+                self.compare_byte(left.byte(0), right.byte(0));
+                Cc::NoCarry
+            }
+            Relation::FloatNotAbove(_) => {
+                unreachable!("accepted only where the target compares floats")
+            }
+        };
+        self.asm.branch(held, yes);
+    }
+
     /// Branch to `yes` when the relation holds, and fall through when it
     /// does not.
     fn holds(&mut self, relation: Relation, left: Operand, right: Operand, yes: super::asm::Label) {
+        if left.byte(1) == right.byte(1) {
+            return self.holds_low(relation, left, right, yes);
+        }
         let no = self.asm.label();
         match relation {
             Relation::Equal => {
                 self.test_equal(left.byte(0), right.byte(0));
-                // Narrow values both name immediate zero above their low
-                // byte; the same place or literal is necessarily equal too.
-                if left.byte(1) != right.byte(1) {
-                    self.asm.branch(Cc::NotEqual, no);
-                    self.test_equal(left.byte(1), right.byte(1));
-                }
+                self.asm.branch(Cc::NotEqual, no);
+                self.test_equal(left.byte(1), right.byte(1));
                 self.asm.branch(Cc::Equal, yes);
-            }
-            // High bytes that are the same literal or place tie, and the
-            // low byte decides alone.
-            Relation::Less if left.byte(1) == right.byte(1) => {
-                self.compare_byte(left.byte(0), right.byte(0));
-                self.asm.branch(Cc::NoCarry, yes);
             }
             // Unsigned, high byte first; the low byte only decides a tie.
             // Nothing is under nought, so against it only Z is read.
@@ -4013,10 +4331,10 @@ impl Lowering<'_> {
     }
 
     /// `dest = left relation right`, as one or zero.
-    fn comparison(&mut self, relation: Relation, left: Operand, right: Operand, dest: u8) {
+    fn comparison(&mut self, comparison: (Relation, ValueId, ValueId), dest: u8) {
         let yes = self.asm.label();
         let done = self.asm.label();
-        self.holds(relation, left, right, yes);
+        self.decide(comparison, true, yes);
         self.set_pair(dest, 0);
         self.asm.jmp(done);
         self.asm.bind(yes);
@@ -4185,10 +4503,8 @@ impl Lowering<'_> {
                     self.pending = Some((results[0], *relation, *left, *right));
                     return;
                 }
-                let left = self.operand(*left, T0);
-                let right = self.operand(*right, T1);
                 let dest = self.dest(results[0]);
-                self.comparison(*relation, left, right, dest);
+                self.comparison((*relation, *left, *right), dest);
                 self.commit(results[0], dest);
             }
             Op::Load {
@@ -4247,8 +4563,10 @@ impl Lowering<'_> {
                 self.asm.jmp(end);
             }
             Exit::Return => {
-                if let Some(&value) = values.first() {
-                    self.read(R0, value);
+                for (index, &value) in values.iter().enumerate() {
+                    let index = u8::try_from(index).expect("a few results");
+                    assert!(index < RESULT_COUNT, "at most four results");
+                    self.read(R0 + 2 * index, value);
                 }
                 if self.frame > 0 {
                     let frame = self.frame;

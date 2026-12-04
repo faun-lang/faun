@@ -6,7 +6,7 @@ use crate::Mos6502Sim65;
 
 #[test]
 fn rejects_valid_ir_outside_the_function_calling_convention() {
-    for (params, returns, diagnostic) in [(5, 1, "5 parameters"), (0, 2, "2 results")] {
+    for (params, returns, diagnostic) in [(5, 1, "5 parameters"), (0, 5, "5 results")] {
         let program = abi::function(params, returns);
         validate(&program).unwrap();
         let error = Mos6502Sim65.accepts(&program).unwrap_err();
@@ -15,12 +15,20 @@ fn rejects_valid_ir_outside_the_function_calling_convention() {
     }
 }
 
+/// A function answers as many values as it has pairs to leave them in,
+/// two addresses among them, with no cell made to carry them.
 #[test]
-fn cannot_silently_drop_a_second_pointer_result() {
+fn a_function_answers_as_many_values_as_it_has_pairs_for() {
+    for returns in 1..=4 {
+        let program = abi::function(4, returns);
+        validate(&program).unwrap();
+        Mos6502Sim65.accepts(&program).unwrap();
+        Mos6502Sim65.emit(&program);
+    }
     let program = abi::pointer_pair();
     validate(&program).unwrap();
-    let error = Mos6502Sim65.accepts(&program).unwrap_err();
-    assert!(error.contains("function `pair` has 2 results"), "{error}");
+    Mos6502Sim65.accepts(&program).unwrap();
+    Mos6502Sim65.emit(&program);
 }
 
 /// A region's edge carries as many values as a program hands it, each to a
