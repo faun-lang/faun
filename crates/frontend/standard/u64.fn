@@ -174,9 +174,9 @@ U64 : Nat.(
   # `n` as a word when it fits, and a refusal when it does not: the
   # checked narrowing. A numeral is what this answers for the number
   # written, worked out where it is compiled.
-  # The test is against the largest word, not one past it: how many
-  # bits a `U64` takes is read from the test, and one past is a number no
-  # machine word holds to compare with.
+  # The test is against the largest word, as every word's is: how many
+  # bits a `U64` takes is read from the test, and one past the largest is
+  # a number no machine word holds to compare with.
   from_nat : Nat -> Result(U64, [TooBig])
   from_nat(n) if n <= 0xffffffffffffffff -> Ok(U64(n))
   from_nat(_) -> Err(TooBig)

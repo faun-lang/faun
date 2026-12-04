@@ -174,7 +174,7 @@ U16 : Nat.(
   # checked narrowing. A numeral is what this answers for the number
   # written, worked out where it is compiled.
   from_nat : Nat -> Result(U16, [TooBig])
-  from_nat(n) if n < 0x10000 -> Ok(U16(n))
+  from_nat(n) if n <= 0xffff -> Ok(U16(n))
   from_nat(_) -> Err(TooBig)
   expect U16.from_nat(65535) == Ok(65535)
   expect U16.from_nat(65536) == Err(TooBig)
