@@ -308,7 +308,7 @@ name = "faun-frontend"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
- "mimalloc",
+ "faun-syntax",
  "num-bigint",
  "num-traits",
  "postcard",
@@ -334,6 +334,15 @@ version = "0.1.0"
 dependencies = [
  "faun-barb",
  "rustc-hash",
+]
+
+[[package]]
+name = "faun-syntax"
+version = "0.1.0"
+dependencies = [
+ "mimalloc",
+ "num-bigint",
+ "serde",
 ]
 
 [[package]]

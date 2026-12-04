@@ -18,8 +18,7 @@ use super::ast::{
     ImportDecl, Item, MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Run,
     SignatureDecl, Span, StringPart, Tree, Type, UnaryOp,
 };
-use super::diagnostic::Advised;
-use super::grammar::SyntaxError;
+use super::error::{Advised, SyntaxError};
 
 /// One line of a file or of a method block, as the grammar reads it.
 #[derive(Debug)]
