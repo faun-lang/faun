@@ -173,17 +173,18 @@ struct Flags {
     zero: Option<bool>,
     negative: Option<bool>,
     overflow: Option<bool>,
-    /// The register whose present value N and Z were last set from, which
-    /// makes a compare of that register against nought say nothing new to
-    /// a branch on Z.
+    /// What N and Z were last set from the present value of, which makes
+    /// a compare of it against nought say nothing new to a branch on Z.
     from: Option<Reg>,
 }
 
-/// One of the eight-bit registers this assembler tracks.
+/// One of the eight-bit registers this assembler tracks, or a zero-page
+/// byte stepped where it lives, which sets N and Z as loading it would.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Reg {
     A,
     X,
+    Byte(u8),
 }
 
 impl Flags {
@@ -473,6 +474,10 @@ pub(crate) struct Assembler {
     /// where to find the stack it takes a hook's arguments on, and reads it
     /// without any instruction here saying so.
     outside: Vec<u8>,
+    /// Each store to zero page nothing has read since, and where it is
+    /// among the instructions, in the run written since anything last
+    /// branched away or could land: see [`Self::dead`].
+    stores: Vec<(u8, usize)>,
 }
 
 impl Assembler {
@@ -571,7 +576,57 @@ impl Assembler {
     fn place(&mut self, label: Label) {
         self.assumed[label.index()] = Some(self.state);
         self.unreached = false;
+        self.stores.clear();
         self.code.bind(label);
+    }
+
+    /// Say that nothing reads this zero-page byte again before it is next
+    /// written, and take back the store to it where nothing has read it
+    /// since: whatever wanted what was kept there had it from a register.
+    ///
+    /// Only within a run of instructions nothing branches out of or lands
+    /// in, where what has read a byte since its store is every instruction
+    /// between. A store over a store nothing read is found without being
+    /// told, the same way.
+    pub(crate) fn dead(&mut self, at: u8) {
+        let Some(found) = self.stores.iter().position(|&(byte, _)| byte == at) else {
+            return;
+        };
+        let (_, index) = self.stores.swap_remove(found);
+        self.code.remove(index);
+        for (_, later) in &mut self.stores {
+            if *later > index {
+                *later -= 1;
+            }
+        }
+        // No register holds what the byte holds now.
+        for register in [&mut self.state.acc, &mut self.state.x] {
+            if register.place == Some(at) {
+                register.place = None;
+            }
+        }
+    }
+
+    /// Keep [`Self::stores`] to what an instruction about to be written
+    /// leaves true.
+    fn follow_stores(&mut self, mnemonic: Mnemonic, operand: Operand) {
+        use Mnemonic as M;
+        match (mnemonic, operand) {
+            // A call may read anything, and nothing runs on from the rest.
+            (M::Jsr | M::Jmp | M::Rts, _) => self.stores.clear(),
+            (M::Sta | M::Stx, Operand::Zero(at)) => {
+                self.dead(at);
+                if !self.outside.contains(&at) {
+                    self.stores.push((at, self.code.insts().len()));
+                }
+            }
+            (_, Operand::Zero(at)) => self.stores.retain(|&(byte, _)| byte != at),
+            // Through a pointer, which is the two bytes of it.
+            (_, Operand::Indirect(at)) => self
+                .stores
+                .retain(|&(byte, _)| byte != at && byte != at.wrapping_add(1)),
+            (_, Operand::Implied | Operand::Imm(_) | Operand::Abs(_)) => {}
+        }
     }
 
     /// Record an edge into `label` carrying `state`.
@@ -611,6 +666,7 @@ impl Assembler {
         match self.state.flags.from {
             Some(Reg::A) => self.state.acc.holds(held),
             Some(Reg::X) => self.state.x.holds(held),
+            Some(Reg::Byte(at)) => matches!(held, Held::Zero(known) if known == at),
             None => false,
         }
     }
@@ -668,9 +724,15 @@ impl Assembler {
             (M::Lda | M::Adc | M::Sbc | M::And | M::Ora | M::Eor, _)
             | (M::Asl | M::Rol | M::Lsr | M::Ror, Operand::Implied) => Some(Reg::A),
             (M::Ldx | M::Dex | M::Inx | M::Tsx, _) => Some(Reg::X),
-            (M::Sta | M::Stx | M::Clc | M::Sec | M::Txs | M::Jmp | M::Rts, _) => {
-                self.state.flags.from
-            }
+            (M::Inc | M::Dec, Operand::Zero(at)) => Some(Reg::Byte(at)),
+            // A store over the byte they were set from leaves them saying
+            // what it was. One through a pointer is not followed.
+            (M::Sta | M::Stx, _) => match (self.state.flags.from, operand) {
+                (Some(Reg::Byte(from)), Operand::Zero(at)) if from != at => Some(Reg::Byte(from)),
+                (Some(Reg::Byte(_)), _) => None,
+                (from, _) => from,
+            },
+            (M::Clc | M::Sec | M::Txs | M::Jmp | M::Rts, _) => self.state.flags.from,
             _ => None,
         }
     }
@@ -1407,17 +1469,20 @@ impl Assembler {
             Some(true) => {
                 self.arrive(label, self.state);
                 self.unreached = true;
+                self.stores.clear();
                 self.code.push(Inst::Branch { cc, to: label });
             }
             None => {
                 self.arrive(label, self.state.on_branch(cc, true));
                 self.state = self.state.on_branch(cc, false);
+                self.stores.clear();
                 self.code.push(Inst::Branch { cc, to: label });
             }
         }
     }
 
     fn op(&mut self, mnemonic: Mnemonic, operand: Operand) {
+        self.follow_stores(mnemonic, operand);
         self.state = self.after(mnemonic, operand);
         self.unreached |= matches!(mnemonic, Mnemonic::Jmp | Mnemonic::Rts);
         self.code.push(Inst::Op { mnemonic, operand });
@@ -1429,6 +1494,7 @@ impl Assembler {
         self.arrive(to, self.state);
         self.state = MachineState::UNKNOWN;
         self.unreached |= mnemonic == Mnemonic::Jmp;
+        self.stores.clear();
         self.code.push(Inst::Absolute { mnemonic, to });
     }
 }
@@ -1472,6 +1538,86 @@ mod tests {
 
         // Neither remembered place is read from memory, so both stores leave.
         assert_eq!(asm.finish(), [0xA9, 0x07, 0xA2, 0x00, 0xE0, 0x00]);
+    }
+
+    #[test]
+    fn a_byte_stepped_where_it_lives_leaves_the_zero_flag_saying_so() {
+        let mut asm = Assembler::new(0x200);
+        asm.lda_imm(1);
+        asm.inc_zp(0x20);
+        assert!(asm.zero_reflects(Held::Zero(0x20)));
+        assert!(!asm.zero_reflects(Held::Zero(0x21)));
+        // A store elsewhere changes nothing; one over the byte does.
+        asm.sta_zp(0x21);
+        assert!(asm.zero_reflects(Held::Zero(0x20)));
+        asm.sta_zp(0x20);
+        assert!(!asm.zero_reflects(Held::Zero(0x20)));
+        asm.dec_zp(0x22);
+        assert!(asm.zero_reflects(Held::Zero(0x22)));
+        asm.lda_zp(0x23);
+        assert!(!asm.zero_reflects(Held::Zero(0x22)));
+    }
+
+    #[test]
+    fn a_store_nothing_read_is_taken_back_once_its_place_is_dead_or_written_again() {
+        // Said dead, with what it kept taken from the register meanwhile.
+        let mut asm = Assembler::new(0x200);
+        asm.lda_zp(0x30);
+        asm.sta_zp(0x20);
+        asm.clc();
+        asm.adc_zp(0x31);
+        asm.dead(0x20);
+        asm.sta_zp(0x32);
+        asm.ldx_zp(0x32);
+        assert_eq!(
+            asm.finish(),
+            [0xA5, 0x30, 0x18, 0x65, 0x31, 0x85, 0x32, 0xA6, 0x32]
+        );
+
+        // Written again before anything read it.
+        let mut asm = Assembler::new(0x200);
+        asm.lda_zp(0x30);
+        asm.sta_zp(0x20);
+        asm.lda_zp(0x31);
+        asm.sta_zp(0x20);
+        asm.ldx_zp(0x20);
+        assert_eq!(
+            asm.finish(),
+            [0xA5, 0x30, 0xA5, 0x31, 0x85, 0x20, 0xA6, 0x20]
+        );
+    }
+
+    #[test]
+    fn a_store_something_may_have_read_stays() {
+        // Read since, as a byte and as half of a pointer.
+        let mut asm = Assembler::new(0x200);
+        asm.lda_zp(0x30);
+        asm.sta_zp(0x20);
+        asm.sta_zp(0x21);
+        asm.ldx_zp(0x20);
+        asm.sta_ind_y(0x20);
+        asm.dead(0x20);
+        asm.dead(0x21);
+        assert_eq!(
+            asm.finish(),
+            [0xA5, 0x30, 0x85, 0x20, 0x85, 0x21, 0xA6, 0x20, 0x91, 0x20]
+        );
+
+        // A branch away may be to something that reads it.
+        let mut asm = Assembler::new(0x200);
+        let elsewhere = asm.label();
+        asm.lda_zp(0x30);
+        asm.sta_zp(0x20);
+        asm.branch(Cc::Equal, elsewhere);
+        asm.dead(0x20);
+        asm.rts();
+        asm.bind(elsewhere);
+        asm.ldx_zp(0x20);
+        asm.rts();
+        assert_eq!(
+            asm.finish(),
+            [0xA5, 0x30, 0x85, 0x20, 0xF0, 0x01, 0x60, 0xA6, 0x20, 0x60]
+        );
     }
 
     #[test]

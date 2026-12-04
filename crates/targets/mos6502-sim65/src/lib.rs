@@ -62,8 +62,15 @@ const T0: u8 = 0x06;
 const T1: u8 = 0x08;
 /// The pair an indirect load or store reaches its address through.
 const PTR: u8 = 0x0A;
-/// Where a function leaves its result, and where a caller puts arguments.
+/// Where a function leaves its results, and where a caller puts arguments.
+///
+/// The results are in the pairs from `R0` on, which run into the arguments:
+/// those were read on the way in and are nothing's by the way out. A list
+/// is two words, and a function answering one in two pairs answers it
+/// without a cell on the heap to carry them, made for every call and given
+/// back after it.
 const R0: u8 = 0x0C;
+const RESULT_COUNT: u8 = 4;
 const ARGS: u8 = 0x0E;
 const ARG_COUNT: u8 = 4;
 /// The bump allocator's cursor, set at reset to the end of the image.
@@ -145,7 +152,11 @@ impl Target for Mos6502Sim65 {
 /// What the code generator carries across each boundary, whichever machine
 /// it writes for.
 fn budget() -> Budget {
-    Budget::new(usize::from(ARG_COUNT), 1, TRANSFER_COUNT)
+    Budget::new(
+        usize::from(ARG_COUNT),
+        usize::from(RESULT_COUNT),
+        TRANSFER_COUNT,
+    )
 }
 
 /// What the code generator holds a program to, whichever machine it writes
@@ -160,9 +171,9 @@ fn limits(program: &Program, machine: Machine) -> Result<(), String> {
                 function.params.len()
             ));
         }
-        if function.returns.classes().len() > 1 {
+        if function.returns.classes().len() > usize::from(RESULT_COUNT) {
             return Err(format!(
-                "{target} function `{name}` has {} results; at most 1 is supported",
+                "{target} function `{name}` has {} results; at most {RESULT_COUNT} are supported",
                 function.returns.classes().len()
             ));
         }

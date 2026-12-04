@@ -141,3 +141,87 @@ fn records_moved_in_place_land_alike_at_every_length() {
         printed_alike(&package, length);
     }
 }
+
+/// A count to a length known before the program runs, asked whether it has
+/// come to it by its low byte where 256 lengths differ in theirs, and a
+/// total of which only the low byte is ever read, so the rest is never
+/// worked out: each at the lengths either side of what a byte counts.
+#[test]
+fn a_count_to_a_known_length_stops_alike_at_every_length() {
+    for length in [1, 2, 16, 255, 256, 257, 300] {
+        let package = Package::new(
+            &format!("loops-known-{length}"),
+            &format!(
+                r#"fill : (List(U8), Nat, U8) -> List(U8)
+        fill(bytes, at, _) if at >= bytes.len() -> bytes
+        fill(bytes, at, seed) -> fill(bytes.put(at, U8.wrap(at) * 7 + seed), at + 1, seed)
+
+        total : (List(U8), Nat, U16) -> U16
+        total(bytes, at, sum) if at >= bytes.len() -> sum
+        total(bytes, at, sum) -> total(bytes, at + 1, sum + U16.wrap(bytes.get(at).ok_or(0)))
+
+        main!(host) -> (
+          seed = Nat.from_str(host.args.get(1).ok_or("0")).ok_or(0)
+          filled = fill(List.repeat(0, {length}), 0, U8.wrap(seed))
+          low = U8.wrap(total(filled, 0, 0))
+          printed = host.println!("${{total(filled, 0, 1)}} ${{low}} ${{filled.get({length} - 1).ok_or(0)}}")
+          host.exit!(0)
+        )"#
+            ),
+        );
+        for seed in ["0", "3", "255"] {
+            printed_alike(&package, seed);
+        }
+    }
+}
+
+/// Functions that call themselves and answer two values, four, and five:
+/// the first two in the pairs a function leaves its answers in, and the
+/// last, more than there are pairs for, another way.
+#[test]
+fn several_values_answered_come_back_alike() {
+    let package = Package::new(
+        "loops-answers",
+        r#"pair : Nat -> (U16, U16)
+        pair(0) -> (0, 1)
+        pair(Succ(n)) -> (
+          (a, b) = pair(n)
+          (b, a + b)
+        )
+
+        four : Nat -> {x: U8, y: U8, dx: U8, dy: U8}
+        four(0) -> {x: 1, y: 2, dx: 3, dy: 4}
+        four(Succ(n)) -> (
+          was = four(n)
+          {x: was.y + 1, y: was.dx + was.x, dx: was.dy, dy: was.x}
+        )
+
+        five : Nat -> {a: U8, b: U8, c: U8, d: U8, e: U16}
+        five(0) -> {a: 1, b: 2, c: 3, d: 4, e: 5}
+        five(Succ(n)) -> (
+          was = five(n)
+          {a: was.b, b: was.c, c: was.d, d: was.a + 1, e: was.e + U16.wrap(was.a)}
+        )
+
+        halves : List(U8) -> (List(U8), List(U8))
+        halves([]) -> ([], [])
+        halves([only]) -> ([only], [])
+        halves([first, second, *rest]) -> (
+          (left, right) = halves(rest)
+          ([first, *left], [second, *right])
+        )
+
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or("0")).ok_or(0)
+          (a, b) = pair(n)
+          f = four(n)
+          g = five(n)
+          (left, right) = halves(List.range(n).map(U8.wrap))
+          printed = host.println!("${a} ${b} ${f.x} ${f.y} ${f.dx} ${f.dy} ${g.a} ${g.b} ${g.c} ${g.d} ${g.e} ${left.to_str()} ${right.to_str()}")
+          host.exit!(0)
+        )"#,
+    );
+    for count in ["0", "1", "2", "7", "20"] {
+        printed_alike(&package, count);
+    }
+}
