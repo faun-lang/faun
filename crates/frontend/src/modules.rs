@@ -298,6 +298,7 @@ impl Loader {
     pub(crate) fn forget_syntax(&mut self) {
         for module in &mut self.pending {
             module.syntax.items = Vec::new();
+            module.syntax.tree = Tree::default();
         }
     }
 
