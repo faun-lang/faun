@@ -68,9 +68,7 @@ fn copy_returns(code: &mut Code<Inst>) -> bool {
         })
         .collect();
     let copied = !runs.is_empty();
-    for (at, run) in runs.into_iter().rev() {
-        code.replace(at, run);
-    }
+    code.replace_all(runs);
     copied
 }
 
@@ -134,9 +132,7 @@ fn copy_short_runs(code: &mut Code<Inst>) -> bool {
         })
         .collect();
     let copied = !runs.is_empty();
-    for (at, run) in runs.into_iter().rev() {
-        code.replace(at, run);
-    }
+    code.replace_all(runs);
     copied
 }
 

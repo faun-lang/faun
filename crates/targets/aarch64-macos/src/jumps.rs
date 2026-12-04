@@ -51,9 +51,7 @@ fn copy_short_runs(code: &mut Code<Inst>, kept: &[Label]) -> bool {
         })
         .collect();
     let copied = !runs.is_empty();
-    for (at, run) in runs.into_iter().rev() {
-        code.replace(at, run);
-    }
+    code.replace_all(runs);
     copied
 }
 
