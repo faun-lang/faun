@@ -344,7 +344,7 @@ type Copies = Vec<(CtorId, CtorId)>;
 /// `program` with each family of lists of numbers given a type of its own,
 /// where any family is held more narrowly so, and the constructors of each
 /// new type beside those of the one it was built as.
-pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<(Program, Copies)> {
+pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<Program> {
     // Pairs and records are followed only where lists already are: how
     // wide each family's numbers are is then worked out once for both,
     // and where no two lists of a type are apart, working it out costs a
@@ -358,13 +358,13 @@ pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<(Program, Co
     let (layouts, flow, walks) = found(program, true).unwrap_or(lists);
     let held = held_alike(program, assumed, (&layouts, &flow, &walks))?;
     let canon = |class: Class| held.get(&class).copied().unwrap_or(class);
-    let (program, copies, _) = emit(program, (&layouts, &flow, &walks), &canon);
+    let (program, _, _) = emit(program, (&layouts, &flow, &walks), &canon);
     debug_assert!(
         super::validate(&program).is_ok(),
         "a split program validates: {:?}",
         super::validate(&program)
     );
-    Some((program, copies))
+    Some(program)
 }
 
 /// The lists, and the values holding numbers of their own, of `program`
@@ -391,11 +391,11 @@ fn held_alike(
 ) -> Option<HashMap<Class, Class>> {
     let flow = found.1;
     let identity = |class: Class| class;
-    let (first, copies, classes) = emit(program, found, &identity);
+    let (first, _, classes) = emit(program, found, &identity);
     // Only how wide each family's numbers are is wanted of it, which
     // intervals answer sooner than relations do.
     let recognised = first.recognition().into_owned();
-    let fields = super::ranges::fields(&first, &recognised, &copied(assumed, &copies));
+    let fields = super::ranges::fields(&first, &recognised, assumed);
     let buckets = by_class(&first, &fields, &classes).map(|(class, numbers)| {
         let widths = numbers
             .into_iter()
@@ -480,20 +480,6 @@ fn several(flow: &Flow, walks: &Walks) -> bool {
     flow.globals
         .iter()
         .any(|&(_, node)| differs(node, walks.class(flow, 0, node)))
-}
-
-/// `assumed`, saying of each copied constructor what it says of the one it
-/// was copied from.
-pub(super) fn copied(assumed: &Assumed, copies: &[(CtorId, CtorId)]) -> Assumed {
-    let mut held = assumed.clone();
-    for &(copy, of) in copies {
-        for &(ctor, at, bounds) in &assumed.fields {
-            if ctor == of {
-                held.fields.push((copy, at, bounds));
-            }
-        }
-    }
-    held
 }
 
 /// What the numbers a value of `ty` holds of its own can be, as `fields`
