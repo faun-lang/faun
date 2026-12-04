@@ -148,10 +148,12 @@ impl<'a> Checker<'a> {
                     .filter(|field| rest_inside(field))
             });
         if held.is_some() {
-            return Err(
-                failure(module, data.span, "a declared type holds no row with `*`")
-                    .help("write a row with `*` where it is taken, in a signature"),
-            );
+            return Err(failure(
+                module,
+                data.span,
+                "a declared type cannot hold a row with `*`",
+            )
+            .help("write the row with `*` in the signatures that take it"));
         }
         let mut variables = HashMap::default();
         for parameter in &data.parameters {

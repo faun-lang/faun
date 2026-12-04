@@ -247,9 +247,11 @@ impl<'s> Grouping<'s> {
         if arguments.is_empty() {
             let text = name.text(self.source);
             let message = if text.ends_with('!') {
-                "a definition of no parameters is a value, and a value is no effect".to_owned()
+                format!(
+                    "`{text}` takes no parameters, so it is a value, and a value cannot be an effect"
+                )
             } else {
-                format!("a definition of no parameters is a value: `{text} = ...`")
+                format!("`{text}()` takes no parameters: define it as a value, `{text} = ...`")
             };
             return Err(SyntaxError::new(name.0, message));
         }
@@ -528,8 +530,10 @@ fn representation(tree: &Tree, result: TypeId) -> Result<DataRepresentation, Syn
         // No caller may add constructors to a declared type.
         Type::Variants {
             span, open: true, ..
-        } => Err(SyntaxError::new(span, "a declared type's tags are its own")
-            .help("write a row with `*` where it is taken, in a signature")),
+        } => Err(
+            SyntaxError::new(span, "a declared type cannot leave its tags open with `*`")
+                .help("list every tag here, and write `*` in the signatures that accept more"),
+        ),
         Type::Variants { constructors, .. } => Ok(DataRepresentation::Sum(constructors)),
         _ => Ok(DataRepresentation::Wrapper(result)),
     }
@@ -976,9 +980,9 @@ fn expression(
         ExprKind::Range { .. } => Err(SyntaxError::new(span, "a range stands only in a pattern")),
         ExprKind::Ending(..) => Err(SyntaxError::new(
             span,
-            "a list's rest stands last where the list is built",
+            "`*rest` must come last when building a list",
         )
-        .note("`[*front, last]` only takes a list apart")
+        .note("`[*front, last]` works only as a pattern")
         .help("build it with `front.append(last)`")),
         ExprKind::List(_, Some(rest)) if matches!(tree[rest].kind, ExprKind::Wild) => {
             Err(SyntaxError::new(
@@ -1029,8 +1033,9 @@ fn expression(
             tree[arms]
                 .first()
                 .map_or(span, |arm| tree[arm.pattern].span()),
-            "arms stand after an `is`, which says what they match: `value is (P then a` … `)`",
-        )),
+            "these arms have no `is` before them",
+        )
+        .help("write the value they match first: `value is (pattern then result` … `)`")),
         // An arm is a branch, so it may return early wherever a line could.
         ExprKind::Match(value, arms) => {
             expression(tree, value, source, Placement::Inner)?;

@@ -1053,11 +1053,11 @@ fn written_type(
     symbols: &mut Symbols,
 ) -> Result<h::Type, Refusal> {
     if let Some(span) = hole(tree, ty) {
-        return Err(error(
-            module,
-            span,
-            "`_` stands for a type only in a function's signature, whose clauses say what it is",
-        ));
+        return Err(
+            error(module, span, "`_` cannot stand for a type here").note(
+                "`_` is allowed only in a function's signature, where the clauses decide the type",
+            ),
+        );
     }
     resolve_type(module, ty, (source, tree), scope, symbols)
 }
@@ -2030,9 +2030,9 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 span,
-                "a binding names the whole value or takes it apart, not both",
+                "this binding names the value and takes it apart at once",
             )
-            .help("name it on a line of its own, then take that name apart"));
+            .help("bind the name on its own line, then take that name apart on the next"));
         }
         let resolved = self.pattern(pattern)?;
         if resolved.has_alternatives() {

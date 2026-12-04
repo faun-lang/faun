@@ -81,6 +81,7 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
   [effects brainstorm](effects/README.md) and its
   [roadmap](effects/roadmap.md): host APIs to come
 - [Lints](lints.md): what a linter should flag and the compiler leaves alone
+- [Diagnostics](diagnostics.md): how the compiler words what it refuses
 - [Grammar audit](grammar-audit.md): whether the grammar stays LL(1) and
   free of ambiguity
 - [N-body](nbody-performance.md),
