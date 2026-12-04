@@ -81,10 +81,10 @@ impl<'a> Narrowings<'a> {
             .map_err(|unanswered| {
                 Refusal::from(match unanswered {
                     Unanswered::Outside => format!(
-                        "`{shown}` is asked for `{written}` where the numeral is compiled, and its answer waits on the program running"
+                        "cannot work out `{shown}({written})` while compiling: it depends on something only known when the program runs"
                     ),
                     Unanswered::Limit(_) => format!(
-                        "`{shown}` takes more work for `{written}` than a numeral is allowed"
+                        "`{shown}({written})` takes too long to work out while compiling"
                     ),
                 })
             })?;
@@ -99,7 +99,7 @@ impl<'a> Narrowings<'a> {
                 };
                 Narrowed::Value(narrowing.literal(*value).ok_or_else(|| {
                     Refusal::from(format!(
-                        "`{shown}` answers `{written}` with a value no numeral is written as"
+                        "`{shown}({written})` answers a value the compiler cannot write as a numeral"
                     ))
                 })?)
             }
@@ -118,7 +118,7 @@ impl<'a> Narrowings<'a> {
             Some(Some(made)) => return Ok(Rc::clone(made)),
             Some(None) => {
                 return Err(Refusal::from(format!(
-                    "`{shown}` says which numerals its type takes, so it cannot reach one of that type"
+                    "`{shown}` cannot use a numeral of its own type: the compiler runs it to read one"
                 )));
             }
             None => {}
