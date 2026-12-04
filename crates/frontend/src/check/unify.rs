@@ -252,6 +252,11 @@ pub(super) struct Infer {
     /// resolved to, so a chain of variables is walked once: interior, as
     /// resolving only reads what inference holds.
     links: RefCell<Vec<Option<Ty>>>,
+    /// Which variables are bound to a type holding no variable, stored back
+    /// resolved: such a type never changes, so resolving one again need not
+    /// walk it. A record type a thousand expressions share is read, not
+    /// walked a thousand times.
+    ground: RefCell<Vec<bool>>,
     next_rigid: u32,
     /// The variables bound since the outermost open probe began, which it
     /// unbinds when it ends.
@@ -271,6 +276,7 @@ impl Infer {
             self.links.get_mut()[usize::try_from(id).expect("u32 fits usize")] = None;
         }
         self.links.get_mut().truncate(variables);
+        self.ground.get_mut().truncate(variables);
         self.probing = outer;
         answer
     }
@@ -302,10 +308,20 @@ impl Infer {
             Ty::Var(id) => {
                 let at = usize::try_from(*id).expect("u32 fits usize");
                 let link = self.links.borrow()[at].clone()?;
+                if self.ground.borrow().get(at).copied().unwrap_or(false) {
+                    return Some(link);
+                }
                 let resolved = self.resolve(&link);
                 // A probe's bindings are undone, so what it resolves is
                 // not kept.
                 if !self.probing {
+                    if ground(&resolved) {
+                        let mut marks = self.ground.borrow_mut();
+                        if marks.len() <= at {
+                            marks.resize(at + 1, false);
+                        }
+                        marks[at] = true;
+                    }
                     self.links.borrow_mut()[at] = Some(resolved.clone());
                 }
                 Some(resolved)
@@ -835,10 +851,28 @@ impl<'de> Deserialize<'de> for Infer {
         let (variables, next_rigid) = <(usize, u32)>::deserialize(deserializer)?;
         Ok(Self {
             links: RefCell::new(vec![None; variables]),
+            ground: RefCell::default(),
             next_rigid,
             trail: Vec::new(),
             probing: false,
         })
+    }
+}
+
+/// Whether `ty` holds no variable, which a binding could make another type.
+fn ground(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var(_) => false,
+        Ty::Rigid(_) => true,
+        Ty::Named(_, arguments) | Ty::Tuple(arguments) => arguments.iter().all(ground),
+        Ty::Function(parameters, result) => parameters.iter().all(ground) && ground(result),
+        Ty::Variants(tags, tail) => {
+            tags.iter().all(|(_, fields)| fields.iter().all(ground))
+                && tail.as_deref().is_none_or(ground)
+        }
+        Ty::Record(fields, tail) => {
+            fields.iter().all(|(_, ty)| ground(ty)) && tail.as_deref().is_none_or(ground)
+        }
     }
 }
 

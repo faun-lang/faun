@@ -49,9 +49,18 @@ pub struct Program {
     pub(super) shapes: Pool<ShapeId, Range>,
     pub(super) shaped: Vec<Class>,
     /// Each object known whole before the program runs, each once.
-    pub(super) known: Pool<super::KnownId, super::Known>,
-    pub(super) known_ids: std::collections::HashMap<super::Known, super::KnownId>,
+    /// Shared between a program and those rebuilt from it, which seldom
+    /// add one: copied only where one does.
+    pub(super) known: std::rc::Rc<Knowns>,
 }
+/// Each object known whole before the program runs, each once, and the id
+/// of each.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Knowns {
+    pub(super) pool: Pool<super::KnownId, super::Known>,
+    ids: std::collections::HashMap<super::Known, super::KnownId>,
+}
+
 impl Program {
     /// The layout required by serialized data, if representation is bound.
     #[must_use]
@@ -503,18 +512,19 @@ impl Program {
 
     /// The id of `known`, the same for the same object every time.
     pub(super) fn known_object(&mut self, known: super::Known) -> super::KnownId {
-        if let Some(&id) = self.known_ids.get(&known) {
+        if let Some(&id) = self.known.ids.get(&known) {
             return id;
         }
-        let id = self.known.push(known.clone());
-        self.known_ids.insert(known, id);
+        let knowns = std::rc::Rc::make_mut(&mut self.known);
+        let id = knowns.pool.push(known.clone());
+        knowns.ids.insert(known, id);
         id
     }
 
     /// The object known before the program runs that `id` names.
     #[must_use]
     pub fn known(&self, id: super::KnownId) -> &super::Known {
-        &self.known[id]
+        &self.known.pool[id]
     }
 
     /// The same, for a datum the program writes to. Its initial contents are

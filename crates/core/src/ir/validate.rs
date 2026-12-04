@@ -98,8 +98,8 @@ impl References<'_> {
     /// its elements' shapes take, and every object named one that exists.
     fn known(&self, id: super::KnownId) -> Result<(), String> {
         let p = self.0;
-        reference(&p.known, id, "known object")?;
-        let known = &p.known[id];
+        reference(&p.known.pool, id, "known object")?;
+        let known = &p.known.pool[id];
         reference(&p.shapes, known.shape, "shape")?;
         let per = p.shaped(known.shape).len();
         let count = usize::try_from(known.count).expect("a count fits");
@@ -110,8 +110,8 @@ impl References<'_> {
             let class = p.shaped(known.shape)[at % per.max(1)];
             let fits = match leaf {
                 super::KnownLeaf::Object(object) => {
-                    reference(&p.known, *object, "known object")?;
-                    let tagged = p.known[*object].tag.is_some();
+                    reference(&p.known.pool, *object, "known object")?;
+                    let tagged = p.known.pool[*object].tag.is_some();
                     (class == Class::Cell && tagged) || (class == Class::Buffer && !tagged)
                 }
                 super::KnownLeaf::Natural(_) => class == Class::Natural,

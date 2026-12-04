@@ -308,6 +308,7 @@ fn answer_analysis_restores_locals_after_nonreturning_bindings() {
         callees: vec![],
         refused: std::cell::RefCell::default(),
         forming: std::cell::Cell::new(false),
+        formed_calls: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
