@@ -350,3 +350,30 @@ fn records_of_pairs_step_alike_at_every_length() {
         printed_alike(&package, length);
     }
 }
+
+/// A byte counted down to nought, and a byte less one where it may be
+/// nought and comes round to 255: written as the byte and 256 less one,
+/// which is the byte stepped down where it lives.
+#[test]
+fn a_byte_counted_down_steps_alike_from_every_start() {
+    let package = Package::new(
+        "loops-down",
+        r#"down : (U8, U16) -> U16
+        down(0, sum) -> sum
+        down(left, sum) -> down(left - 1, sum + U16.wrap(left))
+
+        back : (U8, U8, U8) -> U8
+        back(_, 0, at) -> at
+        back(by, turns, at) -> back(by, turns - 1, at - by)
+
+        main!(host) -> (
+          n = Nat.from_str(host.args.get(1).ok_or("0")).ok_or(0)
+          start = U8.wrap(n)
+          printed = host.println!("${down(start, 0)} ${back(1, 7, start)} ${back(3, 200, start)} ${start - 1}")
+          host.exit!(0)
+        )"#,
+    );
+    for start in ["0", "1", "2", "6", "7", "8", "128", "255"] {
+        printed_alike(&package, start);
+    }
+}

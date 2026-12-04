@@ -177,14 +177,14 @@ fn brick_breaker_breaks_bricks_at_full_speed() {
 /// a change to it shows here as the kernels it sped and the ones it
 /// slowed, and is recorded by writing the new counts down.
 const KERNELS: [(&str, u8, u64); 8] = [
-    ("array", 128, 877_182),
-    ("band", 160, 794_337),
+    ("array", 128, 876_266),
+    ("band", 160, 793_541),
     ("count", 32, 1_013_510),
-    ("find", 172, 756_467),
-    ("glide", 4, 355_342),
-    ("move", 83, 389_479),
+    ("find", 172, 751_978),
+    ("glide", 4, 355_345),
+    ("move", 83, 389_449),
     ("rand", 90, 421_002),
-    ("touch", 16, 427_078),
+    ("touch", 16, 411_067),
 ];
 
 #[test]
