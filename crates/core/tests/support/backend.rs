@@ -64,25 +64,25 @@ macro_rules! counted {
 /// limits small enough that what the guard proves is a few bits.
 pub(super) const LADDER: [(&str, &str); 9] = [
     ("a constant", EXIT_ZERO),
-    ("the count", counted!("  host.exit!(U8.of_nat(count))")),
+    ("the count", counted!("  host.exit!(U8.wrap(count))")),
     (
         "the count and a constant",
-        counted!("  host.exit!(U8.of_nat(count + 4))"),
+        counted!("  host.exit!(U8.wrap(count + 4))"),
     ),
     (
         "the low bits of a sum",
-        counted!("  host.exit!(U8.of_nat(count + count))"),
+        counted!("  host.exit!(U8.wrap(count + count))"),
     ),
     (
         "the count under a guard",
         counted!(
-            "  kept = if count < 4 then count else host.exit!(0)\n  host.exit!(U8.of_nat(kept))"
+            "  kept = if count < 4 then count else host.exit!(0)\n  host.exit!(U8.wrap(kept))"
         ),
     ),
     (
         "the count and more",
         counted!(
-            "  kept = if count < 4 then count else host.exit!(0)\n  host.exit!(U8.of_nat(kept + 4))"
+            "  kept = if count < 4 then count else host.exit!(0)\n  host.exit!(U8.wrap(kept + 4))"
         ),
     ),
     // `a` feeds both `b` and the final addition: a target with one
@@ -94,7 +94,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
     (
         "a shared intermediate",
         counted!(
-            "  kept = if count < 32 then count else host.exit!(0)\n  a = kept + 3\n  b = a.xor(kept)\n  host.exit!(U8.of_nat(a + b))"
+            "  kept = if count < 32 then count else host.exit!(0)\n  a = kept + 3\n  b = a.xor(kept)\n  host.exit!(U8.wrap(a + b))"
         ),
     ),
     // The first loop: a count going down to nought and a total going up
@@ -112,7 +112,7 @@ pub(super) const LADDER: [(&str, &str); 9] = [
          main!(host) -> (
            count = host.args.len()
            kept = if count < 12 then count else host.exit!(0)
-           host.exit!(U8.of_nat(total(kept, 0)))
+           host.exit!(U8.wrap(total(kept, 0)))
          )",
     ),
     (
