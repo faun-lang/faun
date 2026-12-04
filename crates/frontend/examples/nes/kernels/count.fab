@@ -1,0 +1,11 @@
+// Add up the numbers below a limit, a byte at a time, many times over.
+mode main()
+    U seed = {$4016}() & 1
+    U limit = 201 + seed
+    UU sum = 0
+    for U left = 200; left != 0; left -= 1
+        for U at = 0; at < limit; at += 1
+            sum += UU(at)
+    {$4444}(sum.a)
+    while true
+        nmi

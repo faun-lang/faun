@@ -1,0 +1,15 @@
+// Fill 256 bytes and add them up, many times over.
+vars
+    U[256] bytes
+
+mode main()
+    U seed = {$4016}() & 1
+    UU sum = 0
+    for U left = 51 + seed; left != 0; left -= 1
+        do for U at = 0; at != 0; at += 1
+            bytes[at] = U(at * 7) + left
+        do for U at = 0; at != 0; at += 1
+            sum += UU(bytes[at])
+    {$4444}(sum.a)
+    while true
+        nmi
