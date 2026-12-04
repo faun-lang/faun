@@ -351,9 +351,10 @@ enum Callee<'a> {
     /// Answered by the target's own IEEE 754 instruction.
     Float(barb::float::Float),
     Rotation(barb::Rotation),
-    /// Answered by the target's own count of a word's bits, on a machine
-    /// whose word is this many bits.
-    Count(barb::BitCount, u16),
+    /// A count of a word's bits, on a machine whose word is this many bits:
+    /// answered by the machine's own instruction where it has one, and
+    /// otherwise worked out where it is called with shifts and masks.
+    Count(barb::BitCount, u16, bool),
     /// Answered from how the sequence it is handed is held.
     Sequence(barb::SequenceOperation),
     Function(FunctionId),
@@ -392,13 +393,139 @@ enum Callee<'a> {
     },
 }
 
+/// `count` of the bits of `value`, a number of the count's width and no
+/// wider than a word: the machine's instruction where it has one, and
+/// otherwise shifts and masks written where the count is asked for.
+fn bits_of(
+    b: &mut super::Builder,
+    count: barb::BitCount,
+    value: ValueId,
+    (word, answered): (u16, bool),
+) -> ValueId {
+    if answered {
+        return b.count(count, value);
+    }
+    let bits = count.bits;
+    let ones = |b: &mut super::Builder, value: ValueId| ones(b, bits, value, word);
+    match count.count {
+        barb::Count::Ones => ones(b, value),
+        // Every bit below the highest set one set, so that what is not set
+        // is what lies above it.
+        barb::Count::LeadingZeros => {
+            let class = Class::fixed(bits);
+            let mut smeared = value;
+            let mut by = 1;
+            while by < bits {
+                let moved = b.shift(class, super::Direction::Down, smeared, by);
+                smeared = b.binary_at(class, Binary::Or, smeared, moved);
+                by *= 2;
+            }
+            let set = ones(b, smeared);
+            let most = counted_class(bits);
+            let width = b.constant(most, u64::from(bits));
+            b.binary_at(most, Binary::Sub, width, set)
+        }
+        // The bits below the lowest set one are the set bits of `!x & (x -
+        // 1)`, taken modulo the width: every bit, where `x` is nought.
+        barb::Count::TrailingZeros => {
+            let class = Class::fixed(bits);
+            let all = mask(bits);
+            let less = if class.wraps() {
+                let one = b.constant(class, 1);
+                b.binary_at(class, Binary::Sub, value, one)
+            } else {
+                let wider = Class::fixed(bits + 1);
+                let all_of = b.constant(wider, all);
+                let more = b.binary_at(wider, Binary::Add, value, all_of);
+                b.convert(class, more)
+            };
+            let every = b.constant(class, all);
+            let unset = b.binary_at(class, Binary::Xor, value, every);
+            let below = b.binary_at(class, Binary::And, unset, less);
+            ones(b, below)
+        }
+    }
+}
+
+/// Every bit of a number `bits` wide.
+const fn mask(bits: u16) -> u64 {
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    }
+}
+
+/// What a count of a number `bits` wide can be: nought to the width.
+fn counted_class(bits: u16) -> Class {
+    Class::Held(barb::Bounds {
+        low: 0,
+        high: Some(u64::from(bits)),
+    })
+}
+
+/// The set bits of `value`, a number `bits` wide, as Hacker's Delight
+/// counts them: in pairs, then nibbles, then bytes. The bytes are summed by
+/// one product where the machine's word is at least 32 bits, as rustc sums
+/// them, and by shifting on a narrower one, which would work a product out
+/// with a routine of its own.
+fn ones(b: &mut super::Builder, bits: u16, value: ValueId, word: u16) -> ValueId {
+    let class = Class::fixed(bits);
+    let all = mask(bits);
+    let pattern = |b: &mut super::Builder, of: u64| b.constant(class, of & all);
+    let down = |b: &mut super::Builder, value: ValueId, by: u16| {
+        b.shift(class, super::Direction::Down, value, by)
+    };
+    // Each pair of bits holds how many of its two were set, which is never
+    // more than the pair was, so nothing is borrowed.
+    let halves = down(b, value, 1);
+    let odd = pattern(b, 0x5555_5555_5555_5555);
+    let high = b.binary_at(class, Binary::And, halves, odd);
+    let pairs = b.binary_at(class, Binary::Sub, value, high);
+    // Each nibble holds how many of its four were set.
+    let even = pattern(b, 0x3333_3333_3333_3333);
+    let low = b.binary_at(class, Binary::And, pairs, even);
+    let moved = down(b, pairs, 2);
+    let upper = b.binary_at(class, Binary::And, moved, even);
+    let nibbles = b.binary_at(class, Binary::Add, low, upper);
+    // Each byte holds how many of its eight were set.
+    let moved = down(b, nibbles, 4);
+    let both = b.binary_at(class, Binary::Add, nibbles, moved);
+    let nibble = pattern(b, 0x0f0f_0f0f_0f0f_0f0f);
+    let mut summed = b.binary_at(class, Binary::And, both, nibble);
+    let most = counted_class(bits);
+    if bits > 8 && word >= 32 {
+        // A product by a byte of one in every byte adds every byte into
+        // the highest, taken modulo sixty-four bits, which wrap.
+        let wide = Class::fixed(64);
+        let held = b.convert(wide, summed);
+        let ones = b.constant(wide, 0x0101_0101_0101_0101 & all);
+        let product = b.binary_at(wide, Binary::Mul, held, ones);
+        let top = b.shift(wide, super::Direction::Down, product, bits - 8);
+        let low_byte = b.constant(wide, 0xff);
+        let counted = b.binary_at(wide, Binary::And, top, low_byte);
+        return b.convert(most, counted);
+    }
+    // And the lowest byte, once each byte is added into it, how many of
+    // them all were.
+    let mut by = 8;
+    while by < bits {
+        let moved = down(b, summed, by);
+        summed = b.binary_at(class, Binary::Add, summed, moved);
+        by *= 2;
+    }
+    let low_byte = b.constant(class, 0xff & all);
+    let counted = b.binary_at(class, Binary::And, summed, low_byte);
+    b.convert(most, counted)
+}
+
 /// `count` of each word of `value`, a number wider than one word, at a
 /// word's width, the lowest word's first.
 fn word_counts(
     b: &mut super::Builder,
     count: barb::BitCount,
     value: ValueId,
-    word: u16,
+    (word, answered): (u16, bool),
 ) -> Vec<ValueId> {
     let part = barb::BitCount {
         count: count.count,
@@ -415,7 +542,7 @@ fn word_counts(
                 b.shift(class, super::Direction::Down, value, at * word)
             };
             let piece = b.convert(Class::fixed(word), moved);
-            b.count(part, piece)
+            bits_of(b, part, piece, (word, answered))
         })
         .collect()
 }
@@ -428,16 +555,16 @@ fn bits_counted(
     b: &mut super::Builder,
     count: barb::BitCount,
     value: ValueId,
-    word: u16,
+    (word, answered): (u16, bool),
 ) -> ValueId {
     if count.bits <= word {
-        return b.count(count, value);
+        return bits_of(b, count, value, (word, answered));
     }
     let most = Class::Held(barb::Bounds {
         low: 0,
         high: Some(u64::from(count.bits)),
     });
-    let counts = word_counts(b, count, value, word);
+    let counts = word_counts(b, count, value, (word, answered));
     // Where a word is nought, its count, the word's width, and what the
     // words after it count.
     let onward = |b: &mut super::Builder, here: ValueId, after: ValueId| {
@@ -534,8 +661,13 @@ fn declare<'a>(
             callees.push(Callee::Float(float));
             continue;
         }
-        if let Some(count) = count_here(facts, routines, id) {
-            callees.push(Callee::Count(count, routines.word().unwrap_or(64)));
+        if let Some(count) = facts.bit_count(id) {
+            let word = routines.word().unwrap_or(64);
+            callees.push(Callee::Count(
+                count,
+                word,
+                routines.counts().has(count.count),
+            ));
             continue;
         }
         if let Some(operation) = facts.sequence_operation(id) {
@@ -730,24 +862,16 @@ fn float_here(
     facts.float(id).filter(|_| routines.floats())
 }
 
-/// The count of a word's bits a call of `id` is answered by, where Barb
-/// recognized one and the machine works it out itself; otherwise the
-/// definition's body is walked.
-fn count_here(facts: &barb::Facts, routines: &Routines, id: barb::FnId) -> Option<barb::BitCount> {
-    facts
-        .bit_count(id)
-        .filter(|count| routines.counts().has(count.count))
-}
-
 /// Whether a call of `id` is answered here without walking its body: an
-/// operation, a sequence question or a rotation the tier below writes as
-/// what it is, and a float or a count the machine works out itself.
+/// operation, a sequence question, a rotation or a count of a word's bits
+/// the tier below writes as what it is, and a float the machine works out
+/// itself.
 fn answered_here(facts: &barb::Facts, routines: &Routines, id: barb::FnId) -> bool {
     facts.operation(id).is_some()
         || facts.sequence_operation(id).is_some()
         || facts.rotation(id).is_some()
+        || facts.bit_count(id).is_some()
         || float_here(facts, routines, id).is_some()
-        || count_here(facts, routines, id).is_some()
 }
 
 /// Which definitions reached are loops lowering may write where they are
@@ -4025,7 +4149,7 @@ impl Lowering<'_> {
                 let args = self.call_arguments(function, arguments, locals);
                 return Answer::Value(Held::One(b.float(*float, &args)));
             }
-            &Callee::Count(count, word) => {
+            &Callee::Count(count, word, answered) => {
                 let args = self.call_arguments(function, arguments, locals);
                 // What is counted is below the count's width, which facts
                 // proved before recognizing it, so reading it there takes
@@ -4035,7 +4159,7 @@ impl Lowering<'_> {
                 } else {
                     b.convert(Class::fixed(count.bits), args[0])
                 };
-                let counted = bits_counted(b, count, value, word);
+                let counted = bits_counted(b, count, value, (word, answered));
                 return Answer::Value(Held::One(b.convert(self.width(expr), counted)));
             }
             Callee::Sequence(barb::SequenceOperation::Length) => {
