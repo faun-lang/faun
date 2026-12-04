@@ -22,21 +22,19 @@ Both sides leave the same answers.
   of speed, 200 times.
 - **rand:** sixteen bits shifted and folded into themselves, 4,000 times.
 
-| Kernel | NESFab cycles | Faun cycles | Ratio | Faun bytes |
-| ------ | ------------- | ----------- | ----- | ---------- |
-| array  | 849,526       | 878,633     | 1.03  | 8,534      |
-| count  | 886,621       | 1,015,115   | 1.14  | 94         |
-| band   | 715,182       | 1,007,734   | 1.41  | 260        |
-| move   | 146,035       | 413,115     | 2.83  | 8,816      |
-| find   | 449,956       | 1,905,831   | 4.24  | 8,331      |
-| rand   | 416,144       | 1,815,578   | 4.36  | 329        |
-| touch  | 85,093        | 439,531     | 5.17  | 7,537      |
-| glide  | 42,983        | 506,821     | 11.79 | 8,515      |
+| Kernel | NESFab cycles | Faun cycles | Ratio | At first | Faun bytes |
+| ------ | ------------- | ----------- | ----- | -------- | ---------- |
+| rand   | 416,144       | 421,008     | 1.01  | 4.36     | 162        |
+| array  | 849,526       | 877,870     | 1.03  | 6.86     | 8,406      |
+| band   | 715,182       | 806,007     | 1.13  | 1.41     | 226        |
+| count  | 886,621       | 1,015,113   | 1.14  | 2.42     | 92         |
+| find   | 449,956       | 757,791     | 1.68  | 4.24     | 8,194      |
+| move   | 146,035       | 391,586     | 2.68  | 11.67    | 8,634      |
+| touch  | 85,093        | 427,078     | 5.02  | 5.17     | 7,397      |
+| glide  | 42,983        | 356,625     | 8.30  | 11.79    | 8,406      |
 
-The first three began at 2.42, 6.86 and 11.67, before the 6502's loops
-were worked on. NESFab was 1.8 built as it comes, which uses the 6502's
-unofficial instructions. Its `count`, `array` and `move` are 38, 64 and
-238 bytes.
+NESFab was 1.8 built as it comes, which uses the 6502's unofficial
+instructions. Its `count`, `array` and `move` are 38, 64 and 238 bytes.
 
 Faun's cycles and answers are recorded in `crates/cli/tests/nes.rs`,
 which a test holds them to: a change to the code generator shows there
@@ -48,16 +46,22 @@ What is left:
   count in `A` from one turn to the next and knows the carry is clear
   where the loop's own branch came round; here each turn reads the total
   and the count from their places.
-- **array** is level: the fill is 39 cycles a byte to NESFab's 42 and the
-  sum 24 to its 23.
-- **move** is 200 cycles a thing to NESFab's 90, and 950 a frame around
-  them. `x >= 240 | x < 8` is worked out as a one or a nought and then
-  tested, where two branches would do; a field changed down one arm is
-  copied to where the branch answers; every field is written back, changed
-  or not; and the walk is a function called each frame, which keeps what
-  it is handed in its frame.
-- **band**, **find**, **touch**, **glide** and **rand** are as first
-  measured, with nothing yet done for them.
+- **find** goes round in 29 cycles to NESFab's 17. It asks whether it is
+  at the end of the list each turn, which NESFab's does not, and its
+  count is sixteen bits because it answers 256 where nothing is found.
+- **move** is some 190 cycles a thing to NESFab's 90, and 950 a frame
+  around them. A field changed down one arm is copied to where the branch
+  answers; every field is written back, changed or not; and the walk is a
+  function called each frame, which keeps what it is handed in its frame.
+- **touch** walks its boxes by a count of sixteen bits, since a fold does
+  not know how long its list is, so each box's address is worked out
+  afresh: 270 cycles a box to NESFab's 53. A pointer stepped from box to
+  box would do.
+- **glide** is 150 cycles a thing to NESFab's 27. NESFab keeps each field
+  of every thing in an array of its own at an address known before the
+  program runs, and adds one to the other where they lie; here the list
+  is on the heap, and each field is read into a place, added, and written
+  back, the unchanged one too.
 - NESFab keeps every variable at an address of its own and has no heap, so
   a kernel with a list is a few hundred bytes there and carries the heap's
   eight kilobytes here.
