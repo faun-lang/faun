@@ -1344,12 +1344,19 @@ pub(super) fn acquire_input(
     let first = b.address_of(storage);
     let offset = number(b, (ELEMENTS * 8 + limit).next_multiple_of(8));
     let second = byte_offset(b, first, offset);
+    // A slot is laid out as `allocate` lays out a fresh buffer, whatever
+    // the last sequence it held left in it: holding nothing, so nothing
+    // reads a run of it as already written, and describing nothing.
     let object = |b: &mut Builder, at: ValueId| {
         let one = number(b, 1);
+        let none = number(b, 0);
         let capacity = number(b, limit);
         b.store(Width::Word, at, Offset::Words(1), one);
         b.store(Width::Word, at, Offset::Words(CAPACITY), capacity);
+        b.store(Width::Word, at, Offset::Words(LOW), capacity);
+        b.store(Width::Word, at, Offset::Words(HIGH), none);
         b.store(Width::Word, at, Offset::Words(STRIDE), one);
+        b.store(Width::Word, at, Offset::Words(DESCRIPTOR), none);
         b.yield_(&[at]);
     };
     let zero = number(b, 0);

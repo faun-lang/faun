@@ -2006,6 +2006,16 @@ fn growing(
         if let Some(classes) = classes {
             let given = b.call_one(classes.flush, &[]);
             b.leave_if(given, |b| {
+                // The search went round every arena, joining free blocks
+                // as it went, and may have joined the one it began at into
+                // the block before it: where it began is then inside a
+                // block, at a header no longer true. It looks again from
+                // the first block of the first arena.
+                let kept = b.address_of(kept_at);
+                let nil = number(b, 0);
+                let start = number(b, size64(start));
+                b.store(Width::Word, kept, Offset::Words(0), nil);
+                b.store(Width::Word, kept, Offset::Words(1), start);
                 let again = b.call_one(allocate, &[cap]);
                 b.ret(&[again]);
             });
