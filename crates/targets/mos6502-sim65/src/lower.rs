@@ -496,24 +496,16 @@ fn low_settles(
 /// carrying the second.
 fn reads(program: &Program) -> Vec<u16> {
     let mut needs = vec![0u16; program.values_count()];
-    // What reads a value is asked before the value, so a pass settles
-    // everything but what goes round a loop, which takes one more.
-    loop {
-        let mut grew = false;
-        for function in program.functions() {
-            if let Some(body) = function.body() {
-                Reads {
-                    program,
-                    needs: &mut needs,
-                    grew: &mut grew,
-                }
-                .region(body, Edges::default());
+    for function in program.functions() {
+        if let Some(body) = function.body() {
+            Reads {
+                program,
+                needs: &mut needs,
             }
-        }
-        if !grew {
-            return needs;
+            .region(body, Edges::default());
         }
     }
+    needs
 }
 
 /// Where what a region hands on lands: a branch's answers, the parameters
@@ -536,10 +528,14 @@ struct Edges<'p> {
 /// half, which nothing ever looks at, is never worked out. Everything
 /// else, a comparison, a quotient, an address, a call, reads all of what
 /// it is given.
+///
+/// What reads a value comes after it, so a region is walked backwards and
+/// once. Only a loop's parameters are read before they are known, by what
+/// goes round to them, so a loop's body is walked again for as long as
+/// that found one of them read further than it was taken to be.
 struct Reads<'p, 'n> {
     program: &'p Program,
     needs: &'n mut [u16],
-    grew: &'n mut bool,
 }
 
 impl<'p> Reads<'p, '_> {
@@ -548,7 +544,6 @@ impl<'p> Reads<'p, '_> {
         let wanted = wanted.min(bits(self.program.class(value)));
         if self.needs[value.index()] < wanted {
             self.needs[value.index()] = wanted;
-            *self.grew = true;
         }
     }
 
@@ -600,7 +595,16 @@ impl<'p> Reads<'p, '_> {
                     params,
                     breaks: results,
                 };
-                self.region(body, inner);
+                // Again for as long as what goes round to a parameter
+                // found it read further than it was taken to be.
+                let read = |needs: &[u16]| -> u32 {
+                    params.iter().map(|p| u32::from(needs[p.index()])).sum()
+                };
+                let mut before = u32::MAX;
+                while before != read(self.needs) {
+                    before = read(self.needs);
+                    self.region(body, inner);
+                }
                 for (&start, &param) in program.values(initial).iter().zip(params) {
                     self.want(start, self.needs[param.index()]);
                 }
@@ -707,8 +711,11 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
     // the assembling, and dropping the two steps that set it can only take
     // a call away, never add one, so the question is asked once.
     let mut stack = true;
+    // Where each function keeps what it holds is a question about the
+    // program alone, asked once for every round and for the frames after.
+    let planned = planned(program, machine)?;
     for _ in 0..ROUNDS {
-        let code = assemble(program, machine, heap, stack)?;
+        let code = assemble(&planned, heap, stack)?;
         if stack && !code.pushes {
             stack = false;
             continue;
@@ -718,7 +725,7 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
         let end = machine.heap(program, usize::from(code.reset) + code.bytes.len());
         let end = u16::try_from(end).map_err(|_| too_large(machine, end))?;
         if end <= heap {
-            within_the_stacks(program, machine, heap)?;
+            within_the_stacks(&planned, heap)?;
             return Ok(code);
         }
         heap = end;
@@ -752,9 +759,16 @@ pub(crate) fn check_frames(program: &Program, machine: Machine) -> Result<(), St
 /// frames than lie between the heap's start, at the end of the image, and
 /// the top of the frames. Nothing checks either as it runs, and saying so
 /// here costs the program nothing.
-fn within_the_stacks(program: &Program, machine: Machine, heap: u16) -> Result<(), String> {
+fn within_the_stacks(planned: &Lowering, heap: u16) -> Result<(), String> {
+    let (program, machine) = (planned.program, planned.machine);
     let target = machine.name();
-    let frames = frames(program, machine);
+    // How many bytes each function's frame takes, and nothing for one the
+    // simulator answers.
+    let frames: Vec<u32> = planned
+        .plans
+        .iter()
+        .map(|plan| plan.as_ref().map_or(0, |plan| u32::from(plan.frame)))
+        .collect();
     let Some(depth) = super::calls::depth(program, &frames) else {
         return Ok(());
     };
@@ -790,23 +804,6 @@ fn within_the_stacks(program: &Program, machine: Machine, heap: u16) -> Result<(
     Ok(())
 }
 
-/// How many bytes each function's frame takes, and nothing for one the
-/// simulator answers.
-fn frames(program: &Program, machine: Machine) -> Vec<u32> {
-    let mut state = Lowering::new(program, machine, Assembler::new(0));
-    state.needs = reads(program);
-    program
-        .functions()
-        .iter()
-        .map(|function| {
-            function.body().map_or(0, |body| {
-                let plan = state.plan(body).expect("accepted frame size");
-                u32::from(plan.frame)
-            })
-        })
-        .collect()
-}
-
 fn too_large(machine: Machine, end: usize) -> String {
     format!(
         "{} image ends at ${end:X}, past {}",
@@ -815,7 +812,9 @@ fn too_large(machine: Machine, end: usize) -> String {
     )
 }
 
-fn assemble(program: &Program, machine: Machine, heap: u16, stack: bool) -> Result<Code, String> {
+/// A program with a place for everything each function holds and nothing
+/// written yet: what every round of laying it out starts from.
+fn planned(program: &Program, machine: Machine) -> Result<Lowering<'_>, String> {
     // The data sits at the front of the image and the code after it, so the
     // code's own addresses depend on how much data there is.
     let blob = machine.origin(program);
@@ -841,6 +840,13 @@ fn assemble(program: &Program, machine: Machine, heap: u16, stack: bool) -> Resu
                 .map(|body| state.plan(body).expect("accepted frame size"))
         })
         .collect();
+    Ok(state)
+}
+
+/// The program written out with its heap starting at `heap`.
+fn assemble(planned: &Lowering, heap: u16, stack: bool) -> Result<Code, String> {
+    let mut state = planned.clone();
+    let (program, machine) = (state.program, state.machine);
     state.watch_the_stack(heap);
     state.reset(heap, stack);
     state.functions(stack && !program.comes_back(program.entry()));
@@ -848,21 +854,23 @@ fn assemble(program: &Program, machine: Machine, heap: u16, stack: bool) -> Resu
     state.emit_overflow_message();
 
     let pushes = state.asm.pushes();
+    let reset = state.asm.origin();
     let bytes = state
         .asm
         .finish_within()
         .map_err(|end| too_large(machine, end))?;
-    let end = blob + bytes.len();
+    let end = usize::from(reset) + bytes.len();
     if end > machine.code_end() {
         return Err(too_large(machine, end));
     }
     Ok(Code {
-        pushes,
         bytes,
-        reset: origin,
+        reset,
+        pushes,
     })
 }
 
+#[derive(Clone)]
 struct Lowering<'a> {
     program: &'a Program,
     /// The machine the code is for, and so where everything outside it is.
@@ -3080,13 +3088,18 @@ impl Lowering<'_> {
     fn finished(&mut self, region: RegionId, op: &Op, results: &[ValueId]) {
         let program = self.program;
         // A comparison waiting for its branch, or an address reached
-        // another way, has read nothing yet.
-        let written = self.pending.is_none()
+        // another way, has read nothing yet; and with no store unread
+        // there is nothing to take back.
+        let written = self.asm.has_unread_stores()
+            && self.pending.is_none()
             && !results
                 .first()
                 .is_some_and(|result| self.unbuilt[result.index()]);
         if written {
             for value in program.operands(op) {
+                if !self.once[value.index()] {
+                    continue;
+                }
                 let Source::Home(home) = self.source[value.index()] else {
                     continue;
                 };
