@@ -308,6 +308,7 @@ name = "faun-frontend"
 version = "0.1.0"
 dependencies = [
  "faun-barb",
+ "mimalloc",
  "num-bigint",
  "num-traits",
  "postcard",
