@@ -511,9 +511,9 @@ impl Checker<'_> {
         })
     }
 
-    /// A numeral at the type its position gave it: a natural, an integer
-    /// through `Int.of_nat`, what a word's `from_nat` answers for it, or
-    /// for a decimal a call of its float's `of_decimal`.
+    /// A numeral at the type its position gave it: a natural, what an
+    /// integer's or a word's `from_nat` answers for it, or for a decimal a
+    /// call of its float's `of_decimal`.
     fn elaborate(&mut self, numeral: &PendingNumeral) -> Result<(), Refusal> {
         let ty = self.infer.resolve(numeral.ty);
         let float = match ty.view() {
@@ -611,12 +611,21 @@ impl Checker<'_> {
         .map_err(refuse)?;
         // Whether the type takes the number waits on its `from_nat`, which
         // may be checked with this numeral: asked once all are.
-        if let (NumeralType::Word(word), blessed::LiteralExpr::Narrowed { .. }) = (kind, &value) {
+        let asked = match &value {
+            blessed::LiteralExpr::Call(_, negated) => negated.first(),
+            written => Some(written),
+        };
+        let owner = match kind {
+            NumeralType::Nat => None,
+            NumeralType::Int => Some(self.prelude.int),
+            NumeralType::Word(word) => Some(word.ty),
+        };
+        if let (Some(ty), Some(asked @ blessed::LiteralExpr::Narrowed { .. })) = (owner, asked) {
             self.checked.narrowed.push(crate::typed::Written {
                 module: numeral.module,
                 span: numeral.span,
-                ty: word.ty,
-                numeral: value.clone(),
+                ty,
+                numeral: asked.clone(),
             });
         }
         if let Some(site) = numeral.site {
@@ -1229,6 +1238,9 @@ impl Checker<'_> {
                         return Err(refused);
                     }
                     [candidate] => {
+                        if let Some(refused) = self.no_numeral(&pending) {
+                            return Err(refused);
+                        }
                         self.obliging = Some(index);
                         let applied = self.apply_method(&pending, candidate);
                         self.obliging = None;
@@ -1265,6 +1277,42 @@ impl Checker<'_> {
             }
             unresolved = next;
         }
+    }
+
+    /// The refusal of a numeral `pending` owes its type's `from_nat` for,
+    /// where the type has one and still takes no numeral: only the
+    /// prelude's integers do, whatever a type defines. Told where the type
+    /// is handed, with the numeral it would have been.
+    fn no_numeral(&self, pending: &PendingMethod) -> Option<Refusal> {
+        if pending.numeral != Some(Asked::Natural) {
+            return None;
+        }
+        let receiver = self.infer.resolve(pending.receiver);
+        let takes = match receiver.view() {
+            View::Named(name, []) => {
+                name == self.prelude.nat
+                    || name == self.prelude.int
+                    || self.prelude.words.iter().any(|word| word.ty == name)
+            }
+            View::Var(_) | View::Rigid(_) => true,
+            _ => false,
+        };
+        if takes {
+            return None;
+        }
+        let shown = show(receiver, self.symbols);
+        let refused = failure(
+            pending.module,
+            pending.span,
+            format!("a numeral cannot be a `{shown}`"),
+        )
+        .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`");
+        Some(match pending.origin {
+            Some((module, span)) if (module, span) != (pending.module, pending.span) => {
+                refused.also(module, span, format!("this numeral would be a `{shown}`"))
+            }
+            _ => refused,
+        })
     }
 
     /// The refusal of `receiver`, a type known, lacking the member

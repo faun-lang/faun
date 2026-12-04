@@ -46,7 +46,7 @@ impl Scratch {
         self.write("nat.fn", "export {Nat.*}\nNat : [Zero, Succ(Nat)].(add : (Nat, Nat) -> Nat\nadd(0, y) -> y\nadd(Succ(n), y) -> Succ(n.add(y)))\n");
         self.write(
             "int.fn",
-            "export {Int.*}\nInt : [Pos(Nat), NegSucc(Nat)].(of_nat : Nat -> Int\nof_nat(n) -> Pos(n)\nneg : Int -> Int\nneg(i) -> i)\n",
+            "export {Int.*}\nInt : [Pos(Nat), NegSucc(Nat)].(from_nat : Nat -> Result(Int, [])\nfrom_nat(n) -> Ok(Pos(n))\nneg : Int -> Int\nneg(i) -> i)\n",
         );
         self.write("u8.fn", "export {U8}\nU8 : Nat\n");
         self.write(

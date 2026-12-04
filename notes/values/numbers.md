@@ -37,9 +37,11 @@ error: a numeral cannot be a `Money`
   = help: make one from a `Nat` with `Money.of_nat`
 ```
 
-A numeral at a word is what the word's `from_nat` answers for the number
-written, worked out where the numeral is compiled: `200` at a `U8` is the
-value `U8.from_nat(200)` answers `Ok` with. `from_nat` answers `Err` for
+A numeral is a `Nat`, and at an `Int` or a word it is shorthand for the
+type's constructor from a natural: what its `from_nat` answers for the
+number written, worked out where the numeral is compiled. `200` at a `U8`
+is the value `U8.from_nat(200)` answers `Ok` with, and `3` at an `Int` the
+one `Int.from_nat(3)` does, which refuses nothing. `from_nat` answers `Err` for
 `300`, so `300` written where a `U8` is wanted is refused, as pattern or
 expression, with the answer in the note:
 

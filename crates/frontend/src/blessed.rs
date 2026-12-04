@@ -1,9 +1,10 @@
 //! The small syntax-to-prelude contract for literals.
 //!
-//! These are not runtime intrinsics. Numerals remain ordinary `Nat` values;
-//! an `Int` literal calls the library's `of_nat` and optional `neg`, while a
-//! string literal is permitted to construct the private `Str`/`List`/`U8`
-//! representation. Canonical identities are discovered once from the loaded
+//! These are not runtime intrinsics. A numeral is an ordinary `Nat` value,
+//! and at any other type that takes one it is what the type's `from_nat`
+//! answers for that natural, negated through `neg` where an `Int` is
+//! written so, while a string literal is permitted to construct the
+//! private `Str`/`List`/`U8` representation. Canonical identities are discovered once from the loaded
 //! standard package instead of compared by spelling throughout later passes.
 
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,8 @@ pub struct PreludeIds {
     pub str_: Symbol,
     pub u8_: Symbol,
     pub list: Symbol,
-    pub int_of_nat: Symbol,
+    /// What says which `Int` a natural is: an integer numeral's value.
+    pub int_from_nat: Symbol,
     pub int_neg: Symbol,
     pub bool_not: Symbol,
     pub bool_false: Symbol,
@@ -160,7 +162,7 @@ impl PreludeIds {
             str_: str_.canonical,
             u8_: u8_.canonical,
             list: list.canonical,
-            int_of_nat: method(program, &int, "Int", "of_nat")?,
+            int_from_nat: method(program, &int, "Int", "from_nat")?,
             int_neg: method(program, &int, "Int", "neg")?,
             bool_not: method(program, &bool_, "Bool", "not")?,
             bool_false: constructor(program, &bool_, "Bool", "False")?,
@@ -274,15 +276,18 @@ pub fn numeral(
             character,
         });
     }
-    let natural = LiteralExpr::Natural(magnitude);
+    let integer = |written| LiteralExpr::Narrowed {
+        from_nat: prelude.int_from_nat,
+        written,
+        character,
+    };
     match (ty, negative) {
-        (NumeralType::Nat, false) => Ok(natural),
+        (NumeralType::Nat, false) => Ok(LiteralExpr::Natural(magnitude)),
         (NumeralType::Nat, true) => Err(LiteralElaborationError::NegativeNat),
-        (NumeralType::Int, false) => Ok(LiteralExpr::Call(prelude.int_of_nat, vec![natural])),
-        (NumeralType::Int, true) => Ok(LiteralExpr::Call(
-            prelude.int_neg,
-            vec![LiteralExpr::Call(prelude.int_of_nat, vec![natural])],
-        )),
+        (NumeralType::Int, false) => Ok(integer(magnitude)),
+        (NumeralType::Int, true) => {
+            Ok(LiteralExpr::Call(prelude.int_neg, vec![integer(magnitude)]))
+        }
         (NumeralType::Word(_), _) => unreachable!("a word is elaborated above"),
     }
 }
@@ -543,10 +548,11 @@ mod tests {
             numeral(BigUint::from(42u8), true, false, NumeralType::Int, &ids).unwrap(),
             LiteralExpr::Call(
                 ids.int_neg,
-                vec![LiteralExpr::Call(
-                    ids.int_of_nat,
-                    vec![LiteralExpr::Natural(BigUint::from(42u8))]
-                )]
+                vec![LiteralExpr::Narrowed {
+                    from_nat: ids.int_from_nat,
+                    written: BigUint::from(42u8),
+                    character: false,
+                }]
             )
         );
         assert_eq!(
