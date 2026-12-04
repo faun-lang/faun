@@ -227,6 +227,13 @@ pub mod test_support {
     pub fn fold(program: &mut Program) {
         normalize::fold(program);
     }
+
+    /// Recognize no float operation in `program`, so that each is answered
+    /// by its body wherever it is worked out: how the standard's float
+    /// routines are checked against the host's arithmetic.
+    pub fn walk_floats(program: &mut Program) {
+        program.walk_floats();
+    }
 }
 
 #[cfg(test)]

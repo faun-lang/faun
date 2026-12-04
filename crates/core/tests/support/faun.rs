@@ -31,9 +31,8 @@ pub(crate) fn walking_counts(text: &str, target: &dyn Target) -> Result<Program,
     let barb = ::faun_frontend::lower_to_barb(&path, &faun_driver::platform(target));
     fs::remove_dir_all(dir).expect("the scratch source to go");
     let mut barb = barb?;
-    barb.answer_counts(barb::Counts::NONE);
     barb::optimize(&mut barb);
-    faun_driver::machine_ir(&barb, target)
+    faun_core::lower_to_machine_ir(&barb, &target.routines().with_counts(barb::Counts::NONE))
 }
 
 /// Lower a Faun package's expectations as `faun test` builds them: an

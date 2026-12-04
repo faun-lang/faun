@@ -110,7 +110,7 @@ fn image(source: &Path, backend: Backend, walked: bool) -> Vec<u8> {
     let mut program = faun_frontend::lower_to_barb(source, &faun_driver::platform(target))
         .unwrap_or_else(|error| panic!("{}: {}", source.display(), error.message));
     if walked {
-        program.walk_floats();
+        barb::test_support::walk_floats(&mut program);
     }
     barb::optimize(&mut program);
     let built = faun_core::lower_to_machine_ir(&program, &target.routines())
