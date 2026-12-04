@@ -2704,9 +2704,10 @@ impl ClauseResolver<'_> {
                     .help("replace it whole, or each part of it, not both"));
                 }
                 _ => {
+                    let read = self.read_again(&base);
                     let inner = self
                         .sites
-                        .expr(span, h::ExprKind::Member(Box::new(base.clone()), head));
+                        .expr(span, h::ExprKind::Member(Box::new(read), head));
                     let updated = self.path_update(inner, group, span)?;
                     self.sites.expr(span, updated)
                 }
@@ -2714,6 +2715,19 @@ impl ClauseResolver<'_> {
             fields.push((head, value));
         }
         Ok(h::ExprKind::Update(Box::new(base), fields))
+    }
+
+    /// `base`, a local or a field of one read again, at sites of its own:
+    /// each read is an expression of its own, typed where it stands.
+    fn read_again(&mut self, base: &h::Expr) -> h::Expr {
+        let kind = match &base.kind {
+            h::ExprKind::Local(local) => h::ExprKind::Local(*local),
+            h::ExprKind::Member(inner, field) => {
+                h::ExprKind::Member(Box::new(self.read_again(inner)), *field)
+            }
+            _ => unreachable!("a path update's base is a local or a field of one"),
+        };
+        self.sites.expr(base.span, kind)
     }
 
     fn record_fields(

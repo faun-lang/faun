@@ -202,14 +202,13 @@ impl Elaborator<'_> {
 
     fn written_expr(&mut self, expression: h::Expr) -> t::Expr {
         let h::Expr { site, span, kind } = expression;
-        // An expression is elaborated once, but for one written more than
-        // once, so its type is taken rather than copied.
-        let ty = if self.facts.repeated.contains(&site) {
-            self.facts.expressions.get(&site).cloned()
-        } else {
-            self.facts.expressions.remove(&site)
-        }
-        .expect("checking records each expression's type");
+        // Every expression is at a site of its own, elaborated once, so its
+        // type is taken rather than copied.
+        let ty = self
+            .facts
+            .expressions
+            .remove(&site)
+            .expect("checking records each expression's type");
         let kind = if let Some(unshown) = self.facts.unshown.get(&site) {
             // A failed expectation's side with no `to_str`: its type's name.
             let named = [&[0u8][..], unshown.as_bytes()].concat();
