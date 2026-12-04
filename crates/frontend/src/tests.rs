@@ -1,4 +1,4 @@
-use super::ast::{BinaryOp, Body, Clause, ExprKind, Item, Pattern, UnaryOp};
+use super::ast::{BinaryOp, Body, Clause, ExprKind, Item, Pattern, Tree, UnaryOp};
 use super::parse;
 
 #[test]
@@ -17,10 +17,11 @@ fn an_unfinished_type_lists_what_could_come_next() {
     );
 }
 
-/// The one body of `source`'s one clause.
-fn body(source: &str) -> Body {
-    match parse(source).unwrap().items.pop() {
-        Some(Item::Clause(clause)) => clause.body,
+/// The one body of `source`'s one clause, and the tree it is in.
+fn body(source: &str) -> (Tree, Body) {
+    let mut module = parse(source).unwrap();
+    match module.items.pop() {
+        Some(Item::Clause(clause)) => (module.tree, clause.body),
         other => panic!("expected a clause, found {other:?}"),
     }
 }
@@ -52,7 +53,7 @@ fn a_body_of_several_lines_is_a_block() {
 
 #[test]
 fn a_definition_of_no_parameters_is_a_value() {
-    let read = clauses("origin = (0, 0)\n");
+    let (_, read) = clauses("origin = (0, 0)\n");
     assert!(read[0].patterns.is_empty());
     for (source, said) in [
         (
@@ -71,11 +72,11 @@ fn a_definition_of_no_parameters_is_a_value() {
 
 #[test]
 fn an_update_names_a_field_of_a_field_by_its_path() {
-    let lines = body("f(c) -> {asm.macros: m, depth, *c}\n");
-    let ExprKind::Update(fields, _) = &lines.result.kind else {
-        panic!("an update, found {:?}", lines.result.kind);
+    let (tree, lines) = body("f(c) -> {asm.macros: m, depth, *c}\n");
+    let ExprKind::Update(fields, _) = tree[lines.result].kind else {
+        panic!("an update, found {:?}", tree[lines.result].kind);
     };
-    let lengths: Vec<_> = fields.iter().map(|(path, _)| path.len()).collect();
+    let lengths: Vec<_> = tree[fields].iter().map(|field| field.path.len()).collect();
     assert_eq!(lengths, [2, 1]);
     // A field alone puns its name; a path is no name, so it is given its
     // value.
@@ -91,38 +92,41 @@ fn an_update_names_a_field_of_a_field_by_its_path() {
 
 #[test]
 fn a_block_stands_wherever_an_expression_does() {
-    let lines = body("f(x) -> [1].map(|y| (\n  z = y\n  z + x\n))\n");
-    let ExprKind::Method(_, _, arguments) = &lines.result.kind else {
-        panic!("a method call, found {:?}", lines.result.kind);
+    let (tree, lines) = body("f(x) -> [1].map(|y| (\n  z = y\n  z + x\n))\n");
+    let ExprKind::Method(_, _, arguments) = tree[lines.result].kind else {
+        panic!("a method call, found {:?}", tree[lines.result].kind);
     };
     assert!(matches!(
-        &arguments[0].kind,
-        ExprKind::Lambda(_, body) if matches!(&body.kind, ExprKind::Block(block) if block.bindings.len() == 1)
+        tree[tree.get(arguments, 0)].kind,
+        ExprKind::Lambda(_, body) if matches!(tree[body].kind, ExprKind::Block(block) if block.bindings.len() == 1)
     ));
-    let read = clauses("f(x) if (\n  y = x\n  y > 1\n) -> x\n");
+    let (tree, read) = clauses("f(x) if (\n  y = x\n  y > 1\n) -> x\n");
     assert!(matches!(
-        read[0].guard.as_ref().map(|guard| &guard.kind),
+        read[0].guard.map(|guard| tree[guard].kind),
         Some(ExprKind::Block(_))
     ));
-    let lines = body("f(x) -> (\n  y = (\n    z = x\n    z\n  )\n  (y, (y))\n)\n");
-    assert!(matches!(lines.bindings[0].value.kind, ExprKind::Block(_)));
-    assert!(matches!(lines.result.kind, ExprKind::Tuple(ref members) if members.len() == 2));
+    let (tree, lines) = body("f(x) -> (\n  y = (\n    z = x\n    z\n  )\n  (y, (y))\n)\n");
+    assert!(matches!(
+        tree[tree.get(lines.bindings, 0).value].kind,
+        ExprKind::Block(_)
+    ));
+    assert!(matches!(tree[lines.result].kind, ExprKind::Tuple(members) if members.len() == 2));
 }
 
 #[test]
 fn a_body_is_its_lines_and_its_last_line_is_its_answer() {
-    let lines = body("f(x) -> (\n  log!(x)\n  y = x\n  -y\n)\n");
+    let (tree, lines) = body("f(x) -> (\n  log!(x)\n  y = x\n  -y\n)\n");
     assert_eq!(lines.bindings.len(), 2);
-    assert!(lines.bindings[0].discarded && !lines.bindings[1].discarded);
+    assert!(tree.get(lines.bindings, 0).discarded && !tree.get(lines.bindings, 1).discarded);
     assert!(matches!(
-        lines.result.kind,
+        tree[lines.result].kind,
         ExprKind::Unary(UnaryOp::Negate, _)
     ));
 }
 
 #[test]
 fn a_line_goes_on_after_an_arrow_or_an_operator_and_into_a_chain() {
-    let lines = body("f(x) ->\n  x\n    .g()\n    + 1 *\n    2\n");
+    let (_, lines) = body("f(x) ->\n  x\n    .g()\n    + 1 *\n    2\n");
     assert!(lines.bindings.is_empty());
     let module = parse(
         "sum : List(a) -> a where\n  a.zero : a,\n  a.add : (a, a) -> a\nsum(values) -> values\n",
@@ -158,11 +162,11 @@ fn a_where_list_s_constraints_are_parted_by_commas() {
 
 #[test]
 fn elements_are_parted_by_commas_however_they_are_spaced() {
-    let lines = body("f(a, b) ->\n  [a - b, a- b, a-b,]\n");
+    let (tree, lines) = body("f(a, b) ->\n  [a - b, a- b, a-b,]\n");
     assert!(matches!(
-        lines.result.kind,
-        ExprKind::List(ref elements, None) if elements.len() == 3
-            && elements.iter().all(|element| matches!(element.kind, ExprKind::Binary(..)))
+        tree[lines.result].kind,
+        ExprKind::List(elements, None) if elements.len() == 3
+            && tree[elements].iter().all(|&element| matches!(tree[element].kind, ExprKind::Binary(..)))
     ));
     // A prefix touches what it takes, so `a -b` would be two values.
     for (source, said) in [
@@ -191,9 +195,9 @@ fn elements_are_parted_by_commas_however_they_are_spaced() {
         "{}",
         error.message
     );
-    let lines = body("f(a) ->\n  [-4, -5, *a]\n");
+    let (tree, lines) = body("f(a) ->\n  [-4, -5, *a]\n");
     assert!(
-        matches!(lines.result.kind, ExprKind::List(ref elements, Some(_)) if elements.len() == 2)
+        matches!(tree[lines.result].kind, ExprKind::List(elements, Some(_)) if elements.len() == 2)
     );
 }
 
@@ -201,7 +205,8 @@ fn elements_are_parted_by_commas_however_they_are_spaced() {
 fn parentheses_nest_without_trying_each_reading_again() {
     let depth = 200;
     let source = format!("f(x) -> {}x{}\n", "(".repeat(depth), ")".repeat(depth));
-    assert!(matches!(body(&source).result.kind, ExprKind::Name(_)));
+    let (tree, lines) = body(&source);
+    assert!(matches!(tree[lines.result].kind, ExprKind::Name(_)));
     let types = parse("f : ((a, b) -> c, (a, b), (a)) -> {x: a, *}\n").unwrap();
     assert!(matches!(
         &types.items[0],
@@ -256,8 +261,12 @@ fn a_tag_row_may_end_in_a_star() {
 
 /// The patterns of `source`'s one clause.
 fn patterns(source: &str) -> Vec<Pattern> {
-    match parse(source).unwrap().items.pop() {
-        Some(Item::Clause(clause)) => clause.patterns,
+    let mut module = parse(source).unwrap();
+    match module.items.pop() {
+        Some(Item::Clause(clause)) => module.tree[clause.patterns]
+            .iter()
+            .map(|&pattern| module.tree[pattern])
+            .collect(),
         other => panic!("expected a clause, found {other:?}"),
     }
 }
@@ -295,12 +304,12 @@ fn a_pattern_is_the_expression_that_builds_what_it_matches() {
             Pattern::Or { .. },
         ]
     ));
-    let lines = body("f(xs) -> (\n  Some(y) = xs.first()\n  xs.map(|Some(z), _| z)\n)\n");
+    let (tree, lines) = body("f(xs) -> (\n  Some(y) = xs.first()\n  xs.map(|Some(z), _| z)\n)\n");
     assert!(matches!(
-        lines.bindings[0].pattern,
+        tree[tree.get(lines.bindings, 0).pattern],
         Pattern::Constructor { .. }
     ));
-    assert!(matches!(lines.result.kind, ExprKind::Method(..)));
+    assert!(matches!(tree[lines.result].kind, ExprKind::Method(..)));
 }
 
 #[test]
@@ -489,35 +498,36 @@ fn an_error_inside_a_block_passes_over_its_line_whole() {
     assert_eq!(told[1].0, 11);
 }
 
-/// The clauses of `source`, in order.
-fn clauses(source: &str) -> Vec<Clause> {
-    parse(source)
-        .unwrap()
+/// The clauses of `source`, in order, and the tree they are in.
+fn clauses(source: &str) -> (Tree, Vec<Clause>) {
+    let module = parse(source).unwrap();
+    let clauses = module
         .items
         .into_iter()
         .filter_map(|item| match item {
             Item::Clause(clause) => Some(clause),
             _ => None,
         })
-        .collect()
+        .collect();
+    (module.tree, clauses)
 }
 
 #[test]
 fn a_guard_stands_between_a_clause_s_patterns_and_its_arrow() {
-    let read = clauses(
+    let (tree, read) = clauses(
         "f(Some(x), y) if x > 1 & y.ok() | !x -> (\n  z = x\n  z\n)\nf(_, _) -> 0\ng(x) if\n  x -> x\n",
     );
     let [guarded, fallback, continued] = &read[..] else {
         panic!("three clauses, found {read:?}");
     };
     assert!(matches!(
-        guarded.guard.as_ref().map(|guard| &guard.kind),
+        guarded.guard.map(|guard| tree[guard].kind),
         Some(ExprKind::Binary(BinaryOp::Or, ..))
     ));
     assert_eq!(guarded.body.bindings.len(), 1);
     assert!(fallback.guard.is_none());
     assert!(matches!(
-        continued.guard.as_ref().map(|guard| &guard.kind),
+        continued.guard.map(|guard| tree[guard].kind),
         Some(ExprKind::Name(_))
     ));
 }
@@ -736,18 +746,19 @@ fn and_binds_before_or_and_each_chains() {
             Some(BinaryOp::Xor),
         ),
     ] {
-        let clause = clauses(source).remove(0);
-        let ExprKind::Binary(op, left, right) = &clause.body.result.kind else {
-            panic!("{source}: {:?}", clause.body.result);
+        let (tree, mut read) = clauses(source);
+        let clause = read.remove(0);
+        let ExprKind::Binary(op, left, right) = tree[clause.body.result].kind else {
+            panic!("{source}: {:?}", tree[clause.body.result]);
         };
-        assert_eq!(*op, outer, "{source}");
+        assert_eq!(op, outer, "{source}");
         match inner_left {
             Some(inner) => assert!(
-                matches!(&left.kind, ExprKind::Binary(op, ..) if *op == inner),
+                matches!(tree[left].kind, ExprKind::Binary(op, ..) if op == inner),
                 "{source}: left first"
             ),
             None => assert!(
-                matches!(&right.kind, ExprKind::Binary(BinaryOp::And, ..)),
+                matches!(tree[right].kind, ExprKind::Binary(BinaryOp::And, ..)),
                 "{source}: `&` first"
             ),
         }
@@ -773,13 +784,16 @@ fn and_or_and_xor_join_comparisons() {
     ] {
         parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
-    let clause = clauses("f(x, y) -> x == 3 ^ y + 1 > 5").remove(0);
-    let ExprKind::Binary(BinaryOp::Xor, left, right) = &clause.body.result.kind else {
-        panic!("{:?}", clause.body.result);
+    let (tree, read) = clauses("f(x, y) -> x == 3 ^ y + 1 > 5");
+    let ExprKind::Binary(BinaryOp::Xor, left, right) = tree[read[0].body.result].kind else {
+        panic!("{:?}", tree[read[0].body.result]);
     };
-    assert!(matches!(left.kind, ExprKind::Binary(BinaryOp::Equal, ..)));
     assert!(matches!(
-        right.kind,
+        tree[left].kind,
+        ExprKind::Binary(BinaryOp::Equal, ..)
+    ));
+    assert!(matches!(
+        tree[right].kind,
         ExprKind::Binary(BinaryOp::Greater, ..)
     ));
 }
@@ -900,16 +914,20 @@ fn a_shift_binds_tighter_than_a_comparison() {
     ] {
         parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
-    let clause = clauses("f(x, y) -> -x.low() << 3 == y >> 1").remove(0);
-    let ExprKind::Binary(BinaryOp::Equal, left, right) = &clause.body.result.kind else {
-        panic!("{:?}", clause.body.result);
+    let (tree, read) = clauses("f(x, y) -> -x.low() << 3 == y >> 1");
+    let ExprKind::Binary(BinaryOp::Equal, left, right) = tree[read[0].body.result].kind else {
+        panic!("{:?}", tree[read[0].body.result]);
     };
-    let ExprKind::Binary(BinaryOp::ShiftLeft, shifted, _) = &left.kind else {
-        panic!("{left:?}");
+    let ExprKind::Binary(BinaryOp::ShiftLeft, shifted, _) = tree[left].kind else {
+        panic!("{:?}", tree[left]);
     };
-    assert!(matches!(shifted.kind, ExprKind::Unary(..)), "{shifted:?}");
+    assert!(
+        matches!(tree[shifted].kind, ExprKind::Unary(..)),
+        "{:?}",
+        tree[shifted]
+    );
     assert!(matches!(
-        right.kind,
+        tree[right].kind,
         ExprKind::Binary(BinaryOp::ShiftRight, ..)
     ));
 }
@@ -924,19 +942,20 @@ fn a_block_ending_in_no_value_answers_nothing() {
         "f(x) -> (\n  y = x\n  y > 0 else return 0\n)",
         "f(x) -> (\n  y = x\n  if y return 0\n)",
     ] {
-        let clause = clauses(source).remove(0);
-        let mut answer = &clause.body.result;
+        let (tree, read) = clauses(source);
+        let mut answer = read[0].body.result;
         loop {
-            answer = match &answer.kind {
+            answer = match tree[answer].kind {
                 ExprKind::Block(body)
                 | ExprKind::Else { rest: body, .. }
-                | ExprKind::Leave { rest: body, .. } => &body.result,
+                | ExprKind::Leave { rest: body, .. } => body.result,
                 _ => break,
             };
         }
         assert!(
-            matches!(&answer.kind, ExprKind::Record(fields) if fields.is_empty()),
-            "{source}: {answer:?}"
+            matches!(tree[answer].kind, ExprKind::Record(fields) if fields.is_empty()),
+            "{source}: {:?}",
+            tree[answer]
         );
     }
 }

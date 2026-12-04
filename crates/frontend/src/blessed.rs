@@ -456,7 +456,7 @@ fn word(program: &Modules<'_>, name: &str) -> Option<Word> {
         crate::ast::Item::Clause(clause)
             if clause.name.text(source) == "numerals_below" && clause.body.bindings.is_empty() =>
         {
-            match clause.body.result.kind {
+            match module.syntax.tree[clause.body.result].kind {
                 crate::ast::ExprKind::Number(numeral) => {
                     crate::literal::magnitude(numeral, source).ok()
                 }
