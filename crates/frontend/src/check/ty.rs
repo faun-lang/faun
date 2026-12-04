@@ -101,16 +101,6 @@ impl Ty {
         Self(Repr::Rigid(index))
     }
 
-    /// The variable `variable` is.
-    #[must_use]
-    pub const fn variable(variable: TypeVariable) -> Self {
-        if variable.rigid {
-            Self::rigid(variable.index)
-        } else {
-            Self::var(variable.index)
-        }
-    }
-
     #[must_use]
     pub fn named(name: Symbol, arguments: Vec<Self>) -> Self {
         Self::make(Kind::Named(name, arguments.into()))
