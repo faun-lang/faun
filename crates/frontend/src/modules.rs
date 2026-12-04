@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use super::ast::{
     AliasDecl, ConstraintAliasDecl, DataDecl, DataRepresentation, Dependency, Export, HeaderDecl,
-    HeaderValue, Item, MethodItem, Module, Name, Span,
+    HeaderValue, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
 use super::packages::{PackageUrl, Packages};
@@ -472,8 +472,8 @@ impl Loader {
         self.packages_of.push(root.package);
         self.visiting.push(path.clone());
 
-        let imports: Vec<(usize, Span, Vec<String>)> = self.pending[id.index()]
-            .syntax
+        let syntax = &self.pending[id.index()].syntax;
+        let imports: Vec<(usize, Span, Vec<String>)> = syntax
             .items
             .iter()
             .enumerate()
@@ -481,8 +481,7 @@ impl Loader {
                 Item::Import(import) => Some((
                     index,
                     import.span,
-                    import
-                        .path
+                    syntax.tree[import.path]
                         .iter()
                         .map(|part| part.text(&text).to_string())
                         .collect(),
@@ -530,11 +529,18 @@ impl Loader {
 
         let mut scope = self.prelude.clone().unwrap_or_default();
         for &(item_index, dependency) in &linked_imports {
-            let Item::Import(import) = &self.pending[id.index()].syntax.items[item_index] else {
+            let syntax = &self.pending[id.index()].syntax;
+            let Item::Import(import) = &syntax.items[item_index] else {
                 unreachable!("recorded imports remain imports")
             };
             let face = self.pending[dependency.index()].public.clone();
-            expose_import(&mut scope, &face, import, &file, &mut self.symbols)?;
+            expose_import(
+                &mut scope,
+                &face,
+                (import, &syntax.tree),
+                &file,
+                &mut self.symbols,
+            )?;
         }
         scope
             .merge(&own)
@@ -577,11 +583,12 @@ impl Loader {
         // from, and whether its constructors come with it.
         let imported = syntax.items.iter().find_map(|item| match item {
             Item::Import(import) => {
-                let exposure = import
-                    .exposures
+                let exposure = syntax.tree[import.exposures]
                     .iter()
                     .find(|exposure| exposure.local.text(source) == name)?;
-                let module = import.path.last().map_or("other", |part| part.text(source));
+                let module = syntax.tree[import.path]
+                    .last()
+                    .map_or("other", |part| part.text(source));
                 Some((exposure.local.0, module, exposure.constructors))
             }
             _ => None,
@@ -641,9 +648,9 @@ impl Loader {
             .label("this module is inside its package")),
             (Loading::Package(mut root), Some(header)) => {
                 let directory = path.parent().unwrap_or_else(|| Path::new("."));
-                for (dependency, for_tests) in header_fields(header, text)? {
+                for (dependency, for_tests) in header_fields(header, &syntax.tree, text)? {
                     let name = dependency.name.text(text.text()).to_owned();
-                    let written = decoded(&dependency.path, text)
+                    let written = decoded(&syntax.tree[dependency.path], text)
                         .map_err(|message| Diagnostic::new(message).at(text, dependency.span))?;
                     let module = if url_scheme(&written).is_some() {
                         PackageUrl::parse(&written).map_err(|message| {
@@ -725,13 +732,14 @@ fn language_version() -> (u64, u64) {
 /// its fields are each known and written once, and its `faun` version is
 /// one this compiler reads.
 pub(crate) fn header_fields<'a>(
-    header: &'a HeaderDecl,
+    header: &HeaderDecl,
+    tree: &'a Tree,
     file: &Source,
 ) -> Result<Vec<(&'a Dependency, bool)>, Diagnostic> {
     let text = file.text();
     let mut seen = Vec::new();
     let mut dependencies = Vec::new();
-    for field in &header.fields {
+    for field in &tree[header.fields] {
         let name = field.name.text(text);
         if seen.contains(&name) {
             return Err(
@@ -742,7 +750,7 @@ pub(crate) fn header_fields<'a>(
         seen.push(name);
         match (name, &field.value) {
             ("faun", HeaderValue::Text(written)) => {
-                let written = decoded(written, file)
+                let written = decoded(&tree[*written], file)
                     .map_err(|message| Diagnostic::new(message).at(file, field.span))?;
                 let wanted = written
                     .split_once('.')
@@ -770,7 +778,11 @@ pub(crate) fn header_fields<'a>(
             }
             ("uses" | "test_uses", HeaderValue::Packages(packages)) => {
                 let for_tests = name == "test_uses";
-                dependencies.extend(packages.iter().map(|dependency| (dependency, for_tests)));
+                dependencies.extend(
+                    tree[*packages]
+                        .iter()
+                        .map(|dependency| (dependency, for_tests)),
+                );
             }
             ("faun", HeaderValue::Packages(_)) => {
                 return Err(
@@ -871,7 +883,9 @@ fn declarations(
     let mut own = Interface::default();
     for item in &module.items {
         match item {
-            Item::Data(data) => declare_data(&mut own, data, file, &namespace, symbols)?,
+            Item::Data(data) => {
+                declare_data(&mut own, (data, &module.tree), file, &namespace, symbols)?;
+            }
             // A constraint alias shares the types' namespace, so that it is
             // exported and imported as one is, and owns as little as an alias.
             Item::Alias(AliasDecl { name, .. })
@@ -912,7 +926,7 @@ fn declarations(
 
 fn declare_data(
     own: &mut Interface,
-    data: &DataDecl,
+    (data, tree): (&DataDecl, &Tree),
     file: &Source,
     namespace: &str,
     symbols: &mut Symbols,
@@ -938,7 +952,7 @@ fn declare_data(
     };
     match &data.representation {
         DataRepresentation::Sum(constructors) => {
-            for constructor in constructors {
+            for constructor in &tree[*constructors] {
                 let spelling = symbols.intern(constructor.name.text(source));
                 let canonical = symbols.intern(&format!(
                     "{namespace}$${}$${}",
@@ -960,7 +974,7 @@ fn declare_data(
             }
         }
         DataRepresentation::Wrapper(representation) => {
-            intern_record_fields(representation, source, symbols);
+            intern_record_fields(tree, *representation, source, symbols);
             let canonical = symbols.intern(&format!(
                 "{namespace}$${}$${}",
                 data.name.text(source),
@@ -970,7 +984,7 @@ fn declare_data(
             claim(&mut own.constructors, local, canonical);
         }
     }
-    for method in &data.methods {
+    for method in &tree[data.methods] {
         let method_name = match method {
             MethodItem::Signature(signature) => signature.name,
             MethodItem::Clause(clause) => clause.name,
@@ -1006,40 +1020,33 @@ fn declare_data(
     Ok(())
 }
 
-fn intern_record_fields(ty: &super::ast::Type, source: &str, symbols: &mut Symbols) {
-    match ty {
-        super::ast::Type::Named { arguments, .. } => {
-            for argument in arguments {
-                intern_record_fields(argument, source, symbols);
-            }
+fn intern_record_fields(tree: &Tree, ty: TypeId, source: &str, symbols: &mut Symbols) {
+    let each = |types: &[TypeId], symbols: &mut Symbols| {
+        for &part in types {
+            intern_record_fields(tree, part, source, symbols);
         }
-        super::ast::Type::Tuple { members, .. } => {
-            for member in members {
-                intern_record_fields(member, source, symbols);
-            }
-        }
-        super::ast::Type::Function {
+    };
+    match tree[ty] {
+        Type::Named { arguments, .. } => each(&tree[arguments], symbols),
+        Type::Tuple { members, .. } => each(&tree[members], symbols),
+        Type::Function {
             parameters, result, ..
         } => {
-            for parameter in parameters {
-                intern_record_fields(parameter, source, symbols);
-            }
-            intern_record_fields(result, source, symbols);
+            each(&tree[parameters], symbols);
+            intern_record_fields(tree, result, source, symbols);
         }
-        super::ast::Type::Variants { constructors, .. } => {
-            for constructor in constructors {
-                for field in &constructor.fields {
-                    intern_record_fields(field, source, symbols);
-                }
+        Type::Variants { constructors, .. } => {
+            for constructor in &tree[constructors] {
+                each(&tree[constructor.fields], symbols);
             }
         }
-        super::ast::Type::Record { fields, .. } => {
-            for (name, field) in fields {
-                symbols.intern(name.text(source));
-                intern_record_fields(field, source, symbols);
+        Type::Record { fields, .. } => {
+            for field in &tree[fields] {
+                symbols.intern(field.name.text(source));
+                intern_record_fields(tree, field.ty, source, symbols);
             }
         }
-        super::ast::Type::Hole { .. } => {}
+        Type::Hole { .. } => {}
     }
 }
 
@@ -1076,7 +1083,7 @@ fn exports(
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Exports(exports) => Some(exports.exports.iter()),
+            Item::Exports(exports) => Some(module.tree[exports.exports].iter()),
             _ => None,
         })
         .flatten()
@@ -1132,12 +1139,12 @@ fn exports(
 fn expose_import(
     scope: &mut Interface,
     face: &Interface,
-    import: &super::ast::ImportDecl,
+    (import, tree): (&super::ast::ImportDecl, &Tree),
     file: &Source,
     symbols: &mut Symbols,
 ) -> Result<(), Diagnostic> {
     let source = file.text();
-    for exposure in &import.exposures {
+    for exposure in &tree[import.exposures] {
         renamed_alike(exposure, file)?;
         let exported = symbols.intern(exposure.exported.text(source));
         let local = symbols.intern(exposure.local.text(source));
@@ -1185,8 +1192,7 @@ fn expose_import(
             found = true;
         }
         if !found {
-            let module = import
-                .path
+            let module = tree[import.path]
                 .iter()
                 .map(|part| part.text(source))
                 .collect::<Vec<_>>()

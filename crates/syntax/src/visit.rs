@@ -44,7 +44,7 @@ pub fn walk_item<V: Visit + ?Sized>(visitor: &mut V, tree: &Tree, item: &Item) {
         Item::Clause(clause) => visitor.clause(tree, clause),
         Item::Expect(expect) => visitor.clause(tree, &expect.clause),
         Item::Data(data) => {
-            for method in &data.methods {
+            for method in &tree[data.methods] {
                 match method {
                     MethodItem::Clause(clause) => visitor.clause(tree, clause),
                     MethodItem::Expect(expect) => visitor.clause(tree, &expect.clause),

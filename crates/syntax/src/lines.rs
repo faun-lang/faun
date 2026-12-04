@@ -16,7 +16,7 @@ use super::ast::{
     AliasDecl, BinaryOp, Bound, Clause, Constraint, ConstraintAliasDecl, DataDecl,
     DataRepresentation, Example, Expect, ExportsDecl, Expr, ExprId, ExprKind, HeaderDecl,
     ImportDecl, Item, MethodItem, Name, NumeralKind, Pattern, PatternField, PatternId, Run,
-    SignatureDecl, Span, Statement, StringPart, Tree, Type, UnaryOp,
+    SignatureDecl, Span, Statement, StringPart, Tree, Type, TypeId, UnaryOp,
 };
 use super::error::{Advised, SyntaxError};
 
@@ -39,9 +39,9 @@ pub(crate) enum Line {
     /// `head : ...`: a signature or a data declaration.
     Typed(ExprId, Typed),
     /// `Name = type`.
-    Alias(ExprId, Type),
+    Alias(ExprId, TypeId),
     /// `Name(a) = where constraints`.
-    Constraints(ExprId, (Vec<Constraint>, Span)),
+    Constraints(ExprId, (Run<Constraint>, Span)),
 }
 
 /// A line as read, or `None` where it could not be, and where it is
@@ -51,21 +51,21 @@ pub(crate) type Read = (Option<Line>, Span);
 /// `: parameters -> result where constraints .(methods)`.
 #[derive(Debug)]
 pub(crate) struct Typed {
-    pub(crate) parameters: Vec<Type>,
-    pub(crate) result: Type,
-    pub(crate) constraints: Option<(Vec<Constraint>, Span)>,
+    pub(crate) parameters: Run<TypeId>,
+    pub(crate) result: TypeId,
+    pub(crate) constraints: Option<(Run<Constraint>, Span)>,
     /// The block's lines, and where it ends.
     pub(crate) methods: Option<(Vec<Read>, Span)>,
 }
 
 impl Typed {
     /// Where what it says ends.
-    fn end(&self) -> Span {
+    fn end(&self, tree: &Tree) -> Span {
         self.methods.as_ref().map_or_else(
             || {
                 self.constraints
                     .as_ref()
-                    .map_or_else(|| self.result.span(), |constraints| constraints.1)
+                    .map_or_else(|| tree[self.result].span(), |constraints| constraints.1)
             },
             |methods| methods.1,
         )
@@ -111,14 +111,22 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
         Item::Clause(clause) | Item::Expect(Expect { clause, .. }) => checked(clause),
         // A type's examples are said after its methods.
         Item::Data(data) => {
-            data.methods.iter().try_for_each(|method| match method {
-                MethodItem::Clause(clause) => checked(clause),
-                MethodItem::Signature(_) | MethodItem::Expect(_) | MethodItem::Error(_) => Ok(()),
-            })?;
-            data.methods.iter().try_for_each(|method| match method {
-                MethodItem::Expect(Expect { clause, .. }) => checked(clause),
-                MethodItem::Signature(_) | MethodItem::Clause(_) | MethodItem::Error(_) => Ok(()),
-            })
+            tree[data.methods]
+                .iter()
+                .try_for_each(|method| match method {
+                    MethodItem::Clause(clause) => checked(clause),
+                    MethodItem::Signature(_) | MethodItem::Expect(_) | MethodItem::Error(_) => {
+                        Ok(())
+                    }
+                })?;
+            tree[data.methods]
+                .iter()
+                .try_for_each(|method| match method {
+                    MethodItem::Expect(Expect { clause, .. }) => checked(clause),
+                    MethodItem::Signature(_) | MethodItem::Clause(_) | MethodItem::Error(_) => {
+                        Ok(())
+                    }
+                })
         }
         _ => Ok(()),
     });
@@ -188,14 +196,14 @@ impl<'s> Grouping<'s> {
             Line::Value(head, value) => self.value(tree, head, value),
             Line::Typed(head, typed) => self.typed(tree, head, typed),
             Line::Alias(head, ty) => {
-                let span = tree[head].span.through(ty.span());
+                let span = tree[head].span.through(tree[ty].span());
                 let (name, params) = self.type_head(tree, head)?;
                 self.item(
                     span,
                     Item::Alias(AliasDecl {
                         span,
                         name,
-                        params: params.unwrap_or_default(),
+                        params: tree.run(&params.unwrap_or_default()),
                         ty,
                     }),
                 )
@@ -291,9 +299,9 @@ impl<'s> Grouping<'s> {
 
     fn constraint_alias(
         &mut self,
-        tree: &Tree,
+        tree: &mut Tree,
         head: ExprId,
-        (constraints, end): (Vec<Constraint>, Span),
+        (constraints, end): (Run<Constraint>, Span),
     ) -> Result<(), SyntaxError> {
         let span = tree[head].span;
         let (name, Some(parameters)) = self.type_head(tree, head)? else {
@@ -307,7 +315,7 @@ impl<'s> Grouping<'s> {
             Item::Constraints(ConstraintAliasDecl {
                 span: span.through(end),
                 name,
-                parameters,
+                parameters: tree.run(&parameters),
                 constraints,
             }),
         )
@@ -438,10 +446,10 @@ impl<'s> Grouping<'s> {
                 if let Some((_, block)) = typed.methods {
                     return Err(SyntaxError::new(block, "only a type has a method block"));
                 }
-                let span = span.through(typed.end());
+                let span = span.through(typed.end(tree));
                 let constraints = typed
                     .constraints
-                    .map_or_else(Vec::new, |constraints| constraints.0);
+                    .map_or_else(Run::empty, |constraints| constraints.0);
                 self.item(
                     span,
                     Item::Signature(SignatureDecl {
@@ -468,11 +476,11 @@ impl<'s> Grouping<'s> {
     /// `Name(a) : type .(methods)`: a data declaration, whose type in
     /// brackets is its constructors.
     fn data(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
-        let span = tree[head].span.through(typed.end());
+        let span = tree[head].span.through(typed.end(tree));
         let (name, params) = self.type_head(tree, head)?;
-        if let Some(parameter) = typed.parameters.first() {
+        if let Some(&parameter) = tree[typed.parameters].first() {
             return Err(SyntaxError::new(
-                parameter.span(),
+                tree[parameter].span(),
                 "a type is represented by one type, not a function of some",
             ));
         }
@@ -484,14 +492,14 @@ impl<'s> Grouping<'s> {
         }
         let methods = typed
             .methods
-            .map_or_else(Vec::new, |(lines, _)| self.methods(tree, name, lines));
-        let representation = representation(typed.result)?;
+            .map_or_else(Run::empty, |(lines, _)| self.methods(tree, name, lines));
+        let representation = representation(tree, typed.result)?;
         self.item(
             span,
             Item::Data(DataDecl {
                 span,
                 name,
-                params: params.unwrap_or_default(),
+                params: tree.run(&params.unwrap_or_default()),
                 representation,
                 methods,
             }),
@@ -499,14 +507,14 @@ impl<'s> Grouping<'s> {
     }
 
     /// The methods of the type `owner`, a line of its block apiece.
-    fn methods(&mut self, tree: &mut Tree, owner: Name, lines: Vec<Read>) -> Vec<MethodItem> {
+    fn methods(&mut self, tree: &mut Tree, owner: Name, lines: Vec<Read>) -> Run<MethodItem> {
         let (items, refused) = Grouping::new(self.source, Some(owner))
             .group(tree, lines)
             .finish();
         if let Some(refused) = refused {
             self.refused.get_or_insert(refused);
         }
-        items
+        let methods: Vec<_> = items
             .into_iter()
             .map(|item| match item {
                 Item::Signature(signature) => MethodItem::Signature(signature),
@@ -515,7 +523,8 @@ impl<'s> Grouping<'s> {
                 Item::Error(span) => MethodItem::Error(span),
                 _ => unreachable!("a method block holds signatures, clauses and examples"),
             })
-            .collect()
+            .collect();
+        tree.run(&methods)
     }
 
     /// A line that could not be read, or made no item, written at `span`.
@@ -527,8 +536,8 @@ impl<'s> Grouping<'s> {
 
 /// What a data declaration's type makes it: a sum of the constructors in
 /// brackets, or a wrapper of any other type.
-fn representation(result: Type) -> Result<DataRepresentation, SyntaxError> {
-    match result {
+fn representation(tree: &Tree, result: TypeId) -> Result<DataRepresentation, SyntaxError> {
+    match tree[result] {
         // A declared type's constructors are all it has: no caller adds
         // to them.
         Type::Variants {
@@ -536,7 +545,7 @@ fn representation(result: Type) -> Result<DataRepresentation, SyntaxError> {
         } => Err(SyntaxError::new(span, "a declared type's tags are its own")
             .help("write a row with `*` where it is taken, in a signature")),
         Type::Variants { constructors, .. } => Ok(DataRepresentation::Sum(constructors)),
-        wrapped => Ok(DataRepresentation::Wrapper(wrapped)),
+        _ => Ok(DataRepresentation::Wrapper(result)),
     }
 }
 
