@@ -104,6 +104,7 @@ pub use fit::{Budget, fit};
 pub use high_products::expand_high_products;
 pub use layout::Layout;
 pub use legalize::legalize;
+pub(crate) use lower::Prepared;
 pub use lower::{MAKE_ARGUMENTS, lower, lower_counting_arguments};
 pub use merge_ifs::merge_ifs;
 pub use model::{

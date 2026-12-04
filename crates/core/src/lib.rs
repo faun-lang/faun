@@ -22,7 +22,8 @@ pub fn lower_to_machine_ir(
     program: &barb::Program,
     routines: &platform::Routines,
 ) -> Result<ir::Program, String> {
-    let held = spread(ir::lower(program, routines)?, routines);
+    let prepared = ir::Prepared::new(program, routines)?;
+    let held = spread(prepared.made()?, routines);
     ir::validate(&held)?;
     let optimized = ir::optimize(&held);
     // A program that reads only how many arguments it has keeps no call
@@ -35,7 +36,7 @@ pub fn lower_to_machine_ir(
     if let Some(made) = made
         && !optimized.calls(ir::FunctionId::at(made))
     {
-        let counted = spread(ir::lower_counting_arguments(program, routines)?, routines);
+        let counted = spread(prepared.counted()?, routines);
         ir::validate(&counted)?;
         return Ok(ir::optimize(&counted));
     }
