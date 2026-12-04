@@ -37,11 +37,22 @@ error: a numeral cannot be a `Money`
   = help: make one from a `Nat` with `Money.of_nat`
 ```
 
-A word's module bounds what may be written with a private value beside the
-type, `numerals_below = 256` in `u8.fn`. `300` written where a `U8` is
-wanted is refused, as pattern or expression, and so is `-1`. The bound is
-on what is written, not on what is computed: `U8.wrap(300)` is `44`,
-since wrapping is what a `U8` means. `Nat` and `Int` take a numeral of any
+A numeral at a word is what the word's `from_nat` answers for the number
+written, worked out where the numeral is compiled: `200` at a `U8` is the
+value `U8.from_nat(200)` answers `Ok` with. `from_nat` answers `Err` for
+`300`, so `300` written where a `U8` is wanted is refused, as pattern or
+expression, with the answer in the note:
+
+```
+error: `300` is out of range for `U8`
+  = note: `U8.from_nat(300)` is `Err(TooBig)`
+```
+
+Nothing else says which numbers a word takes: no bound is declared beside
+the type, and the compiler calls nothing a program could not. `-1` is
+refused too, a word having no negative numerals. The refusal is of what is
+written, not of what is computed: `U8.wrap(300)` is `44`, since wrapping
+is what a `U8` means. `Nat` and `Int` take a numeral of any
 size, so `0x10000000000000000` is `18446744073709551616`.
 
 A numeral with a point, `1.5`, belongs to the floats, and a numeral without
@@ -259,8 +270,9 @@ traps on overflow in debug builds and wraps in release builds, so the same
 program means two things. A `U8` means one thing everywhere.
 
 The cost is that a word is not a small `Nat`, and the two should not feel
-interchangeable. `numerals_below` catches the written mistake, `U8` at
-`300`. `from_nat` is the checked narrowing for a value computed at run
+interchangeable. `from_nat` is the checked narrowing, and it is asked
+twice: where a numeral is compiled, which catches the written mistake,
+`U8` at `300`, and where a program calls it, for a value computed at run
 time.
 
 ### Why does division by zero answer zero, and `a % 0` answer `a`?

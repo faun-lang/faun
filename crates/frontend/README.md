@@ -78,7 +78,8 @@ it means once types are known.
 
 | Syntax                  | Becomes                                | Stage |
 | ----------------------- | -------------------------------------- | ----- |
-| a numeral at `T`        | `T.of_nat` or `of_decimal`, and `neg`  | 3     |
+| a numeral at a word     | what its `from_nat` answers, a value   | 4     |
+| any other numeral       | `Int.of_nat` or `of_decimal`; `neg`    | 3     |
 | `a + b`, `-`, `*`, …    | `a.add(b)`, `sub`, `mul`, `div`, `mod` | 3     |
 | `a & b`, `\|`, `^`      | `a.and(b)`, `or`, `xor`, off `Bool`    | 3     |
 | `a == b`, `a != b`      | `a.equals(b)`, then `Bool.not`         | 3     |

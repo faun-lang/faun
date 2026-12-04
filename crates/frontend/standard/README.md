@@ -12,10 +12,10 @@ what a `Map`'s key or a `Set`'s member needs. A signature writes
 
 A numeral takes its type from its position, as in Ori, and may be only a
 `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`; nothing else is made numeric by the
-methods it defines. A word is built through its own `of_nat`, and its module's
-private `numerals_below` bounds what may be written: `300` is not a `U8`,
-though `U8.wrap(300)` is 44. Use `U8.from_nat(300)` to check the fit
-instead. A numeral nothing types is a `Nat`, or an `Int`
+methods it defines. A numeral at a word is what the word's `from_nat` answers
+for the number, worked out where it is compiled: `300` is not a `U8`, as
+`U8.from_nat(300)` is `Err(TooBig)`, though `U8.wrap(300)` is 44. Call
+`U8.from_nat` to check the fit of a number worked out at run time. A numeral nothing types is a `Nat`, or an `Int`
 when it is negated. A character literal is its scalar value, and at a `U8`
 must be ASCII: `'é'` is two bytes in UTF-8, so it is no `U8`, and is
 refused with its bytes shown. The words are rings: they wrap by definition, and `sub`
