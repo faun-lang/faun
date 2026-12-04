@@ -193,7 +193,6 @@ fn lowered(
         takes: demand.takes,
         callees,
         refused: std::cell::RefCell::default(),
-        forming: std::cell::Cell::new(false),
         formed_calls: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
@@ -206,9 +205,6 @@ fn lowered(
     };
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
-            lowering
-                .forming
-                .set(id != program.entry() && program.params(id).is_empty());
             lowering.function(&mut machine, id)?;
         }
     }
@@ -2407,10 +2403,6 @@ struct Lowering<'a> {
     /// body is built. Region callbacks answer values rather than results,
     /// so a refusal is kept here instead of returned from each of them.
     refused: std::cell::RefCell<Option<String>>,
-    /// Whether the function being lowered is a constant, whose values
-    /// formed of known parts alone are laid out in the image: a table
-    /// written out in the source is, however large, and nothing builds it.
-    forming: std::cell::Cell<bool>,
     /// What each constant called so far answers, where it answers a value
     /// formed of known parts.
     formed_calls: std::cell::RefCell<std::collections::HashMap<barb::FnId, Option<Rc<Formed>>>>,
@@ -2990,8 +2982,8 @@ impl Lowering<'_> {
     }
 
     /// What `expr` is formed of, where it is formed of known parts alone: a
-    /// value the tier above worked out, a constant's, or, in a constant, a
-    /// constructor of such values.
+    /// value the tier above worked out, a constant's, or a constructor of
+    /// such values, wherever it is written.
     fn formed(
         &self,
         b: &mut super::Builder,
@@ -3004,7 +2996,7 @@ impl Lowering<'_> {
             barb::Expr::Call(function, args) if self.barb.atoms(args).is_empty() => {
                 self.formed_call(b, function)
             }
-            barb::Expr::Con(ctor, args) if self.forming.get() => {
+            barb::Expr::Con(ctor, args) => {
                 self.formed_con(b, expr, ctor, self.barb.atoms(args), statics)
             }
             _ => None,
@@ -3023,15 +3015,12 @@ impl Lowering<'_> {
             .body()
             .filter(|_| self.barb.params(function).is_empty());
         let formed = body.and_then(|body| {
-            let forming = self.forming.replace(true);
             let mut statics: Vec<Option<Fact>> = Vec::new();
             for &binding in self.barb.bindings(body.bindings) {
                 let formed = self.formed(b, binding, &statics);
                 statics.push(formed.map(Fact::Formed));
             }
-            let formed = self.formed(b, body.tail, &statics);
-            self.forming.set(forming);
-            formed
+            self.formed(b, body.tail, &statics)
         });
         self.formed_calls
             .borrow_mut()
@@ -3064,7 +3053,8 @@ impl Lowering<'_> {
         id: barb::FnId,
         body: barb::Body,
     ) -> Option<Held> {
-        if !self.forming.get() || !self.formed_aggregate(body.tail) {
+        let constant = id != self.barb.entry() && self.barb.params(id).is_empty();
+        if !constant || !self.formed_aggregate(body.tail) {
             return None;
         }
         let formed = self.formed_call(b, id)?;
