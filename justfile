@@ -86,11 +86,6 @@ bench cpu *args:
 eval *args:
     nix develop .#eval --command python3 eval/ratchet.py eval "$@"
 
-# Log the newest evaluation, or a named report, as kept though not accepted: `just override "why" [report]`; an override, which is mine to make
-[positional-arguments]
-override why *report:
-    python3 eval/ratchet.py override "$@"
-
 # Measure the incumbent against itself: any difference is the evaluator's noise
 [positional-arguments]
 noise *args:
