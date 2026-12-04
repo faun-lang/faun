@@ -765,6 +765,15 @@ struct Lowering<'a> {
     /// added up into it where the loop begins, each read as wide or not,
     /// and the number added last.
     bases: Vec<Base>,
+    /// The order each region is emitted in, kept once it is worked out
+    /// with every conversion known: see [`Self::order`].
+    orders: std::cell::RefCell<rustc_hash::FxHashMap<RegionId, Vec<usize>>>,
+    /// Whether the function being planned has its conversions noted, so
+    /// that the order of a region is what it will stay.
+    settled: bool,
+    /// Which values nothing reads, by value index: a place handed one
+    /// across an edge is handed nothing.
+    unread: Vec<bool>,
     /// Which loop parameters are counts read as a byte though their class
     /// says more, by value index: see [`Self::narrow_counts`].
     counts: Vec<bool>,
@@ -815,6 +824,9 @@ impl<'a> Lowering<'a> {
             reached: vec![None; program.values_count()],
             unbuilt: vec![false; program.values_count()],
             bases: Vec::new(),
+            orders: std::cell::RefCell::default(),
+            settled: false,
+            unread: vec![false; program.values_count()],
             counts: vec![false; program.values_count()],
             framed: vec![false; program.values_count()],
             lent: Vec::new(),
@@ -1222,8 +1234,13 @@ impl Lowering<'_> {
         // Value numbers are unique across the program, so what one function
         // marks cannot be mistaken for another's.
         self.mark(body, &uses);
+        for &value in &held {
+            self.unread[value.index()] = uses[value.index()] == 0;
+        }
+        self.settled = false;
         self.narrow_counts(body, &mut Vec::new());
         self.alias_region(body);
+        self.settled = true;
         let shared = self.share(body);
 
         // A fused comparison answers in the flags and a shared value lives
@@ -1364,14 +1381,31 @@ impl Lowering<'_> {
         let (mut ops, mut handed) = (Vec::new(), Vec::new());
         let mut taken = program.values(program.region(body).params).to_vec();
         within_loop(program, body, &mut ops, &mut handed, &mut taken);
-        let made = |value: ValueId| ops.iter().find(|(_, results)| results.contains(&value));
-        let inside = |value: ValueId| made(value).is_some() || taken.contains(&value);
-        let readers = |value: ValueId| {
-            ops.iter()
-                .filter(|(op, _)| program.operands(op).any(|read| read == value))
-                .count()
-                + handed.iter().filter(|&&held| held == value).count()
-        };
+        // Most loops reach nothing: ask before anything is counted.
+        if !ops
+            .iter()
+            .any(|(op, _)| matches!(op, Op::Load { .. } | Op::Store { .. }))
+        {
+            return Vec::new();
+        }
+        // Which instruction makes each value, and how many read it, found
+        // once: each is asked of every value an address is made of.
+        let mut makers: rustc_hash::FxHashMap<ValueId, usize> = rustc_hash::FxHashMap::default();
+        let mut read: rustc_hash::FxHashMap<ValueId, usize> = rustc_hash::FxHashMap::default();
+        for (at, &(op, results)) in ops.iter().enumerate() {
+            for &result in results {
+                makers.insert(result, at);
+            }
+            for value in program.operands(op) {
+                *read.entry(value).or_default() += 1;
+            }
+        }
+        for &value in &handed {
+            *read.entry(value).or_default() += 1;
+        }
+        let made = |value: ValueId| makers.get(&value).map(|&at| &ops[at]);
+        let inside = |value: ValueId| makers.contains_key(&value) || taken.contains(&value);
+        let readers = |value: ValueId| read.get(&value).copied().unwrap_or(0);
         let mut found: Vec<Reach> = Vec::new();
         for &(op, _) in &ops {
             let (Op::Load { address, .. } | Op::Store { address, .. }) = *op else {
@@ -1764,8 +1798,15 @@ impl Lowering<'_> {
     /// there, and that is the one that reaches 256.
     fn narrow_counts(&mut self, region: RegionId, small: &mut Vec<ValueId>) {
         let program = self.program;
-        for (op, _) in program.walk(region) {
+        // Each value this region found below 256, by the test saying so.
+        let mut tests: Vec<(ValueId, ValueId)> = Vec::new();
+        for (op, results) in program.walk(region) {
             match *op {
+                Op::Compare {
+                    relation: Relation::Less,
+                    left,
+                    right,
+                } if self.within(right, 256) => tests.push((results[0], left)),
                 Op::If {
                     condition,
                     then_region,
@@ -1773,14 +1814,9 @@ impl Lowering<'_> {
                 } => {
                     // What a test found below 256 is within a byte for as
                     // long as the branch it sends that way.
-                    let found = program.walk(region).find_map(|(op, results)| match *op {
-                        Op::Compare {
-                            relation: Relation::Less,
-                            left,
-                            right,
-                        } if results == [condition] && self.within(right, 256) => Some(left),
-                        _ => None,
-                    });
+                    let found = tests
+                        .iter()
+                        .find_map(|&(test, left)| (test == condition).then_some(left));
                     small.extend(found);
                     self.narrow_counts(then_region, small);
                     if found.is_some() {
@@ -1979,6 +2015,19 @@ impl Lowering<'_> {
     /// every other that still has to read it, which is what lets the
     /// parameter and its next value share a place.
     fn order(&self, region: RegionId, params: &[ValueId]) -> Vec<usize> {
+        // Asked for by everything that walks a region as it is emitted,
+        // and the same each time once conversions are known.
+        if let Some(known) = self.orders.borrow().get(&region) {
+            return known.clone();
+        }
+        let order = self.ordered(region, params);
+        if self.settled {
+            self.orders.borrow_mut().insert(region, order.clone());
+        }
+        order
+    }
+
+    fn ordered(&self, region: RegionId, params: &[ValueId]) -> Vec<usize> {
         let program = self.program;
         let mut deferred = self.deferred(region);
         let ops = program.ops(region);
@@ -2078,8 +2127,14 @@ impl Lowering<'_> {
     /// to be worked out where several go before one instruction.
     fn sinking(&self, region: RegionId, params: &[ValueId]) -> Vec<(usize, Vec<usize>, ValueId)> {
         let program = self.program;
+        // Only a loop's own body: what is inside a branch of it is on the
+        // way to the `continue` or it is not, and is deferred there.
         let mut path = Vec::new();
-        if params.is_empty() || !path_to_continue(program, region, &mut path) || path.len() < 2 {
+        if params.is_empty()
+            || program.values(program.region(region).params) != params
+            || !path_to_continue(program, region, &mut path)
+            || path.len() < 2
+        {
             return Vec::new();
         }
         let (innermost, _) = *path.last().expect("a path to the continue");
@@ -2256,11 +2311,6 @@ impl Lowering<'_> {
     fn share_loop(&self, body: RegionId, out: &mut Vec<(ValueId, ValueId)>) {
         let program = self.program;
         let params = program.values(program.region(body).params).to_vec();
-        // A conversion of a parameter that changes nothing its place holds
-        // lives in that place: the parameter is written only where the loop
-        // goes round again, or where its next value is worked out in its
-        // place, which is allowed only once nothing more reads either.
-        self.share_conversions(body, &params, out);
         if continues(program, body) != 1 {
             return;
         }
@@ -2301,42 +2351,6 @@ impl Lowering<'_> {
             if let Some(unit) = self.overwrites_safely(&path, &params, (value, param), &mut orders)
             {
                 out.extend(unit.into_iter().map(|value| (value, param)));
-            }
-        }
-    }
-
-    /// Every conversion in `region`, however deep, of one of `params` or of
-    /// a conversion of one, that changes nothing a place holds, lives where
-    /// the parameter does.
-    fn share_conversions(
-        &self,
-        region: RegionId,
-        params: &[ValueId],
-        out: &mut Vec<(ValueId, ValueId)>,
-    ) {
-        let program = self.program;
-        for (op, results) in program.walk(region) {
-            match *op {
-                Op::Convert { .. } => {
-                    let result = results[0];
-                    let param = self.origin(result);
-                    if param != result
-                        && params.contains(&param)
-                        && !out.iter().any(|(v, _)| *v == result)
-                    {
-                        out.push((result, param));
-                    }
-                }
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    self.share_conversions(then_region, params, out);
-                    self.share_conversions(else_region, params, out);
-                }
-                Op::Loop { body, .. } => self.share_conversions(body, params, out),
-                _ => {}
             }
         }
     }
@@ -2838,8 +2852,9 @@ impl Lowering<'_> {
             .iter()
             .zip(destinations)
             .filter(|&(&source, &destination)| {
-                !self.same_place(source, destination)
-                    || (self.wide(destination) && !self.wide(source))
+                !self.unread[destination.index()]
+                    && (!self.same_place(source, destination)
+                        || (self.wide(destination) && !self.wide(source)))
             })
             .map(|(&source, &destination)| (Moved::Value(source), destination))
             .collect();
@@ -3186,6 +3201,11 @@ impl Lowering<'_> {
         };
         self.asm.lda_ind_y(base);
         self.asm.sta_zp(dest);
+        // A byte read as a byte has nothing above it to write.
+        if width == Width::Byte && !self.wide(result) && dest != T0 {
+            self.commit(result, dest);
+            return;
+        }
         if width == Width::Byte {
             self.asm.lda_imm(0);
         } else {
@@ -3395,6 +3415,64 @@ impl Lowering<'_> {
         self.commit(result, dest);
     }
 
+    /// A step of one over the place the result already occupies is an
+    /// increment there: of a byte, or of a pair, which carries into the high
+    /// byte only on a wrap. Both bytes of a pair have to be the value's: a
+    /// byte in a pair says nothing of the byte above it. Whether it was
+    /// stepped so.
+    fn stepped(
+        &mut self,
+        op: Binary,
+        (left, right): (Operand, Operand),
+        dest: u8,
+        width: Width,
+    ) -> bool {
+        let (Operand::Zp { at, wide }, Operand::Imm(1)) = (left, right) else {
+            return false;
+        };
+        if at != dest || !matches!(op, Binary::Add | Binary::Sub) {
+            return false;
+        }
+        match (width, op) {
+            (Width::Word, _) if wide => self.step(op, dest),
+            (Width::Byte, Binary::Add) => self.asm.inc_zp(dest),
+            (Width::Byte, _) => self.asm.dec_zp(dest),
+            _ => return false,
+        }
+        true
+    }
+
+    /// A byte added to a pair where the pair lives, its low half already
+    /// summed, reaches the high half only as a carry, which is a step
+    /// taken or not: three cycles where there is none, to the eight of
+    /// adding nought. Whether the high half was done so.
+    fn carried_up(
+        &mut self,
+        op: Binary,
+        (left, right): (Operand, Operand),
+        dest: u8,
+        width: Width,
+    ) -> bool {
+        let (Operand::Zp { at, wide: true }, Held::Imm(0), Width::Word) =
+            (left, right.byte(1), width)
+        else {
+            return false;
+        };
+        if at != dest || !matches!(op, Binary::Add | Binary::Sub) {
+            return false;
+        }
+        let done = self.asm.label();
+        if op == Binary::Add {
+            self.asm.branch(Cc::NoCarry, done);
+            self.asm.inc_zp(dest + 1);
+        } else {
+            self.asm.branch(Cc::Carry, done);
+            self.asm.dec_zp(dest + 1);
+        }
+        self.asm.bind(done);
+        true
+    }
+
     fn arithmetic(
         &mut self,
         op: Binary,
@@ -3428,15 +3506,7 @@ impl Lowering<'_> {
         {
             (left, right) = (right, left);
         }
-        // A step of one over a pair the result already occupies is an
-        // increment, which carries into the high byte only on a wrap.
-        // Both bytes have to be the value's: a byte in a pair says nothing
-        // of the byte above it.
-        if let (Operand::Zp { at, wide: true }, Operand::Imm(1), Width::Word) = (left, right, width)
-            && matches!(op, Binary::Add | Binary::Sub)
-            && at == dest
-        {
-            self.step(op, dest);
+        if self.stepped(op, (left, right), dest, width) {
             return;
         }
         // Both low bytes are read before the low result is written, and both
@@ -3446,6 +3516,9 @@ impl Lowering<'_> {
         let low = self.begin_chain(op, right.byte(0));
         self.accumulate(op, low);
         self.asm.sta_zp(dest);
+        if self.carried_up(op, (left, right), dest, width) {
+            return;
+        }
         // An answer of eight bits or fewer has nothing above them to write,
         // and the place it goes to keeps nothing above them either.
         if width == Width::Byte {

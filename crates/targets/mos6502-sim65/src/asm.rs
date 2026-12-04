@@ -36,6 +36,16 @@ impl Cc {
         }
     }
 
+    /// The condition that holds when this one does not.
+    const fn flipped(self) -> Self {
+        match self {
+            Self::Equal => Self::NotEqual,
+            Self::NotEqual => Self::Equal,
+            Self::NoCarry => Self::Carry,
+            Self::Carry => Self::NoCarry,
+        }
+    }
+
     /// The branch taken when it does not, for hopping over a `jmp`.
     const fn inverse(self) -> u8 {
         match self {
@@ -508,6 +518,7 @@ impl Assembler {
     /// for ones that agree with what it assumed; a loop's head, which its
     /// own body jumps back to, is bound with [`Self::bind_reentered`].
     pub(crate) fn bind(&mut self, label: Label) {
+        self.branch_over_jump(label);
         let arriving = self.arriving[label.index()].take();
         self.state = match (arriving, self.unreached) {
             (Some(arriving), false) => arriving.join(self.state),
@@ -525,6 +536,36 @@ impl Assembler {
         self.arriving[label.index()] = None;
         self.state = MachineState::UNKNOWN;
         self.place(label);
+    }
+
+    /// A branch over a jump, to the label about to stand just past it, is
+    /// the jump taken where the branch is not: `bcs` past a `jmp` back to
+    /// a loop's head is `bcc` to the head, three cycles and three bytes
+    /// less every time round. Nothing else may land on the jump, which is
+    /// gone; what is known where the label stands is what the branch
+    /// carried there, as it was.
+    fn branch_over_jump(&mut self, label: Label) {
+        let count = self.code.insts().len();
+        if count < 2 || self.code.labelled_from(count - 1) {
+            return;
+        }
+        let (
+            Inst::Branch { cc, to },
+            Inst::Absolute {
+                mnemonic: Mnemonic::Jmp,
+                to: target,
+            },
+        ) = (self.code.insts()[count - 2], self.code.insts()[count - 1])
+        else {
+            return;
+        };
+        if to == label {
+            self.code.remove(count - 1);
+            self.code.insts_mut()[count - 2] = Inst::Branch {
+                cc: cc.flipped(),
+                to: target,
+            };
+        }
     }
 
     fn place(&mut self, label: Label) {
