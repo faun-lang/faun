@@ -3,9 +3,18 @@
 //! Parsed modules own a source identity, while names and literals retain
 //! compact byte ranges into that source. Resolution replaces these ranges with
 //! interned symbols; the parser does not allocate a string for every name.
+//!
+//! A module's expressions and patterns are not each allocated: they are held
+//! in its [`Tree`], one vector of each kind of node, and name one another by
+//! their place in it, [`ExprId`] and [`PatternId`]. What holds several, a
+//! call's arguments or a block's lines, holds a [`Run`] of them, a stretch
+//! of one vector, so a node is a small value copied freely, and the whole
+//! tree is built and dropped a vector at a time.
 
 use super::source::SourceId;
 use serde::{Deserialize, Serialize};
+use std::marker::PhantomData;
+use std::ops::Index;
 
 /// A half-open byte range in one source file.
 #[derive(
@@ -45,7 +54,7 @@ impl Span {
 }
 
 /// A name written in the source.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Name(pub Span);
 
 impl Name {
@@ -68,6 +77,9 @@ pub struct Module {
     /// syntax is dropped.
     #[serde(skip)]
     pub items: Vec<Item>,
+    /// The expressions and patterns its items hold, each kind in one vector.
+    #[serde(skip)]
+    pub tree: Tree,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +99,7 @@ pub enum Item {
 
 /// An `expect`: a clause of no parameters answering a `Bool`, named by its
 /// `expect` keyword.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Expect {
     pub clause: Clause,
     /// The definition it is an example of, where it is written directly
@@ -336,48 +348,48 @@ impl Type {
 }
 
 /// One `name(patterns) if guard -> body` row. Consecutive rows are grouped later.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clause {
     pub span: Span,
     pub name: Name,
-    pub patterns: Vec<Pattern>,
-    pub guard: Option<Expr>,
+    pub patterns: Run<PatternId>,
+    pub guard: Option<ExprId>,
     pub body: Body,
 }
 
 /// `pattern if guard -> body`: one way an `is` with arms goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arm {
-    pub pattern: Pattern,
-    pub guard: Option<Expr>,
-    pub body: Expr,
+    pub pattern: PatternId,
+    pub guard: Option<ExprId>,
+    pub body: ExprId,
 }
 
 impl Arm {
     /// Its guard, then its body.
-    fn exprs(&self) -> impl Iterator<Item = &Expr> {
-        self.guard.iter().chain([&self.body])
+    fn exprs(self) -> impl Iterator<Item = ExprId> {
+        self.guard.into_iter().chain([self.body])
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Body {
-    pub bindings: Vec<Binding>,
-    pub result: Expr,
+    pub bindings: Run<Binding>,
+    pub result: ExprId,
 }
 
 impl Body {
     /// Each line's value, then the answer.
-    pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
-        let values = self.bindings.iter().map(|binding| &binding.value);
-        values.chain([&self.result])
+    pub(crate) fn exprs(self, tree: &Tree) -> impl Iterator<Item = ExprId> + '_ {
+        let values = tree[self.bindings].iter().map(|binding| binding.value);
+        values.chain([self.result])
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Binding {
-    pub pattern: Pattern,
-    pub value: Expr,
+    pub pattern: PatternId,
+    pub value: ExprId,
     /// Written as a line of its own, whose answer nothing keeps: an effect
     /// asked for what it does.
     pub discarded: bool,
@@ -433,7 +445,361 @@ impl Numeral {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// An expression's place in its module's [`Tree`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ExprId(u32);
+
+/// A pattern's place in its module's [`Tree`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PatternId(u32);
+
+/// A stretch of one of a [`Tree`]'s vectors: the `T`s some node holds, in
+/// the order they are written.
+pub struct Run<T> {
+    start: u32,
+    end: u32,
+    of: PhantomData<fn() -> T>,
+}
+
+impl<T> Run<T> {
+    /// A run of nothing.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            start: 0,
+            end: 0,
+            of: PhantomData,
+        }
+    }
+
+    #[must_use]
+    pub fn len(self) -> usize {
+        index(self.end - self.start)
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.start == self.end
+    }
+}
+
+impl<T> Clone for Run<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Run<T> {}
+
+impl<T> PartialEq for Run<T> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.start, self.end) == (other.start, other.end)
+    }
+}
+
+impl<T> Eq for Run<T> {}
+
+impl<T> Default for Run<T> {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl<T> std::fmt::Debug for Run<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}..{}", self.start, self.end)
+    }
+}
+
+/// A record expression's field: a name, or a path of them, and its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub path: Run<Name>,
+    pub value: ExprId,
+}
+
+/// A record pattern's field: its name, and the pattern its value matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PatternField {
+    pub name: Name,
+    pub pattern: PatternId,
+}
+
+/// Every expression and pattern of a module, and what they hold several
+/// of, each kind in a vector of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tree {
+    exprs: Vec<Expr>,
+    patterns: Vec<Pattern>,
+    expr_runs: Vec<ExprId>,
+    pattern_runs: Vec<PatternId>,
+    names: Vec<Name>,
+    texts: Vec<Span>,
+    parts: Vec<StringPart>,
+    fields: Vec<Field>,
+    pattern_fields: Vec<PatternField>,
+    arms: Vec<Arm>,
+    bindings: Vec<Binding>,
+}
+
+/// What a [`Tree`] holds runs of, each in a vector of its own.
+pub trait Held: Copy + Sized {
+    #[doc(hidden)]
+    fn pool(tree: &Tree) -> &Vec<Self>;
+    #[doc(hidden)]
+    fn pool_mut(tree: &mut Tree) -> &mut Vec<Self>;
+}
+
+macro_rules! held {
+    ($($ty:ty => $field:ident),* $(,)?) => {$(
+        impl Held for $ty {
+            fn pool(tree: &Tree) -> &Vec<Self> {
+                &tree.$field
+            }
+            fn pool_mut(tree: &mut Tree) -> &mut Vec<Self> {
+                &mut tree.$field
+            }
+        }
+    )*};
+}
+
+held! {
+    ExprId => expr_runs,
+    PatternId => pattern_runs,
+    Name => names,
+    Span => texts,
+    StringPart => parts,
+    Field => fields,
+    PatternField => pattern_fields,
+    Arm => arms,
+    Binding => bindings,
+}
+
+/// Where the next node of a vector `len` long goes.
+fn place(len: usize) -> u32 {
+    u32::try_from(len).expect("a tree holds fewer than 4 billion of each node")
+}
+
+/// A place in one of a tree's vectors, as an index.
+fn index(at: u32) -> usize {
+    usize::try_from(at).expect("u32 fits usize")
+}
+
+impl Tree {
+    /// Hold `expr`, and say where.
+    pub(crate) fn add(&mut self, expr: Expr) -> ExprId {
+        let id = ExprId(place(self.exprs.len()));
+        self.exprs.push(expr);
+        id
+    }
+
+    /// Hold `pattern`, and say where.
+    pub(crate) fn add_pattern(&mut self, pattern: Pattern) -> PatternId {
+        let id = PatternId(place(self.patterns.len()));
+        self.patterns.push(pattern);
+        id
+    }
+
+    /// Hold `items` as one run.
+    pub(crate) fn run<T: Held>(&mut self, items: &[T]) -> Run<T> {
+        let pool = T::pool_mut(self);
+        let start = place(pool.len());
+        pool.extend_from_slice(items);
+        Run {
+            start,
+            end: place(pool.len()),
+            of: PhantomData,
+        }
+    }
+
+    /// Hold a run of `count`, each to be written in place with
+    /// [`Self::set`].
+    pub(crate) fn reserve<T: Held + Default>(&mut self, count: usize) -> Run<T> {
+        let pool = T::pool_mut(self);
+        let start = place(pool.len());
+        pool.resize(pool.len() + count, T::default());
+        Run {
+            start,
+            end: place(pool.len()),
+            of: PhantomData,
+        }
+    }
+
+    /// Write the `at`th of `run`.
+    pub(crate) fn set<T: Held>(&mut self, run: Run<T>, at: usize, item: T) {
+        assert!(at < run.len(), "within the run");
+        T::pool_mut(self)[index(run.start) + at] = item;
+    }
+
+    /// The `at`th of `run`.
+    #[must_use]
+    pub fn get<T: Held>(&self, run: Run<T>, at: usize) -> T {
+        self[run][at]
+    }
+
+    /// The expression at `id`, to be changed in place.
+    pub(crate) fn expr_mut(&mut self, id: ExprId) -> &mut Expr {
+        &mut self.exprs[index(id.0)]
+    }
+
+    /// Visit each expression directly inside `id`, in the order written,
+    /// stopping at the first `visit` refuses. A walk matches the forms it
+    /// has something to say of and leaves the rest to this.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per expression form, so a new form must say what is inside it"
+    )]
+    pub(crate) fn try_for_each_child<E>(
+        &self,
+        id: ExprId,
+        mut visit: impl FnMut(ExprId) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self[id].kind {
+            ExprKind::Name(_)
+            | ExprKind::Number(_)
+            | ExprKind::Wild
+            | ExprKind::Equal(_)
+            | ExprKind::Range(..) => Ok(()),
+            ExprKind::String(parts) => self[parts].iter().try_for_each(|part| match *part {
+                StringPart::Text(_) => Ok(()),
+                StringPart::Splice(inner, _) => visit(inner),
+            }),
+            ExprKind::List(elements, rest) => self[elements]
+                .iter()
+                .copied()
+                .chain(rest)
+                .try_for_each(visit),
+            ExprKind::Ending(front, last) => {
+                visit(front)?;
+                self[last].iter().copied().try_for_each(visit)
+            }
+            ExprKind::Record(fields) => {
+                self[fields].iter().try_for_each(|field| visit(field.value))
+            }
+            ExprKind::Update(fields, base) => {
+                self[fields]
+                    .iter()
+                    .try_for_each(|field| visit(field.value))?;
+                visit(base)
+            }
+            ExprKind::Tuple(members) => self[members].iter().copied().try_for_each(visit),
+            ExprKind::Lambda(_, inner)
+            | ExprKind::Member(inner, _)
+            | ExprKind::Unary(_, inner)
+            | ExprKind::Try(inner)
+            | ExprKind::Return(inner)
+            | ExprKind::Is(inner, _) => visit(inner),
+            ExprKind::Call(head, arguments) | ExprKind::Method(head, _, arguments) => {
+                visit(head)?;
+                self[arguments].iter().copied().try_for_each(visit)
+            }
+            ExprKind::Binary(_, left, right) => {
+                visit(left)?;
+                visit(right)
+            }
+            ExprKind::If(condition, yes, no) => {
+                visit(condition)?;
+                visit(yes)?;
+                visit(no)
+            }
+            ExprKind::Match(value, arms) => {
+                visit(value)?;
+                self[arms]
+                    .iter()
+                    .flat_map(|arm| arm.exprs())
+                    .try_for_each(visit)
+            }
+            ExprKind::Arms(arms) => self[arms]
+                .iter()
+                .flat_map(|arm| arm.exprs())
+                .try_for_each(visit),
+            ExprKind::Else {
+                condition,
+                otherwise: out,
+                rest,
+            }
+            | ExprKind::Leave {
+                condition,
+                out,
+                rest,
+            } => {
+                visit(condition)?;
+                visit(out)?;
+                rest.exprs(self).try_for_each(visit)
+            }
+            ExprKind::Block(body) => body.exprs(self).try_for_each(visit),
+        }
+    }
+}
+
+impl Tree {
+    /// Visit each pattern directly inside `id`, in the order written,
+    /// stopping at the first `visit` refuses.
+    pub(crate) fn try_for_each_subpattern<E>(
+        &self,
+        id: PatternId,
+        mut visit: impl FnMut(PatternId) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self[id] {
+            Pattern::Constructor { fields: parts, .. }
+            | Pattern::Tuple { members: parts, .. }
+            | Pattern::Or {
+                alternatives: parts,
+                ..
+            } => self[parts].iter().copied().try_for_each(visit),
+            Pattern::List { elements, rest, .. } => self[elements]
+                .iter()
+                .copied()
+                .chain(rest)
+                .try_for_each(visit),
+            Pattern::Ending { front, last, .. } => {
+                visit(front)?;
+                self[last].iter().copied().try_for_each(visit)
+            }
+            Pattern::Record { fields, .. } => self[fields]
+                .iter()
+                .try_for_each(|field| visit(field.pattern)),
+            Pattern::As { pattern, .. } => visit(pattern),
+            Pattern::Wild(_)
+            | Pattern::Equal { .. }
+            | Pattern::Bind(_)
+            | Pattern::Number { .. }
+            | Pattern::Range { .. }
+            | Pattern::String { .. } => Ok(()),
+        }
+    }
+
+    /// Visit each pattern directly inside `id`, in the order written.
+    pub(crate) fn for_each_subpattern(&self, id: PatternId, mut visit: impl FnMut(PatternId)) {
+        let _: Result<(), std::convert::Infallible> = self.try_for_each_subpattern(id, |part| {
+            visit(part);
+            Ok(())
+        });
+    }
+}
+
+impl Index<ExprId> for Tree {
+    type Output = Expr;
+    fn index(&self, id: ExprId) -> &Expr {
+        &self.exprs[index(id.0)]
+    }
+}
+
+impl Index<PatternId> for Tree {
+    type Output = Pattern;
+    fn index(&self, id: PatternId) -> &Pattern {
+        &self.patterns[index(id.0)]
+    }
+}
+
+impl<T: Held> Index<Run<T>> for Tree {
+    type Output = [T];
+    fn index(&self, run: Run<T>) -> &[T] {
+        &T::pool(self)[index(run.start)..index(run.end)]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pattern {
     Wild(Span),
     Bind(Name),
@@ -442,7 +808,7 @@ pub enum Pattern {
         /// The type a qualified `Type.Ctor` names its constructor through.
         qualifier: Option<Name>,
         name: Name,
-        fields: Vec<Self>,
+        fields: Run<PatternId>,
     },
     Number {
         span: Span,
@@ -457,30 +823,30 @@ pub enum Pattern {
     },
     List {
         span: Span,
-        elements: Vec<Self>,
-        rest: Option<Box<Self>>,
+        elements: Run<PatternId>,
+        rest: Option<PatternId>,
     },
     /// A list's rest with elements after it, `*front, a, b`: a list ending
     /// in `a` and `b`, what comes before them matched by `front`.
     Ending {
         span: Span,
-        front: Box<Self>,
-        last: Vec<Self>,
+        front: PatternId,
+        last: Run<PatternId>,
     },
     /// `{x}`, or with `*`, `{x, *}`: naming some fields and ignoring the rest.
     Record {
         span: Span,
-        fields: Vec<(Name, Self)>,
+        fields: Run<PatternField>,
         open: bool,
     },
     Tuple {
         span: Span,
-        members: Vec<Self>,
+        members: Run<PatternId>,
     },
     /// `"get"`: a string with no splice, matched by equality.
     String {
         span: Span,
-        parts: Vec<Span>,
+        parts: Run<Span>,
     },
     /// `==name`: a value equal, by its type's `equals`, to `name`.
     Equal {
@@ -491,13 +857,13 @@ pub enum Pattern {
     As {
         span: Span,
         name: Name,
-        pattern: Box<Self>,
+        pattern: PatternId,
     },
     /// `A | B`: either alternative, each binding the same names. Only a
     /// clause's parameters take one.
     Or {
         span: Span,
-        alternatives: Vec<Self>,
+        alternatives: Run<PatternId>,
     },
 }
 
@@ -522,146 +888,68 @@ impl Pattern {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Expr {
     pub span: Span,
     pub kind: ExprKind,
 }
 
-impl Expr {
-    /// Visit each expression directly inside this one, in the order
-    /// written, stopping at the first `visit` refuses. A walk matches the
-    /// forms it has something to say of and leaves the rest to this.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per expression form, so a new form must say what is inside it"
-    )]
-    pub(crate) fn try_for_each_child<'a, E>(
-        &'a self,
-        mut visit: impl FnMut(&'a Self) -> Result<(), E>,
-    ) -> Result<(), E> {
-        match &self.kind {
-            ExprKind::Name(_)
-            | ExprKind::Number(_)
-            | ExprKind::Wild
-            | ExprKind::Equal(_)
-            | ExprKind::Range(..) => Ok(()),
-            ExprKind::String(parts) => parts.iter().try_for_each(|part| match part {
-                StringPart::Text(_) => Ok(()),
-                StringPart::Splice(inner, _) => visit(inner),
-            }),
-            ExprKind::List(elements, rest) => {
-                elements.iter().chain(rest.as_deref()).try_for_each(visit)
-            }
-            ExprKind::Ending(front, last) => {
-                visit(front)?;
-                last.iter().try_for_each(visit)
-            }
-            ExprKind::Record(fields) => fields.iter().try_for_each(|(_, value)| visit(value)),
-            ExprKind::Update(fields, base) => {
-                fields.iter().try_for_each(|(_, value)| visit(value))?;
-                visit(base)
-            }
-            ExprKind::Tuple(members) => members.iter().try_for_each(visit),
-            ExprKind::Lambda(_, inner)
-            | ExprKind::Member(inner, _)
-            | ExprKind::Unary(_, inner)
-            | ExprKind::Try(inner)
-            | ExprKind::Return(inner)
-            | ExprKind::Is(inner, _) => visit(inner),
-            ExprKind::Call(head, arguments) | ExprKind::Method(head, _, arguments) => {
-                visit(head)?;
-                arguments.iter().try_for_each(visit)
-            }
-            ExprKind::Binary(_, left, right) => {
-                visit(left)?;
-                visit(right)
-            }
-            ExprKind::If(condition, yes, no) => {
-                visit(condition)?;
-                visit(yes)?;
-                visit(no)
-            }
-            ExprKind::Match(value, arms) => {
-                visit(value)?;
-                arms.iter().flat_map(Arm::exprs).try_for_each(visit)
-            }
-            ExprKind::Arms(arms) => arms.iter().flat_map(Arm::exprs).try_for_each(visit),
-            ExprKind::Else {
-                condition,
-                otherwise: out,
-                rest,
-            }
-            | ExprKind::Leave {
-                condition,
-                out,
-                rest,
-            } => {
-                visit(condition)?;
-                visit(out)?;
-                rest.exprs().try_for_each(visit)
-            }
-            ExprKind::Block(body) => body.exprs().try_for_each(visit),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExprKind {
     Name(Name),
     Number(Numeral),
-    String(Vec<StringPart>),
-    List(Vec<Expr>, Option<Box<Expr>>),
+    String(Run<StringPart>),
+    List(Run<ExprId>, Option<ExprId>),
     /// `{x: e}`. A field is read as a path, as an update's is, and
     /// refused once a path is seen to need a base.
-    Record(Vec<(Vec<Name>, Expr)>),
+    Record(Run<Field>),
     /// `{x: e, *base}`: `base` with the fields named replaced. A field
     /// may be a path, `{a.b: e, *base}`, replacing a field of a field.
-    Update(Vec<(Vec<Name>, Expr)>, Box<Expr>),
+    Update(Run<Field>, ExprId),
     /// `(a, b)`: a positional product of two or more.
-    Tuple(Vec<Expr>),
-    Lambda(Vec<Pattern>, Box<Expr>),
-    Call(Box<Expr>, Vec<Expr>),
-    Member(Box<Expr>, Name),
-    Method(Box<Expr>, Name, Vec<Expr>),
-    Unary(UnaryOp, Box<Expr>),
-    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    Tuple(Run<ExprId>),
+    Lambda(Run<PatternId>, ExprId),
+    Call(ExprId, Run<ExprId>),
+    Member(ExprId, Name),
+    Method(ExprId, Name, Run<ExprId>),
+    Unary(UnaryOp, ExprId),
+    Binary(BinaryOp, ExprId, ExprId),
     /// `value?`: an `Ok`'s value, or the `Err` answered at once.
-    Try(Box<Expr>),
+    Try(ExprId),
     /// `if condition then yes else no`: only the branch the condition
     /// chooses is worked out.
-    If(Box<Expr>, Box<Expr>, Box<Expr>),
+    If(ExprId, ExprId, ExprId),
     /// `value is pattern`: whether it matches, binding the pattern's names
     /// where it is known to have.
-    Is(Box<Expr>, Box<Pattern>),
+    Is(ExprId, PatternId),
     /// `value is ( arms )`: the first arm whose pattern matches and whose
     /// guard holds answers, what both bind seen by its body.
-    Match(Box<Expr>, Vec<Arm>),
+    Match(ExprId, Run<Arm>),
     /// `( pattern -> value` … `)`: arms, read before an `is` takes them,
     /// and refused by the parser wherever no `is` does.
-    Arms(Vec<Arm>),
+    Arms(Run<Arm>),
     /// A block's line `condition else otherwise`, holding the lines after
     /// it: where the condition holds, those lines answer, seeing what it
     /// bound; where it fails, `otherwise` leaves.
     Else {
-        condition: Box<Expr>,
-        otherwise: Box<Expr>,
-        rest: Box<Body>,
+        condition: ExprId,
+        otherwise: ExprId,
+        rest: Body,
     },
     /// A block's line `if condition return value`, holding the lines after
     /// it: where the condition holds, `out` leaves, seeing what it bound;
     /// where it fails, those lines answer.
     Leave {
-        condition: Box<Expr>,
-        out: Box<Expr>,
-        rest: Box<Body>,
+        condition: ExprId,
+        out: ExprId,
+        rest: Body,
     },
     /// `return value`: the answer of the clause or lambda, which stands
     /// only where a line's `else` leaves.
-    Return(Box<Expr>),
+    Return(ExprId),
     /// `(x = f(y)` … `x + 1)`: bindings, then the answer, in parentheses.
     /// Its names are seen by its later lines and its answer alone.
-    Block(Box<Body>),
+    Block(Body),
     /// `_`, or a rest with nothing after its `*`: read as an expression
     /// before its line says it is a pattern, and refused by the parser
     /// wherever it is not one, so it never leaves the parser.
@@ -674,16 +962,16 @@ pub enum ExprKind {
     Range(Option<Bound>, Option<Bound>),
     /// `*front, a, b` as a list's rest: a list ending in `a` and `b`, what
     /// comes before them `front`. As `Wild`, a pattern's alone.
-    Ending(Box<Expr>, Vec<Expr>),
+    Ending(ExprId, Run<ExprId>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StringPart {
     /// Raw source text, including any written escapes. Decoding is explicit so
     /// parsing a large source does not allocate a second copy of every string.
     Text(Span),
     /// `${value}`, or `${value:>7}` with its text padded to a width.
-    Splice(Expr, Option<Width>),
+    Splice(ExprId, Option<Width>),
 }
 
 /// A splice's `:<12` or `:>7`: its text padded with spaces to at
