@@ -197,7 +197,7 @@ play!(ppu, pad, game) -> (
   than a frame shows the last one it finished.
 - **Effects take scalars.** A frame described as a list and handed over
   whole would be the pure design, and on this machine building the list
-  costs more than the frame has: three sprites moved by `map` took 79
+  costs more than the frame has: three sprites moved by `map` take 44
   thousand cycles of a frame's 30 thousand. Bytes known before the program
   runs, the pictures and the colours, are handed over as lists, since
   those lie in the cartridge and cost nothing to make.
