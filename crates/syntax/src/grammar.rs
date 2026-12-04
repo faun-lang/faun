@@ -43,18 +43,12 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> File {
     // is kept. A line that cannot be read, or makes no item, is an error
     // item where it is written.
     let mut grouping = Grouping::new(source, None);
-    let mut refused = None;
-    parser.lines(false, |parser, line, span| match line {
-        Some(line) => {
-            if let Err(error) = grouping.line(&mut parser.tree, line) {
-                grouping.refused(span);
-                refused.get_or_insert(error);
-            }
-        }
-        None => grouping.refused(span),
+    parser.lines(false, |parser, line, span| {
+        grouping.take(&mut parser.tree, line, span);
     });
+    let (items, refused) = grouping.finish();
     File {
-        items: grouping.items(),
+        items,
         refused,
         tree: parser.tree,
         errors: parser.errors,
@@ -904,10 +898,8 @@ impl Parser<'_> {
         let methods = match self.peek() {
             Kind::DotParen => {
                 self.bump();
-                // A method line that cannot be read is said, and passed
-                // over.
                 let mut lines = Vec::new();
-                self.lines(true, |_, line, _| lines.extend(line));
+                self.lines(true, |_, line, span| lines.push((line, span)));
                 let close = self.expect(Kind::RParen, "`)`")?;
                 Some((lines, close.span()))
             }
