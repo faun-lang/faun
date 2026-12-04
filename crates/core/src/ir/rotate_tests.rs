@@ -1,0 +1,174 @@
+use super::test_support::returned;
+use super::{Binary, Builder, Class, Op, Program, Relation, ValueId, rotate, validate};
+
+/// `value` as a word no pass knows before the program runs: what a loop
+/// going round no times leaves with.
+fn opaque(b: &mut Builder, value: u64) -> ValueId {
+    let held = b.constant(Class::Word, value);
+    b.loop_(&[held], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
+}
+
+/// The numbers from `start` to fifteen added up, the start known before
+/// the program runs or not.
+fn count(start: u64, known: bool) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let start = if known {
+            b.constant(Class::Word, start)
+        } else {
+            opaque(b, start)
+        };
+        let zero = b.constant(Class::Word, 0);
+        let answer = b.loop_(&[start, zero], &[Class::Word], |b, state| {
+            let (at, sum) = (state[0], state[1]);
+            let limit = b.constant(Class::Word, 16);
+            let more = b.compare(Relation::Less, at, limit);
+            let left = b.if_(
+                more,
+                &[Class::Word],
+                |b| {
+                    let one = b.constant(Class::Word, 1);
+                    let next = b.binary(Binary::Add, at, one);
+                    let sum = b.binary(Binary::Add, sum, at);
+                    b.continue_(&[next, sum]);
+                },
+                |b| b.yield_(&[sum]),
+            );
+            b.break_(&left);
+        });
+        b.ret(&answer);
+    });
+    p
+}
+
+/// Where `wanted` is among the numbers from `start` to fifteen, or
+/// sixteen: a walk that stops at what it seeks or at the end.
+fn search(start: u64, known: bool, wanted: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.define(main, |b, _| {
+        let start = if known {
+            b.constant(Class::Word, start)
+        } else {
+            opaque(b, start)
+        };
+        let wanted = opaque(b, wanted);
+        let answer = b.loop_(&[start], &[Class::Word], |b, state| {
+            let at = state[0];
+            let limit = b.constant(Class::Word, 16);
+            let more = b.compare(Relation::Less, at, limit);
+            let left = b.if_(
+                more,
+                &[Class::Word],
+                |b| {
+                    let hit = b.compare(Relation::Equal, at, wanted);
+                    let found = b.if_(
+                        hit,
+                        &[Class::Word],
+                        |b| b.yield_(&[at]),
+                        |b| {
+                            let one = b.constant(Class::Word, 1);
+                            let next = b.binary(Binary::Add, at, one);
+                            b.continue_(&[next]);
+                        },
+                    );
+                    b.yield_(&found);
+                },
+                |b| b.yield_(&[at]),
+            );
+            b.break_(&left);
+        });
+        b.ret(&answer);
+    });
+    p
+}
+
+/// Whether the entry asks anything before its last loop, and whether that
+/// loop asks whether it is done before anything else, as one not written
+/// again does.
+fn laid_out(p: &Program) -> (bool, bool) {
+    let entry = p.function(p.entry()).body().unwrap();
+    let guarded = p.walk(entry).any(|(op, _)| matches!(op, Op::If { .. }));
+    let body = p
+        .every(entry)
+        .filter_map(|op| match *op {
+            Op::Loop { body, .. } => Some(body),
+            _ => None,
+        })
+        .last()
+        .unwrap();
+    let asks_first = p
+        .walk(body)
+        .map(|(op, _)| op)
+        .find(|op| !matches!(op, Op::Constant { .. }))
+        .is_some_and(|op| {
+            matches!(
+                op,
+                Op::Compare {
+                    relation: Relation::Less,
+                    ..
+                }
+            )
+        });
+    (guarded, asks_first)
+}
+
+#[test]
+fn a_loop_certain_to_go_round_is_begun_without_asking() {
+    let source = count(0, true);
+    validate(&source).unwrap();
+    let held = rotate(&source);
+    validate(&held).unwrap();
+    // No question before it, and its own at the bottom.
+    assert_eq!(laid_out(&held), (false, false));
+    assert_eq!(returned(&held, held.entry()), [120u8.into()]);
+}
+
+#[test]
+fn a_loop_that_may_not_go_round_is_asked_first() {
+    for start in [0, 5, 16, 20] {
+        let source = count(start, false);
+        validate(&source).unwrap();
+        let held = rotate(&source);
+        validate(&held).unwrap();
+        assert_eq!(laid_out(&held), (true, false), "from {start}");
+        assert_eq!(
+            returned(&held, held.entry()),
+            returned(&source, source.entry()),
+            "from {start}"
+        );
+    }
+}
+
+#[test]
+fn a_search_certain_to_go_round_asks_where_it_goes_round() {
+    for wanted in [0, 1, 7, 15, 16, 99] {
+        let source = search(0, true, wanted);
+        validate(&source).unwrap();
+        let held = rotate(&source);
+        validate(&held).unwrap();
+        assert_eq!(laid_out(&held), (false, false), "seeking {wanted}");
+        assert_eq!(
+            returned(&held, held.entry()),
+            [wanted.min(16).into()],
+            "seeking {wanted}"
+        );
+    }
+}
+
+/// Written again it would have its question twice, for the walk that may
+/// be over before it starts: it is left as it was written.
+#[test]
+fn a_search_that_may_not_go_round_is_left_as_written() {
+    for (start, wanted) in [(0, 3), (5, 3), (16, 3), (20, 20), (4, 4)] {
+        let source = search(start, false, wanted);
+        validate(&source).unwrap();
+        let held = rotate(&source);
+        validate(&held).unwrap();
+        assert_eq!(laid_out(&held), (false, true), "from {start}");
+        assert_eq!(
+            returned(&held, held.entry()),
+            returned(&source, source.entry()),
+            "from {start} seeking {wanted}"
+        );
+    }
+}
