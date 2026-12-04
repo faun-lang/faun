@@ -1,0 +1,35 @@
+// Sixteen things moving and turning back at the walls, for many frames.
+struct Thing
+    U x
+    U y
+    U dx
+    U dy
+
+vars
+    Thing[16] things
+
+mode main()
+    U seed = {$4016}() & 1
+    U third = 0
+    for U at = 0; at < 16; at += 1
+        things[at].x = U(at * 13) + 20
+        things[at].y = U(at * 11) + 20
+        things[at].dx = third + 1
+        things[at].dy = (at & 1) + 1
+        third += 1
+        if third == 3
+            third = 0
+    for U left = 101 + seed; left != 0; left -= 1
+        for U at = 0; at < 16; at += 1
+            things[at].x += things[at].dx
+            things[at].y += things[at].dy
+            if things[at].x >= 240 || things[at].x < 8
+                things[at].dx = 0 - things[at].dx
+            if things[at].y >= 220 || things[at].y < 8
+                things[at].dy = 0 - things[at].dy
+    U sum = 0
+    for U at = 0; at < 16; at += 1
+        sum += things[at].x + things[at].y
+    {$4444}(sum)
+    while true
+        nmi
