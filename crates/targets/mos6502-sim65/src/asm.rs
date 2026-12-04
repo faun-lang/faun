@@ -72,6 +72,7 @@ pub(crate) enum Mnemonic {
     Stx,
     Ldy,
     Iny,
+    Dey,
     Dex,
     Inx,
     Asl,
@@ -409,6 +410,7 @@ const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
         (M::Ldy, O::Imm(_)) => 0xA0,
         (M::Ldy, O::Zero(_)) => 0xA4,
         (M::Iny, O::Implied) => 0xC8,
+        (M::Dey, O::Implied) => 0x88,
         (M::Dex, O::Implied) => 0xCA,
         (M::Inx, O::Implied) => 0xE8,
         (M::Asl, O::Implied) => 0x0A,
@@ -797,9 +799,12 @@ impl Assembler {
                 y: None,
                 ..before
             },
-            M::Iny => MachineState {
+            M::Iny | M::Dey => MachineState {
                 flags: before.flags.with_nz(None),
-                y: before.y.map(|(named, past)| (named, past.wrapping_add(1))),
+                y: before.y.map(|(named, past)| {
+                    let step = if mnemonic == M::Iny { 1 } else { u8::MAX };
+                    (named, past.wrapping_add(step))
+                }),
                 ..before
             },
             // What the stack pointer is, nothing here follows.
@@ -1258,7 +1263,12 @@ impl Assembler {
         self.op(Mnemonic::Lda, Operand::Zero(at));
     }
 
+    /// `[at] = a`, unless the byte is known to hold what `A` does: it was
+    /// read from there, or stored there, and neither has changed since.
     pub(crate) fn sta_zp(&mut self, at: u8) {
+        if self.state.acc.place == Some(at) {
+            return;
+        }
         self.op(Mnemonic::Sta, Operand::Zero(at));
     }
 
@@ -1328,6 +1338,10 @@ impl Assembler {
     /// to wherever the index says.
     pub(crate) fn ldy_zp(&mut self, at: u8) {
         self.op(Mnemonic::Ldy, Operand::Zero(at));
+    }
+
+    pub(crate) fn dey(&mut self) {
+        self.op(Mnemonic::Dey, Operand::Implied);
     }
 
     pub(crate) fn iny(&mut self) {
@@ -1620,6 +1634,41 @@ mod tests {
             asm.finish(),
             [0xA5, 0x30, 0xA5, 0x31, 0x85, 0x20, 0xA6, 0x20]
         );
+    }
+
+    #[test]
+    fn a_store_of_what_a_byte_already_holds_is_not_written() {
+        let mut asm = Assembler::new(0x200);
+        asm.lda_zp(0x20);
+        // Read from there, so storing it back says nothing.
+        asm.sta_zp(0x20);
+        asm.sta_zp(0x21);
+        // Stored there, and neither has changed since.
+        asm.sta_zp(0x21);
+        asm.inc_zp(0x21);
+        // The byte is no longer what the register holds.
+        asm.sta_zp(0x21);
+        asm.ldx_zp(0x21);
+        assert_eq!(
+            asm.finish(),
+            [0xA5, 0x20, 0x85, 0x21, 0xE6, 0x21, 0x85, 0x21, 0xA6, 0x21]
+        );
+    }
+
+    #[test]
+    fn y_is_followed_down_as_well_as_up() {
+        let mut asm = Assembler::new(0x200);
+        asm.ldy_zp(0x20);
+        asm.y_holds(7, 0);
+        asm.iny();
+        asm.iny();
+        assert_eq!(asm.y_past(7), Some(2));
+        asm.dey();
+        assert_eq!(asm.y_past(7), Some(1));
+        assert_eq!(asm.y_past(8), None);
+        asm.ldy_imm(0);
+        assert_eq!(asm.y_past(7), None);
+        assert_eq!(asm.finish(), [0xA4, 0x20, 0xC8, 0xC8, 0x88, 0xA0, 0x00]);
     }
 
     #[test]

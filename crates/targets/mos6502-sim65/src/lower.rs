@@ -2113,11 +2113,64 @@ impl Lowering<'_> {
                 } => {
                     self.alias_region(then_region);
                     self.alias_region(else_region);
+                    for (slot, &result) in results.iter().enumerate() {
+                        self.alias[result.index()] =
+                            self.answered_alike(slot, result, [then_region, else_region]);
+                    }
                 }
                 Op::Loop { body, .. } => self.alias_region(body),
                 _ => {}
             }
         }
+    }
+
+    /// The value a branch answers with at `slot` whichever arm is taken,
+    /// where there is one: worked out before the branch, and held as wide
+    /// as the answer is.
+    ///
+    /// A record with one field changed down one arm and none down the
+    /// other answers with every other field as it was, and those answers
+    /// are the fields: nothing is moved for them, and they want no places
+    /// of their own. Each arm's answer may be the value under other names,
+    /// a conversion of it or what a branch inside the arm answered, so it
+    /// is the nearest value both are that is looked for. An arm that
+    /// leaves another way answers with nothing, and says nothing against
+    /// it.
+    fn answered_alike(&self, slot: usize, result: ValueId, arms: [RegionId; 2]) -> Option<ValueId> {
+        let program = self.program;
+        let kept = bits(program.class(result));
+        // Whether `value` is `named`, under whatever names.
+        let is = |value: ValueId, named: ValueId| {
+            let mut value = Some(value);
+            while let Some(at) = value {
+                if at == named {
+                    return true;
+                }
+                value = self.alias[at.index()];
+            }
+            false
+        };
+        let answers: Vec<(RegionId, ValueId)> = arms
+            .into_iter()
+            .filter(|&arm| self.yields(arm))
+            .filter_map(|arm| Some((arm, *program.outgoing(arm).get(slot)?)))
+            .collect();
+        let mut named = answers.first().map(|&(_, value)| value);
+        while let Some(value) = named {
+            let fits = bits(program.class(value)) == kept
+                && !matches!(
+                    self.source[self.origin(value).index()],
+                    Source::Const(_) | Source::Addr(_)
+                )
+                && answers
+                    .iter()
+                    .all(|&(arm, answer)| is(answer, value) && !written_in(program, arm, value));
+            if fits {
+                return Some(value);
+            }
+            named = self.alias[value.index()];
+        }
+        None
     }
 
     /// Whether `op`, or anything inside it, reads `param` or a conversion
@@ -2461,6 +2514,13 @@ impl Lowering<'_> {
                     } => {
                         loops.push(then_region);
                         loops.push(else_region);
+                        // An answer that is one value whichever arm is
+                        // taken lives where that value does.
+                        for &result in results {
+                            if let Some(value) = self.alias[result.index()] {
+                                self.share_convert(value, result, &mut out);
+                            }
+                        }
                         self.share_if(results, [then_region, else_region], &mut out);
                     }
                     Op::Loop { body, .. } => {
@@ -3457,12 +3517,26 @@ impl Lowering<'_> {
         let named = u32::try_from(reached.index.index()).expect("fewer values") << 3
             | u32::from(reached.scale);
         let past = at - reached.least;
-        if let Some(held) = self.asm.y_past(named).filter(|&held| held <= past) {
-            for _ in held..past {
-                self.asm.iny();
-            }
+        // Loading it afresh costs a read of the byte, moving it up where
+        // it is moved up, and the steps on from there; stepping back from
+        // where `Y` was left costs the steps, two cycles each.
+        let afresh = if reached.scale == 0 {
+            3 + 2 * u16::from(past)
         } else {
-            self.index_y(reached, named, past);
+            12 + 2 * reached.scale
+        };
+        match self.asm.y_past(named) {
+            Some(held) if held <= past => {
+                for _ in held..past {
+                    self.asm.iny();
+                }
+            }
+            Some(held) if 2 * u16::from(held - past) < afresh => {
+                for _ in past..held {
+                    self.asm.dey();
+                }
+            }
+            _ => self.index_y(reached, named, past),
         }
         reached.pair
     }
@@ -3485,7 +3559,7 @@ impl Lowering<'_> {
             // Moved up in the accumulator, with the offset past the least
             // added there, since `Y` has only its steps of one.
             Operand::Zp { at, .. } => {
-                self.asm.lda_zp(at);
+                self.asm.load(Held::Zero(at));
                 for _ in 0..reached.scale {
                     self.asm.asl();
                 }
@@ -3848,6 +3922,33 @@ impl Lowering<'_> {
 
     /// A step of one over a pair, which reaches the high byte only where the
     /// low one wrapped.
+    /// Whether `left - right` can borrow: not where the least the first
+    /// can be is at least the most the second can.
+    fn may_borrow(&self, left: ValueId, right: ValueId) -> bool {
+        let program = self.program;
+        program
+            .class(left)
+            .facts()
+            .zip(program.class(right).facts())
+            .is_none_or(|(first, second)| second.high.is_none_or(|most| first.low < most))
+    }
+
+    /// `left - right` where nothing borrows: a subtraction with no test,
+    /// of the low bytes alone where that is all the answer is.
+    fn difference(&mut self, left: Operand, right: Operand, result: ValueId) {
+        let dest = self.dest(result);
+        self.load(left.byte(0));
+        let low = self.begin_chain(Binary::Sub, right.byte(0));
+        self.accumulate(Binary::Sub, low);
+        self.asm.sta_zp(dest);
+        if self.wide(result) {
+            self.load(left.byte(1));
+            self.accumulate(Binary::Sub, right.byte(1));
+            self.asm.sta_zp(dest + 1);
+        }
+        self.commit(result, dest);
+    }
+
     /// `left - right`, or nought where that borrows.
     ///
     /// The subtraction's carry is the comparison, set exactly where `left`
@@ -3857,10 +3958,14 @@ impl Lowering<'_> {
     /// out of A; there the comparison decides first and only the low byte
     /// is subtracted.
     fn monus(&mut self, left: ValueId, right: ValueId, result: ValueId) {
+        let borrows = self.may_borrow(left, right);
         let left = self.operand(left, T0);
         let right = self.operand(right, T1);
         let dest = self.dest(result);
         let wide = self.wide(result);
+        if !borrows {
+            return self.difference(left, right, result);
+        }
         // High bytes that are the same literal or place leave the borrow as
         // the low byte did.
         let ties = left.byte(1) == right.byte(1);
