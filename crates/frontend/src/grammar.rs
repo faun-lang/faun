@@ -20,9 +20,14 @@ use super::diagnostic::{Advice, Advised};
 use super::lex::{Kind, Token};
 use super::lines::{self, Line, Statement, Typed};
 
-/// Why a line could not be read, or could not be made an item.
+/// Why a line could not be read, or could not be made an item: held apart,
+/// so that what reads a line, which answers one of these where it fails,
+/// answers a value no larger than what it reads where it does not.
 #[derive(Debug)]
-pub(crate) struct SyntaxError {
+pub(crate) struct SyntaxError(Box<Refused>);
+
+#[derive(Debug)]
+pub(crate) struct Refused {
     pub(crate) span: Span,
     pub(crate) message: String,
     pub(crate) advice: Advice,
@@ -30,11 +35,29 @@ pub(crate) struct SyntaxError {
 
 impl SyntaxError {
     pub(crate) fn new(span: Span, message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(Refused {
             span,
             message: message.into(),
             advice: Advice::default(),
-        }
+        }))
+    }
+
+    /// What is refused, owned.
+    pub(crate) fn into_inner(self) -> Refused {
+        *self.0
+    }
+}
+
+impl std::ops::Deref for SyntaxError {
+    type Target = Refused;
+    fn deref(&self) -> &Refused {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SyntaxError {
+    fn deref_mut(&mut self) -> &mut Refused {
+        &mut self.0
     }
 }
 
@@ -1246,7 +1269,7 @@ impl Parser<'_> {
         }
         Ok(Expr {
             span,
-            kind: ExprKind::Is(Box::new(value), pattern),
+            kind: ExprKind::Is(Box::new(value), Box::new(pattern)),
         })
     }
 

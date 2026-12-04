@@ -95,6 +95,7 @@ pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError>
 
 /// A line's syntax error, with what it advises.
 fn syntax(source: &str, error: grammar::SyntaxError) -> ParseError {
+    let error = error.into_inner();
     let mut spanned = spanned(source, error.span, error.message);
     spanned.advice = Box::new(error.advice);
     spanned

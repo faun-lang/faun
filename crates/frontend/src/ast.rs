@@ -633,7 +633,7 @@ pub enum ExprKind {
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     /// `value is pattern`: whether it matches, binding the pattern's names
     /// where it is known to have.
-    Is(Box<Expr>, Pattern),
+    Is(Box<Expr>, Box<Pattern>),
     /// `value is ( arms )`: the first arm whose pattern matches and whose
     /// guard holds answers, what both bind seen by its body.
     Match(Box<Expr>, Vec<Arm>),

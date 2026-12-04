@@ -828,7 +828,7 @@ pub(crate) fn pattern(expr: Expr, source: &str) -> Result<Pattern, SyntaxError> 
             ExprKind::Name(name) if !is_type_name(name, source) => Ok(Pattern::As {
                 span,
                 name,
-                pattern: Box::new(inner),
+                pattern: inner,
             }),
             _ => Err(SyntaxError::new(
                 value.span,
