@@ -46,6 +46,7 @@
 //!
 //! Targets without arbitrary-precision support reject that class explicitly.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use barb::index::append_range;
@@ -78,7 +79,7 @@ mod tests;
 ///
 /// Names the first type whose representation is not decided.
 pub fn lower(program: &barb::Program, routines: &Routines) -> Result<Program, String> {
-    lower_with(program, routines, Arguments::Made)
+    Prepared::new(program, routines)?.made()
 }
 
 /// The same, where the program is known to read only how many arguments it
@@ -90,7 +91,7 @@ pub fn lower_counting_arguments(
     program: &barb::Program,
     routines: &Routines,
 ) -> Result<Program, String> {
-    lower_with(program, routines, Arguments::Counted)
+    Prepared::new(program, routines)?.counted()
 }
 
 /// The name of the routine making the arguments a list, which a caller may
@@ -106,18 +107,41 @@ enum Arguments {
     Counted,
 }
 
-fn lower_with(
-    program: &barb::Program,
-    routines: &Routines,
-    wanted: Arguments,
-) -> Result<Program, String> {
-    barb::validate(program)?;
-    // A counted walk handed numbers the target holds in half a word runs
-    // on a copy whose numbers analysis can then bound. What is assumed of
-    // values from outside is the same of the split program: the copies
-    // have bodies, and no type or the entry changes.
-    let (program, facts) = program.for_target(&assumed(program, routines), counted_walks(routines));
-    lowered(&program, routines, &facts, wanted)
+/// Target-specific Barb and its facts, shared by both ways of passing arguments.
+pub(crate) struct Prepared<'a> {
+    program: Cow<'a, barb::Program>,
+    routines: &'a Routines,
+    facts: barb::Facts,
+}
+
+impl<'a> Prepared<'a> {
+    pub(crate) fn new(program: &'a barb::Program, routines: &'a Routines) -> Result<Self, String> {
+        barb::validate(program)?;
+        // A counted walk handed numbers the target holds in half a word runs
+        // on a copy whose numbers analysis can then bound. What is assumed of
+        // values from outside is the same of the split program: the copies
+        // have bodies, and no type or the entry changes.
+        let (program, facts) =
+            program.for_target(&assumed(program, routines), counted_walks(routines));
+        Ok(Self {
+            program,
+            routines,
+            facts,
+        })
+    }
+
+    pub(crate) fn made(&self) -> Result<Program, String> {
+        lowered(&self.program, self.routines, &self.facts, Arguments::Made)
+    }
+
+    pub(crate) fn counted(&self) -> Result<Program, String> {
+        lowered(
+            &self.program,
+            self.routines,
+            &self.facts,
+            Arguments::Counted,
+        )
+    }
 }
 
 /// The most a counted walk is handed for its copy to run with narrow
@@ -144,7 +168,7 @@ fn counted_walks(routines: &Routines) -> Option<barb::Counted> {
     })
 }
 
-/// [`lower_with`], given the program's facts.
+/// Lay out the prepared program with the selected way of passing arguments.
 fn lowered(
     program: &barb::Program,
     routines: &Routines,
