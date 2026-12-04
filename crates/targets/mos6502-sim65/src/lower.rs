@@ -7,9 +7,10 @@
 //! there, which is unhurried and obviously correct.
 
 use super::asm::{Assembler, Cc, Half, Held, Mnemonic};
+use super::machine::Machine;
 use super::{
-    ARG_COUNT, ARGC, ARGS, CSP, CSTACK_TOP, Code, FP, FQ, FRAMES_TOP, HEAP, HOME_COUNT, HOMES,
-    HOOK_ARGS, HOOK_CLOSE, HOOK_EXIT, HOOK_OPEN, HOOK_READ, HOOK_WRITE, LOAD, PTR, R0, T0, T1,
+    ARG_COUNT, ARGC, ARGS, CSP, CSTACK_TOP, Code, FP, FQ, HEAP, HOME_COUNT, HOMES, HOOK_ARGS,
+    HOOK_CLOSE, HOOK_OPEN, HOOK_READ, HOOK_WRITE, PTR, R0, T0, T1, nes,
 };
 use crate::WORD_BITS;
 use faun_core::ir::{
@@ -340,25 +341,36 @@ const ROUNDS: usize = 32;
 ///
 /// If the layout does not settle, which is this target disagreeing with
 /// itself rather than anything a program did.
-pub(crate) fn lower(program: &Program) -> Result<Code, String> {
-    let mut heap = LOAD;
+pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String> {
+    // Before any code is laid out, the heap starts where the image does,
+    // or wherever a machine whose image is only read keeps it.
+    let start = machine.heap(program, usize::from(machine.data()));
+    let mut heap = u16::try_from(start).map_err(|_| too_large(machine, start))?;
+    // Where that is fixed, what a program keeps there has to fit below the
+    // frames before there is any question of the frames themselves.
+    if heap > machine.frames_top() {
+        return Err(format!(
+            "{} globals end at ${heap:X}, past the memory the machine has to write in",
+            machine.name()
+        ));
+    }
     // Nothing here knows yet whether the program calls anything, and one
     // that calls nothing needs no stack to call with. The first round asks
     // the assembling, and dropping the two steps that set it can only take
     // a call away, never add one, so the question is asked once.
     let mut stack = true;
     for _ in 0..ROUNDS {
-        let code = assemble(program, heap, stack)?;
+        let code = assemble(program, machine, heap, stack)?;
         if stack && !code.pushes {
             stack = false;
             continue;
         }
         // The heap starts past the image, on an even address, where every
         // object's is.
-        let end = (usize::from(code.reset) + code.bytes.len()).next_multiple_of(2);
-        let end = u16::try_from(end).map_err(|_| too_large(end))?;
+        let end = machine.heap(program, usize::from(code.reset) + code.bytes.len());
+        let end = u16::try_from(end).map_err(|_| too_large(machine, end))?;
         if end <= heap {
-            within_the_stacks(program, heap)?;
+            within_the_stacks(program, machine, heap)?;
             return Ok(code);
         }
         heap = end;
@@ -369,8 +381,8 @@ pub(crate) fn lower(program: &Program) -> Result<Code, String> {
 /// Run the actual home/slot allocation, without emitting instructions: a
 /// frame holds what `FP` and `FQ` reach, at most 255 pairs at once.
 /// This does not prove recursion stack depth or image/stack separation.
-pub(crate) fn check_frames(program: &Program) -> Result<(), String> {
-    let mut state = Lowering::new(program, Assembler::new(0), 0);
+pub(crate) fn check_frames(program: &Program, machine: Machine) -> Result<(), String> {
+    let mut state = Lowering::new(program, machine, Assembler::new(0));
     state.needs = reads(program);
     for function in program.functions() {
         let Some(body) = function.body() else {
@@ -378,7 +390,8 @@ pub(crate) fn check_frames(program: &Program) -> Result<(), String> {
         };
         state.plan(body).map_err(|error| {
             format!(
-                "mos6502-sim65 function `{}`: {error}",
+                "{} function `{}`: {error}",
+                machine.name(),
                 program.name(function.name)
             )
         })?;
@@ -391,8 +404,9 @@ pub(crate) fn check_frames(program: &Program) -> Result<(), String> {
 /// frames than lie between the heap's start, at the end of the image, and
 /// the top of the frames. Nothing checks either as it runs, and saying so
 /// here costs the program nothing.
-fn within_the_stacks(program: &Program, heap: u16) -> Result<(), String> {
-    let frames = frames(program);
+fn within_the_stacks(program: &Program, machine: Machine, heap: u16) -> Result<(), String> {
+    let target = machine.name();
+    let frames = frames(program, machine);
     let Some(depth) = super::calls::depth(program, &frames) else {
         return Ok(());
     };
@@ -406,22 +420,23 @@ fn within_the_stacks(program: &Program, heap: u16) -> Result<(), String> {
         0
     };
     let pushed = depth.pushed.bytes.saturating_add(called);
-    if pushed > super::calls::STACK {
+    if pushed > machine.stack() {
         let deep = pushed / super::calls::RETURN_ADDRESS;
-        let most = super::calls::STACK / super::calls::RETURN_ADDRESS;
+        let most = machine.stack() / super::calls::RETURN_ADDRESS;
         return Err(format!(
-            "mos6502-sim65 calls go {deep} deep, from `{}` down to `{}`, and the hardware stack holds {most} return addresses",
+            "{target} calls go {deep} deep, from `{}` down to `{}`, and the hardware stack holds {most} return addresses",
             name(entry),
             name(depth.pushed.ends)
         ));
     }
-    let room = u32::from(FRAMES_TOP).saturating_sub(u32::from(heap));
+    let room = u32::from(machine.frames_top()).saturating_sub(u32::from(heap));
     if depth.framed.bytes > room {
         return Err(format!(
-            "mos6502-sim65 frames from `{}` down to `{}` take {} bytes at once, and {room} lie between the end of the image and the top of the frames",
+            "{target} frames from `{}` down to `{}` take {} bytes at once, and {room} lie between {} and the top of the frames",
             name(entry),
             name(depth.framed.ends),
-            depth.framed.bytes
+            depth.framed.bytes,
+            machine.below_the_frames()
         ));
     }
     Ok(())
@@ -429,8 +444,8 @@ fn within_the_stacks(program: &Program, heap: u16) -> Result<(), String> {
 
 /// How many bytes each function's frame takes, and nothing for one the
 /// simulator answers.
-fn frames(program: &Program) -> Vec<u32> {
-    let mut state = Lowering::new(program, Assembler::new(0), 0);
+fn frames(program: &Program, machine: Machine) -> Vec<u32> {
+    let mut state = Lowering::new(program, machine, Assembler::new(0));
     state.needs = reads(program);
     program
         .functions()
@@ -444,25 +459,30 @@ fn frames(program: &Program) -> Vec<u32> {
         .collect()
 }
 
-fn too_large(end: usize) -> String {
-    format!("mos6502-sim65 image ends at ${end:X}, past the 64 KiB the machine addresses")
+fn too_large(machine: Machine, end: usize) -> String {
+    format!(
+        "{} image ends at ${end:X}, past {}",
+        machine.name(),
+        machine.room()
+    )
 }
 
-fn assemble(program: &Program, heap: u16, stack: bool) -> Result<Code, String> {
+fn assemble(program: &Program, machine: Machine, heap: u16, stack: bool) -> Result<Code, String> {
     // The data sits at the front of the image and the code after it, so the
     // code's own addresses depend on how much data there is.
-    let data = LOAD;
-    let blob = usize::from(data) + super::globals_offset(program) + program.globals().len();
-    let origin = u16::try_from(blob).map_err(|_| too_large(blob))?;
+    let blob = machine.origin(program);
+    let origin = u16::try_from(blob).map_err(|_| too_large(machine, blob))?;
 
-    let mut state = Lowering::new(program, Assembler::new(origin), data);
+    let mut state = Lowering::new(program, machine, Assembler::new(origin));
     state.starts = (0..program.functions().len())
         .map(|_| state.asm.label())
         .collect();
-    // The simulator is told where the stack its hooks take arguments on is,
-    // and reads it without any instruction here saying so.
-    state.asm.read_outside(CSP);
-    state.asm.read_outside(CSP + 1);
+    if machine.has_streams() {
+        // The simulator is told where the stack its hooks take arguments on
+        // is, and reads it without any instruction here saying so.
+        state.asm.read_outside(CSP);
+        state.asm.read_outside(CSP + 1);
+    }
     state.needs = reads(program);
     state.plans = program
         .functions()
@@ -480,17 +500,26 @@ fn assemble(program: &Program, heap: u16, stack: bool) -> Result<Code, String> {
     state.emit_overflow_message();
 
     let pushes = state.asm.pushes();
+    let bytes = state
+        .asm
+        .finish_within()
+        .map_err(|end| too_large(machine, end))?;
+    let end = blob + bytes.len();
+    if end > machine.code_end() {
+        return Err(too_large(machine, end));
+    }
     Ok(Code {
         pushes,
-        bytes: state.asm.finish_within().map_err(too_large)?,
+        bytes,
         reset: origin,
     })
 }
 
 struct Lowering<'a> {
     program: &'a Program,
+    /// The machine the code is for, and so where everything outside it is.
+    machine: Machine,
     asm: Assembler,
-    data: u16,
     source: Vec<Source>,
     frame: u16,
     /// The zero-page pairs this function keeps values in.
@@ -540,11 +569,11 @@ struct Overflow {
 }
 
 impl<'a> Lowering<'a> {
-    fn new(program: &'a Program, asm: Assembler, data: u16) -> Self {
+    fn new(program: &'a Program, machine: Machine, asm: Assembler) -> Self {
         Self {
             program,
+            machine,
             asm,
-            data,
             source: vec![Source::Slot(0); program.values_count()],
             frame: 0,
             homes: Vec::new(),
@@ -583,7 +612,7 @@ impl Lowering<'_> {
         // against, whether or not anything has a frame yet.
         let grows = self.program.reaches("grow");
         if grows || self.plans.iter().flatten().any(|plan| plan.frame > 0) {
-            self.set_pair(FP, FRAMES_TOP);
+            self.set_pair(FP, self.machine.frames_top());
         }
         // Where frames are measured and nothing grows, the heap stays where
         // it starts, at the end of the image, and is what they are measured
@@ -591,7 +620,9 @@ impl Lowering<'_> {
         if self.measured {
             self.set_pair(HEAP, heap);
         }
-        self.take_arguments(heap, self.measured);
+        if self.machine.has_streams() {
+            self.take_arguments(heap, self.measured);
+        }
 
         // An entry that leaves through the exit hook itself never comes back
         // here, so there is nothing to write for after it: no result to read
@@ -603,7 +634,7 @@ impl Lowering<'_> {
         let entry = self.starts[self.program.entry().index()];
         self.asm.jsr(entry);
         self.asm.lda_zp(R0);
-        self.asm.jmp_abs(HOOK_EXIT);
+        self.asm.jmp_abs(self.machine.exit());
     }
 
     /// The count and the arguments, where the entry reads them.
@@ -823,7 +854,7 @@ impl Lowering<'_> {
         let clear = self.asm.label();
         self.asm.branch(Cc::Carry, clear);
         self.asm.lda_imm(2);
-        self.asm.jmp_abs(HOOK_EXIT);
+        self.asm.jmp_abs(self.machine.exit());
         self.asm.bind(clear);
     }
 
@@ -849,7 +880,7 @@ impl Lowering<'_> {
             .unwrap_or(0);
         let deepest = DEEPEST * u32::from(largest);
         let reached = u32::from(heap) + deepest;
-        reached > u32::from(FRAMES_TOP)
+        reached > u32::from(self.machine.frames_top())
     }
 
     /// Say the stack overflowed where fewer than `reserve` bytes of the
@@ -860,7 +891,10 @@ impl Lowering<'_> {
         let overflow = self
             .overflow
             .expect("a function that checks has somewhere to say so");
-        let least = reserve.saturating_sub(1);
+        // What the machine keeps of the stack for itself is not the
+        // program's to push into.
+        let kept = super::calls::STACK - self.machine.stack();
+        let least = u32::from(reserve).saturating_sub(1) + kept;
         let least = u8::try_from(least).unwrap_or(u8::MAX);
         self.asm.tsx();
         self.asm.cpx_imm(least);
@@ -876,6 +910,12 @@ impl Lowering<'_> {
     fn say_stack_overflow(&mut self) {
         let overflow = self.overflow.expect("a routine to write");
         self.asm.bind_reentered(overflow.routine);
+        // A machine with nowhere to say it leaves with the status alone.
+        if !self.machine.has_streams() {
+            self.asm.lda_imm(STACK_OVERFLOW_STATUS);
+            self.asm.jmp_abs(self.machine.exit());
+            return;
+        }
         self.asm.lda_imm_half(overflow.arguments, Half::Low);
         self.asm.sta_zp(CSP);
         self.asm.lda_imm_half(overflow.arguments, Half::High);
@@ -885,7 +925,7 @@ impl Lowering<'_> {
         self.asm.ldx_imm(0);
         self.jsr_hook(HOOK_WRITE);
         self.asm.lda_imm(STACK_OVERFLOW_STATUS);
-        self.asm.jmp_abs(HOOK_EXIT);
+        self.asm.jmp_abs(self.machine.exit());
     }
 
     /// What `write` is handed to say the stack overflowed, after the code.
@@ -894,6 +934,11 @@ impl Lowering<'_> {
             return;
         };
         self.asm.bind(overflow.arguments);
+        // A machine with nowhere to say it has nothing to hand a `write`.
+        if !self.machine.has_streams() {
+            self.asm.bind(overflow.message);
+            return;
+        }
         self.asm.address_word(overflow.message);
         self.asm.word(STDERR);
         self.asm.bind(overflow.message);
@@ -1632,17 +1677,18 @@ impl Lowering<'_> {
         }
     }
 
-    /// Where a datum sits. The image is loaded into RAM, so both regions
-    /// are writable and they differ only in where they begin.
+    /// Where a datum sits. The two regions differ only in where they
+    /// begin: one after the other where the image is loaded into memory a
+    /// program writes, and the globals in memory of their own where the
+    /// image is only read.
     fn address(&self, data: DataId) -> u16 {
         let span = self.program.datum(data);
         let base = match span.origin {
-            Origin::Data => self.data,
-            Origin::Globals => {
-                self.data + u16::try_from(super::globals_offset(self.program)).expect("in range")
-            }
+            Origin::Data => usize::from(self.machine.data()),
+            Origin::Globals => self.machine.globals(self.program),
         };
-        base + u16::try_from(span.start).expect("in range")
+        let start = usize::try_from(span.start).expect("in range");
+        u16::try_from(base + start).expect("in range")
     }
 
     /// A pair holding `value`'s result reaches wherever the value lives.
@@ -2073,8 +2119,13 @@ impl Lowering<'_> {
             "exit!" => {
                 let status = self.operand(args[0], T0);
                 self.load(status.byte(0));
-                self.asm.jmp_abs(HOOK_EXIT);
+                self.asm.jmp_abs(self.machine.exit());
             }
+            // The console's memory, which is where everything it has is
+            // reached: a byte written where an address names, or read.
+            "poke!" => self.poke(args[0], args[1]),
+            "peek!" => self.peek(args[0], results[0]),
+            "frame_shown!" => self.jsr_hook(nes::WAIT_FRAME),
             // There is no kernel to ask, so the region is the next unused
             // memory above the image, as far as where the frames have
             // reached down to.
@@ -2083,6 +2134,42 @@ impl Lowering<'_> {
                 self.commit(results[0], T1);
             }
             other => panic!("`{other}` is not one this answers for, which `accepts` says first"),
+        }
+    }
+
+    /// Write a byte where an address names. One known before the program
+    /// runs is written to directly, which reads nothing on the way: the
+    /// console's registers are reached so, and several of them count what
+    /// reads them. One worked out is reached through a pointer, which reads
+    /// the byte before writing it, so only memory may be named that way.
+    fn poke(&mut self, address: ValueId, value: ValueId) {
+        if let Some(at) = self.known_address(address) {
+            let byte = self.operand(value, T0);
+            self.load(byte.byte(0));
+            self.asm.sta_abs(at);
+        } else {
+            self.store_at(Width::Byte, address, Offset::Bytes(0), value);
+        }
+    }
+
+    /// The address a value is, where that is known before the program runs.
+    fn known_address(&self, address: ValueId) -> Option<u16> {
+        match self.source[address.index()] {
+            Source::Const(word) => u16::try_from(word).ok(),
+            _ => None,
+        }
+    }
+
+    /// The byte an address names, read once.
+    fn peek(&mut self, address: ValueId, result: ValueId) {
+        if let Some(at) = self.known_address(address) {
+            self.asm.lda_abs(at);
+            self.asm.sta_zp(T0);
+            self.asm.lda_imm(0);
+            self.asm.sta_zp(T0 + 1);
+            self.commit(result, T0);
+        } else {
+            self.load_at(Width::Byte, address, Offset::Bytes(0), result);
         }
     }
 

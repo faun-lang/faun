@@ -1,6 +1,9 @@
 # Graphics and input
 
-**Status: brainstorm.** Nothing exists yet. Graphics is where "portable" and
+**Status: brainstorm, but for one native contract.** The Nintendo
+Entertainment System's picture and controller are built, as
+`hosts/mos6502-nes.fn`; see [native contracts](#4-native-target-specific-contracts).
+Nothing else exists yet. Graphics is where "portable" and
 "efficient" pull hardest in opposite directions, so the proposal is layered.
 Each layer is its own optional contract, and a program that uses a lower layer
 runs in more places.
@@ -158,6 +161,55 @@ main!(host) -> (
 - **Retro and embedded video** (NES PPU, a Game Boy LCD, an SPI display) are
   small, exact contracts, and the most satisfying kind: `ppu.write_oam!`,
   `lcd.blit!(rect, pixels)`. The `Frame` event maps to the vblank interrupt.
+
+### The NES, as built
+
+`--target mos6502-nes` has a host of its own, with none of the streams or
+files the others share:
+
+```faun
+main!(host) -> (
+  host.ppu.load_sprite_tiles!(tiles)
+  host.ppu.palette!(colours)
+  host.ppu.show!()
+  play!(host.ppu, host.pad, start)
+)
+
+play!(ppu, pad, game) -> (
+  held = pad.read!()
+  next = step(game, held.left(), held.right())
+  ppu.sprite!(0, next.x, next.y, 0)
+  ppu.wait_frame!()
+  play!(ppu, pad, next)
+)
+```
+
+- **The loop is the program's, and blocks.** `wait_frame!` comes back once
+  the frame has been shown, so a game is one effect calling itself last,
+  as a poller's loop is. No reactor entry was needed: the vblank interrupt
+  is answered below Faun, by a routine the cartridge carries, and never
+  calls into the program.
+- **Effects write memory, not the picture.** The PPU may only be written in
+  the two thousand cycles after a picture is drawn, and compiled Faun
+  cannot count cycles. So `sprite!` and `palette!` write shadows in the
+  console's memory, and the interrupt routine copies them in a fixed time
+  once the program says the frame is ready. A program that takes longer
+  than a frame shows the last one it finished.
+- **Effects take scalars.** A frame described as a list and handed over
+  whole would be the pure design, and on this machine building the list
+  costs more than the frame has: three sprites moved by `map` took 79
+  thousand cycles of a frame's 30 thousand. Bytes known before the program
+  runs, the pictures and the colours, are handed over as lists, since
+  those lie in the cartridge and cost nothing to make.
+- **The target answers for three routines**, `poke!`, `peek!` and
+  `frame_shown!`, behind a token only the host module makes. Everything a
+  program calls is Faun written over those, which is where the weak
+  primitive and the strong guarantee divide here.
+- **The rules stay pure.** Brick breaker's `step` names nothing of the
+  console, and `faun test` checks it on any machine.
+
+Not built: the background, scrolling, sound, the second controller, and a
+cartridge larger than 32 KiB.
 
 ## Things to keep out
 
