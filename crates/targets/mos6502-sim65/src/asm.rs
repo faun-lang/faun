@@ -1179,7 +1179,8 @@ impl Assembler {
         }
     }
 
-    /// Merge adjacent copies of the same unconditional jump.
+    /// Merge adjacent copies of the same unconditional jump, and leave out a
+    /// jump to the instruction after it.
     ///
     /// A terminal branch arm and the continuation beside it can end at the
     /// same hook or label. Keeping the later jump gives both entries the same
@@ -1188,7 +1189,13 @@ impl Assembler {
     fn drop_repeated_jumps(&mut self) {
         let insts = self.code.insts();
         let kept: Vec<_> = (0..insts.len())
-            .map(|at| at + 1 == insts.len() || !(insts[at].is_jump() && insts[at] == insts[at + 1]))
+            .map(|at| {
+                let to_next = matches!(insts[at], Inst::Absolute { mnemonic: Mnemonic::Jmp, to }
+                    if self.code.position(to) == Some(at + 1));
+                let repeated =
+                    at + 1 < insts.len() && insts[at].is_jump() && insts[at] == insts[at + 1];
+                !(to_next || repeated)
+            })
             .collect();
         self.code.keep(&kept);
     }
@@ -1550,6 +1557,10 @@ impl Assembler {
     /// written where it is never taken, and ends what runs on where it
     /// always is.
     pub(crate) fn branch(&mut self, cc: Cc, label: Label) {
+        if self.unreached {
+            self.dying.clear();
+            return;
+        }
         while let Some(at) = self.dying.pop() {
             self.dead(at);
         }
@@ -1571,6 +1582,11 @@ impl Assembler {
     }
 
     fn op(&mut self, mnemonic: Mnemonic, operand: Operand) {
+        // Nothing runs on to this from a jump or a return, and nothing
+        // has landed since: it is never run, and is not written.
+        if self.unreached {
+            return;
+        }
         self.follow_stores(mnemonic, operand);
         self.state = self.after(mnemonic, operand);
         self.unreached |= matches!(mnemonic, Mnemonic::Jmp | Mnemonic::Rts);
@@ -1580,6 +1596,9 @@ impl Assembler {
     /// A `jmp` or `jsr` to a label, which arrives there with what the
     /// machine holds: neither instruction changes a register or a flag.
     fn absolute(&mut self, mnemonic: Mnemonic, to: Label) {
+        if self.unreached {
+            return;
+        }
         self.arrive(to, self.state);
         self.state = MachineState::UNKNOWN;
         self.unreached |= mnemonic == Mnemonic::Jmp;
@@ -1773,10 +1792,31 @@ mod tests {
         asm.lda_imm(0);
         asm.bind(tail);
         asm.jmp_abs(0xFFF9);
+        // Something names what the first jump passed over, so it is run.
+        asm.address_word(over);
 
         assert_eq!(
             asm.finish(),
-            [0x4C, 0xF9, 0xFF, 0xA9, 0x00, 0x4C, 0xF9, 0xFF]
+            [0x4C, 0xF9, 0xFF, 0xA9, 0x00, 0x4C, 0xF9, 0xFF, 0x03, 0x02]
+        );
+    }
+
+    #[test]
+    fn what_nothing_runs_on_to_is_not_written() {
+        // After a jump, until something lands.
+        let mut asm = Assembler::new(0x200);
+        let landing = asm.label();
+        asm.lda_zp(0x20);
+        asm.branch(Cc::Equal, landing);
+        asm.jmp_abs(0xFFF9);
+        asm.lda_imm(7);
+        asm.sta_zp(0x21);
+        asm.jmp_abs(0xFFF9);
+        asm.bind(landing);
+        asm.rts();
+        assert_eq!(
+            asm.finish(),
+            [0xA5, 0x20, 0xF0, 0x03, 0x4C, 0xF9, 0xFF, 0x60]
         );
     }
 

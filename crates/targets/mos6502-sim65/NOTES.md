@@ -44,8 +44,8 @@ nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored a
 
 ### Measured, in Mesen
 
-Brick breaker, `crates/frontend/examples/nes/bricks`: 11,386 bytes of the
-cartridge's 32,762, and 1,464 cycles of work a frame, 2,495 at most, of the
+Brick breaker, `crates/frontend/examples/nes/bricks`: 9,447 bytes of the
+cartridge's 32,762, and 1,449 cycles of work a frame, 2,468 at most, of the
 29,780 a frame has. No frame is late.
 
 It began at 26,024 bytes and 26,249 cycles a frame, one frame in thirty
@@ -67,7 +67,7 @@ late, and two changes to the compiler took it from there:
 What to aim for is a breakout written by hand in assembly,
 [NES-Breakout](https://github.com/rsandor/NES-Breakout): 2,289 bytes of
 program and 742 cycles a frame, with a title, a score, lives, a pause and
-bricks drawn as background. Brick breaker is five times its size and
+bricks drawn as background. Brick breaker is four times its size and
 twice its time, with none of those yet.
 
 ### Beside NESFab
@@ -136,8 +136,8 @@ it was done:
 
 Across the suite the 6502 runs a quarter fewer cycles for them and its
 images are 15% smaller: 1.74 times C's cycles, where it began at 2.42.
-Brick breaker's cartridge is 11,386 bytes and its frame 1,464 cycles,
-2,495 at most; they were 13,915 and 1,742 before the first of these.
+Brick breaker's cartridge is 9,447 bytes and its frame 1,449 cycles,
+2,468 at most; they were 13,915 and 1,742 before the first of these.
 
 Compiling for the 6502 takes 14% fewer instructions than it did before
 any of this.
@@ -147,12 +147,68 @@ holds, as did measuring the frames: seven times a program. It is worked
 out once and each round starts from a copy. It is still done twice over,
 once to say whether the program fits and once to write it.
 
+### A loop begun at its question
+
+A loop machine IR leaves as written asks whether to go on, runs its body,
+and jumps back to ask again. `entered_at_its_question` writes one with
+the question after the body and begins it by a jump there:
+
+```text
+        jmp question
+body:   ...
+question: ...
+        branch to body where it goes on
+```
+
+It is the same instructions in the same order, the question's own branch
+the one that goes back, and it is how one would write the loop by hand.
+It is taken where the first branch the body comes to settles whether it
+goes on and what follows is a few instructions: a branch reaches 127
+bytes, and past that going round is a branch over a jump again.
+
+It measures as nothing, 0.01% of the suite's cycles either way, though
+nine loops in ten are left as machine IR wrote them:
+
+- **The loops that take the time are not among them.** A program's own
+  walks are written again with the question at the bottom. What is left
+  is mostly the heap's and the naturals' routines, which go round a few
+  times.
+- **Going round was already one branch in most.** A step that carries
+  into a high half branches past the carry, and that branch is sent
+  straight to the loop's head where a jump followed it. A list copied a
+  word at a time goes round in twelve cycles of overhead either way.
+
+What would make it count is what a count down to nought written by hand
+does with it: the step sets the flags the question's branch reads, and
+the way in sets them by the load it makes anyway. That needs the flags a
+stepped byte leaves to be kept past a label where every way to it
+agrees, which the assembler does not do.
+
+### What reading small programs found
+
+Three programs of a dozen lines, built before and after and read side by
+side, found what the suite's totals did not:
+
+- **A byte less one was sixteen bits.** `left - 1` on a byte that wraps
+  is written as the byte and 256 less one, and was worked out so: thirteen
+  instructions a turn for a count down. The 256 is whole bytes, so added
+  to what is read as one byte it is nothing, and one less is `dec`: six
+  instructions, the loop a hand would write.
+- **Routines nothing calls were written.** Legalization puts the heap's
+  and the naturals' routines beside a program, and what is worked out
+  afterwards leaves some uncalled. They are now given no places and
+  written nowhere: the suite's images are 2.2% smaller, brick breaker
+  1,939 bytes smaller, and a cartridge that only reads a list made before
+  it runs carries no heap at all.
+- **Code after a jump with nothing landing on it** is not written.
+
 What costs most now:
 
 - **A loop that may not go round has its question twice**, once before
-  it. Begun by a jump to the one at the bottom it would have it once,
-  for three cycles at the start: a layout each code generator would
-  choose, since machine IR has no jump into a loop.
+  it, where machine IR wrote it again with the question at the bottom.
+  Machine IR has no jump into a loop, so having it once is a layout for
+  each code generator, which this one has only for the loops machine IR
+  leaves as written: see "A loop begun at its question" above.
 - **A walk that does not know how long its list is** counts by sixteen
   bits and works each element's address out afresh, where a pointer
   stepped from one to the next would do: a fold, a search past 256.
@@ -171,7 +227,7 @@ What costs most now:
 - **A call past four arguments or four answers** still packs the rest
   into a cell.
 - **Every cartridge that builds a list carries the heap and the
-  counting**, some 9 KiB. NESFab has neither: every variable has an
+  counting**, some 6 KiB. NESFab has neither: every variable has an
   address of its own, and nothing calls itself.
 
 ## Potential optimizations
