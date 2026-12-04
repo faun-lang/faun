@@ -81,6 +81,7 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> (Vec<Line>, Tree, Vec<Synt
         tokens,
         source,
         at: 0,
+        current: tokens[0],
         expected: Vec::new(),
         errors: Vec::new(),
         tree: Tree::default(),
@@ -94,6 +95,8 @@ struct Parser<'a> {
     tokens: &'a [Token],
     source: &'a str,
     at: usize,
+    /// The token at `at`, kept apart so that looking at it is one load.
+    current: Token,
     /// What was looked for at the current token, for the message if none
     /// of it is there.
     expected: Vec<&'static str>,
@@ -219,15 +222,21 @@ const fn is_name(kind: Kind) -> bool {
 }
 
 impl Parser<'_> {
-    fn peek(&self) -> Kind {
-        self.tokens[self.at].kind
+    const fn peek(&self) -> Kind {
+        self.current.kind
+    }
+
+    /// Go to the token at `at`.
+    fn seek(&mut self, at: usize) {
+        self.at = at;
+        self.current = self.tokens[at];
     }
 
     /// Take the current token, which the end of the file never gives up.
     fn bump(&mut self) -> Token {
-        let token = self.tokens[self.at];
+        let token = self.current;
         if token.kind != Kind::Eof {
-            self.at += 1;
+            self.seek(self.at + 1);
         }
         self.expected.clear();
         token
@@ -321,7 +330,7 @@ impl Parser<'_> {
     /// Why the current token cannot be read: what was looked for, or what
     /// is wrong with the token itself.
     fn fail(&self) -> SyntaxError {
-        let token = self.tokens[self.at];
+        let token = self.current;
         let text = token.text(self.source);
         if token.kind == Kind::Apart && text == "==" && self.begins_line(token) {
             return SyntaxError::new(
@@ -471,12 +480,12 @@ impl Parser<'_> {
                     // meant, and each error costs as much as the text
                     // before it: the rest goes unread.
                     if self.errors.len() >= ERRORS_SHOWN {
-                        self.at = self.tokens.len() - 1;
+                        self.seek(self.tokens.len() - 1);
                         return lines;
                     }
                     // The whole line is passed over, from its start, so
                     // the rest of a block the error is in is passed too.
-                    self.at = start;
+                    self.seek(start);
                     self.stacks.truncate(marks);
                     self.pass_line(block);
                 }
@@ -590,7 +599,7 @@ impl Parser<'_> {
     /// Why no line begins with the current token: each begins with a
     /// keyword, a type's name, or the name of what it defines.
     fn no_head(&self) -> SyntaxError {
-        let token = self.tokens[self.at];
+        let token = self.current;
         if !begins_expr(token.kind) {
             return self.fail();
         }
@@ -647,7 +656,7 @@ impl Parser<'_> {
     fn no_binding_after(&self) -> Parsed<()> {
         if self.peek() == Kind::Eq {
             return Err(SyntaxError::new(
-                self.tokens[self.at].span(),
+                self.current.span(),
                 "a binding belongs to a block: a body of several lines is `-> (` … `)`",
             ));
         }
@@ -692,7 +701,7 @@ impl Parser<'_> {
     /// A block's line beginning as a loop would, `for x in` or `while c`:
     /// Faun walks by recursion and folds, and has no loops to read it as.
     fn no_loop(&self) -> Parsed<()> {
-        let token = self.tokens[self.at];
+        let token = self.current;
         let word = token.span().text(self.source);
         let next = self.tokens.get(self.at + 1).map(|token| token.kind);
         let looping = token.kind == Kind::Ident
@@ -720,7 +729,7 @@ impl Parser<'_> {
             return Ok(());
         }
         Err(SyntaxError::new(
-            self.tokens[self.at].span(),
+            self.current.span(),
             "`expect` stands only at the top level, as a test",
         )
         .help("to leave where a condition fails, write `condition else return value`"))
@@ -735,7 +744,7 @@ impl Parser<'_> {
             Kind::KwElse => "a line beginning with a ternary takes no `else` of its own",
             _ => return Ok(()),
         };
-        Err(SyntaxError::new(self.tokens[self.at].span(), message).help(
+        Err(SyntaxError::new(self.current.span(), message).help(
             "to leave where it fails, put it in parentheses: `(if a then b else c) else return x`",
         ))
     }
@@ -747,7 +756,7 @@ impl Parser<'_> {
             let bound = self.expr()?;
             if self.peek() == Kind::KwElse {
                 return Err(SyntaxError::new(
-                    self.tokens[self.at].span(),
+                    self.current.span(),
                     "a binding takes no `else`",
                 )
                 .help("to leave where a test fails, write the test on a line of its own: `c else return x`"));
@@ -990,7 +999,7 @@ impl Parser<'_> {
 
     /// `type`.
     fn ty(&mut self) -> Parsed<Type> {
-        let start = self.tokens[self.at].span();
+        let start = self.current.span();
         Ok(match self.function()? {
             (None, ty) => ty,
             (Some(parameters), result) => Type::Function {
@@ -1147,7 +1156,7 @@ impl Parser<'_> {
         after: bool,
         written: &[Span],
     ) -> Option<SyntaxError> {
-        let here = self.tokens[self.at];
+        let here = self.current;
         let at_star = match here.kind {
             Kind::Star => true,
             Kind::Apart => here.text(self.source) == "*",
@@ -1200,7 +1209,7 @@ impl Parser<'_> {
     /// its own, after its condition.
     fn not_leaving(&self, leave: &str) -> SyntaxError {
         SyntaxError::new(
-            self.tokens[self.at].span(),
+            self.current.span(),
             format!(
                 "a body leaves only by a leaving line, `if c {leave}` or `c else {leave}`, \
                  or by an arm, `P {leave}`"
@@ -1290,7 +1299,7 @@ impl Parser<'_> {
     fn is(&mut self, value: ExprId) -> Parsed<ExprId> {
         self.bump();
         let written = self.operand()?;
-        let next = self.tokens[self.at];
+        let next = self.current;
         let start = self.tree[value].span;
         if let ExprKind::Arms(arms) = self.tree[written].kind {
             let span = start.through(self.tree[written].span);
@@ -1368,7 +1377,7 @@ impl Parser<'_> {
     /// A `(` apart from the operand before it, which would have called it.
     fn apart_call(&self) -> SyntaxError {
         SyntaxError::new(
-            self.tokens[self.at].span(),
+            self.current.span(),
             "a call's `(` touches what it calls: `f(x)`",
         )
         .help("a loop's body follows `do`: `while c do (`")
@@ -1415,7 +1424,7 @@ impl Parser<'_> {
     /// with the method or the lambda to write. The parameter is named by
     /// the dot itself, which no name written can be.
     fn section(&mut self) -> Parsed<ExprId> {
-        let dot = self.tokens[self.at];
+        let dot = self.current;
         if matches!(self.tokens[self.at + 1].kind, Kind::Number | Kind::Decimal) {
             return Err(SyntaxError::new(
                 dot.span().through(self.tokens[self.at + 1].span()),
@@ -1428,7 +1437,7 @@ impl Parser<'_> {
         let member = self.member(receiver)?;
         let body = self.postfix(member)?;
         if infix(self.peek()).is_some() || self.peek() == Kind::KwIs {
-            let operator = self.tokens[self.at];
+            let operator = self.current;
             let whole = self.binary_from(body, 0).ok();
             return Err(self.operator_after_section(operator, body, whole));
         }
@@ -1523,7 +1532,7 @@ impl Parser<'_> {
             }
             Kind::StrStart => self.string(),
             Kind::KwIf => Err(SyntaxError::new(
-                self.tokens[self.at].span(),
+                self.current.span(),
                 "an `if` takes everything after its `else`, so as an operand it is \
                  written in parentheses: `(if c then a else b)`",
             )),
@@ -1659,7 +1668,7 @@ impl Parser<'_> {
             Kind::KwReturn => self.leaving()?,
             Kind::Arrow => {
                 return Err(SyntaxError::new(
-                    self.tokens[self.at].span(),
+                    self.current.span(),
                     "an arm's value follows `then`, as an `if`'s does: `P then value`",
                 )
                 .help("an arm may leave instead: `P return value`, `P continue` or `P break`"));

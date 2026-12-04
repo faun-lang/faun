@@ -58,6 +58,22 @@ impl Span {
 pub struct Name(pub Span);
 
 impl Name {
+    /// Whether this name is written with a `!`, an effect's.
+    #[must_use]
+    pub fn is_effect(self, source: &str) -> bool {
+        self.0.end > self.0.start && source.as_bytes()[index(self.0.end) - 1] == b'!'
+    }
+
+    /// Whether this name is capitalised, a type's or a constructor's.
+    #[must_use]
+    pub fn is_capitalised(self, source: &str) -> bool {
+        source
+            .as_bytes()
+            .get(index(self.0.start))
+            .is_some_and(u8::is_ascii_uppercase)
+            && self.0.end > self.0.start
+    }
+
     /// Return this name's spelling.
     ///
     /// # Panics
