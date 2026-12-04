@@ -438,7 +438,10 @@ impl Checker<'_> {
         }
         for index in numeral_start..self.pending_numerals.len() {
             let numeral = self.pending_numerals[index].clone();
-            if !numeral.resolved && is_generic(self, &generic, &numeral.ty) {
+            // A signature's variable is as generic as one inferred: the
+            // numeral owes the same members, which its `where` gives.
+            let signed = matches!(self.infer.resolve(numeral.ty).view(), View::Rigid(_));
+            if !numeral.resolved && (signed || is_generic(self, &generic, &numeral.ty)) {
                 self.defer_numeral(&numeral)?;
                 self.pending_numerals[index].resolved = true;
             }
@@ -1577,6 +1580,37 @@ impl Checker<'_> {
             || format!("a type variable has no field or method `{member}`"),
             |variable| format!("the type variable `{variable}` has no field or method `{member}`"),
         );
+        // A numeral asks its member of the type without writing it, so the
+        // refusal says the numeral is why, and the bound whole.
+        if let (Some(asked), None) = (pending.numeral, pending.owed) {
+            let named = variable.unwrap_or("a");
+            let (what, does, bound) = match asked {
+                Asked::Natural => (
+                    "a numeral",
+                    "is its type's `from_nat` of the number written",
+                    format!("{named}.from_nat : Nat -> Result({named}, e)"),
+                ),
+                Asked::Decimal => (
+                    "a decimal numeral",
+                    "is its type's `of_decimal` of the digits written",
+                    format!("{named}.of_decimal : (Nat, Nat) -> {named}"),
+                ),
+                Asked::Negation => (
+                    "a negated numeral",
+                    "is negated by its type's `neg`",
+                    format!("{named}.neg : {named} -> {named}"),
+                ),
+            };
+            let message = variable.map_or_else(
+                || format!("{what} cannot be of a type variable with no `{member}`"),
+                |variable| {
+                    format!("{what} cannot be of type `{variable}`, which has no `{member}`")
+                },
+            );
+            return failure(pending.module, pending.span, message)
+                .label(format!("{what} {does}"))
+                .help(format!("write `{bound}` in the signature's `where`"));
+        }
         let refused = failure(pending.module, pending.span, message);
         let written = variable.and_then(|variable| self.written_bound(pending, variable));
         let help = written.map_or_else(

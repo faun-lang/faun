@@ -1,0 +1,2 @@
+bumped : a -> a where a.add : (a, a) -> a
+bumped(x) -> x + 3

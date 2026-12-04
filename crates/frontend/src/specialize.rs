@@ -1659,11 +1659,14 @@ impl<'a> Specializer<'a> {
             _ => None,
         }
         .ok_or_else(|| {
-            located(
-                module,
-                span,
-                "a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`",
-            )
+            let message = match ty.kind() {
+                TypeKind::Named(name, _) => {
+                    format!("a numeral cannot be a `{}`", self.symbols.spelling(*name))
+                }
+                _ => "a numeral cannot be of this type".to_owned(),
+            };
+            located(module, span, &message)
+                .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`")
         })?;
         if character {
             crate::blessed::character(&magnitude, kind, self.prelude)

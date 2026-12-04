@@ -1,0 +1,7 @@
+error: a numeral cannot be of type `a`, which has no `from_nat`
+ --> a_numeral_at_a_signature_s_variable_asks_its_where_for_from_nat.fn:2:18
+  |
+2 | bumped(x) -> x + 3
+  |                  ^ a numeral is its type's `from_nat` of the number written
+  |
+  = help: write `a.from_nat : Nat -> Result(a, e)` in the signature's `where`
