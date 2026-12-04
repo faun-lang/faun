@@ -9,8 +9,8 @@
 # `tools/input/jiff-tzdb` and the IANA release it was built from into
 # `tools/input/tzdata`, for the links that say which names are aliases:
 #
-#     curl -sL https://crates.io/api/v1/crates/jiff-tzdb/0.1.4/download | tar xz -C tools/input --strip-components 1 --one-top-level=jiff-tzdb
-#     curl -sL https://data.iana.org/time-zones/releases/tzdata2025b.tar.gz | tar xz -C tools/input --one-top-level=tzdata
+#     curl -sL https://crates.io/api/v1/crates/jiff-tzdb/1.0.0/download | tar xz -C tools/input --strip-components 1 --one-top-level=jiff-tzdb
+#     curl -sL https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz | tar xz -C tools/input --one-top-level=tzdata
 #     faun run tools/tzdb.fn
 
 package {
@@ -113,13 +113,16 @@ bounded(name, [start, end]) -> {
 }
 bounded(name, _) -> {name, start: 0, end: 0}
 
-# The release the index names: `Some(r"2025b")`.
+# The release the index names, in either a plain or raw string.
 released : Str -> Str
 released(text) ->
   text.lines()
-    .find(|line| line.split("VERSION").len() > 1)
-    .map_ok(|line| line.split("r\"").get(1).ok_or("").split("\"").get(0).ok_or(""))
+    .find(|line| line.trim().starts_with("pub(super) static VERSION:"))
+    .map_ok(|line| line.split("\"").get(1).ok_or("unknown"))
     .ok_or("unknown")
+
+expect released("pub(super) static VERSION: &str = \"2026f\";") == "2026f"
+expect released("pub(super) static VERSION: Option<&str> = Some(r\"2025b\");") == "2025b"
 
 # The name the bytes at `start` go by: the first that is no alias, or the
 # first of all.
