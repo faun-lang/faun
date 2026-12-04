@@ -139,7 +139,8 @@
             WASI_CC = wasiCc;
             SIM65 = "${sim65}/bin/sim65";
           };
-          # What `just test-nes` and `just play` run a cartridge in: Mesen, a
+          # What a cartridge is run in, by the tests that play one and by
+          # `faun run --target mos6502-nes`: Mesen, a
           # Nintendo Entertainment System. Kept out of the default shell as
           # the evaluator's tools are, being a gigabyte to fetch.
           nes = pkgs.mkShell {

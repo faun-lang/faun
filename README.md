@@ -62,10 +62,17 @@ cargo build --locked
 
 The default target is native on x86-64 Linux and Apple Silicon macOS. For
 other hosts, choose `--target wasm32-wasi` or `--target mos6502-sim65`;
-`nix develop` includes their runners. `--target mos6502-nes` builds a
-Nintendo Entertainment System cartridge, and `just play FILE` opens one in
-an emulator: [brick breaker](crates/frontend/examples/nes/bricks/main.fn)
-is the example to start from.
+`nix develop` includes their runners.
+
+`--target mos6502-nes` builds a Nintendo Entertainment System cartridge.
+The flake's `nes` shell has an emulator, Mesen, which `faun run` opens the
+cartridge in; [brick breaker](crates/frontend/examples/nes/bricks/main.fn)
+is the example to start from:
+
+```sh
+nix develop .#nes --command cargo run --release -- \
+  run --target mos6502-nes crates/frontend/examples/nes/bricks/main.fn
+```
 
 [Language notes](notes/README.md) · [Standard library](crates/frontend/standard/README.md) ·
 [More examples](crates/frontend/examples) · [Example libraries](crates/frontend/examples/libraries) · [Helix highlighting](editors/tree-sitter-faun/README.md)
