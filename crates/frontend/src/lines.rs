@@ -98,22 +98,30 @@ pub(crate) fn items(
     source: &str,
 ) -> Result<Vec<Item>, SyntaxError> {
     let items = Grouping::new(tree, source, None).group(lines)?;
-    let tree = &*tree;
+    tree.find_suspects();
+    // A clause is walked only where it holds an expression it may be
+    // refused for.
+    let checked = |clause: &Clause| {
+        if tree.suspect_within(clause.span) {
+            clause_expressions(tree, clause, source)
+        } else {
+            Ok(())
+        }
+    };
     for item in &items {
         match item {
-            Item::Clause(clause) | Item::Expect(Expect { clause, .. }) => {
-                clause_expressions(tree, clause, source)?;
-            }
+            Item::Clause(clause) | Item::Expect(Expect { clause, .. }) => checked(clause)?,
             Item::Data(data) => {
                 for method in &data.methods {
                     if let MethodItem::Clause(clause) = method {
-                        clause_expressions(tree, clause, source)?;
+                        checked(clause)?;
                     }
                 }
             }
             _ => {}
         }
     }
+    tree.forget_suspects();
     Ok(items)
 }
 

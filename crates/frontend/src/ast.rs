@@ -540,6 +540,9 @@ pub struct Tree {
     pattern_fields: Vec<PatternField>,
     arms: Vec<Arm>,
     bindings: Vec<Binding>,
+    /// Where each expression the parser may refuse in a clause begins, in
+    /// order: a clause holding none of them is not walked to look for them.
+    suspects: Vec<u32>,
 }
 
 /// What a [`Tree`] holds runs of, each in a vector of its own.
@@ -591,6 +594,50 @@ impl Tree {
         let id = ExprId(place(self.exprs.len()));
         self.exprs.push(expr);
         id
+    }
+
+    /// Whether the parser may refuse an expression of `kind` where it
+    /// stands in a clause: a pattern's form left in an expression, a leave,
+    /// arms, a test's `&` or `|`, or a block throwing a value away.
+    fn suspect(&self, kind: ExprKind) -> bool {
+        match kind {
+            ExprKind::Wild
+            | ExprKind::Equal(_)
+            | ExprKind::Range(..)
+            | ExprKind::Ending(..)
+            | ExprKind::Arms(_)
+            | ExprKind::Match(..)
+            | ExprKind::Return(_)
+            | ExprKind::Else { .. }
+            | ExprKind::Leave { .. }
+            | ExprKind::Binary(BinaryOp::And | BinaryOp::Or, ..) => true,
+            ExprKind::Block(body) => self[body.bindings].iter().any(|line| line.discarded),
+            _ => false,
+        }
+    }
+
+    /// Note where each expression the parser may refuse begins, in order,
+    /// for [`Self::suspect_within`].
+    pub(crate) fn find_suspects(&mut self) {
+        let suspects = self
+            .exprs
+            .iter()
+            .filter(|expr| self.suspect(expr.kind))
+            .map(|expr| expr.span.start)
+            .collect();
+        self.suspects = suspects;
+        self.suspects.sort_unstable();
+    }
+
+    /// Whether an expression the parser may refuse begins within `span`.
+    pub(crate) fn suspect_within(&self, span: Span) -> bool {
+        let at = self.suspects.partition_point(|&start| start < span.start);
+        self.suspects.get(at).is_some_and(|&start| start < span.end)
+    }
+
+    /// Let go of what only the parser asks.
+    pub(crate) fn forget_suspects(&mut self) {
+        self.suspects = Vec::new();
     }
 
     /// Hold `pattern`, and say where.
