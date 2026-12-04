@@ -173,18 +173,17 @@ struct Flags {
     zero: Option<bool>,
     negative: Option<bool>,
     overflow: Option<bool>,
-    /// What N and Z were last set from the present value of, which makes
-    /// a compare of it against nought say nothing new to a branch on Z.
+    /// The register whose present value N and Z were last set from, which
+    /// makes a compare of that register against nought say nothing new to
+    /// a branch on Z.
     from: Option<Reg>,
 }
 
-/// One of the eight-bit registers this assembler tracks, or a zero-page
-/// byte stepped where it lives, which sets N and Z as loading it would.
+/// One of the eight-bit registers this assembler tracks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Reg {
     A,
     X,
-    Byte(u8),
 }
 
 impl Flags {
@@ -447,7 +446,7 @@ const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Assembler {
     /// The instructions, in the order they were asked for, and which one
     /// each label stands before once it has been bound.
@@ -476,8 +475,14 @@ pub(crate) struct Assembler {
     outside: Vec<u8>,
     /// Each store to zero page nothing has read since, and where it is
     /// among the instructions, in the run written since anything last
-    /// branched away or could land: see [`Self::dead`].
-    stores: Vec<(u8, usize)>,
+    /// branched away or could land: see [`Self::dead`]. A bit for each
+    /// byte that has one, and where the store to each such byte is.
+    stored: [u64; 4],
+    stores: Vec<usize>,
+    /// The zero-page byte N and Z were last set from by stepping it where
+    /// it lives, which sets them as loading it would: kept for the run of
+    /// instructions after the step that leave both them and the byte be.
+    stepped: Option<u8>,
 }
 
 impl Assembler {
@@ -502,9 +507,15 @@ impl Assembler {
         self.outside.push(at);
     }
 
+    /// Where the first instruction goes.
+    pub(crate) const fn origin(&self) -> u16 {
+        self.origin
+    }
+
     pub(crate) fn new(origin: u16) -> Self {
         Self {
             origin,
+            stores: vec![0; 256],
             ..Self::default()
         }
     }
@@ -576,8 +587,20 @@ impl Assembler {
     fn place(&mut self, label: Label) {
         self.assumed[label.index()] = Some(self.state);
         self.unreached = false;
-        self.stores.clear();
+        self.stored = [0; 4];
+        self.stepped = None;
         self.code.bind(label);
+    }
+
+    /// Whether a store to this byte is still unread.
+    fn is_stored(&self, at: u8) -> bool {
+        self.stored[usize::from(at >> 6)] & (1 << (at & 63)) != 0
+    }
+
+    /// Whether any store is still unread, which is whether saying a byte
+    /// dead could take anything back.
+    pub(crate) fn has_unread_stores(&self) -> bool {
+        self.stored != [0; 4]
     }
 
     /// Say that nothing reads this zero-page byte again before it is next
@@ -589,14 +612,19 @@ impl Assembler {
     /// between. A store over a store nothing read is found without being
     /// told, the same way.
     pub(crate) fn dead(&mut self, at: u8) {
-        let Some(found) = self.stores.iter().position(|&(byte, _)| byte == at) else {
+        if !self.is_stored(at) || self.outside.contains(&at) {
             return;
-        };
-        let (_, index) = self.stores.swap_remove(found);
+        }
+        self.stored[usize::from(at >> 6)] &= !(1 << (at & 63));
+        let index = self.stores[usize::from(at)];
         self.code.remove(index);
-        for (_, later) in &mut self.stores {
-            if *later > index {
-                *later -= 1;
+        // Every store written after it is one instruction earlier now.
+        for byte in u8::MIN..=u8::MAX {
+            if self.stored[usize::from(byte >> 6)] == 0 {
+                continue;
+            }
+            if self.is_stored(byte) && self.stores[usize::from(byte)] > index {
+                self.stores[usize::from(byte)] -= 1;
             }
         }
         // No register holds what the byte holds now.
@@ -607,24 +635,35 @@ impl Assembler {
         }
     }
 
-    /// Keep [`Self::stores`] to what an instruction about to be written
+    /// Keep what is known of unread stores, and of a byte the flags were
+    /// set from by stepping it, to what an instruction about to be written
     /// leaves true.
     fn follow_stores(&mut self, mnemonic: Mnemonic, operand: Operand) {
         use Mnemonic as M;
+        let stepped = self.stepped.take();
         match (mnemonic, operand) {
             // A call may read anything, and nothing runs on from the rest.
-            (M::Jsr | M::Jmp | M::Rts, _) => self.stores.clear(),
+            (M::Jsr | M::Jmp | M::Rts, _) => self.stored = [0; 4],
             (M::Sta | M::Stx, Operand::Zero(at)) => {
                 self.dead(at);
-                if !self.outside.contains(&at) {
-                    self.stores.push((at, self.code.insts().len()));
-                }
+                self.stores[usize::from(at)] = self.code.insts().len();
+                self.stored[usize::from(at >> 6)] |= 1 << (at & 63);
+                // A store elsewhere changes neither the flags nor a byte
+                // they were set from by stepping it.
+                self.stepped = stepped.filter(|&byte| byte != at);
             }
-            (_, Operand::Zero(at)) => self.stores.retain(|&(byte, _)| byte != at),
-            // Through a pointer, which is the two bytes of it.
-            (_, Operand::Indirect(at)) => self
-                .stores
-                .retain(|&(byte, _)| byte != at && byte != at.wrapping_add(1)),
+            (M::Inc | M::Dec, Operand::Zero(at)) => {
+                self.stored[usize::from(at >> 6)] &= !(1 << (at & 63));
+                self.stepped = Some(at);
+            }
+            // Read, or read as half of a pointer.
+            (_, Operand::Zero(at)) => self.stored[usize::from(at >> 6)] &= !(1 << (at & 63)),
+            (_, Operand::Indirect(at)) => {
+                let next = at.wrapping_add(1);
+                self.stored[usize::from(at >> 6)] &= !(1 << (at & 63));
+                self.stored[usize::from(next >> 6)] &= !(1 << (next & 63));
+            }
+            (M::Clc | M::Sec, _) => self.stepped = stepped,
             (_, Operand::Implied | Operand::Imm(_) | Operand::Abs(_)) => {}
         }
     }
@@ -666,8 +705,8 @@ impl Assembler {
         match self.state.flags.from {
             Some(Reg::A) => self.state.acc.holds(held),
             Some(Reg::X) => self.state.x.holds(held),
-            Some(Reg::Byte(at)) => matches!(held, Held::Zero(known) if known == at),
-            None => false,
+            // Or the byte was stepped where it lives, and they say so.
+            None => matches!((self.stepped, held), (Some(at), Held::Zero(known)) if at == known),
         }
     }
 
@@ -724,15 +763,9 @@ impl Assembler {
             (M::Lda | M::Adc | M::Sbc | M::And | M::Ora | M::Eor, _)
             | (M::Asl | M::Rol | M::Lsr | M::Ror, Operand::Implied) => Some(Reg::A),
             (M::Ldx | M::Dex | M::Inx | M::Tsx, _) => Some(Reg::X),
-            (M::Inc | M::Dec, Operand::Zero(at)) => Some(Reg::Byte(at)),
-            // A store over the byte they were set from leaves them saying
-            // what it was. One through a pointer is not followed.
-            (M::Sta | M::Stx, _) => match (self.state.flags.from, operand) {
-                (Some(Reg::Byte(from)), Operand::Zero(at)) if from != at => Some(Reg::Byte(from)),
-                (Some(Reg::Byte(_)), _) => None,
-                (from, _) => from,
-            },
-            (M::Clc | M::Sec | M::Txs | M::Jmp | M::Rts, _) => self.state.flags.from,
+            (M::Sta | M::Stx | M::Clc | M::Sec | M::Txs | M::Jmp | M::Rts, _) => {
+                self.state.flags.from
+            }
             _ => None,
         }
     }
@@ -1189,6 +1222,7 @@ impl Assembler {
     pub(crate) fn lda_imm_half(&mut self, label: Label, half: Half) {
         // An address taken is somewhere anything may go, knowing nothing.
         self.arrive(label, MachineState::UNKNOWN);
+        self.stepped = None;
         self.state = MachineState {
             acc: Register::NOTHING,
             flags: Flags {
@@ -1469,13 +1503,13 @@ impl Assembler {
             Some(true) => {
                 self.arrive(label, self.state);
                 self.unreached = true;
-                self.stores.clear();
+                self.stored = [0; 4];
                 self.code.push(Inst::Branch { cc, to: label });
             }
             None => {
                 self.arrive(label, self.state.on_branch(cc, true));
                 self.state = self.state.on_branch(cc, false);
-                self.stores.clear();
+                self.stored = [0; 4];
                 self.code.push(Inst::Branch { cc, to: label });
             }
         }
@@ -1494,7 +1528,8 @@ impl Assembler {
         self.arrive(to, self.state);
         self.state = MachineState::UNKNOWN;
         self.unreached |= mnemonic == Mnemonic::Jmp;
-        self.stores.clear();
+        self.stored = [0; 4];
+        self.stepped = None;
         self.code.push(Inst::Absolute { mnemonic, to });
     }
 }
