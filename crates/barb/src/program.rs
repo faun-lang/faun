@@ -257,8 +257,8 @@ impl Program {
         };
         // Each family of lists of numbers is then a type of its own, held
         // as its own elements say: see `instances`.
-        if let Some((split, copies)) = super::instances::split(&program, assumed) {
-            let facts = split.assuming(&super::instances::copied(assumed, &copies));
+        if let Some(split) = super::instances::split(&program, assumed) {
+            let facts = split.assuming(assumed);
             return (Cow::Owned(split), facts);
         }
         let facts = program.assuming(assumed);

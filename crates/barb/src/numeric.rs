@@ -172,8 +172,8 @@ pub(super) enum Kind {
 /// What a constructor builds.
 #[derive(Debug)]
 pub(super) enum Built {
-    /// A wrapper: its one argument, within what is promised of it.
-    Wrap(Bounds),
+    /// A wrapper: its one argument.
+    Wrap,
     /// A number's or a sequence's empty end: nought.
     Empty,
     /// A step of a number: one more than the rest at `rest`.
@@ -199,9 +199,8 @@ pub(super) struct Arm {
 /// What an arm says of the value it matched.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Test {
-    /// A wrapper's arm: always reached, its field the value, within what
-    /// is promised of it.
-    Wrapper(Bounds),
+    /// A wrapper's arm: always reached, its field the value.
+    Wrapper,
     /// The empty end: nought.
     Empty,
     /// A step: at least one, its field at `rest` one less.
@@ -242,6 +241,9 @@ pub(super) fn extract(
     let entry = program.entry();
     let mut divisors = Vec::new();
     let mut tested = Vec::new();
+    // What comes in from outside was built where no walk sees it, so what
+    // it holds is what the target says.
+    let mut seeds = super::holds::Seeds::new(program);
     let functions = (0..program.functions().len())
         .map(|at| {
             let id = FnId::at(at);
@@ -251,7 +253,7 @@ pub(super) fn extract(
                 params
                     .iter()
                     .enumerate()
-                    .map(|(at, &ty)| assumed.parameter(at).and(assumed.value(program, ty)))
+                    .map(|(at, &ty)| seeds.value(ty, assumed.handed(at), "the entry"))
                     .collect()
             });
             let answer = match program.function(id).body() {
@@ -262,7 +264,8 @@ pub(super) fn extract(
                 }
                 None => {
                     let result = program.function(id).result;
-                    Answer::Known(assumed.result(id).and(assumed.value(program, result)))
+                    let (holds, name) = assumed.answered(program, id);
+                    Answer::Known(seeds.value(result, holds, name))
                 }
                 Some(_) if let Some(operation) = recognised.operations[at] => {
                     Answer::Operation(operation, tags(program, operation))
@@ -274,7 +277,6 @@ pub(super) fn extract(
                     let mut reading = Reading {
                         program,
                         recognised,
-                        assumed,
                         told: told(program, body, params.len(), &recognised.operations),
                         sites: params.len(),
                         known: vec![None; params.len()],
@@ -298,24 +300,10 @@ pub(super) fn extract(
     divisors.dedup();
     tested.sort_unstable();
     tested.dedup();
-    // What comes in from outside was built where no walk sees it.
-    let mut outside: Vec<TypeId> = Vec::new();
-    for (at, function) in program.functions().iter().enumerate() {
-        if entry == FnId::at(at) {
-            outside.extend_from_slice(program.params(FnId::at(at)));
-        }
-        let here = FnId::at(at);
-        if function.body().is_none()
-            && !super::split::never_returns(program, here)
-            && !super::split::as_length(program, here)
-        {
-            outside.push(function.result);
-        }
-    }
     Numeric {
         functions,
         slots: super::ranges::field_slots(program),
-        outside: unknown(program, assumed, &outside),
+        outside: seeds.finish(),
         divisors,
         tested,
         length: assumed.length,
@@ -334,29 +322,14 @@ fn tags(program: &Program, operation: Operation) -> (u64, u64) {
     }
 }
 
-/// What every field reachable from `roots` is assumed to hold, by slot:
+/// What every field reachable from `roots` holds, by slot: anything, since
 /// values of those types were built where nothing here walks.
-pub(super) fn unknown(
-    program: &Program,
-    assumed: &super::Assumed,
-    roots: &[TypeId],
-) -> Vec<(usize, Bounds)> {
-    let mut found = Vec::new();
-    let mut seen = vec![false; program.types().len()];
-    let mut waiting = roots.to_vec();
-    while let Some(ty) = waiting.pop() {
-        if std::mem::replace(&mut seen[ty.index()], true) {
-            continue;
-        }
-        for (tag, ctor) in program.ctors(ty).iter().enumerate() {
-            let id = program.ctor_at(ty, u32::try_from(tag).expect("a sane constructor count"));
-            for (at, place) in ctor.fields.range().enumerate() {
-                found.push((place, assumed.field(id, at)));
-            }
-            waiting.extend_from_slice(program.types_of(ctor.fields));
-        }
+pub(super) fn unknown(program: &Program, roots: &[TypeId]) -> Vec<(usize, Bounds)> {
+    let mut seeds = super::holds::Seeds::new(program);
+    for &root in roots {
+        seeds.anything(root);
     }
-    found
+    seeds.finish()
 }
 
 /// Whether a value of `ty` is a count: a number or a sequence, whose
@@ -386,7 +359,6 @@ const ELEMENTS_READ: u64 = 4096;
 struct Reading<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
-    assumed: &'a super::Assumed,
     told: HashSet<ExprId>,
     /// How many sites are numbered so far.
     sites: Site,
@@ -481,7 +453,7 @@ impl Reading<'_> {
             .enumerate()
             .map(|(at, &ty)| {
                 let field = match test {
-                    Test::Wrapper(_) | Test::Empty => Field::Whole,
+                    Test::Wrapper | Test::Empty => Field::Whole,
                     _ if rest == Some(at) => Field::Rest,
                     _ => Field::Slot {
                         slot: super::ranges::slot(self.program, ctor, at),
@@ -541,14 +513,14 @@ impl Reading<'_> {
             exact,
             record,
             stores: found.stores,
-            resets: unknown(self.program, self.assumed, &found.outside),
+            resets: unknown(self.program, &found.outside),
         }
     }
 
     fn build(&self, ctor: CtorId, args: super::Range) -> Kind {
         let owner = self.program.ctor(ctor).owner;
         let built = if single_field(self.program, owner).is_some() {
-            Built::Wrap(self.assumed.field(ctor, 0))
+            Built::Wrap
         } else {
             match shape(self.program, owner) {
                 Shape::Spine { nil, .. } if ctor == nil => Built::Empty,
@@ -628,7 +600,7 @@ impl Reading<'_> {
         let owner = self.program.ctor(ctor).owner;
         let types = self.program.fields(ctor).to_vec();
         let (test, rest) = if single_field(self.program, owner).is_some() {
-            (Test::Wrapper(self.assumed.field(ctor, 0)), None)
+            (Test::Wrapper, None)
         } else {
             match shape(self.program, owner) {
                 Shape::Spine { nil, .. } if ctor == nil => (Test::Empty, None),

@@ -33,11 +33,12 @@
 //! without a last step, an argument from outside -- it says so and the
 //! tiers below hold what they must.
 
+use super::Holds;
 use super::model::{CtorId, FnId, TypeId};
 use super::octagon::Octagon;
 use super::program::Program;
 use super::solve::{Solution, solve};
-use super::{Shape, shape, single_field};
+use super::{Shape, shape};
 use crate::Bounds;
 
 /// Final conservative ranges consumed by lowering.
@@ -64,7 +65,7 @@ pub(super) fn analyze(
     assumed: &Assumed,
 ) -> Ranges {
     let numeric = super::numeric::extract(program, recognised, assumed);
-    mapped(program, assumed, solve::<Octagon>(&numeric))
+    mapped(program, solve::<Octagon>(&numeric))
 }
 
 /// What every constructor's fields can hold, worked out with intervals
@@ -77,13 +78,13 @@ pub(super) fn fields(
 ) -> Vec<Bounds> {
     let numeric = super::numeric::extract(program, recognised, assumed);
     let solved = solve::<super::octagon::Intervals>(&numeric);
-    mapped(program, assumed, solved).fields
+    mapped(program, solved).fields
 }
 
 /// What the solver found, as the tier below reads it. A term nothing
 /// reached is a term nothing knows, and so is a parameter nothing was ever
 /// handed.
-fn mapped(program: &Program, assumed: &Assumed, solution: Solution) -> Ranges {
+fn mapped(program: &Program, solution: Solution) -> Ranges {
     let called = solution.takes.iter().map(Option::is_some).collect();
     let takes = solution
         .takes
@@ -107,11 +108,6 @@ fn mapped(program: &Program, assumed: &Assumed, solution: Solution) -> Ranges {
         {
             fields[slot(program, cons, recursive)] = Bounds::ANY;
         }
-    }
-    // What is assumed of a field holds wherever the value was built.
-    for &(ctor, at, bounds) in &assumed.fields {
-        let place = slot(program, ctor, at);
-        fields[place] = fields[place].and(bounds);
     }
     let known = |held: Vec<Bounds>| held.into_iter().map(|held| anything(Some(held))).collect();
     Ranges {
@@ -144,12 +140,11 @@ const fn anything(held: Option<Bounds>) -> Bounds {
 /// and what comes out belongs to that tier, never to the program.
 #[derive(Clone, Debug, Default)]
 pub struct Assumed {
-    /// What a declaration with no body answers.
-    pub results: Vec<(FnId, Bounds)>,
-    /// What the entry's parameters are handed, by place.
-    pub parameters: Vec<(usize, Bounds)>,
-    /// What every value of a constructor holds in one field.
-    pub fields: Vec<(CtorId, usize, Bounds)>,
+    /// What each routine a declaration with no body reaches answers, by the
+    /// routine's name.
+    pub routines: Vec<(String, Holds)>,
+    /// What the entry is handed, by parameter.
+    pub entry: Vec<Holds>,
     /// What any sequence's length can be, where anything says.
     pub length: Option<Bounds>,
     /// What a number handed on as a list's length can be, where a target
@@ -165,41 +160,24 @@ pub struct Assumed {
 }
 
 impl Assumed {
-    pub(super) fn result(&self, id: FnId) -> Bounds {
-        self.results
+    /// What a call of `id`, a declaration with no body, answers: what is
+    /// said of the routine it reaches, and anything where nothing is.
+    pub(super) fn answered<'a>(&'a self, program: &'a Program, id: FnId) -> (&'a Holds, &'a str) {
+        let name = program
+            .function(id)
+            .provider()
+            .map_or("", |symbol| program.name(symbol));
+        let holds = self
+            .routines
             .iter()
-            .find(|(of, _)| *of == id)
-            .map_or(Bounds::ANY, |(_, bounds)| *bounds)
+            .find(|(routine, _)| routine == name)
+            .map_or(&Holds::Anything, |(_, holds)| holds);
+        (holds, name)
     }
 
-    pub(super) fn parameter(&self, at: usize) -> Bounds {
-        self.parameters
-            .iter()
-            .find(|(of, _)| *of == at)
-            .map_or(Bounds::ANY, |(_, bounds)| *bounds)
-    }
-
-    pub(super) fn field(&self, ctor: CtorId, at: usize) -> Bounds {
-        self.fields
-            .iter()
-            .find(|(of, place, _)| *of == ctor && *place == at)
-            .map_or(Bounds::ANY, |(_, _, bounds)| *bounds)
-    }
-
-    /// What a value of `ty` built outside is: anything, but for what is
-    /// assumed of the one field of each wrapper it is held through. A wrapper
-    /// is its field, so that bounds the value itself.
-    pub(super) fn value(&self, program: &Program, ty: TypeId) -> Bounds {
-        let mut held = Bounds::ANY;
-        let mut ty = ty;
-        for _ in 0..program.types().len() {
-            let Some((ctor, field)) = single_field(program, ty) else {
-                break;
-            };
-            held = held.and(self.field(ctor, 0));
-            ty = field;
-        }
-        held
+    /// What the entry's parameter `at` is handed.
+    pub(super) fn handed(&self, at: usize) -> &Holds {
+        self.entry.get(at).unwrap_or(&Holds::Anything)
     }
 }
 

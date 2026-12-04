@@ -1999,118 +1999,99 @@ fn asks_with_authority(
 /// What the target says of values from outside the program: what each
 /// routine it answers for answers, and what it hands the entry.
 fn assumed(program: &barb::Program, routines: &Routines) -> barb::Assumed {
-    let mut assumed = barb::Assumed {
+    barb::Assumed {
+        routines: routines
+            .all()
+            .filter_map(|routine| Some((routine.name.clone(), answered(routine, routines)?)))
+            .collect(),
+        entry: handed(program, routines, program.entry()),
+        length: Some(routines.length()),
+        handed_length: handed_length(routines).map(|most| barb::Bounds {
+            low: 0,
+            high: Some(most),
+        }),
         word: routines.word(),
-        ..barb::Assumed::default()
-    };
-    for (id, function) in program.function_ids().zip(program.functions()) {
-        if let Some(provider) = function.provider()
-            && let Some(bounds) = routines
-                .get(program.name(provider))
-                .and_then(Routine::bounds)
-        {
-            assumed.results.push((id, bounds));
-        }
-        if let Some(provider) = function.provider()
-            && routines
-                .get(program.name(provider))
-                .is_some_and(|routine| routine.returns == Returns::Filled)
-            && let barb::TypeShape::Product { constructor } =
-                barb::type_shape(program, function.result)
-            && let &[bytes, _] = program.fields(constructor)
-        {
-            // Every byte a routine answers is one, and a byte type's values
-            // are bytes wherever they were built; what the primitive
-            // answered beside them is a word, and the type holding both is
-            // the routine's own. That word is a count or an error that far
-            // short of the top of a word, `-errno`, so it is bounded by the
-            // word, never by how long a list can be, which would cut the
-            // error's high bits off and leave it a count.
-            let byte = barb::Bounds {
-                low: 0,
-                high: Some(255),
-            };
-            for (field_of, at) in byte_places(program, bytes).into_iter().flatten() {
-                assumed.fields.push((field_of, at, byte));
-            }
-            assumed
-                .fields
-                .push((constructor, 1, routines.word_bounds()));
-        }
     }
-    handed(program, routines, program.entry(), &mut assumed);
-    assumed.length = Some(routines.length());
-    assumed.handed_length = handed_length(routines).map(|most| barb::Bounds {
-        low: 0,
-        high: Some(most),
-    });
-    assumed
 }
 
-/// A startup value is named, as a parameter of the entry or a field of a
-/// type the entry is handed, through wrappers and products, and holds what
-/// the target's startup table says.
-fn handed(
-    program: &barb::Program,
-    routines: &Routines,
-    entry: barb::FnId,
-    assumed: &mut barb::Assumed,
-) {
-    let startup = |name: &str, ty| startup(program, routines, name, ty);
-    let mut waiting = Vec::new();
-    for (at, (name, &ty)) in program
+/// What a call of `routine` answers, as its contract says: a number of the
+/// class it answers, or the bytes a primitive filled and what it answered
+/// beside them. Every byte is one; the word beside them is a count or an
+/// error that far short of the top of a word, `-errno`, so it is bounded by
+/// the word, never by how long a list can be, which would cut the error's
+/// high bits off and leave it a count.
+fn answered(routine: &Routine, routines: &Routines) -> Option<barb::Holds> {
+    match routine.returns {
+        Returns::Filled => Some(barb::Holds::Fields(vec![
+            barb::Holds::Elements(Box::new(barb::Holds::Natural(BYTE))),
+            barb::Holds::Natural(routines.word_bounds()),
+        ])),
+        _ => routine.bounds().map(barb::Holds::Natural),
+    }
+}
+
+/// What a byte can be.
+const BYTE: barb::Bounds = barb::Bounds {
+    low: 0,
+    high: Some(255),
+};
+
+/// What the entry is handed, by parameter. A startup value is named, as a
+/// parameter of the entry or a field of a type the entry is handed, through
+/// wrappers and products, and holds what the target's startup table says;
+/// the arguments are strings of bytes the target handed over, so their
+/// bytes are bytes.
+fn handed(program: &barb::Program, routines: &Routines, entry: barb::FnId) -> Vec<barb::Holds> {
+    let mut seen = vec![false; program.types().len()];
+    program
         .parameter_names(entry)
         .zip(program.params(entry))
-        .enumerate()
-    {
-        if let Some(bounds) = startup(name, ty) {
-            assumed.parameters.push((at, bounds));
-        }
-        waiting.push(ty);
-    }
-    let mut seen = vec![false; program.types().len()];
-    while let Some(ty) = waiting.pop() {
-        if std::mem::replace(&mut seen[ty.index()], true) {
-            continue;
-        }
-        let (barb::TypeShape::Wrapper { constructor, .. }
-        | barb::TypeShape::Product { constructor }) = barb::type_shape(program, ty)
-        else {
-            continue;
-        };
-        for (at, &field) in program.fields(constructor).iter().enumerate() {
-            if let Some(bounds) = program
-                .field_name(constructor, at)
-                .and_then(|name| startup(name, field))
-            {
-                assumed.fields.push((constructor, at, bounds));
-            }
-            if program.field_name(constructor, at) == Some("args") {
-                assume_argument_bytes(program, field, assumed);
-            }
-            waiting.push(field);
-        }
-    }
+        .map(|(name, &ty)| holding(program, routines, Some(name), ty, &mut seen))
+        .collect()
 }
 
-/// The arguments are strings of bytes the target handed over, so their
-/// bytes are bytes.
-fn assume_argument_bytes(
+/// What a value of `ty` the target hands the entry holds, named `name`.
+fn holding(
     program: &barb::Program,
-    field: barb::TypeId,
-    assumed: &mut barb::Assumed,
-) {
-    if let barb::TypeShape::Sequence { element, .. } = barb::type_shape(program, field)
-        && let Some(places) = byte_places(program, element)
-    {
-        let byte = barb::Bounds {
-            low: 0,
-            high: Some(255),
-        };
-        for (constructor, at) in places {
-            assumed.fields.push((constructor, at, byte));
+    routines: &Routines,
+    name: Option<&str>,
+    ty: barb::TypeId,
+    seen: &mut Vec<bool>,
+) -> barb::Holds {
+    if let Some(name) = name {
+        if let Some(bounds) = startup(program, routines, name, ty) {
+            return barb::Holds::Natural(bounds);
+        }
+        if name == "args"
+            && let barb::TypeShape::Sequence { element, .. } = barb::type_shape(program, ty)
+            && byte_places(program, element).is_some()
+        {
+            let bytes = barb::Holds::Elements(Box::new(barb::Holds::Natural(BYTE)));
+            return barb::Holds::Elements(Box::new(bytes));
         }
     }
+    let (barb::TypeShape::Wrapper { constructor, .. } | barb::TypeShape::Product { constructor }) =
+        barb::type_shape(program, ty)
+    else {
+        return barb::Holds::Anything;
+    };
+    // A record reaching itself through records alone holds nothing more
+    // the second time round.
+    if std::mem::replace(&mut seen[ty.index()], true) {
+        return barb::Holds::Anything;
+    }
+    let fields = program
+        .fields(constructor)
+        .to_vec()
+        .into_iter()
+        .enumerate()
+        .map(|(at, field)| {
+            let name = program.field_name(constructor, at);
+            holding(program, routines, name, field, seen)
+        })
+        .collect();
+    seen[ty.index()] = false;
+    barb::Holds::Fields(fields)
 }
 
 /// What the startup value named `name` holds, where the target produces one
