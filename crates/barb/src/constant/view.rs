@@ -262,6 +262,11 @@ impl<'a> Constant<'a> {
         self.head().ctor
     }
 
+    /// How many bytes it is encoded in.
+    pub(crate) const fn encoded_len(self) -> usize {
+        self.bytes.len()
+    }
+
     pub(crate) fn to_owned(self, budget: &mut Budget) -> Result<Held, LimitExceeded> {
         budget.bytes(self.bytes.len())?;
         Ok(Held {
