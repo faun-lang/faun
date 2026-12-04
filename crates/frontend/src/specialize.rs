@@ -1840,7 +1840,7 @@ impl<'a> Specializer<'a> {
             located(
                 module,
                 span,
-                &format!("a numeral asks `{name}.from_nat`, which is to take a `Nat` and answer a `Result`"),
+                &format!("`{name}.from_nat` must take a `Nat` and answer a `Result` for a `{name}` to take numerals"),
             )
         })?;
         let mut substitution = HashMap::default();

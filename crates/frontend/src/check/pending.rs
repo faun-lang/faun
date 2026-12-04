@@ -1584,32 +1584,30 @@ impl Checker<'_> {
         // refusal says the numeral is why, and the bound whole.
         if let (Some(asked), None) = (pending.numeral, pending.owed) {
             let named = variable.unwrap_or("a");
-            let (what, does, bound) = match asked {
+            let (what, needs, bound) = match asked {
                 Asked::Natural => (
                     "a numeral",
-                    "is its type's `from_nat` of the number written",
+                    "this numeral needs",
                     format!("{named}.from_nat : Nat -> Result({named}, e)"),
                 ),
                 Asked::Decimal => (
-                    "a decimal numeral",
-                    "is its type's `of_decimal` of the digits written",
+                    "a decimal",
+                    "this decimal needs",
                     format!("{named}.of_decimal : (Nat, Nat) -> {named}"),
                 ),
                 Asked::Negation => (
-                    "a negated numeral",
-                    "is negated by its type's `neg`",
+                    "a negative numeral",
+                    "negating this numeral needs",
                     format!("{named}.neg : {named} -> {named}"),
                 ),
             };
             let message = variable.map_or_else(
-                || format!("{what} cannot be of a type variable with no `{member}`"),
-                |variable| {
-                    format!("{what} cannot be of type `{variable}`, which has no `{member}`")
-                },
+                || format!("this type variable cannot take {what}"),
+                |variable| format!("the type variable `{variable}` cannot take {what}"),
             );
             return failure(pending.module, pending.span, message)
-                .label(format!("{what} {does}"))
-                .help(format!("write `{bound}` in the signature's `where`"));
+                .label(format!("{needs} `{named}.{member}`"))
+                .help(format!("add `{bound}` to the signature's `where`"));
         }
         let refused = failure(pending.module, pending.span, message);
         let written = variable.and_then(|variable| self.written_bound(pending, variable));
