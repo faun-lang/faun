@@ -39,7 +39,7 @@ mod tests;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use faun_core::ir::{Budget, Op, Program, RegionId};
+use faun_core::ir::{Budget, Program};
 use faun_core::targets::{Target, startup_parameters, write_image};
 
 use machine::Machine;
@@ -79,7 +79,8 @@ const ARGC: u8 = HOMES + 2 * HOME_COUNT;
 
 /// Where a frame goes on past the 256 bytes `FP` reaches with `Y`: `FP`
 /// plus 256, set by a function whose frame is that large on the way in and
-/// again after each call, since a callee sets its own.
+/// again after each call, since a callee sets its own. A frame larger still
+/// has a pair for each page more, in the pairs after this one.
 const FQ: u8 = ARGC + 2;
 
 /// The simulator's hooks: a `jmp` or `jsr` to one is answered by the host.
@@ -165,61 +166,17 @@ fn limits(program: &Program, machine: Machine) -> Result<(), String> {
                 function.returns.classes().len()
             ));
         }
-        if let Some(body) = function.body() {
-            region_limits(program, target, name, body)?;
-        }
     }
     lower::check_frames(program, machine)?;
     // Only laying the code out says how large it is.
     lower::lower(program, machine).map(|_| ())
 }
 
-/// Values a region edge carries: one per scratch pair.
-const TRANSFER_COUNT: usize = 2;
-
-/// All nested region edges use at most the two scratch pairs. Function
-/// parameters arrive in separate argument pairs and are checked separately.
-fn region_limits(
-    program: &Program,
-    target: &str,
-    name: &str,
-    body: RegionId,
-) -> Result<(), String> {
-    let mut regions = vec![body];
-    while let Some(region) = regions.pop() {
-        for (op, results) in program.walk(region) {
-            let (kind, count) = match *op {
-                Op::If {
-                    then_region,
-                    else_region,
-                    ..
-                } => {
-                    regions.extend([then_region, else_region]);
-                    ("if results", results.len())
-                }
-                Op::Loop { initial, body } => {
-                    regions.push(body);
-                    if initial.len() > TRANSFER_COUNT {
-                        return Err(format!(
-                            "{target} function `{name}` region {} has {} loop parameters; at most {TRANSFER_COUNT} are supported",
-                            region.index(),
-                            initial.len()
-                        ));
-                    }
-                    ("loop results", results.len())
-                }
-                _ => continue,
-            };
-            if count > TRANSFER_COUNT {
-                return Err(format!(
-                    "{target} function `{name}` region {} has {count} {kind}; at most {TRANSFER_COUNT} are supported",
-                    region.index()
-                ));
-            }
-        }
-    }
-    Ok(())
-}
+/// Values a region edge carries, each to a place of its own: far more
+/// than a loop or a branch is written with, and few enough that an edge
+/// alone cannot fill a frame. Past it the rest are packed into a cell, as
+/// what a call cannot carry is, which costs an allocation each time round.
+const TRANSFER_COUNT: usize = 32;
 
 struct Code {
     bytes: Vec<u8>,
