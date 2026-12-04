@@ -23,6 +23,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]
 faun-barb = { workspace = true, features = ["test-support"] }
+mimalloc = { version = "0.1.52", features = ["no_thp"] }
 
 [lints]
 workspace = true

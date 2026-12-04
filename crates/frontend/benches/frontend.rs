@@ -1,6 +1,11 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
+/// The allocator the compiler runs with, so what is timed is what a compile
+/// spends.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const LINES: usize = 100_000;
 const GOAL: f64 = 500_000.0;
 const RUNS: usize = 7;
