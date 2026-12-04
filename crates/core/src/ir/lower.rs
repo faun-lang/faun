@@ -2190,6 +2190,20 @@ fn tagged(program: &barb::Program, id: barb::TypeId) -> bool {
     barb::type_shape(program, id) == barb::TypeShape::Enumeration
 }
 
+/// The known object `id`, as `class`. A cell of no fields is made as one
+/// rather than named: every one of its constructor is the same, which a
+/// region holding none in its nodes, where it is the null pointer, reads.
+fn known_object(b: &mut super::Builder, id: super::KnownId, class: Class) -> ValueId {
+    let known = b.known_of(id);
+    if let Some(tag) = known.tag
+        && known.leaves.is_empty()
+    {
+        let shape = known.shape;
+        return b.cell(tag, shape, &[]);
+    }
+    b.push_known(id, class)
+}
+
 /// What a term answers: a value, nothing because its type carries nothing,
 /// or nothing ever because the term does not come back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3182,7 +3196,7 @@ impl Lowering<'_> {
                 super::KnownLeaf::Natural(magnitude) => {
                     b.natural(&num_bigint::BigUint::from_bytes_le(magnitude))
                 }
-                super::KnownLeaf::Object(id) => b.push_known(*id, class),
+                super::KnownLeaf::Object(id) => known_object(b, *id, class),
             })
             .collect();
         Some(match carried {
@@ -3494,7 +3508,7 @@ impl Lowering<'_> {
     /// built as the program runs.
     fn static_cell(&self, b: &mut super::Builder, ctor: barb::ConstructorView<'_>) -> ValueId {
         if let Some(id) = self.known_cell(b, ctor) {
-            return b.push_known(id, Class::Cell);
+            return known_object(b, id, Class::Cell);
         }
         let mut fields = Vec::new();
         self.static_fields(b, ctor, &mut fields);
