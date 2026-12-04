@@ -392,6 +392,7 @@ const fn opcode(mnemonic: Mnemonic, operand: Operand) -> u8 {
         (M::Ldx, O::Zero(_)) => 0xA6,
         (M::Stx, O::Zero(_)) => 0x86,
         (M::Ldy, O::Imm(_)) => 0xA0,
+        (M::Ldy, O::Zero(_)) => 0xA4,
         (M::Iny, O::Implied) => 0xC8,
         (M::Dex, O::Implied) => 0xCA,
         (M::Inx, O::Implied) => 0xE8,
@@ -1162,6 +1163,12 @@ impl Assembler {
 
     pub(crate) fn ldy_imm(&mut self, value: u8) {
         self.op(Mnemonic::Ldy, Operand::Imm(value));
+    }
+
+    /// `y = [at]`: an index kept in a byte, for reaching through a pointer
+    /// to wherever the index says.
+    pub(crate) fn ldy_zp(&mut self, at: u8) {
+        self.op(Mnemonic::Ldy, Operand::Zero(at));
     }
 
     pub(crate) fn iny(&mut self) {
