@@ -9,7 +9,7 @@ use barb::index::index;
 // `Symbol` is a name, held as a run of characters in the program's own
 // pool. Most passes compare and copy symbols as integers; renderers read
 // function names, and targets read logical-entry parameter names.
-index!(pub ValueId, DataId, FunctionId, RegionId, Symbol, ShapeId);
+index!(pub ValueId, DataId, FunctionId, RegionId, Symbol, ShapeId, KnownId);
 
 /// Which of a program's two regions a datum sits in.
 ///
@@ -20,6 +20,34 @@ index!(pub ValueId, DataId, FunctionId, RegionId, Symbol, ShapeId);
 pub enum Origin {
     Data,
     Globals,
+}
+
+/// An object known whole before the program runs.
+///
+/// A cell of `tag`, or a buffer of `count` elements, each leaf in the order
+/// its `shape` names, element after element. Legalization lays it out as
+/// the runtime would have built it, so nothing tells the two apart but that
+/// this one is never built, counted or freed.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Known {
+    /// The constructor of a cell, or nothing for a buffer.
+    pub tag: Option<u32>,
+    pub shape: ShapeId,
+    /// How many elements a buffer holds; one for a cell.
+    pub count: u32,
+    pub leaves: Box<[KnownLeaf]>,
+}
+
+/// One leaf of a known object, read at the class its shape says.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum KnownLeaf {
+    /// A number, a tag or a natural that fits sixty-four bits.
+    Number(u64),
+    /// A natural wider than that, its magnitude least significant byte
+    /// first.
+    Natural(Box<[u8]>),
+    /// Another known object, a cell or a buffer as the leaf's class says.
+    Object(KnownId),
 }
 
 /// Where a datum sits, and how long it is.
@@ -240,6 +268,11 @@ pub enum Op {
         shape: ShapeId,
         bytes: u8,
     },
+    /// An object known whole before the program runs, of any shape: a cell
+    /// or a buffer, whose leaves may name other known objects. It is laid
+    /// out in the image, immortal, so nothing builds it, counts claims to
+    /// it, writes it or frees it, and reading it reads the image.
+    Known(KnownId),
     /// The sequence whose elements are `fields`, one value per leaf of a new
     /// first element, followed by the sequence `operands` begins with: a
     /// buffer, a start and a length, then the fields. Answers a buffer and

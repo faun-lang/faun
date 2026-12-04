@@ -130,6 +130,35 @@ impl Builder<'_> {
         )
     }
 
+    /// The object `known` describes, laid out before the program runs: a
+    /// cell where it has a tag, and otherwise a buffer. The same object
+    /// asked for twice is one object.
+    pub fn known(&mut self, known: super::Known) -> ValueId {
+        let class = if known.tag.is_some() {
+            Class::Cell
+        } else {
+            Class::Buffer
+        };
+        let id = self.program.known_object(known);
+        self.push_one(Op::Known(id), class)
+    }
+
+    /// Where an object known before the program runs is described, the
+    /// same id for the same object.
+    pub fn known_object(&mut self, known: super::Known) -> super::KnownId {
+        self.program.known_object(known)
+    }
+
+    /// The object known before the program runs that `id` names.
+    pub(super) fn known_of(&self, id: super::KnownId) -> &super::Known {
+        self.program.known(id)
+    }
+
+    /// The known object `id` already names, as `class`.
+    pub(super) fn push_known(&mut self, id: super::KnownId, class: Class) -> ValueId {
+        self.push_one(Op::Known(id), class)
+    }
+
     /// The number a constant of this region wrote `value` as, where one did.
     #[must_use]
     pub fn known_number(&self, value: ValueId) -> Option<u64> {

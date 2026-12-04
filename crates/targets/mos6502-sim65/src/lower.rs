@@ -2752,6 +2752,7 @@ impl Lowering<'_> {
             | Op::CellTag { .. }
             | Op::CellField { .. }
             | Op::BufferEmpty { .. }
+            | Op::Known(_)
             | Op::BufferKnown { .. }
             | Op::BufferPush { .. }
             | Op::BufferAppend { .. }

@@ -134,7 +134,10 @@ pub(super) fn immortal(source: &Program) -> Vec<bool> {
     let mut immortal = vec![false; source.values_count()];
     for body in source.functions().iter().filter_map(super::Function::body) {
         for (op, results) in source.walk_within(body) {
-            if matches!(op, Op::BufferKnown { .. } | Op::BufferEmpty { .. }) {
+            if matches!(
+                op,
+                Op::BufferKnown { .. } | Op::BufferEmpty { .. } | Op::Known(_)
+            ) {
                 immortal[results[0].index()] = true;
             }
         }
@@ -417,6 +420,8 @@ struct Shapes {
     /// The one cell of each constructor the program makes with no fields,
     /// by its tag, laid out.
     bare: BTreeMap<u32, DataId>,
+    /// Every object known whole before the program runs, laid out.
+    statics: super::statics::Statics,
 }
 
 impl Shapes {
@@ -447,12 +452,14 @@ impl Shapes {
         .into_iter()
         .map(|tag| (tag, output.intern(&bare(tag, word_bits))))
         .collect();
+        let statics = super::statics::Statics::lay_out(source, output, &packed, word_bits)?;
         Ok(Self {
             packed,
             descriptors,
             empties,
             knowns,
             bare,
+            statics,
         })
     }
 
@@ -760,7 +767,11 @@ impl Pass<'_> {
             self.nullable_builder
                 .set(self.plan.nullable.builders.contains(&id));
             self.constructing.set(self.plan.constructors.contains(&id));
+            let entry = id == self.source.entry();
             output.define(id, |b, params| {
+                if entry {
+                    self.shapes.statics.relocate(b);
+                }
                 self.region(b, body, params);
             });
         }
@@ -1302,6 +1313,7 @@ impl Pass<'_> {
                 self.cell_field(b, results[0], cell, (shape, index))
             }
             Op::BufferEmpty { shape } => self.shapes.empty(b, shape),
+            Op::Known(id) => self.shapes.statics.address(b, id),
             Op::BufferKnown {
                 elements, shape, ..
             } => self.shapes.known(b, elements, shape),
