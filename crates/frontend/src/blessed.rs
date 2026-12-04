@@ -453,10 +453,9 @@ fn word(program: &Modules<'_>, name: &str) -> Option<Word> {
     })?;
     let source = program.sources.get(module.source)?.text();
     let below = module.syntax.items.iter().find_map(|item| match item {
-        crate::ast::Item::Clause(clause)
-            if clause.name.text(source) == "numerals_below" && clause.body.bindings.is_empty() =>
-        {
-            match module.syntax.tree[clause.body.result].kind {
+        crate::ast::Item::Clause(clause) if clause.name.text(source) == "numerals_below" => {
+            let tree = &module.syntax.tree;
+            match tree[tree.bare(clause.body)].kind {
                 crate::ast::ExprKind::Number(numeral) => {
                     crate::literal::magnitude(numeral, source).ok()
                 }

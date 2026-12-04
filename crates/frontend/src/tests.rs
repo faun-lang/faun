@@ -1,4 +1,4 @@
-use super::ast::{BinaryOp, Body, Clause, ExprKind, Item, Pattern, Tree, UnaryOp};
+use super::ast::{BinaryOp, Clause, ExprId, ExprKind, Item, Pattern, Statement, Tree, UnaryOp};
 use super::parse;
 
 #[test]
@@ -18,11 +18,19 @@ fn an_unfinished_type_lists_what_could_come_next() {
 }
 
 /// The one body of `source`'s one clause, and the tree it is in.
-fn body(source: &str) -> (Tree, Body) {
+fn body(source: &str) -> (Tree, ExprId) {
     let mut module = parse(source).unwrap();
     match module.items.pop() {
         Some(Item::Clause(clause)) => (module.tree, clause.body),
         other => panic!("expected a clause, found {other:?}"),
+    }
+}
+
+/// The lines of the block `body` is, or none where it is no block.
+fn lines(tree: &Tree, body: ExprId) -> Vec<Statement> {
+    match tree[body].kind {
+        ExprKind::Block(lines) => tree[lines].to_vec(),
+        _ => Vec::new(),
     }
 }
 
@@ -72,9 +80,9 @@ fn a_definition_of_no_parameters_is_a_value() {
 
 #[test]
 fn an_update_names_a_field_of_a_field_by_its_path() {
-    let (tree, lines) = body("f(c) -> {asm.macros: m, depth, *c}\n");
-    let ExprKind::Update(fields, _) = tree[lines.result].kind else {
-        panic!("an update, found {:?}", tree[lines.result].kind);
+    let (tree, written) = body("f(c) -> {asm.macros: m, depth, *c}\n");
+    let ExprKind::Update(fields, _) = tree[written].kind else {
+        panic!("an update, found {:?}", tree[written].kind);
     };
     let lengths: Vec<_> = tree[fields].iter().map(|field| field.path.len()).collect();
     assert_eq!(lengths, [2, 1]);
@@ -92,42 +100,49 @@ fn an_update_names_a_field_of_a_field_by_its_path() {
 
 #[test]
 fn a_block_stands_wherever_an_expression_does() {
-    let (tree, lines) = body("f(x) -> [1].map(|y| (\n  z = y\n  z + x\n))\n");
-    let ExprKind::Method(_, _, arguments) = tree[lines.result].kind else {
-        panic!("a method call, found {:?}", tree[lines.result].kind);
+    let (tree, written) = body("f(x) -> [1].map(|y| (\n  z = y\n  z + x\n))\n");
+    let ExprKind::Method(_, _, arguments) = tree[written].kind else {
+        panic!("a method call, found {:?}", tree[written].kind);
     };
     assert!(matches!(
         tree[tree.get(arguments, 0)].kind,
-        ExprKind::Lambda(_, body) if matches!(tree[body].kind, ExprKind::Block(block) if block.bindings.len() == 1)
+        ExprKind::Lambda(_, body) if lines(&tree, body).len() == 2
     ));
     let (tree, read) = clauses("f(x) if (\n  y = x\n  y > 1\n) -> x\n");
     assert!(matches!(
         read[0].guard.map(|guard| tree[guard].kind),
         Some(ExprKind::Block(_))
     ));
-    let (tree, lines) = body("f(x) -> (\n  y = (\n    z = x\n    z\n  )\n  (y, (y))\n)\n");
+    let (tree, written) = body("f(x) -> (\n  y = (\n    z = x\n    z\n  )\n  (y, (y))\n)\n");
+    let written = lines(&tree, written);
     assert!(matches!(
-        tree[tree.get(lines.bindings, 0).value].kind,
-        ExprKind::Block(_)
+        written[0],
+        Statement::Binding { value, .. } if matches!(tree[value].kind, ExprKind::Block(_))
     ));
-    assert!(matches!(tree[lines.result].kind, ExprKind::Tuple(members) if members.len() == 2));
+    assert!(matches!(
+        written[1],
+        Statement::Value(answer) if matches!(tree[answer].kind, ExprKind::Tuple(members) if members.len() == 2)
+    ));
 }
 
 #[test]
 fn a_body_is_its_lines_and_its_last_line_is_its_answer() {
-    let (tree, lines) = body("f(x) -> (\n  log!(x)\n  y = x\n  -y\n)\n");
-    assert_eq!(lines.bindings.len(), 2);
-    assert!(tree.get(lines.bindings, 0).discarded && !tree.get(lines.bindings, 1).discarded);
+    let (tree, written) = body("f(x) -> (\n  log!(x)\n  y = x\n  -y\n)\n");
+    let written = lines(&tree, written);
     assert!(matches!(
-        tree[lines.result].kind,
-        ExprKind::Unary(UnaryOp::Negate, _)
+        written[..],
+        [Statement::Value(_), Statement::Binding { .. }, Statement::Value(answer)]
+            if matches!(tree[answer].kind, ExprKind::Unary(UnaryOp::Negate, _))
     ));
 }
 
 #[test]
 fn a_line_goes_on_after_an_arrow_or_an_operator_and_into_a_chain() {
-    let (_, lines) = body("f(x) ->\n  x\n    .g()\n    + 1 *\n    2\n");
-    assert!(lines.bindings.is_empty());
+    let (tree, written) = body("f(x) ->\n  x\n    .g()\n    + 1 *\n    2\n");
+    assert!(matches!(
+        tree[written].kind,
+        ExprKind::Binary(BinaryOp::Add, ..)
+    ));
     let module = parse(
         "sum : List(a) -> a where\n  a.zero : a,\n  a.add : (a, a) -> a\nsum(values) -> values\n",
     )
@@ -162,9 +177,9 @@ fn a_where_list_s_constraints_are_parted_by_commas() {
 
 #[test]
 fn elements_are_parted_by_commas_however_they_are_spaced() {
-    let (tree, lines) = body("f(a, b) ->\n  [a - b, a- b, a-b,]\n");
+    let (tree, written) = body("f(a, b) ->\n  [a - b, a- b, a-b,]\n");
     assert!(matches!(
-        tree[lines.result].kind,
+        tree[written].kind,
         ExprKind::List(elements, None) if elements.len() == 3
             && tree[elements].iter().all(|&element| matches!(tree[element].kind, ExprKind::Binary(..)))
     ));
@@ -195,18 +210,17 @@ fn elements_are_parted_by_commas_however_they_are_spaced() {
         "{}",
         error.message
     );
-    let (tree, lines) = body("f(a) ->\n  [-4, -5, *a]\n");
-    assert!(
-        matches!(tree[lines.result].kind, ExprKind::List(elements, Some(_)) if elements.len() == 2)
-    );
+    let (tree, written) = body("f(a) ->\n  [-4, -5, *a]\n");
+    assert!(matches!(tree[written].kind, ExprKind::List(elements, Some(_)) if elements.len() == 2));
 }
 
 #[test]
 fn parentheses_nest_without_trying_each_reading_again() {
     let depth = 200;
     let source = format!("f(x) -> {}x{}\n", "(".repeat(depth), ")".repeat(depth));
-    let (tree, lines) = body(&source);
-    assert!(matches!(tree[lines.result].kind, ExprKind::Name(_)));
+    let (tree, written) = body(&source);
+    assert!(matches!(tree[written].kind, ExprKind::Paren(_)));
+    assert!(matches!(tree[tree.bare(written)].kind, ExprKind::Name(_)));
     let types = parse("f : ((a, b) -> c, (a, b), (a)) -> {x: a, *}\n").unwrap();
     assert!(matches!(
         &types.items[0],
@@ -304,12 +318,15 @@ fn a_pattern_is_the_expression_that_builds_what_it_matches() {
             Pattern::Or { .. },
         ]
     ));
-    let (tree, lines) = body("f(xs) -> (\n  Some(y) = xs.first()\n  xs.map(|Some(z), _| z)\n)\n");
+    let (tree, written) = body("f(xs) -> (\n  Some(y) = xs.first()\n  xs.map(|Some(z), _| z)\n)\n");
+    let written = lines(&tree, written);
     assert!(matches!(
-        tree[tree.get(lines.bindings, 0).pattern],
-        Pattern::Constructor { .. }
+        written[0],
+        Statement::Binding { pattern, .. } if matches!(tree[pattern], Pattern::Constructor { .. })
     ));
-    assert!(matches!(tree[lines.result].kind, ExprKind::Method(..)));
+    assert!(
+        matches!(written[1], Statement::Value(answer) if matches!(tree[answer].kind, ExprKind::Method(..)))
+    );
 }
 
 #[test]
@@ -524,7 +541,7 @@ fn a_guard_stands_between_a_clause_s_patterns_and_its_arrow() {
         guarded.guard.map(|guard| tree[guard].kind),
         Some(ExprKind::Binary(BinaryOp::Or, ..))
     ));
-    assert_eq!(guarded.body.bindings.len(), 1);
+    assert_eq!(lines(&tree, guarded.body).len(), 2);
     assert!(fallback.guard.is_none());
     assert!(matches!(
         continued.guard.map(|guard| tree[guard].kind),
@@ -748,8 +765,8 @@ fn and_binds_before_or_and_each_chains() {
     ] {
         let (tree, mut read) = clauses(source);
         let clause = read.remove(0);
-        let ExprKind::Binary(op, left, right) = tree[clause.body.result].kind else {
-            panic!("{source}: {:?}", tree[clause.body.result]);
+        let ExprKind::Binary(op, left, right) = tree[clause.body].kind else {
+            panic!("{source}: {:?}", tree[clause.body]);
         };
         assert_eq!(op, outer, "{source}");
         match inner_left {
@@ -785,8 +802,8 @@ fn and_or_and_xor_join_comparisons() {
         parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     let (tree, read) = clauses("f(x, y) -> x == 3 ^ y + 1 > 5");
-    let ExprKind::Binary(BinaryOp::Xor, left, right) = tree[read[0].body.result].kind else {
-        panic!("{:?}", tree[read[0].body.result]);
+    let ExprKind::Binary(BinaryOp::Xor, left, right) = tree[read[0].body].kind else {
+        panic!("{:?}", tree[read[0].body]);
     };
     assert!(matches!(
         tree[left].kind,
@@ -915,8 +932,8 @@ fn a_shift_binds_tighter_than_a_comparison() {
         parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     let (tree, read) = clauses("f(x, y) -> -x.low() << 3 == y >> 1");
-    let ExprKind::Binary(BinaryOp::Equal, left, right) = tree[read[0].body.result].kind else {
-        panic!("{:?}", tree[read[0].body.result]);
+    let ExprKind::Binary(BinaryOp::Equal, left, right) = tree[read[0].body].kind else {
+        panic!("{:?}", tree[read[0].body]);
     };
     let ExprKind::Binary(BinaryOp::ShiftLeft, shifted, _) = tree[left].kind else {
         panic!("{:?}", tree[left]);
@@ -942,20 +959,13 @@ fn a_block_ending_in_no_value_answers_nothing() {
         "f(x) -> (\n  y = x\n  y > 0 else return 0\n)",
         "f(x) -> (\n  y = x\n  if y return 0\n)",
     ] {
+        // As written, the block's last line is no value; it answers `{}`
+        // once resolved.
         let (tree, read) = clauses(source);
-        let mut answer = read[0].body.result;
-        loop {
-            answer = match tree[answer].kind {
-                ExprKind::Block(body)
-                | ExprKind::Else { rest: body, .. }
-                | ExprKind::Leave { rest: body, .. } => body.result,
-                _ => break,
-            };
-        }
+        let written = lines(&tree, read[0].body);
         assert!(
-            matches!(tree[answer].kind, ExprKind::Record(fields) if fields.is_empty()),
-            "{source}: {:?}",
-            tree[answer]
+            !matches!(written.last(), Some(Statement::Value(_))),
+            "{source}: {written:?}"
         );
     }
 }
@@ -1035,8 +1045,11 @@ fn an_arm_answers_after_then_or_leaves() {
     let bound = "f(r) -> (\n  y = r is (\n    Ok(v) then v\n    Err(e) return 0\n  )\n  y\n)\n";
     assert!(parse(bound).is_ok());
     let alone = "f(x) -> (\n  x is (\n    0 return 1\n    _ then {}\n  )\n  0\n)\n";
-    let module = parse(alone).unwrap();
-    assert!(format!("{module:?}").contains("open: false"), "{module:?}");
+    let (tree, written) = body(alone);
+    assert!(
+        matches!(lines(&tree, written)[0], Statement::Value(arms) if tree.goes_on(arms)),
+        "arms on a line of their own go on with nothing"
+    );
     let error = parse("f(r) -> g(r is (\n  Ok(v) then v\n  Err(_) return 0\n))\n").unwrap_err();
     assert!(
         error.message.contains("an arm leaves only where"),
