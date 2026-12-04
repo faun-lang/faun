@@ -297,12 +297,12 @@ target, and optimizes it:
 
 A `Target` says four things, and nothing else of the target is read:
 
-| Field      | Says                                                      |
-| ---------- | --------------------------------------------------------- |
-| `routines` | what each routine answers, by its name, as a `Holds`      |
-| `entry`    | what the entry is handed, one `Holds` for each parameter  |
-| `longest`  | the most elements any list can hold                       |
-| `word`     | how many bits a machine word holds, where the target says |
+| Field      | Says                                                     |
+| ---------- | -------------------------------------------------------- |
+| `routines` | what each routine answers, by its name, as a `Holds`     |
+| `entry`    | what the entry is handed, one `Holds` for each parameter |
+| `longest`  | the most elements any list can hold                      |
+| `word`     | how many bits a machine word holds                       |
 
 A `Holds` is shaped like the value's type: `Natural(bounds)` for a number,
 `Fields` for a record or a wrapper, `Elements` for a sequence, and
@@ -318,11 +318,13 @@ does not fit the declared type is a target and a host module that have
 drifted apart, and optimizing panics with the routine's name.
 
 `longest` bounds every length and index, of the lists a program builds as
-well as those that come in. `word`, where a target gives one, is what the
-schedule trades work for time against: a counted walk handed numbers no
-wider than half a word is split from a copy handed only those, and on a
-word of 32 bits or more a walk holding a list is split too, and a front a
-counted walk builds is written over what follows it.
+well as those that come in. `word` is what the schedule trades work for
+time against: a counted walk handed numbers no wider than half a word is
+split from a copy handed only those, and on a word of 32 bits or more a
+walk holding a list is split too, and a front a counted walk builds is
+written over what follows it. Every target has a word; a table of routines
+no target has given one, as a test's is, is a 64-bit machine's in the
+machine tier and in Barb alike.
 
 The machine tier builds a `Target` from its routine contracts and the
 startup values its targets hand the entry (`faun_core::ir::barb_target`),

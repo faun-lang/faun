@@ -229,27 +229,24 @@ impl Program {
     }
 
     /// The program a target lowers, and its facts under `assumed`: this
-    /// one, or, where the target asks for `counted` and the program has a
-    /// counted walk, a copy with each such walk split from one handed only
-    /// numbers that small. Whether that trade is worth it, and how small,
+    /// one, or, where the program has a counted walk, a copy with each such
+    /// walk split from one handed only numbers as small as `counted` says. Whether that trade is worth it, and how small,
     /// is the target's to say; the rewrite is Barb's.
     pub(crate) fn for_target(
         self,
         assumed: &super::Assumed,
-        counted: Option<super::Counted>,
+        counted: super::Counted,
     ) -> (Self, Facts) {
         let mut program = self;
-        if let Some(counted) = counted {
-            if counted.fronts
-                && let Some(fronted) = super::fronts::fronts(&program)
-            {
-                program = fronted;
-            }
-            if let Some(split) =
-                super::split::counted(&program, counted.most, counted.lists, counted.longest)
-            {
-                program = split;
-            }
+        if counted.fronts
+            && let Some(fronted) = super::fronts::fronts(&program)
+        {
+            program = fronted;
+        }
+        if let Some(split) =
+            super::split::counted(&program, counted.most, counted.lists, counted.longest)
+        {
+            program = split;
         }
         // Each family of lists of numbers is then a type of its own, held
         // as its own elements say: see `instances`.
