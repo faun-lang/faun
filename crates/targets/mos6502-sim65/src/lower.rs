@@ -967,6 +967,9 @@ struct Lowering<'a> {
     /// Which values one thing reads, by value index, and the region each
     /// value written so far was worked out in: see [`Self::finished`].
     once: Vec<bool>,
+    /// The number each value is, where it is one known before the program
+    /// runs read at a class that holds it, by value index.
+    numbers: Vec<Option<u64>>,
     /// The places a comparison waiting for its branch is the last to read.
     dying: Vec<u8>,
     born: Vec<Option<RegionId>>,
@@ -1027,6 +1030,7 @@ impl<'a> Lowering<'a> {
             settled: false,
             unread: vec![false; program.values_count()],
             once: vec![false; program.values_count()],
+            numbers: vec![None; program.values_count()],
             dying: Vec::new(),
             born: vec![None; program.values_count()],
             counts: vec![false; program.values_count()],
@@ -1928,6 +1932,10 @@ impl Lowering<'_> {
                     self.source[results[0].index()] = Source::Addr(data);
                     true
                 }
+                Op::Convert { value } => {
+                    self.number_read(value, results[0]);
+                    false
+                }
                 _ => false,
             };
             if !settled {
@@ -2119,6 +2127,20 @@ impl Lowering<'_> {
         }
     }
 
+    /// Note that `result` is the number `value` is, where that is one
+    /// known before the program runs and `result` reads it at a class that
+    /// holds it: a count handed to its loop at the class it goes round at
+    /// starts at the number it was, whatever the class says it may reach.
+    fn number_read(&mut self, value: ValueId, result: ValueId) {
+        let held = self.program.class(result).facts();
+        if let (Source::Const(known), Some(held)) = (self.source[value.index()], held)
+            && held.low <= known
+            && held.high.is_none_or(|high| known <= high)
+        {
+            self.numbers[result.index()] = Some(known);
+        }
+    }
+
     /// Whether a value is never more than `most`, by its class or by being
     /// a number known before the program runs.
     fn within(&self, value: ValueId, most: u64) -> bool {
@@ -2129,6 +2151,9 @@ impl Lowering<'_> {
     /// known before the program runs says.
     fn at_most(&self, value: ValueId) -> Option<u64> {
         if let Source::Const(known) = self.source[value.index()] {
+            return Some(known);
+        }
+        if let Some(known) = self.numbers[value.index()] {
             return Some(known);
         }
         self.program
