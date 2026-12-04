@@ -55,4 +55,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: nix develop --command just test-nes
+      - run: nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored all

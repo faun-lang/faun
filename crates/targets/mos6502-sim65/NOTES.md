@@ -29,6 +29,19 @@ A store to a register of the console goes by `sta` to the address itself.
 register steps on at every read, so `poke!` to a known address never goes
 through a pointer.
 
+### Running a cartridge
+
+Mesen, the emulator, is in the flake's `nes` shell and not the default
+one, being a gigabyte to fetch. `faun run` opens a cartridge in its
+window, where the first controller's keys are set; the tests that play a
+cartridge run it without one, a script holding the controller:
+
+```sh
+nix develop .#nes --command cargo run --release -- \
+  run --target mos6502-nes crates/frontend/examples/nes/bricks/main.fn
+nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored all
+```
+
 ### Measured, in Mesen
 
 Brick breaker, `crates/frontend/examples/nes/bricks`: 13,915 bytes of the

@@ -4,8 +4,12 @@
 //! The console is Mesen, run without a window by a script that holds the
 //! controller and reads the console's memory. It is not one of the tools
 //! every test may ask for, being a gigabyte to fetch, so the tests that
-//! play a cartridge are ignored unless asked for: `just test-nes`, in the
-//! flake's `nes` shell, asks for them.
+//! play a cartridge are ignored unless asked for, in the flake's `nes`
+//! shell, which has it:
+//!
+//! ```sh
+//! nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored all
+//! ```
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -126,7 +130,7 @@ fn brick_breaker_holds_its_rules_and_fits_a_cartridge() {
 }
 
 #[test]
-#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has: `just test-nes`"]
+#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
 fn the_ball_follows_the_controller() {
     let package = Package::new("nes-ball", "main!(host) -> host.exit!(0)");
     let cartridge = cartridge(&package, &example("ball.fn"));
@@ -138,7 +142,7 @@ fn the_ball_follows_the_controller() {
 /// lists among it, is what it works out anywhere: a status only the
 /// controller decides, so nothing is known of it before the program runs.
 #[test]
-#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has: `just test-nes`"]
+#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
 fn a_program_ends_with_the_status_it_worked_out() {
     let package = Package::new(
         "nes-status",
@@ -158,7 +162,7 @@ fn a_program_ends_with_the_status_it_worked_out() {
 }
 
 #[test]
-#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has: `just test-nes`"]
+#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
 fn brick_breaker_breaks_bricks_at_full_speed() {
     let package = Package::new("nes-bricks-played", "main!(host) -> host.exit!(0)");
     let cartridge = cartridge(&package, &example("bricks/main.fn"));
