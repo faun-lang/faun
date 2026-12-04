@@ -13,8 +13,9 @@
 
 use super::ast::{
     Align, Arm, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export, ExportsDecl,
-    Exposure, Expr, ExprKind, HeaderDecl, HeaderField, HeaderKind, HeaderValue, ImportDecl, Name,
-    Numeral, NumeralKind, Span, StringPart, Type, UnaryOp, Width,
+    Exposure, Expr, ExprId, ExprKind, Field, HeaderDecl, HeaderField, HeaderKind, HeaderValue,
+    Held, ImportDecl, Name, Numeral, NumeralKind, Pattern, Run, Span, StringPart, Tree, Type,
+    UnaryOp, Width,
 };
 use super::diagnostic::{Advice, Advised};
 use super::lex::{Kind, Token};
@@ -75,16 +76,18 @@ type Parsed<T> = Result<T, SyntaxError>;
 /// once there are this many.
 pub(crate) const ERRORS_SHOWN: usize = 20;
 
-pub(crate) fn file(tokens: &[Token], source: &str) -> (Vec<Line>, Vec<SyntaxError>) {
+pub(crate) fn file(tokens: &[Token], source: &str) -> (Vec<Line>, Tree, Vec<SyntaxError>) {
     let mut parser = Parser {
         tokens,
         source,
         at: 0,
         expected: Vec::new(),
         errors: Vec::new(),
+        tree: Tree::default(),
+        stacks: Stacks::default(),
     };
     let lines = parser.lines(false);
-    (lines, parser.errors)
+    (lines, parser.tree, parser.errors)
 }
 
 struct Parser<'a> {
@@ -95,6 +98,9 @@ struct Parser<'a> {
     /// of it is there.
     expected: Vec<&'static str>,
     errors: Vec<SyntaxError>,
+    /// The expressions and patterns read so far.
+    tree: Tree,
+    stacks: Stacks,
 }
 
 /// The binding strength of an infix operator, loosest first, and what it
@@ -256,6 +262,27 @@ impl Parser<'_> {
     /// `xs = x [ "," [ xs ] ]`, or nothing where it is not `required`: an
     /// `item` wherever one `begins`, commas between, and perhaps one after,
     /// which is said with the items.
+    fn listed(
+        &mut self,
+        required: bool,
+        begins: fn(Kind) -> bool,
+        what: &'static str,
+        mut item: impl FnMut(&mut Self) -> Parsed<()>,
+    ) -> Parsed<(usize, bool)> {
+        let mut count = 0;
+        while required && count == 0 || begins(self.peek()) {
+            item(self)?;
+            count += 1;
+            if self.eat(Kind::Comma).is_none() {
+                self.note("`,`");
+                return Ok((count, false));
+            }
+        }
+        self.note(what);
+        Ok((count, count > 0))
+    }
+
+    /// [`Self::listed`], each item kept in a vector.
     fn separated<T>(
         &mut self,
         required: bool,
@@ -264,16 +291,31 @@ impl Parser<'_> {
         mut item: impl FnMut(&mut Self) -> Parsed<T>,
     ) -> Parsed<(Vec<T>, bool)> {
         let mut items = Vec::new();
-        while required && items.is_empty() || begins(self.peek()) {
-            items.push(item(self)?);
-            if self.eat(Kind::Comma).is_none() {
-                self.note("`,`");
-                return Ok((items, false));
-            }
-        }
-        self.note(what);
-        let trailing = !items.is_empty();
+        let (_, trailing) = self.listed(required, begins, what, |parser| {
+            items.push(item(parser)?);
+            Ok(())
+        })?;
         Ok((items, trailing))
+    }
+
+    /// [`Self::listed`], of expressions held in the tree as one run.
+    fn exprs(
+        &mut self,
+        required: bool,
+        begins: fn(Kind) -> bool,
+        what: &'static str,
+        item: fn(&mut Self) -> Parsed<ExprId>,
+    ) -> Parsed<(Run<ExprId>, bool)> {
+        let mark = self.stacks.exprs.len();
+        let (_, trailing) = self.listed(required, begins, what, |parser| {
+            let expr = item(parser)?;
+            parser.stacks.exprs.push(expr);
+            Ok(())
+        })?;
+        Ok((
+            finish(&mut self.tree, &mut self.stacks.exprs, mark),
+            trailing,
+        ))
     }
 
     /// Why the current token cannot be read: what was looked for, or what
@@ -417,6 +459,7 @@ impl Parser<'_> {
                 _ => {}
             }
             let start = self.at;
+            let marks = self.stacks.marks();
             match self
                 .line()
                 .and_then(|line| self.line_end(block).map(|()| line))
@@ -434,6 +477,7 @@ impl Parser<'_> {
                     // The whole line is passed over, from its start, so
                     // the rest of a block the error is in is passed too.
                     self.at = start;
+                    self.stacks.truncate(marks);
                     self.pass_line(block);
                 }
             }
@@ -506,18 +550,22 @@ impl Parser<'_> {
                 Ok(Line::Value(head, value))
             }
             Kind::Newline | Kind::Eof | Kind::RParen => Err(SyntaxError::new(
-                head.span,
+                self.tree[head].span,
                 "this line belongs to no definition: a body of several lines is \
                  `-> (` … `)`",
             )),
             // `a.add : …` on a line of its own: a constraint after
             // one its line did not end with a comma.
-            Kind::Dot if matches!(head.kind, ExprKind::Name(_)) => Err(SyntaxError::new(
-                head.span.through(self.tokens[self.at + 1].span()),
-                "a `where` list's constraints are parted by commas, \
+            Kind::Dot if matches!(self.tree[head].kind, ExprKind::Name(_)) => {
+                Err(SyntaxError::new(
+                    self.tree[head]
+                        .span
+                        .through(self.tokens[self.at + 1].span()),
+                    "a `where` list's constraints are parted by commas, \
                  `where a.zero : a, a.add : (a, a) -> a`, and a list of one to a line \
                  ends each but the last with its comma",
-            )),
+                ))
+            }
             _ => {
                 self.note("`->`");
                 self.note("`:`");
@@ -529,17 +577,14 @@ impl Parser<'_> {
 
     /// A definition's name, or a type's, and the arguments after it: a
     /// clause's patterns, or a type's parameters.
-    fn head(&mut self) -> Parsed<Expr> {
+    fn head(&mut self) -> Parsed<ExprId> {
         let token = self.bump();
-        let head = atom(token, ExprKind::Name(name(token)));
+        let head = self.atom(token, ExprKind::Name(name(token)));
         if self.peek() != Kind::CallParen {
             return Ok(head);
         }
         let (arguments, end) = self.arguments()?;
-        Ok(Expr {
-            span: head.span.through(end),
-            kind: ExprKind::Call(Box::new(head), arguments),
-        })
+        Ok(self.add(token.span().through(end), ExprKind::Call(head, arguments)))
     }
 
     /// Why no line begins with the current token: each begins with a
@@ -574,7 +619,7 @@ impl Parser<'_> {
                 Ok(Line::Typed(head, self.typed()?))
             }
             Kind::Arrow | Kind::KwIf => Err(SyntaxError::new(
-                head.span,
+                self.tree[head].span,
                 "a clause begins with its name and its patterns: `name(patterns) -> ...`",
             )),
             _ => {
@@ -586,7 +631,7 @@ impl Parser<'_> {
     }
 
     /// `clause`: `if guard -> body`, after its head.
-    fn clause(&mut self, head: Expr) -> Parsed<Line> {
+    fn clause(&mut self, head: ExprId) -> Parsed<Line> {
         let guard = match self.eat(Kind::KwIf) {
             Some(_) => Some(self.expr()?),
             None => None,
@@ -629,7 +674,7 @@ impl Parser<'_> {
         }
         let out = self.leaving()?;
         Ok(Statement::If(
-            keyword.span().through(out.span),
+            keyword.span().through(self.tree[out].span),
             condition,
             out,
         ))
@@ -637,13 +682,11 @@ impl Parser<'_> {
 
     /// What a leaving line leaves by: `return value`, its value any
     /// expression, a block among them.
-    fn leaving(&mut self) -> Parsed<Expr> {
+    fn leaving(&mut self) -> Parsed<ExprId> {
         let keyword = self.expect(Kind::KwReturn, "`return`")?;
         let value = self.expr()?;
-        Ok(Expr {
-            span: keyword.span().through(value.span),
-            kind: ExprKind::Return(Box::new(value)),
-        })
+        let span = keyword.span().through(self.tree[value].span);
+        Ok(self.add(span, ExprKind::Return(value)))
     }
 
     /// A block's line beginning as a loop would, `for x in` or `while c`:
@@ -699,7 +742,7 @@ impl Parser<'_> {
 
     /// The statement `value` begins: a binding, `condition else otherwise`,
     /// or a value.
-    fn statement_after(&mut self, value: Expr) -> Parsed<Statement> {
+    fn statement_after(&mut self, value: ExprId) -> Parsed<Statement> {
         if self.eat(Kind::Eq).is_some() {
             let bound = self.expr()?;
             if self.peek() == Kind::KwElse {
@@ -714,7 +757,7 @@ impl Parser<'_> {
         if self.eat(Kind::KwElse).is_some() {
             let otherwise = self.leaving()?;
             return Ok(Statement::Else(
-                value.span.through(otherwise.span),
+                self.tree[value].span.through(self.tree[otherwise].span),
                 value,
                 otherwise,
             ));
@@ -1145,7 +1188,7 @@ impl Parser<'_> {
 
     /// `expr`: operands and the infix operators between them, each binding
     /// as tight as its level and its left side first.
-    fn expr(&mut self) -> Parsed<Expr> {
+    fn expr(&mut self) -> Parsed<ExprId> {
         match self.peek() {
             Kind::KwIf => self.if_(),
             Kind::KwReturn => Err(self.not_leaving("return x")),
@@ -1165,14 +1208,14 @@ impl Parser<'_> {
         )
     }
 
-    fn binary(&mut self, looser: u8) -> Parsed<Expr> {
+    fn binary(&mut self, looser: u8) -> Parsed<ExprId> {
         let left = self.operand()?;
         self.binary_from(left, looser)
     }
 
     /// The operators binding looser than nothing tighter than `looser`
     /// after `left`, an operand already read.
-    fn binary_from(&mut self, mut left: Expr, looser: u8) -> Parsed<Expr> {
+    fn binary_from(&mut self, mut left: ExprId, looser: u8) -> Parsed<ExprId> {
         loop {
             if self.peek() == Kind::KwIs && IS > looser {
                 left = self.is(left)?;
@@ -1189,14 +1232,15 @@ impl Parser<'_> {
                 BinaryOp::ShiftLeft | BinaryOp::ShiftRight => self.operand()?,
                 _ => self.binary(level)?,
             };
-            if let Some((before, first, second)) = nearest_unordered(&left, op) {
-                return Err(self.unordered(before, op, token, [first, second, &right]));
+            if let Some((before, first, second)) = nearest_unordered(&self.tree, left, op) {
+                return Err(self.unordered(before, op, token, [first, second, right]));
             }
-            if let Some((after, first, second)) = leading_unordered(op, &right) {
-                let token = self.token_after(first.span.end);
-                return Err(self.unordered(op, after, token, [&left, first, second]));
+            if let Some((after, first, second)) = leading_unordered(&self.tree, op, right) {
+                let token = self.token_after(self.tree[first].span.end);
+                return Err(self.unordered(op, after, token, [left, first, second]));
             }
-            left = binary(op, left, right);
+            let span = self.tree[left].span.through(self.tree[right].span);
+            left = self.add(span, ExprKind::Binary(op, left, right));
         }
     }
 
@@ -1211,10 +1255,10 @@ impl Parser<'_> {
         before: BinaryOp,
         op: BinaryOp,
         token: Token,
-        [a, b, c]: [&Expr; 3],
+        operands: [ExprId; 3],
     ) -> SyntaxError {
         let (first, second) = (spelled(before), spelled(op));
-        let written = [a, b, c].map(|operand| operand.span.text(self.source));
+        let written = operands.map(|operand| self.tree[operand].span.text(self.source));
         let short = written.iter().all(|text| !text.contains('\n'))
             && written.iter().map(|text| text.len()).sum::<usize>() <= 48;
         let [a, b, c] = if short { written } else { ["a", "b", "c"] };
@@ -1243,18 +1287,17 @@ impl Parser<'_> {
     /// `value is pattern`: one operand after `is`, which is the pattern.
     /// What would go on from it, another `is` or an operator binding
     /// tighter, is refused rather than read as a test of a `Bool`.
-    fn is(&mut self, value: Expr) -> Parsed<Expr> {
+    fn is(&mut self, value: ExprId) -> Parsed<ExprId> {
         self.bump();
         let written = self.operand()?;
         let next = self.tokens[self.at];
-        if let ExprKind::Arms(arms) = written.kind {
-            return Ok(Expr {
-                span: value.span.through(written.span),
-                kind: ExprKind::Match(Box::new(value), arms),
-            });
+        let start = self.tree[value].span;
+        if let ExprKind::Arms(arms) = self.tree[written].kind {
+            let span = start.through(self.tree[written].span);
+            return Ok(self.add(span, ExprKind::Match(value, arms)));
         }
-        let pattern = lines::pattern(written, self.source)?;
-        let span = value.span.through(pattern.span());
+        let pattern = lines::pattern(&mut self.tree, written, self.source)?;
+        let span = start.through(self.tree[pattern].span());
         if next.kind == Kind::KwIs {
             return Err(SyntaxError::new(
                 next.span(),
@@ -1267,22 +1310,21 @@ impl Parser<'_> {
                 "a test answers a `Bool`: to compare it, put it in parentheses, `(x is P) == y`",
             ));
         }
-        Ok(Expr {
-            span,
-            kind: ExprKind::Is(Box::new(value), Box::new(pattern)),
-        })
+        Ok(self.add(span, ExprKind::Is(value, pattern)))
     }
 
     /// `operand`: prefixes, a primary, and its postfixes.
-    fn operand(&mut self) -> Parsed<Expr> {
+    fn operand(&mut self) -> Parsed<ExprId> {
         match self.peek() {
             Kind::Minus => {
                 let token = self.bump();
-                Ok(negated(token, self.operand()?))
+                let value = self.operand()?;
+                Ok(self.negated(token, value))
             }
             Kind::Bang => {
                 let token = self.bump();
-                Ok(unary(UnaryOp::Not, token, self.operand()?))
+                let value = self.operand()?;
+                Ok(self.unary(UnaryOp::Not, token, value))
             }
             Kind::EqEq => self.equal(),
             _ => {
@@ -1293,42 +1335,34 @@ impl Parser<'_> {
     }
 
     /// `value`'s postfixes: calls, `?` and members.
-    fn postfix(&mut self, mut value: Expr) -> Parsed<Expr> {
-        {
-            {
-                loop {
-                    value = match self.peek() {
-                        Kind::CallParen => {
-                            let (arguments, end) = self.arguments()?;
-                            Expr {
-                                span: value.span.through(end),
-                                kind: ExprKind::Call(Box::new(value), arguments),
-                            }
-                        }
-                        Kind::Question => {
-                            let question = self.bump();
-                            Expr {
-                                span: value.span.through(question.span()),
-                                kind: ExprKind::Try(Box::new(value)),
-                            }
-                        }
-                        Kind::Dot => self.member(value)?,
-                        Kind::LParen => return Err(self.apart_call()),
-                        _ => return Ok(value),
-                    };
+    fn postfix(&mut self, mut value: ExprId) -> Parsed<ExprId> {
+        loop {
+            value = match self.peek() {
+                Kind::CallParen => {
+                    let (arguments, end) = self.arguments()?;
+                    let span = self.tree[value].span.through(end);
+                    self.add(span, ExprKind::Call(value, arguments))
                 }
-            }
+                Kind::Question => {
+                    let question = self.bump();
+                    let span = self.tree[value].span.through(question.span());
+                    self.add(span, ExprKind::Try(value))
+                }
+                Kind::Dot => self.member(value)?,
+                Kind::LParen => return Err(self.apart_call()),
+                _ => return Ok(value),
+            };
         }
     }
 
     /// `==name`, a pattern's: a value equal to the name.
-    fn equal(&mut self) -> Parsed<Expr> {
+    fn equal(&mut self) -> Parsed<ExprId> {
         let equals = self.bump();
         let name = self.expect(Kind::Ident, "a name to compare with")?;
-        Ok(Expr {
-            span: equals.span().through(name.span()),
-            kind: ExprKind::Equal(Name(name.span())),
-        })
+        Ok(self.add(
+            equals.span().through(name.span()),
+            ExprKind::Equal(Name(name.span())),
+        ))
     }
 
     /// A `(` apart from the operand before it, which would have called it.
@@ -1341,26 +1375,27 @@ impl Parser<'_> {
     }
 
     /// `.name`, or `.name(arguments)`, of `value`.
-    fn member(&mut self, value: Expr) -> Parsed<Expr> {
+    fn member(&mut self, value: ExprId) -> Parsed<ExprId> {
         self.bump();
         let member = self.any_name()?;
+        let start = self.tree[value].span;
         if self.peek() != Kind::CallParen {
-            return Ok(Expr {
-                span: value.span.through(member.span()),
-                kind: ExprKind::Member(Box::new(value), name(member)),
-            });
+            return Ok(self.add(
+                start.through(member.span()),
+                ExprKind::Member(value, name(member)),
+            ));
         }
         let (arguments, end) = self.arguments()?;
-        Ok(Expr {
-            span: value.span.through(end),
-            kind: ExprKind::Method(Box::new(value), name(member), arguments),
-        })
+        Ok(self.add(
+            start.through(end),
+            ExprKind::Method(value, name(member), arguments),
+        ))
     }
 
     /// A call's arguments, and where they end.
-    fn arguments(&mut self) -> Parsed<(Vec<Expr>, Span)> {
+    fn arguments(&mut self) -> Parsed<(Run<ExprId>, Span)> {
         self.bump();
-        let (arguments, _) = self.separated(
+        let (arguments, _) = self.exprs(
             false,
             |kind| matches!(kind, Kind::Bar | Kind::Dot) || begins_expr(kind),
             "an expression",
@@ -1379,7 +1414,7 @@ impl Parser<'_> {
     /// `|x| x.trim().len()`. It stops before an operator, which is refused
     /// with the method or the lambda to write. The parameter is named by
     /// the dot itself, which no name written can be.
-    fn section(&mut self) -> Parsed<Expr> {
+    fn section(&mut self) -> Parsed<ExprId> {
         let dot = self.tokens[self.at];
         if matches!(self.tokens[self.at + 1].kind, Kind::Number | Kind::Decimal) {
             return Err(SyntaxError::new(
@@ -1389,21 +1424,18 @@ impl Parser<'_> {
             ));
         }
         let parameter = Name(dot.span());
-        let receiver = Expr {
-            span: dot.span(),
-            kind: ExprKind::Name(parameter),
-        };
+        let receiver = self.add(dot.span(), ExprKind::Name(parameter));
         let member = self.member(receiver)?;
         let body = self.postfix(member)?;
         if infix(self.peek()).is_some() || self.peek() == Kind::KwIs {
             let operator = self.tokens[self.at];
-            let whole = self.binary_from(body.clone(), 0).ok();
-            return Err(self.operator_after_section(operator, &body, whole.as_ref()));
+            let whole = self.binary_from(body, 0).ok();
+            return Err(self.operator_after_section(operator, body, whole));
         }
-        Ok(Expr {
-            span: dot.span().through(body.span),
-            kind: ExprKind::Lambda(vec![crate::ast::Pattern::Bind(parameter)], Box::new(body)),
-        })
+        let bound = self.tree.add_pattern(Pattern::Bind(parameter));
+        let parameters = self.tree.run(&[bound]);
+        let span = dot.span().through(self.tree[body].span);
+        Ok(self.add(span, ExprKind::Lambda(parameters, body)))
     }
 
     /// Why a section meets an operator: it is a chain of members. The
@@ -1412,8 +1444,8 @@ impl Parser<'_> {
     fn operator_after_section(
         &self,
         operator: Token,
-        chain: &Expr,
-        whole: Option<&Expr>,
+        chain: ExprId,
+        whole: Option<ExprId>,
     ) -> SyntaxError {
         let spelled_at = operator.text(self.source);
         let error = SyntaxError::new(
@@ -1422,14 +1454,14 @@ impl Parser<'_> {
         );
         // What goes on past the chain may read the argument again, as a
         // second section would, or be too long to offer whole.
-        let Some(whole) = whole.filter(|whole| {
-            let written = whole.span.text(self.source);
+        let Some(whole) = whole.filter(|&whole| {
+            let written = self.tree[whole].span.text(self.source);
             !written.contains('\n') && written.len() <= 60
         }) else {
             return error
                 .help("write a lambda, `|x| x.…`, which reads its argument as often as it likes");
         };
-        let written = whole.span.text(self.source);
+        let written = self.tree[whole].span.text(self.source);
         // The lambda's parameter, a name the argument does not use.
         let used = |name: &&str| {
             written
@@ -1441,16 +1473,17 @@ impl Parser<'_> {
             .find(|name| !used(name))
             .unwrap_or("parameter");
         let lambda = format!("|{name}| {name}{written}");
-        let method = match &whole.kind {
-            ExprKind::Binary(op, left, right) if left.span == chain.span => {
-                method_of(*op, right.span.text(self.source))
+        let chain = self.tree[chain].span;
+        let method = match self.tree[whole].kind {
+            ExprKind::Binary(op, left, right) if self.tree[left].span == chain => {
+                method_of(op, self.tree[right].span.text(self.source))
             }
             _ => None,
         };
         match method {
             Some(call) => error.help(format!(
                 "write the method, `{}.{call}`, or the lambda, `{lambda}`",
-                chain.span.text(self.source)
+                chain.text(self.source)
             )),
             None => error.help(format!("write the lambda, `{lambda}`")),
         }
@@ -1458,45 +1491,35 @@ impl Parser<'_> {
 
     /// `|x, Some(y)| body`: its parameters are operands, being no `or`,
     /// each the pattern it spells.
-    fn lambda(&mut self) -> Parsed<Expr> {
+    fn lambda(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
-        let (parameters, _) = self.separated(true, begins_expr, "a pattern", Self::operand)?;
+        let (parameters, _) = self.exprs(true, begins_expr, "a pattern", Self::operand)?;
         self.expect(Kind::Bar, "`|`")?;
         let body = self.expr()?;
-        let patterns = parameters
-            .into_iter()
-            .map(|parameter| lines::pattern(parameter, self.source))
-            .collect::<Result<_, _>>()?;
-        Ok(Expr {
-            span: open.span().through(body.span),
-            kind: ExprKind::Lambda(patterns, Box::new(body)),
-        })
+        let patterns = lines::patterns(&mut self.tree, parameters, self.source)?;
+        let span = open.span().through(self.tree[body].span);
+        Ok(self.add(span, ExprKind::Lambda(patterns, body)))
     }
 
     /// `primary`.
-    fn primary(&mut self) -> Parsed<Expr> {
+    fn primary(&mut self) -> Parsed<ExprId> {
         match self.peek() {
             Kind::Number | Kind::Char => self.numeral(),
             Kind::Wild => {
                 let token = self.bump();
                 if self.eat(Kind::DotDot).is_none() {
-                    return Ok(atom(token, ExprKind::Wild));
+                    return Ok(self.atom(token, ExprKind::Wild));
                 }
                 let (end, span) = self.range_end()?;
-                Ok(Expr {
-                    span: token.span().through(span),
-                    kind: ExprKind::Range(None, end),
-                })
+                Ok(self.add(token.span().through(span), ExprKind::Range(None, end)))
             }
-            Kind::Decimal | Kind::TypeIdent | Kind::Ident | Kind::EffectIdent => {
+            Kind::Ident | Kind::TypeIdent | Kind::EffectIdent => {
                 let token = self.bump();
-                Ok(atom(
-                    token,
-                    match token.kind {
-                        Kind::Decimal => ExprKind::Number(numeral(token)),
-                        _ => ExprKind::Name(name(token)),
-                    },
-                ))
+                Ok(self.atom(token, ExprKind::Name(name(token))))
+            }
+            Kind::Decimal => {
+                let token = self.bump();
+                Ok(self.atom(token, ExprKind::Number(numeral(token))))
             }
             Kind::StrStart => self.string(),
             Kind::KwIf => Err(SyntaxError::new(
@@ -1516,39 +1539,37 @@ impl Parser<'_> {
 
     /// `if condition then yes else no`, its `else` as far as an expression
     /// goes, so it begins an expression and is no operand.
-    fn if_(&mut self) -> Parsed<Expr> {
+    fn if_(&mut self) -> Parsed<ExprId> {
         let keyword = self.bump();
         let condition = self.expr()?;
         self.if_after(keyword, condition)
     }
 
     /// The ternary after its condition.
-    fn if_after(&mut self, keyword: Token, condition: Expr) -> Parsed<Expr> {
+    fn if_after(&mut self, keyword: Token, condition: ExprId) -> Parsed<ExprId> {
         self.expect(Kind::KwThen, "`then`")?;
         let yes = self.expr()?;
         self.expect(Kind::KwElse, "`else`")?;
         let no = self.expr()?;
-        Ok(Expr {
-            span: keyword.span().through(no.span),
-            kind: ExprKind::If(Box::new(condition), Box::new(yes), Box::new(no)),
-        })
+        let span = keyword.span().through(self.tree[no].span);
+        Ok(self.add(span, ExprKind::If(condition, yes, no)))
     }
 
     /// A numeral, or a range from it.
-    fn numeral(&mut self) -> Parsed<Expr> {
+    fn numeral(&mut self) -> Parsed<ExprId> {
         let start = self.bump();
         if self.eat(Kind::DotDot).is_none() {
-            return Ok(atom(start, ExprKind::Number(numeral(start))));
+            return Ok(self.atom(start, ExprKind::Number(numeral(start))));
         }
         let (end, span) = self.range_end()?;
         let start = Bound {
             numeral: numeral(start),
             negative: false,
         };
-        Ok(Expr {
-            span: start.numeral.span.through(span),
-            kind: ExprKind::Range(Some(start), end),
-        })
+        Ok(self.add(
+            start.numeral.span.through(span),
+            ExprKind::Range(Some(start), end),
+        ))
     }
 
     /// `range-end`: a numeral, negated or not, or `_` for no end.
@@ -1582,14 +1603,18 @@ impl Parser<'_> {
 
     /// After `(` and one expression, the next token says which: `,` a
     /// tuple, `=` or a line's end a block, and `)` one value grouped.
-    fn parenthesized(&mut self) -> Parsed<Expr> {
+    fn parenthesized(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
         let first = self.statement()?;
         match self.peek() {
-            Kind::Comma => self.tuple(open, value_of(first, "a tuple's member")?),
+            Kind::Comma => {
+                let first = value_of(&self.tree, first, "a tuple's member")?;
+                self.tuple(open, first)
+            }
             // `->` too, for the arm to say it wants `then`.
             Kind::KwThen | Kind::KwIf | Kind::KwReturn | Kind::Arrow => {
-                self.arms(open, value_of(first, "an arm's pattern")?)
+                let first = value_of(&self.tree, first, "an arm's pattern")?;
+                self.arms(open, first)
             }
             Kind::Newline => self.lines_from(open, first),
             _ => {
@@ -1600,32 +1625,32 @@ impl Parser<'_> {
                 self.note("`then`");
                 self.note("a new line");
                 let close = self.expect(Kind::RParen, "`)`")?;
-                Ok(Expr {
-                    span: open.span().through(close.span()),
-                    ..first
-                })
+                // Grouped, it is written from its parentheses.
+                self.tree.expr_mut(first).span = open.span().through(close.span());
+                Ok(first)
             }
         }
     }
 
     /// Arms a line apiece, after the first one's pattern, for an `is`.
-    fn arms(&mut self, open: Token, first: Expr) -> Parsed<Expr> {
-        let mut arms = vec![self.arm(first)?];
+    fn arms(&mut self, open: Token, first: ExprId) -> Parsed<ExprId> {
+        let mark = self.stacks.arms.len();
+        let arm = self.arm(first)?;
+        self.stacks.arms.push(arm);
         while self.eat(Kind::Newline).is_some() {
             let pattern = self.expr()?;
-            arms.push(self.arm(pattern)?);
+            let arm = self.arm(pattern)?;
+            self.stacks.arms.push(arm);
         }
         self.note("a new line");
         let close = self.expect(Kind::RParen, "`)`")?;
-        Ok(Expr {
-            span: open.span().through(close.span()),
-            kind: ExprKind::Arms(arms),
-        })
+        let arms = finish(&mut self.tree, &mut self.stacks.arms, mark);
+        Ok(self.add(open.span().through(close.span()), ExprKind::Arms(arms)))
     }
 
     /// An arm after its pattern: its guard, if any, and its value after
     /// `then`, or how it leaves, as an `if`'s condition takes either.
-    fn arm(&mut self, written: Expr) -> Parsed<Arm> {
+    fn arm(&mut self, written: ExprId) -> Parsed<Arm> {
         let guard = match self.eat(Kind::KwIf) {
             Some(_) => Some(self.expr()?),
             None => None,
@@ -1646,7 +1671,7 @@ impl Parser<'_> {
                 self.expr()?
             }
         };
-        let pattern = lines::pattern(written, self.source)?;
+        let pattern = lines::pattern(&mut self.tree, written, self.source)?;
         Ok(Arm {
             pattern,
             guard,
@@ -1655,33 +1680,35 @@ impl Parser<'_> {
     }
 
     /// The rest of a tuple, after its first member.
-    fn tuple(&mut self, open: Token, first: Expr) -> Parsed<Expr> {
-        let mut members = vec![first];
+    fn tuple(&mut self, open: Token, first: ExprId) -> Parsed<ExprId> {
+        let mark = self.stacks.exprs.len();
+        self.stacks.exprs.push(first);
         while self.eat(Kind::Comma).is_some() {
             if !begins_expr(self.peek()) {
                 self.note("an expression");
                 break;
             }
-            members.push(self.expr()?);
+            let member = self.expr()?;
+            self.stacks.exprs.push(member);
         }
         self.note("`,`");
         let span = open
             .span()
             .through(self.expect(Kind::RParen, "`)`")?.span());
+        let members = finish(&mut self.tree, &mut self.stacks.exprs, mark);
         if members.len() == 1 {
             return Err(one_tuple(span));
         }
-        Ok(Expr {
-            span,
-            kind: ExprKind::Tuple(members),
-        })
+        Ok(self.add(span, ExprKind::Tuple(members)))
     }
 
     /// The rest of a block, after its first line.
-    fn lines_from(&mut self, open: Token, first: Statement) -> Parsed<Expr> {
-        let mut statements = vec![first];
+    fn lines_from(&mut self, open: Token, first: Statement) -> Parsed<ExprId> {
+        let mark = self.stacks.statements.len();
+        self.stacks.statements.push(first);
         while self.eat(Kind::Newline).is_some() {
-            statements.push(self.statement()?);
+            let statement = self.statement()?;
+            self.stacks.statements.push(statement);
         }
         // A clause's `->` and a signature's `:` stand in no block: this one
         // ran on into the next item, never closed.
@@ -1694,19 +1721,20 @@ impl Parser<'_> {
         }
         self.note("a new line");
         let close = self.expect(Kind::RParen, "`)`")?;
-        let body = lines::body(statements, self.source)?;
-        Ok(Expr {
-            span: open.span().through(close.span()),
-            kind: ExprKind::Block(Box::new(body)),
-        })
+        let body = lines::body(&mut self.tree, &self.stacks.statements[mark..], self.source)?;
+        self.stacks.statements.truncate(mark);
+        Ok(self.add(open.span().through(close.span()), ExprKind::Block(body)))
     }
 
-    fn string(&mut self) -> Parsed<Expr> {
+    fn string(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
-        let mut parts = Vec::new();
+        let mark = self.stacks.parts.len();
         loop {
             match self.peek() {
-                Kind::StrText => parts.push(StringPart::Text(self.bump().span())),
+                Kind::StrText => {
+                    let text = self.bump().span();
+                    self.stacks.parts.push(StringPart::Text(text));
+                }
                 Kind::SpliceStart => {
                     self.bump();
                     let value = self.expr()?;
@@ -1714,17 +1742,15 @@ impl Parser<'_> {
                         Some(_) => Some(self.width()?),
                         None => None,
                     };
-                    parts.push(StringPart::Splice(value, width));
+                    self.stacks.parts.push(StringPart::Splice(value, width));
                     self.expect(Kind::SpliceEnd, "`}`")?;
                 }
                 _ => break,
             }
         }
         let close = self.expect(Kind::StrEnd, "the string's closing quote")?;
-        Ok(Expr {
-            span: open.span().through(close.span()),
-            kind: ExprKind::String(parts),
-        })
+        let parts = finish(&mut self.tree, &mut self.stacks.parts, mark);
+        Ok(self.add(open.span().through(close.span()), ExprKind::String(parts)))
     }
 
     /// A splice's width after its `:`: an alignment, then a count.
@@ -1747,49 +1773,26 @@ impl Parser<'_> {
         })
     }
 
-    fn list(&mut self) -> Parsed<Expr> {
+    fn list(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
-        let (elements, trailing) =
-            self.separated(false, begins_expr, "an expression", Self::expr)?;
+        let (elements, trailing) = self.exprs(false, begins_expr, "an expression", Self::expr)?;
         let rest = match self.rest(elements.is_empty() || trailing)? {
             Some(rest) if self.eat(Kind::Comma).is_some() => Some(self.ending(rest)?),
             rest => rest,
         };
         let close = self.expect(Kind::RBracket, "`]`")?;
-        Ok(Expr {
-            span: open.span().through(close.span()),
-            kind: ExprKind::List(elements, rest.map(Box::new)),
-        })
+        Ok(self.add(
+            open.span().through(close.span()),
+            ExprKind::List(elements, rest),
+        ))
     }
 
-    fn record(&mut self) -> Parsed<Expr> {
+    fn record(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
-        let (fields, trailing) = self.separated(
-            false,
-            |kind| kind == Kind::Ident,
-            "a name",
-            |parser| {
-                let field = parser.bump();
-                // A path, `a.b`, names a field of a field, which only an
-                // update replaces.
-                let mut path = vec![name(field)];
-                while parser.eat(Kind::Dot).is_some() {
-                    path.push(name(parser.expect(Kind::Ident, "a field's name")?));
-                }
-                let value = match parser.eat(Kind::Colon) {
-                    Some(_) => parser.expr()?,
-                    None if path.len() == 1 => atom(field, ExprKind::Name(name(field))),
-                    None => {
-                        let last = path.last().expect("a path has a name").0;
-                        return Err(SyntaxError::new(
-                            field.span().through(last),
-                            "a field of a field is given its value: `{a.b: value, *base}`",
-                        ));
-                    }
-                };
-                Ok((path, value))
-            },
-        )?;
+        let mark = self.stacks.fields.len();
+        let (_, trailing) =
+            self.listed(false, |kind| kind == Kind::Ident, "a name", Self::field)?;
+        let fields = finish(&mut self.tree, &mut self.stacks.fields, mark);
         let base = self.rest(fields.is_empty() || trailing)?;
         if base.is_some() {
             self.eat(Kind::Comma);
@@ -1797,16 +1800,42 @@ impl Parser<'_> {
         let span = open
             .span()
             .through(self.expect(Kind::RBrace, "`}`")?.span());
-        let kind = match base {
-            Some(base) => ExprKind::Update(fields, Box::new(base)),
-            None => ExprKind::Record(fields),
+        let kind = base.map_or(ExprKind::Record(fields), |base| {
+            ExprKind::Update(fields, base)
+        });
+        Ok(self.add(span, kind))
+    }
+
+    /// A record's field, `name: value` or a name alone, its own value. A
+    /// path, `a.b`, names a field of a field, which only an update
+    /// replaces.
+    fn field(&mut self) -> Parsed<()> {
+        let field = self.bump();
+        let names = self.stacks.names.len();
+        self.stacks.names.push(name(field));
+        while self.eat(Kind::Dot).is_some() {
+            let next = name(self.expect(Kind::Ident, "a field's name")?);
+            self.stacks.names.push(next);
+        }
+        let path = finish(&mut self.tree, &mut self.stacks.names, names);
+        let value = match self.eat(Kind::Colon) {
+            Some(_) => self.expr()?,
+            None if path.len() == 1 => self.atom(field, ExprKind::Name(name(field))),
+            None => {
+                let last = self.tree.get(path, path.len() - 1).0;
+                return Err(SyntaxError::new(
+                    field.span().through(last),
+                    "a field of a field is given its value: `{a.b: value, *base}`",
+                ));
+            }
         };
-        Ok(Expr { span, kind })
+        self.stacks.fields.push(Field { path, value });
+        Ok(())
     }
 
     /// `rest`, where one may stand: `*rest`, or `*` alone, a pattern's
     /// rest it does not name.
-    fn rest(&mut self, may: bool) -> Parsed<Option<Expr>> {
+    fn rest(&mut self, may: bool) -> Parsed<Option<ExprId>> {
         if !may {
             return Ok(None);
         }
@@ -1817,23 +1846,103 @@ impl Parser<'_> {
         let rest = if begins_expr(self.peek()) {
             self.expr()?
         } else {
-            atom(star, ExprKind::Wild)
+            self.atom(star, ExprKind::Wild)
         };
         Ok(Some(rest))
     }
 
     /// A list's rest and the elements after its comma, if any: `*front, a,
     /// b` is a list ending in `a` and `b`.
-    fn ending(&mut self, front: Expr) -> Parsed<Expr> {
-        let (last, _) = self.separated(false, begins_expr, "an expression", Self::expr)?;
-        let Some(end) = last.last() else {
+    fn ending(&mut self, front: ExprId) -> Parsed<ExprId> {
+        let (last, _) = self.exprs(false, begins_expr, "an expression", Self::expr)?;
+        if last.is_empty() {
             return Ok(front);
-        };
-        Ok(Expr {
-            span: front.span.through(end.span),
-            kind: ExprKind::Ending(Box::new(front), last),
-        })
+        }
+        let end = self.tree.get(last, last.len() - 1);
+        let span = self.tree[front].span.through(self.tree[end].span);
+        Ok(self.add(span, ExprKind::Ending(front, last)))
     }
+
+    /// Hold an expression written at `span`.
+    fn add(&mut self, span: Span, kind: ExprKind) -> ExprId {
+        self.tree.add(Expr { span, kind })
+    }
+
+    /// Hold an expression `token` is alone.
+    fn atom(&mut self, token: Token, kind: ExprKind) -> ExprId {
+        self.add(token.span(), kind)
+    }
+
+    /// `-` and what it negates. A range whose first end it is held to,
+    /// `-3..5`, takes it as that end's sign.
+    fn negated(&mut self, token: Token, value: ExprId) -> ExprId {
+        let Expr { span, kind } = self.tree[value];
+        match kind {
+            ExprKind::Range(Some(start), end)
+                if !start.negative && start.numeral.span.start == token.span().end =>
+            {
+                self.add(
+                    token.span().through(span),
+                    ExprKind::Range(
+                        Some(Bound {
+                            negative: true,
+                            ..start
+                        }),
+                        end,
+                    ),
+                )
+            }
+            _ => self.unary(UnaryOp::Negate, token, value),
+        }
+    }
+
+    fn unary(&mut self, op: UnaryOp, token: Token, value: ExprId) -> ExprId {
+        let span = token.span().through(self.tree[value].span);
+        self.add(span, ExprKind::Unary(op, value))
+    }
+}
+
+/// What lists being read hold so far, each kind on a stack of its own: a
+/// list's members are pushed as they are read, above those of any list it
+/// is inside, and held in the tree as one run once it ends.
+#[derive(Default)]
+struct Stacks {
+    exprs: Vec<ExprId>,
+    arms: Vec<Arm>,
+    fields: Vec<Field>,
+    names: Vec<Name>,
+    parts: Vec<StringPart>,
+    statements: Vec<Statement>,
+}
+
+impl Stacks {
+    /// How many each holds, to go back to where a line was refused.
+    const fn marks(&self) -> [usize; 6] {
+        [
+            self.exprs.len(),
+            self.arms.len(),
+            self.fields.len(),
+            self.names.len(),
+            self.parts.len(),
+            self.statements.len(),
+        ]
+    }
+
+    fn truncate(&mut self, [exprs, arms, fields, names, parts, statements]: [usize; 6]) {
+        self.exprs.truncate(exprs);
+        self.arms.truncate(arms);
+        self.fields.truncate(fields);
+        self.names.truncate(names);
+        self.parts.truncate(parts);
+        self.statements.truncate(statements);
+    }
+}
+
+/// Hold what `stack` holds above `mark` as one run, and take it off.
+fn finish<T: Held>(tree: &mut Tree, stack: &mut Vec<T>, mark: usize) -> Run<T> {
+    let run = tree.run(&stack[mark..]);
+    stack.truncate(mark);
+    run
 }
 
 /// A type operand: parenthesized types, which are a function type's
@@ -1849,10 +1958,12 @@ enum Operand {
 
 /// The value `line` is, where `what` must be one: a binding and a leaving
 /// line stand only as a block's lines.
-fn value_of(line: Statement, what: &str) -> Parsed<Expr> {
+fn value_of(tree: &Tree, line: Statement, what: &str) -> Parsed<ExprId> {
     let (span, kind) = match line {
         Statement::Value(value) => return Ok(value),
-        Statement::Binding(pattern, value) => (pattern.span.through(value.span), "a binding"),
+        Statement::Binding(pattern, value) => {
+            (tree[pattern].span.through(tree[value].span), "a binding")
+        }
         Statement::Else(span, ..) | Statement::If(span, ..) => (span, "a leaving line"),
     };
     Err(
@@ -1892,68 +2003,40 @@ fn numeral(token: Token) -> Numeral {
     }
 }
 
-fn atom(token: Token, kind: ExprKind) -> Expr {
-    Expr {
-        span: token.span(),
-        kind,
-    }
-}
-
-/// `-` and what it negates. A range whose first end it is held to,
-/// `-3..5`, takes it as that end's sign.
-fn negated(token: Token, value: Expr) -> Expr {
-    match value.kind {
-        ExprKind::Range(Some(start), end)
-            if !start.negative && start.numeral.span.start == token.span().end =>
-        {
-            Expr {
-                span: token.span().through(value.span),
-                kind: ExprKind::Range(
-                    Some(Bound {
-                        negative: true,
-                        ..start
-                    }),
-                    end,
-                ),
-            }
-        }
-        _ => unary(UnaryOp::Negate, token, value),
-    }
-}
-
-fn unary(op: UnaryOp, token: Token, value: Expr) -> Expr {
-    Expr {
-        span: token.span().through(value.span),
-        kind: ExprKind::Unary(op, Box::new(value)),
-    }
-}
-
 /// The operator written last in `expression` without parentheses, on its
 /// right edge, that has no order with `op`, as the operator it is and its
 /// two sides: what `op` written after `expression` stands beside. A
 /// comparison orders what is on either side of it.
-fn nearest_unordered(expression: &Expr, op: BinaryOp) -> Option<(BinaryOp, &Expr, &Expr)> {
-    let ExprKind::Binary(before, left, right) = &expression.kind else {
+fn nearest_unordered(
+    tree: &Tree,
+    expression: ExprId,
+    op: BinaryOp,
+) -> Option<(BinaryOp, ExprId, ExprId)> {
+    let ExprKind::Binary(before, left, right) = tree[expression].kind else {
         return None;
     };
     // Parenthesized, it begins before its left side does.
-    if !combines_values(*before) || expression.span.start != left.span.start {
+    if !combines_values(before) || tree[expression].span.start != tree[left].span.start {
         return None;
     }
-    nearest_unordered(right, op)
-        .or_else(|| unordered(*before, op).then_some((*before, &**left, &**right)))
+    nearest_unordered(tree, right, op)
+        .or_else(|| unordered(before, op).then_some((before, left, right)))
 }
 
 /// The shift `expression` is, without parentheses, where it has no order
 /// with `op` written before it, as the operator it is and its two sides. A
 /// shift binds tighter than `&`, `|` and `^`, so one on their right is
 /// taken in with its operands; one a comparison takes in is ordered by it.
-fn leading_unordered(op: BinaryOp, expression: &Expr) -> Option<(BinaryOp, &Expr, &Expr)> {
-    let ExprKind::Binary(after, left, right) = &expression.kind else {
+fn leading_unordered(
+    tree: &Tree,
+    op: BinaryOp,
+    expression: ExprId,
+) -> Option<(BinaryOp, ExprId, ExprId)> {
+    let ExprKind::Binary(after, left, right) = tree[expression].kind else {
         return None;
     };
-    (expression.span.start == left.span.start && unordered(op, *after))
-        .then_some((*after, &**left, &**right))
+    (tree[expression].span.start == tree[left].span.start && unordered(op, after))
+        .then_some((after, left, right))
 }
 
 /// Whether an operator works its operands into a value of their kind:
@@ -2032,13 +2115,6 @@ fn method_of(op: BinaryOp, right: &str) -> Option<String> {
         BinaryOp::Greater => ordered("gt"),
         BinaryOp::GreaterEqual => ordered("ge"),
         BinaryOp::And | BinaryOp::Or => None,
-    }
-}
-
-fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
-    Expr {
-        span: left.span.through(right.span),
-        kind: ExprKind::Binary(op, Box::new(left), Box::new(right)),
     }
 }
 

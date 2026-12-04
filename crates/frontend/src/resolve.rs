@@ -180,12 +180,13 @@ fn resolve_module(
     let mut items = Vec::new();
     let mut expectations = Vec::new();
     let mut examples = Vec::new();
+    let tree = &module.syntax.tree;
     for item in &module.syntax.items {
         match item {
             s::Item::Data(data) => items.push(h::Item::Data(resolve_data(
                 module.id,
                 data,
-                source,
+                (source, tree),
                 (scope, values),
                 symbols,
                 sites,
@@ -202,7 +203,7 @@ fn resolve_module(
                     module.id,
                     clause,
                     name,
-                    source,
+                    (source, tree),
                     (scope, values),
                     None,
                     (symbols, sites),
@@ -237,7 +238,7 @@ fn resolve_module(
                     module.id,
                     clause,
                     name,
-                    source,
+                    (source, tree),
                     (scope, values),
                     (None, None),
                     (symbols, sites),
@@ -842,7 +843,7 @@ fn expand(
 fn resolve_data(
     module: ModuleId,
     data: &s::DataDecl,
-    source: &str,
+    (source, tree): (&str, &s::Tree),
     (scope, values): (&Interface, &Values),
     symbols: &mut Symbols,
     sites: &mut h::Sites,
@@ -902,7 +903,7 @@ fn resolve_data(
                     module,
                     clause,
                     name,
-                    source,
+                    (source, tree),
                     (scope, values),
                     Some(binding),
                     (symbols, sites),
@@ -1144,21 +1145,21 @@ fn resolve_clauses(
     module: ModuleId,
     clause: &s::Clause,
     name: Symbol,
-    source: &str,
+    (source, tree): (&str, &s::Tree),
     (scope, values): (&Interface, &Values),
     methods: Option<&TypeBinding>,
     (symbols, sites): (&mut Symbols, &mut h::Sites),
 ) -> Result<Vec<h::Clause>, Refusal> {
     let mut named = Vec::new();
-    for pattern in &clause.patterns {
-        standing_in(pattern, source, scope, symbols, &mut named);
+    for &pattern in &tree[clause.patterns] {
+        standing_in((source, tree), pattern, scope, symbols, &mut named);
     }
     let Some(&(spelling, bound, span)) = named.first() else {
         let resolved = resolve_clause(
             module,
             clause,
             name,
-            source,
+            (source, tree),
             (scope, values),
             (methods, None),
             (symbols, sites),
@@ -1205,7 +1206,7 @@ fn resolve_clauses(
                 module,
                 clause,
                 name,
-                source,
+                (source, tree),
                 (scope, values),
                 (methods, Some((spelling, constructor))),
                 (&mut *symbols, &mut *sites),
@@ -1231,130 +1232,52 @@ fn standing_sum(scope: &Interface, spelling: Symbol) -> Option<&TypeBinding> {
 /// Every place in `pattern` a sum's name stands for its constructors, at
 /// any depth, with how many fields it binds there.
 fn standing_in(
-    pattern: &s::Pattern,
-    source: &str,
+    (source, tree): (&str, &s::Tree),
+    pattern: s::PatternId,
     scope: &Interface,
     symbols: &Symbols,
     found: &mut Vec<(Symbol, usize, s::Span)>,
 ) {
-    match pattern {
-        s::Pattern::Constructor {
-            span,
-            qualifier,
-            name,
-            fields,
-        } => {
-            if qualifier.is_none()
-                && !fields.is_empty()
-                && let Some(spelling) = symbols.find(name.text(source))
-                && standing_sum(scope, spelling).is_some()
-            {
-                found.push((spelling, fields.len(), *span));
-            }
-            for field in fields {
-                standing_in(field, source, scope, symbols, found);
-            }
-        }
-        s::Pattern::Tuple { members, .. } => {
-            for member in members {
-                standing_in(member, source, scope, symbols, found);
-            }
-        }
-        s::Pattern::Or { alternatives, .. } => {
-            for alternative in alternatives {
-                standing_in(alternative, source, scope, symbols, found);
-            }
-        }
-        s::Pattern::List { elements, rest, .. } => {
-            for element in elements.iter().chain(rest.as_deref()) {
-                standing_in(element, source, scope, symbols, found);
-            }
-        }
-        s::Pattern::Ending { front, last, .. } => {
-            for element in std::iter::once(&**front).chain(last) {
-                standing_in(element, source, scope, symbols, found);
-            }
-        }
-        s::Pattern::Record { fields, .. } => {
-            for (_, field) in fields {
-                standing_in(field, source, scope, symbols, found);
-            }
-        }
-        s::Pattern::As { pattern, .. } => standing_in(pattern, source, scope, symbols, found),
-        s::Pattern::Wild(_)
-        | s::Pattern::Equal { .. }
-        | s::Pattern::Bind(_)
-        | s::Pattern::Number { .. }
-        | s::Pattern::Range { .. }
-        | s::Pattern::String { .. } => {}
+    if let s::Pattern::Constructor {
+        span,
+        qualifier: None,
+        name,
+        fields,
+    } = tree[pattern]
+        && !fields.is_empty()
+        && let Some(spelling) = symbols.find(name.text(source))
+        && standing_sum(scope, spelling).is_some()
+    {
+        found.push((spelling, fields.len(), span));
     }
+    tree.for_each_subpattern(pattern, |part| {
+        standing_in((source, tree), part, scope, symbols, found);
+    });
 }
 
 /// The names `pattern` binds, as written.
-fn names_bound<'s>(pattern: &s::Pattern, source: &'s str) -> std::collections::BTreeSet<&'s str> {
+fn names_bound<'s>(
+    (source, tree): (&'s str, &s::Tree),
+    pattern: s::PatternId,
+) -> std::collections::BTreeSet<&'s str> {
     let mut names = std::collections::BTreeSet::new();
     let mut waiting = vec![pattern];
     while let Some(pattern) = waiting.pop() {
-        match pattern {
-            s::Pattern::Bind(name) => {
-                names.insert(name.text(source));
-            }
-            s::Pattern::As { name, pattern, .. } => {
-                names.insert(name.text(source));
-                waiting.push(pattern);
-            }
-            s::Pattern::Constructor { fields: parts, .. }
-            | s::Pattern::Tuple { members: parts, .. }
-            | s::Pattern::Or {
-                alternatives: parts,
-                ..
-            } => waiting.extend(parts),
-            s::Pattern::List { elements, rest, .. } => {
-                waiting.extend(elements.iter().chain(rest.as_deref()));
-            }
-            s::Pattern::Ending { front, last, .. } => {
-                waiting.push(front);
-                waiting.extend(last);
-            }
-            s::Pattern::Record { fields, .. } => {
-                waiting.extend(fields.iter().map(|(_, field)| field));
-            }
-            s::Pattern::Wild(_)
-            | s::Pattern::Equal { .. }
-            | s::Pattern::Number { .. }
-            | s::Pattern::Range { .. }
-            | s::Pattern::String { .. } => {}
+        if let s::Pattern::Bind(name) | s::Pattern::As { name, .. } = tree[pattern] {
+            names.insert(name.text(source));
         }
+        tree.for_each_subpattern(pattern, |part| waiting.push(part));
     }
     names
 }
 
 /// Where `pattern` names a whole value it also takes apart, if anywhere.
-fn named_whole(pattern: &s::Pattern) -> Option<s::Span> {
-    match pattern {
-        s::Pattern::As { span, .. } => Some(*span),
-        s::Pattern::Constructor { fields: parts, .. }
-        | s::Pattern::Tuple { members: parts, .. }
-        | s::Pattern::Or {
-            alternatives: parts,
-            ..
-        } => parts.iter().find_map(named_whole),
-        s::Pattern::List { elements, rest, .. } => {
-            elements.iter().chain(rest.as_deref()).find_map(named_whole)
-        }
-        s::Pattern::Ending { front, last, .. } => {
-            std::iter::once(&**front).chain(last).find_map(named_whole)
-        }
-        s::Pattern::Record { fields, .. } => {
-            fields.iter().find_map(|(_, field)| named_whole(field))
-        }
-        s::Pattern::Wild(_)
-        | s::Pattern::Equal { .. }
-        | s::Pattern::Bind(_)
-        | s::Pattern::Number { .. }
-        | s::Pattern::Range { .. }
-        | s::Pattern::String { .. } => None,
+fn named_whole(tree: &s::Tree, pattern: s::PatternId) -> Option<s::Span> {
+    if let s::Pattern::As { span, .. } = tree[pattern] {
+        return Some(span);
     }
+    tree.try_for_each_subpattern(pattern, |part| named_whole(tree, part).map_or(Ok(()), Err))
+        .err()
 }
 
 /// One clause, where `standing` is the sum's name its head takes apart and
@@ -1363,7 +1286,7 @@ fn resolve_clause(
     module: ModuleId,
     clause: &s::Clause,
     name: Symbol,
-    source: &str,
+    (source, tree): (&str, &s::Tree),
     (scope, values): (&Interface, &Values),
     (methods, standing): (Option<&TypeBinding>, Option<(Symbol, Symbol)>),
     (symbols, sites): (&mut Symbols, &mut h::Sites),
@@ -1371,6 +1294,7 @@ fn resolve_clause(
     let mut resolver = ClauseResolver {
         module,
         source,
+        tree,
         scope,
         values,
         methods,
@@ -1393,26 +1317,23 @@ fn resolve_clause(
         rebound: Vec::new(),
         read: HashSet::default(),
     };
-    let patterns = clause
-        .patterns
+    let patterns = tree[clause.patterns]
         .iter()
-        .map(|pattern| resolver.pattern(pattern))
+        .map(|&pattern| resolver.pattern(pattern))
         .collect::<Result<_, _>>()?;
     let compared = resolver.compared.take().unwrap_or_default();
     // What the guard's tests bind is seen by the body.
     let written = clause
         .guard
-        .as_ref()
         .map(|guard| resolver.condition(guard))
         .transpose()?;
     let guard = matched_alike(compared, written, resolver.sites);
-    let body = resolver.body(&clause.body)?;
+    let body = resolver.body(clause.body)?;
     resolver.all_read()?;
-    let effects = clause
-        .patterns
+    let effects = tree[clause.patterns]
         .iter()
         .enumerate()
-        .filter_map(|(at, pattern)| match pattern {
+        .filter_map(|(at, &pattern)| match tree[pattern] {
             s::Pattern::Bind(bound) if bound.text(source).ends_with('!') => {
                 let name = resolver.symbols.intern(bound.text(source));
                 resolver
@@ -1428,7 +1349,10 @@ fn resolve_clause(
         span: clause.span,
         name,
         patterns,
-        pattern_spans: clause.patterns.iter().map(s::Pattern::span).collect(),
+        pattern_spans: tree[clause.patterns]
+            .iter()
+            .map(|&pattern| tree[pattern].span())
+            .collect(),
         guard,
         body,
         locals: resolver.next_local,
@@ -1481,6 +1405,8 @@ type Compared = (h::Expr, h::LocalId, s::Span);
 struct ClauseResolver<'a> {
     module: ModuleId,
     source: &'a str,
+    /// The expressions and patterns of the module the clause is in.
+    tree: &'a s::Tree,
     scope: &'a Interface,
     values: &'a Values,
     methods: Option<&'a TypeBinding>,
@@ -1549,7 +1475,7 @@ impl ClauseResolver<'_> {
     /// A condition whose tests bind into the current scope: those of a
     /// test, along a chain of `&` those of each part, and of an `|` the
     /// names both sides bind. Anything else binds for nothing outside it.
-    fn condition(&mut self, expression: &s::Expr) -> Result<h::Expr, Refusal> {
+    fn condition(&mut self, expression: s::ExprId) -> Result<h::Expr, Refusal> {
         self.conditional += 1;
         let asked = self.asked(expression);
         self.conditional -= 1;
@@ -1557,11 +1483,13 @@ impl ClauseResolver<'_> {
     }
 
     /// [`Self::condition`], within it.
-    fn asked(&mut self, expression: &s::Expr) -> Result<h::Expr, Refusal> {
-        let kind = match &expression.kind {
+    fn asked(&mut self, id: s::ExprId) -> Result<h::Expr, Refusal> {
+        let tree = self.tree;
+        let expression = &tree[id];
+        let kind = match expression.kind {
             // A test, each `==name` in its pattern asked after it matches.
             s::ExprKind::Is(tested, pattern) => {
-                self.part_compared(pattern, tested.span.text(self.source))?;
+                self.part_compared(pattern, tree[tested].span.text(self.source))?;
                 let value = self.expr(tested)?;
                 let outer = std::mem::replace(&mut self.matching, true);
                 let comparing = self.compared.replace(Vec::new());
@@ -1587,32 +1515,28 @@ impl ClauseResolver<'_> {
                 let (left, right) = self.either(left, right)?;
                 h::ExprKind::Binary(s::BinaryOp::Or, Box::new(left), Box::new(right))
             }
-            _ => return self.expr(expression),
+            _ => return self.expr(id),
         };
         Ok(self.sites.expr(expression.span, kind))
     }
 
     /// One arm: what its pattern binds, as a test's does, seen by its guard
     /// and its body, and nowhere after the arm.
-    fn arm(&mut self, arm: &s::Arm) -> Result<h::Arm, Refusal> {
-        self.part_compared(&arm.pattern, "value")?;
+    fn arm(&mut self, arm: s::Arm) -> Result<h::Arm, Refusal> {
+        self.part_compared(arm.pattern, "value")?;
         let before = self.locals.clone();
         let outer = std::mem::replace(&mut self.matching, true);
         let comparing = self.compared.replace(Vec::new());
         self.shadowing = Some(HashSet::default());
-        let pattern = self.pattern(&arm.pattern);
+        let pattern = self.pattern(arm.pattern);
         self.shadowing = None;
         self.matching = outer;
         let compared = std::mem::replace(&mut self.compared, comparing).unwrap_or_default();
         let resolved = pattern.and_then(|pattern| {
-            let written = arm
-                .guard
-                .as_ref()
-                .map(|guard| self.condition(guard))
-                .transpose()?;
+            let written = arm.guard.map(|guard| self.condition(guard)).transpose()?;
             let guard = matched_alike(compared, written, self.sites);
             self.nested += 1;
-            let body = self.expr(&arm.body);
+            let body = self.expr(arm.body);
             self.nested -= 1;
             let body = body?;
             Ok(h::Arm {
@@ -1628,14 +1552,14 @@ impl ClauseResolver<'_> {
 
     /// Refuse `==name` as a test's or an arm's whole pattern: it compares a
     /// part, and the whole value is compared with `==` between values.
-    fn part_compared(&self, pattern: &s::Pattern, value: &str) -> Result<(), Refusal> {
-        let s::Pattern::Equal { span, name } = pattern else {
+    fn part_compared(&self, pattern: s::PatternId, value: &str) -> Result<(), Refusal> {
+        let s::Pattern::Equal { span, name } = self.tree[pattern] else {
             return Ok(());
         };
         let shown = name.text(self.source);
         Err(error(
             self.module,
-            *span,
+            span,
             format!("`=={shown}` compares a part of a pattern, not the whole value"),
         )
         .help(format!(
@@ -1724,9 +1648,9 @@ impl ClauseResolver<'_> {
     /// A call's parts in order, a method's receiver first. What a test in
     /// one binds is seen by none of the others, and a use there of a name
     /// it hid is told that a call's arguments are no `&`.
-    fn parts<'e>(
+    fn parts(
         &mut self,
-        parts: impl IntoIterator<Item = &'e s::Expr>,
+        parts: impl IntoIterator<Item = s::ExprId>,
     ) -> Result<Vec<h::Expr>, Refusal> {
         let outer = self.handed.len();
         let mut resolved = Vec::new();
@@ -1749,7 +1673,7 @@ impl ClauseResolver<'_> {
     /// The two sides of an `|`, the right binding as the same locals the
     /// names the left bound. A name both bind is seen past the `|`, where
     /// one side or the other held; one only a side binds is hidden.
-    fn either(&mut self, left: &s::Expr, right: &s::Expr) -> Result<(h::Expr, h::Expr), Refusal> {
+    fn either(&mut self, left: s::ExprId, right: s::ExprId) -> Result<(h::Expr, h::Expr), Refusal> {
         let before = self.locals.clone();
         let left = self.condition(left)?;
         let after_left = std::mem::replace(&mut self.locals, before.clone());
@@ -1780,13 +1704,14 @@ impl ClauseResolver<'_> {
     /// A body's bindings in order, then its answer: each binding's value
     /// reads the names as they were, and what follows reads the ones it
     /// binds, a name it rebinds shadowing the one before to the body's end.
-    fn body(&mut self, body: &s::Body) -> Result<h::Body, Refusal> {
+    fn body(&mut self, body: s::Body) -> Result<h::Body, Refusal> {
+        let tree = self.tree;
         let mut bindings = Vec::with_capacity(body.bindings.len());
-        for binding in &body.bindings {
-            let value = self.expr(&binding.value)?;
+        for binding in &tree[body.bindings] {
+            let value = self.expr(binding.value)?;
             self.shadowing = Some(HashSet::default());
             self.binding = true;
-            let pattern = self.total_pattern(&binding.pattern);
+            let pattern = self.total_pattern(binding.pattern);
             self.binding = false;
             self.shadowing = None;
             bindings.push(h::Binding {
@@ -1794,7 +1719,7 @@ impl ClauseResolver<'_> {
                 value,
             });
         }
-        let result = self.expr(&body.result)?;
+        let result = self.expr(body.result)?;
         Ok(h::Body { bindings, result })
     }
 
@@ -1803,7 +1728,7 @@ impl ClauseResolver<'_> {
     fn alternatives(
         &mut self,
         span: s::Span,
-        alternatives: &[s::Pattern],
+        alternatives: &[s::PatternId],
     ) -> Result<h::Pattern, Refusal> {
         let before = self.locals.clone();
         let newly = |locals: &HashMap<Symbol, h::LocalId>| -> HashMap<Symbol, h::LocalId> {
@@ -1816,11 +1741,11 @@ impl ClauseResolver<'_> {
         // A name bound twice, or `==name`, asks an equality of the whole
         // clause, which an alternative not holding it could not answer.
         let choosing = std::mem::replace(&mut self.choosing, true);
-        let first = self.pattern(&alternatives[0])?;
+        let first = self.pattern(alternatives[0])?;
         let bound = newly(&self.locals);
         let outer = self.alternative.replace(bound.clone());
         let mut resolved = vec![first];
-        for alternative in &alternatives[1..] {
+        for &alternative in &alternatives[1..] {
             let after_first = std::mem::replace(&mut self.locals, before.clone());
             let pattern = self.pattern(alternative)?;
             let these = newly(&self.locals);
@@ -1851,37 +1776,40 @@ impl ClauseResolver<'_> {
     /// than `|`. The refusal points there, and shows the brackets.
     fn unbracketed(
         &self,
-        alternatives: &[s::Pattern],
+        alternatives: &[s::PatternId],
         name: &str,
         message: &str,
     ) -> Option<Refusal> {
-        let (at, span, inner) = alternatives
-            .iter()
-            .enumerate()
-            .find_map(|(at, alternative)| match alternative {
-                s::Pattern::As {
-                    span,
-                    name: bound,
-                    pattern,
-                } if bound.text(self.source) == name => Some((at, *span, &**pattern)),
-                _ => None,
-            })?;
-        let inside = names_bound(inner, self.source);
+        let tree = self.tree;
+        let (at, span, inner) =
+            alternatives
+                .iter()
+                .enumerate()
+                .find_map(|(at, &alternative)| match tree[alternative] {
+                    s::Pattern::As {
+                        span,
+                        name: bound,
+                        pattern,
+                    } if bound.text(self.source) == name => Some((at, span, pattern)),
+                    _ => None,
+                })?;
+        let written = (self.source, tree);
+        let inside = names_bound(written, inner);
         let others = alternatives
             .iter()
             .enumerate()
             .filter(|&(other, _)| other != at);
         if others
             .clone()
-            .any(|(_, other)| names_bound(other, self.source) != inside)
+            .any(|(_, &other)| names_bound(written, other) != inside)
         {
             return None;
         }
-        let shown = |pattern: &s::Pattern| pattern.span().text(self.source).to_owned();
+        let shown = |pattern: s::PatternId| tree[pattern].span().text(self.source).to_owned();
         let bracketed: Vec<String> = alternatives
             .iter()
             .enumerate()
-            .map(|(other, pattern)| {
+            .map(|(other, &pattern)| {
                 if other == at {
                     shown(inner)
                 } else {
@@ -1901,8 +1829,8 @@ impl ClauseResolver<'_> {
 
     /// A pattern that must match whatever it is handed, a binding's or a
     /// lambda's, which no `|` may choose within.
-    fn total_pattern(&mut self, pattern: &s::Pattern) -> Result<h::Pattern, Refusal> {
-        if let Some(span) = named_whole(pattern) {
+    fn total_pattern(&mut self, pattern: s::PatternId) -> Result<h::Pattern, Refusal> {
+        if let Some(span) = named_whole(self.tree, pattern) {
             return Err(error(
                 self.module,
                 span,
@@ -1914,7 +1842,7 @@ impl ClauseResolver<'_> {
         if resolved.has_alternatives() {
             return Err(error(
                 self.module,
-                pattern.span(),
+                self.tree[pattern].span(),
                 "a binding's pattern cannot choose: an `|` stands among a clause's parameters or in a test",
             )
             .help("test the value: `value is (A(x) | B(x)) else return …`"));
@@ -1922,7 +1850,18 @@ impl ClauseResolver<'_> {
         Ok(resolved)
     }
 
-    fn pattern(&mut self, pattern: &s::Pattern) -> Result<h::Pattern, Refusal> {
+    fn pattern(&mut self, pattern: s::PatternId) -> Result<h::Pattern, Refusal> {
+        let tree = self.tree;
+        self.pattern_written(&tree[pattern])
+    }
+
+    /// [`Self::pattern`], of the pattern itself.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each pattern, saying what it binds and matches"
+    )]
+    fn pattern_written(&mut self, pattern: &s::Pattern) -> Result<h::Pattern, Refusal> {
+        let tree = self.tree;
         match pattern {
             s::Pattern::Wild(_) => Ok(h::Pattern::Wild),
             s::Pattern::Bind(name) => {
@@ -2014,9 +1953,9 @@ impl ClauseResolver<'_> {
                 fields,
             } => {
                 let spelling = self.symbols.intern(name.text(self.source));
-                let fields = fields
+                let fields = tree[*fields]
                     .iter()
-                    .map(|field| self.pattern(field))
+                    .map(|&field| self.pattern(field))
                     .collect::<Result<_, _>>()?;
                 if let Some(qualifier) = qualifier {
                     let constructor = self.qualified(*qualifier, *name)?;
@@ -2077,22 +2016,22 @@ impl ClauseResolver<'_> {
                 Ok(h::Pattern::Range(bound(start), bound(end)))
             }
             s::Pattern::List { elements, rest, .. } => Ok(h::Pattern::List(
-                elements
+                tree[*elements]
                     .iter()
-                    .map(|element| self.pattern(element))
+                    .map(|&element| self.pattern(element))
                     .collect::<Result<_, _>>()?,
-                rest.as_deref()
-                    .map(|rest| self.pattern(rest).map(Box::new))
+                rest.map(|rest| self.pattern(rest).map(Box::new))
                     .transpose()?,
             )),
             s::Pattern::Ending { front, last, .. } => Ok(h::Pattern::Ending(
-                Box::new(self.pattern(front)?),
-                last.iter()
-                    .map(|element| self.pattern(element))
+                Box::new(self.pattern(*front)?),
+                tree[*last]
+                    .iter()
+                    .map(|&element| self.pattern(element))
                     .collect::<Result<_, _>>()?,
             )),
             s::Pattern::String { parts, .. } => Ok(h::Pattern::String(
-                parts
+                tree[*parts]
                     .iter()
                     .flat_map(|span| {
                         literal::decode_text(span.text(self.source))
@@ -2103,28 +2042,30 @@ impl ClauseResolver<'_> {
                     .collect(),
             )),
             s::Pattern::Tuple { members, .. } => Ok(h::Pattern::Tuple(
-                members
+                tree[*members]
                     .iter()
-                    .map(|member| self.pattern(member))
+                    .map(|&member| self.pattern(member))
                     .collect::<Result<_, _>>()?,
             )),
             s::Pattern::Record { fields, open, .. } => {
-                let mut resolved = fields
+                let mut resolved = tree[*fields]
                     .iter()
-                    .map(|(name, pattern)| {
+                    .map(|field| {
                         Ok((
-                            self.symbols.intern(name.text(self.source)),
-                            self.pattern(pattern)?,
+                            self.symbols.intern(field.name.text(self.source)),
+                            self.pattern(field.pattern)?,
                         ))
                     })
                     .collect::<Result<Vec<_>, Refusal>>()?;
-                if let Some(written) = twice(fields.iter().map(|(name, _)| *name), self.source) {
+                if let Some(written) =
+                    twice(tree[*fields].iter().map(|field| field.name), self.source)
+                {
                     return Err(repeated(self.module, written.0, written.text(self.source)));
                 }
                 resolved.sort_by_key(|(name, _)| *name);
                 Ok(h::Pattern::Record(resolved, *open))
             }
-            s::Pattern::Or { span, alternatives } => self.alternatives(*span, alternatives),
+            s::Pattern::Or { span, alternatives } => self.alternatives(*span, &tree[*alternatives]),
             s::Pattern::Equal { span, name } => {
                 let shown = span.text(self.source);
                 if self.choosing {
@@ -2159,11 +2100,10 @@ impl ClauseResolver<'_> {
                     )
                     .help(format!("to ask two of its parts equal, write `{written}` again in place of `{shown}`")));
                 }
-                let value = s::Expr {
+                let value = self.written(&s::Expr {
                     span: name.0,
                     kind: s::ExprKind::Name(*name),
-                };
-                let value = self.expr(&value)?;
+                })?;
                 let local = h::LocalId(self.next_local);
                 self.next_local = self
                     .next_local
@@ -2175,44 +2115,65 @@ impl ClauseResolver<'_> {
                 Ok(h::Pattern::Bind(local))
             }
             s::Pattern::As { name, pattern, .. } => {
-                let h::Pattern::Bind(local) = self.pattern(&s::Pattern::Bind(*name))? else {
+                let h::Pattern::Bind(local) = self.pattern_written(&s::Pattern::Bind(*name))?
+                else {
                     unreachable!("a name binds a local")
                 };
-                Ok(h::Pattern::As(local, Box::new(self.pattern(pattern)?)))
+                Ok(h::Pattern::As(local, Box::new(self.pattern(*pattern)?)))
             }
         }
     }
 
-    fn expr(&mut self, expression: &s::Expr) -> Result<h::Expr, Refusal> {
-        let kind = match &expression.kind {
-            s::ExprKind::Name(name) => self.name(*name)?,
+    fn expr(&mut self, expression: s::ExprId) -> Result<h::Expr, Refusal> {
+        let tree = self.tree;
+        // Alone, a test binds for nothing after it.
+        if let s::ExprKind::Is(..) = tree[expression].kind {
+            let before = self.locals.clone();
+            let tested = self.condition(expression);
+            self.hide(&before);
+            self.locals = before;
+            return tested;
+        }
+        self.written(&tree[expression])
+    }
+
+    /// [`Self::expr`], of the expression itself.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each expression, saying what it reads and binds"
+    )]
+    fn written(&mut self, expression: &s::Expr) -> Result<h::Expr, Refusal> {
+        let tree = self.tree;
+        let kind = match expression.kind {
+            s::ExprKind::Name(name) => self.name(name)?,
             s::ExprKind::Number(numeral) if numeral.kind == s::NumeralKind::Decimal => {
-                let (digits, scale) = literal::decimal(*numeral, self.source)
+                let (digits, scale) = literal::decimal(numeral, self.source)
                     .expect("literals were validated while parsing");
                 h::ExprKind::Decimal(digits, scale)
             }
             s::ExprKind::Number(numeral) if numeral.kind == s::NumeralKind::Character => {
                 h::ExprKind::Character(
-                    literal::scalar(*numeral, self.source)
+                    literal::scalar(numeral, self.source)
                         .expect("literals were validated while parsing"),
                 )
             }
             s::ExprKind::Number(numeral) => h::ExprKind::Number(
-                literal::magnitude(*numeral, self.source)
+                literal::magnitude(numeral, self.source)
                     .expect("literals were validated while parsing"),
             ),
             s::ExprKind::String(parts) => h::ExprKind::String(
-                parts
+                tree[parts]
                     .iter()
-                    .map(|part| match part {
+                    .map(|&part| match part {
                         s::StringPart::Text(span) => Ok(h::StringPart::Text(
                             literal::decode_text(span.text(self.source))
                                 .expect("literals were validated while parsing")
                                 .as_bytes()
                                 .to_vec(),
                         )),
-                        s::StringPart::Splice(expression, width) => {
-                            let value = self.expr(expression)?;
+                        s::StringPart::Splice(spliced, width) => {
+                            let value = self.expr(spliced)?;
+                            let expression = &tree[spliced];
                             let to_str = self.symbols.intern("to_str");
                             let text = self.sites.expr(
                                 expression.span,
@@ -2254,19 +2215,17 @@ impl ClauseResolver<'_> {
                     .collect::<Result<_, Refusal>>()?,
             ),
             s::ExprKind::List(elements, rest) => h::ExprKind::List(
-                elements
+                tree[elements]
                     .iter()
-                    .map(|element| self.expr(element))
+                    .map(|&element| self.expr(element))
                     .collect::<Result<_, _>>()?,
-                rest.as_deref()
-                    .map(|rest| self.expr(rest).map(Box::new))
-                    .transpose()?,
+                rest.map(|rest| self.expr(rest).map(Box::new)).transpose()?,
             ),
             s::ExprKind::Record(fields) => {
-                let fields = fields
+                let fields = tree[fields]
                     .iter()
-                    .map(|(path, value)| match path.as_slice() {
-                        [field] => Ok((*field, value.clone())),
+                    .map(|field| match tree[field.path] {
+                        [name] => Ok((name, field.value)),
                         _ => Err(error(
                             self.module,
                             expression.span,
@@ -2279,10 +2238,10 @@ impl ClauseResolver<'_> {
             }
             s::ExprKind::Update(fields, base) => {
                 let base = self.expr(base)?;
-                if fields.iter().all(|(path, _)| path.len() == 1) {
-                    let fields: Vec<_> = fields
+                if tree[fields].iter().all(|field| field.path.len() == 1) {
+                    let fields: Vec<_> = tree[fields]
                         .iter()
-                        .map(|(path, value)| (path[0], value.clone()))
+                        .map(|field| (tree.get(field.path, 0), field.value))
                         .collect();
                     h::ExprKind::Update(Box::new(base), self.record_fields(&fields)?)
                 } else {
@@ -2290,9 +2249,9 @@ impl ClauseResolver<'_> {
                     // the base worked out once and read at each depth.
                     let local = self.fresh_local();
                     let read = self.sites.expr(base.span, h::ExprKind::Local(local));
-                    let paths: Vec<_> = fields
+                    let paths: Vec<_> = tree[fields]
                         .iter()
-                        .map(|(path, value)| (path.as_slice(), value))
+                        .map(|field| (&tree[field.path], field.value))
                         .collect();
                     let result = self.path_update(read, &paths, expression.span)?;
                     h::ExprKind::Block(Box::new(h::Body {
@@ -2308,9 +2267,9 @@ impl ClauseResolver<'_> {
             // it of the same spelling.
             s::ExprKind::Lambda(patterns, body) => {
                 let saved = std::mem::take(&mut self.locals);
-                let patterns = patterns
+                let patterns = tree[patterns]
                     .iter()
-                    .map(|pattern| self.total_pattern(pattern))
+                    .map(|&pattern| self.total_pattern(pattern))
                     .collect::<Result<Vec<_>, _>>();
                 let parameters = std::mem::replace(&mut self.locals, saved.clone());
                 self.locals.extend(parameters);
@@ -2333,14 +2292,15 @@ impl ClauseResolver<'_> {
             }
             s::ExprKind::Call(head, arguments) => {
                 let applied = self.applied(head)?;
-                if matches!(head.kind, s::ExprKind::Name(_)) && self.used_value(&applied.kind) {
-                    return Err(self.called_value(head.span));
+                if matches!(tree[head].kind, s::ExprKind::Name(_)) && self.used_value(&applied.kind)
+                {
+                    return Err(self.called_value(tree[head].span));
                 }
-                let arguments = self.parts(arguments)?;
+                let arguments = self.parts(tree[arguments].iter().copied())?;
                 h::ExprKind::Call(Box::new(applied), arguments)
             }
             s::ExprKind::Member(head, member) => {
-                if let Some(found) = self.static_member(head, *member) {
+                if let Some(found) = self.static_member(head, member) {
                     self.value_or(expression.span, found?)
                 } else if let Some(variable) = self.type_variable(head) {
                     // `a.zero`: a value a `where` bound on `a` names.
@@ -2353,28 +2313,28 @@ impl ClauseResolver<'_> {
                 }
             }
             s::ExprKind::Method(head, member, arguments) => {
-                if let Some(found) = self.static_member(head, *member) {
+                if let Some(found) = self.static_member(head, member) {
                     let found = found?;
                     if matches!(found, h::ExprKind::Global(global) if self.values.contains(&global))
                     {
-                        return Err(self.called_value(head.span.through(member.0)));
+                        return Err(self.called_value(tree[head].span.through(member.0)));
                     }
-                    let arguments = self.parts(arguments)?;
+                    let arguments = self.parts(tree[arguments].iter().copied())?;
                     h::ExprKind::Call(
                         Box::new(h::Expr {
                             site: self.sites.fresh(),
-                            span: head.span.through(member.0),
+                            span: tree[head].span.through(member.0),
                             kind: found,
                         }),
                         arguments,
                     )
                 } else if let Some(variable) = self.type_variable(head) {
                     // `a.of_nat(n)`: a member a `where` bound on `a` names.
-                    let arguments = self.parts(arguments)?;
+                    let arguments = self.parts(tree[arguments].iter().copied())?;
                     h::ExprKind::Call(
                         Box::new(h::Expr {
                             site: self.sites.fresh(),
-                            span: head.span.through(member.0),
+                            span: tree[head].span.through(member.0),
                             kind: h::ExprKind::Associated(
                                 variable,
                                 self.symbols.intern(member.text(self.source)),
@@ -2384,7 +2344,8 @@ impl ClauseResolver<'_> {
                     )
                 } else {
                     // The receiver is read first, as it is written.
-                    let mut parts = self.parts(std::iter::once(&**head).chain(arguments))?;
+                    let mut parts =
+                        self.parts(std::iter::once(head).chain(tree[arguments].iter().copied()))?;
                     let arguments = parts.split_off(1);
                     let receiver = parts
                         .pop()
@@ -2398,7 +2359,7 @@ impl ClauseResolver<'_> {
                 }
             }
             s::ExprKind::Unary(operator, value) => {
-                h::ExprKind::Unary(*operator, Box::new(self.expr(value)?))
+                h::ExprKind::Unary(operator, Box::new(self.expr(value)?))
             }
             s::ExprKind::Try(value) => h::ExprKind::Try(Box::new(self.expr(value)?)),
             // What the condition binds is seen by `yes` alone, and what a
@@ -2463,21 +2424,14 @@ impl ClauseResolver<'_> {
             s::ExprKind::Return(value) => h::ExprKind::Return(Box::new(self.expr(value)?)),
             s::ExprKind::Match(value, arms) => {
                 let value = self.expr(value)?;
-                let resolved = arms
+                let resolved = tree[arms]
                     .iter()
-                    .map(|arm| self.arm(arm))
+                    .map(|&arm| self.arm(arm))
                     .collect::<Result<_, _>>()?;
                 h::ExprKind::Match(Box::new(value), resolved)
             }
             s::ExprKind::Arms(_) => unreachable!("the parser refuses arms no `is` takes"),
-            // Alone, a test binds for nothing after it.
-            s::ExprKind::Is(..) => {
-                let before = self.locals.clone();
-                let tested = self.condition(expression);
-                self.hide(&before);
-                self.locals = before;
-                return tested;
-            }
+            s::ExprKind::Is(..) => unreachable!("a test is read by where it is held"),
             // What the left binds is seen by the right, and no further.
             s::ExprKind::Binary(s::BinaryOp::And, left, right) => {
                 let before = self.locals.clone();
@@ -2496,9 +2450,9 @@ impl ClauseResolver<'_> {
                 unreachable!("the parser refuses a pattern's form outside a pattern")
             }
             s::ExprKind::Tuple(members) => h::ExprKind::Tuple(
-                members
+                tree[members]
                     .iter()
-                    .map(|member| self.expr(member))
+                    .map(|&member| self.expr(member))
                     .collect::<Result<_, _>>()?,
             ),
             s::ExprKind::Binary(operator, left, right) => {
@@ -2509,7 +2463,7 @@ impl ClauseResolver<'_> {
                 self.conditional += u32::from(conditional);
                 let right = self.expr(right);
                 self.conditional -= u32::from(conditional);
-                h::ExprKind::Binary(*operator, Box::new(left), Box::new(right?))
+                h::ExprKind::Binary(operator, Box::new(left), Box::new(right?))
             }
         };
         Ok(h::Expr {
@@ -2521,12 +2475,13 @@ impl ClauseResolver<'_> {
 
     /// What a call's head names. A sum's own name applied is the
     /// constructor its clause's head took apart, in this copy of it.
-    fn applied(&mut self, head: &s::Expr) -> Result<h::Expr, Refusal> {
-        let s::ExprKind::Name(name) = &head.kind else {
-            return self.expr(head);
+    fn applied(&mut self, id: s::ExprId) -> Result<h::Expr, Refusal> {
+        let head = self.tree[id];
+        let s::ExprKind::Name(name) = head.kind else {
+            return self.expr(id);
         };
         let Some(spelling) = self.symbols.find(name.text(self.source)) else {
-            return self.expr(head);
+            return self.expr(id);
         };
         if let Some((sum, constructor)) = self.standing
             && sum == spelling
@@ -2550,7 +2505,7 @@ impl ClauseResolver<'_> {
                  clause's parameters"
             )));
         }
-        self.expr(head)
+        self.expr(id)
     }
 
     fn name(&mut self, name: s::Name) -> Result<h::ExprKind, Refusal> {
@@ -2632,8 +2587,8 @@ impl ClauseResolver<'_> {
 
     /// The type variable a head spells, where it is a lowercase word naming
     /// no local and no value: only a `where` bound can mean it.
-    fn type_variable(&mut self, head: &s::Expr) -> Option<Symbol> {
-        let s::ExprKind::Name(name) = &head.kind else {
+    fn type_variable(&mut self, head: s::ExprId) -> Option<Symbol> {
+        let s::ExprKind::Name(name) = self.tree[head].kind else {
             return None;
         };
         let text = name.text(self.source);
@@ -2656,7 +2611,7 @@ impl ClauseResolver<'_> {
     fn path_update(
         &mut self,
         base: h::Expr,
-        paths: &[(&[s::Name], &s::Expr)],
+        paths: &[(&[s::Name], s::ExprId)],
         span: s::Span,
     ) -> Result<h::ExprKind, Refusal> {
         let spelled = |path: &[s::Name]| {
@@ -2679,7 +2634,7 @@ impl ClauseResolver<'_> {
             }
         }
         let mut heads: Vec<Symbol> = Vec::new();
-        let mut groups: HashMap<Symbol, Vec<(&[s::Name], &s::Expr)>> = HashMap::default();
+        let mut groups: HashMap<Symbol, Vec<(&[s::Name], s::ExprId)>> = HashMap::default();
         for &(path, value) in paths {
             let head = self.symbols.intern(path[0].text(self.source));
             if !groups.contains_key(&head) {
@@ -2691,7 +2646,7 @@ impl ClauseResolver<'_> {
         for head in heads {
             let group = &groups[&head];
             let value = match group.as_slice() {
-                [([], value)] => self.expr(value)?,
+                [([], value)] => self.expr(*value)?,
                 _ if group.iter().any(|(rest, _)| rest.is_empty()) => {
                     return Err(error(
                         self.module,
@@ -2732,11 +2687,11 @@ impl ClauseResolver<'_> {
 
     fn record_fields(
         &mut self,
-        fields: &[(s::Name, s::Expr)],
+        fields: &[(s::Name, s::ExprId)],
     ) -> Result<Vec<(Symbol, h::Expr)>, Refusal> {
         let mut seen = HashSet::default();
         let mut resolved = Vec::with_capacity(fields.len());
-        for (written, value) in fields {
+        for &(written, value) in fields {
             let name = self.symbols.intern(written.text(self.source));
             if !seen.insert(name) {
                 return Err(repeated(self.module, written.0, written.text(self.source)));
@@ -2764,16 +2719,16 @@ impl ClauseResolver<'_> {
     /// its methods, or one of the constructors it exports.
     fn static_member(
         &mut self,
-        head: &s::Expr,
+        head: s::ExprId,
         member: s::Name,
     ) -> Option<Result<h::ExprKind, Refusal>> {
-        let s::ExprKind::Name(owner) = &head.kind else {
+        let s::ExprKind::Name(owner) = self.tree[head].kind else {
             return None;
         };
         let owner_spelling = self.symbols.intern(owner.text(self.source));
         let binding = self.scope.types.get(&owner_spelling)?;
         if capitalised(member.text(self.source)) {
-            return Some(self.qualified(*owner, member).map(h::ExprKind::Constructor));
+            return Some(self.qualified(owner, member).map(h::ExprKind::Constructor));
         }
         let member_spelling = self.symbols.intern(member.text(self.source));
         Some(
