@@ -140,8 +140,19 @@ fn payload_sums_hold_their_products_flat() {
                 .any(|op| matches!(op, Op::CellField { .. })),
         );
         if reaching {
-            // The rest and `main`'s `None` are built too, holding nothing.
-            assert_eq!(built, [0, 4, 0], "{}", machine.render());
+            // `run`'s value is known whole, so it is laid out in the image
+            // rather than built: its pair two leaves inline, then the rest
+            // twice, a cell holding nothing. `main`'s `None` is built.
+            assert_eq!(built, [0], "{}", machine.render());
+            let laid: Vec<_> = machine
+                .ops
+                .iter()
+                .filter_map(|op| match *op {
+                    Op::Known(id) => Some(machine.known(id).leaves.len()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(laid, [4], "{}", machine.render());
             assert!(tag && field, "{}", machine.render());
         } else {
             // The tag and the pair's two leaves, and no object at all.
@@ -296,6 +307,7 @@ fn answer_analysis_restores_locals_after_nonreturning_bindings() {
         takes: demand.takes,
         callees: vec![],
         refused: std::cell::RefCell::default(),
+        forming: std::cell::Cell::new(false),
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),

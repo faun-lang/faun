@@ -61,7 +61,7 @@ const HIGH: i32 = 4;
 const STRIDE: i32 = 5;
 const DESCRIPTOR: i32 = 6;
 /// The word the elements begin at.
-const ELEMENTS: u64 = 7;
+pub(super) const ELEMENTS: u64 = 7;
 
 /// The fewest elements a buffer grows to, so that one begun empty is not
 /// copied at two elements, then four, then eight: as many as

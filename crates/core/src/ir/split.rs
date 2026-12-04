@@ -591,6 +591,50 @@ impl Split {
         self.crossing(rebuild, b, fields, &classes)
     }
 
+    /// A known object with each wide leaf, and each in what it names, as
+    /// its words, least significant first; nothing where none is wide.
+    fn known(
+        &self,
+        b: &mut Builder,
+        source: &Program,
+        id: super::KnownId,
+    ) -> Option<super::KnownId> {
+        let known = source.known(id);
+        let split = self.shape(b, source, known.shape);
+        let mut changed = split.is_some();
+        let classes = source.shaped(known.shape);
+        let mut leaves = Vec::with_capacity(known.leaves.len());
+        for (at, leaf) in known.leaves.iter().enumerate() {
+            let class = classes[at % classes.len()];
+            match *leaf {
+                super::KnownLeaf::Object(object) => match self.known(b, source, object) {
+                    Some(object) => {
+                        changed = true;
+                        leaves.push(super::KnownLeaf::Object(object));
+                    }
+                    None => leaves.push(leaf.clone()),
+                },
+                super::KnownLeaf::Number(value) if self.widths.words(class) > 1 => {
+                    for word in 0..self.widths.words(class) {
+                        let shift = u32::from(self.word_bits()) * u32::try_from(word).expect("few");
+                        let piece = value.checked_shr(shift).unwrap_or(0)
+                            & (u64::MAX >> (64 - self.word_bits()));
+                        leaves.push(super::KnownLeaf::Number(piece));
+                    }
+                }
+                _ => leaves.push(leaf.clone()),
+            }
+        }
+        changed.then(|| {
+            b.known_object(super::Known {
+                tag: known.tag,
+                shape: split.map_or(known.shape, |(shape, _)| shape),
+                count: known.count,
+                leaves: leaves.into(),
+            })
+        })
+    }
+
     /// An instruction holding a shape with a wide leaf, written with its
     /// split shape: what it answers, or nothing where no leaf is wide.
     #[expect(
@@ -674,6 +718,15 @@ impl Split {
             Op::BufferEmpty { shape } => {
                 let (split, _) = split(b, shape)?;
                 vec![b.buffer_empty(split)]
+            }
+            Op::Known(id) => {
+                let class = if source.known(id).tag.is_some() {
+                    Class::Cell
+                } else {
+                    Class::Buffer
+                };
+                let split = self.known(b, source, id)?;
+                vec![b.push_known(split, class)]
             }
             // Each wide leaf of each element laid out as its words, a word's
             // bytes a leaf.

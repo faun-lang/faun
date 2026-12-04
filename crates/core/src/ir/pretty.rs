@@ -190,6 +190,7 @@ impl Program {
                 )
             }
             Op::BufferEmpty { shape } => format!("buffer_empty of s{}", shape.index()),
+            Op::Known(id) => format!("known k{}", id.index()),
             Op::BufferKnown {
                 elements,
                 shape,

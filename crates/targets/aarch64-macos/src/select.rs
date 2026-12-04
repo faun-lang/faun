@@ -1219,6 +1219,7 @@ impl Selector<'_> {
                 | SourceOp::CellTag { .. }
                 | SourceOp::CellField { .. }
                 | SourceOp::BufferEmpty { .. }
+                | SourceOp::Known(_)
                 | SourceOp::BufferKnown { .. }
                 | SourceOp::BufferPush { .. }
                 | SourceOp::BufferAppend { .. }
