@@ -221,7 +221,6 @@ impl Program {
             | Op::NaturalConstant(_)
             | Op::AddressOf(_)
             | Op::BufferEmpty { .. }
-            | Op::BufferKnown { .. }
             | Op::Known(_) => (None, &[]),
             Op::Cell { fields, .. }
             | Op::BufferPush {

@@ -606,13 +606,13 @@ impl Split {
         let mut leaves = Vec::with_capacity(known.leaves.len());
         for (at, leaf) in known.leaves.iter().enumerate() {
             let class = classes[at % classes.len()];
-            match *leaf {
+            match leaf {
                 super::KnownLeaf::Object(object) => match self.known(b, source, object) {
                     Some(object) => {
                         changed = true;
                         leaves.push(super::KnownLeaf::Object(object));
                     }
-                    None => leaves.push(leaf.clone()),
+                    None => leaves.push(super::KnownLeaf::Object(object)),
                 },
                 super::KnownLeaf::Number(value) if self.widths.words(class) > 1 => {
                     for word in 0..self.widths.words(class) {
@@ -622,7 +622,7 @@ impl Split {
                         leaves.push(super::KnownLeaf::Number(piece));
                     }
                 }
-                _ => leaves.push(leaf.clone()),
+                leaf => leaves.push(leaf),
             }
         }
         changed.then(|| {
@@ -630,7 +630,7 @@ impl Split {
                 tag: known.tag,
                 shape: split.map_or(known.shape, |(shape, _)| shape),
                 count: known.count,
-                leaves: leaves.into(),
+                leaves: super::KnownLeaves::new(leaves),
             })
         })
     }
@@ -727,33 +727,6 @@ impl Split {
                 };
                 let split = self.known(b, source, id)?;
                 vec![b.push_known(split, class)]
-            }
-            // Each wide leaf of each element laid out as its words, a word's
-            // bytes a leaf.
-            Op::BufferKnown {
-                elements,
-                shape,
-                bytes,
-            } => {
-                let (split, _) = split(b, shape)?;
-                let classes = source.shaped(shape);
-                let word = self.word_bits() / 8;
-                let leaves: Vec<_> =
-                    super::model::known_leaves(source.datum_bytes(elements), bytes).collect();
-                let mut laid = Vec::new();
-                for element in leaves.chunks(classes.len()) {
-                    for (&class, &value) in classes.iter().zip(element) {
-                        for at in 0..self.widths.words(class) {
-                            let shift =
-                                u32::from(self.word_bits()) * u32::try_from(at).expect("few");
-                            let piece = value.checked_shr(shift).unwrap_or(0);
-                            laid.extend_from_slice(&piece.to_le_bytes()[..usize::from(word)]);
-                        }
-                    }
-                }
-                let data = b.data(&laid);
-                let bytes = u8::try_from(word).expect("a word of at most eight bytes");
-                vec![b.buffer_known(data, split, bytes)]
             }
             Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape } => {
                 let (split, _) = split(b, shape)?;

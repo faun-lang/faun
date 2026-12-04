@@ -35,7 +35,95 @@ pub struct Known {
     pub shape: ShapeId,
     /// How many elements a buffer holds; one for a cell.
     pub count: u32,
-    pub leaves: Box<[KnownLeaf]>,
+    pub leaves: KnownLeaves,
+}
+
+/// A known object's leaves, element after element.
+///
+/// One whose every leaf is a number that fits sixty-four bits is held as
+/// those numbers, each in as few bytes as the widest takes, least
+/// significant first: a known string is its bytes, however long, and a
+/// table of numbers no more than it says. Any other is held leaf by leaf.
+/// Only [`KnownLeaves::new`] makes one, which holds every object in the one
+/// way, so two objects alike are one object.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum KnownLeaves {
+    Numbers { bytes: Box<[u8]>, width: u8 },
+    Mixed(Box<[KnownLeaf]>),
+}
+
+impl KnownLeaves {
+    /// `leaves`, held as numbers where every one is a number.
+    #[must_use]
+    pub fn new(leaves: Vec<KnownLeaf>) -> Self {
+        let numbers: Option<Vec<u64>> = leaves
+            .iter()
+            .map(|leaf| match leaf {
+                KnownLeaf::Number(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        numbers.map_or_else(
+            || Self::Mixed(leaves.into()),
+            |numbers| Self::numbers(&numbers),
+        )
+    }
+
+    /// `numbers`, each in as few bytes as the widest takes.
+    ///
+    /// # Panics
+    ///
+    /// Never: no number takes more than eight bytes.
+    #[must_use]
+    pub fn numbers(numbers: &[u64]) -> Self {
+        let widest = numbers.iter().copied().max().unwrap_or(0);
+        let width = u8::try_from((u64::BITS - widest.leading_zeros()).div_ceil(8).max(1))
+            .expect("a number of at most eight bytes");
+        let bytes = numbers
+            .iter()
+            .flat_map(|n| n.to_le_bytes()[..usize::from(width)].to_vec())
+            .collect();
+        Self::Numbers { bytes, width }
+    }
+
+    /// How many leaves there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Numbers { bytes, width } => bytes.len() / usize::from(*width),
+            Self::Mixed(leaves) => leaves.len(),
+        }
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Each leaf, in order.
+    pub fn iter(&self) -> impl Iterator<Item = KnownLeaf> + '_ {
+        let (numbers, mixed) = match self {
+            Self::Numbers { bytes, width } => (Some(known_leaves(bytes, *width)), None),
+            Self::Mixed(leaves) => (None, Some(leaves.iter().cloned())),
+        };
+        numbers
+            .into_iter()
+            .flatten()
+            .map(KnownLeaf::Number)
+            .chain(mixed.into_iter().flatten())
+    }
+
+    /// Whether any leaf names another object.
+    #[must_use]
+    pub fn names_objects(&self) -> bool {
+        match self {
+            Self::Numbers { .. } => false,
+            Self::Mixed(leaves) => leaves
+                .iter()
+                .any(|leaf| matches!(leaf, KnownLeaf::Object(_))),
+        }
+    }
 }
 
 /// One leaf of a known object, read at the class its shape says.
@@ -256,17 +344,6 @@ pub enum Op {
     /// the same buffer from one element further on.
     BufferEmpty {
         shape: ShapeId,
-    },
-    /// A buffer known before the program runs, laid out in the image and
-    /// never freed. `elements` holds each element's scalar leaves in the
-    /// order `shape` names them, each `bytes` bytes, least significant
-    /// first. A known string is one of these, a byte a leaf, so however long
-    /// it is, it costs its bytes and nothing is copied to build it; a known
-    /// table of numbers is too, and nothing builds it each time it is read.
-    BufferKnown {
-        elements: DataId,
-        shape: ShapeId,
-        bytes: u8,
     },
     /// An object known whole before the program runs, of any shape: a cell
     /// or a buffer, whose leaves may name other known objects. It is laid

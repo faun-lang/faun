@@ -53,6 +53,18 @@ fn a_cell_with_no_fields_is_never_allocated() {
     }
 }
 
+/// A buffer of `bytes`, each an element of `shape`, laid out before the
+/// program runs.
+fn known_bytes(b: &mut Builder<'_>, shape: ShapeId, bytes: &[u8]) -> ValueId {
+    let numbers: Vec<u64> = bytes.iter().copied().map(u64::from).collect();
+    b.known(Known {
+        tag: None,
+        shape,
+        count: u32::try_from(bytes.len()).unwrap(),
+        leaves: KnownLeaves::numbers(&numbers),
+    })
+}
+
 /// A buffer laid out before the program runs is immortal, so a table of
 /// views into it counts no claims to it however many rows it pushes: no row
 /// retains it, and the rows read back what was laid out.
@@ -61,8 +73,7 @@ fn rows_of_an_immortal_buffer_count_no_claims_to_it() {
     let (mut source, main) = Program::new("main");
     source.define(main, |b, _| {
         let bytes = b.shape(&[Class::fixed(8)]);
-        let data = b.data(b"table");
-        let table = b.buffer_known(data, bytes, 1);
+        let table = known_bytes(b, bytes, b"table");
         let rows = b.shape(&[Class::Buffer, Class::Word, Class::Word]);
         let mut outer = b.buffer_empty(rows);
         let mut start = b.constant(Class::Word, 0);

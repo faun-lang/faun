@@ -708,7 +708,6 @@ impl Lowering<'_> {
             | Op::CellField { .. }
             | Op::BufferEmpty { .. }
             | Op::Known(_)
-            | Op::BufferKnown { .. }
             | Op::BufferPush { .. }
             | Op::BufferAppend { .. }
             | Op::BufferReplace { .. }

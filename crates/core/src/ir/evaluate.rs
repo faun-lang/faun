@@ -845,11 +845,11 @@ impl<H: Host> Machine<'_, H> {
             .leaves
             .iter()
             .map(|leaf| match leaf {
-                super::KnownLeaf::Number(n) => Number::from(*n),
+                super::KnownLeaf::Number(n) => Number::from(n),
                 super::KnownLeaf::Natural(magnitude) => {
-                    Number::from(&BigUint::from_bytes_le(magnitude))
+                    Number::from(&BigUint::from_bytes_le(&magnitude))
                 }
-                super::KnownLeaf::Object(object) => self.known(*object),
+                super::KnownLeaf::Object(object) => self.known(object),
             })
             .collect();
         if let Some(tag) = known.tag {
@@ -951,23 +951,6 @@ impl<H: Host> Machine<'_, H> {
                 Number::from(self.buffers.len())
             }
             Op::Known(id) => self.known(id),
-            // Nothing outside reads a buffer this tier has not laid out.
-            Op::BufferKnown {
-                elements,
-                shape,
-                bytes,
-            } => {
-                let leaves: Vec<_> =
-                    super::model::known_leaves(self.program.datum_bytes(elements), bytes)
-                        .map(Number::from)
-                        .collect();
-                let elements = leaves
-                    .chunks(self.program.shaped(shape).len())
-                    .map(<[Number]>::to_vec)
-                    .collect();
-                self.buffers.push(elements);
-                Number::from(self.buffers.len())
-            }
             Op::BufferAt { .. } => return Err(invalid("a buffer's address before layout")),
             Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => {
                 return self.bind(results, &[]);

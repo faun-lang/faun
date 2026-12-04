@@ -191,17 +191,6 @@ impl Program {
             }
             Op::BufferEmpty { shape } => format!("buffer_empty of s{}", shape.index()),
             Op::Known(id) => format!("known k{}", id.index()),
-            Op::BufferKnown {
-                elements,
-                shape,
-                bytes,
-            } => {
-                format!(
-                    "buffer_known d{} of s{} at {bytes} bytes a leaf",
-                    elements.index(),
-                    shape.index()
-                )
-            }
             Op::BufferPush { operands, shape } => format!(
                 "buffer_push {} of s{}",
                 arguments(self.values(operands)),
