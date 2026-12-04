@@ -1,0 +1,28 @@
+# Count the bytes inside a band and the ones at either edge, many times over.
+inside : U8 -> U8
+inside(x) if x >= 64 & x < 192 -> 1
+inside(_) -> 0
+
+edge : U8 -> U8
+edge(x) if x < 16 | x >= 240 -> 1
+edge(_) -> 0
+
+scan : (Nat, U8, U8) -> U8
+scan(256, _, hits) -> hits
+scan(at, left, hits) -> (
+  x = U8.wrap(at) * 5 + left
+  scan(at + 1, left, hits + inside(x) + edge(x))
+)
+
+rounds : (U8, U8) -> U8
+rounds(0, hits) -> hits
+rounds(left, hits) -> rounds(left - 1, scan(0, left, hits))
+
+seed(True) -> 1
+seed(False) -> 0
+
+main!(host) -> (
+  host.ppu.wait_frame!()
+  held = host.pad.read!()
+  host.exit!(rounds(41 + seed(held.a()), 0))
+)

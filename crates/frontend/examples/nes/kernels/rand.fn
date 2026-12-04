@@ -1,0 +1,21 @@
+# Sixteen bits shifted and folded into themselves, the way a game makes its chances, many times over.
+step : U16 -> U16
+step(x) -> (
+  a = x.xor(x * 128)
+  b = a.xor(a / 512)
+  b.xor(b * 256)
+)
+
+turns : (Nat, U16) -> U16
+turns(0, x) -> x
+turns(Succ(left), x) -> turns(left, step(x))
+
+seed(True) -> 1
+seed(False) -> 0
+
+main!(host) -> (
+  host.ppu.wait_frame!()
+  held = host.pad.read!()
+  x = turns(4000, 12345 + seed(held.a()))
+  host.exit!(U8.wrap(x).xor(U8.wrap(x / 256)))
+)

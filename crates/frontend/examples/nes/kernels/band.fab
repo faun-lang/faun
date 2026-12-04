@@ -1,0 +1,14 @@
+// Count the bytes inside a band and the ones at either edge, many times over.
+mode main()
+    U seed = {$4016}() & 1
+    U hits = 0
+    for U left = 41 + seed; left != 0; left -= 1
+        do for U at = 0; at != 0; at += 1
+            U x = U(at * 5) + left
+            if x >= 64 && x < 192
+                hits += 1
+            if x < 16 || x >= 240
+                hits += 1
+    {$4444}(hits)
+    while true
+        nmi

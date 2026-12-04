@@ -1,0 +1,17 @@
+# Eight things gliding, each sixteen bits of place stepped by sixteen of speed, for many frames.
+frames(things, 0) -> things
+frames(things, Succ(left)) -> frames(things.map(|thing| {at: thing.at + thing.by, *thing}), left)
+
+made : (Nat, List({at: U16, by: U16})) -> List({at: U16, by: U16})
+made(8, things) -> things
+made(at, things) -> made(at + 1, things.append({at: U16.wrap(at * 1000), by: U16.wrap(at * 37 + 100)}))
+
+seed(True) -> 1
+seed(False) -> 0
+
+main!(host) -> (
+  host.ppu.wait_frame!()
+  held = host.pad.read!()
+  things = frames(made(0, []), 200 + seed(held.a()))
+  host.exit!(things.fold(0, |sum, thing| sum + U8.wrap(thing.at / 256)))
+)

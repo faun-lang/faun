@@ -1,0 +1,21 @@
+# Sixteen boxes, and which of them a point moving past them touches, for many frames.
+touch : ({x: U8, y: U8}, U8, U8) -> U8
+touch(box, px, py) if px + 8 > box.x & px < box.x + 16 & py + 8 > box.y & py < box.y + 16 -> 1
+touch(_, _, _) -> 0
+
+frames : (List({x: U8, y: U8}), U8, U8) -> U8
+frames(_, 0, hits) -> hits
+frames(boxes, left, hits) -> frames(boxes, left - 1, boxes.fold(hits, |sum, box| sum + touch(box, left * 3, left * 2)))
+
+made : (Nat, List({x: U8, y: U8})) -> List({x: U8, y: U8})
+made(16, boxes) -> boxes
+made(at, boxes) -> made(at + 1, boxes.append({x: U8.wrap(at * 13 + 20), y: U8.wrap(at * 11 + 20)}))
+
+seed(True) -> 1
+seed(False) -> 0
+
+main!(host) -> (
+  host.ppu.wait_frame!()
+  held = host.pad.read!()
+  host.exit!(frames(made(0, []), 100 + seed(held.a()), 0))
+)

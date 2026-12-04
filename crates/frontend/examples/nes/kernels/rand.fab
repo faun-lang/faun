@@ -1,0 +1,11 @@
+// Sixteen bits shifted and folded into themselves, the way a game makes its chances, many times over.
+mode main()
+    U seed = {$4016}() & 1
+    UU x = 12345 + UU(seed)
+    for UU left = 4000; left != 0; left -= 1
+        x ^= x << 7
+        x ^= x >> 9
+        x ^= x << 8
+    {$4444}(x.a ^ x.b)
+    while true
+        nmi

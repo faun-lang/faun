@@ -169,3 +169,48 @@ fn brick_breaker_breaks_bricks_at_full_speed() {
     let (status, said) = played(&package, &cartridge, "bricks.lua");
     assert_eq!(status, Some(0), "{said}");
 }
+
+/// What each kernel beside `NESFab` answers, and the cycles it takes to,
+/// less those of a cartridge that only starts: see the kernels' README.
+///
+/// The cycles are what the code generator writes for a loop, counted, so
+/// a change to it shows here as the kernels it sped and the ones it
+/// slowed, and is recorded by writing the new counts down.
+const KERNELS: [(&str, u8, u64); 8] = [
+    ("array", 128, 878_633),
+    ("band", 160, 1_007_734),
+    ("count", 32, 1_015_115),
+    ("find", 172, 1_905_831),
+    ("glide", 4, 506_821),
+    ("move", 83, 413_115),
+    ("rand", 90, 1_815_578),
+    ("touch", 16, 439_531),
+];
+
+#[test]
+#[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
+fn the_kernels_take_the_cycles_recorded() {
+    let package = Package::new("nes-kernels", "main!(host) -> host.exit!(0)");
+    let run = |name: &str| -> (u8, u64) {
+        let cartridge = cartridge(&package, &example(&format!("kernels/{name}.fn")));
+        let (status, said) = played(&package, &cartridge, "cycles.lua");
+        assert_eq!(status, Some(0), "{name}: {said}");
+        let mut told = said
+            .lines()
+            .find_map(|line| line.strip_prefix("cycles "))
+            .unwrap_or_else(|| panic!("{name} said {said}"))
+            .split(" answer ");
+        let mut number = || told.next().and_then(|text| text.trim().parse::<u64>().ok());
+        let (cycles, answer) = (number().unwrap(), number().unwrap());
+        (u8::try_from(answer).unwrap(), cycles)
+    };
+    let (_, start) = run("base");
+    let measured: Vec<(&str, u8, u64)> = KERNELS
+        .iter()
+        .map(|&(name, ..)| {
+            let (answer, cycles) = run(name);
+            (name, answer, cycles - start)
+        })
+        .collect();
+    assert_eq!(measured, KERNELS, "(kernel, answer, cycles)");
+}

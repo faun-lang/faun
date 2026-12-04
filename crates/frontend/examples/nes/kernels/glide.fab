@@ -1,0 +1,22 @@
+// Eight things gliding, each sixteen bits of place stepped by sixteen of speed, for many frames.
+struct Thing
+    UU at
+    UU by
+
+vars
+    Thing[8] things
+
+mode main()
+    U seed = {$4016}() & 1
+    for U at = 0; at < 8; at += 1
+        things[at].at = UU(UU(at) * 1000)
+        things[at].by = UU(UU(at) * 37 + 100)
+    for U left = 200 + seed; left != 0; left -= 1
+        for U at = 0; at < 8; at += 1
+            things[at].at += things[at].by
+    U sum = 0
+    for U at = 0; at < 8; at += 1
+        sum += things[at].at.b
+    {$4444}(sum)
+    while true
+        nmi
