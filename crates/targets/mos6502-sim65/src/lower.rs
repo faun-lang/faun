@@ -291,6 +291,22 @@ enum Source {
     Slot(u16),
 }
 
+/// The most instructions a loop's body may hold after its question for
+/// the loop to be begun at the question: see `Lowering::asked_once`.
+const SHORT_BODY: usize = 10;
+
+/// The branch a loop's body asks whether to go on by: where it is among
+/// the body's instructions as they are written, what it asks, the arm that
+/// goes on and the arm that leaves, and whether going on is the first.
+#[derive(Clone, Copy)]
+struct Asked {
+    at: usize,
+    condition: ValueId,
+    on: RegionId,
+    off: RegionId,
+    on_then: bool,
+}
+
 /// Where a branch answering by jumping goes: for nought, and for anything
 /// else.
 type Aim = (super::asm::Label, super::asm::Label);
@@ -471,6 +487,44 @@ fn tested_below(
     })
 }
 
+/// Which functions anything running from the entry may call, the entry
+/// among them, by function index.
+///
+/// Legalization writes the routines a program's numbers and lists might
+/// want beside it, and what is worked out afterwards leaves some of them
+/// with nothing calling them. Nothing but a call names a function, so one
+/// no call reaches from the entry is never run: it is given no places and
+/// written nowhere.
+fn called(program: &Program) -> Vec<bool> {
+    let mut called = vec![false; program.functions().len()];
+    let mut held = vec![program.entry()];
+    called[program.entry().index()] = true;
+    while let Some(id) = held.pop() {
+        let Some(body) = program.function(id).body() else {
+            continue;
+        };
+        for op in program.every(body) {
+            if let Op::Call { function, .. } = *op
+                && !called[function.index()]
+            {
+                called[function.index()] = true;
+                held.push(function);
+            }
+        }
+    }
+    called
+}
+
+/// Whether `left - right` can borrow: not where the least the first can
+/// be is at least the most the second can.
+fn may_borrow(program: &Program, left: ValueId, right: ValueId) -> bool {
+    program
+        .class(left)
+        .facts()
+        .zip(program.class(right).facts())
+        .is_none_or(|(first, second)| second.high.is_none_or(|most| first.low < most))
+}
+
 /// Whether the low bytes of a comparison's two numbers settle it alone,
 /// and if they do, whether it holds when they are the same.
 ///
@@ -628,6 +682,10 @@ impl<'p> Reads<'p, '_> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each kind of reader; the length is the kinds"
+    )]
     fn instruction(&mut self, op: &'p Op, results: &'p [ValueId], edges: Edges<'p>) {
         let program = self.program;
         let read = results
@@ -642,11 +700,19 @@ impl<'p> Reads<'p, '_> {
             Op::Convert { value } => {
                 self.want(value, read.min(bits(program.class(results[0]))));
             }
-            Op::Binary {
-                op: Binary::Add | Binary::Sub | Binary::Mul | Binary::And | Binary::Or | Binary::Xor,
-                left,
-                right,
-            } => {
+            // A saturating difference that cannot borrow is a difference:
+            // a byte less one, written as the byte and 256 less one.
+            Op::Binary { op, left, right }
+                if matches!(
+                    op,
+                    Binary::Add
+                        | Binary::Sub
+                        | Binary::Mul
+                        | Binary::And
+                        | Binary::Or
+                        | Binary::Xor
+                ) || (op == Binary::Monus && !may_borrow(program, left, right)) =>
+            {
                 self.want(left, read);
                 self.want(right, read);
             }
@@ -754,8 +820,8 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
 pub(crate) fn check_frames(program: &Program, machine: Machine) -> Result<(), String> {
     let mut state = Lowering::new(program, machine, Assembler::new(0));
     state.needs = reads(program);
-    for function in program.functions() {
-        let Some(body) = function.body() else {
+    for (at, function) in program.functions().iter().enumerate() {
+        let Some(body) = function.body().filter(|_| state.called[at]) else {
             continue;
         };
         state.plan(body).map_err(|error| {
@@ -849,9 +915,11 @@ fn planned(program: &Program, machine: Machine) -> Result<Lowering<'_>, String> 
     state.plans = program
         .functions()
         .iter()
-        .map(|function| {
+        .enumerate()
+        .map(|(at, function)| {
             function
                 .body()
+                .filter(|_| state.called[at])
                 .map(|body| state.plan(body).expect("accepted frame size"))
         })
         .collect();
@@ -967,6 +1035,9 @@ struct Lowering<'a> {
     /// Which values one thing reads, by value index, and the region each
     /// value written so far was worked out in: see [`Self::finished`].
     once: Vec<bool>,
+    /// Which functions anything running from the entry may call, by
+    /// function index: see [`called`].
+    called: Vec<bool>,
     /// The number each value is, where it is one known before the program
     /// runs read at a class that holds it, by value index.
     numbers: Vec<Option<u64>>,
@@ -1030,6 +1101,7 @@ impl<'a> Lowering<'a> {
             settled: false,
             unread: vec![false; program.values_count()],
             once: vec![false; program.values_count()],
+            called: called(program),
             numbers: vec![None; program.values_count()],
             dying: Vec::new(),
             born: vec![None; program.values_count()],
@@ -1219,7 +1291,10 @@ impl Lowering<'_> {
     /// knows what it left in the accumulator.
     fn function(&mut self, id: FunctionId, fallen: bool) {
         let function = self.program.function(id);
-        let Some(body) = function.body() else { return };
+        // What nothing calls is never run, and is not written.
+        let Some(body) = function.body().filter(|_| self.called[id.index()]) else {
+            return;
+        };
         let start = self.starts[id.index()];
         // A call may come from anywhere, knowing anything, including after
         // this is written; only running into it from the reset routine,
@@ -2166,6 +2241,14 @@ impl Lowering<'_> {
     /// place holds: it takes nothing off that is there and wants nothing
     /// that is not, so its answer may live where what it converts lives.
     fn carried_over(&self, op: &Op, result: ValueId) -> Option<ValueId> {
+        if let Op::Binary {
+            op: Binary::Add,
+            left,
+            right,
+        } = *op
+        {
+            return self.added_whole_bytes(left, right, result);
+        }
         let Op::Convert { value } = *op else {
             return None;
         };
@@ -2185,6 +2268,22 @@ impl Lowering<'_> {
         whole.then_some(value)
     }
 
+    /// The number a sum is the low byte of, where the other is a number
+    /// of whole bytes known before the program runs and the sum is read
+    /// as one byte: 256 added before one is taken off, which is how a
+    /// byte less one that wraps is written, leaves the byte as it was.
+    fn added_whole_bytes(&self, left: ValueId, right: ValueId, result: ValueId) -> Option<ValueId> {
+        let whole_bytes = |value: ValueId| matches!(self.source[value.index()], Source::Const(known) if known % 256 == 0);
+        let kept = if whole_bytes(right) {
+            left
+        } else if whole_bytes(left) {
+            right
+        } else {
+            return None;
+        };
+        (!self.wide(result) && bits(self.program.class(kept)) > 0).then_some(kept)
+    }
+
     /// What a value is a conversion of, through every conversion that
     /// changes nothing a place holds: the value whose place it may share.
     fn origin(&self, value: ValueId) -> ValueId {
@@ -2201,7 +2300,10 @@ impl Lowering<'_> {
         let program = self.program;
         for (op, results) in program.walk(region) {
             match *op {
-                Op::Convert { .. } => {
+                Op::Convert { .. }
+                | Op::Binary {
+                    op: Binary::Add, ..
+                } => {
                     self.alias[results[0].index()] = self.carried_over(op, results[0]);
                 }
                 Op::If {
@@ -2627,6 +2729,13 @@ impl Lowering<'_> {
                     }
                     Op::Convert { value } => {
                         self.share_convert(value, results[0], &mut out);
+                    }
+                    Op::Binary {
+                        op: Binary::Add, ..
+                    } => {
+                        if let Some(value) = self.alias[results[0].index()] {
+                            self.share_convert(value, results[0], &mut out);
+                        }
                     }
                     _ => {}
                 }
@@ -3223,6 +3332,15 @@ impl Lowering<'_> {
             .map(|frame| frame.0.clone())
             .unwrap_or_default();
         let order = self.order(region, &params);
+        self.run(region, &steps, &order);
+        if let Some(terminator) = program.region(region).terminator {
+            self.terminator(terminator);
+        }
+    }
+
+    /// Write the instructions of `region` that `order` names, in that
+    /// order.
+    fn run(&mut self, region: RegionId, steps: &[(&Op, &[ValueId])], order: &[usize]) {
         for (at, &index) in order.iter().enumerate() {
             let (op, results) = steps[index];
             let after = order[at + 1..].iter().map(|&later| steps[later]);
@@ -3230,9 +3348,6 @@ impl Lowering<'_> {
             self.instruction(op, results);
             self.answered = answered.or(self.answered);
             self.finished(region, op, results);
-        }
-        if let Some(terminator) = program.region(region).terminator {
-            self.terminator(terminator);
         }
     }
 
@@ -3626,6 +3741,151 @@ impl Lowering<'_> {
         self.asm.bind(end);
     }
 
+    /// Where a loop's body asks whether to go on, where what it asks first
+    /// settles that: one arm leaves the loop and the other goes on with
+    /// the body. See [`Self::entered_at_its_question`].
+    fn asked_once(&self, body: RegionId, order: &[usize]) -> Option<Asked> {
+        let program = self.program;
+        let exit = program.region(body).terminator.map(|exit| exit.exit);
+        // The first branch the body comes to, and nothing if it answers
+        // anything: what follows it would read that.
+        let ops = program.ops(body);
+        let at = order
+            .iter()
+            .position(|&index| matches!(ops[index], Op::If { .. }))?;
+        let (op, results) = program.walk(body).nth(order[at])?;
+        let Op::If {
+            condition,
+            then_region,
+            else_region,
+        } = *op
+        else {
+            return None;
+        };
+        if !results.is_empty() {
+            return None;
+        }
+        let goes_round = |arm: RegionId| path_to_continue(program, arm, &mut Vec::new());
+        let ends_body = at + 1 == order.len();
+        let on_then = self.goes_on_first(exit, ends_body, [then_region, else_region])?;
+        let (on, off) = if on_then {
+            (then_region, else_region)
+        } else {
+            (else_region, then_region)
+        };
+        // Something has to go round after the question for there to be a
+        // jump back to save, and the arm leaving must leave.
+        let body_follows = at + 1 < order.len() || !program.ops(on).is_empty();
+        let short = self.short_body(body, &order[at + 1..], on);
+        (body_follows && short && !goes_round(off)).then_some(Asked {
+            at,
+            condition,
+            on,
+            off,
+            on_then,
+        })
+    }
+
+    /// Whether what goes round after a loop's question, the arm `on` and
+    /// the instructions of `body` that `after` names, is a few
+    /// instructions, none holding instructions of its own.
+    ///
+    /// A branch reaches 127 bytes back. Past that it is a branch over a
+    /// jump, which is what going round cost before, and the jump in is
+    /// then paid for nothing.
+    fn short_body(&self, body: RegionId, after: &[usize], on: RegionId) -> bool {
+        let program = self.program;
+        let following: Vec<&Op> = after
+            .iter()
+            .map(|&index| &program.ops(body)[index])
+            .chain(program.ops(on))
+            .collect();
+        following.len() <= SHORT_BODY
+            && following
+                .iter()
+                .all(|op| !matches!(op, Op::If { .. } | Op::Loop { .. } | Op::Call { .. }))
+    }
+
+    /// Whether the first arm of the branch a loop's body asks by is the
+    /// one that goes on, where one arm goes on and the other leaves.
+    fn goes_on_first(
+        &self,
+        exit: Option<Exit>,
+        ends_body: bool,
+        [then_region, else_region]: [RegionId; 2],
+    ) -> Option<bool> {
+        let program = self.program;
+        let goes_round = |arm: RegionId| path_to_continue(program, arm, &mut Vec::new());
+        match exit {
+            // The body goes round at its end: the arm that comes back to
+            // it goes on, and the other leaves.
+            Some(Exit::Continue) if self.yields(then_region) != self.yields(else_region) => {
+                Some(self.yields(then_region))
+            }
+            // The branch ends the body: one arm goes round and the other
+            // does not.
+            None if ends_body && goes_round(then_region) != goes_round(else_region) => {
+                Some(goes_round(then_region))
+            }
+            _ => None,
+        }
+    }
+
+    /// A loop begun by a jump to its question, which is written after its
+    /// body rather than before:
+    ///
+    /// ```text
+    ///         jmp question
+    /// body:   ...
+    /// question: ...
+    ///         branch to body where it goes on
+    ///         ... leaving
+    /// ```
+    ///
+    /// Written as it reads, question first, each turn branches past the
+    /// way out and jumps back at the end: five cycles. Written so, the
+    /// question's own branch is the one that goes back, three, and the
+    /// jump is paid once, on the way in. It is the same instructions run
+    /// in the same order, so nothing needs showing but that every way to
+    /// the question is written before it: the way in, and each going
+    /// round from the body, the arm that leaves holding none.
+    fn entered_at_its_question(
+        &mut self,
+        body: RegionId,
+        order: &[usize],
+        asked: Asked,
+        question: super::asm::Label,
+    ) {
+        let program = self.program;
+        let steps: Vec<(&Op, &[ValueId])> = program.walk(body).collect();
+        let top = self.asm.label();
+        self.asm.jmp(question);
+        self.asm.bind_reentered(top);
+        // The arm that goes on, then whatever of the body follows the
+        // branch, going round by running into the question.
+        self.ifs.push((Vec::new(), None, None));
+        self.region(asked.on);
+        self.ifs.pop();
+        self.run(body, &steps, &order[asked.at + 1..]);
+        if let Some(terminator) = program.region(body).terminator {
+            self.terminator(terminator);
+        }
+        self.asm.bind(question);
+        self.run(body, &steps, &order[..asked.at]);
+        let comparison = self
+            .pending
+            .take_if(|(value, ..)| *value == asked.condition)
+            .map(|(_, relation, left, right)| (relation, left, right));
+        if asked.on_then {
+            self.branch_if_true(asked.condition, comparison, top);
+        } else {
+            self.branch_if_false(asked.condition, comparison, top);
+        }
+        self.ifs.push((Vec::new(), None, None));
+        self.region(asked.off);
+        self.ifs.pop();
+    }
+
     fn repeat(&mut self, initial: &[ValueId], body: RegionId, results: &[ValueId]) {
         let head = self.asm.label();
         let end = self.asm.label();
@@ -3644,10 +3904,17 @@ impl Lowering<'_> {
                 self.asm.carry(Held::Imm(0), home + 1);
             }
         }
-        self.asm.bind_reentered(head);
-        self.loops
-            .push((params.to_vec(), head, results.to_vec(), end));
-        self.region(body);
+        let order = self.order(body, params);
+        if let Some(asked) = self.asked_once(body, &order) {
+            self.loops
+                .push((params.to_vec(), head, results.to_vec(), end));
+            self.entered_at_its_question(body, &order, asked, head);
+        } else {
+            self.asm.bind_reentered(head);
+            self.loops
+                .push((params.to_vec(), head, results.to_vec(), end));
+            self.region(body);
+        }
         self.loops.pop();
         self.asm.bind(end);
         for (slot, _, values) in kept {
@@ -4181,18 +4448,23 @@ impl Lowering<'_> {
     /// Whether `left - right` can borrow: not where the least the first
     /// can be is at least the most the second can.
     fn may_borrow(&self, left: ValueId, right: ValueId) -> bool {
-        let program = self.program;
-        program
-            .class(left)
-            .facts()
-            .zip(program.class(right).facts())
-            .is_none_or(|(first, second)| second.high.is_none_or(|most| first.low < most))
+        may_borrow(self.program, left, right)
     }
 
     /// `left - right` where nothing borrows: a subtraction with no test,
     /// of the low bytes alone where that is all the answer is.
     fn difference(&mut self, left: Operand, right: Operand, result: ValueId) {
         let dest = self.dest(result);
+        // One less than what lives there is a step down where it lives.
+        let width = if self.wide(result) {
+            Width::Word
+        } else {
+            Width::Byte
+        };
+        if self.stepped(Binary::Sub, (left, right), dest, width) {
+            self.commit(result, dest);
+            return;
+        }
         self.load(left.byte(0));
         let low = self.begin_chain(Binary::Sub, right.byte(0));
         self.accumulate(Binary::Sub, low);
@@ -4837,6 +5109,10 @@ impl Lowering<'_> {
             } => self.monus(*left, *right, results[0]),
             Op::Binary { op, left, right } => {
                 if self.halved_sums[results[0].index()].is_some() {
+                    return;
+                }
+                // A sum that is one of its numbers lives where it does.
+                if self.alias[results[0].index()].is_some() {
                     return;
                 }
                 if *op == Binary::Mul {

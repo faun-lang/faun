@@ -25,13 +25,13 @@ Both sides leave the same answers.
 | Kernel | NESFab cycles | Faun cycles | Ratio | At first | Faun bytes |
 | ------ | ------------- | ----------- | ----- | -------- | ---------- |
 | rand   | 416,144       | 421,002     | 1.01  | 4.36     | 143        |
-| array  | 849,526       | 877,182     | 1.03  | 6.86     | 8,269      |
-| band   | 715,182       | 794,337     | 1.11  | 1.41     | 174        |
+| array  | 849,526       | 876,266     | 1.03  | 6.86     | 6,377      |
+| band   | 715,182       | 793,541     | 1.11  | 1.41     | 127        |
 | count  | 886,621       | 1,013,510   | 1.14  | 2.42     | 72         |
-| find   | 449,956       | 756,467     | 1.68  | 4.24     | 8,121      |
-| move   | 146,035       | 389,479     | 2.67  | 11.67    | 8,528      |
-| touch  | 85,093        | 427,078     | 5.02  | 5.17     | 7,397      |
-| glide  | 42,983        | 355,342     | 8.27  | 11.79    | 8,320      |
+| find   | 449,956       | 751,978     | 1.67  | 4.24     | 6,211      |
+| move   | 146,035       | 389,449     | 2.67  | 11.67    | 6,651      |
+| touch  | 85,093        | 411,067     | 4.83  | 5.17     | 598        |
+| glide  | 42,983        | 355,345     | 8.27  | 11.79    | 6,443      |
 
 NESFab was 1.8 built as it comes, which uses the 6502's unofficial
 instructions. Its `count`, `array` and `move` are 38, 64 and 238 bytes.
@@ -64,7 +64,8 @@ What is left:
   back, the unchanged one too.
 - NESFab keeps every variable at an address of its own and has no heap, so
   a kernel with a list is a few hundred bytes there and carries the heap's
-  eight kilobytes here.
+  six kilobytes here. `touch`, whose list is made before the program runs
+  and only read, carries none of it.
 
 ## Measuring
 
