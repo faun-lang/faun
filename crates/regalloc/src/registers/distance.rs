@@ -1,37 +1,39 @@
-//! How far each value is from where it is next read, loops counted.
+//! Computes how far each value is from its next read, counting loops.
 //!
-//! Where registers run out, the value read furthest ahead is the one to put
-//! in memory: it is the longest before it has to come back. Distance is
-//! counted in points along the nearest path, and leaving a loop costs as
-//! much as a long way round, so a value read after a loop gives way to one
-//! read inside it.
+//! When registers run out, the value whose next read is furthest ahead is
+//! the one to spill, because it is the longest time before it has to be
+//! reloaded. Distance is counted in points along the shortest path. Leaving
+//! a loop costs as much as a long path, so a value read after a loop is
+//! evicted ahead of one read inside the loop.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::{BlockId, Code, Liveness, Point, Register, VReg, successors, visit_terminator_values};
 
-/// What leaving one loop counts as, in points.
+/// The cost of leaving one loop, in points.
 pub(super) const LEAVING: u32 = 1 << 16;
 
-/// No read ahead at all.
+/// The distance when there is no later read at all.
 pub(super) const NEVER: u32 = u32::MAX;
 
 pub(super) struct Distances {
-    /// For each block, each value read in it with the point it is read at,
-    /// in order.
+    /// For each block, each value read in it and the point where it is
+    /// read, in order.
     reads: Vec<Vec<(VReg, u32)>>,
     /// For each block, how far from its end each value live at its end is
-    /// next read, in the order they are live there.
+    /// next read.
+    ///
+    /// The entries are in the order the values are live there.
     out: Vec<Vec<u32>>,
-    /// For each block, its terminator's point.
+    /// For each block, the point of its terminator.
     ends: Vec<Point>,
     /// For each block, whether it is in a loop.
     looped: Vec<bool>,
 }
 
 impl Distances {
-    /// Whether `block` is in a loop.
+    /// Returns whether `block` is in a loop.
     pub(super) fn looped(&self, block: BlockId) -> bool {
         self.looped[block.index()]
     }
@@ -71,14 +73,15 @@ impl Distances {
         distances
     }
 
-    /// Carry each block's distances back to its predecessors until none
-    /// shortens, revisiting only the blocks whose successors changed.
+    /// Propagates each block's distances back to its predecessors until no
+    /// distance gets shorter, revisiting only blocks whose successors changed.
     ///
-    /// The pending block the walk left first goes next, so a block is
-    /// mostly carried back once its successors are settled: outside loops
-    /// once, and a loop's body as often as the loop has to go round. Taken
-    /// in any other order, a distance shortened late is carried back again
-    /// through every block it already went through.
+    /// The pending block that the traversal finished first is processed
+    /// next. So a block is usually propagated back once its successors are
+    /// resolved. A block outside loops is propagated once, and a loop's body
+    /// as many times as the loop has to iterate. In any other order, a
+    /// distance shortened late is propagated back again through every block
+    /// it has already passed through.
     fn solve<R: Register>(
         &mut self,
         code: &Code<R>,
@@ -117,9 +120,11 @@ impl Distances {
         }
     }
 
-    /// Shorten what `from` has for each value it hands `target` by what
-    /// `target` has, taking the edge costing `leaving`; answer whether any
-    /// shortened.
+    /// Shortens the distance `from` has for each value it passes to `target`.
+    ///
+    /// Each distance is shortened using the distance `target` has for that
+    /// value, taking the edge, which costs `leaving`. Returns whether any
+    /// distance got shorter.
     fn relax<R: Register>(
         &mut self,
         code: &Code<R>,
@@ -153,7 +158,8 @@ impl Distances {
         changed
     }
 
-    /// How many points from `point`, in `block`, `value` is next read.
+    /// Returns how many points from `point`, in `block`, `value` is next
+    /// read.
     pub(super) fn next(
         &self,
         liveness: &Liveness,
@@ -189,7 +195,9 @@ fn predecessors<R: Register>(code: &Code<R>) -> Vec<Vec<BlockId>> {
     predecessors
 }
 
-/// Whether each block heads a loop: some edge the walk finds goes back to
+/// Returns whether each block is the head of a loop.
+///
+/// A block is a loop head when some edge the traversal finds goes back to
 /// it.
 pub(super) fn loop_heads<R: Register>(code: &Code<R>) -> Vec<bool> {
     let mut heads = vec![false; code.blocks.len()];
@@ -204,15 +212,19 @@ pub(super) fn loop_heads<R: Register>(code: &Code<R>) -> Vec<bool> {
     heads
 }
 
-/// What walking depth first from each function's entry finds.
+/// The result of a depth-first traversal from each function's entry.
 pub(super) struct Walk {
-    /// For each block, which of its edges go back to a block the walk is
-    /// still within: the edges that close a loop. Block order says nothing
-    /// of this, as a branch's join may be made before its arms, so each is
-    /// found by walking.
+    /// For each block, which of its edges go back to a block the traversal
+    /// is still within.
+    ///
+    /// These are the edges that close a loop. Block order does not show
+    /// them, because a branch's join may be created before its arms, so
+    /// each one is found by the traversal.
     pub(super) back: Vec<[bool; 2]>,
-    /// Every block, in the order the walk left it: each after every
-    /// successor it reaches by an edge that is not a back edge.
+    /// Every block, in the order the traversal finished it.
+    ///
+    /// Each block comes after every successor it reaches by an edge that is
+    /// not a back edge.
     left: Vec<BlockId>,
 }
 
@@ -223,7 +235,8 @@ pub(super) fn walk<R: Register>(code: &Code<R>) -> Walk {
         back: vec![[false; 2]; count],
         left: Vec::with_capacity(count),
     };
-    // Every function from its entry, then any block no entry reaches.
+    // Traverse every function from its entry, then any block that no entry
+    // reaches.
     let roots = code
         .functions
         .iter()
@@ -237,7 +250,7 @@ pub(super) fn walk<R: Register>(code: &Code<R>) -> Walk {
     walk
 }
 
-/// Where a block stands in the walk [`back_edges`] makes.
+/// The state of a block in the traversal that [`back_edges`] performs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Not,
@@ -245,11 +258,11 @@ enum Seen {
     Left,
 }
 
-/// Walk depth first from `root`, marking each edge to a block the walk is
-/// still within, and noting each block as the walk leaves it.
+/// Traverses depth first from `root`, marking each edge to a block the
+/// traversal is still within and recording each block as it is finished.
 fn walk_from<R: Register>(code: &Code<R>, root: BlockId, seen: &mut [Seen], walk: &mut Walk) {
     seen[root.index()] = Seen::Within;
-    // Each block being walked, and which of its edges is next.
+    // Each block being traversed, and which of its edges is next.
     let mut walking = vec![(root, 0)];
     while let Some(top) = walking.last_mut() {
         let (at, edge) = *top;
@@ -274,15 +287,18 @@ fn walk_from<R: Register>(code: &Code<R>, root: BlockId, seen: &mut [Seen], walk
     }
 }
 
-/// The loops each block is in, by the order they were found. A loop is
-/// found by an edge back to a block the walk is still within; its body is
-/// what reaches that edge's source without passing its head.
+/// Returns the loops each block is in, numbered in the order they were
+/// found.
+///
+/// A loop is found by an edge back to a block the traversal is still
+/// within. Its body is every block that reaches that edge's source without
+/// passing through the loop's head.
 fn within<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<usize>> {
     let predecessors = predecessors(code);
     let mut within: Vec<Vec<usize>> = vec![Vec::new(); code.blocks.len()];
-    // Each head's loop, by head: every edge back to one head closes the
-    // same loop, as a tail call taken on several arms goes back to the
-    // start from each of them.
+    // The loop of each head, indexed by head. Every edge back to the same
+    // head closes the same loop. This happens when a tail call taken on
+    // several arms goes back to the start from each of them.
     let mut numbers: Vec<Option<usize>> = vec![None; code.blocks.len()];
     let mut loops = 0;
     for (id, block) in code.blocks.iter_enumerated() {
@@ -307,8 +323,8 @@ fn within<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<usize>> {
     within
 }
 
-/// For each block, what taking each of its edges counts as for the loops
-/// it leaves, and whether it is in one.
+/// Returns, for each block, the cost of taking each of its edges for the
+/// loops the edge leaves, and whether the block is in a loop.
 fn leaving<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> (Vec<Vec<u32>>, Vec<bool>) {
     let within = within(code, back);
     let leaving = code

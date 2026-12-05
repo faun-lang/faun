@@ -1,10 +1,11 @@
-//! Planning simultaneous location transfers.
+//! Plans simultaneous transfers between locations.
 //!
-//! A plan preserves each source as it existed before any destination was
+//! A plan preserves each source as it was before any destination was
 //! written. It removes aliases, orders acyclic moves backwards through their
-//! dependencies, and breaks cycles through one caller-provided temporary.
-//! Moves remain symbolic: stack-to-stack expansion and its scratch register
-//! are declared here but chosen by the later allocated lowering.
+//! dependencies, and breaks cycles through one temporary that the caller
+//! provides. Moves stay symbolic. The expansion of a stack-to-stack move and
+//! its scratch register are declared here, but the later allocated lowering
+//! chooses them.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -35,16 +36,20 @@ impl<R: Register> Copy<R> {
         }
     }
 
-    /// A number for it, telling every copy apart, to find one already
-    /// asked for without looking through the rest.
+    /// Returns a number for this copy that is different for every copy.
+    ///
+    /// The number lets a copy that was already requested be found without
+    /// searching through the other copies.
     #[must_use]
     pub fn key(self) -> (u64, u64) {
         let CopySource::Place(source) = self.source;
         (key(source), key(self.destination))
     }
 
-    /// Whether it copies from memory to memory, through a register: a
-    /// slot to itself is no copy, and needs none.
+    /// Returns whether this copy goes from memory to memory through a
+    /// register.
+    ///
+    /// A copy from a slot to itself is not a copy, and needs no register.
     #[must_use]
     pub const fn is_in_memory(self) -> bool {
         match (self.source, self.destination) {
@@ -92,7 +97,9 @@ impl<R: Register> Move<R> {
     }
 }
 
-/// Expansion resources for one symbolic move. Every scratch GPR is clobbered.
+/// The resources needed to expand one symbolic move.
+///
+/// Every scratch GPR is clobbered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MoveRequirements {
     pub instructions: u8,
@@ -154,24 +161,26 @@ struct Pending<R> {
     origin: CopyId,
 }
 
-/// Plan simultaneous copies, using `temporary` only when a cycle requires it.
+/// Plans simultaneous copies, using `temporary` only when a cycle requires it.
 ///
-/// A supplied temporary must be reserved for this transition. Acyclic callers
-/// may pass `None`; a cycle then reports [`PlanError::TemporaryRequired`].
-/// Inputs are borrowed and no state changes on failure.
+/// A temporary that is passed in must be reserved for this transition.
+/// Callers without cycles may pass `None`. A cycle then reports
+/// [`PlanError::TemporaryRequired`]. Inputs are borrowed, and no state
+/// changes on failure.
 ///
-/// Each copy waits until nothing pending still reads its destination; of
-/// those ready, the first given goes first, and a cycle is broken at the
-/// first copy still pending. How many pending copies read each place is
-/// counted, and which copies write each place and read it is indexed, so a
-/// plan takes time near the number of copies however many there are: an
-/// instruction reading thousands of values, as a list literal of records
-/// does, plans in a moment.
+/// Each copy is deferred until no pending copy still reads its destination.
+/// Among the copies that are ready, the one given first goes first. A cycle
+/// is broken at the first copy that is still pending. For each place, the
+/// number of pending copies that read it is counted. The copies that write
+/// each place, and the copies that read it, are indexed. So planning takes
+/// time close to linear in the number of copies, however many there are. An
+/// instruction that reads thousands of values, as a list literal of records
+/// does, is planned almost instantly.
 ///
 /// # Errors
 ///
-/// Where two copies write one place, or a cycle needs a temporary that is
-/// missing or already in use.
+/// Returns an error if two copies write the same place, or if a cycle needs
+/// a temporary that is missing or already in use.
 pub fn plan<R: Register>(
     copies: &[Copy<R>],
     temporary: Option<Place<R>>,
@@ -213,13 +222,16 @@ pub fn plan<R: Register>(
     })
 }
 
-/// How many copies are planned by looking through the rest for each, which
-/// for the few an instruction or an edge mostly asks for is quicker than
-/// counting and indexing them: the same plan either way.
+/// The largest number of copies that are planned by searching through the
+/// other copies for each one.
+///
+/// An instruction or an edge usually needs only a few copies. For so few,
+/// searching is faster than counting and indexing them. Both methods produce
+/// the same plan.
 const SMALL: usize = 16;
 
-/// [`plan`] by looking through the copies still pending for each one ready,
-/// for a few copies.
+/// Does the same as [`plan`] for a few copies, by searching the copies still
+/// pending to find each one that is ready.
 #[expect(
     clippy::too_many_lines,
     reason = "cycle breaking and ready-move ordering are one small planning algorithm"
@@ -286,9 +298,12 @@ fn plan_small<R: Register>(
     Ok(MovePlan { moves, cost })
 }
 
-/// A plan as it is made: the copies still to go, by where they were
-/// given, how many of them read each place, which read it and which
-/// writes it, and the moves so far.
+/// The state of a plan while it is being created.
+///
+/// It stores the copies still to go, by their position in the input. It
+/// counts how many of them read each place. It records which of them read
+/// each place, and which one writes it. It also stores the moves planned so
+/// far.
 struct Planning<R> {
     pending: Vec<Pending<R>>,
     readers: HashMap<u64, usize>,
@@ -343,8 +358,10 @@ impl<R: Register> Planning<R> {
         })
     }
 
-    /// Make the copy at `at`: its source is read by one copy fewer, and
-    /// where none is left, the copy writing it may go.
+    /// Makes the copy at `at`.
+    ///
+    /// Its source then has one fewer copy reading it. When no copy reads the
+    /// source any more, the copy that writes the source may go.
     fn go(&mut self, at: usize) {
         self.left.remove(&at);
         let copy = self.pending[at];
@@ -364,8 +381,10 @@ impl<R: Register> Planning<R> {
         }
     }
 
-    /// Break a cycle at the copy at `first`: what it overwrites is saved
-    /// in `temporary` and read from there, and the copy may go.
+    /// Breaks a cycle at the copy at `first`.
+    ///
+    /// The value that this copy overwrites is saved in `temporary`, and its
+    /// readers read it from there. The copy may then go.
     fn save(&mut self, first: usize, temporary: Place<R>) {
         let saved = self.pending[first].destination;
         self.moves.push(Move {
@@ -391,9 +410,11 @@ impl<R: Register> Planning<R> {
     }
 }
 
-/// Where a cycle among `copies` is broken: `register`, the one copies
-/// between memory pass through, where none of those needs it, and
-/// otherwise slot nought.
+/// Returns the place where a cycle among `copies` is broken.
+///
+/// `register` is the register that copies from memory to memory pass
+/// through. The place is `register` when none of those copies needs it.
+/// Otherwise it is slot zero.
 pub fn temporary<R: Register>(copies: &[Copy<R>], register: Option<R>) -> Place<R> {
     match register {
         Some(reg) if !copies.iter().any(|copy| copy.is_in_memory()) => Place::Register(reg),
@@ -401,15 +422,17 @@ pub fn temporary<R: Register>(copies: &[Copy<R>], register: Option<R>) -> Place<
     }
 }
 
-/// Copies told apart as they are asked for: looked for among the few asked
-/// for so far, and by number once there are many.
+/// A tracker that tells copies apart as they are requested.
+///
+/// While few copies have been requested, a new copy is searched for among
+/// them. Once there are many, copies are looked up by number.
 #[derive(Debug, Default)]
 pub struct Distinct {
     numbered: Option<HashSet<(u64, u64)>>,
 }
 
 impl Distinct {
-    /// Whether `copy` is not among `copies`, which it is to join.
+    /// Returns whether `copy` is not in `copies`, which it is about to join.
     pub fn new_copy<R: Register>(&mut self, copies: &[Copy<R>], copy: Copy<R>) -> bool {
         if self.numbered.is_none() && copies.len() < SMALL {
             return !copies.contains(&copy);
@@ -420,7 +443,8 @@ impl Distinct {
     }
 }
 
-/// A number for `place`, telling every register and slot apart.
+/// Returns a number for `place` that is different for every register and
+/// slot.
 fn key<R: Register>(place: Place<R>) -> u64 {
     match place {
         Place::Register(reg) => u64::from(reg.number()),
@@ -456,7 +480,7 @@ fn validate<R: Register>(copies: &[Copy<R>]) -> Result<(), PlanError<R>> {
 mod tests {
     use super::*;
 
-    /// Four registers of a machine nothing else needs.
+    /// Four registers of a test machine that no other code needs.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Reg {
         Rax,
@@ -580,7 +604,8 @@ mod tests {
         let through = [Copy::between(RAX, RCX), Copy::between(frame(1), frame(2))];
         assert_eq!(temporary(&through, Some(Reg::Rdi)), frame(0));
         assert_eq!(temporary(&swap, None), frame(0));
-        // A value staying in its own slot is no copy through the register.
+        // A value that stays in its own slot is not a copy through the
+        // register.
         let staying = [
             Copy::between(RAX, RCX),
             Copy::between(RCX, RAX),
@@ -603,8 +628,9 @@ mod tests {
         assert_eq!(plan(&cycle, Some(RAX)), Err(PlanError::TemporaryInUse(RAX)));
     }
 
-    /// Copies among frame slots: each `(from, to)` a copy from slot `from`
-    /// to slot `to`.
+    /// Returns copies among frame slots.
+    ///
+    /// Each `(from, to)` pair is a copy from slot `from` to slot `to`.
     fn among_slots(pairs: &[(u32, u32)]) -> Vec<Copy<Reg>> {
         pairs
             .iter()
@@ -612,10 +638,12 @@ mod tests {
             .collect()
     }
 
-    /// Many copies are planned by counting and indexing them, and the plan
-    /// is the one looking through the rest for each makes: the first ready
-    /// copy first, and a cycle broken at the first still pending. Here a
-    /// rotation of a hundred slots, a chain of a hundred, and a swap.
+    /// Checks that many copies, planned by counting and indexing them, get
+    /// the same plan as searching the other copies for each one gives.
+    ///
+    /// In that plan, the first ready copy goes first, and a cycle is broken
+    /// at the first copy still pending. The copies here are a rotation of a
+    /// hundred slots, a chain of a hundred, and a swap.
     #[test]
     fn many_copies_plan_as_few_do() {
         let mut pairs: Vec<(u32, u32)> = (1..=100).map(|at| (at, at % 100 + 1)).collect();
