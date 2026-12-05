@@ -51,3 +51,41 @@ resources, or a complete glTF validator. Use small local fixtures. The
 experiment uses one upload buffer per mesh stream and one indexed draw per
 primitive. Real scenes may need fewer transfers and fewer material binds;
 this fixture does not establish when that pays off.
+
+## GPU-driven variant
+
+```sh
+FAUN=/path/to/faun ./run.sh /tmp/TextureSettingsTest.glb --window gpu
+```
+
+The same Faun scene can use a packed vertex/index buffer and a compute pass
+that writes indexed draw commands. It conservatively culls primitive bounds
+in clip space. A clipped primitive gets an instance count of zero. The
+render pass consumes those commands without a CPU readback or wait between
+passes. Scripted captures read back the commands **after** rendering to
+verify what actually got culled.
+
+Vertices carry material IDs. A paged table holds textures, samplers and
+factors, so the shader can choose among 16 prebound materials per table.
+The adapter groups opaque primitives by material-table page and culling
+state. It deliberately changes submission order, so this path is not a
+substitute for ordered or blended draws. Both shader paths use explicit
+texture gradients; the table path computes them before switching between
+samplers, so mip selection is not dependent on divergent control flow.
+
+On Linux software Vulkan the front, orbit, and zoom renders match the
+direct path byte for byte:
+
+| Primitives | Materials | Direct calls | Indirect calls | At zoom |
+| ---------: | --------: | -----------: | -------------: | ------: |
+|         10 |        11 |           10 |              2 | 9 of 10 |
+|         17 |        18 |           17 |              3 | 9 of 17 |
+
+These are adapter calls, not hardware draw counts or frame timings.
+The commands still occupy fixed slots; the CPU records each table/raster
+group even if compute culls the whole group. Crossing the 16-slot table
+boundary adds a group. This is the next API limit: an indirect draw changes
+geometry and instance counts, not the bound resource table or raster state.
+A low-level API can make that boundary explicit and let Faun libraries
+choose how to group draws. A more open native descriptor table would
+relax the material split, not make every pipeline state interchangeable.
