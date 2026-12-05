@@ -82,9 +82,9 @@ fn independent_regions_survive_loop_allocations_and_an_early_return() {
         let keep = b.call_one(build, &[depth, mark]);
         let other = b.constant(W, 29);
         let short = b.constant(W, 190);
-        let rounds = b.constant(W, 5);
+        let iterations = b.constant(W, 5);
         let zero = b.constant(W, 0);
-        b.loop_(&[rounds, zero], &[], |b, state| {
+        b.loop_(&[iterations, zero], &[], |b, state| {
             let root = b.call_one(build, &[short, other]);
             let sum = b.call_one(read, &[root]);
             let total = b.binary(Binary::Add, state[1], sum);
@@ -94,8 +94,8 @@ fn independent_regions_survive_loop_allocations_and_an_early_return() {
                 |b| b.yield_(&[]),
                 |b| {
                     let old = b.call_one(read, &[keep]);
-                    let answer = b.binary(Binary::Add, total, old);
-                    b.ret(&[answer]);
+                    let result = b.binary(Binary::Add, total, old);
+                    b.ret(&[result]);
                 },
             );
             let one = b.constant(W, 1);
@@ -224,8 +224,8 @@ fn one_reader_of_an_ordinary_cell_keeps_the_shared_tagged_layout() {
         let ordinary = b.cell(2, nil, &[]);
         let a = b.call_one(read, &[ordinary]);
         let total = b.call_one(read, &[chain]);
-        let answer = b.binary(Binary::Add, a, total);
-        b.ret(&[answer]);
+        let result = b.binary(Binary::Add, a, total);
+        b.ret(&[result]);
     });
     let dump = p.render();
     assert!(dump.contains("# chain builds in a caller-owned region"));

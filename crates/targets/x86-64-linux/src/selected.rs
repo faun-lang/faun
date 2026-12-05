@@ -68,15 +68,15 @@ fn narrow_constants(source: &Program, widths: &mut [u16]) {
     }
 }
 
-/// Which values are handed to a block's parameters, by a loop starting or
+/// Which values are passed to a block's parameters, by a loop starting or
 /// by a region it leaves: a parameter is held no wider than its class, so
 /// what it is handed must be no wider either, and a conversion narrowing a
 /// value that already fits is still held at the narrower width there.
-fn handed_on(source: &Program) -> Vec<bool> {
-    let mut handed = vec![false; source.values_count()];
-    let mut hand = |values: &[ValueId]| {
+fn passed_to_blocks(source: &Program) -> Vec<bool> {
+    let mut passed = vec![false; source.values_count()];
+    let mut mark_passed = |values: &[ValueId]| {
         for value in values {
-            handed[value.index()] = true;
+            passed[value.index()] = true;
         }
     };
     let mut regions = Vec::new();
@@ -93,7 +93,7 @@ fn handed_on(source: &Program) -> Vec<bool> {
                     ..
                 } => regions.extend([then_region, else_region]),
                 SourceOp::Loop { initial, body } => {
-                    hand(source.values(initial));
+                    mark_passed(source.values(initial));
                     regions.push(body);
                 }
                 _ => {}
@@ -104,10 +104,10 @@ fn handed_on(source: &Program) -> Vec<bool> {
         if let Some(terminator) = source.region(region).terminator
             && terminator.exit != Exit::Return
         {
-            hand(source.values(terminator.values));
+            mark_passed(source.values(terminator.values));
         }
     }
-    handed
+    passed
 }
 
 /// A value's virtual register is its number.
@@ -269,7 +269,7 @@ pub(crate) enum Opcode {
 impl Opcode {
     /// Whether it reads or writes the stack around a call: the arguments
     /// a call hands on it, or those its function was handed there.
-    pub(crate) const fn reaches_the_stack(self) -> bool {
+    pub(crate) const fn is_call_area_access(self) -> bool {
         matches!(
             self,
             Self::LoadOutgoing | Self::StoreOutgoing | Self::LoadIncoming | Self::StoreIncoming
@@ -278,7 +278,7 @@ impl Opcode {
 
     /// Whether it is worked out where its first operand was, whichever
     /// register that is.
-    const fn in_place(self) -> bool {
+    const fn is_in_place(self) -> bool {
         matches!(
             self,
             Self::Add
@@ -345,8 +345,8 @@ impl Opcode {
         }
     }
 
-    /// Where what it answers is left.
-    const fn answered_in(self) -> Constraint {
+    /// Where its result is left.
+    const fn result_constraint(self) -> Constraint {
         match self {
             Self::Divide
             | Self::Modulo
@@ -594,7 +594,7 @@ impl Inst {
     /// first operand is: a sum worked out across the whole register, which
     /// written as an address worked out reads both operands where they
     /// stand. A sum wider than 32 bits is, whatever its class bounds it by.
-    fn answers_anywhere(self) -> bool {
+    fn can_place_result_anywhere(self) -> bool {
         self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(bits) if bits > 32)
     }
 
@@ -605,7 +605,7 @@ impl Inst {
                 (Opcode::CallResult, Immediate::Integer(place)) => {
                     Constraint::Fixed(*RESULT_REGISTERS.get(usize::try_from(place).ok()?)?)
                 }
-                _ => self.opcode.answered_in(),
+                _ => self.opcode.result_constraint(),
             };
             return Some(OperandSpec {
                 role: Role::Def,
@@ -622,7 +622,9 @@ impl Inst {
             {
                 Constraint::Tied(0)
             }
-            op if op.in_place() && use_at == 0 && !self.answers_anywhere() => Constraint::Tied(0),
+            op if op.is_in_place() && use_at == 0 && !self.can_place_result_anywhere() => {
+                Constraint::Tied(0)
+            }
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
             Opcode::Grow if use_at == 0 => Constraint::Fixed(Reg::Rsi),
@@ -723,7 +725,7 @@ fn return_operand_spec(terminator: Terminator, at: usize) -> Option<OperandSpec>
 }
 
 /// The allocator's name for the source's function `id`: the same number.
-fn allocated(id: FunctionId) -> Owner {
+fn owner_of(id: FunctionId) -> Owner {
     Owner::at(id.index())
 }
 
@@ -802,7 +804,7 @@ impl Selected {
                     let inst = self.instructions[id];
                     matches!(
                         (inst.opcode, inst.immediate),
-                        (Opcode::Call, Immediate::Function(callee)) if cold.contains(&allocated(callee))
+                        (Opcode::Call, Immediate::Function(callee)) if cold.contains(&owner_of(callee))
                     )
                 })
             })
@@ -948,16 +950,16 @@ impl Selected {
             }
             // Whether the instruction before was a call or one of its
             // register answers, as a register answer must follow.
-            let mut answering = false;
+            let mut after_call = false;
             for (at, &instruction) in instructions.iter().enumerate() {
                 let inst = self.instructions[instruction];
                 if inst.opcode == Opcode::CallResult {
-                    if !answering {
+                    if !after_call {
                         return Err("x86 register call result does not follow its call".to_owned());
                     }
                     continue;
                 }
-                answering = inst.opcode == Opcode::Call;
+                after_call = inst.opcode == Opcode::Call;
                 if at < incoming {
                     if inst.opcode != Opcode::LoadIncoming || inst.immediate != stack_slot(at)? {
                         return Err("x86 stack parameter has the wrong slot".to_owned());
@@ -989,9 +991,9 @@ impl Selected {
                         let callee = self
                             .functions
                             .iter()
-                            .find(|f| f.source == allocated(function))
+                            .find(|f| f.source == owner_of(function))
                             .ok_or("x86 stack call has no callee")?;
-                        if allocated(function) == self.functions[0].source {
+                        if owner_of(function) == self.functions[0].source {
                             return Err("x86 cannot call the logical entry".to_owned());
                         }
                         if arguments != callee.stack_params {
@@ -1185,7 +1187,7 @@ impl Selected {
                 }
                 widest
             }
-            op if op.in_place()
+            op if op.is_in_place()
                 || matches!(op, Opcode::Multiply | Opcode::Divide | Opcode::Modulo) =>
             {
                 inst.result.map(|value| self.width(value)).transpose()?
@@ -1286,8 +1288,8 @@ impl Selected {
                     let first = incoming.next().ok_or_else(|| {
                         format!("x86 block b{} has no reachable predecessor", block.index())
                     })?;
-                    let dominator = incoming.fold(first, |held, predecessor| {
-                        intersect_dominators(held, predecessor, &immediate, &order)
+                    let dominator = incoming.fold(first, |common, predecessor| {
+                        intersect_dominators(common, predecessor, &immediate, &order)
                     });
                     if immediate[block.index()] != Some(dominator) {
                         immediate[block.index()] = Some(dominator);
@@ -1478,10 +1480,10 @@ fn define(
     value: VReg,
     definition: Definition,
 ) -> Result<(), String> {
-    let Some(held) = definitions.get_mut(value.index()) else {
+    let Some(slot) = definitions.get_mut(value.index()) else {
         return Err(format!("x86 defines unknown v{}", value.index()));
     };
-    if let Some(first) = held {
+    if let Some(first) = slot {
         return Err(format!(
             "x86 v{} is defined by {} and {}",
             value.index(),
@@ -1489,7 +1491,7 @@ fn define(
             definition.description
         ));
     }
-    *held = Some(definition);
+    *slot = Some(definition);
     Ok(())
 }
 
@@ -1669,7 +1671,7 @@ struct BlockDraft {
 struct Flow {
     join: Option<BlockId>,
     repeat: Option<BlockId>,
-    leave: Option<BlockId>,
+    exit: Option<BlockId>,
 }
 
 /// Loads and stores whose address is a sum of two values and nothing else
@@ -1685,7 +1687,7 @@ struct Indexed {
     addresses: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId, u8)>,
     /// The sums, shifts and conversions the loads and stores take in, never
     /// selected.
-    taken: rustc_hash::FxHashSet<ValueId>,
+    absorbed: rustc_hash::FxHashSet<ValueId>,
 }
 
 /// What [`Indexed::read`] finds in one walk of a program.
@@ -1708,7 +1710,7 @@ impl Indexed {
         let read = Self::read(source);
         let mut found = Self {
             addresses: rustc_hash::FxHashMap::default(),
-            taken: rustc_hash::FxHashSet::default(),
+            absorbed: rustc_hash::FxHashSet::default(),
         };
         let sums = found.sums(source, &read, &uses);
         // A shift is left out only where every sum reading it scales it in
@@ -1733,13 +1735,13 @@ impl Indexed {
                 (true, false) => (right, left),
                 (false, false) => {
                     found.addresses.insert(address, (left, right, 0));
-                    found.taken.extend([sum, address]);
+                    found.absorbed.extend([sum, address]);
                     continue;
                 }
             };
             let (index, scale) = read.shifted[&shift];
             found.addresses.insert(address, (base, index, scale));
-            found.taken.extend([sum, address, shift]);
+            found.absorbed.extend([sum, address, shift]);
         }
         found
     }
@@ -1771,9 +1773,9 @@ impl Indexed {
                 continue;
             };
             let mut unconvert = |value: ValueId| match read.converted.get(&value) {
-                Some(&inner) if Self::takes_nothing(source, value, inner) => {
+                Some(&inner) if Self::is_free_conversion(source, value, inner) => {
                     if once(value) {
-                        self.taken.insert(value);
+                        self.absorbed.insert(value);
                     }
                     inner
                 }
@@ -1796,7 +1798,7 @@ impl Indexed {
     /// nothing: added to, the address itself can be read in its place,
     /// where a conversion of its own would be held in its own register,
     /// copied out of the address's wherever that lives on.
-    fn takes_nothing(source: &Program, value: ValueId, inner: ValueId) -> bool {
+    fn is_free_conversion(source: &Program, value: ValueId, inner: ValueId) -> bool {
         source.class(value) == Class::Word && source.class(inner) == Class::Address
     }
 
@@ -1856,8 +1858,8 @@ struct Selector<'a> {
     /// What each conversion that changes no bit is read as: the value it
     /// converts, so nothing is emitted for it.
     forwarded: Vec<Option<ValueId>>,
-    /// Values handed to a block's parameters: see [`handed_on`].
-    handed_on: Vec<bool>,
+    /// Values passed to a block's parameters: see [`passed_to_blocks`].
+    passed_to_blocks: Vec<bool>,
     operands: Vec<VReg>,
     instructions: Pool<InstId, Inst>,
     blocks: Pool<BlockId, BlockDraft>,
@@ -1891,7 +1893,7 @@ pub(crate) fn select_and_allocate_with(
     let selected = select(source)?;
     register_allocate::allocate(
         &selected,
-        allocated(source.entry()),
+        owner_of(source.entry()),
         favour,
         (frame_pointers, vdso),
     )
@@ -1917,7 +1919,7 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
         widths,
         whole: faun_core::ir::conversions_taking_nothing(source),
         forwarded: vec![None; source.values_count()],
-        handed_on: handed_on(source),
+        passed_to_blocks: passed_to_blocks(source),
         rotates: rotates::Plan::new(source),
         operands: Vec::new(),
         instructions: Pool::default(),
@@ -1934,9 +1936,9 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
             continue;
         };
         let params = source.values(source.region(body).params);
-        let first = selector.function_entry(allocated(source_id), source_id == entry, params)?;
+        let first = selector.function_entry(owner_of(source_id), source_id == entry, params)?;
         selector.functions.push(Function {
-            source: allocated(source_id),
+            source: owner_of(source_id),
             entry: first,
             stack_params: params.len().saturating_sub(ARG_COUNT),
             stack_results: function
@@ -1951,13 +1953,13 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
             cold: function.cold,
         });
         selector.region(
-            allocated(source_id),
+            owner_of(source_id),
             body,
             first,
             Flow {
                 join: None,
                 repeat: None,
-                leave: None,
+                exit: None,
             },
         )?;
     }
@@ -2088,7 +2090,7 @@ impl Selector<'_> {
     fn forward(&mut self, result: ValueId, value: ValueId) -> bool {
         let value = self.read_as(value);
         let fits = self.widths[value.index()] <= self.widths[result.index()]
-            || (self.whole[result.index()] && !self.handed_on[result.index()]);
+            || (self.whole[result.index()] && !self.passed_to_blocks[result.index()]);
         if fits {
             self.forwarded[result.index()] = Some(value);
         }
@@ -2135,19 +2137,19 @@ impl Selector<'_> {
     }
 
     fn terminate(&mut self, block: BlockId, terminator: Terminator) {
-        let held = &mut self.blocks[block].terminator;
-        assert!(held.is_none(), "an x86 block is terminated once");
-        *held = Some(terminator);
+        let slot = &mut self.blocks[block].terminator;
+        assert!(slot.is_none(), "an x86 block is terminated once");
+        *slot = Some(terminator);
     }
 
-    /// What a return hands back in registers, each its own: a value
-    /// answered twice is copied for its second register, as one value is in
+    /// What a return passes back in registers, each its own: a value
+    /// returned twice is copied for its second register, as one value is in
     /// one register at a time.
-    fn answers(&mut self, block: BlockId, values: &[ValueId]) -> Range {
-        let mut answered: Vec<VReg> = Vec::with_capacity(values.len());
+    fn return_values(&mut self, block: BlockId, values: &[ValueId]) -> Range {
+        let mut returned: Vec<VReg> = Vec::with_capacity(values.len());
         for &value in values {
             let mut read = self.vreg(value);
-            if answered.contains(&read) {
+            if returned.contains(&read) {
                 let copy = VReg::at(self.widths.len());
                 self.widths.push(self.widths[read.index()]);
                 let operands = append(&mut self.operands, &[read]);
@@ -2160,9 +2162,9 @@ impl Selector<'_> {
                 self.blocks[block].instructions.push(id);
                 read = copy;
             }
-            answered.push(read);
+            returned.push(read);
         }
-        append(&mut self.operands, &answered)
+        append(&mut self.operands, &returned)
     }
 
     fn edge_args(&mut self, values: &[ValueId]) -> Range {
@@ -2184,7 +2186,8 @@ impl Selector<'_> {
         let source = self.source;
         for (op, results) in source.walk(region) {
             if let [result] = *results {
-                if self.rotates.omitted.contains(&result) || self.indexed.taken.contains(&result) {
+                if self.rotates.omitted.contains(&result) || self.indexed.absorbed.contains(&result)
+                {
                     continue;
                 }
                 if let Some(&rotate) = self.rotates.roots.get(&result) {
@@ -2444,8 +2447,10 @@ impl Selector<'_> {
                             &args[..registers],
                             Immediate::Function(function),
                         );
-                        let answered = results.len().min(RESULT_REGISTERS.len());
-                        for (at, &value) in results.iter().enumerate().take(answered).skip(1) {
+                        let register_results = results.len().min(RESULT_REGISTERS.len());
+                        for (at, &value) in
+                            results.iter().enumerate().take(register_results).skip(1)
+                        {
                             self.emit(
                                 block,
                                 Opcode::CallResult,
@@ -2454,7 +2459,7 @@ impl Selector<'_> {
                                 Immediate::Integer(u64::try_from(at).expect("a few results")),
                             );
                         }
-                        for (at, &value) in results.iter().skip(answered).enumerate() {
+                        for (at, &value) in results.iter().skip(register_results).enumerate() {
                             let slot = args.len() - registers + at;
                             self.emit(
                                 block,
@@ -2530,7 +2535,7 @@ impl Selector<'_> {
                         Flow {
                             join: None,
                             repeat: Some(head),
-                            leave: Some(exit),
+                            exit: Some(exit),
                         },
                     )?;
                     block = exit;
@@ -2573,7 +2578,7 @@ impl Selector<'_> {
             }
             Exit::Break => {
                 let target = flow
-                    .leave
+                    .exit
                     .ok_or_else(|| "x86 break has no selected loop".to_owned())?;
                 let args = self.edge_args(values);
                 self.terminate(block, Terminator::Jump { target, args });
@@ -2591,9 +2596,9 @@ impl Selector<'_> {
                 } else {
                     &RESULT_REGISTERS
                 };
-                let answered = values.len().min(registers.len());
-                let in_registers = self.answers(block, &values[..answered]);
-                for (at, &value) in values.iter().skip(answered).enumerate() {
+                let register_results = values.len().min(registers.len());
+                let in_registers = self.return_values(block, &values[..register_results]);
+                for (at, &value) in values.iter().skip(register_results).enumerate() {
                     self.emit(
                         block,
                         Opcode::StoreIncoming,
@@ -2670,8 +2675,8 @@ mod tests {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[], &[Class::Word]);
         program.define(helper, |builder, _| {
-            let answer = builder.constant(Class::Word, 3);
-            builder.ret(&[answer]);
+            let result = builder.constant(Class::Word, 3);
+            builder.ret(&[result]);
         });
         // More values live across the call than a call leaves registers
         // for, so some wait in memory.

@@ -58,12 +58,12 @@ fn recursion_keeps_incoming_outgoing_and_spilled_values_separate() {
                 let mut next = vec![depth];
                 next.extend(args[1..].iter().rev());
                 let returned = b.call(recurse, &next);
-                let answer: Vec<_> = returned
+                let result: Vec<_> = returned
                     .iter()
                     .zip(&args[1..])
                     .map(|(&returned, &original)| b.binary(Binary::Add, returned, original))
                     .collect();
-                b.ret(&answer);
+                b.ret(&result);
             },
         );
     });

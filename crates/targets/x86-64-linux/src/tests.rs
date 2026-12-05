@@ -192,13 +192,13 @@ fn numbers_of_different_widths_are_compared_at_the_wider() {
                 ((small, narrow), (big, wide)),
                 ((big, wide), (small, narrow)),
             ] {
-                let answer = i32::from(left.0 == right.0)
+                let expected = i32::from(left.0 == right.0)
                     | i32::from(left.0 < right.0) << 1
                     | i32::from(left.0 > right.0) << 2
                     | 1 << 3;
                 assert_eq!(
                     compared(left, right),
-                    answer,
+                    expected,
                     "{} at {} bits and {} at {}",
                     left.0,
                     left.1,
@@ -240,16 +240,16 @@ fn compared((left, left_bits): (u64, u16), (right, right_bits): (u64, u16)) -> i
         let below = b.shift(Class::Word, Direction::Up, below, 1);
         let above = b.shift(Class::Word, Direction::Up, above, 2);
         let monus = b.shift(Class::Word, Direction::Up, monus, 3);
-        let answer = b.binary(Binary::Or, equal, below);
-        let answer = b.binary(Binary::Or, answer, above);
-        let answer = b.binary(Binary::Or, answer, monus);
-        b.ret(&[answer]);
+        let result = b.binary(Binary::Or, equal, below);
+        let result = b.binary(Binary::Or, result, above);
+        let result = b.binary(Binary::Or, result, monus);
+        b.ret(&[result]);
     });
     p.define(main, |b, _| {
         let x = b.constant(class(left_bits), left);
         let y = b.constant(class(right_bits), right);
-        let answered = b.call(probe, &[x, y]);
-        b.ret(&answered);
+        let results = b.call(probe, &[x, y]);
+        b.ret(&results);
     });
     shared::status(&p)
 }
@@ -359,13 +359,16 @@ fn a_sum_beside_what_it_was_worked_out_from_is_one_instruction() {
     use faun_core::ir::Class;
     // A sum bounded below 2^47 is worked out across the register all the
     // same, so it answers anywhere as a word's does.
-    let held = |high| {
+    let bounded = |high| {
         Class::Held(barb::Bounds {
             low: 0,
             high: Some(high),
         })
     };
-    for (operand, sum) in [(Class::Word, Class::Word), (held(1 << 46), held(1 << 47))] {
+    for (operand, sum) in [
+        (Class::Word, Class::Word),
+        (bounded(1 << 46), bounded(1 << 47)),
+    ] {
         sum_is_one_instruction(operand, sum);
     }
 }
@@ -413,14 +416,14 @@ fn sum_then_its_operand(
         let added = b.binary_at(sum, Binary::Add, params[0], params[1]);
         let first = b.convert(Class::Word, params[0]);
         let added = b.convert(Class::Word, added);
-        let answer = b.binary(Binary::Xor, added, first);
-        b.ret(&[answer]);
+        let result = b.binary(Binary::Xor, added, first);
+        b.ret(&[result]);
     });
     program.define(main, |b, _| {
         let three = b.constant(operand, 3);
         let four = b.constant(operand, 4);
-        let answer = b.call(mixed, &[three, four]);
-        b.ret(&answer);
+        let result = b.call(mixed, &[three, four]);
+        b.ret(&result);
     });
     program
 }
@@ -516,14 +519,14 @@ fn a_condition_kept_and_branched_on_is_not_tested_again() {
             |b| b.yield_(&[params[0]]),
             |b| b.yield_(&[params[1]]),
         );
-        let answer = b.binary(Binary::Xor, picked[0], below);
-        b.ret(&[answer]);
+        let result = b.binary(Binary::Xor, picked[0], below);
+        b.ret(&[result]);
     });
     source.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
         let four = b.constant(Class::Word, 4);
-        let answer = b.call(chosen, &[three, four]);
-        b.ret(&answer);
+        let result = b.call(chosen, &[three, four]);
+        b.ret(&result);
     });
     let program = TARGET.prepare(&source).unwrap();
     let allocated =
@@ -567,8 +570,8 @@ fn a_branch_on_a_low_bit_jumps_on_the_mask() {
     source.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
         let four = b.constant(Class::Word, 4);
-        let answer = b.call(odd, &[three, four]);
-        b.ret(&answer);
+        let result = b.call(odd, &[three, four]);
+        b.ret(&result);
     });
     let program = TARGET.prepare(&source).unwrap();
     let allocated =

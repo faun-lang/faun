@@ -179,7 +179,7 @@ struct Lowering<'a> {
     vdso: Option<DataId>,
     /// How many bytes the program's start leaves on the stack above the
     /// entry's frame, below the count of arguments.
-    started: u32,
+    start_stack_bytes: u32,
     pending_condition: Option<(VReg, Condition)>,
     exit_epilogue: Option<Label>,
     final_block: Option<BlockId>,
@@ -290,7 +290,7 @@ impl<'a> Lowering<'a> {
             argument_count_in_rbx: false,
             frame_pointers: false,
             vdso: None,
-            started: 0,
+            start_stack_bytes: 0,
             pending_condition: None,
             exit_epilogue: None,
             final_block: None,
@@ -379,7 +379,7 @@ impl<'a> Lowering<'a> {
         let Some(slot) = self.vdso else {
             return;
         };
-        if !self.uses_any(&[Opcode::Clock]) {
+        if !self.has_any_opcode(&[Opcode::Clock]) {
             return;
         }
         self.known.fill(None);
@@ -408,8 +408,8 @@ impl<'a> Lowering<'a> {
         self.asm.jump(auxiliary);
         self.asm.bind(found);
         self.asm.load(MemoryWidth::Word, Reg::Rdi, Reg::Rcx, 8);
-        self.vdso_dynamic(done);
-        self.vdso_symbol(slot, done);
+        self.find_vdso_dynamic(done);
+        self.find_vdso_symbol(slot, done);
         self.asm.bind(done);
         self.known.fill(None);
     }
@@ -417,7 +417,7 @@ impl<'a> Lowering<'a> {
     /// From the vDSO's ELF header in `rdi`, how far its addresses are from
     /// where it lies, in `r8`, and its dynamic segment, in `r9`; or `done`
     /// where it has none.
-    fn vdso_dynamic(&mut self, done: Label) {
+    fn find_vdso_dynamic(&mut self, done: Label) {
         self.asm
             .load(MemoryWidth::Word, Reg::Rsi, Reg::Rdi, ELF_PHOFF);
         self.asm.alu(Alu::Add, Reg::Rsi, Reg::Rdi, 64);
@@ -468,7 +468,7 @@ impl<'a> Lowering<'a> {
         clippy::too_many_lines,
         reason = "the dynamic segment's tables, then the symbols, step by step"
     )]
-    fn vdso_symbol(&mut self, slot: DataId, done: Label) {
+    fn find_vdso_symbol(&mut self, slot: DataId, done: Label) {
         // The names in `r10`, the symbols in `r11`, the hash table in `rdx`.
         for reg in [Reg::R10, Reg::R11, Reg::Rdx] {
             self.asm.xor_self(reg);
@@ -549,12 +549,12 @@ impl<'a> Lowering<'a> {
     /// the stack be aligned to sixteen bytes where it calls: the stack is
     /// aligned, with where it was kept in `rbp`, which the call leaves
     /// alone, and put back after.
-    fn vdso_clock(&mut self, slot: DataId, joined: Label) {
-        let kernel = self.asm.label();
+    fn call_vdso_clock(&mut self, slot: DataId, joined: Label) {
+        let fallback = self.asm.label();
         self.load_data_address(Reg::Rax, slot);
         self.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, 0);
         self.asm.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-        self.asm.jump_if(Condition::Equal, kernel);
+        self.asm.jump_if(Condition::Equal, fallback);
         self.asm.push_reg(Reg::Rbp);
         self.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
         self.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
@@ -571,17 +571,17 @@ impl<'a> Lowering<'a> {
         self.asm.mov_reg(Reg::Rsp, Reg::Rbp, RegisterWidth::Word);
         self.asm.pop(Reg::Rbp);
         self.asm.jump(joined);
-        self.asm.bind(kernel);
+        self.asm.bind(fallback);
         self.known.fill(None);
     }
 
     /// Whether the program writes to a descriptor, which may be a pipe.
-    fn writes(&self) -> bool {
-        self.uses_any(&[Opcode::Write, Opcode::WriteFd])
+    fn has_writes(&self) -> bool {
+        self.has_any_opcode(&[Opcode::Write, Opcode::WriteFd])
     }
 
     /// Whether any instruction is one of `opcodes`.
-    fn uses_any(&self, opcodes: &[Opcode]) -> bool {
+    fn has_any_opcode(&self, opcodes: &[Opcode]) -> bool {
         self.liveness.blocks.iter().any(|layout| {
             layout.instructions.iter().any(|points| {
                 opcodes.contains(&self.selected.instructions[points.instruction].opcode)
@@ -602,7 +602,7 @@ impl<'a> Lowering<'a> {
     /// starts another must restore the default in the child, which inherits
     /// the disposition.
     fn ignore_broken_pipes(&mut self) {
-        if !self.writes() {
+        if !self.has_writes() {
             return;
         }
         // Nought is also where no old action is to be written.
@@ -617,7 +617,7 @@ impl<'a> Lowering<'a> {
         self.materialize(Reg::Rax, SYS_RT_SIGACTION);
         self.asm.syscall();
         if self.argument_count_in_rbx
-            || self.uses_any(&[Opcode::ArgumentCount, Opcode::ArgumentVector])
+            || self.has_any_opcode(&[Opcode::ArgumentCount, Opcode::ArgumentVector])
         {
             for _ in 0..4 {
                 self.asm.pop(Reg::Rcx);
@@ -630,7 +630,7 @@ impl<'a> Lowering<'a> {
     /// so that how deep calls go rests on what the program is handed. Every
     /// function calling nothing is taken away, then every caller that leaves
     /// calling nothing, until none does; what stands at the end calls round.
-    fn recurses(&self) -> bool {
+    fn can_recurse(&self) -> bool {
         let count = self.function_labels.len();
         let mut calls = vec![0usize; count];
         let mut callers = vec![Vec::new(); count];
@@ -644,9 +644,9 @@ impl<'a> Lowering<'a> {
             }
         }
         let mut leaves: Vec<usize> = (0..count).filter(|&at| calls[at] == 0).collect();
-        let mut taken = 0;
+        let mut removed = 0;
         while let Some(leaf) = leaves.pop() {
-            taken += 1;
+            removed += 1;
             for &caller in &callers[leaf] {
                 calls[caller] -= 1;
                 if calls[caller] == 0 {
@@ -654,7 +654,7 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        taken < count
+        removed < count
     }
 
     /// Before anything else runs in a program whose calls can go round,
@@ -676,7 +676,7 @@ impl<'a> Lowering<'a> {
     /// over it, so the call pushes the handler's address. The restorer is
     /// never reached, as the handler never returns.
     fn report_stack_overflow(&mut self) {
-        if !self.recurses() {
+        if !self.can_recurse() {
             return;
         }
         // The handler's stack, then the `stack_t` naming it.
@@ -713,7 +713,7 @@ impl<'a> Lowering<'a> {
         self.known.fill(None);
         // What was opened, the three words of `stack_t`, then the action's
         // four.
-        self.started = SIGNAL_STACK_BYTES - 8 + 3 * 8 + 4 * 8;
+        self.start_stack_bytes = SIGNAL_STACK_BYTES - 8 + 3 * 8 + 4 * 8;
     }
 
     /// The handler, run with the `siginfo_t` in `rsi` and the `ucontext_t`
@@ -756,7 +756,7 @@ impl<'a> Lowering<'a> {
 
     fn enter_function(&mut self, function: FunctionId, entry: FunctionId) {
         if function == entry && self.argument_count_in_rbx {
-            self.asm.load_stack(Reg::Rbx, self.started);
+            self.asm.load_stack(Reg::Rbx, self.start_stack_bytes);
         }
         if self.frame_pointers && function != entry {
             self.asm.push_reg(Reg::Rbp);
@@ -766,7 +766,7 @@ impl<'a> Lowering<'a> {
 
     /// Words between a function's frame and the arguments its caller left:
     /// the return address, and the caller's `rbp` where frames are chained.
-    const fn above_frame(&self) -> u32 {
+    const fn words_above_frame(&self) -> u32 {
         if self.frame_pointers { 2 } else { 1 }
     }
 
@@ -825,7 +825,7 @@ impl<'a> Lowering<'a> {
         }
         let copies: Vec<_> = transitions
             .iter()
-            .filter(|transition| transition_before_instruction(**transition) == before)
+            .filter(|transition| is_transition_before_instruction(**transition) == before)
             .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
             .collect();
         let owner = self.owner_at(points.late);
@@ -860,7 +860,7 @@ impl<'a> Lowering<'a> {
 
     /// How many bits `value` can take: what its class says, or fewer where
     /// it was moved down from something narrower than that.
-    fn held_width(&self, value: VReg) -> u16 {
+    fn significant_bits(&self, value: VReg) -> u16 {
         let width = self.selected.widths[value.index()];
         let Some(definition) = self.uses.definitions[value.index()] else {
             return width;
@@ -877,7 +877,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Whether `value` is nought, and nothing but one comparison reads it.
-    fn is_only_nought(&self, value: VReg) -> bool {
+    fn is_only_zero(&self, value: VReg) -> bool {
         self.uses.definitions[value.index()].is_some_and(|definition| {
             self.selected.instructions[definition].immediate == Immediate::Integer(0)
         }) && self.uses.operands[value.index()] == 1
@@ -902,7 +902,7 @@ impl<'a> Lowering<'a> {
             return false;
         };
         let block = self.selected.blocks[block];
-        let asked = self.selected.order[block.instructions.range()]
+        let same_constants = self.selected.order[block.instructions.range()]
             .iter()
             .filter(|&&instruction| {
                 let instruction = self.selected.instructions[instruction];
@@ -917,7 +917,7 @@ impl<'a> Lowering<'a> {
         } else {
             1
         };
-        asked <= most
+        same_constants <= most
     }
 
     fn compare(
@@ -929,8 +929,8 @@ impl<'a> Lowering<'a> {
         bits: u16,
     ) -> Condition {
         if op == Opcode::Below
-            && self.is_only_nought(left_value)
-            && self.asm.fold_nought_below(left, right_reg, bits)
+            && self.is_only_zero(left_value)
+            && self.asm.fold_zero_below(left, right_reg, bits)
         {
             self.forget(left);
             return Condition::NotEqual;
@@ -940,7 +940,7 @@ impl<'a> Lowering<'a> {
             self.forget(right_reg);
             return Condition::NotSign;
         }
-        if (unique || self.is_only_nought(right))
+        if (unique || self.is_only_zero(right))
             && self
                 .asm
                 .fold_alu_immediate(Alu::Compare, left, right_reg, bits)
@@ -949,7 +949,7 @@ impl<'a> Lowering<'a> {
             // Equal to nought is a test, which the step that wrote the
             // register may already have answered.
             if op == Opcode::Equal {
-                self.asm.drop_nought_test(left, bits);
+                self.asm.drop_zero_test(left, bits);
             }
         } else {
             self.asm.alu(Alu::Compare, left, right_reg, bits);
@@ -1004,7 +1004,7 @@ impl<'a> Lowering<'a> {
             // The return address, and a chained frame pointer, are above the
             // local frame. Check the incoming area too, not just the sub rsp
             // immediate.
-            if (words + u64::from(self.above_frame()) + u64::from(incoming[owner])) * 8
+            if (words + u64::from(self.words_above_frame()) + u64::from(incoming[owner])) * 8
                 > i32::MAX.cast_unsigned().into()
             {
                 return Err("x86 stack frame is too large".to_owned());
@@ -1022,7 +1022,7 @@ impl<'a> Lowering<'a> {
     /// Whether the function starting at `label` may be jumped to in place
     /// of a return: it reads no arguments from its caller's frame, which a
     /// jump leaves as the caller's caller's.
-    fn callable_in_tail(&self, label: Label) -> bool {
+    fn can_tail_call(&self, label: Label) -> bool {
         self.function_labels
             .iter()
             .position(|&start| start == Some(label))
@@ -1119,11 +1119,11 @@ impl<'a> Lowering<'a> {
                 || touching[last + 1] > touching[first]
                 || self.selected.order[block.instructions.range()]
                     .iter()
-                    .any(|&id| self.selected.instructions[id].opcode.reaches_the_stack())
+                    .any(|&id| self.selected.instructions[id].opcode.is_call_area_access())
                 || successors(block.terminator)
                     .into_iter()
                     .flatten()
-                    .any(|target| self.edge_touches_frame(layout.block, target));
+                    .any(|target| self.has_frame_moves(layout.block, target));
         }
         needs
     }
@@ -1152,7 +1152,7 @@ impl<'a> Lowering<'a> {
 
     /// Whether the moves on the way from `from` to `target` read or write
     /// memory.
-    fn edge_touches_frame(&self, from: BlockId, target: BlockId) -> bool {
+    fn has_frame_moves(&self, from: BlockId, target: BlockId) -> bool {
         self.edge_moves(from, target).is_ok_and(|moves| {
             moves.iter().any(|movement| {
                 let CopySource::Place(source) = movement.source();
@@ -1498,7 +1498,7 @@ impl<'a> Lowering<'a> {
                 let incoming = matches!(inst.opcode, Opcode::LoadIncoming | Opcode::StoreIncoming);
                 let slot = FrameSlot::at(
                     slot + if incoming {
-                        self.frame(owner) + self.above_frame()
+                        self.frame(owner) + self.words_above_frame()
                     } else {
                         0
                     },
@@ -1514,7 +1514,7 @@ impl<'a> Lowering<'a> {
             (Opcode::Convert, Immediate::None) | (Opcode::CallResult, Immediate::Integer(_)) => {}
             (Opcode::Convert, Immediate::Bits(bits)) => {
                 let input = self.selected.operands[inst.operands.range()][0];
-                if bits < self.held_width(input) {
+                if bits < self.significant_bits(input) {
                     self.asm.narrow(result()?, bits);
                 }
             }
@@ -1579,7 +1579,7 @@ impl<'a> Lowering<'a> {
                 // kernel and writes the same `timespec`.
                 let joined = self.asm.label();
                 if let Some(slot) = self.vdso {
-                    self.vdso_clock(slot, joined);
+                    self.call_vdso_clock(slot, joined);
                 }
                 self.materialize(Reg::Rax, 0);
                 self.asm.push_reg(Reg::Rax);
@@ -1714,7 +1714,7 @@ impl<'a> Lowering<'a> {
                     let displacement = self
                         .frame(owner)
                         .checked_mul(8)
-                        .and_then(|bytes| bytes.checked_add(self.started))
+                        .and_then(|bytes| bytes.checked_add(self.start_stack_bytes))
                         .ok_or_else(|| "x86 entry frame displacement overflows".to_owned())?;
                     self.asm.load_stack(dst, displacement);
                     self.forget(dst);
@@ -1728,7 +1728,7 @@ impl<'a> Lowering<'a> {
                 let displacement = self
                     .frame(owner)
                     .checked_mul(8)
-                    .and_then(|bytes| bytes.checked_add(self.started + 8))
+                    .and_then(|bytes| bytes.checked_add(self.start_stack_bytes + 8))
                     .ok_or_else(|| "x86 entry frame displacement overflows".to_owned())?;
                 self.mov_reg(dst, Reg::Rsp, RegisterWidth::Word);
                 self.materialize(Reg::Rcx, u64::from(displacement));
@@ -1762,10 +1762,11 @@ impl<'a> Lowering<'a> {
         if self.known[dst.index()] == Some(known) {
             return;
         }
-        let source =
-            self.known.iter().enumerate().find_map(|(at, &held)| {
-                (held == Some(known)).then(|| Reg::from_index(at)).flatten()
-            });
+        let source = self.known.iter().enumerate().find_map(|(at, &contents)| {
+            (contents == Some(known))
+                .then(|| Reg::from_index(at))
+                .flatten()
+        });
         if value != 0
             && let Some(source) = source
         {
@@ -1789,11 +1790,11 @@ impl<'a> Lowering<'a> {
         if self.known[dst.index()] == Some(known) {
             return;
         }
-        if let Some(source) =
-            self.known.iter().enumerate().find_map(|(at, &held)| {
-                (held == Some(known)).then(|| Reg::from_index(at)).flatten()
-            })
-        {
+        if let Some(source) = self.known.iter().enumerate().find_map(|(at, &contents)| {
+            (contents == Some(known))
+                .then(|| Reg::from_index(at))
+                .flatten()
+        }) {
             self.mov_reg(dst, source, RegisterWidth::Word);
         } else {
             self.asm.load_data_address(dst, data);
@@ -1887,7 +1888,9 @@ impl<'a> Lowering<'a> {
 
     fn emit_division(&mut self, modulo: bool, dividend: VReg, divisor: VReg) {
         // DIV must see the full operands even if only a narrow result is used.
-        let bits = self.held_width(dividend).max(self.held_width(divisor));
+        let bits = self
+            .significant_bits(dividend)
+            .max(self.significant_bits(divisor));
         let width = if bits <= 32 {
             RegisterWidth::Low32
         } else {
@@ -2023,9 +2026,9 @@ impl<'a> Lowering<'a> {
                     let tail = self
                         .asm
                         .last_call()
-                        .filter(|&callee| self.callable_in_tail(callee));
+                        .filter(|&callee| self.can_tail_call(callee));
                     if tail.is_some() {
-                        self.asm.take_last_call();
+                        self.asm.remove_last_call();
                     }
                     if self.opened[layout.block.index()] {
                         self.close_frame(owner);
@@ -2068,12 +2071,12 @@ impl<'a> Lowering<'a> {
 
     /// Whether the way from `from` to `target` opens the frame: `from` runs
     /// without it, and `target` with it.
-    fn opens(&self, from: BlockId, target: BlockId) -> bool {
+    fn is_frame_opening(&self, from: BlockId, target: BlockId) -> bool {
         !self.opened[from.index()] && self.opened[target.index()]
     }
 
     fn emit_edge(&mut self, from: BlockId, target: BlockId) -> Result<(), String> {
-        if self.opens(from, target) {
+        if self.is_frame_opening(from, target) {
             self.open_frame(self.selected.blocks[from].owner);
         }
         let moves = self.edge_moves(from, target)?.to_vec();
@@ -2102,7 +2105,7 @@ const fn successors(terminator: Terminator) -> [Option<BlockId>; 2] {
 /// A value leaves a register before the instruction may write it, into
 /// memory or a register the instruction leaves alone; one comes back from
 /// memory only after.
-const fn transition_before_instruction(transition: Transition) -> bool {
+const fn is_transition_before_instruction(transition: Transition) -> bool {
     matches!(transition.from, Location::Register(_))
 }
 
@@ -2189,15 +2192,15 @@ mod tests {
         // register holding what the cycle moves into it.
         let cycle = exchanged_cycle(&three).unwrap();
         let regs = [Reg::Rax, Reg::Rcx, Reg::Rdx];
-        let at = |reg| regs.iter().position(|&held| held == reg).unwrap();
+        let at = |reg| regs.iter().position(|&listed| listed == reg).unwrap();
         // What each register holds, by the register it was in first.
-        let mut held = regs;
+        let mut contents = regs;
         for pair in cycle.windows(2) {
-            held.swap(at(pair[0]), at(pair[1]));
+            contents.swap(at(pair[0]), at(pair[1]));
         }
-        assert_eq!(held[at(Reg::Rcx)], Reg::Rax);
-        assert_eq!(held[at(Reg::Rdx)], Reg::Rcx);
-        assert_eq!(held[at(Reg::Rax)], Reg::Rdx);
+        assert_eq!(contents[at(Reg::Rcx)], Reg::Rax);
+        assert_eq!(contents[at(Reg::Rdx)], Reg::Rcx);
+        assert_eq!(contents[at(Reg::Rax)], Reg::Rdx);
         let chain = planned(&[(reg(Reg::Rax), reg(Reg::Rcx))]);
         assert_eq!(exchanged_cycle(&chain), None);
     }

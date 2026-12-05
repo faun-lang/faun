@@ -123,7 +123,7 @@ impl Target for X86_64Linux {
         let with_slot = vdso_slot(program);
         let (program, vdso) = with_slot
             .as_ref()
-            .map_or((program, None), |(held, slot)| (held, Some(*slot)));
+            .map_or((program, None), |(extended, slot)| (extended, Some(*slot)));
         let allocated = selected::select_and_allocate_with(program, favour, frame_pointers, vdso)
             .expect("accepted machine IR has a valid x86 selected allocation");
         let code = encode::encode(&allocated);
@@ -147,9 +147,9 @@ fn vdso_slot(program: &Program) -> Option<(Program, DataId)> {
         .filter_map(faun_core::ir::Function::external)
         .any(|symbol| program.name(symbol) == "clock_now!");
     reads_a_clock.then(|| {
-        let mut held = program.clone();
-        let slot = held.global(&[0; 8]);
-        (held, slot)
+        let mut extended = program.clone();
+        let slot = extended.global(&[0; 8]);
+        (extended, slot)
     })
 }
 
