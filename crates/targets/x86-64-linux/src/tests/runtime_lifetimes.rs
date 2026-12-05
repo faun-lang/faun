@@ -18,7 +18,7 @@ fn nested_loops_reuse_a_tiny_heap_and_preserve_full_naturals() {
 
 /// A spine of one-cell nodes, ending in a scalar leaf. Both layouts live
 /// in the same chunks. The depth and leaf value vary independently.
-fn spine(p: &mut Program) -> (FunctionId, FunctionId, FunctionId) {
+fn spine(p: &mut Program) -> Spine {
     let leaf = p.shape(&[W]);
     let node = p.shape(&[C]);
     let build = p.declare("spine", &[W, W], &[C]);
@@ -46,7 +46,22 @@ fn spine(p: &mut Program) -> (FunctionId, FunctionId, FunctionId) {
         let next = b.cell_field((C, node), args[0], 0);
         b.ret(&[next]);
     });
-    (build, read, child)
+    Spine { build, read, child }
+}
+
+/// The functions of [`spine`]: building one, summing it, and taking a child.
+#[derive(Clone, Copy, Debug)]
+struct Spine {
+    build: FunctionId,
+    read: FunctionId,
+    child: FunctionId,
+}
+
+/// The functions of [`chain`]: building one and weighing it.
+#[derive(Clone, Copy, Debug)]
+struct Chain {
+    build: FunctionId,
+    read: FunctionId,
 }
 
 fn sum(p: &mut Program, leaf: ShapeId, node: ShapeId) -> FunctionId {
@@ -75,7 +90,7 @@ fn sum(p: &mut Program, leaf: ShapeId, node: ShapeId) -> FunctionId {
 #[test]
 fn independent_regions_survive_loop_allocations_and_an_early_return() {
     let (mut p, main) = Program::new("main");
-    let (build, read, _) = spine(&mut p);
+    let Spine { build, read, .. } = spine(&mut p);
     p.define(main, |b, _| {
         let depth = b.constant(W, 512);
         let mark = b.constant(W, 7);
@@ -116,7 +131,7 @@ fn independent_regions_survive_loop_allocations_and_an_early_return() {
 #[test]
 fn returning_a_child_preserves_its_claim_across_another_construction() {
     let (mut p, main) = Program::new("main");
-    let (build, read, child) = spine(&mut p);
+    let Spine { build, read, child } = spine(&mut p);
     p.define(main, |b, _| {
         let depth = b.constant(W, 210);
         let old = b.constant(W, 3);
@@ -140,7 +155,7 @@ fn returning_a_child_preserves_its_claim_across_another_construction() {
 }
 
 /// A recursive weighted list with one nullary and one nonempty variant.
-fn chain(p: &mut Program, empty: u32, link: u32) -> (FunctionId, FunctionId) {
+fn chain(p: &mut Program, empty: u32, link: u32) -> Chain {
     let nil = p.shape(&[]);
     let pair = p.shape(&[W, C]);
     let build = p.declare("chain", &[W], &[C]);
@@ -162,7 +177,10 @@ fn chain(p: &mut Program, empty: u32, link: u32) -> (FunctionId, FunctionId) {
         )[0];
         b.ret(&[root]);
     });
-    (build, weight(p, empty, pair))
+    Chain {
+        build,
+        read: weight(p, empty, pair),
+    }
 }
 
 fn weight(p: &mut Program, empty: u32, pair: ShapeId) -> FunctionId {
@@ -192,7 +210,7 @@ fn weight(p: &mut Program, empty: u32, pair: ShapeId) -> FunctionId {
 fn nullable_regions_preserve_tags_and_project_fields_across_chunks() {
     for (empty, link) in [(0, 1), (1, 0), (19, 7)] {
         let (mut p, main) = Program::new("main");
-        let (build, read) = chain(&mut p, empty, link);
+        let Chain { build, read } = chain(&mut p, empty, link);
         p.define(main, |b, _| {
             let length = b.constant(W, 600);
             let deep = b.call_one(build, &[length]);
@@ -216,7 +234,7 @@ fn nullable_regions_preserve_tags_and_project_fields_across_chunks() {
 #[test]
 fn one_reader_of_an_ordinary_cell_keeps_the_shared_tagged_layout() {
     let (mut p, main) = Program::new("main");
-    let (build, read) = chain(&mut p, 2, 8);
+    let Chain { build, read } = chain(&mut p, 2, 8);
     let nil = p.shape(&[]);
     p.define(main, |b, _| {
         let length = b.constant(W, 4);
@@ -236,8 +254,15 @@ fn one_reader_of_an_ordinary_cell_keeps_the_shared_tagged_layout() {
 #[test]
 fn payload_only_and_tagged_region_trees_can_coexist() {
     let (mut p, main) = Program::new("main");
-    let (compact, weight) = chain(&mut p, 3, 9);
-    let (tagged, sum, _) = spine(&mut p);
+    let Chain {
+        build: compact,
+        read: weight,
+    } = chain(&mut p, 3, 9);
+    let Spine {
+        build: tagged,
+        read: sum,
+        ..
+    } = spine(&mut p);
     p.define(main, |b, _| {
         let depth = b.constant(W, 300);
         let compact = b.call_one(compact, &[depth]);

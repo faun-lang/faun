@@ -53,11 +53,14 @@ fn ladder_code_size_ratchets() {
             ("a greeting", 45),
         ]
     );
-    assert_eq!(code[0].1, [0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);
+    let [(_, constant), (_, count), ..] = code.as_slice() else {
+        panic!("the ladder has a constant and the count");
+    };
+    assert_eq!(constant, &[0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);
     // The count's low byte, read straight from where the kernel left it.
     assert_eq!(
-        code[1].1,
-        [0x0F, 0xB6, 0x3C, 0x24, 0x6A, 0x3C, 0x58, 0x0F, 0x05]
+        count,
+        &[0x0F, 0xB6, 0x3C, 0x24, 0x6A, 0x3C, 0x58, 0x0F, 0x05]
     );
 }
 
@@ -188,33 +191,45 @@ fn numbers_of_different_widths_are_compared_at_the_wider() {
             let small = top(narrow);
             // The wide number's low thirty-two bits are the small one's.
             let big = (top(wide) & !u64::from(u32::MAX)) | (small & u64::from(u32::MAX));
-            for (left, right) in [
-                ((small, narrow), (big, wide)),
-                ((big, wide), (small, narrow)),
-            ] {
-                let expected = i32::from(left.0 == right.0)
-                    | i32::from(left.0 < right.0) << 1
-                    | i32::from(left.0 > right.0) << 2
+            let small = Held {
+                number: small,
+                bits: narrow,
+            };
+            let big = Held {
+                number: big,
+                bits: wide,
+            };
+            for (left, right) in [(small, big), (big, small)] {
+                let expected = i32::from(left.number == right.number)
+                    | i32::from(left.number < right.number) << 1
+                    | i32::from(left.number > right.number) << 2
                     | 1 << 3;
                 assert_eq!(
                     compared(left, right),
                     expected,
                     "{} at {} bits and {} at {}",
-                    left.0,
-                    left.1,
-                    right.0,
-                    right.1
+                    left.number,
+                    left.bits,
+                    right.number,
+                    right.bits
                 );
             }
         }
     }
 }
 
+/// A number and the bits it is held in.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    number: u64,
+    bits: u16,
+}
+
 /// What a program answers comparing `left` and `right`, each a number and
 /// the bits it is held in, handed through a call so that nothing folds
 /// them: a bit each for whether they are equal, whether the left is below,
 /// whether it is above, and whether the left less the right is what it is.
-fn compared((left, left_bits): (u64, u16), (right, right_bits): (u64, u16)) -> i32 {
+fn compared(left: Held, right: Held) -> i32 {
     use faun_core::ir::{Binary, Class, Direction, Program, Relation};
     let class = |bits: u16| {
         if bits == 64 {
@@ -226,7 +241,7 @@ fn compared((left, left_bits): (u64, u16), (right, right_bits): (u64, u16)) -> i
     let (mut p, main) = Program::new("main");
     let probe = p.declare(
         "probe",
-        &[class(left_bits), class(right_bits)],
+        &[class(left.bits), class(right.bits)],
         &[Class::Word],
     );
     p.define(probe, |b, params| {
@@ -234,8 +249,8 @@ fn compared((left, left_bits): (u64, u16), (right, right_bits): (u64, u16)) -> i
         let equal = b.compare(Relation::Equal, x, y);
         let below = b.compare(Relation::Less, x, y);
         let above = b.compare(Relation::Less, y, x);
-        let less = b.binary_at(class(left_bits), Binary::Monus, x, y);
-        let expected = b.constant(class(left_bits), left.saturating_sub(right));
+        let less = b.binary_at(class(left.bits), Binary::Monus, x, y);
+        let expected = b.constant(class(left.bits), left.number.saturating_sub(right.number));
         let monus = b.compare(Relation::Equal, less, expected);
         let below = b.shift(Class::Word, Direction::Up, below, 1);
         let above = b.shift(Class::Word, Direction::Up, above, 2);
@@ -246,8 +261,8 @@ fn compared((left, left_bits): (u64, u16), (right, right_bits): (u64, u16)) -> i
         b.ret(&[result]);
     });
     p.define(main, |b, _| {
-        let x = b.constant(class(left_bits), left);
-        let y = b.constant(class(right_bits), right);
+        let x = b.constant(class(left.bits), left.number);
+        let y = b.constant(class(right.bits), right.number);
         let results = b.call(probe, &[x, y]);
         b.ret(&results);
     });
@@ -263,8 +278,12 @@ fn an_early_way_out_saves_nothing() {
     use faun_core::targets::Favour;
     let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
     let first = |favour| {
-        let allocated =
-            crate::selected::select_and_allocate_favouring(&program, favour, false).unwrap();
+        let allocated = crate::selected::select_and_allocate_favouring(
+            &program,
+            favour,
+            crate::selected::FramePointers::Omitted,
+        )
+        .unwrap();
         let (_, start) = allocated
             .functions()
             .find(|&(function, _)| function != program.entry())
@@ -285,8 +304,12 @@ fn a_program_written_with_symbols_chains_its_frames() {
     use faun_core::targets::Favour;
     let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
     for favour in [Favour::Speed, Favour::Size] {
-        let allocated =
-            crate::selected::select_and_allocate_favouring(&program, favour, true).unwrap();
+        let allocated = crate::selected::select_and_allocate_favouring(
+            &program,
+            favour,
+            crate::selected::FramePointers::Kept,
+        )
+        .unwrap();
         let code = allocated.instructions();
         for (function, start) in allocated.functions() {
             if function == program.entry() {
@@ -375,10 +398,8 @@ fn a_sum_beside_what_it_was_worked_out_from_is_one_instruction() {
 
 fn sum_is_one_instruction(operand: faun_core::ir::Class, sum: faun_core::ir::Class) {
     use crate::machine::{Alu, Inst};
-    use faun_core::targets::Favour;
     let program = TARGET.prepare(&sum_then_its_operand(operand, sum)).unwrap();
-    let allocated =
-        crate::selected::select_and_allocate_favouring(&program, Favour::Speed, false).unwrap();
+    let allocated = crate::selected::select_and_allocate(&program).unwrap();
     let code = allocated.instructions();
     let (_, start) = allocated
         .functions()
@@ -434,10 +455,8 @@ fn sum_then_its_operand(
 #[test]
 fn a_store_at_an_index_adds_the_index_itself() {
     use crate::machine::{Inst, MemoryWidth};
-    use faun_core::targets::Favour;
     let program = TARGET.prepare(&stored_at_an_index()).unwrap();
-    let allocated =
-        crate::selected::select_and_allocate_favouring(&program, Favour::Speed, false).unwrap();
+    let allocated = crate::selected::select_and_allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
         code.iter().any(|inst| matches!(
@@ -508,7 +527,6 @@ fn stored_at_an_index() -> faun_core::ir::Program {
 fn a_condition_kept_and_branched_on_is_not_tested_again() {
     use crate::machine::{Alu, Inst};
     use faun_core::ir::{Binary, Class, Program, Relation};
-    use faun_core::targets::Favour;
     let (mut source, main) = Program::new("main");
     let chosen = source.declare("chosen", &[Class::Word, Class::Word], &[Class::Word]);
     source.define(chosen, |b, params| {
@@ -529,8 +547,7 @@ fn a_condition_kept_and_branched_on_is_not_tested_again() {
         b.ret(&result);
     });
     let program = TARGET.prepare(&source).unwrap();
-    let allocated =
-        crate::selected::select_and_allocate_favouring(&program, Favour::Speed, false).unwrap();
+    let allocated = crate::selected::select_and_allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
         code.iter().any(|inst| matches!(inst, Inst::SetIf { .. })),
@@ -551,7 +568,6 @@ fn a_condition_kept_and_branched_on_is_not_tested_again() {
 fn a_branch_on_a_low_bit_jumps_on_the_mask() {
     use crate::machine::{Alu, Inst};
     use faun_core::ir::{Binary, Class, Program};
-    use faun_core::targets::Favour;
     let (mut source, main) = Program::new("main");
     let odd = source.declare("odd", &[Class::Word, Class::Word], &[Class::Word]);
     source.define(odd, |b, params| {
@@ -574,8 +590,7 @@ fn a_branch_on_a_low_bit_jumps_on_the_mask() {
         b.ret(&result);
     });
     let program = TARGET.prepare(&source).unwrap();
-    let allocated =
-        crate::selected::select_and_allocate_favouring(&program, Favour::Speed, false).unwrap();
+    let allocated = crate::selected::select_and_allocate(&program).unwrap();
     let code = allocated.instructions();
     assert!(
         code.iter()
@@ -595,9 +610,7 @@ fn a_branch_on_a_low_bit_jumps_on_the_mask() {
 /// return.
 fn first_function_body(program: &faun_core::ir::Program) -> Vec<crate::machine::Inst> {
     use crate::machine::Inst;
-    use faun_core::targets::Favour;
-    let allocated =
-        crate::selected::select_and_allocate_favouring(program, Favour::Speed, false).unwrap();
+    let allocated = crate::selected::select_and_allocate(program).unwrap();
     let code = allocated.instructions();
     let (_, start) = allocated
         .functions()

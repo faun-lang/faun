@@ -171,6 +171,29 @@ pub(crate) enum ShiftDirection {
     Right,
 }
 
+/// Which end a bit scan starts from: `bsf` finds the lowest set bit, `bsr` the highest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScanDirection {
+    Forward,
+    Reverse,
+}
+
+/// `base + index * 2^scale`, the address a load or store adds up itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndexedAddress {
+    pub(crate) base: Reg,
+    pub(crate) index: Reg,
+    pub(crate) scale: u8,
+}
+
+/// `base`, plus `index * 2^scale` where there is an index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Address {
+    pub(crate) base: Reg,
+    pub(crate) index: Option<Reg>,
+    pub(crate) scale: u8,
+}
+
 pub(crate) use faun_core::targets::code::Label;
 
 /// A function-local frame slot, eight bytes here. Its byte offset is
@@ -307,7 +330,7 @@ pub(crate) enum Inst {
     /// is nought the zero flag is set and `dst` is left undefined, so what
     /// follows tests the flag before reading it.
     BitScan {
-        forward: bool,
+        direction: ScanDirection,
         dst: Reg,
         src: Reg,
         width: RegisterWidth,
@@ -715,9 +738,10 @@ impl AllocatedBuilder {
         &mut self,
         width: MemoryWidth,
         dst: Reg,
-        (base, index, scale): (Reg, Reg, u8),
+        address: IndexedAddress,
         displacement: i32,
     ) {
+        let IndexedAddress { base, index, scale } = address;
         self.push(Inst::LoadIndexed {
             width,
             dst,
@@ -741,9 +765,10 @@ impl AllocatedBuilder {
         &mut self,
         width: MemoryWidth,
         src: Reg,
-        (base, index, scale): (Reg, Reg, u8),
+        address: IndexedAddress,
         displacement: i32,
     ) {
+        let IndexedAddress { base, index, scale } = address;
         self.push(Inst::StoreIndexed {
             width,
             src,
@@ -759,10 +784,11 @@ impl AllocatedBuilder {
     pub(crate) fn store_immediate(
         &mut self,
         width: MemoryWidth,
-        (base, index, scale): (Reg, Option<Reg>, u8),
+        address: Address,
         displacement: i32,
         immediate: i32,
     ) {
+        let Address { base, index, scale } = address;
         self.push(Inst::StoreImmediate {
             width,
             base,
@@ -819,9 +845,15 @@ impl AllocatedBuilder {
         self.push(Inst::ShiftByCount { direction, dst });
     }
 
-    pub(crate) fn bit_scan(&mut self, forward: bool, dst: Reg, src: Reg, width: RegisterWidth) {
+    pub(crate) fn bit_scan(
+        &mut self,
+        direction: ScanDirection,
+        dst: Reg,
+        src: Reg,
+        width: RegisterWidth,
+    ) {
         self.push(Inst::BitScan {
-            forward,
+            direction,
             dst,
             src,
             width,
@@ -1163,7 +1195,7 @@ impl AllocatedBuilder {
         &mut self,
         width: MemoryWidth,
         src: Reg,
-        (base, index, scale): (Reg, Option<Reg>, u8),
+        address: Address,
         displacement: i32,
     ) -> bool {
         let len = self.code.insts().len();
@@ -1183,6 +1215,7 @@ impl AllocatedBuilder {
         } else {
             return false;
         };
+        let Address { base, index, scale } = address;
         self.push(Inst::StoreImmediate {
             width,
             base,

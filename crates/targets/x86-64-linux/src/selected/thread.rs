@@ -47,7 +47,11 @@ enum Carried {
     Value(VReg),
     /// A number, with a value the source already has holding it where there
     /// is one, and the width it was written at.
-    Number(u64, Option<VReg>, u16),
+    Number {
+        number: u64,
+        holder: Option<VReg>,
+        width: u16,
+    },
 }
 
 impl Selector<'_> {
@@ -251,7 +255,11 @@ impl Selector<'_> {
         let mut carried: Vec<Carried> = self.operands[args.range()]
             .iter()
             .map(|&value| match numbers.get(&value) {
-                Some(&number) => Carried::Number(number, Some(value), self.widths[value.index()]),
+                Some(&number) => Carried::Number {
+                    number,
+                    holder: Some(value),
+                    width: self.widths[value.index()],
+                },
                 None => Carried::Value(value),
             })
             .collect();
@@ -300,8 +308,10 @@ impl Selector<'_> {
                 None => Some(
                     numbers
                         .get(&value)
-                        .map_or(Carried::Value(value), |&number| {
-                            Carried::Number(number, Some(value), self.widths[value.index()])
+                        .map_or(Carried::Value(value), |&number| Carried::Number {
+                            number,
+                            holder: Some(value),
+                            width: self.widths[value.index()],
                         }),
                 ),
             };
@@ -315,8 +325,8 @@ impl Selector<'_> {
                     else_args,
                     ..
                 }) => match read(condition) {
-                    Some(Carried::Number(0, ..)) => (else_target, else_args, true),
-                    Some(Carried::Number(..)) => (then_target, then_args, true),
+                    Some(Carried::Number { number: 0, .. }) => (else_target, else_args, true),
+                    Some(Carried::Number { .. }) => (then_target, then_args, true),
                     _ => break,
                 },
                 _ => break,
@@ -338,8 +348,16 @@ impl Selector<'_> {
         let args: Vec<VReg> = carried
             .into_iter()
             .map(|value| match value {
-                Carried::Value(value) | Carried::Number(_, Some(value), _) => value,
-                Carried::Number(number, None, width) => self.constant(from, number, width),
+                Carried::Value(value)
+                | Carried::Number {
+                    holder: Some(value),
+                    ..
+                } => value,
+                Carried::Number {
+                    number,
+                    holder: None,
+                    width,
+                } => self.constant(from, number, width),
             })
             .collect();
         Some((target, append(&mut self.operands, &args)))
@@ -350,20 +368,13 @@ impl Selector<'_> {
     fn evaluate(&self, inst: Inst, known: &HashMap<VReg, Option<Carried>>) -> Evaluation {
         let operands = &self.operands[inst.operands.range()];
         let number = |at: usize| match known.get(&operands[at]) {
-            Some(Some(Carried::Number(number, ..))) => Some(*number),
+            Some(Some(Carried::Number { number, .. })) => Some(*number),
             _ => None,
         };
         let Some(result) = inst.result else {
             return Evaluation::Stops;
         };
         let width = self.widths[result.index()];
-        let masked = |value: u64, bits: u16| {
-            if bits >= 64 {
-                value
-            } else {
-                value & ((1 << bits) - 1)
-            }
-        };
         let computed = match (inst.opcode, inst.immediate) {
             (Opcode::Constant, Immediate::Integer(number)) => Some(number),
             (Opcode::Equal | Opcode::Below, Immediate::Bits(bits)) => {
@@ -384,7 +395,11 @@ impl Selector<'_> {
             _ => return Evaluation::Stops,
         };
         computed.map_or(Evaluation::Unknown, |number| {
-            Evaluation::Known(Carried::Number(number, None, width))
+            Evaluation::Known(Carried::Number {
+                number,
+                holder: None,
+                width,
+            })
         })
     }
 
@@ -547,5 +562,14 @@ impl Selector<'_> {
             let inst = block.instructions.remove(at);
             block.instructions.push(inst);
         }
+    }
+}
+
+/// The low `bits` of `value`.
+const fn masked(value: u64, bits: u16) -> u64 {
+    if bits >= 64 {
+        value
+    } else {
+        value & ((1 << bits) - 1)
     }
 }

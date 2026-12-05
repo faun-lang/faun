@@ -4,7 +4,9 @@
 
 mod lower;
 
-use super::{Immediate, Inst, Opcode, OperandSpec, RESULT_REGISTERS, Reg, RegSet, Selected};
+use super::{
+    FramePointers, Immediate, Inst, Opcode, OperandSpec, RESULT_REGISTERS, Reg, RegSet, Selected,
+};
 use crate::machine::Allocated;
 use barb::index::Range;
 use faun_regalloc as codegen;
@@ -57,7 +59,8 @@ pub(super) fn allocate(
     selected: &Selected,
     entry: FunctionId,
     favour: faun_core::targets::Favour,
-    (frame_pointers, vdso): (bool, Option<faun_core::ir::DataId>),
+    frame_pointers: FramePointers,
+    vdso: Option<faun_core::ir::DataId>,
 ) -> Result<Allocated, String> {
     let code = selected.code(frame_pointers);
     let (liveness, allocation) = registers::allocate(&code)?;
@@ -65,7 +68,10 @@ pub(super) fn allocate(
         selected,
         &liveness,
         &allocation,
-        (entry, favour, frame_pointers, vdso),
+        entry,
+        favour,
+        frame_pointers,
+        vdso,
     )
 }
 
@@ -77,7 +83,7 @@ impl Selected {
     /// What the allocator is handed: the same pools, with each instruction's
     /// constraints read off its opcode. Keeping frame pointers, `rbp` holds
     /// the frame's and nothing else.
-    fn code(&self, frame_pointers: bool) -> Code<Reg> {
+    fn code(&self, frame_pointers: FramePointers) -> Code<Reg> {
         let mut specs = Vec::new();
         let instructions = self
             .instructions
@@ -104,7 +110,7 @@ impl Selected {
             functions,
             registers: ALLOCATABLE_REGISTERS
                 .into_iter()
-                .filter(|&reg| !(frame_pointers && reg == Reg::Rbp))
+                .filter(|&reg| !(frame_pointers == FramePointers::Kept && reg == Reg::Rbp))
                 .collect(),
             copy_scratch: Some(COPY_SCRATCH),
             rare: self.rare_blocks(),
@@ -154,7 +160,7 @@ mod tests {
     fn loops_produce_placed_results_and_edge_costs() {
         let program = faun_core::programs::carries_a_total_into_an_arm(3);
         let selected = select(&program).unwrap();
-        let (_, allocation) = registers::allocate(&selected.code(false)).unwrap();
+        let (_, allocation) = registers::allocate(&selected.code(FramePointers::Omitted)).unwrap();
         assert!(allocation.results.iter().any(Option::is_some));
         assert!(allocation.edges > 0);
     }
@@ -175,7 +181,7 @@ mod tests {
             .iter()
             .position(|inst| inst.opcode == Opcode::Divide)
             .unwrap();
-        let (_, allocation) = registers::allocate(&selected.code(false)).unwrap();
+        let (_, allocation) = registers::allocate(&selected.code(FramePointers::Omitted)).unwrap();
         assert_eq!(
             allocation.operands[selected.instructions[super::super::InstId::at(divide)]
                 .operands
@@ -210,7 +216,7 @@ mod tests {
             builder.ret(&values);
         });
         let selected = select(&program).unwrap();
-        let (_, allocation) = registers::allocate(&selected.code(false)).unwrap();
+        let (_, allocation) = registers::allocate(&selected.code(FramePointers::Omitted)).unwrap();
         assert!(allocation.spill_slots.iter().any(|&slots| slots > 0));
     }
 
@@ -239,7 +245,7 @@ mod tests {
             builder.ret(&[sum]);
         });
         let selected = select(&program).unwrap();
-        let (_, allocation) = registers::allocate(&selected.code(false)).unwrap();
+        let (_, allocation) = registers::allocate(&selected.code(FramePointers::Omitted)).unwrap();
         assert!(allocation.transitions.iter().any(|transition| {
             matches!(transition.from, Location::Register(_))
                 && matches!(transition.to, Location::Spill(_))
