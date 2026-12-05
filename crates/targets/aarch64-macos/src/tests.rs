@@ -1,5 +1,4 @@
-//! The shared conformance cases, run on a Mac: where the tests run, or
-//! through the command `FAUN_AARCH64_RUNNER` names when it is set.
+//! The shared conformance cases, run on a Mac.
 use crate::Aarch64Macos;
 
 use faun_core as backend_core;
