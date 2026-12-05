@@ -400,8 +400,9 @@ mod tests {
 
     use crate::Aarch64Macos;
 
+    /// The 13 load commands include the code signature and the dyld entry point.
     #[test]
-    fn image_is_a_signed_arm64_macho_with_a_dyld_entry() {
+    fn emits_arm64_macho_header() {
         let image = Aarch64Macos
             .compile_machine_ir(&programs::hello_world())
             .unwrap();
