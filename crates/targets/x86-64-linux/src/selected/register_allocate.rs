@@ -21,7 +21,7 @@ type Transition = registers::Transition<Reg>;
 /// Every register a value may be held in. Nothing outside the program
 /// calls into it, so none needs keeping for a caller: a call clobbers all
 /// of them, and `rbx`, `r11` and `rsp` keep their own jobs.
-const REGISTERS: [Reg; 29] = [
+const ALLOCATABLE_REGISTERS: [Reg; 29] = [
     Reg::Rax,
     Reg::Rcx,
     Reg::Rdx,
@@ -69,8 +69,8 @@ pub(super) fn allocate(
     )
 }
 
-fn set(held: RegSet) -> codegen::RegSet {
-    codegen::RegSet(u64::from(held.0))
+fn to_regalloc_set(set: RegSet) -> codegen::RegSet {
+    codegen::RegSet(u64::from(set.0))
 }
 
 impl Selected {
@@ -82,7 +82,7 @@ impl Selected {
         let instructions = self
             .instructions
             .iter()
-            .map(|inst| allocated(inst, &mut specs))
+            .map(|inst| allocator_inst(inst, &mut specs))
             .collect();
         let functions = self
             .functions
@@ -102,7 +102,7 @@ impl Selected {
             block_param_specs: self.block_param_specs.clone(),
             blocks: self.blocks.clone(),
             functions,
-            registers: REGISTERS
+            registers: ALLOCATABLE_REGISTERS
                 .into_iter()
                 .filter(|&reg| !(frame_pointers && reg == Reg::Rbp))
                 .collect(),
@@ -114,7 +114,7 @@ impl Selected {
 
 /// One instruction as the allocator sees it, its constraints appended to
 /// `specs`: its result's first, then each operand's.
-fn allocated(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
+fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
     let count = usize::from(inst.result.is_some()) + inst.operands.len();
     let start = specs.len();
     specs.extend((0..count).map(|at| {
@@ -126,15 +126,15 @@ fn allocated(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, count),
-        scratch: set(requirements.scratch).union(answers_from(inst)),
-        clobbers: set(requirements.effects.clobbers),
+        scratch: to_regalloc_set(requirements.scratch).union(call_result_scratch(inst)),
+        clobbers: to_regalloc_set(requirements.effects.clobbers),
     }
 }
 
-/// The registers a call's answer and those after it are in, from just
-/// after the call to where that answer is named: nothing else may be put
+/// The registers a call's result and those after it are in, from just
+/// after the call to where that result is named: nothing else may be put
 /// there between, where it would be written over what the call left.
-fn answers_from(inst: &Inst) -> codegen::RegSet {
+fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
     match (inst.opcode, inst.immediate) {
         (Opcode::CallResult, Immediate::Integer(place)) => {
             let place = usize::try_from(place).unwrap_or(usize::MAX);
@@ -219,8 +219,8 @@ mod tests {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[], &[Class::Word]);
         program.define(helper, |builder, _| {
-            let answer = builder.constant(Class::Word, 3);
-            builder.ret(&[answer]);
+            let result = builder.constant(Class::Word, 3);
+            builder.ret(&[result]);
         });
         // More values live across the call than a call leaves registers
         // for, so some wait in memory.
@@ -261,13 +261,13 @@ mod tests {
         program.define(helper, |builder, args| {
             let two = builder.constant(Class::Word, 2);
             let doubled = builder.binary(Binary::Mul, args[0], two);
-            let answer = builder.call_one(inner, &[doubled]);
-            builder.ret(&[answer]);
+            let result = builder.call_one(inner, &[doubled]);
+            builder.ret(&[result]);
         });
         program.define(main, |builder, _| {
             let one = builder.constant(Class::Word, 1);
-            let answer = builder.call_one(helper, &[one]);
-            builder.ret(&[answer]);
+            let result = builder.call_one(helper, &[one]);
+            builder.ret(&[result]);
         });
         let allocated = crate::selected::select_and_allocate(&program).unwrap();
         let calls = allocated
@@ -295,13 +295,13 @@ mod tests {
         program.define(passed, |builder, args| {
             let two = builder.constant(Class::Word, 2);
             let doubled = builder.binary(Binary::Mul, args[0], two);
-            let answers = builder.call(pair, &[doubled]);
-            builder.ret(&answers);
+            let results = builder.call(pair, &[doubled]);
+            builder.ret(&results);
         });
         program.define(main, |builder, _| {
             let three = builder.constant(Class::Word, 3);
-            let answers = builder.call(passed, &[three]);
-            let sum = builder.binary(Binary::Add, answers[0], answers[1]);
+            let results = builder.call(passed, &[three]);
+            let sum = builder.binary(Binary::Add, results[0], results[1]);
             builder.ret(&[sum]);
         });
         let allocated = crate::selected::select_and_allocate(&program).unwrap();
@@ -339,7 +339,7 @@ mod tests {
         program.define(pick, |b, args| {
             let ten = b.constant(Class::Word, 10);
             let small = b.compare(Relation::Less, args[0], ten);
-            let answer = b.if_(
+            let result = b.if_(
                 small,
                 &[Class::Word; 2],
                 |b| stepped(b, args[0], 1),
@@ -358,12 +358,12 @@ mod tests {
                     b.yield_(&inner);
                 },
             );
-            b.ret(&answer);
+            b.ret(&result);
         });
         program.define(main, |b, _| {
             let three = b.constant(Class::Word, 3);
-            let answers = b.call(pick, &[three]);
-            let sum = b.binary(Binary::Add, answers[0], answers[1]);
+            let results = b.call(pick, &[three]);
+            let sum = b.binary(Binary::Add, results[0], results[1]);
             b.ret(&[sum]);
         });
         let allocated = crate::selected::select_and_allocate(&program).unwrap();
@@ -383,18 +383,18 @@ mod tests {
         let helper = program.declare("helper", &[Class::Word], &[Class::Word]);
         let inner = program.declare("inner", &[], &[Class::Word]);
         program.define(inner, |builder, _| {
-            let answer = builder.constant(Class::Word, 3);
-            builder.ret(&[answer]);
+            let result = builder.constant(Class::Word, 3);
+            builder.ret(&[result]);
         });
         program.define(helper, |builder, args| {
-            let answer = builder.call_one(inner, &[]);
-            let sum = builder.binary(Binary::Add, args[0], answer);
+            let result = builder.call_one(inner, &[]);
+            let sum = builder.binary(Binary::Add, args[0], result);
             builder.ret(&[sum]);
         });
         program.define(main, |builder, _| {
             let one = builder.constant(Class::Word, 1);
-            let answer = builder.call_one(helper, &[one]);
-            builder.ret(&[answer]);
+            let result = builder.call_one(helper, &[one]);
+            builder.ret(&[result]);
         });
         let allocated = crate::selected::select_and_allocate(&program).unwrap();
         let instructions = allocated.instructions();

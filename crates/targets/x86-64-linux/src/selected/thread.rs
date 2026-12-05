@@ -29,8 +29,8 @@ use super::{BlockId, InstId};
 /// The most blocks a walk from one edge passes through.
 const STEPS: usize = 8;
 
-/// What an instruction answers, as a walk passing it sees it.
-enum Answer {
+/// What an instruction evaluates to, as a walk passing it sees it.
+enum Evaluation {
     /// What it writes, where that is known.
     Known(Carried),
     /// Something worked out from what is not known.
@@ -65,9 +65,9 @@ impl Selector<'_> {
             };
             let moved = match terminator {
                 Terminator::Jump { target, args } => self
-                    .walk(block, target, args, &numbers, &outside)
+                    .follow_edge(block, target, args, &numbers, &outside)
                     .map(|(target, args)| Terminator::Jump { target, args })
-                    .or_else(|| self.branched(target, args, &outside)),
+                    .or_else(|| self.inline_branch(target, args, &outside)),
                 Terminator::Branch {
                     condition,
                     allowed,
@@ -76,8 +76,10 @@ impl Selector<'_> {
                     else_target,
                     else_args,
                 } => {
-                    let then_side = self.walk(block, then_target, then_args, &numbers, &outside);
-                    let else_side = self.walk(block, else_target, else_args, &numbers, &outside);
+                    let then_side =
+                        self.follow_edge(block, then_target, then_args, &numbers, &outside);
+                    let else_side =
+                        self.follow_edge(block, else_target, else_args, &numbers, &outside);
                     (then_side.is_some() || else_side.is_some()).then(|| {
                         let (then_target, then_args) =
                             then_side.unwrap_or((then_target, then_args));
@@ -111,7 +113,12 @@ impl Selector<'_> {
     /// tested where it is worked out, and no number is handed over to be
     /// tested again. What the branch hands on is what it would have, with
     /// each of the block's parameters the jump's argument for it.
-    fn branched(&mut self, target: BlockId, args: Range, outside: &[bool]) -> Option<Terminator> {
+    fn inline_branch(
+        &mut self,
+        target: BlockId,
+        args: Range,
+        outside: &[bool],
+    ) -> Option<Terminator> {
         let block = &self.blocks[target];
         let Some(Terminator::Branch {
             condition,
@@ -128,17 +135,17 @@ impl Selector<'_> {
         if !block.instructions.is_empty() || block.params.iter().any(read_outside) {
             return None;
         }
-        let handed: HashMap<VReg, VReg> = block
+        let argument_of: HashMap<VReg, VReg> = block
             .params
             .iter()
             .copied()
             .zip(self.operands[args.range()].iter().copied())
             .collect();
-        let condition = *handed.get(&condition)?;
+        let condition = *argument_of.get(&condition)?;
         let [then_values, else_values] = [then_args, else_args].map(|edge| {
             let edge = &self.operands[edge.range()];
             edge.iter()
-                .map(|value| *handed.get(value).unwrap_or(value))
+                .map(|value| *argument_of.get(value).unwrap_or(value))
                 .collect::<Vec<_>>()
         });
         Some(Terminator::Branch {
@@ -228,7 +235,7 @@ impl Selector<'_> {
         clippy::too_many_lines,
         reason = "one walk through blocks, evaluating each"
     )]
-    fn walk(
+    fn follow_edge(
         &mut self,
         from: BlockId,
         target: BlockId,
@@ -255,9 +262,9 @@ impl Selector<'_> {
                 break;
             }
             let block = &self.blocks[at];
-            let mut held: HashMap<VReg, Option<Carried>> = HashMap::default();
+            let mut known: HashMap<VReg, Option<Carried>> = HashMap::default();
             for (&param, &value) in block.params.iter().zip(&carried) {
-                held.insert(param, Some(value));
+                known.insert(param, Some(value));
             }
             let outside = |value: VReg| outside.get(value.index()).copied().unwrap_or(true);
             if block.params.iter().any(|&param| outside(param)) {
@@ -274,10 +281,10 @@ impl Selector<'_> {
                     passable = false;
                     break;
                 }
-                match self.evaluate(inst, &held) {
-                    Answer::Known(value) => held.insert(result, Some(value)),
-                    Answer::Unknown => held.insert(result, None),
-                    Answer::Stops => {
+                match self.evaluate(inst, &known) {
+                    Evaluation::Known(value) => known.insert(result, Some(value)),
+                    Evaluation::Unknown => known.insert(result, None),
+                    Evaluation::Stops => {
                         passable = false;
                         break;
                     }
@@ -288,7 +295,7 @@ impl Selector<'_> {
             }
             // What a value read here is: its own where the block wrote it,
             // and where not, what the edge's source already has.
-            let read = |value: VReg| match held.get(&value) {
+            let read = |value: VReg| match known.get(&value) {
                 Some(&written) => written,
                 None => Some(
                     numbers
@@ -338,16 +345,16 @@ impl Selector<'_> {
         Some((target, append(&mut self.operands, &args)))
     }
 
-    /// What an instruction with no effect answers on what it reads: a
+    /// What an instruction with no effect evaluates to on what it reads: a
     /// number where all it reads are numbers.
-    fn evaluate(&self, inst: Inst, held: &HashMap<VReg, Option<Carried>>) -> Answer {
+    fn evaluate(&self, inst: Inst, known: &HashMap<VReg, Option<Carried>>) -> Evaluation {
         let operands = &self.operands[inst.operands.range()];
-        let number = |at: usize| match held.get(&operands[at]) {
+        let number = |at: usize| match known.get(&operands[at]) {
             Some(Some(Carried::Number(number, ..))) => Some(*number),
             _ => None,
         };
         let Some(result) = inst.result else {
-            return Answer::Stops;
+            return Evaluation::Stops;
         };
         let width = self.widths[result.index()];
         let masked = |value: u64, bits: u16| {
@@ -357,7 +364,7 @@ impl Selector<'_> {
                 value & ((1 << bits) - 1)
             }
         };
-        let answer = match (inst.opcode, inst.immediate) {
+        let computed = match (inst.opcode, inst.immediate) {
             (Opcode::Constant, Immediate::Integer(number)) => Some(number),
             (Opcode::Equal | Opcode::Below, Immediate::Bits(bits)) => {
                 match (number(0), number(1)) {
@@ -374,10 +381,10 @@ impl Selector<'_> {
             }
             (Opcode::Convert, Immediate::None) => number(0),
             (Opcode::Convert, Immediate::Bits(bits)) => number(0).map(|value| masked(value, bits)),
-            _ => return Answer::Stops,
+            _ => return Evaluation::Stops,
         };
-        answer.map_or(Answer::Unknown, |number| {
-            Answer::Known(Carried::Number(number, None, width))
+        computed.map_or(Evaluation::Unknown, |number| {
+            Evaluation::Known(Carried::Number(number, None, width))
         })
     }
 

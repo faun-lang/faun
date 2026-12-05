@@ -28,7 +28,7 @@ pub(crate) fn emit(asm: &mut AllocatedBuilder, run: Run) {
 
 /// Each of `bases` moved past the `count` digits of its run, and `r8` the
 /// index of the first of them from there: their number, negated.
-fn from_ends(asm: &mut AllocatedBuilder, count: Reg, bases: &[Reg]) {
+fn point_past_ends(asm: &mut AllocatedBuilder, count: Reg, bases: &[Reg]) {
     asm.mov_reg(Reg::R9, count, RegisterWidth::Word);
     asm.shift(super::machine::ShiftDirection::Left, Reg::R9, SCALE, 64);
     for &base in bases {
@@ -57,7 +57,7 @@ fn pairs(asm: &mut AllocatedBuilder, (first, carried): (Alu, Alu)) {
     asm.xor_self(Reg::Rax);
     asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
     asm.jump_if(Condition::Equal, done);
-    from_ends(asm, Reg::Rcx, &[Reg::Rsi, Reg::Rdx, Reg::Rdi]);
+    point_past_ends(asm, Reg::Rcx, &[Reg::Rsi, Reg::Rdx, Reg::Rdi]);
     // Clears the carry, which an even count goes round the loop with.
     asm.mov_reg(Reg::R9, Reg::Rcx, RegisterWidth::Word);
     asm.alu_immediate(Alu::And, Reg::R9, 1, 64);
@@ -86,7 +86,7 @@ fn products(asm: &mut AllocatedBuilder, run: Run) {
     asm.xor_self(Reg::R10);
     asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
     asm.jump_if(Condition::Equal, done);
-    from_ends(asm, Reg::Rdx, &[Reg::Rsi, Reg::Rdi]);
+    point_past_ends(asm, Reg::Rdx, &[Reg::Rsi, Reg::Rdi]);
     asm.alu_immediate(Alu::And, Reg::Rdx, 1, 64);
     asm.jump_if(Condition::Equal, next);
     product(asm, run, 0);

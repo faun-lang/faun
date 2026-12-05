@@ -312,11 +312,11 @@ impl RawEncoder {
     /// If a jump was never aimed, or reaches further than two gigabytes.
     fn finish(mut self) -> (Vec<u8>, Vec<usize>) {
         self.close();
-        let (far, at) = self.settled();
+        let (far, at) = self.settle_widths();
         let mut bytes = Vec::with_capacity(at.last().copied().unwrap_or(0));
         for (id, inst) in self.insts.iter().enumerate() {
             match *inst {
-                RawInst::Fixed(held) => bytes.extend_from_slice(&self.pool[held.range()]),
+                RawInst::Fixed(span) => bytes.extend_from_slice(&self.pool[span.range()]),
                 RawInst::Call { to } => {
                     let to = to.expect("every call is aimed");
                     let from = at[id] + 5;
@@ -356,7 +356,7 @@ impl RawEncoder {
     /// # Panics
     ///
     /// If a jump was never aimed.
-    fn settled(&self) -> (Vec<bool>, Vec<usize>) {
+    fn settle_widths(&self) -> (Vec<bool>, Vec<usize>) {
         let len = |id: usize, far| self.insts[id].len(far);
         faun_core::targets::code::settled(self.insts.len(), len, |at, id| {
             let RawInst::Jump { to, .. } = self.insts[id] else {
@@ -477,7 +477,7 @@ impl RawEncoder {
     /// The only form that carries a full 64-bit value.
     fn mov_imm64(&mut self, dst: Reg, value: u64) {
         self.step();
-        self.emit(&[0x48 | u8::from(dst.extended()), 0xB8 + dst.low()]);
+        self.emit(&[0x48 | u8::from(dst.is_extended()), 0xB8 + dst.low()]);
         self.emit(&value.to_le_bytes());
     }
 
@@ -486,9 +486,9 @@ impl RawEncoder {
         self.step();
         if dst.is_xmm() {
             self.emit(&[0xF3]);
-            self.at_narrow(&[0x0F, 0x7E], dst, base, disp);
+            self.emit_memory_narrow(&[0x0F, 0x7E], dst, base, disp);
         } else {
-            self.at(&[0x8B], dst, base, disp);
+            self.emit_memory(&[0x8B], dst, base, disp);
         }
     }
 
@@ -496,9 +496,9 @@ impl RawEncoder {
         self.step();
         if src.is_xmm() {
             self.emit(&[0x66]);
-            self.at_narrow(&[0x0F, 0xD6], src, base, disp);
+            self.emit_memory_narrow(&[0x0F, 0xD6], src, base, disp);
         } else {
-            self.at(&[0x89], src, base, disp);
+            self.emit_memory(&[0x89], src, base, disp);
         }
     }
 
@@ -507,18 +507,18 @@ impl RawEncoder {
     fn load_indexed(&mut self, width: MemoryWidth, dst: Reg, address: (Reg, Reg, u8), disp: i32) {
         self.step();
         match width {
-            MemoryWidth::Byte => self.indexed(&[0x0F, 0xB6], true, dst, address, disp),
-            MemoryWidth::Bits16 => self.indexed(&[0x0F, 0xB7], true, dst, address, disp),
+            MemoryWidth::Byte => self.emit_indexed(&[0x0F, 0xB6], true, dst, address, disp),
+            MemoryWidth::Bits16 => self.emit_indexed(&[0x0F, 0xB7], true, dst, address, disp),
             MemoryWidth::Bits32 if dst.is_xmm() => {
                 self.emit(&[0x66]);
-                self.indexed(&[0x0F, 0x6E], false, dst, address, disp);
+                self.emit_indexed(&[0x0F, 0x6E], false, dst, address, disp);
             }
-            MemoryWidth::Bits32 => self.indexed(&[0x8B], false, dst, address, disp),
+            MemoryWidth::Bits32 => self.emit_indexed(&[0x8B], false, dst, address, disp),
             MemoryWidth::Word if dst.is_xmm() => {
                 self.emit(&[0xF3]);
-                self.indexed(&[0x0F, 0x7E], false, dst, address, disp);
+                self.emit_indexed(&[0x0F, 0x7E], false, dst, address, disp);
             }
-            MemoryWidth::Word => self.indexed(&[0x8B], true, dst, address, disp),
+            MemoryWidth::Word => self.emit_indexed(&[0x8B], true, dst, address, disp),
         }
     }
 
@@ -528,21 +528,21 @@ impl RawEncoder {
     fn store_indexed(&mut self, width: MemoryWidth, src: Reg, address: (Reg, Reg, u8), disp: i32) {
         self.step();
         match width {
-            MemoryWidth::Byte => self.indexed(&[0x88], true, src, address, disp),
+            MemoryWidth::Byte => self.emit_indexed(&[0x88], true, src, address, disp),
             MemoryWidth::Bits16 => {
                 self.emit(&[0x66]);
-                self.indexed(&[0x89], false, src, address, disp);
+                self.emit_indexed(&[0x89], false, src, address, disp);
             }
             MemoryWidth::Bits32 if src.is_xmm() => {
                 self.emit(&[0x66]);
-                self.indexed(&[0x0F, 0x7E], false, src, address, disp);
+                self.emit_indexed(&[0x0F, 0x7E], false, src, address, disp);
             }
-            MemoryWidth::Bits32 => self.indexed(&[0x89], false, src, address, disp),
+            MemoryWidth::Bits32 => self.emit_indexed(&[0x89], false, src, address, disp),
             MemoryWidth::Word if src.is_xmm() => {
                 self.emit(&[0x66]);
-                self.indexed(&[0x0F, 0xD6], false, src, address, disp);
+                self.emit_indexed(&[0x0F, 0xD6], false, src, address, disp);
             }
-            MemoryWidth::Word => self.indexed(&[0x89], true, src, address, disp),
+            MemoryWidth::Word => self.emit_indexed(&[0x89], true, src, address, disp),
         }
     }
 
@@ -568,17 +568,17 @@ impl RawEncoder {
         };
         // The register field holds the opcode extension /0, not a register.
         if let Some(index) = index {
-            self.indexed(&[opcode], wide, Reg::Rax, (base, index, scale), disp);
+            self.emit_indexed(&[opcode], wide, Reg::Rax, (base, index, scale), disp);
         } else {
             self.rex(wide, None, base);
-            self.addressed(&[opcode], Reg::Rax, base, disp);
+            self.emit_address(&[opcode], Reg::Rax, base, disp);
         }
         self.emit(&immediate.to_le_bytes()[..bytes]);
     }
 
     /// An operation on `reg` and `[base + index * 2^scale + disp]`,
     /// through a `SIB` byte; `wide` asks for `REX.W`.
-    fn indexed(
+    fn emit_indexed(
         &mut self,
         opcode: &[u8],
         wide: bool,
@@ -588,9 +588,9 @@ impl RawEncoder {
     ) {
         debug_assert!(scale <= 3, "a scaled index multiplies by eight at most");
         let rex = (u8::from(wide) << 3)
-            | (u8::from(reg.extended()) << 2)
-            | (u8::from(index.extended()) << 1)
-            | u8::from(base.extended());
+            | (u8::from(reg.is_extended()) << 2)
+            | (u8::from(index.is_extended()) << 1)
+            | u8::from(base.is_extended());
         if rex != 0 {
             self.emit(&[0x40 | rex]);
         }
@@ -614,25 +614,25 @@ impl RawEncoder {
     /// The low byte, zero-extended on the way in.
     fn load_byte(&mut self, dst: Reg, base: Reg, disp: i32) {
         self.step();
-        self.at(&[0x0F, 0xB6], dst, base, disp);
+        self.emit_memory(&[0x0F, 0xB6], dst, base, disp);
     }
 
     fn store_byte(&mut self, src: Reg, base: Reg, disp: i32) {
         self.step();
-        self.at(&[0x88], src, base, disp);
+        self.emit_memory(&[0x88], src, base, disp);
     }
 
     /// Two bytes, zero-extended on the way in.
     fn load_bits16(&mut self, dst: Reg, base: Reg, disp: i32) {
         self.step();
-        self.at(&[0x0F, 0xB7], dst, base, disp);
+        self.emit_memory(&[0x0F, 0xB7], dst, base, disp);
     }
 
     /// The low two bytes, which the operand-size prefix asks for.
     fn store_bits16(&mut self, src: Reg, base: Reg, disp: i32) {
         self.step();
         self.emit(&[0x66]);
-        self.at_narrow(&[0x89], src, base, disp);
+        self.emit_memory_narrow(&[0x89], src, base, disp);
     }
 
     /// Four bytes: a 32-bit move zero-extends what it writes.
@@ -640,9 +640,9 @@ impl RawEncoder {
         self.step();
         if dst.is_xmm() {
             self.emit(&[0x66]);
-            self.at_narrow(&[0x0F, 0x6E], dst, base, disp);
+            self.emit_memory_narrow(&[0x0F, 0x6E], dst, base, disp);
         } else {
-            self.at_narrow(&[0x8B], dst, base, disp);
+            self.emit_memory_narrow(&[0x8B], dst, base, disp);
         }
     }
 
@@ -650,24 +650,24 @@ impl RawEncoder {
         self.step();
         if src.is_xmm() {
             self.emit(&[0x66]);
-            self.at_narrow(&[0x0F, 0x7E], src, base, disp);
+            self.emit_memory_narrow(&[0x0F, 0x7E], src, base, disp);
         } else {
-            self.at_narrow(&[0x89], src, base, disp);
+            self.emit_memory_narrow(&[0x89], src, base, disp);
         }
     }
 
-    fn at(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
+    fn emit_memory(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
         self.rex(true, Some(reg), base);
-        self.addressed(opcode, reg, base, disp);
+        self.emit_address(opcode, reg, base, disp);
     }
 
     /// The same with no `REX.W`, for an operand narrower than a word.
-    fn at_narrow(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
+    fn emit_memory_narrow(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
         self.rex(false, Some(reg), base);
-        self.addressed(opcode, reg, base, disp);
+        self.emit_address(opcode, reg, base, disp);
     }
 
-    fn addressed(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
+    fn emit_address(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
         self.emit(opcode);
         // mod=00 with low register 5 means RIP-relative. RBP and R13
         // therefore need an explicit displacement even when it is zero.
@@ -723,8 +723,8 @@ impl RawEncoder {
             }
             33..=63 => {
                 let by = u8::try_from(64 - bits).expect("a register shift");
-                self.moved(ShiftDirection::Left, dst, by, 64);
-                self.moved(ShiftDirection::Right, dst, by, 64);
+                self.emit_shift(ShiftDirection::Left, dst, by, 64);
+                self.emit_shift(ShiftDirection::Right, dst, by, 64);
             }
             other => panic!("no {other}-bit form on this target"),
         }
@@ -734,7 +734,7 @@ impl RawEncoder {
     /// by a power of two.
     fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
         self.step();
-        self.moved(direction, dst, by, bits);
+        self.emit_shift(direction, dst, by, bits);
     }
 
     /// The bytes of one shift, opening no instruction of its own, so that a
@@ -743,7 +743,7 @@ impl RawEncoder {
     /// One place has a form of its own that carries no distance, and it is
     /// the common one: a doubling is a shift by one, and that form is as
     /// short as the addition it stands in for.
-    fn moved(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
+    fn emit_shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
         let extension = match direction {
             ShiftDirection::Left => 4,
             ShiftDirection::Right => 5,
@@ -832,11 +832,11 @@ impl RawEncoder {
     /// `rsp`'s number there means none.
     fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
         self.step();
-        let index_extended = index.is_some_and(Reg::extended);
+        let index_extended = index.is_some_and(Reg::is_extended);
         let rex = 0b1000
-            | (u8::from(dst.extended()) << 2)
+            | (u8::from(dst.is_extended()) << 2)
             | (u8::from(index_extended) << 1)
-            | u8::from(base.extended());
+            | u8::from(base.is_extended());
         self.emit(&[0x40 | rex]);
         // A base of `rbp` or `r13` has no form without a displacement.
         let (mode, displacement) = match i8::try_from(plus) {
@@ -868,9 +868,9 @@ impl RawEncoder {
             9 => 3,
             _ => panic!("no scaled index multiplies by {times}"),
         };
-        let extended = u8::from(src.extended());
+        let extended = u8::from(src.is_extended());
         let rex = (u8::from(bits > 32) << 3)
-            | (u8::from(dst.extended()) << 2)
+            | (u8::from(dst.is_extended()) << 2)
             | (extended << 1)
             | extended;
         if rex != 0 {
@@ -965,7 +965,7 @@ impl RawEncoder {
             self.rex(false, Some(reg), Reg::Rsp);
             self.emit(&[0x0F, if opcode == 0x8B { 0x7E } else { 0xD6 }]);
         } else {
-            self.emit(&[0x48 | (u8::from(reg.extended()) << 2), opcode]);
+            self.emit(&[0x48 | (u8::from(reg.is_extended()) << 2), opcode]);
         }
         self.emit(&[mode | (reg.low() << 3) | 4, 0x24]);
         match mode {
@@ -1085,16 +1085,16 @@ impl RawEncoder {
     /// `reg` is `None` for the forms with no `ModRM` byte. Omitted entirely
     /// when every bit would be zero.
     fn rex(&mut self, wide: bool, reg: Option<Reg>, rm: Reg) {
-        let reg = reg.is_some_and(Reg::extended);
-        let bits = (u8::from(wide) << 3) | (u8::from(reg) << 2) | u8::from(rm.extended());
+        let reg = reg.is_some_and(Reg::is_extended);
+        let bits = (u8::from(wide) << 3) | (u8::from(reg) << 2) | u8::from(rm.is_extended());
         if bits != 0 {
             self.emit(&[0x40 | bits]);
         }
     }
 
     fn rex_byte(&mut self, reg: Option<Reg>, rm: Reg) {
-        let reg = reg.is_some_and(Reg::extended);
-        let bits = (u8::from(reg) << 2) | u8::from(rm.extended());
+        let reg = reg.is_some_and(Reg::is_extended);
+        let bits = (u8::from(reg) << 2) | u8::from(rm.is_extended());
         if bits != 0 || rm.low() >= 4 {
             self.emit(&[0x40 | bits]);
         }
