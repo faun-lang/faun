@@ -97,8 +97,11 @@ input returns `Result`. A panic means the compiler has a bug, and its
 message says which rule was broken.
 
 **Visibility.** Private by default, `pub(crate)` when another module needs
-it, `pub` only for what another crate calls. Each `pub` item is a promise
-to keep.
+it, `pub` only for what another crate calls.
+
+**Public interfaces are not frozen.** Every crate here is internal, so a
+public name, type or signature changes whenever a better one exists. Update
+the callers in the same commit.
 
 ## Data
 
