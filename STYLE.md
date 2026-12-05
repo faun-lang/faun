@@ -161,31 +161,43 @@ dominator.
 **The default is no comment.** Before writing one, try in this order: a
 better name, a smaller function, a type.
 
-Keep a comment when it says something the code cannot:
+**Never comment what the code does or how.** That is the code's job. A
+comment that says it will be wrong after the next change.
+
+A comment earns its place only when it says something the code cannot:
 
 - **Why.** The reason for a choice, the alternative that was tried, the
   measurement that decided it.
 - **A rule the types do not enforce.** "Sorted by block, then by point."
+  First try to make a type enforce it.
 - **A reference.** The paper, the algorithm's name, the ABI section.
-- **A module's purpose.** Two to five lines at the top: what it is for
-  and where to enter it.
 
-Delete a comment that:
+Where they go:
 
-- **Restates the code.** `/// The number of values.` above
-  `value_count: usize`.
-- **Restates the signature.** "Takes a block and returns its successors."
+- **Private items** (anything not `pub`): no comment, unless it gives one
+  of the three things above.
+- **Public items**: one line, and only where the name and type leave
+  something unsaid. The linter asks for `# Errors` and `# Panics` on
+  public functions; give each one line.
+- **A module**: a header of at most ten lines that says what it is for,
+  where to enter it, and the design reasons a reader needs first.
+- **Tests**: none, unless an expected value needs a reason.
+
+Keep a comment short: three lines at most outside a module header. If a
+reason needs more, it belongs in a note under `notes/`, with a one-line
+pointer.
+
+**When in doubt, delete.** The history keeps the old text. A comment that
+is out of date is a bug, so when code changes, the comments beside it are
+changed or deleted in the same commit.
+
+Delete on sight a comment that:
+
+- **Restates the code or the signature.** `/// The number of values.`
+  above `value_count: usize`.
 - **Tells history.** "Previously", "now", "no longer". That belongs in
   the commit message.
 - **Narrates.** "First we …, then we …". The code is in that order.
-
-A comment that is out of date is a bug. When code changes, the comments
-beside it are changed or deleted in the same commit.
-
-**Doc comments** follow the same rule. A public item gets one line where
-its name and type leave something unsaid. The linter asks for `# Errors`
-and `# Panics` on public functions; give each one line. Fewer public
-items means fewer of these.
 
 **When a comment is kept, write it plainly.** Full sentences with a
 subject and a verb. One fact to a sentence. No chains of possessives. The
