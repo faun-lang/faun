@@ -395,7 +395,7 @@ fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnost
         &fetched(source)?,
     )?;
     let barb = faun_driver::optimize(barb, target);
-    let machine = || faun_driver::machine_ir(&barb, target).map_err(Diagnostic::new);
+    let machine = || faun_driver::lower_to_machine_ir(&barb, target).map_err(Diagnostic::new);
     let text = match stage {
         Stage::Barb => barb.render(),
         Stage::Machine => machine()?.render(),
