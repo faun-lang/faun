@@ -516,7 +516,7 @@ mod tests {
     use super::*;
     use crate::machine::ShiftKind;
 
-    fn one(inst: Inst) -> u32 {
+    fn single_word(inst: Inst) -> u32 {
         let words = words(inst);
         assert_eq!(words.len(), 1);
         words[0]
@@ -528,7 +528,7 @@ mod tests {
         let x = Reg::x;
         // add x0, x1, x2
         assert_eq!(
-            one(Inst::Alu {
+            single_word(Inst::Alu {
                 op: Alu::Add,
                 dst: x(0),
                 left: x(1),
@@ -541,7 +541,7 @@ mod tests {
         );
         // mov x3, x4
         assert_eq!(
-            one(Inst::Move {
+            single_word(Inst::Move {
                 dst: x(3),
                 src: x(4)
             }),
@@ -549,7 +549,7 @@ mod tests {
         );
         // ldr x0, [sp, #8]
         assert_eq!(
-            one(Inst::Load {
+            single_word(Inst::Load {
                 width: MemWidth::B64,
                 dst: x(0),
                 address: Address::Offset(Reg::SP, 8)
@@ -558,7 +558,7 @@ mod tests {
         );
         // ldrb w1, [x2, x3]
         assert_eq!(
-            one(Inst::Load {
+            single_word(Inst::Load {
                 width: MemWidth::B8,
                 dst: x(1),
                 address: Address::Indexed {
@@ -571,7 +571,7 @@ mod tests {
         );
         // str d0, [sp, #16]
         assert_eq!(
-            one(Inst::Store {
+            single_word(Inst::Store {
                 width: MemWidth::B64,
                 src: Reg::v(0),
                 address: Address::Offset(Reg::SP, 16)
