@@ -3,12 +3,12 @@ use super::faun;
 include!("../../../../core/tests/support/runtime_naturals.rs");
 
 #[test]
-fn source_runtime_naturals_can_be_compared_before_a_bounded_host_effect() {
+fn compares_source_naturals_before_exit() {
     source_check(&crate::X86_64Linux, None);
 }
 
 #[test]
-fn compilation_wrappers_fit_programs_to_native_abi_limits() {
+fn wrappers_fit_programs_to_abi_limits() {
     use faun_core::programs::abi;
     let (mut pair_of_naturals, main) = Program::new("main");
     pair_of_naturals.define(main, |b, _| {
@@ -39,7 +39,7 @@ fn runtime_naturals_write_all_result_bytes() {
 }
 
 #[test]
-fn comparisons_of_naturals_passed_as_words_answer_as_the_naturals_do() {
+fn naturals_passed_as_words_compare_correctly() {
     use faun_core::programs::comparisons;
     for (program, expected) in [
         (comparisons::of_words().0, 3),
@@ -73,7 +73,7 @@ main!(host) -> (
 "#;
 
 #[test]
-fn source_rotates_select_native_widths_and_wrap_the_count() {
+fn rotates_use_native_widths_and_wrap_count() {
     use crate::machine::Inst;
     let target = crate::X86_64Linux;
     let prepared = target
@@ -108,7 +108,7 @@ fn source_rotates_select_native_widths_and_wrap_the_count() {
 /// At the baseline a count of ones keeps the definition's arithmetic, which
 /// takes a multiplication, as rustc does, and writes no `popcnt`.
 #[test]
-fn counts_of_zeros_scan_and_a_count_of_ones_is_its_arithmetic() {
+fn bit_counts_use_scans_not_popcnt() {
     use crate::machine::{Inst, ScanDirection};
     let target = crate::X86_64Linux;
     for (method, scan) in [
@@ -149,7 +149,7 @@ fn counts_of_zeros_scan_and_a_count_of_ones_is_its_arithmetic() {
 }
 
 #[test]
-fn unsigned_comparisons_at_the_sign_bit_test_the_full_operand_width() {
+fn sign_bit_comparison_tests_full_width() {
     use crate::machine::{Condition, Inst};
     use faun_core::ir::Relation;
     for bits in [32, 64] {

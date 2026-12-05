@@ -2657,7 +2657,7 @@ mod tests {
     use faun_core::ir::validate;
 
     #[test]
-    fn selected_allocation_lowers_to_an_encodable_symbolic_sequence() {
+    fn allocated_code_encodes() {
         let program = faun_core::programs::carries_a_total_into_an_arm(3);
         let allocated = select_and_allocate(&program).unwrap();
         let code = crate::encode::encode(&allocated);
@@ -2665,7 +2665,7 @@ mod tests {
     }
 
     #[test]
-    fn call_splits_store_before_the_call_and_reload_after_it() {
+    fn call_spills_before_and_reloads_after() {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[], &[Class::Word]);
         program.define(helper, |builder, _| {
@@ -2711,7 +2711,7 @@ mod tests {
     /// but converting a word to a byte keeps the conversion that clears the
     /// high bits.
     #[test]
-    fn a_conversion_changing_no_bit_is_read_from_what_it_converts() {
+    fn widening_conversion_selects_nothing() {
         let (mut program, main) = Program::new("main");
         let put = program.declare("put", &[Class::Address, Class::fixed(8), Class::Word], &[]);
         program.define(put, |b, params| {
@@ -2744,7 +2744,7 @@ mod tests {
     }
 
     #[test]
-    fn structured_regions_become_blocks_with_parallel_edge_arguments() {
+    fn regions_become_blocks_with_edge_arguments() {
         let program = faun_core::programs::carries_a_total_into_an_arm(3);
         validate(&program).unwrap();
         let selected = select(&program).unwrap();
@@ -2755,7 +2755,7 @@ mod tests {
     }
 
     #[test]
-    fn function_boundaries_name_the_system_v_registers() {
+    fn functions_use_system_v_registers() {
         let program = faun_core::programs::abi::function(2, 1);
         let selected = select(&program).unwrap();
         let function = selected
@@ -2776,7 +2776,7 @@ mod tests {
     }
 
     #[test]
-    fn verifier_rejects_a_use_not_dominated_by_its_definition() {
+    fn rejects_use_not_dominated_by_definition() {
         let program = faun_core::programs::carries_a_total_into_an_arm(3);
         let mut selected = select(&program).unwrap();
         let inst = selected
@@ -2790,7 +2790,7 @@ mod tests {
     }
 
     #[test]
-    fn call_constraints_name_the_system_v_argument_registers() {
+    fn calls_use_system_v_argument_registers() {
         let inst = Inst {
             opcode: Opcode::Call,
             result: Some(VReg::at(2)),
@@ -2812,7 +2812,7 @@ mod tests {
     }
 
     #[test]
-    fn calls_declare_hidden_clobbers_and_memory_effects() {
+    fn calls_declare_clobbers_and_memory_effects() {
         let requirements = Opcode::Call.requirements();
         assert_eq!(requirements.expansion, Expansion::Single);
         assert_eq!(requirements.effects.memory, Access::Unknown);
@@ -2827,7 +2827,7 @@ mod tests {
     }
 
     #[test]
-    fn division_declares_its_expansion_and_scratch_register() {
+    fn division_declares_expansion_and_scratch() {
         let requirements = Opcode::Divide.requirements();
         assert_eq!(requirements.expansion, Expansion::Sequence);
         assert!(requirements.scratch.contains(Reg::Rdx));
@@ -2835,7 +2835,7 @@ mod tests {
     }
 
     #[test]
-    fn verifier_rejects_wrong_stack_slots_on_both_sides_of_a_call() {
+    fn rejects_wrong_call_stack_slots() {
         for opcode in [
             Opcode::LoadIncoming,
             Opcode::StoreIncoming,
@@ -2855,7 +2855,7 @@ mod tests {
     }
 
     #[test]
-    fn verifier_rejects_incomplete_stack_call_sequences() {
+    fn rejects_incomplete_stack_calls() {
         for results in [false, true] {
             let mut selected = select(&faun_core::programs::abi::function(8, 8)).unwrap();
             let function = &mut selected.functions[1];
@@ -2869,7 +2869,7 @@ mod tests {
     }
 
     #[test]
-    fn verifier_rejects_calls_to_the_logical_entry() {
+    fn rejects_calls_to_logical_entry() {
         let mut selected = select(&faun_core::programs::abi::function(0, 1)).unwrap();
         let entry = selected.functions[0].source;
         let call = selected
@@ -2882,7 +2882,7 @@ mod tests {
     }
 
     #[test]
-    fn multiplication_needs_no_fixed_registers_or_high_half_scratch() {
+    fn multiply_needs_no_fixed_registers_or_scratch() {
         let inst = Inst {
             opcode: Opcode::Multiply,
             result: Some(VReg::at(2)),

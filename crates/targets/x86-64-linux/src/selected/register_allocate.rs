@@ -152,7 +152,7 @@ mod tests {
     use faun_core::ir::{Binary, Class, Program, Relation, ValueId};
 
     #[test]
-    fn loops_produce_placed_results_and_edge_costs() {
+    fn loops_record_results_and_edge_costs() {
         let program = faun_core::programs::carries_a_total_into_an_arm(3);
         let selected = select(&program).unwrap();
         let (_, allocation) = registers::allocate(&selected.code(FramePointers::Omitted)).unwrap();
@@ -216,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn calls_split_values_around_their_clobber_mask() {
+    fn calls_split_values_around_clobbers() {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[], &[Class::Word]);
         program.define(helper, |builder, _| {
@@ -248,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_in_tail_position_is_a_jump() {
+    fn tail_call_becomes_jump() {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[Class::Word], &[Class::Word]);
         let inner = program.declare("inner", &[Class::Word], &[Class::Word]);
@@ -279,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pair_is_answered_in_registers() {
+    fn returns_pair_in_registers() {
         let (mut program, main) = Program::new("main");
         let pair = program.declare("pair", &[Class::Word], &[Class::Word; 2]);
         let passed = program.declare("passed", &[Class::Word], &[Class::Word; 2]);
@@ -314,7 +314,7 @@ mod tests {
         )));
     }
 
-    fn stepped(b: &mut faun_core::ir::Builder, value: ValueId, by: u64) {
+    fn yield_masked_step(b: &mut faun_core::ir::Builder, value: ValueId, by: u64) {
         let by = b.constant(Class::Word, by);
         let sum = b.binary(Binary::Add, value, by);
         let mask = b.constant(Class::Word, 63);
@@ -324,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_arms_hand_their_answer_where_the_return_wants_it() {
+    fn nested_arms_return_without_moves() {
         let (mut program, main) = Program::new("main");
         let pick = program.declare("pick", &[Class::Word], &[Class::Word; 2]);
         program.define(pick, |b, args| {
@@ -333,14 +333,14 @@ mod tests {
             let result = b.if_(
                 small,
                 &[Class::Word; 2],
-                |b| stepped(b, args[0], 1),
+                |b| yield_masked_step(b, args[0], 1),
                 |b| {
                     let twenty = b.constant(Class::Word, 20);
                     let middling = b.compare(Relation::Less, args[0], twenty);
                     let inner = b.if_(
                         middling,
                         &[Class::Word; 2],
-                        |b| stepped(b, args[0], 2),
+                        |b| yield_masked_step(b, args[0], 2),
                         |b| {
                             let off = [1, 0].map(|number| b.constant(Class::Word, number));
                             b.yield_(&off);
@@ -367,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_across_a_call_waits_where_the_call_leaves_it() {
+    fn value_across_call_stays_callee_saved() {
         let (mut program, main) = Program::new("main");
         let helper = program.declare("helper", &[Class::Word], &[Class::Word]);
         let inner = program.declare("inner", &[], &[Class::Word]);

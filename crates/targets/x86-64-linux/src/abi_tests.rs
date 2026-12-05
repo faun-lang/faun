@@ -6,7 +6,7 @@ use faun_core::programs::abi::{self, Transfer};
 use super::shared::status as execute;
 
 #[test]
-fn stack_arguments_and_results_preserve_every_value() {
+fn stack_arguments_and_results_preserve_values() {
     for params in [0, 1, 6, 7, 12, 32] {
         for returns in [0, 1, 2, 3, 10, 32] {
             assert_eq!(
@@ -40,7 +40,7 @@ fn stack_results_preserve_distinct_pointers() {
 }
 
 #[test]
-fn recursion_keeps_incoming_outgoing_and_spilled_values_separate() {
+fn recursion_keeps_stack_values_separate() {
     let (mut program, main) = Program::new("main");
     let recurse = program.declare("recurse", &[Class::Word; 16], &[Class::Word; 15]);
     program.define(recurse, |b, args| {
@@ -84,7 +84,7 @@ fn recursion_keeps_incoming_outgoing_and_spilled_values_separate() {
 }
 
 #[test]
-fn repeated_stack_arguments_and_results_and_reused_call_areas() {
+fn repeated_calls_reuse_stack_areas() {
     let (mut program, main) = Program::new("main");
     let wide = program.declare("wide", &[Class::Word; 20], &[Class::Word; 12]);
     program.define(wide, |b, args| b.ret(&[args[19]; 12]));

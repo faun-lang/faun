@@ -396,8 +396,9 @@ mod tests {
         Inst::Jump { condition, target }
     }
 
+    /// The second jump, no longer reached, is removed too.
     #[test]
-    fn a_jump_to_a_jump_goes_where_the_second_goes_and_the_second_goes() {
+    fn threads_jump_through_jump() {
         let mut code = Code::default();
         let (first, second) = (code.label(), code.label());
         code.push(jump(Some(Condition::Equal), first));
@@ -420,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_to_the_next_instruction_is_nothing() {
+    fn removes_jump_to_next_instruction() {
         let mut code = Code::default();
         let next = code.label();
         code.push(jump(None, next));
@@ -431,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_run_one_jump_reaches_takes_its_place() {
+    fn short_run_with_one_jump_replaces_it() {
         let mut code = Code::default();
         let (other, run, away) = (code.label(), code.label(), code.label());
         let moved = Inst::Move {
@@ -466,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_of_any_instructions_one_jump_reaches_takes_its_place() {
+    fn run_is_copied_unless_jumped_into() {
         for landed in [false, true] {
             let mut code = Code::default();
             let (other, run, middle) = (code.label(), code.label(), code.label());
@@ -491,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn a_short_run_two_jumps_reach_stays_where_it_is() {
+    fn short_run_with_two_jumps_stays() {
         let mut code = Code::default();
         let run = code.label();
         let moved = Inst::Move {
@@ -509,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_to_a_return_is_a_return() {
+    fn jump_to_return_becomes_return() {
         for kept in [0, 1, 2] {
             let mut code = Code::default();
             let (other, out) = (code.label(), code.label());
@@ -549,7 +550,7 @@ mod tests {
 
     /// Writing the compared register between the comparisons keeps both.
     #[test]
-    fn a_comparison_the_flags_hold_is_not_made_again() {
+    fn drops_repeated_comparison() {
         for written in [Reg::Rcx, Reg::Rax] {
             let mut code = Code::default();
             let away = code.label();
@@ -577,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn a_conditional_jump_over_a_jump_is_that_jump_the_other_way() {
+    fn inverts_branch_over_jump() {
         let mut code = Code::default();
         let (over, away) = (code.label(), code.label());
         code.push(jump(Some(Condition::Below), over));
