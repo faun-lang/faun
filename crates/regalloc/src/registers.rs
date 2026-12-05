@@ -3666,7 +3666,7 @@ mod tests {
     }
 
     #[test]
-    fn live_out_grows_even_if_live_in_does_not() {
+    fn live_out_grows_without_live_in_change() {
         let mut code = defines_then_reads(1, &[0]);
         let define = BlockId::at(0);
         let read = code.blocks.push(Block {
@@ -3692,7 +3692,7 @@ mod tests {
     }
 
     #[test]
-    fn a_disconnected_self_loop_still_propagates_liveness() {
+    fn unreachable_self_loop_propagates_liveness() {
         let mut code = defines_then_reads(1, &[0]);
         let entry = BlockId::at(0);
         code.blocks[entry].instructions = Range::EMPTY;
@@ -3734,7 +3734,7 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_of_two_registers_spills_what_it_cannot_hold() {
+    fn spills_only_under_register_pressure() {
         let (liveness, _, states) = allocate_recording(&under_pressure(5)).unwrap();
         assert!((0..5).any(|value| spilled(&liveness, &states, value)));
         let (liveness, _, states) = allocate_recording(&under_pressure(2)).unwrap();
@@ -3742,7 +3742,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_read_furthest_ahead_waits_in_memory() {
+    fn spills_value_read_furthest_ahead() {
         let (liveness, _, states) = allocate_recording(&defines_then_reads(3, &[1, 2, 0])).unwrap();
         let spilled = |value: usize| spilled(&liveness, &states, value);
         assert!(spilled(0));
@@ -3754,7 +3754,7 @@ mod tests {
     ///
     /// Nothing writes the value twice.
     #[test]
-    fn a_value_spilled_once_is_written_where_it_goes_into_memory() {
+    fn single_spill_stores_at_eviction() {
         let code = defines_then_reads(3, &[1, 2, 0]);
         let (liveness, allocation, states) = allocate_recording(&code).unwrap();
         assert!(spilled(&liveness, &states, 0));
@@ -3800,7 +3800,7 @@ mod tests {
 
     /// Builds code that creates `v0`, then loops, reading `v1` and creating
     /// two values of its own on every iteration, and then reads `v0`.
-    fn loop_past() -> Code<Two> {
+    fn value_live_across_loop() -> Code<Two> {
         let mut code = defines_then_reads(0, &[]);
         code.values = 4;
         code.blocks = Pool::default();
@@ -3835,8 +3835,8 @@ mod tests {
     /// Keeping `v0` in memory gives the loop's own values both registers, so
     /// nothing is reloaded on each iteration.
     #[test]
-    fn what_a_loop_never_reads_waits_in_memory_from_its_head() {
-        let (liveness, _, states) = allocate_recording(&loop_past()).unwrap();
+    fn loop_head_spills_values_unread_in_loop() {
+        let (liveness, _, states) = allocate_recording(&value_live_across_loop()).unwrap();
         let head = liveness.blocks[1].entry;
         assert!(matches!(
             states.location(&liveness, head, VReg::at(0)),
@@ -3890,7 +3890,7 @@ mod tests {
     /// The exit starts with each value where that block ends with it, so
     /// exiting the loop moves nothing.
     #[test]
-    fn a_way_out_laid_out_before_its_loop_starts_where_the_loop_leaves() {
+    fn exit_before_loop_allocated_after_predecessor() {
         let code = exit_laid_out_first();
         let liveness = Liveness::build(&code).unwrap();
         let order = allocation_order(
@@ -3905,7 +3905,7 @@ mod tests {
             .edge_moves
             .iter()
             .find(|edge| edge.target == BlockId::at(1))
-            .expect("the way out");
+            .expect("the exit");
         assert!(out.moves.is_empty(), "{:?}", out.moves);
     }
 
@@ -3914,7 +3914,6 @@ mod tests {
     /// One target is a rare arm, laid out first. The other is a frequently
     /// taken arm, laid out after the join where the two arms meet. The join
     /// reads `v0`. With [`Shape::Loop`], the join leads back to the branch.
-    #[expect(clippy::too_many_lines, reason = "six blocks, built one at a time")]
     fn rare_arm_first(shape: Shape) -> Code<Two> {
         let mut code = defines_then_reads(0, &[]);
         code.values = 2;
@@ -3926,29 +3925,17 @@ mod tests {
         append(&mut code, &[], Some(VReg::at(0)));
         append(&mut code, &[], Some(VReg::at(1)));
         close(&mut code, 0, jump(1));
-        let branch = Terminator::Branch {
-            condition: VReg::at(1),
-            allowed: RegSet(u64::MAX),
-            then_target: BlockId::at(2),
-            then_args: Range::EMPTY,
-            else_target: BlockId::at(4),
-            else_args: Range::EMPTY,
-        };
         let head = code.order.len();
-        close(&mut code, head, branch);
+        close(&mut code, head, branch_on_v1(2, 4));
         let rare = code.order.len();
         close(&mut code, rare, jump(3));
         let join = code.order.len();
         append(&mut code, &[VReg::at(0)], None);
-        let back = Terminator::Branch {
-            condition: VReg::at(1),
-            allowed: RegSet(u64::MAX),
-            then_target: BlockId::at(1),
-            then_args: Range::EMPTY,
-            else_target: BlockId::at(5),
-            else_args: Range::EMPTY,
+        let exit = if shape == Shape::Loop {
+            branch_on_v1(1, 5)
+        } else {
+            jump(5)
         };
-        let exit = if shape == Shape::Loop { back } else { jump(5) };
         close(&mut code, join, exit);
         let often = code.order.len();
         close(&mut code, often, jump(3));
@@ -3966,6 +3953,17 @@ mod tests {
         Loop,
     }
 
+    fn branch_on_v1(then_target: usize, else_target: usize) -> Terminator<Two> {
+        Terminator::Branch {
+            condition: VReg::at(1),
+            allowed: RegSet(u64::MAX),
+            then_target: BlockId::at(then_target),
+            then_args: Range::EMPTY,
+            else_target: BlockId::at(else_target),
+            else_args: Range::EMPTY,
+        }
+    }
+
     /// A join whose only predecessor allocated so far runs rarely waits for
     /// its frequently taken predecessor, which is laid out after it.
     ///
@@ -3973,7 +3971,7 @@ mod tests {
     /// it. This also happens inside a loop, where the join leads back round
     /// to that predecessor.
     #[test]
-    fn a_join_waits_for_its_way_in_taken_often() {
+    fn join_allocated_after_frequent_predecessor() {
         for shape in [Shape::Straight, Shape::Loop] {
             let code = rare_arm_first(shape);
             let liveness = Liveness::build(&code).unwrap();
@@ -4002,7 +4000,7 @@ mod tests {
     /// reads `v0` before it goes back.
     ///
     /// `v0` is read again after the loop.
-    fn back_from_two_arms() -> Code<Two> {
+    fn loop_with_two_back_edges() -> Code<Two> {
         let mut code = defines_then_reads(0, &[]);
         code.values = 2;
         code.blocks = Pool::default();
@@ -4012,22 +4010,14 @@ mod tests {
             target: BlockId::at(target),
             args: Range::EMPTY,
         };
-        let branch = |then, other| Terminator::Branch {
-            condition: VReg::at(1),
-            allowed: RegSet(u64::MAX),
-            then_target: BlockId::at(then),
-            then_args: Range::EMPTY,
-            else_target: BlockId::at(other),
-            else_args: Range::EMPTY,
-        };
         close(&mut code, 0, jump(1));
         let head = code.order.len();
-        close(&mut code, head, branch(2, 3));
+        close(&mut code, head, branch_on_v1(2, 3));
         let arm = code.order.len();
         append(&mut code, &[VReg::at(0)], None);
         close(&mut code, arm, jump(1));
         let other = code.order.len();
-        close(&mut code, other, branch(1, 4));
+        close(&mut code, other, branch_on_v1(1, 4));
         let after = code.order.len();
         append(&mut code, &[VReg::at(0)], None);
         close(&mut code, after, Terminator::Halt);
@@ -4037,8 +4027,8 @@ mod tests {
     /// An arm that goes back is not an exit from the loop that the other arm
     /// closes, so what it reads is read within the loop.
     #[test]
-    fn two_arms_going_back_to_one_head_close_one_loop() {
-        let code = back_from_two_arms();
+    fn back_edges_sharing_head_form_one_loop() {
+        let code = loop_with_two_back_edges();
         let liveness = Liveness::build(&code).unwrap();
         let distances = Distances::new(&code, &liveness);
         let head = liveness.blocks[1].entry;
@@ -4052,7 +4042,7 @@ mod tests {
     /// overwrites B before `v0` is read. So `v0` moves to memory once, rather
     /// than to B and then on again.
     #[test]
-    fn what_is_put_out_waits_nowhere_it_would_be_put_out_again() {
+    fn evicted_value_avoids_clobbered_register() {
         let mut code = defines_then_reads(1, &[]);
         code.values = 2;
         code.blocks = Pool::default();
@@ -4081,7 +4071,7 @@ mod tests {
     /// The instruction overwrites a copy of `v0` in the register that was
     /// left free, and `v0` itself never moves.
     #[test]
-    fn what_outlives_an_instruction_overwriting_it_stays_where_it_is() {
+    fn tied_operand_leaves_live_value_in_place() {
         let mut code = defines_then_reads(1, &[]);
         code.values = 2;
         code.blocks = Pool::default();
