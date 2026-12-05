@@ -36,7 +36,7 @@ pub(super) fn allocate(
 ) -> Result<Allocated, String> {
     let code = selected.code();
     let (liveness, allocation) = registers::allocate(&code)?;
-    lower::lower(selected, &liveness, &allocation, (entry, favour))
+    lower::lower(selected, &liveness, &allocation, entry, favour)
 }
 
 impl Selected {

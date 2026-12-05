@@ -7,7 +7,8 @@
 use faun_core::ir::{DataId, FunctionId};
 
 use crate::machine::{
-    Address, Allocated, Alu, FloatOp, Inst, Label, MemWidth, Reg, logical_immediate,
+    Address, Allocated, Alu, BitmaskImmediate, FloatOp, Inst, Label, MemWidth, Reg,
+    logical_immediate,
 };
 
 /// Machine code whose data addresses are not resolved yet.
@@ -219,8 +220,11 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             imm,
             wide,
         } => {
-            let (n, rotation, length) =
-                logical_immediate(imm, wide).expect("a checked bitmask immediate");
+            let BitmaskImmediate {
+                n,
+                immr: rotation,
+                imms: length,
+            } = logical_immediate(imm, wide).expect("a checked bitmask immediate");
             let base = match op {
                 Alu::And => 0x1200_0000,
                 Alu::Orr => 0x3200_0000,
@@ -322,22 +326,22 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             width,
             dst,
             address,
-        } => vec![memory(true, width, dst, address)],
+        } => vec![memory(Transfer::Load, width, dst, address)],
         Inst::Store {
             width,
             src,
             address,
-        } => vec![memory(false, width, src, address)],
+        } => vec![memory(Transfer::Store, width, src, address)],
         Inst::LoadPair {
             first,
             second,
             offset,
-        } => vec![pair(true, first, second, offset)],
+        } => vec![pair(Transfer::Load, first, second, offset)],
         Inst::StorePair {
             first,
             second,
             offset,
-        } => vec![pair(false, first, second, offset)],
+        } => vec![pair(Transfer::Store, first, second, offset)],
         Inst::DataAddress { dst, .. } => {
             vec![0x9000_0000 | rd(dst), 0x9100_0000 | rn(dst) | rd(dst)]
         }
@@ -416,7 +420,7 @@ fn move_immediate(dst: Reg, value: u64, wide: bool) -> Vec<u32> {
     let ones = (0..halves).filter(|&at| part(at) == 0xFFFF).count();
     let needed = halves - zeros.max(ones);
     if needed > 1
-        && let Some((n, immr, imms)) = logical_immediate(value, wide)
+        && let Some(BitmaskImmediate { n, immr, imms }) = logical_immediate(value, wide)
     {
         return vec![
             0x3200_0000 | sf(wide) | (n << 22) | (immr << 16) | (imms << 10) | (31 << 5) | rd(dst),
@@ -450,8 +454,14 @@ fn move_immediate(dst: Reg, value: u64, wide: bool) -> Vec<u32> {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transfer {
+    Load,
+    Store,
+}
+
 /// One load or store.
-fn memory(load: bool, width: MemWidth, reg: Reg, address: Address) -> u32 {
+fn memory(transfer: Transfer, width: MemWidth, reg: Reg, address: Address) -> u32 {
     let size = u32::from(width.log2());
     let vector = reg.is_vector();
     // A vector register is read or written whole at its width: `s` for 32
@@ -462,7 +472,7 @@ fn memory(load: bool, width: MemWidth, reg: Reg, address: Address) -> u32 {
     } else {
         (size << 30, 0)
     };
-    let opc = u32::from(load) << 22;
+    let opc = u32::from(transfer == Transfer::Load) << 22;
     match address {
         Address::Offset(base, offset) => {
             let bytes = width.bytes();
@@ -493,14 +503,14 @@ fn memory(load: bool, width: MemWidth, reg: Reg, address: Address) -> u32 {
     }
 }
 
-fn pair(load: bool, first: Reg, second: Reg, offset: i32) -> u32 {
+fn pair(transfer: Transfer, first: Reg, second: Reg, offset: i32) -> u32 {
     assert!(offset % 8 == 0 && (-512..512).contains(&offset));
     let imm7 = u32::try_from((offset / 8) & 0x7F).expect("seven bits");
-    let base = match (first.is_vector(), load) {
-        (false, false) => 0xA900_0000,
-        (false, true) => 0xA940_0000,
-        (true, false) => 0x6D00_0000,
-        (true, true) => 0x6D40_0000,
+    let base = match (first.is_vector(), transfer) {
+        (false, Transfer::Store) => 0xA900_0000,
+        (false, Transfer::Load) => 0xA940_0000,
+        (true, Transfer::Store) => 0x6D00_0000,
+        (true, Transfer::Load) => 0x6D40_0000,
     };
     base | (imm7 << 15) | (second.code() << 10) | rn(Reg::SP) | rd(first)
 }
@@ -577,6 +587,6 @@ mod tests {
         // mov x0, #-1 (movn x0, #0)
         assert_eq!(move_immediate(x(0), u64::MAX, true), vec![0x9280_0000]);
         // stp x29, x30, [sp, #16]
-        assert_eq!(pair(false, Reg::x(29), Reg::LR, 16), 0xA901_7BFD);
+        assert_eq!(pair(Transfer::Store, Reg::x(29), Reg::LR, 16), 0xA901_7BFD);
     }
 }
