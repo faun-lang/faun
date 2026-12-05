@@ -32,7 +32,7 @@ use faun_core::platform::{Returns, Routine, Routines, Takes};
 use faun_core::targets::{Target, write_image};
 
 use super::machine::Machine;
-use super::{Code, T0, T1, WORD_BITS, budget, limits, lower};
+use super::{Code, T0, T1, WORD_BITS, budget, check_limits, lower};
 
 /// Where the cartridge sits, and how much of it there is.
 const PRG: u16 = 0x8000;
@@ -41,7 +41,7 @@ const PRG_SIZE: usize = 0x8000;
 /// The routines a program reaches by a `jsr` or a `jmp`: a jump to each
 /// stands at the cartridge's start, so that where they are does not move
 /// with what is written after them.
-pub(crate) const WAIT_FRAME: u16 = PRG;
+pub(crate) const SHOW_FRAME: u16 = PRG;
 pub(crate) const HALT: u16 = PRG + 3;
 
 /// What the cartridge's own routines take, and so where a program's data
@@ -127,7 +127,7 @@ impl Target for Mos6502Nes {
         let word = Takes::Scalar(Class::Word);
         // Each is asked with the authority the host module's own token
         // carries, which no program can make.
-        let asked = |name: &str, takes: &[Takes], returns| Routine {
+        let host_routine = |name: &str, takes: &[Takes], returns| Routine {
             name: name.to_owned(),
             offered: true,
             authority: true,
@@ -141,10 +141,14 @@ impl Target for Mos6502Nes {
             .with_word(self.word())
             .with_address(self.address());
         // A byte written where an address names, and the byte read there.
-        routines.push(asked("poke!", &[word, word], Returns::Unit));
-        routines.push(asked("peek!", &[word], Returns::Value(Class::fixed(8))));
+        routines.push(host_routine("poke!", &[word, word], Returns::Unit));
+        routines.push(host_routine(
+            "peek!",
+            &[word],
+            Returns::Value(Class::fixed(8)),
+        ));
         // Say the frame is ready, and come back once it has been shown.
-        routines.push(asked("frame_shown!", &[], Returns::Unit));
+        routines.push(host_routine("frame_shown!", &[], Returns::Unit));
         routines
     }
 
@@ -160,7 +164,7 @@ impl Target for Mos6502Nes {
                 self.name()
             ));
         }
-        limits(program, Machine::Nes)
+        check_limits(program, Machine::Nes)
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
@@ -229,11 +233,11 @@ fn runtime(entry: u16, copied: u16, length: u16) -> Runtime {
     let [length_low, length_high] = length.to_le_bytes();
     let [copied_low, copied_high] = copied.to_le_bytes();
     let [globals_low, globals_high] = GLOBALS.to_le_bytes();
-    let mut asm = Blob::default();
+    let mut asm = RuntimeAssembler::default();
 
     // The two a program reaches, each at the address it is known by.
-    asm.to(JMP, "wait");
-    asm.to(JMP, "halt");
+    asm.abs_label(JMP, "wait");
+    asm.abs_label(JMP, "halt");
 
     // Say the frame is ready, and come back once it has been shown.
     asm.label("wait");
@@ -251,7 +255,7 @@ fn runtime(entry: u16, copied: u16, length: u16) -> Runtime {
     asm.imm(LDA_IMM, 1);
     asm.abs(STA, HALTED);
     asm.label("halted");
-    asm.to(JMP, "halted");
+    asm.abs_label(JMP, "halted");
 
     asm.label("ignored");
     asm.op(RTI);
@@ -468,7 +472,7 @@ const TYA: u8 = 0x98;
 /// them has to be: each instruction is a byte and what it names, and a
 /// place in them is named where it stands and found once all are written.
 #[derive(Default)]
-struct Blob {
+struct RuntimeAssembler {
     bytes: Vec<u8>,
     places: HashMap<&'static str, u16>,
     /// Where a step to a place is still to be written, and to which.
@@ -477,7 +481,7 @@ struct Blob {
     addresses: Vec<(usize, &'static str)>,
 }
 
-impl Blob {
+impl RuntimeAssembler {
     /// Where the next byte written will sit.
     fn here(&self) -> u16 {
         PRG + u16::try_from(self.bytes.len()).expect("a few routines")
@@ -515,7 +519,7 @@ impl Blob {
     }
 
     /// One naming a place here by its address.
-    fn to(&mut self, instruction: u8, name: &'static str) {
+    fn abs_label(&mut self, instruction: u8, name: &'static str) {
         self.addresses.push((self.bytes.len() + 1, name));
         self.bytes.extend_from_slice(&[instruction, 0, 0]);
     }
@@ -555,7 +559,7 @@ mod tests {
             u16::from_le_bytes([runtime.bytes[at + 1], runtime.bytes[at + 2]])
         };
         // Each jump lands inside the routines, past the two jumps.
-        for known in [WAIT_FRAME, HALT] {
+        for known in [SHOW_FRAME, HALT] {
             let to = jump(known);
             assert!((PRG + 6..DATA).contains(&to), "{to:#X}");
         }
@@ -572,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_step_back_lands_on_the_place_it_names() {
-        let mut asm = Blob::default();
+        let mut asm = RuntimeAssembler::default();
         asm.label("again");
         asm.op(INX);
         asm.branch(BNE, "again");

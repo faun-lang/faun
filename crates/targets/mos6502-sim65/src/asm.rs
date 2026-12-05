@@ -27,7 +27,7 @@ pub(crate) enum Cc {
 
 impl Cc {
     /// The branch taken when this condition holds.
-    const fn taken(self) -> u8 {
+    const fn opcode(self) -> u8 {
         match self {
             Self::Equal => 0xF0,    // beq
             Self::NotEqual => 0xD0, // bne
@@ -47,7 +47,7 @@ impl Cc {
     }
 
     /// The branch taken when it does not, for hopping over a `jmp`.
-    const fn inverse(self) -> u8 {
+    const fn inverse_opcode(self) -> u8 {
         match self {
             Self::Equal => 0xD0,
             Self::NotEqual => 0xF0,
@@ -111,7 +111,7 @@ impl Mnemonic {
 
 /// One byte where the machine can read it without working anything out.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Held {
+pub(crate) enum ByteOperand {
     Imm(u8),
     Zero(u8),
 }
@@ -135,13 +135,13 @@ impl Register {
     };
 
     /// What is known after this byte was loaded.
-    const fn holding(held: Held) -> Self {
-        match held {
-            Held::Imm(number) => Self {
+    const fn containing(byte: ByteOperand) -> Self {
+        match byte {
+            ByteOperand::Imm(number) => Self {
                 number: Some(number),
                 place: None,
             },
-            Held::Zero(place) => Self {
+            ByteOperand::Zero(place) => Self {
                 number: None,
                 place: Some(place),
             },
@@ -150,10 +150,10 @@ impl Register {
 
     /// Whether reading this byte would tell the register what it already
     /// holds.
-    const fn holds(self, held: Held) -> bool {
-        match held {
-            Held::Imm(value) => matches!(self.number, Some(known) if known == value),
-            Held::Zero(at) => matches!(self.place, Some(known) if known == at),
+    const fn contains(self, byte: ByteOperand) -> bool {
+        match byte {
+            ByteOperand::Imm(value) => matches!(self.number, Some(known) if known == value),
+            ByteOperand::Zero(at) => matches!(self.place, Some(known) if known == at),
         }
     }
 
@@ -281,7 +281,7 @@ impl MachineState {
     }
 
     /// Whether a branch on `cc` is taken, where the flag it reads is known.
-    const fn decides(self, cc: Cc) -> Option<bool> {
+    const fn branch_taken(self, cc: Cc) -> Option<bool> {
         let (flag, when) = match cc {
             Cc::Equal => (self.flags.zero, true),
             Cc::NotEqual => (self.flags.zero, false),
@@ -294,7 +294,7 @@ impl MachineState {
         }
     }
 
-    const fn on_branch(mut self, cc: Cc, taken: bool) -> Self {
+    const fn after_branch(mut self, cc: Cc, taken: bool) -> Self {
         match cc {
             Cc::Equal => self.flags.zero = Some(taken),
             Cc::NotEqual => self.flags.zero = Some(!taken),
@@ -477,7 +477,7 @@ pub(crate) struct Assembler {
     outside: Vec<u8>,
     /// Each store to zero page nothing has read since, and where it is
     /// among the instructions, in the run written since anything last
-    /// branched away or could land: see [`Self::dead`]. A bit for each
+    /// branched away or could land: see [`Self::mark_dead`]. A bit for each
     /// byte that has one, and where the store to each such byte is.
     stored: [u64; 4],
     stores: Vec<usize>,
@@ -487,7 +487,7 @@ pub(crate) struct Assembler {
     stepped: Option<u8>,
     /// Bytes said dead as of the next branch: what the comparison before
     /// it is the last to read.
-    dying: Vec<u8>,
+    dead_at_branch: Vec<u8>,
 }
 
 impl Assembler {
@@ -598,7 +598,7 @@ impl Assembler {
         self.unreached = false;
         self.stored = [0; 4];
         self.stepped = None;
-        self.dying.clear();
+        self.dead_at_branch.clear();
         self.code.bind(label);
     }
 
@@ -614,10 +614,10 @@ impl Assembler {
     }
 
     /// Say that nothing reads this byte once the branch about to be
-    /// written is: see [`Self::dead`]. Forgotten where anything lands or
+    /// written is: see [`Self::mark_dead`]. Forgotten where anything lands or
     /// jumps first.
-    pub(crate) fn dies_at_branch(&mut self, at: u8) {
-        self.dying.push(at);
+    pub(crate) fn mark_dead_at_branch(&mut self, at: u8) {
+        self.dead_at_branch.push(at);
     }
 
     /// Whether a store to this byte is still unread.
@@ -639,7 +639,7 @@ impl Assembler {
     /// in, where what has read a byte since its store is every instruction
     /// between. A store over a store nothing read is found without being
     /// told, the same way.
-    pub(crate) fn dead(&mut self, at: u8) {
+    pub(crate) fn mark_dead(&mut self, at: u8) {
         if !self.is_stored(at) || self.outside.contains(&at) {
             return;
         }
@@ -673,7 +673,7 @@ impl Assembler {
             // A call may read anything, and nothing runs on from the rest.
             (M::Jsr | M::Jmp | M::Rts, _) => self.stored = [0; 4],
             (M::Sta | M::Stx, Operand::Zero(at)) => {
-                self.dead(at);
+                self.mark_dead(at);
                 self.stores[usize::from(at)] = self.code.insts().len();
                 self.stored[usize::from(at >> 6)] |= 1 << (at & 63);
                 // A store elsewhere changes neither the flags nor a byte
@@ -701,7 +701,7 @@ impl Assembler {
     /// # Panics
     /// If the label is already bound and assumed something this edge does
     /// not bring: the code after it was chosen on a fact that is not so.
-    fn arrive(&mut self, label: Label, state: MachineState) {
+    fn record_edge(&mut self, label: Label, state: MachineState) {
         if let Some(assumed) = self.assumed[label.index()] {
             assert!(
                 assumed.join(state) == assumed,
@@ -718,23 +718,25 @@ impl Assembler {
     /// Instruction selection asks before choosing which side of a commutative
     /// operation to read first; [`Self::load`] makes the same decision when it
     /// writes the chosen sequence.
-    pub(crate) const fn needs_load(&self, held: Held) -> bool {
-        !self.state.acc.holds(held)
+    pub(crate) const fn needs_load(&self, byte: ByteOperand) -> bool {
+        !self.state.acc.contains(byte)
     }
 
     /// Whether `X` already holds this byte.
-    pub(crate) const fn x_holds(&self, held: Held) -> bool {
-        self.state.x.holds(held)
+    pub(crate) const fn is_in_x(&self, byte: ByteOperand) -> bool {
+        self.state.x.contains(byte)
     }
 
     /// Whether Z already says if this byte is nought: a register holds it,
     /// and N and Z were set from that register's present value.
-    pub(crate) const fn zero_reflects(&self, held: Held) -> bool {
+    pub(crate) const fn is_reflected_in_z(&self, byte: ByteOperand) -> bool {
         match self.state.flags.from {
-            Some(Reg::A) => self.state.acc.holds(held),
-            Some(Reg::X) => self.state.x.holds(held),
+            Some(Reg::A) => self.state.acc.contains(byte),
+            Some(Reg::X) => self.state.x.contains(byte),
             // Or the byte was stepped where it lives, and they say so.
-            None => matches!((self.stepped, held), (Some(at), Held::Zero(known)) if at == known),
+            None => {
+                matches!((self.stepped, byte), (Some(at), ByteOperand::Zero(known)) if at == known)
+            }
         }
     }
 
@@ -742,20 +744,20 @@ impl Assembler {
     ///
     /// The load left out would have set N and Z from the byte, and they may
     /// reflect something else. A branch that reads them without a compare,
-    /// a bit test or a decrement first asks [`Self::zero_reflects`], which
+    /// a bit test or a decrement first asks [`Self::is_reflected_in_z`], which
     /// only answers yes where they reflect the register holding it.
-    pub(crate) fn load(&mut self, held: Held) {
-        if !self.needs_load(held) {
+    pub(crate) fn load(&mut self, byte: ByteOperand) {
+        if !self.needs_load(byte) {
             return;
         }
-        match held {
-            Held::Imm(value) => self.lda_imm(value),
-            Held::Zero(at) => self.lda_zp(at),
+        match byte {
+            ByteOperand::Imm(value) => self.lda_imm(value),
+            ByteOperand::Zero(at) => self.lda_zp(at),
         }
     }
 
     /// Put what `from` holds at `to`.
-    pub(crate) fn carry(&mut self, from: Held, to: u8) {
+    pub(crate) fn copy_byte(&mut self, from: ByteOperand, to: u8) {
         self.load(from);
         self.sta_zp(to);
     }
@@ -885,7 +887,7 @@ impl Assembler {
     fn loaded(&self, operand: Operand) -> Register {
         let number = self.number(operand);
         match operand {
-            Operand::Imm(value) => Register::holding(Held::Imm(value)),
+            Operand::Imm(value) => Register::containing(ByteOperand::Imm(value)),
             Operand::Zero(at) => Register {
                 number,
                 place: Some(at),
@@ -1072,24 +1074,24 @@ impl Assembler {
                 bytes.push(opcode(mnemonic, operand));
                 match operand {
                     Operand::Implied => {}
-                    Operand::Imm(held) | Operand::Zero(held) | Operand::Indirect(held) => {
-                        bytes.push(held);
+                    Operand::Imm(byte) | Operand::Zero(byte) | Operand::Indirect(byte) => {
+                        bytes.push(byte);
                     }
-                    Operand::Abs(held) => bytes.extend_from_slice(&held.to_le_bytes()),
+                    Operand::Abs(address) => bytes.extend_from_slice(&address.to_le_bytes()),
                 }
             }
-            Inst::Word(held) => bytes.extend_from_slice(&held.to_le_bytes()),
+            Inst::Word(word) => bytes.extend_from_slice(&word.to_le_bytes()),
             Inst::Address(to) => bytes.extend_from_slice(&self.address(at, to).to_le_bytes()),
-            Inst::Byte(held) => bytes.push(held),
+            Inst::Byte(byte) => bytes.push(byte),
             Inst::Absolute { mnemonic, to } => {
                 bytes.push(opcode(mnemonic, Operand::Abs(0)));
                 bytes.extend_from_slice(&self.address(at, to).to_le_bytes());
             }
             Inst::Half { to, half } => {
-                let [low, held] = self.address(at, to).to_le_bytes();
+                let [low, high] = self.address(at, to).to_le_bytes();
                 let byte = match half {
                     Half::Low => low,
-                    Half::High => held,
+                    Half::High => high,
                 };
                 bytes.extend_from_slice(&[0xA9, byte]);
             }
@@ -1097,12 +1099,12 @@ impl Assembler {
                 if far[id] {
                     // The inverse branch over a `jmp`, which is three
                     // bytes, so the hop is three.
-                    bytes.extend_from_slice(&[cc.inverse(), 3, 0x4C]);
+                    bytes.extend_from_slice(&[cc.inverse_opcode(), 3, 0x4C]);
                     bytes.extend_from_slice(&self.address(at, to).to_le_bytes());
                 } else {
                     let step = self.step_to(at, id, to, 2);
                     let step = i8::try_from(step).expect("a branch that reaches");
-                    bytes.extend_from_slice(&[cc.taken(), step.cast_unsigned()]);
+                    bytes.extend_from_slice(&[cc.opcode(), step.cast_unsigned()]);
                 }
             }
         }
@@ -1247,8 +1249,8 @@ impl Assembler {
     ///
     /// If it was never bound, or the image outgrew the machine.
     fn address(&self, at: &[usize], label: Label) -> u16 {
-        let held = self.code.position(label).expect("every label is bound");
-        self.origin + u16::try_from(at[held]).expect("an image within 64 KiB")
+        let position = self.code.position(label).expect("every label is bound");
+        self.origin + u16::try_from(at[position]).expect("an image within 64 KiB")
     }
 
     /// How far a branch steps, counted from the byte after it.
@@ -1257,9 +1259,9 @@ impl Assembler {
     ///
     /// If the label it aims at was never bound.
     fn step_to(&self, at: &[usize], from: usize, to: Label, width: usize) -> i32 {
-        let held = self.code.position(to).expect("every label is bound");
+        let target = self.code.position(to).expect("every label is bound");
         let after = i32::try_from(at[from] + width).expect("an image within 64 KiB");
-        i32::try_from(at[held]).expect("an image within 64 KiB") - after
+        i32::try_from(at[target]).expect("an image within 64 KiB") - after
     }
 
     // Loads and stores. A pair is two zero-page bytes, low first.
@@ -1271,7 +1273,7 @@ impl Assembler {
     /// Half of a label's address, as an immediate.
     pub(crate) fn lda_imm_half(&mut self, label: Label, half: Half) {
         // An address taken is somewhere anything may go, knowing nothing.
-        self.arrive(label, MachineState::UNKNOWN);
+        self.record_edge(label, MachineState::UNKNOWN);
         self.stepped = None;
         self.state = MachineState {
             acc: Register::NOTHING,
@@ -1350,8 +1352,8 @@ impl Assembler {
     /// same two cycles.
     pub(crate) fn ldx_imm(&mut self, value: u8) {
         match self.state.x.number {
-            Some(held) if held.wrapping_sub(1) == value => self.dex(),
-            Some(held) if held.wrapping_add(1) == value => {
+            Some(known) if known.wrapping_sub(1) == value => self.dex(),
+            Some(known) if known.wrapping_add(1) == value => {
                 self.op(Mnemonic::Inx, Operand::Implied);
             }
             _ => self.op(Mnemonic::Ldx, Operand::Imm(value)),
@@ -1371,11 +1373,11 @@ impl Assembler {
     pub(crate) fn y_past(&self, named: u32) -> Option<u8> {
         self.state
             .y
-            .and_then(|(held, past)| (held == named).then_some(past))
+            .and_then(|(name, past)| (name == named).then_some(past))
     }
 
     /// Say that `Y` now holds what `named` names and `past` more.
-    pub(crate) const fn y_holds(&mut self, named: u32, past: u8) {
+    pub(crate) const fn record_y(&mut self, named: u32, past: u8) {
         self.state.y = Some((named, past));
     }
 
@@ -1468,7 +1470,7 @@ impl Assembler {
     }
 
     /// Record a carry result proved by the value bounds used for selection.
-    pub(crate) const fn carry_is(&mut self, set: bool) {
+    pub(crate) const fn record_carry(&mut self, set: bool) {
         self.state.flags.carry = Some(set);
     }
 
@@ -1517,14 +1519,14 @@ impl Assembler {
     }
 
     /// A bitwise and, or, or exclusive or of the accumulator with a byte.
-    pub(crate) fn logic(&mut self, mnemonic: Mnemonic, byte: Held) {
+    pub(crate) fn logic(&mut self, mnemonic: Mnemonic, byte: ByteOperand) {
         debug_assert!(matches!(
             mnemonic,
             Mnemonic::And | Mnemonic::Ora | Mnemonic::Eor
         ));
         let operand = match byte {
-            Held::Imm(value) => Operand::Imm(value),
-            Held::Zero(at) => Operand::Zero(at),
+            ByteOperand::Imm(value) => Operand::Imm(value),
+            ByteOperand::Zero(at) => Operand::Zero(at),
         };
         self.op(mnemonic, operand);
     }
@@ -1558,23 +1560,23 @@ impl Assembler {
     /// always is.
     pub(crate) fn branch(&mut self, cc: Cc, label: Label) {
         if self.unreached {
-            self.dying.clear();
+            self.dead_at_branch.clear();
             return;
         }
-        while let Some(at) = self.dying.pop() {
-            self.dead(at);
+        while let Some(at) = self.dead_at_branch.pop() {
+            self.mark_dead(at);
         }
-        match self.state.decides(cc) {
+        match self.state.branch_taken(cc) {
             Some(false) => {}
             Some(true) => {
-                self.arrive(label, self.state);
+                self.record_edge(label, self.state);
                 self.unreached = true;
                 self.stored = [0; 4];
                 self.code.push(Inst::Branch { cc, to: label });
             }
             None => {
-                self.arrive(label, self.state.on_branch(cc, true));
-                self.state = self.state.on_branch(cc, false);
+                self.record_edge(label, self.state.after_branch(cc, true));
+                self.state = self.state.after_branch(cc, false);
                 self.stored = [0; 4];
                 self.code.push(Inst::Branch { cc, to: label });
             }
@@ -1599,12 +1601,12 @@ impl Assembler {
         if self.unreached {
             return;
         }
-        self.arrive(to, self.state);
+        self.record_edge(to, self.state);
         self.state = MachineState::UNKNOWN;
         self.unreached |= mnemonic == Mnemonic::Jmp;
         self.stored = [0; 4];
         self.stepped = None;
-        self.dying.clear();
+        self.dead_at_branch.clear();
         self.code.push(Inst::Absolute { mnemonic, to });
     }
 }
@@ -1639,10 +1641,10 @@ mod tests {
         asm.ldx_imm(0);
         asm.stx_zp(0x21);
 
-        assert!(!asm.needs_load(Held::Zero(0x20)));
-        assert!(asm.x_holds(Held::Zero(0x21)));
+        assert!(!asm.needs_load(ByteOperand::Zero(0x20)));
+        assert!(asm.is_in_x(ByteOperand::Zero(0x21)));
         asm.cpx_imm(0);
-        assert!(!asm.needs_load(Held::Zero(0x20)));
+        assert!(!asm.needs_load(ByteOperand::Zero(0x20)));
         assert_eq!(asm.state.flags.zero, Some(true));
         assert_eq!(asm.state.flags.carry, Some(true));
 
@@ -1655,17 +1657,17 @@ mod tests {
         let mut asm = Assembler::new(0x200);
         asm.lda_imm(1);
         asm.inc_zp(0x20);
-        assert!(asm.zero_reflects(Held::Zero(0x20)));
-        assert!(!asm.zero_reflects(Held::Zero(0x21)));
+        assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x20)));
+        assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
         // A store elsewhere changes nothing; one over the byte does.
         asm.sta_zp(0x21);
-        assert!(asm.zero_reflects(Held::Zero(0x20)));
+        assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x20)));
         asm.sta_zp(0x20);
-        assert!(!asm.zero_reflects(Held::Zero(0x20)));
+        assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x20)));
         asm.dec_zp(0x22);
-        assert!(asm.zero_reflects(Held::Zero(0x22)));
+        assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x22)));
         asm.lda_zp(0x23);
-        assert!(!asm.zero_reflects(Held::Zero(0x22)));
+        assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x22)));
     }
 
     #[test]
@@ -1676,7 +1678,7 @@ mod tests {
         asm.sta_zp(0x20);
         asm.clc();
         asm.adc_zp(0x31);
-        asm.dead(0x20);
+        asm.mark_dead(0x20);
         asm.sta_zp(0x32);
         asm.ldx_zp(0x32);
         assert_eq!(
@@ -1720,7 +1722,7 @@ mod tests {
     fn y_is_followed_down_as_well_as_up() {
         let mut asm = Assembler::new(0x200);
         asm.ldy_zp(0x20);
-        asm.y_holds(7, 0);
+        asm.record_y(7, 0);
         asm.iny();
         asm.iny();
         assert_eq!(asm.y_past(7), Some(2));
@@ -1741,8 +1743,8 @@ mod tests {
         asm.sta_zp(0x21);
         asm.ldx_zp(0x20);
         asm.sta_ind_y(0x20);
-        asm.dead(0x20);
-        asm.dead(0x21);
+        asm.mark_dead(0x20);
+        asm.mark_dead(0x21);
         assert_eq!(
             asm.finish(),
             [0xA5, 0x30, 0x85, 0x20, 0x85, 0x21, 0xA6, 0x20, 0x91, 0x20]
@@ -1754,7 +1756,7 @@ mod tests {
         asm.lda_zp(0x30);
         asm.sta_zp(0x20);
         asm.branch(Cc::Equal, elsewhere);
-        asm.dead(0x20);
+        asm.mark_dead(0x20);
         asm.rts();
         asm.bind(elsewhere);
         asm.ldx_zp(0x20);
@@ -1773,13 +1775,13 @@ mod tests {
         asm.adc_imm(1);
         asm.sta_zp(0x21);
         // A store changes neither A nor the flags set from it.
-        assert!(asm.zero_reflects(Held::Zero(0x21)));
+        assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
         asm.ldx_zp(0x22);
-        assert!(!asm.zero_reflects(Held::Zero(0x21)));
-        assert!(asm.zero_reflects(Held::Zero(0x22)));
+        assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
+        assert!(asm.is_reflected_in_z(ByteOperand::Zero(0x22)));
         asm.cmp_imm(3);
-        assert!(!asm.zero_reflects(Held::Zero(0x21)));
-        assert!(!asm.zero_reflects(Held::Zero(0x22)));
+        assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x21)));
+        assert!(!asm.is_reflected_in_z(ByteOperand::Zero(0x22)));
     }
 
     #[test]
@@ -1873,7 +1875,7 @@ mod tests {
         asm.ldx_imm(0xFF);
         asm.ldx_imm(0x10);
         assert_eq!(asm.state.x.number, Some(0x10));
-        assert!(asm.zero_reflects(Held::Imm(0x10)));
+        assert!(asm.is_reflected_in_z(ByteOperand::Imm(0x10)));
         assert_eq!(asm.finish(), [0xA2, 0xFF, 0xCA, 0xE8, 0xA2, 0x10]);
     }
 
@@ -1888,11 +1890,11 @@ mod tests {
         asm.lda_imm(9);
         // The jump is the only way here: what ran on after it never does.
         asm.bind(end);
-        assert!(!asm.needs_load(Held::Zero(0x20)));
+        assert!(!asm.needs_load(ByteOperand::Zero(0x20)));
         asm.rts();
         // Nothing reaches this, so nothing is known here.
         asm.bind(unreached);
-        assert!(asm.needs_load(Held::Zero(0x20)));
+        assert!(asm.needs_load(ByteOperand::Zero(0x20)));
     }
 
     #[test]
@@ -1912,7 +1914,7 @@ mod tests {
         let head = asm.label();
         asm.lda_imm(7);
         asm.bind_reentered(head);
-        assert!(asm.needs_load(Held::Imm(7)));
+        assert!(asm.needs_load(ByteOperand::Imm(7)));
         asm.lda_imm(8);
         asm.jmp(head);
     }

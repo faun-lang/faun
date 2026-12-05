@@ -31,7 +31,7 @@ impl Machine {
     }
 
     /// Where the data a program only reads begins.
-    pub(crate) const fn data(self) -> u16 {
+    pub(crate) const fn data_start(self) -> u16 {
         match self {
             Self::Sim65 => LOAD,
             Self::Nes => nes::DATA,
@@ -41,7 +41,7 @@ impl Machine {
     /// Where the globals lie while the program runs: after the data in an
     /// image loaded into memory, and in memory of their own where the image
     /// is only read.
-    pub(crate) fn globals(self, program: &Program) -> usize {
+    pub(crate) fn globals_start(self, program: &Program) -> usize {
         match self {
             Self::Sim65 => usize::from(LOAD) + globals_offset(program),
             Self::Nes => usize::from(nes::GLOBALS),
@@ -51,7 +51,7 @@ impl Machine {
     /// Where the code begins: after everything the image holds before it.
     pub(crate) fn origin(self, program: &Program) -> usize {
         match self {
-            Self::Sim65 => self.globals(program) + program.globals().len(),
+            Self::Sim65 => self.globals_start(program) + program.globals().len(),
             // What the globals start as follows the data, to be copied out.
             Self::Nes => usize::from(nes::DATA) + program.data().len() + program.globals().len(),
         }
@@ -69,10 +69,12 @@ impl Machine {
     /// past the image where the image is in the memory a program writes,
     /// and past the globals where it is not. On an even address, where
     /// every object's is.
-    pub(crate) fn heap(self, program: &Program, image_end: usize) -> usize {
+    pub(crate) fn heap_start(self, program: &Program, image_end: usize) -> usize {
         match self {
             Self::Sim65 => image_end.next_multiple_of(2),
-            Self::Nes => (self.globals(program) + program.globals().len()).next_multiple_of(2),
+            Self::Nes => {
+                (self.globals_start(program) + program.globals().len()).next_multiple_of(2)
+            }
         }
     }
 
@@ -85,7 +87,7 @@ impl Machine {
     }
 
     /// Where a jump with a status in `A` ends the program.
-    pub(crate) const fn exit(self) -> u16 {
+    pub(crate) const fn exit_address(self) -> u16 {
         match self {
             Self::Sim65 => HOOK_EXIT,
             Self::Nes => nes::HALT,
@@ -94,7 +96,7 @@ impl Machine {
 
     /// The bytes of hardware stack a program may push. An interrupt pushes
     /// where it arrives, so a machine that has one keeps room for it.
-    pub(crate) const fn stack(self) -> u32 {
+    pub(crate) const fn usable_stack(self) -> u32 {
         match self {
             Self::Sim65 => super::calls::STACK,
             Self::Nes => super::calls::STACK - nes::INTERRUPT_PUSHES,
@@ -110,7 +112,7 @@ impl Machine {
     }
 
     /// What an image may not grow past, as a message says it.
-    pub(crate) const fn room(self) -> &'static str {
+    pub(crate) const fn image_limit(self) -> &'static str {
         match self {
             Self::Sim65 => "the 64 KiB the machine addresses",
             Self::Nes => "the 32 KiB a cartridge without a mapper holds",
