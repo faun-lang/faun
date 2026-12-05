@@ -18,8 +18,7 @@ pub(super) const LOOP_EXIT_COST: u32 = 1 << 16;
 pub(super) const NEVER: u32 = u32::MAX;
 
 pub(super) struct Distances {
-    /// For each block, each value read in it and the point where it is
-    /// read, in order.
+    /// For each block, its reads, in order.
     reads: Vec<Vec<Read>>,
     /// For each block, how far from its end each value live at its end is
     /// next read.
@@ -28,12 +27,9 @@ pub(super) struct Distances {
     out: Vec<Vec<u32>>,
     /// For each block, the point of its terminator.
     ends: Vec<Point>,
-    /// For each block, whether it is in a loop.
     in_loop: Vec<bool>,
 }
 
-/// A read of a value, at a point's number.
-///
 /// Reads sort by value first, then by point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Read {
@@ -42,7 +38,6 @@ struct Read {
 }
 
 impl Distances {
-    /// Returns whether `block` is in a loop.
     pub(super) fn is_in_loop(&self, block: BlockId) -> bool {
         self.in_loop[block.index()]
     }
@@ -137,9 +132,7 @@ impl Distances {
 
     /// Shortens the distance `from` has for each value it passes to `target`.
     ///
-    /// Each distance is shortened using the distance `target` has for that
-    /// value, taking the edge, which costs `exit_cost`. Returns whether any
-    /// distance got shorter.
+    /// Returns whether any distance got shorter.
     fn relax<R: Register>(
         &mut self,
         code: &Code<R>,
@@ -213,8 +206,6 @@ fn predecessors<R: Register>(code: &Code<R>) -> Vec<Vec<BlockId>> {
     predecessors
 }
 
-/// Returns whether each block is the head of a loop.
-///
 /// A block is a loop head when some edge the traversal finds goes back to
 /// it.
 pub(super) fn loop_heads<R: Register>(code: &Code<R>) -> Vec<bool> {
@@ -268,7 +259,6 @@ pub(super) fn depth_first<R: Register>(code: &Code<R>) -> DepthFirst {
     traversal
 }
 
-/// The state of a block in the traversal that [`depth_first`] performs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Not,
@@ -276,8 +266,6 @@ enum Seen {
     Finished,
 }
 
-/// Traverses depth first from `root`, marking each edge to a block the
-/// traversal is still within and recording each block as it is finished.
 fn depth_first_from<R: Register>(
     code: &Code<R>,
     root: BlockId,
@@ -331,9 +319,9 @@ struct Visit {
 fn enclosing_loops<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<usize>> {
     let predecessors = predecessors(code);
     let mut enclosing: Vec<Vec<usize>> = vec![Vec::new(); code.blocks.len()];
-    // The loop of each head, indexed by head. Every edge back to the same
-    // head closes the same loop. This happens when a tail call taken on
-    // several arms goes back to the start from each of them.
+    // The loop of each head. Every edge back to the same head closes the
+    // same loop. This happens when a tail call taken on several arms goes
+    // back to the start from each of them.
     let mut numbers: Vec<Option<usize>> = vec![None; code.blocks.len()];
     let mut loops = 0;
     for (id, block) in code.blocks.iter_enumerated() {
@@ -386,8 +374,6 @@ fn exit_costs<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> LoopExits {
     }
 }
 
-/// For each block, the cost of taking each of its edges, and whether the
-/// block is in a loop.
 #[derive(Debug)]
 struct LoopExits {
     costs: Vec<Vec<u32>>,

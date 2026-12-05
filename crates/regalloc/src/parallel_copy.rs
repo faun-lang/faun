@@ -36,10 +36,8 @@ impl<R: Register> Copy<R> {
         }
     }
 
-    /// Returns a number for this copy that is different for every copy.
-    ///
-    /// The number lets a copy that was already requested be found without
-    /// searching through the other copies.
+    /// Returns a number that is different for every copy, so that a copy that
+    /// was already requested can be found without searching the other copies.
     #[must_use]
     pub fn key(self) -> CopyKey {
         let CopySource::Place(source) = self.source;
@@ -64,7 +62,6 @@ impl<R: Register> Copy<R> {
     }
 }
 
-/// A number for a copy, made of the numbers of its source and destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CopyKey {
     source: u64,
@@ -107,8 +104,6 @@ impl<R: Register> Move<R> {
     }
 }
 
-/// The resources needed to expand one symbolic move.
-///
 /// Every scratch GPR is clobbered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MoveRequirements {
@@ -174,16 +169,13 @@ struct Pending<R> {
 /// Plans simultaneous copies, using `temporary` only when a cycle requires it.
 ///
 /// A temporary that is passed in must be reserved for this transition.
-/// Callers without cycles may pass `None`. A cycle then reports
-/// [`PlanError::TemporaryRequired`]. Inputs are borrowed, and no state
-/// changes on failure.
+/// Callers without cycles may pass `None`, and a cycle then reports
+/// [`PlanError::TemporaryRequired`].
 ///
 /// Each copy is deferred until no pending copy still reads its destination.
 /// Among the copies that are ready, the one given first goes first. A cycle
-/// is broken at the first copy that is still pending. For each place, the
-/// number of pending copies that read it is counted. The copies that write
-/// each place, and the copies that read it, are indexed. So planning takes
-/// time close to linear in the number of copies, however many there are. An
+/// is broken at the first copy that is still pending. Planning counts and
+/// indexes the copies, so it takes time close to linear in their number. An
 /// instruction that reads thousands of values, as a list literal of records
 /// does, is planned almost instantly.
 ///
@@ -206,8 +198,7 @@ pub fn plan<R: Register>(
             planning.emit(at);
             continue;
         }
-        // Every remaining destination is still needed as a source. Save one
-        // before overwriting it and redirect all readers to the saved value.
+        // Every remaining destination is still needed as a source.
         let temporary = temporary.ok_or(PlanError::TemporaryRequired)?;
         if !checked_temporary {
             if copies.iter().any(|copy| {
@@ -278,8 +269,7 @@ fn plan_small<R: Register>(
             continue;
         }
 
-        // Every remaining destination is still needed as a source. Save one
-        // before overwriting it and redirect all readers to the saved value.
+        // Every remaining destination is still needed as a source.
         let temporary = temporary.ok_or(PlanError::TemporaryRequired)?;
         if copies.iter().any(|copy| {
             copy.destination == temporary || copy.source == CopySource::Place(temporary)
@@ -310,10 +300,8 @@ fn plan_small<R: Register>(
 
 /// The state of a plan while it is being created.
 ///
-/// It stores the copies still to go, by their position in the input. It
-/// counts how many of them read each place. It records which of them read
-/// each place, and which one writes it. It also stores the moves planned so
-/// far.
+/// Copies are referred to by their position in the input. The maps are keyed
+/// by place.
 struct Planning<R> {
     pending: Vec<Pending<R>>,
     reader_counts: HashMap<u64, usize>,
@@ -368,10 +356,6 @@ impl<R: Register> Planning<R> {
         })
     }
 
-    /// Makes the copy at `at`.
-    ///
-    /// Its source then has one fewer copy reading it. When no copy reads the
-    /// source any more, the copy that writes the source may go.
     fn emit(&mut self, at: usize) {
         self.remaining.remove(&at);
         let copy = self.pending[at];
@@ -391,10 +375,8 @@ impl<R: Register> Planning<R> {
         }
     }
 
-    /// Breaks a cycle at the copy at `first`.
-    ///
-    /// The value that this copy overwrites is saved in `temporary`, and its
-    /// readers read it from there. The copy may then go.
+    /// Breaks a cycle by saving in `temporary` the value that the copy at
+    /// `first` overwrites.
     fn save(&mut self, first: usize, temporary: Place<R>) {
         let saved = self.pending[first].destination;
         self.moves.push(Move {
@@ -453,8 +435,7 @@ impl Distinct {
     }
 }
 
-/// Returns a number for `place` that is different for every register and
-/// slot.
+/// The result is different for every register and slot.
 fn key<R: Register>(place: Place<R>) -> u64 {
     match place {
         Place::Register(reg) => u64::from(reg.number()),
@@ -490,7 +471,6 @@ fn validate<R: Register>(copies: &[Copy<R>]) -> Result<(), PlanError<R>> {
 mod tests {
     use super::*;
 
-    /// Four registers of a test machine that no other code needs.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Reg {
         Rax,
@@ -638,9 +618,6 @@ mod tests {
         assert_eq!(plan(&cycle, Some(RAX)), Err(PlanError::TemporaryInUse(RAX)));
     }
 
-    /// Returns copies among frame slots.
-    ///
-    /// Each `(from, to)` pair is a copy from slot `from` to slot `to`.
     fn among_slots(pairs: &[(u32, u32)]) -> Vec<Copy<Reg>> {
         pairs
             .iter()
@@ -648,12 +625,8 @@ mod tests {
             .collect()
     }
 
-    /// Checks that many copies, planned by counting and indexing them, get
-    /// the same plan as searching the other copies for each one gives.
-    ///
-    /// In that plan, the first ready copy goes first, and a cycle is broken
-    /// at the first copy still pending. The copies here are a rotation of a
-    /// hundred slots, a chain of a hundred, and a swap.
+    /// The copies are a rotation of a hundred slots, a chain of a hundred,
+    /// and a swap.
     #[test]
     fn many_copies_plan_as_few_do() {
         let mut pairs: Vec<(u32, u32)> = (1..=100).map(|at| (at, at % 100 + 1)).collect();

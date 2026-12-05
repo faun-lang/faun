@@ -239,8 +239,7 @@ fn fixed_duplicate_copies_cannot_be_reused_by_another_operand() {
 
 /// Returns the register that each write to memory comes from.
 ///
-/// Each write happens either where a value is created or where the value
-/// goes into memory.
+/// A write happens where a value is created or where it goes into memory.
 fn written_from(allocation: &Allocation<Reg>) -> Vec<Reg> {
     allocation
         .stores
@@ -279,8 +278,7 @@ fn bank_pressure_and_call_clobbers_spill_and_reload_float_values() {
     }
     halt(&mut code);
     let (live, allocation, states) = allocate_recording(&code).unwrap();
-    // Each value is written to memory once, from a float register. The write
-    // happens either where the value is created or where it goes into memory.
+    // Each value is written to memory once, from a float register.
     let written = written_from(&allocation);
     assert_eq!(written.len(), 5);
     assert!(written.iter().all(|&reg| FP.contains(reg)));
@@ -430,14 +428,12 @@ fn single_use_tied_copies_propagate_the_consumers_bank_to_loads() {
     }
 }
 
-/// Checks that a value read only after a loop is kept in memory from the
-/// loop's head.
+/// A value read only after a loop is kept in memory from the loop's head.
 ///
 /// The value is created before the loop, and either bank could hold it. The
-/// loop needs both general registers. The floating-point registers the value
-/// could also go to give no room for what the loop creates. So otherwise the
-/// value would be moved out of the way inside the loop and brought back as
-/// the loop runs again.
+/// loop needs both general registers. The floating-point registers give no
+/// room for what the loop creates. Otherwise the value would be moved out of
+/// the way inside the loop and brought back each time the loop repeats.
 #[test]
 #[expect(clippy::too_many_lines, reason = "one loop and its banks")]
 fn a_loop_short_of_one_bank_waits_out_what_it_never_reads() {
