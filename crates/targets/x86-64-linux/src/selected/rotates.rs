@@ -1,5 +1,7 @@
-//! Select ROL when the low and high parts of a shifted word are rejoined.
-//! Track uses across region boundaries so any separately read part survives.
+//! Selects ROL when the low and high parts of a shifted word are rejoined.
+//!
+//! Uses are tracked across region boundaries so that a part read separately
+//! survives.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -64,8 +66,7 @@ impl Plan {
     }
 
     fn omit_unused_inputs(&mut self, program: &Program, defs: &[Option<&Op>]) {
-        // Only remove producers whose last use disappeared in a replaced
-        // expression. An input used at another site or exit must still exist.
+        // An input used at another site or exit must still exist.
         let mut uses = program.use_counts();
         let mut removed = Vec::new();
         for (&root, rotate) in &self.roots {
@@ -80,7 +81,7 @@ impl Plan {
             if uses[value.index()] == 0
                 && let Some(op) = defs[value.index()]
             {
-                // The only newly dead intermediates in a matched expression.
+                // Only these intermediates of a match become newly dead.
                 if matches!(
                     op,
                     Op::Constant { .. }
@@ -113,7 +114,6 @@ impl Shapes<'_> {
         self.program.class(value).bits(WORD_BITS)
     }
 
-    /// A right shift, optionally narrowed only far enough to discard zeros.
     fn high_part(&self, high: ValueId) -> Option<(ValueId, u16)> {
         let (high_shift, kept) = match self.op(high) {
             Some(Op::Convert { value }) => (value, self.bits(high)),
@@ -130,8 +130,9 @@ impl Shapes<'_> {
         (kept >= self.bits(moved).saturating_sub(by)).then_some((moved, by))
     }
 
-    /// Match `low_w(x << n) + ((x << n) >> w)` or complementary shifts
-    /// of the input. The parts have disjoint bits, so XOR and OR agree.
+    /// Matches `low_w(x << n) + ((x << n) >> w)` or complementary shifts.
+    ///
+    /// The parts have disjoint bits, so XOR and OR agree.
     fn join(&self, low: ValueId, high: ValueId) -> Option<Rotate> {
         let (moved, by) = self.high_part(high)?;
         let (low_shift, bits) = match self.op(low)? {
@@ -159,8 +160,8 @@ impl Shapes<'_> {
         {
             return None;
         }
-        // A boundary may transmit any value fitting its class width, even
-        // where its inferred range has a tighter upper endpoint.
+        // A boundary may pass any value that fits its class width, even
+        // where its inferred range has a tighter upper bound.
         let bounded = match count {
             Count::Immediate(n) => u16::from(n) < bits,
             Count::Register(n) => self.bits(n) <= u16::try_from(bits.ilog2()).ok()?,

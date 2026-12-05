@@ -1,13 +1,13 @@
-//! The natural runtime's digit runs, as this machine runs them: one loop
-//! each, the carry kept in the flags from one digit to the next by `adc`
-//! and `sbb`, or a product's high word added in by them, where the machine
-//! IR would work each carry out again from comparisons.
+//! The natural runtime's digit runs on x86-64, one loop each.
 //!
-//! Each takes its four values where a call hands them on, `rdi`, `rsi`,
-//! `rdx` and `rcx`, answers in `rax`, and overwrites those and `r8` to
-//! `r10`, as selection declares. Each steps through its runs from their
-//! ends by an index in `r8` going up to nought, which says when to stop as
-//! it goes, each address scaled from it by the load or store reading it.
+//! `adc` and `sbb` keep the carry in the flags from one digit to the next, or
+//! add in a product's high word, where the machine IR would recompute each
+//! carry from comparisons.
+//!
+//! Each run takes its four arguments in `rdi`, `rsi`, `rdx` and `rcx`,
+//! returns in `rax`, and clobbers those and `r8` to `r10`, as selection
+//! declares. Each steps from the ends of its runs by an index in `r8` that
+//! counts up to zero, so the index says when to stop.
 
 use super::machine::{
     AllocatedBuilder, Alu, Condition, IndexedAddress, MemoryWidth, Reg, RegisterWidth,
@@ -16,10 +16,8 @@ use faun_core::ir::natural::Run;
 
 const WORD: MemoryWidth = MemoryWidth::Word;
 
-/// A digit's bytes, as the index into a run is shifted up.
 const SCALE: u8 = 3;
 
-/// The loop `run` is.
 pub(crate) fn emit(asm: &mut AllocatedBuilder, run: Run) {
     match run {
         Run::Add => pairs(asm, Sign::Add),
@@ -34,7 +32,6 @@ enum Sign {
     Subtract,
 }
 
-/// The digit of the run at `base` that the index in `r8` reaches.
 const fn at_index(base: Reg) -> IndexedAddress {
     IndexedAddress {
         base,
@@ -43,8 +40,6 @@ const fn at_index(base: Reg) -> IndexedAddress {
     }
 }
 
-/// Each of `bases` moved past the `count` digits of its run, and `r8` the
-/// index of the first of them from there: their number, negated.
 fn point_past_ends(asm: &mut AllocatedBuilder, count: Reg, bases: &[Reg]) {
     asm.mov_reg(Reg::R9, count, RegisterWidth::Word);
     asm.shift(super::machine::ShiftDirection::Left, Reg::R9, SCALE, 64);
@@ -55,8 +50,6 @@ fn point_past_ends(asm: &mut AllocatedBuilder, count: Reg, bases: &[Reg]) {
     asm.alu(Alu::Subtract, Reg::R8, count, 64);
 }
 
-/// One digit of a sum or difference, at the index in `r8` and `at` digits
-/// past it.
 fn pair(asm: &mut AllocatedBuilder, op: Alu, at: i32) {
     let disp = at * 8;
     asm.load_indexed(WORD, Reg::R9, at_index(Reg::Rsi), disp);
@@ -65,10 +58,8 @@ fn pair(asm: &mut AllocatedBuilder, op: Alu, at: i32) {
     asm.store_indexed(WORD, Reg::R9, at_index(Reg::Rdi), disp);
 }
 
-/// `out = a ± c` over `n` digits, `(rdi, rsi, rdx, rcx)`, two digits a time
-/// round, after one on its own where `n` is odd. The carry stays in the
-/// flags round the loop, so the index goes up by `inc`, which leaves the
-/// carry alone.
+/// The index steps by `inc`, which leaves the carry alone, because the carry
+/// stays in the flags across iterations.
 fn pairs(asm: &mut AllocatedBuilder, sign: Sign) {
     let (first, carried) = match sign {
         Sign::Add => (Alu::Add, Alu::AddCarry),
@@ -79,7 +70,7 @@ fn pairs(asm: &mut AllocatedBuilder, sign: Sign) {
     asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
     asm.jump_if(Condition::Equal, done);
     point_past_ends(asm, Reg::Rcx, &[Reg::Rsi, Reg::Rdx, Reg::Rdi]);
-    // Clears the carry, which an even count goes round the loop with.
+    // `And` clears the carry, which an even count enters the loop with.
     asm.mov_reg(Reg::R9, Reg::Rcx, RegisterWidth::Word);
     asm.alu_immediate(Alu::And, Reg::R9, 1, 64);
     asm.jump_if(Condition::Equal, next);
@@ -97,11 +88,9 @@ fn pairs(asm: &mut AllocatedBuilder, sign: Sign) {
     asm.bind(done);
 }
 
-/// `out = a * x`, `out += a * x` or `out -= a * x` over `n` digits,
-/// `(rdi, rsi, rdx, rcx)` with `x` in `rcx`, where `mul` wants it, two
-/// digits a time round after one on its own where `n` is odd. Nothing
-/// carries in the flags from one digit to the next: what carries is in
-/// `r10`.
+/// `x` is in `rcx`, where `mul` wants it.
+///
+/// No carry passes between digits in the flags; the carry is in `r10`.
 fn products(asm: &mut AllocatedBuilder, run: Run) {
     let (done, next) = (asm.label(), asm.label());
     asm.xor_self(Reg::R10);
@@ -123,8 +112,7 @@ fn products(asm: &mut AllocatedBuilder, run: Run) {
     asm.mov_reg(Reg::Rax, Reg::R10, RegisterWidth::Word);
 }
 
-/// One digit of a product run, at the index in `r8` and `at` digits past
-/// it, what carried into it in `r10` and what carries out left there.
+/// The carry in and the carry out are both in `r10`.
 fn product(asm: &mut AllocatedBuilder, run: Run, at: i32) {
     let disp = at * 8;
     asm.load_indexed(WORD, Reg::Rax, at_index(Reg::Rsi), disp);

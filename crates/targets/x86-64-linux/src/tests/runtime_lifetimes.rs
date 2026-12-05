@@ -16,8 +16,6 @@ fn nested_loops_reuse_a_tiny_heap_and_preserve_full_naturals() {
     }
 }
 
-/// A spine of one-cell nodes, ending in a scalar leaf. Both layouts live
-/// in the same chunks. The depth and leaf value vary independently.
 fn spine(p: &mut Program) -> Spine {
     let leaf = p.shape(&[W]);
     let node = p.shape(&[C]);
@@ -49,7 +47,6 @@ fn spine(p: &mut Program) -> Spine {
     Spine { build, read, child }
 }
 
-/// The functions of [`spine`]: building one, summing it, and taking a child.
 #[derive(Clone, Copy, Debug)]
 struct Spine {
     build: FunctionId,
@@ -57,7 +54,6 @@ struct Spine {
     child: FunctionId,
 }
 
-/// The functions of [`chain`]: building one and weighing it.
 #[derive(Clone, Copy, Debug)]
 struct Chain {
     build: FunctionId,
@@ -154,7 +150,6 @@ fn returning_a_child_preserves_its_claim_across_another_construction() {
     assert_eq!(shared::status(&prepared), (209 + 3 + 210 + 31) % 256);
 }
 
-/// A recursive weighted list with one nullary and one nonempty variant.
 fn chain(p: &mut Program, empty: u32, link: u32) -> Chain {
     let nil = p.shape(&[]);
     let pair = p.shape(&[W, C]);

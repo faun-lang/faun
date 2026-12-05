@@ -57,7 +57,8 @@ fn ladder_code_size_ratchets() {
         panic!("the ladder has a constant and the count");
     };
     assert_eq!(constant, &[0x31, 0xFF, 0x6A, 0x3C, 0x58, 0x0F, 0x05]);
-    // The count's low byte, read straight from where the kernel left it.
+    // The low byte of the count, loaded directly from where the kernel left
+    // it.
     assert_eq!(
         count,
         &[0x0F, 0xB6, 0x3C, 0x24, 0x6A, 0x3C, 0x58, 0x0F, 0x05]
@@ -167,15 +168,10 @@ fn low_word_multiplication_preserves_unsigned_high_bits() {
     }
 }
 
-/// A comparison or a monus of numbers held at different widths reads both
-/// at the wider one, for every pair of widths: each pair is handed, through
-/// a call so that nothing folds them, a number at the top of the narrower
-/// width and one at the wider whose low thirty-two bits are the same, and
-/// answers, a bit each, whether they are equal, which is below the other,
-/// and whether the narrower less the wider is what it is. Read at the
-/// left's width only the wide one's low bits were compared: nought, held in
-/// no bits, was equal to `2^52 + 2^51`, which miscompiled the software float
-/// routines' `0 == mantissa` and so mandelbrot without hardware floats.
+/// Comparing at the left's width compared only the wide number's low bits,
+/// so zero in no bits equalled `2^52 + 2^51`. That miscompiled
+/// `0 == mantissa` in the software float routines, and so mandelbrot
+/// without hardware floats.
 #[test]
 fn numbers_of_different_widths_are_compared_at_the_wider() {
     let top = |bits: u16| {
@@ -189,7 +185,6 @@ fn numbers_of_different_widths_are_compared_at_the_wider() {
     for &narrow in &widths {
         for &wide in widths.iter().filter(|&&wide| wide >= narrow) {
             let small = top(narrow);
-            // The wide number's low thirty-two bits are the small one's.
             let big = (top(wide) & !u64::from(u32::MAX)) | (small & u64::from(u32::MAX));
             let small = Held {
                 number: small,
@@ -218,17 +213,13 @@ fn numbers_of_different_widths_are_compared_at_the_wider() {
     }
 }
 
-/// A number and the bits it is held in.
 #[derive(Clone, Copy, Debug)]
 struct Held {
     number: u64,
     bits: u16,
 }
 
-/// What a program answers comparing `left` and `right`, each a number and
-/// the bits it is held in, handed through a call so that nothing folds
-/// them: a bit each for whether they are equal, whether the left is below,
-/// whether it is above, and whether the left less the right is what it is.
+/// The operands pass through a call so that nothing folds them.
 fn compared(left: Held, right: Held) -> i32 {
     use faun_core::ir::{Binary, Class, Direction, Program, Relation};
     let class = |bits: u16| {
@@ -269,9 +260,8 @@ fn compared(left: Held, right: Held) -> i32 {
     shared::status(&p)
 }
 
-/// A recursion's way out, which touches nothing it keeps for its caller,
-/// returns without saving it, favouring speed; favouring size, the frame
-/// opens where the function starts.
+/// The early return touches no callee-saved register, so favouring speed it
+/// returns without saving one; favouring size, the frame opens at the start.
 #[test]
 fn an_early_way_out_saves_nothing() {
     use crate::machine::Inst;
@@ -294,10 +284,8 @@ fn an_early_way_out_saves_nothing() {
     assert!(matches!(first(Favour::Size), Inst::OpenFrame { .. }));
 }
 
-/// Written with its symbols, a program is one to profile: every function
-/// but the entry pushes `rbp` and points it at its frame where it starts,
-/// and gives it back before each way out. The entry pushes nothing, Linux
-/// starting it with `rbp` nought, which ends the chain.
+/// The entry pushes nothing because Linux starts it with `rbp` zero, which
+/// ends the chain.
 #[test]
 fn a_program_written_with_symbols_chains_its_frames() {
     use crate::machine::{Inst, Reg, RegisterWidth};
@@ -336,9 +324,8 @@ fn a_program_written_with_symbols_chains_its_frames() {
     }
 }
 
-/// And it answers what it answers without them, its frames chained or not:
-/// a function reading arguments its caller left on the stack finds them a
-/// word further up.
+/// With chained frames, a function finds the arguments its caller left on
+/// the stack one word further up.
 #[test]
 fn chaining_frames_changes_no_answer() {
     use faun_core::targets::{Favour, SymbolTable};
@@ -374,14 +361,12 @@ fn chaining_frames_changes_no_answer() {
     }
 }
 
-/// A full-width sum whose first operand is read again after is worked out
-/// as an address into a register of its own, `lea d, [a + b]`, rather than
-/// the operand copied and the sum written over the copy.
+/// The expected instruction is `lea d, [a + b]`.
 #[test]
 fn a_sum_beside_what_it_was_worked_out_from_is_one_instruction() {
     use faun_core::ir::Class;
-    // A sum bounded below 2^47 is worked out across the register all the
-    // same, so it answers anywhere as a word's does.
+    // A sum bounded below 2^47 is still computed in the full register, so
+    // it gives the same result as a word sum.
     let bounded = |high| {
         Class::Held(barb::Bounds {
             low: 0,
@@ -424,8 +409,6 @@ fn sum_is_one_instruction(operand: faun_core::ir::Class, sum: faun_core::ir::Cla
     );
 }
 
-/// `(a + b) ^ a`, worked out by a function of its own from three and four,
-/// each operand held at `operand` and the sum at `sum`.
 fn sum_then_its_operand(
     operand: faun_core::ir::Class,
     sum: faun_core::ir::Class,
@@ -449,9 +432,7 @@ fn sum_then_its_operand(
     program
 }
 
-/// A store to an element of a buffer at an index adds the index itself, as
-/// a load does: `mov [base+index+8], value` and no sum held anywhere, and a
-/// number stored is stored as itself, with no register to hold it.
+/// The expected store is `mov [base+index+8], value`.
 #[test]
 fn a_store_at_an_index_adds_the_index_itself() {
     use crate::machine::{Inst, MemoryWidth};
@@ -484,9 +465,7 @@ fn a_store_at_an_index_adds_the_index_itself() {
     assert_eq!(shared::status(&program), 0);
 }
 
-/// `put(buffer, at, value)` writes `value` a word past `at` bytes into
-/// `buffer`, and seven a byte past that; the program answers nought where
-/// both read back.
+/// The program returns zero when both stored values read back.
 fn stored_at_an_index() -> faun_core::ir::Program {
     use faun_core::ir::{Binary, Class, Offset, Program, Relation, Width};
     let (mut program, main) = Program::new("main");
@@ -521,8 +500,6 @@ fn stored_at_an_index() -> faun_core::ir::Program {
     program
 }
 
-/// A condition kept as a number and branched on as well is branched on by
-/// the flags that set it, not tested again.
 #[test]
 fn a_condition_kept_and_branched_on_is_not_tested_again() {
     use crate::machine::{Alu, Inst};
@@ -562,8 +539,6 @@ fn a_condition_kept_and_branched_on_is_not_tested_again() {
     );
 }
 
-/// A branch on a value's low bit is the `and` that keeps the bit and a
-/// jump on the flags it set, not tested again.
 #[test]
 fn a_branch_on_a_low_bit_jumps_on_the_mask() {
     use crate::machine::{Alu, Inst};
@@ -606,8 +581,6 @@ fn a_branch_on_a_low_bit_jumps_on_the_mask() {
     );
 }
 
-/// The instructions of the first function after the entry, up to its
-/// return.
 fn first_function_body(program: &faun_core::ir::Program) -> Vec<crate::machine::Inst> {
     use crate::machine::Inst;
     let allocated = crate::selected::select_and_allocate(program).unwrap();
@@ -624,8 +597,7 @@ fn first_function_body(program: &faun_core::ir::Program) -> Vec<crate::machine::
     body[..=end].to_vec()
 }
 
-/// An index shifted up by three and added to a base is read by the load
-/// and the store at the sum as `[base+index*8+8]`: no shift, no sum.
+/// The expected address is `[base+index*8+8]`, with no shift and no sum.
 #[test]
 fn an_index_shifted_up_is_scaled_by_the_address() {
     use crate::machine::Inst;
@@ -660,9 +632,8 @@ fn an_index_shifted_up_is_scaled_by_the_address() {
     assert_eq!(shared::status(&program), 0);
 }
 
-/// `swap(buffer, at, value)` reads the word a word past the `at`th word of
-/// `buffer` and writes `value` there; the program answers nought where the
-/// word read was nought and `value` reads back.
+/// The program returns zero when the word read was zero and `value` reads
+/// back.
 fn swapped_at_a_scaled_index() -> faun_core::ir::Program {
     use faun_core::ir::{Binary, Class, Direction, Offset, Program, Relation, Width};
     let (mut source, main) = Program::new("main");
