@@ -468,10 +468,26 @@ impl Parser<'_> {
 
     fn pass_line(&mut self, enclosing: Enclosing) {
         let mut depth = 0_usize;
+        let mut first_newline = None;
         loop {
             match self.peek() {
-                Kind::Eof => return,
-                Kind::Newline if depth == 0 => return,
+                Kind::Eof => {
+                    // An unclosed delimiter should not hide later definitions.
+                    if depth > 0
+                        && let Some(at) = first_newline
+                    {
+                        self.seek(at);
+                    }
+                    return;
+                }
+                Kind::Newline => {
+                    if depth == 0 {
+                        return;
+                    }
+                    if enclosing == Enclosing::File && self.tokens[self.at + 1].kind != Kind::Eof {
+                        first_newline.get_or_insert(self.at);
+                    }
+                }
                 Kind::RParen if depth == 0 && enclosing == Enclosing::MethodBlock => return,
                 Kind::LParen | Kind::CallParen | Kind::LBracket | Kind::LBrace | Kind::DotParen => {
                     depth += 1;

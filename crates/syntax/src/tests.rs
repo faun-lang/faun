@@ -104,6 +104,40 @@ fn lenient_parse_marks_failed_lines_as_errors() {
 }
 
 #[test]
+fn lenient_parse_recovers_after_an_unclosed_delimiter() {
+    let source = "f(x) -> x\ng(x) -> (x\nh(x) -> x\n";
+    let (module, errors) = parse_lenient(source);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let [Item::Clause(_), Item::Error(span), Item::Clause(_)] = module.items[..] else {
+        panic!(
+            "expected both valid clauses and one error: {:?}",
+            module.items
+        );
+    };
+    assert_eq!(span.text(source), "g(x) -> (x");
+    assert!(parse(source).is_err());
+}
+
+#[test]
+fn lenient_parse_skips_a_balanced_multiline_error_as_one_item() {
+    let source = "g(x) -> (@\n  x\n)\nh(x) -> x\n";
+    let (module, errors) = parse_lenient(source);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let [Item::Error(span), Item::Clause(_)] = module.items[..] else {
+        panic!("expected one error and a valid clause: {:?}", module.items);
+    };
+    assert_eq!(span.text(source), "g(x) -> (@\n  x\n)");
+
+    let source = "g(x) -> (@\n  x\n)";
+    let (module, errors) = parse_lenient(source);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let [Item::Error(span)] = module.items[..] else {
+        panic!("expected one error: {:?}", module.items);
+    };
+    assert_eq!(span.text(source), source);
+}
+
+#[test]
 fn finds_comments_between_tokens() {
     let source =
         "# leading\nf(x) -> x # after\n# inner \"not a string\"\ng = \"# not a comment\"\n";
