@@ -18,15 +18,14 @@
 //! out of the loop. After that, a spill is written only where no path to
 //! it has already written the value.
 
-use barb::index::Range;
-
 use super::{
-    Allocator, BlockId, BlockPoints, Location, Register, Transition, VReg, edges, function_count,
+    Allocator, BlockId, BlockPoints, Location, Predecessor, Register, Transition, VReg, edges,
+    function_count,
 };
 
 /// Each block's predecessors, with the arguments each one passes to the
 /// block.
-type Predecessors = [Vec<(BlockId, Range)>];
+type Predecessors = [Vec<Predecessor>];
 
 /// Records where each spilled value is written to its slot.
 pub(super) struct Spills {
@@ -83,7 +82,13 @@ impl Words {
 ///
 /// Each entry gives the transition's position in the list. It also gives
 /// the value's number, if the value is written where it is spilled.
-type Writes = [Vec<(usize, Option<usize>)>];
+type Writes = [Vec<SpillWrite>];
+
+#[derive(Clone, Copy, Debug)]
+struct SpillWrite {
+    transition: usize,
+    number: Option<usize>,
+}
 
 impl<R: Register> Allocator<'_, R> {
     /// Decides where each spilled value is written, and drops each
@@ -125,12 +130,15 @@ impl<R: Register> Allocator<'_, R> {
 
     /// Returns each block's transitions that write a value into its own
     /// slot.
-    fn writes_by_block(&self, spill_numbers: &[Option<usize>]) -> Vec<Vec<(usize, Option<usize>)>> {
+    fn writes_by_block(&self, spill_numbers: &[Option<usize>]) -> Vec<Vec<SpillWrite>> {
         let mut writes = vec![Vec::new(); self.code.blocks.len()];
         for (at, &transition) in self.transitions.iter().enumerate() {
             if let Some(value) = self.written_into_slot(transition) {
                 let block = self.liveness.block_at(transition.at).index();
-                writes[block].push((at, spill_numbers[value.index()]));
+                writes[block].push(SpillWrite {
+                    transition: at,
+                    number: spill_numbers[value.index()],
+                });
             }
         }
         writes
@@ -157,8 +165,8 @@ impl<R: Register> Allocator<'_, R> {
             for &at in &starts[block] {
                 stored.add(at);
             }
-            for &(at, number) in &writes[block] {
-                redundant[at] = number.is_none_or(|number| {
+            for &SpillWrite { transition, number } in &writes[block] {
+                redundant[transition] = number.is_none_or(|number| {
                     let already = stored.has(number);
                     stored.add(number);
                     already
@@ -372,7 +380,7 @@ impl<R: Register> Allocator<'_, R> {
                 for &at in &starts[block] {
                     stored.add(at);
                 }
-                for number in writes[block].iter().filter_map(|&(_, number)| number) {
+                for number in writes[block].iter().filter_map(|write| write.number) {
                     stored.add(number);
                 }
                 if stored != written[block] {
@@ -394,8 +402,8 @@ fn written_at_entry(
     written: &[Words],
 ) -> Words {
     let mut common: Option<Words> = None;
-    for &(from, _) in &predecessors[block.index()] {
-        let from = &written[from.index()];
+    for predecessor in &predecessors[block.index()] {
+        let from = &written[predecessor.from.index()];
         match &mut common {
             None => common = Some(from.clone()),
             Some(common) => common.meet(from),
