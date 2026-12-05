@@ -170,3 +170,10 @@ The [picking probe](picking/README.md) builds and traverses a tree of bounds
 on the GPU with flat buffer indices. Its versioned, asynchronous result
 tests that a correct hit from an old scene cannot change the current
 selection.
+
+## Independent mesh replacement
+
+The [mesh-page probe](mesh-pages/README.md) compares repacking, adding a page,
+and reserving room in one page when a mesh grows past its old allocation.
+All three preserve the old in-flight image. The test counts unchanged data
+copied, geometry capacity, and indirect groups separately.
