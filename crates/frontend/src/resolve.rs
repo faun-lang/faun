@@ -1561,12 +1561,20 @@ impl ClauseResolver<'_> {
                 };
                 h::ExprKind::Binary(s::BinaryOp::And, Box::new(tested), Box::new(asked))
             }
-            s::ExprKind::Binary(s::BinaryOp::And, left, right) => h::ExprKind::Binary(
+            s::ExprKind::Binary {
+                op: s::BinaryOp::And,
+                left,
+                right,
+            } => h::ExprKind::Binary(
                 s::BinaryOp::And,
                 Box::new(self.condition(left)?),
                 Box::new(self.condition(right)?),
             ),
-            s::ExprKind::Binary(s::BinaryOp::Or, left, right) => {
+            s::ExprKind::Binary {
+                op: s::BinaryOp::Or,
+                left,
+                right,
+            } => {
                 let (left, right) = self.either(left, right)?;
                 h::ExprKind::Binary(s::BinaryOp::Or, Box::new(left), Box::new(right))
             }
@@ -2513,7 +2521,11 @@ impl ClauseResolver<'_> {
                     )
                 }
             }
-            s::ExprKind::Method(head, member, arguments) => {
+            s::ExprKind::Method {
+                receiver: head,
+                name: member,
+                arguments,
+            } => {
                 if let Some(found) = self.static_member(head, member) {
                     let found = found?;
                     if matches!(found, h::ExprKind::Global(global) if self.values.contains(&global))
@@ -2565,7 +2577,7 @@ impl ClauseResolver<'_> {
             s::ExprKind::Try(value) => h::ExprKind::Try(Box::new(self.expr(value)?)),
             // What the condition binds is seen by `yes` alone, and what a
             // branch binds by that branch alone.
-            s::ExprKind::If(condition, yes, no) => {
+            s::ExprKind::If { condition, yes, no } => {
                 let before = self.locals.clone();
                 let condition = self.condition(condition);
                 self.nested += 1;
@@ -2590,7 +2602,11 @@ impl ClauseResolver<'_> {
             s::ExprKind::Arms(_) => unreachable!("the parser refuses arms no `is` takes"),
             s::ExprKind::Is(..) => unreachable!("a test is read by where it is held"),
             // What the left binds is seen by the right, and no further.
-            s::ExprKind::Binary(s::BinaryOp::And, left, right) => {
+            s::ExprKind::Binary {
+                op: s::BinaryOp::And,
+                left,
+                right,
+            } => {
                 let before = self.locals.clone();
                 let both = self
                     .condition(left)
@@ -2602,7 +2618,7 @@ impl ClauseResolver<'_> {
             }
             s::ExprKind::Wild
             | s::ExprKind::Equal(_)
-            | s::ExprKind::Range(..)
+            | s::ExprKind::Range { .. }
             | s::ExprKind::Ending(..) => {
                 unreachable!("the parser refuses a pattern's form outside a pattern")
             }
@@ -2612,7 +2628,11 @@ impl ClauseResolver<'_> {
                     .map(|&member| self.expr(member))
                     .collect::<Result<_, _>>()?,
             ),
-            s::ExprKind::Binary(operator, left, right) => {
+            s::ExprKind::Binary {
+                op: operator,
+                left,
+                right,
+            } => {
                 let left = self.expr(left)?;
                 // The right of `|` is worked out only where the left has not
                 // decided.

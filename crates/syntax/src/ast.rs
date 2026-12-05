@@ -698,12 +698,15 @@ impl Tree {
         match kind {
             ExprKind::Wild
             | ExprKind::Equal(_)
-            | ExprKind::Range(..)
+            | ExprKind::Range { .. }
             | ExprKind::Ending(..)
             | ExprKind::Arms(_)
             | ExprKind::Match(..)
             | ExprKind::Return(_)
-            | ExprKind::Binary(BinaryOp::And | BinaryOp::Or, ..) => true,
+            | ExprKind::Binary {
+                op: BinaryOp::And | BinaryOp::Or,
+                ..
+            } => true,
             // A leaving line, or a value before the last line, which must
             // be an effect.
             ExprKind::Block(lines) => {
@@ -764,7 +767,7 @@ impl Tree {
     pub fn is_unit_valued(&self, value: ExprId) -> bool {
         match self[self.bare(value)].kind {
             ExprKind::Match(..) => true,
-            ExprKind::If(_, yes, no) => self.is_unit_branch(yes) && self.is_unit_branch(no),
+            ExprKind::If { yes, no, .. } => self.is_unit_branch(yes) && self.is_unit_branch(no),
             _ => false,
         }
     }
@@ -866,7 +869,7 @@ impl Tree {
             | ExprKind::Number(_)
             | ExprKind::Wild
             | ExprKind::Equal(_)
-            | ExprKind::Range(..) => Ok(()),
+            | ExprKind::Range { .. } => Ok(()),
             ExprKind::String(parts) => self[parts].iter().try_for_each(|part| match *part {
                 StringPart::Text(_) => Ok(()),
                 StringPart::Splice(inner, _) => visit(inner),
@@ -898,15 +901,20 @@ impl Tree {
             | ExprKind::Try(inner)
             | ExprKind::Return(inner)
             | ExprKind::Is(inner, _) => visit(inner),
-            ExprKind::Call(head, arguments) | ExprKind::Method(head, _, arguments) => {
+            ExprKind::Call(head, arguments)
+            | ExprKind::Method {
+                receiver: head,
+                arguments,
+                ..
+            } => {
                 visit(head)?;
                 self[arguments].iter().copied().try_for_each(visit)
             }
-            ExprKind::Binary(_, left, right) => {
+            ExprKind::Binary { left, right, .. } => {
                 visit(left)?;
                 visit(right)
             }
-            ExprKind::If(condition, yes, no) => {
+            ExprKind::If { condition, yes, no } => {
                 visit(condition)?;
                 visit(yes)?;
                 visit(no)
@@ -1134,14 +1142,26 @@ pub enum ExprKind {
     Lambda(Run<PatternId>, ExprId),
     Call(ExprId, Run<ExprId>),
     Member(ExprId, Name),
-    Method(ExprId, Name, Run<ExprId>),
+    Method {
+        receiver: ExprId,
+        name: Name,
+        arguments: Run<ExprId>,
+    },
     Unary(UnaryOp, ExprId),
-    Binary(BinaryOp, ExprId, ExprId),
+    Binary {
+        op: BinaryOp,
+        left: ExprId,
+        right: ExprId,
+    },
     /// `value?`: an `Ok`'s value, or the `Err` answered at once.
     Try(ExprId),
     /// `if condition then yes else no`: only the branch the condition
     /// chooses is worked out.
-    If(ExprId, ExprId, ExprId),
+    If {
+        condition: ExprId,
+        yes: ExprId,
+        no: ExprId,
+    },
     /// `value is pattern`: whether it matches, binding the pattern's names
     /// where it is known to have.
     Is(ExprId, PatternId),
@@ -1173,7 +1193,10 @@ pub enum ExprKind {
     Equal(Name),
     /// `1..9`, or `_..-1`: as `Wild`, a pattern's alone, which never leaves
     /// the parser. An end written `_` is open.
-    Range(Option<Bound>, Option<Bound>),
+    Range {
+        start: Option<Bound>,
+        end: Option<Bound>,
+    },
     /// `*front, a, b` as a list's rest: a list ending in `a` and `b`, what
     /// comes before them `front`. As `Wild`, a pattern's alone.
     Ending(ExprId, Run<ExprId>),
