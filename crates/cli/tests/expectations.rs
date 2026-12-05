@@ -295,6 +295,19 @@ fn records_and_tuples_say_themselves() {
     assert_eq!(support::test_file(&package.entry()), (Vec::new(), 3));
 }
 
+#[test]
+fn a_result_that_cannot_fail_is_shown_and_compared() {
+    let package = Package::new(
+        "empty-row",
+        "never : Result(Nat, [])
+         never = Ok(1)
+
+         expect never.to_str() == \"Ok(1)\"
+         expect never == Ok(1)",
+    );
+    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 2));
+}
+
 /// A constructor its module exports with its type's `.*` may be imported
 /// by itself, as Ori imports `Read` from the host. One exported only with
 /// its type, without `.*`, may not: see `refused/`.
