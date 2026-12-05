@@ -87,7 +87,11 @@ fn values_crossing_an_edge_in_a_ring_each_land_where_they_were_sent() {
         }
         b.ret(&[status]);
     });
-    let (status, _, said) = run_reporting(&program);
+    let Run {
+        status,
+        stderr: said,
+        ..
+    } = run_reporting(&program);
     assert_eq!(status, Some(26), "{said}");
 }
 
@@ -110,7 +114,11 @@ fn a_frame_of_many_pages_holds_every_value_it_is_given() {
         b.ret(&[total]);
     });
     // 2 to 700 add up to 245,349, whose low byte is 101.
-    let (status, _, said) = run_reporting(&program);
+    let Run {
+        status,
+        stderr: said,
+        ..
+    } = run_reporting(&program);
     assert_eq!(status, Some(101), "{said}");
 }
 
@@ -237,7 +245,11 @@ fn every_value_a_function_answers_comes_back() {
     for params in [0, 1, 4] {
         for returns in 1..=4 {
             let program = faun_core::programs::abi::function(params, returns);
-            let (status, _, said) = run_reporting(&program);
+            let Run {
+                status,
+                stderr: said,
+                ..
+            } = run_reporting(&program);
             assert_eq!(status, Some(0), "{params} -> {returns}: {said}");
         }
     }
@@ -262,7 +274,11 @@ fn two_addresses_answered_are_each_their_own() {
         let sum = b.binary(Binary::Add, left, right);
         b.ret(&[sum]);
     });
-    let (status, _, said) = run_reporting(&program);
+    let Run {
+        status,
+        stderr: said,
+        ..
+    } = run_reporting(&program);
     assert_eq!(status, Some(61), "{said}");
 }
 
@@ -272,7 +288,7 @@ fn two_addresses_answered_are_each_their_own() {
 /// # Panics
 ///
 /// If it has not finished in ten seconds, which is a program that hangs.
-fn run_reporting(program: &Program) -> (Option<i32>, String, String) {
+fn run_reporting(program: &Program) -> Run {
     let dir = std::env::temp_dir().join(format!(
         "faun-sim65-stack-{}-{}",
         std::process::id(),
@@ -308,12 +324,27 @@ fn run_reporting(program: &Program) -> (Option<i32>, String, String) {
     std::fs::remove_dir_all(&dir).expect("the scratch directory to go");
     let stdout = String::from_utf8(output.stdout).expect("what it wrote, as text");
     let stderr = String::from_utf8(output.stderr).expect("what it said, as text");
-    (output.status.code(), stdout, stderr)
+    Run {
+        status: output.status.code(),
+        stdout,
+        stderr,
+    }
+}
+
+#[derive(Debug)]
+struct Run {
+    status: Option<i32>,
+    stdout: String,
+    stderr: String,
 }
 
 /// Assert that `program` ends saying its stack overflowed, and nothing else.
 fn says_stack_overflow(program: &Program) {
-    let (status, stdout, stderr) = run_reporting(program);
+    let Run {
+        status,
+        stdout,
+        stderr,
+    } = run_reporting(program);
     assert_eq!(stdout, "");
     assert_eq!(stderr, "stack overflow\n");
     assert_eq!(status, Some(3));
@@ -496,7 +527,11 @@ fn calls_too_deep_for_the_stack_without_a_cycle_are_refused() {
 /// Calls exactly as deep as the hardware stack holds build, and run.
 #[test]
 fn calls_as_deep_as_the_stack_holds_run() {
-    let (status, stdout, stderr) = run_reporting(&chain(127, 0, 0));
+    let Run {
+        status,
+        stdout,
+        stderr,
+    } = run_reporting(&chain(127, 0, 0));
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
     let result = chain_result(127, 0);
     assert_eq!(status, Some(i32::from(result.to_le_bytes()[0])));
@@ -529,7 +564,11 @@ fn frames_too_deep_for_memory_without_a_cycle_are_refused() {
         refused.contains("lie between the end of the image and the top of the frames"),
         "{refused}"
     );
-    let (status, stdout, stderr) = run_reporting(&chain(LINKS, KEPT, room(2000)));
+    let Run {
+        status,
+        stdout,
+        stderr,
+    } = run_reporting(&chain(LINKS, KEPT, room(2000)));
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
     let result = chain_result(LINKS, KEPT);
     assert_eq!(status, Some(i32::from(result.to_le_bytes()[0])));
