@@ -151,7 +151,7 @@ pub struct Code<R: 'static> {
     /// When no such move needs it, it breaks a cycle of moves. The target's
     /// lowering must transfer a complete scalar bit pattern between any
     /// allocatable register, this scratch register, and a frame slot.
-    pub copies: Option<R>,
+    pub copy_scratch: Option<R>,
     /// Whether each block runs rarely, indexed by block.
     ///
     /// A block runs rarely when it calls code that a program reaches only on
@@ -166,7 +166,7 @@ impl<R: Register> Code<R> {
     /// needs it, and otherwise slot zero.
     #[must_use]
     pub fn temporary(&self, copies: &[ParallelCopy<R>]) -> Place<R> {
-        parallel_copy::temporary(copies, self.copies)
+        parallel_copy::temporary(copies, self.copy_scratch)
     }
 
     /// Returns where the operand at position `at` of `inst` must be.
@@ -205,14 +205,14 @@ fn allocate_recording<R: Register>(
 /// The distance within which a read is soon enough to bring its value back
 /// at a block's start.
 ///
-/// See [`Allocator::starts`].
-const SOON: u32 = 64;
+/// See [`Allocator::entry_location`].
+const ENTRY_RELOAD_DISTANCE: u32 = 64;
 
 /// The number of steps of what a value becomes that are followed to find
 /// the loop head awaiting it.
 ///
 /// This is enough for a short run of arithmetic, but not for a whole body.
-const AWAITED_STEPS: usize = 8;
+const DESTINATION_SEARCH_STEPS: usize = 8;
 
 /// Returns the blocks that a block reaches through `terminator`.
 #[must_use]
@@ -446,12 +446,12 @@ impl SortedSet {
         }
     }
 
-    /// Adds the value that each of these locals numbers to `held`, and
+    /// Adds the value that each of these locals numbers to `entries`, and
     /// returns where those values are in it.
-    fn hold(&self, values: &[VReg], held: &mut Vec<VReg>) -> (u32, u32) {
-        let start = u32::try_from(held.len()).expect("fewer than 4G live entries");
-        held.extend(self.0.iter().map(|local| values[local.index()]));
-        let end = u32::try_from(held.len()).expect("fewer than 4G live entries");
+    fn append_values_to(&self, values: &[VReg], entries: &mut Vec<VReg>) -> (u32, u32) {
+        let start = u32::try_from(entries.len()).expect("fewer than 4G live entries");
+        entries.extend(self.0.iter().map(|local| values[local.index()]));
+        let end = u32::try_from(entries.len()).expect("fewer than 4G live entries");
         (start, end)
     }
 
@@ -595,8 +595,8 @@ impl Liveness {
         // one point. The set is kept in the order of the values' numbers,
         // which is the order in which each point records it.
         let mut live = SortedSet::default();
-        let mut held = std::mem::take(&mut self.live);
-        let mut members = |live: &SortedSet| live.hold(&values, &mut held);
+        let mut live_entries = std::mem::take(&mut self.live);
+        let mut members = |live: &SortedSet| live.append_values_to(&values, &mut live_entries);
         for (at, &id) in blocks.iter().enumerate() {
             let layout = &self.blocks[id.index()];
             let block = code.blocks[id];
@@ -626,7 +626,7 @@ impl Liveness {
             }
             self.at[layout.entry.index()] = members(live);
         }
-        self.live = held;
+        self.live = live_entries;
         numbering.forget(&values);
     }
 }
@@ -918,7 +918,7 @@ struct Allocator<'a, R: 'static> {
     homes: Vec<RegSet>,
     /// For each value passed along an edge, indexed by value, the block it is
     /// passed to and the parameter it becomes in that block.
-    handed_to: Vec<Vec<(BlockId, VReg)>>,
+    passed_to: Vec<Vec<(BlockId, VReg)>>,
     /// For each value, the value an instruction overwrites it with, if an
     /// instruction does.
     overwritten: Vec<Option<VReg>>,
@@ -965,7 +965,7 @@ struct Allocator<'a, R: 'static> {
     /// loop takes up room in.
     ///
     /// Every entry is zero between loops.
-    takes: Vec<u64>,
+    value_banks: Vec<u64>,
 }
 
 impl<'a, R: Register> Allocator<'a, R> {
@@ -980,7 +980,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             placement: Placement::new(code.values),
             preferred: preferred_registers(code),
             homes: preferred_sets(code),
-            handed_to: handed_to(code),
+            passed_to: passed_to(code),
             overwritten: overwritten(code),
             loop_heads: distance::loop_heads(code),
             operand_locations: vec![None; code.instructions.len()],
@@ -1010,7 +1010,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         .unwrap_or(0)
                 })
                 .collect(),
-            takes: vec![0; code.values],
+            value_banks: vec![0; code.values],
         })
     }
 
@@ -1064,7 +1064,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             self.owner = self.code.blocks[layout.block].owner;
             self.placement.keep(|_| false);
             self.inherit(layout, &predecessors[layout.block.index()]);
-            self.wait_out_loop(layout, &predecessors[layout.block.index()])?;
+            self.spill_across_loop(layout, &predecessors[layout.block.index()])?;
             self.settle_for_loop(layout, &predecessors[layout.block.index()]);
             self.allocate_entry(layout)?;
             for points in &layout.instructions {
@@ -1093,7 +1093,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// edge.
     fn stores(&self, spills: &spills::Spills) -> Vec<(Point, R, SpillSlot)> {
         let mut stores = Vec::new();
-        let mut made = |point: Point, value: VReg| {
+        let mut record_store = |point: Point, value: VReg| {
             if let Some(slot) = self.value_spills[value.index()]
                 && spills.at_definition[value.index()]
                 && let Ok(Location::Register(reg)) = self.location(point, value)
@@ -1104,11 +1104,11 @@ impl<'a, R: Register> Allocator<'a, R> {
         for layout in &self.liveness.blocks {
             let block = self.code.blocks[layout.block];
             for &param in &self.code.block_params[block.params.range()] {
-                made(layout.entry, param);
+                record_store(layout.entry, param);
             }
             for points in &layout.instructions {
                 if let Some(result) = self.code.instructions[points.instruction].result {
-                    made(points.late, result);
+                    record_store(points.late, result);
                 }
             }
         }
@@ -1124,7 +1124,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// scratch would place everything in whatever order it encountered it,
     /// and every edge into it would then move everything back.
     fn inherit(&mut self, layout: &BlockPoints, predecessors: &[(BlockId, Range)]) {
-        for (value, location) in self.handed(layout, predecessors) {
+        for (value, location) in self.predecessor_locations(layout, predecessors) {
             let free = match location {
                 Location::Register(reg) => self.placement.occupant(reg).is_none(),
                 Location::Spill(_) => true,
@@ -1144,7 +1144,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// takes no room in another. Counting every register in the file as
     /// room for it would instead leave the loop to spill what it runs short
     /// of on every iteration, and leave the back edge to reload it.
-    fn wait_out_loop(
+    fn spill_across_loop(
         &mut self,
         layout: &BlockPoints,
         predecessors: &[(BlockId, Range)],
@@ -1152,11 +1152,11 @@ impl<'a, R: Register> Allocator<'a, R> {
         let Some(last) = self.loop_end(predecessors) else {
             return Ok(());
         };
-        let mut waiting = self.unread_in_loop(layout);
-        if waiting.is_empty() || !self.may_run_short(last, layout) {
+        let mut candidates = self.unread_in_loop(layout);
+        if candidates.is_empty() || !self.can_run_short(last, layout) {
             return Ok(());
         }
-        let pressures = self.pressures(&waiting, layout, last);
+        let pressures = self.pressures(&candidates, layout, last);
         let mut sorted = false;
         for (bank, most) in pressures {
             let over = self.over_in_bank(layout, bank, most);
@@ -1164,7 +1164,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 continue;
             }
             if !sorted {
-                waiting.sort_by_cached_key(|&value| {
+                candidates.sort_by_cached_key(|&value| {
                     std::cmp::Reverse(self.distances.next(
                         self.liveness,
                         layout.block,
@@ -1174,7 +1174,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 });
                 sorted = true;
             }
-            let chosen: Vec<_> = waiting
+            let chosen: Vec<_> = candidates
                 .iter()
                 .copied()
                 .filter(|&value| self.takes_room_in(value, bank))
@@ -1184,7 +1184,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                 let slot = self.spill(value)?;
                 self.placement.set(value, slot);
             }
-            waiting.retain(|value| !chosen.contains(value));
+            candidates.retain(|value| !chosen.contains(value));
         }
         Ok(())
     }
@@ -1192,16 +1192,16 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// Returns each bank that the loop from `layout`'s block to the block
     /// numbered `last` holds values in, with the most it holds there at once.
     ///
-    /// When the values in `waiting` share the narrowest bank, returns that
+    /// When the values in `candidates` share the narrowest bank, returns that
     /// one bank and counts everything live in it. Otherwise, counts bank by
     /// bank.
     fn pressures(
         &mut self,
-        waiting: &[VReg],
+        candidates: &[VReg],
         layout: &BlockPoints,
         last: usize,
     ) -> Vec<(RegSet, usize)> {
-        match self.one_bank(waiting, layout) {
+        match self.one_bank(candidates, layout) {
             Some(bank) => {
                 // A value already in memory, from any bank, counts here as
                 // providing its own room, because it is counted among
@@ -1226,7 +1226,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// When the registers of the narrowest of those banks could hold
     /// everything the loop holds, no bank runs short, and the loop need not
     /// be counted bank by bank.
-    fn may_run_short(&self, last: usize, layout: &BlockPoints) -> bool {
+    fn can_run_short(&self, last: usize, layout: &BlockPoints) -> bool {
         let narrowest = self
             .liveness
             .live(layout.entry)
@@ -1253,20 +1253,20 @@ impl<'a, R: Register> Allocator<'a, R> {
             .unwrap_or(0)
     }
 
-    /// Returns the one bank that every value in `waiting` is best held in,
+    /// Returns the one bank that every value in `candidates` is best held in,
     /// if it is the narrowest bank of the values `layout`'s block starts
     /// with.
     ///
     /// In that case, counting everything live as taking room in that bank
     /// is close enough, and much cheaper than counting bank by bank.
-    fn one_bank(&self, waiting: &[VReg], layout: &BlockPoints) -> Option<RegSet> {
-        let bank = self.homes[waiting.first()?.index()];
+    fn one_bank(&self, candidates: &[VReg], layout: &BlockPoints) -> Option<RegSet> {
+        let bank = self.homes[candidates.first()?.index()];
         let narrowest = self
             .liveness
             .live(layout.entry)
             .iter()
             .all(|value| self.homes[value.index()].0.count_ones() >= bank.0.count_ones());
-        let shared = waiting
+        let shared = candidates
             .iter()
             .all(|value| self.homes[value.index()] == bank);
         (narrowest && shared).then_some(bank)
@@ -1283,14 +1283,14 @@ impl<'a, R: Register> Allocator<'a, R> {
             .iter()
             .filter(|&&reg| bank.contains(reg))
             .count();
-        let waited = self
+        let spilled = self
             .liveness
             .live(layout.entry)
             .iter()
             .filter(|&value| matches!(self.placement.get(value), Some(Location::Spill(_))))
             .filter(|&value| self.takes_room_in(value, bank))
             .count();
-        most.saturating_sub(room + waited)
+        most.saturating_sub(room + spilled)
     }
 
     /// Returns whether `value` takes a register of `bank`.
@@ -1321,12 +1321,12 @@ impl<'a, R: Register> Allocator<'a, R> {
         let Some(last) = self.loop_end(predecessors) else {
             return;
         };
-        let (disturbed, wanted) = self.disturbed_in_loop(layout, last);
+        let (disturbed, fixed_reads) = self.disturbed_in_loop(layout, last);
         for value in self.liveness.live(layout.entry).iter() {
-            let Some(Location::Register(held)) = self.placement.get(value) else {
+            let Some(Location::Register(current)) = self.placement.get(value) else {
                 continue;
             };
-            if !disturbed.contains(held) || wanted.contains(&(value, held)) {
+            if !disturbed.contains(current) || fixed_reads.contains(&(value, current)) {
                 continue;
             }
             let reserved = RegSet(!self.homes[value.index()].0 | disturbed.0);
@@ -1365,7 +1365,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .position(|other| other.block == layout.block)
             .expect("a block laid out");
         let mut disturbed = RegSet::EMPTY;
-        let mut wanted = Vec::new();
+        let mut fixed_reads = Vec::new();
         let inner = self.liveness.blocks[start..]
             .iter()
             .take_while(|inner| inner.block.index() <= last);
@@ -1385,11 +1385,11 @@ impl<'a, R: Register> Allocator<'a, R> {
                     .spec(&inst, offset + at)
                     .map(|spec| spec.constraint)
                 {
-                    wanted.push((operand, reg));
+                    fixed_reads.push((operand, reg));
                 }
             }
         }
-        (disturbed, wanted)
+        (disturbed, fixed_reads)
     }
 
     /// Returns the values a loop's head holds in registers that nothing in
@@ -1405,7 +1405,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .filter(|&value| {
                 self.distances
                     .next(self.liveness, layout.block, layout.entry, value)
-                    >= distance::LEAVING
+                    >= distance::LOOP_EXIT_COST
             })
             .collect()
     }
@@ -1429,13 +1429,13 @@ impl<'a, R: Register> Allocator<'a, R> {
             .take_while(|inner| inner.block.index() <= last)
             .flat_map(|inner| inner.entry.index()..=inner.terminator.index())
             .collect();
-        let mut takes = std::mem::take(&mut self.takes);
-        let (mut pressures, met) = self.banks_taken(&points, &mut takes);
+        let mut value_banks = std::mem::take(&mut self.value_banks);
+        let (mut pressures, seen) = self.banks_used(&points, &mut value_banks);
         let mut counts = vec![0; pressures.len()];
         for at in points {
             counts.fill(0);
             for value in self.liveness.live_at(at).iter() {
-                let bits = takes[value.index()];
+                let bits = value_banks[value.index()];
                 for (bank, count) in counts.iter_mut().enumerate() {
                     *count += usize::from(bits >> bank & 1 == 1);
                 }
@@ -1444,31 +1444,31 @@ impl<'a, R: Register> Allocator<'a, R> {
                 *most = (*most).max(count);
             }
         }
-        for value in met {
-            takes[value.index()] = 0;
+        for value in seen {
+            value_banks[value.index()] = 0;
         }
-        self.takes = takes;
+        self.value_banks = value_banks;
         pressures
     }
 
     /// Returns the banks of the values live at `points`, narrowest first,
     /// each with a count of zero.
     ///
-    /// Also returns every value found. For each one, records in `takes`
+    /// Also returns every value found. For each one, records in `value_banks`
     /// which of those banks it takes room in, one bit per bank. Each value
     /// is recorded once, not at every point.
-    fn banks_taken(
+    fn banks_used(
         &self,
         points: &[usize],
-        takes: &mut [u64],
+        value_banks: &mut [u64],
     ) -> (Vec<(RegSet, usize)>, Vec<VReg>) {
-        let mut met = Vec::new();
+        let mut seen = Vec::new();
         let mut pressures: Vec<(RegSet, usize)> = Vec::new();
         for &at in points {
             for value in self.liveness.live_at(at).iter() {
-                if takes[value.index()] == 0 {
-                    takes[value.index()] = 1;
-                    met.push(value);
+                if value_banks[value.index()] == 0 {
+                    value_banks[value.index()] = 1;
+                    seen.push(value);
                     let home = self.homes[value.index()];
                     if !pressures.iter().any(|&(bank, _)| bank == home) {
                         pressures.push((home, 0));
@@ -1478,19 +1478,19 @@ impl<'a, R: Register> Allocator<'a, R> {
         }
         pressures.sort_by_key(|(bank, _)| bank.0.count_ones());
         pressures.truncate(64);
-        for &value in &met {
-            takes[value.index()] = pressures
+        for &value in &seen {
+            value_banks[value.index()] = pressures
                 .iter()
                 .enumerate()
                 .filter(|&(_, &(bank, _))| self.takes_room_in(value, bank))
                 .fold(0, |bits, (at, _)| bits | 1 << at);
         }
-        (pressures, met)
+        (pressures, seen)
     }
 
     /// Returns where the first predecessor that is already allocated leaves
     /// each value the block starts with; see [`Self::inherit`].
-    fn handed(
+    fn predecessor_locations(
         &self,
         layout: &BlockPoints,
         predecessors: &[(BlockId, Range)],
@@ -1509,26 +1509,31 @@ impl<'a, R: Register> Allocator<'a, R> {
         else {
             return Vec::new();
         };
-        let held = |value: VReg| state.location(value);
-        let ways_in: Vec<_> = allocated.clone().map(|(_, state, _)| state).collect();
-        let handed_in: Vec<_> = allocated.map(|(_, state, args)| (state, args)).collect();
+        let location_of = |value: VReg| state.location(value);
+        let predecessor_states: Vec<_> = allocated.clone().map(|(_, state, _)| state).collect();
+        let incoming: Vec<_> = allocated.map(|(_, state, args)| (state, args)).collect();
         let block = self.code.blocks[layout.block];
         let params = &self.code.block_params[block.params.range()];
-        let mut handed: Vec<_> = self
+        let mut locations: Vec<_> = self
             .liveness
             .live(layout.entry)
             .iter()
             .filter(|value| !params.contains(value))
-            .filter_map(|value| Some((value, self.starts(layout, &ways_in, value, held(value)?))))
+            .filter_map(|value| {
+                Some((
+                    value,
+                    self.entry_location(layout, &predecessor_states, value, location_of(value)?),
+                ))
+            })
             .collect();
         let args = &self.code.operands[args.range()];
-        handed.extend(self.params_handed(layout.block, args, held, &handed_in));
-        handed
+        locations.extend(self.parameter_locations(layout.block, args, location_of, &incoming));
+        locations
     }
 
     /// Returns where each parameter of `block` starts, given the arguments
     /// `args` passed by the incoming edge that leaves its values where
-    /// `held` specifies.
+    /// `location_of` specifies.
     ///
     /// A parameter starts where its argument was only if that is in the bank
     /// the parameter is best in. Otherwise a loop's parameter would stay
@@ -1538,92 +1543,92 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// expects its result, it starts there. If it started where the first
     /// incoming edge left it instead, every edge out of nested arms would
     /// move it back and forth on its way to the return.
-    fn params_handed(
+    fn parameter_locations(
         &self,
         block: BlockId,
         args: &[VReg],
-        held: impl Fn(VReg) -> Option<Location<R>>,
-        handed_in: &[(PointState<'_, R>, Range)],
+        location_of: impl Fn(VReg) -> Option<Location<R>>,
+        incoming: &[(PointState<'_, R>, Range)],
     ) -> Vec<(VReg, Location<R>)> {
         let id = block;
         let block = self.code.blocks[block];
         let params = &self.code.block_params[block.params.range()];
         let specs = &self.code.block_param_specs[block.params.range()];
-        let mut handed = Vec::new();
-        for (place, ((&param, &arg), spec)) in params.iter().zip(args).zip(specs).enumerate() {
-            let left = match held(arg) {
+        let mut locations = Vec::new();
+        for (position, ((&param, &arg), spec)) in params.iter().zip(args).zip(specs).enumerate() {
+            let inherited = match location_of(arg) {
                 Some(Location::Register(reg)) => Some(reg),
                 _ => None,
             };
             let start = self
-                .wanted_where_handed(id, param, place, handed_in)
-                .or(left);
+                .expected_register_on_edge(id, param, position, incoming)
+                .or(inherited);
             if let (Some(reg), Constraint::Any) = (start, spec.constraint)
                 && spec.allowed.contains(reg)
                 && self.homes[param.index()].contains(reg)
             {
-                handed.push((param, Location::Register(reg)));
+                locations.push((param, Location::Register(reg)));
             }
         }
-        handed
+        locations
     }
 
-    /// Returns the register that `param`, the parameter at `place`, is
+    /// Returns the register that `param`, the parameter at `position`, is
     /// expected in, if an incoming edge that is already allocated passes its
     /// argument in that register.
     ///
     /// A parameter in a loop goes where the incoming edge left it instead,
     /// because that edge is taken on every iteration and the return only
     /// once.
-    fn wanted_where_handed(
+    fn expected_register_on_edge(
         &self,
         block: BlockId,
         param: VReg,
-        place: usize,
-        handed_in: &[(PointState<'_, R>, Range)],
+        position: usize,
+        incoming: &[(PointState<'_, R>, Range)],
     ) -> Option<R> {
-        let wanted = self.preferred[param.index()]?;
-        if self.distances.looped(block) || self.awaited(param).0.is_some() {
+        let preferred = self.preferred[param.index()]?;
+        if self.distances.is_in_loop(block) || self.destination_registers(param).0.is_some() {
             return None;
         }
-        handed_in
+        incoming
             .iter()
             .any(|(state, args)| {
                 self.code.operands[args.range()]
-                    .get(place)
-                    .is_some_and(|&arg| state.location(arg) == Some(Location::Register(wanted)))
+                    .get(position)
+                    .is_some_and(|&arg| state.location(arg) == Some(Location::Register(preferred)))
             })
-            .then_some(wanted)
+            .then_some(preferred)
     }
 
     /// Returns where `value` starts the block, given that the incoming edge
-    /// the block starts from left it at `left`.
+    /// the block starts from left it at `inherited`.
     ///
     /// The value starts in memory if another incoming edge left it there and
     /// the block does not read it soon. If it were brought back into a
     /// register on that other edge only to wait, it would be brought back for
     /// nothing. It is brought back when the block reads it instead.
-    fn starts(
+    fn entry_location(
         &self,
         layout: &BlockPoints,
-        ways_in: &[PointState<'_, R>],
+        predecessor_states: &[PointState<'_, R>],
         value: VReg,
-        left: Location<R>,
+        inherited: Location<R>,
     ) -> Location<R> {
         let soon = self
             .distances
             .next(self.liveness, layout.block, layout.entry, value)
-            < SOON;
-        if soon || matches!(left, Location::Spill(_)) {
-            return left;
+            < ENTRY_RELOAD_DISTANCE;
+        if soon || matches!(inherited, Location::Spill(_)) {
+            return inherited;
         }
-        ways_in
+        predecessor_states
             .iter()
-            .find_map(|way| match way.location(value) {
+            .find_map(|state| match state.location(value) {
                 Some(slot @ Location::Spill(_)) => Some(slot),
                 _ => None,
             })
-            .unwrap_or(left)
+            .unwrap_or(inherited)
     }
 
     fn allocate_entry(&mut self, layout: &BlockPoints) -> Result<(), String> {
@@ -1775,10 +1780,12 @@ impl<'a, R: Register> Allocator<'a, R> {
             .into_iter()
             .map(|location| location.ok_or_else(|| "use has no allocated location".to_owned()))
             .collect::<Result<Vec<_>, _>>()?;
-        let read = assigned.iter().fold(0, |held, location| match *location {
-            Location::Register(reg) => held | RegSet::of(&[reg]).0,
-            Location::Spill(_) => held,
-        });
+        let read = assigned
+            .iter()
+            .fold(0, |registers, location| match *location {
+                Location::Register(reg) => registers | RegSet::of(&[reg]).0,
+                Location::Spill(_) => registers,
+            });
         self.plan_operand_moves(points.instruction, operands, &before, &assigned)?;
         self.operand_locations[points.instruction.index()] = Some(assigned);
         self.evict_reserved(inst.scratch, &protected)?;
@@ -1791,14 +1798,14 @@ impl<'a, R: Register> Allocator<'a, R> {
         // These are the registers the instruction reads, the registers it
         // writes, and the register its result goes to. A value that lives
         // past the instruction can wait anywhere else.
-        let answered = match self.code.spec(&inst, 0).map(|spec| spec.constraint) {
+        let result_register = match self.code.spec(&inst, 0).map(|spec| spec.constraint) {
             Some(Constraint::Fixed(reg)) if result.is_some() => Some(reg),
             _ => tied,
         };
         let written = RegSet(
             read | requirements.clobbers.0
                 | requirements.scratch.0
-                | answered.map_or(0, |reg| RegSet::of(&[reg]).0),
+                | result_register.map_or(0, |reg| RegSet::of(&[reg]).0),
         );
         self.busy = written;
         for &reg in &self.code.registers {
@@ -1819,7 +1826,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                     Constraint::Any => {
                         // A preferred register is worth taking if it is
                         // free, but not worth evicting another value for.
-                        if let Some(reg) = self.wanted(value)
+                        if let Some(reg) = self.preferred_register(value)
                             && !requirements.scratch.contains(reg)
                             && spec.allowed.contains(reg)
                             && self.register_occupant(reg).is_none()
@@ -1915,7 +1922,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         if let Some(reg) = self.furthest(protected, reserved)
             && self
                 .register_occupant(reg)
-                .is_some_and(|held| self.ahead(held) > self.ahead(value))
+                .is_some_and(|occupant| self.ahead(occupant) > self.ahead(value))
         {
             return self.put_in_register(value, reg, protected);
         }
@@ -1934,16 +1941,16 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// with, and the parameter it is passed as to a block that is not yet
     /// allocated. Returns the register where a loop's head awaits it, and the
     /// register where the first block found awaiting it does.
-    fn awaited(&self, value: VReg) -> (Option<R>, Option<R>) {
+    fn destination_registers(&self, value: VReg) -> (Option<R>, Option<R>) {
         let mut first = None;
-        if self.handed_to[value.index()].is_empty() && self.overwritten[value.index()].is_none() {
+        if self.passed_to[value.index()].is_empty() && self.overwritten[value.index()].is_none() {
             return (None, first);
         }
         let mut next = vec![value];
-        for _ in 0..AWAITED_STEPS {
+        for _ in 0..DESTINATION_SEARCH_STEPS {
             let mut later = Vec::new();
             for value in next {
-                for &(target, param) in &self.handed_to[value.index()] {
+                for &(target, param) in &self.passed_to[value.index()] {
                     let entry = self.liveness.blocks[target.index()].entry;
                     match self.state(entry).map(|state| state.location(param)) {
                         Some(Some(Location::Register(reg))) => {
@@ -1973,8 +1980,8 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// on every iteration. Otherwise it is the register that every fixed use
     /// of `value` agrees on. Otherwise it is the register where another,
     /// already allocated block awaits what `value` becomes.
-    fn wanted(&self, value: VReg) -> Option<R> {
-        let (head, first) = self.awaited(value);
+    fn preferred_register(&self, value: VReg) -> Option<R> {
+        let (head, first) = self.destination_registers(value);
         head.or_else(|| self.preferred[value.index()]).or(first)
     }
 
@@ -1997,20 +2004,23 @@ impl<'a, R: Register> Allocator<'a, R> {
         reserved: RegSet,
     ) -> Option<R> {
         let result = result?;
-        let Some(Location::Register(held)) = self.placement.get(value) else {
+        let Some(Location::Register(current)) = self.placement.get(value) else {
             return None;
         };
-        let (preferred, (looped, awaited)) = (self.preferred[result.index()], self.awaited(result));
-        if preferred == Some(held)
-            || awaited == Some(held)
+        let (preferred, (loop_head, first_destination)) = (
+            self.preferred[result.index()],
+            self.destination_registers(result),
+        );
+        if preferred == Some(current)
+            || first_destination == Some(current)
             || !self.liveness.live(late).contains(value)
         {
             return None;
         }
         let reserved = RegSet(reserved.0 | self.busy.0);
-        looped
+        loop_head
             .or(preferred)
-            .or(awaited)
+            .or(first_destination)
             .filter(|&reg| !reserved.contains(reg) && self.register_occupant(reg).is_none())
             .or_else(|| self.free_register_for(result, reserved))
     }
@@ -2033,11 +2043,11 @@ impl<'a, R: Register> Allocator<'a, R> {
                 !reserved.contains(candidate)
                     && self
                         .register_occupant(candidate)
-                        .is_none_or(|held| !protected.contains(&held))
+                        .is_none_or(|occupant| !protected.contains(&occupant))
             })
             .max_by_key(|&candidate| {
                 self.register_occupant(candidate)
-                    .map_or(u32::MAX, |held| self.ahead(held))
+                    .map_or(u32::MAX, |occupant| self.ahead(occupant))
             })
     }
 
@@ -2061,10 +2071,10 @@ impl<'a, R: Register> Allocator<'a, R> {
     }
 
     fn put_in_register(&mut self, value: VReg, reg: R, protected: &[VReg]) -> Result<(), String> {
-        if let Some(held) = self.register_occupant(reg)
-            && held != value
+        if let Some(occupant) = self.register_occupant(reg)
+            && occupant != value
         {
-            if protected.contains(&held) {
+            if protected.contains(&occupant) {
                 return Err(format!(
                     "fixed register {reg:?} holds two simultaneous operands"
                 ));
@@ -2073,7 +2083,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             // value cannot be put there.
             let busy = self.busy;
             self.busy = RegSet(busy.0 | RegSet::of(&[reg]).0);
-            self.displace(held)?;
+            self.displace(occupant)?;
             self.busy = busy;
         }
         self.placement.set(value, Location::Register(reg));
@@ -2170,18 +2180,18 @@ impl<'a, R: Register> Allocator<'a, R> {
     fn record(&mut self, block: BlockId, point: Point) {
         let (start, end) = self.liveness.at[point.index()];
         let locations = &mut self.states.locations[span(start, end)];
-        let (mut held, mut spilled) = (RegSet::EMPTY, false);
+        let (mut occupied, mut spilled) = (RegSet::EMPTY, false);
         for (value, location) in self.liveness.live(point).iter().zip(locations) {
             *location = self
                 .placement
                 .get(value)
                 .expect("every live value has a location");
             match *location {
-                Location::Register(reg) => held = held.union(RegSet::of(&[reg])),
+                Location::Register(reg) => occupied = occupied.union(RegSet::of(&[reg])),
                 Location::Spill(_) => spilled = true,
             }
         }
-        self.occupancy[point.index()] = (held, spilled);
+        self.occupancy[point.index()] = (occupied, spilled);
         self.states.blocks[point.index()] = Some(block);
         self.note_transitions(point);
     }
@@ -2324,12 +2334,12 @@ impl<'a, R: Register> Allocator<'a, R> {
         assigned: &[Location<R>],
     ) -> Result<(), String> {
         let mut copies = Vec::new();
-        let mut asked = parallel_copy::Distinct::default();
+        let mut distinct = parallel_copy::Distinct::default();
         for ((&value, &source), &destination) in operands.iter().zip(before).zip(assigned) {
             let source = source
                 .ok_or_else(|| format!("operand v{} has no incoming location", value.index()))?;
             let copy = ParallelCopy::between(place(source), place(destination));
-            if asked.new_copy(&copies, copy) {
+            if distinct.new_copy(&copies, copy) {
                 copies.push(copy);
             }
         }
@@ -2359,7 +2369,7 @@ impl<'a, R: Register> Allocator<'a, R> {
                         ))
                     })
                     .collect::<Result<_, String>>()?;
-                let mut asked = parallel_copy::Distinct::default();
+                let mut distinct = parallel_copy::Distinct::default();
                 // A dominating value used directly in the successor is not
                 // a block parameter, but independently allocated blocks may
                 // still choose different locations for it.
@@ -2381,12 +2391,12 @@ impl<'a, R: Register> Allocator<'a, R> {
                     // value.
                     if matches!(from, Location::Register(_))
                         && matches!(to, Location::Spill(slot) if self.value_spills[value.index()] == Some(slot))
-                        && spills.holds(layout.block, value)
+                        && spills.is_already_stored(layout.block, value)
                     {
                         continue;
                     }
                     let copy = ParallelCopy::between(place(from), place(to));
-                    if asked.new_copy(&copies, copy) {
+                    if distinct.new_copy(&copies, copy) {
                         copies.push(copy);
                     }
                 }
@@ -2425,13 +2435,13 @@ impl<'a, R: Register> Allocator<'a, R> {
                 .states
                 .at(self.liveness, at)
                 .ok_or_else(|| format!("allocation has no state at p{at}"))?;
-            let mut held = RegSet::EMPTY;
+            let mut assigned = RegSet::EMPTY;
             for &location in state.locations {
                 if let Location::Register(reg) = location {
-                    if held.contains(reg) {
+                    if assigned.contains(reg) {
                         return Err(format!("allocation assigns {reg:?} twice at p{at}"));
                     }
-                    held = held.union(RegSet::of(&[reg]));
+                    assigned = assigned.union(RegSet::of(&[reg]));
                 }
             }
         }
@@ -2483,17 +2493,17 @@ impl<'a, R: Register> Allocator<'a, R> {
                 }
                 let requirements = inst;
                 let occupied =
-                    registers_held(self.state(points.early).expect("point state").locations);
-                let operands_held =
+                    occupied_registers(self.state(points.early).expect("point state").locations);
+                let operand_registers =
                     allocated
                         .iter()
-                        .fold(RegSet::EMPTY, |held, &location| match location {
-                            Location::Register(reg) => held.union(RegSet::of(&[reg])),
-                            Location::Spill(_) => held,
+                        .fold(RegSet::EMPTY, |registers, &location| match location {
+                            Location::Register(reg) => registers.union(RegSet::of(&[reg])),
+                            Location::Spill(_) => registers,
                         });
-                if requirements.scratch.0 & (operands_held.0 | occupied.0) != 0 {
+                if requirements.scratch.0 & (operand_registers.0 | occupied.0) != 0 {
                     for &reg in &self.code.registers {
-                        if requirements.scratch.contains(reg) && operands_held.contains(reg) {
+                        if requirements.scratch.contains(reg) && operand_registers.contains(reg) {
                             return Err(format!(
                                 "scratch register {reg:?} is an instruction operand"
                             ));
@@ -2568,12 +2578,12 @@ impl<'a, R: Register> Allocator<'a, R> {
 }
 
 /// Returns the registers that contain any of `values`.
-fn registers_held<R: Register>(locations: &[Location<R>]) -> RegSet {
+fn occupied_registers<R: Register>(locations: &[Location<R>]) -> RegSet {
     locations
         .iter()
-        .fold(RegSet::EMPTY, |held, &location| match location {
-            Location::Register(reg) => held.union(RegSet::of(&[reg])),
-            Location::Spill(_) => held,
+        .fold(RegSet::EMPTY, |registers, &location| match location {
+            Location::Register(reg) => registers.union(RegSet::of(&[reg])),
+            Location::Spill(_) => registers,
         })
 }
 
@@ -2591,7 +2601,7 @@ fn verify_register_sets<R: Register>(code: &Code<R>) -> Result<(), String> {
         }
         file.0 |= RegSet::of(&[reg]).0;
     }
-    if let Some(reg) = code.copies
+    if let Some(reg) = code.copy_scratch
         && (reg.number() >= 64 || file.contains(reg))
     {
         return Err("copy scratch must be outside the allocatable register file".to_owned());
@@ -2760,17 +2770,17 @@ fn overwritten<R: Register>(code: &Code<R>) -> Vec<Option<VReg>> {
 /// Returns, indexed by value, where each value is passed along an edge.
 ///
 /// Each entry is the target block and the parameter that receives the value.
-fn handed_to<R: Register>(code: &Code<R>) -> Vec<Vec<(BlockId, VReg)>> {
-    let mut handed = vec![Vec::new(); code.values];
+fn passed_to<R: Register>(code: &Code<R>) -> Vec<Vec<(BlockId, VReg)>> {
+    let mut passed = vec![Vec::new(); code.values];
     for block in &code.blocks {
         for (target, args) in edges(block.terminator) {
             let params = &code.block_params[code.blocks[target].params.range()];
             for (&arg, &param) in code.operands[args.range()].iter().zip(params) {
-                handed[arg.index()].push((target, param));
+                passed[arg.index()].push((target, param));
             }
         }
     }
-    handed
+    passed
 }
 
 /// Returns the register each value is best defined in.
@@ -2781,10 +2791,10 @@ fn handed_to<R: Register>(code: &Code<R>) -> Vec<Vec<(BlockId, VReg)>> {
 fn preferred_registers<R: Register>(code: &Code<R>) -> Vec<Option<R>> {
     // `None` means nothing has requested a register yet. `Some(None)` means
     // uses requested different registers.
-    let mut asked: Vec<Option<Option<R>>> = vec![None; code.values];
-    let mut ask = |value: VReg, reg: Option<R>| {
-        let held = &mut asked[value.index()];
-        *held = match *held {
+    let mut requested: Vec<Option<Option<R>>> = vec![None; code.values];
+    let mut request = |value: VReg, reg: Option<R>| {
+        let entry = &mut requested[value.index()];
+        *entry = match *entry {
             None => Some(reg),
             Some(Some(before)) if Some(before) == reg => Some(Some(before)),
             Some(_) => Some(None),
@@ -2794,9 +2804,9 @@ fn preferred_registers<R: Register>(code: &Code<R>) -> Vec<Option<R>> {
         let def_offset = usize::from(inst.result.is_some());
         for (at, &operand) in code.operands[inst.operands.range()].iter().enumerate() {
             match code.spec(inst, def_offset + at).map(|spec| spec.constraint) {
-                Some(Constraint::Fixed(reg)) => ask(operand, Some(reg)),
+                Some(Constraint::Fixed(reg)) => request(operand, Some(reg)),
                 Some(_) => {}
-                None => ask(operand, None),
+                None => request(operand, None),
             }
         }
     }
@@ -2805,10 +2815,10 @@ fn preferred_registers<R: Register>(code: &Code<R>) -> Vec<Option<R>> {
             continue;
         };
         for (&value, &reg) in code.operands[values.range()].iter().zip(registers) {
-            ask(value, Some(reg));
+            request(value, Some(reg));
         }
     }
-    let mut preferred: Vec<_> = asked.into_iter().map(Option::flatten).collect();
+    let mut preferred: Vec<_> = requested.into_iter().map(Option::flatten).collect();
     tie_back(code, &mut preferred);
     preferred
 }
@@ -2853,7 +2863,7 @@ fn hazards<R: Register>(code: &Code<R>, liveness: &Liveness) -> Vec<RegSet> {
 ///
 /// Such a value is located where the block's parameter will be. Returns
 /// whether anything was learned.
-fn handed_hazards<R: Register>(
+fn propagate_parameter_hazards<R: Register>(
     code: &Code<R>,
     liveness: &Liveness,
     entries: &[Option<Point>],
@@ -2893,7 +2903,7 @@ fn tie_hazards<R: Register>(code: &Code<R>, liveness: &Liveness, hazards: &mut [
         entries[layout.block.index()] = Some(layout.entry);
     }
     loop {
-        let mut learned = handed_hazards(code, liveness, &entries, hazards);
+        let mut learned = propagate_parameter_hazards(code, liveness, &entries, hazards);
         for points in liveness
             .blocks
             .iter()
@@ -2936,7 +2946,7 @@ fn tie_hazards<R: Register>(code: &Code<R>, liveness: &Liveness, hazards: &mut [
 /// conflict.
 fn tie_back<R: Register>(code: &Code<R>, preferred: &mut [Option<R>]) {
     loop {
-        let mut learned = hand_back(code, preferred);
+        let mut learned = prefer_parameter_registers(code, preferred);
         for inst in code.instructions.iter().rev() {
             let Some(result) = inst.result else {
                 continue;
@@ -2964,7 +2974,7 @@ fn tie_back<R: Register>(code: &Code<R>, preferred: &mut [Option<R>]) {
 /// parameter is, so that the jump moves nothing.
 ///
 /// Returns whether anything was learned.
-fn hand_back<R: Register>(code: &Code<R>, preferred: &mut [Option<R>]) -> bool {
+fn prefer_parameter_registers<R: Register>(code: &Code<R>, preferred: &mut [Option<R>]) -> bool {
     let mut learned = false;
     for block in &code.blocks {
         let edges = match block.terminator {
@@ -3072,8 +3082,8 @@ fn widen_for_stores<R: Register>(
         let needed = slot
             .checked_add(1)
             .ok_or_else(|| "spill frame exceeds 4G slots".to_owned())?;
-        let held = &mut spill_slots[owner.index()];
-        *held = (*held).max(needed);
+        let slots = &mut spill_slots[owner.index()];
+        *slots = (*slots).max(needed);
     }
     Ok(())
 }
@@ -3149,11 +3159,12 @@ fn note_moves<R: Register>(
 /// Records that `owner` uses its frame at `place`, if `place` is in the
 /// frame.
 fn frame_note<R: Copy>(frame: &mut [(bool, Option<u32>)], owner: FunctionId, place: Place<R>) {
-    let held = &mut frame[owner.index()];
+    let entry = &mut frame[owner.index()];
     if let Place::Frame(slot) = place {
-        held.0 = true;
-        held.1 = Some(
-            held.1
+        entry.0 = true;
+        entry.1 = Some(
+            entry
+                .1
                 .map_or_else(|| slot.number(), |last| last.max(slot.number())),
         );
     }
@@ -3165,7 +3176,7 @@ fn collect_instruction_data<T>(
 ) -> Result<Vec<Vec<T>>, String> {
     data.into_iter()
         .enumerate()
-        .map(|(at, held)| held.ok_or_else(|| format!("instruction i{at} has no {what}")))
+        .map(|(at, entry)| entry.ok_or_else(|| format!("instruction i{at} has no {what}")))
         .collect()
 }
 
@@ -3224,8 +3235,8 @@ fn allocation_order(
         rare,
         position,
         done: vec![false; count],
-        waiting: vec![Vec::new(); count],
-        waited: vec![false; count],
+        deferred: vec![Vec::new(); count],
+        deferred_for_frequent: vec![false; count],
         released: vec![false; count],
         marks: (vec![0; successors.len()], 0),
         order: Vec::with_capacity(count),
@@ -3236,7 +3247,7 @@ fn allocation_order(
     for next in 0..count {
         order.take(next);
     }
-    while let Some(at) = order.forced() {
+    while let Some(at) = order.release_next() {
         order.take(at);
     }
     // Blocks that no allocated block leads to go last, in layout order.
@@ -3258,13 +3269,13 @@ struct Ordering<'a> {
     position: Vec<usize>,
     done: Vec<bool>,
     /// For each block, the blocks put off until it is allocated.
-    waiting: Vec<Vec<usize>>,
+    deferred: Vec<Vec<usize>>,
     /// Whether each block has waited for a predecessor that runs often, and
     /// whether it was then taken without one.
-    waited: Vec<bool>,
+    deferred_for_frequent: Vec<bool>,
     released: Vec<bool>,
-    /// Marks the blocks that a walk from a block reaches, each with the
-    /// walk's number.
+    /// Marks the blocks that a search from a block reaches, each with the
+    /// search's number.
     marks: (Vec<u32>, u32),
     order: Vec<usize>,
 }
@@ -3278,25 +3289,25 @@ impl Ordering<'_> {
             if self.done[at] {
                 continue;
             }
-            let wait = self.awaited(at);
-            if !wait.is_empty() {
-                self.waited[at] |= self.any_done(at);
-                for from in wait {
-                    self.waiting[from].push(at);
+            let pending = self.pending_predecessors(at);
+            if !pending.is_empty() {
+                self.deferred_for_frequent[at] |= self.has_done_predecessor(at);
+                for from in pending {
+                    self.deferred[from].push(at);
                 }
                 continue;
             }
             self.done[at] = true;
             self.order.push(at);
             ready.extend(
-                std::mem::take(&mut self.waiting[at])
+                std::mem::take(&mut self.deferred[at])
                     .into_iter()
                     .map(std::cmp::Reverse),
             );
         }
     }
 
-    fn froms(&self, at: usize) -> &[(BlockId, Range)] {
+    fn predecessors_of(&self, at: usize) -> &[(BlockId, Range)] {
         &self.predecessors[self.liveness.blocks[at].block.index()]
     }
 
@@ -3308,8 +3319,10 @@ impl Ordering<'_> {
         self.rare.get(block.index()).copied().unwrap_or(false)
     }
 
-    fn any_done(&self, at: usize) -> bool {
-        self.froms(at).iter().any(|&(from, _)| self.is_done(from))
+    fn has_done_predecessor(&self, at: usize) -> bool {
+        self.predecessors_of(at)
+            .iter()
+            .any(|&(from, _)| self.is_done(from))
     }
 
     /// Returns the blocks that `at` waits for.
@@ -3317,23 +3330,23 @@ impl Ordering<'_> {
     /// If none of its predecessors is allocated, it waits for every
     /// predecessor. If only rare predecessors are allocated, it waits for
     /// the predecessors that run often, except those it leads to.
-    fn awaited(&mut self, at: usize) -> Vec<usize> {
-        if !self.any_done(at) {
-            let froms = self.froms(at);
-            return froms
+    fn pending_predecessors(&mut self, at: usize) -> Vec<usize> {
+        if !self.has_done_predecessor(at) {
+            let predecessors = self.predecessors_of(at);
+            return predecessors
                 .iter()
                 .map(|&(from, _)| self.position[from.index()])
                 .collect();
         }
-        let froms = self.froms(at);
+        let predecessors = self.predecessors_of(at);
         if self.released[at]
-            || froms
+            || predecessors
                 .iter()
                 .any(|&(from, _)| self.is_done(from) && !self.is_rare(from))
         {
             return Vec::new();
         }
-        let often: Vec<_> = froms
+        let often: Vec<_> = predecessors
             .iter()
             .filter(|&&(from, _)| !self.is_rare(from) && !self.is_done(from))
             .map(|&(from, _)| from)
@@ -3346,10 +3359,10 @@ impl Ordering<'_> {
             self.successors,
             &mut self.marks,
         );
-        let (seen, walk) = &self.marks;
+        let (seen, search) = &self.marks;
         often
             .into_iter()
-            .filter(|from| seen[from.index()] != *walk)
+            .filter(|from| seen[from.index()] != *search)
             .map(|from| self.position[from.index()])
             .collect()
     }
@@ -3358,9 +3371,12 @@ impl Ordering<'_> {
     /// predecessor and has one predecessor already allocated.
     ///
     /// The block is now taken without that frequently run predecessor.
-    fn forced(&mut self) -> Option<usize> {
+    fn release_next(&mut self) -> Option<usize> {
         let at = (0..self.done.len()).find(|&at| {
-            !self.done[at] && self.waited[at] && !self.released[at] && self.any_done(at)
+            !self.done[at]
+                && self.deferred_for_frequent[at]
+                && !self.released[at]
+                && self.has_done_predecessor(at)
         })?;
         self.released[at] = true;
         Some(at)
@@ -3368,15 +3384,15 @@ impl Ordering<'_> {
 }
 
 /// Marks every block reachable from `block` through `successors` with the
-/// number of a new walk.
-fn reach_from(block: BlockId, successors: &[Vec<BlockId>], (seen, walk): &mut (Vec<u32>, u32)) {
-    *walk += 1;
+/// number of a new search.
+fn reach_from(block: BlockId, successors: &[Vec<BlockId>], (seen, search): &mut (Vec<u32>, u32)) {
+    *search += 1;
     let mut stack = successors[block.index()].clone();
     while let Some(next) = stack.pop() {
-        if seen[next.index()] == *walk {
+        if seen[next.index()] == *search {
             continue;
         }
-        seen[next.index()] = *walk;
+        seen[next.index()] = *search;
         stack.extend(&successors[next.index()]);
     }
 }
@@ -3384,7 +3400,7 @@ fn reach_from(block: BlockId, successors: &[Vec<BlockId>], (seen, walk): &mut (V
 /// Returns each block's successors, following only the edges that do not
 /// close a loop.
 fn successor_lists<R: Register>(code: &Code<R>, liveness: &Liveness) -> Vec<Vec<BlockId>> {
-    let back = distance::walk(code).back;
+    let back = distance::depth_first(code).back;
     let mut found = vec![Vec::new(); code.blocks.len()];
     for layout in &liveness.blocks {
         let at = layout.block.index();
@@ -3461,7 +3477,7 @@ impl<R: Register> Allocation<R> {
 
     /// Returns whether a value is kept in memory at `point`.
     #[must_use]
-    pub fn spills_at(&self, point: Point) -> bool {
+    pub fn has_spill_at(&self, point: Point) -> bool {
         self.occupancy[point.index()].1
     }
 
@@ -3573,9 +3589,9 @@ mod tests {
     ///
     /// Nothing is returned. More values are live at once than two registers
     /// can hold.
-    fn pressed(count: usize) -> Code<Two> {
+    fn under_pressure(count: usize) -> Code<Two> {
         let reads: Vec<_> = (0..count).rev().collect();
-        made_then_read(count, &reads)
+        defines_then_reads(count, &reads)
     }
 
     /// Builds code that creates `count` values, then reads each once in the
@@ -3584,7 +3600,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "one straight-line function built by hand"
     )]
-    fn made_then_read(count: usize, reads: &[usize]) -> Code<Two> {
+    fn defines_then_reads(count: usize, reads: &[usize]) -> Code<Two> {
         let mut code = Code {
             values: count,
             operands: Vec::new(),
@@ -3599,10 +3615,10 @@ mod tests {
                 entry: BlockId::at(0),
             }],
             registers: vec![Two::A, Two::B],
-            copies: None,
+            copy_scratch: None,
             rare: Vec::new(),
         };
-        let make = |code: &mut Code<Two>, operands: &[VReg], result: Option<VReg>| {
+        let push_instruction = |code: &mut Code<Two>, operands: &[VReg], result: Option<VReg>| {
             let start = code.operands.len();
             code.operands.extend_from_slice(operands);
             let specs = code.specs.len();
@@ -3618,10 +3634,10 @@ mod tests {
             code.order.push(id);
         };
         for at in 0..count {
-            make(&mut code, &[], Some(VReg::at(at)));
+            push_instruction(&mut code, &[], Some(VReg::at(at)));
         }
         for &at in reads {
-            make(&mut code, &[VReg::at(at)], None);
+            push_instruction(&mut code, &[VReg::at(at)], None);
         }
         code.blocks.push(Block {
             owner: FunctionId::at(0),
@@ -3643,7 +3659,7 @@ mod tests {
 
     #[test]
     fn live_out_grows_even_if_live_in_does_not() {
-        let mut code = made_then_read(1, &[0]);
+        let mut code = defines_then_reads(1, &[0]);
         let define = BlockId::at(0);
         let read = code.blocks.push(Block {
             instructions: Range::of(1, 1),
@@ -3669,7 +3685,7 @@ mod tests {
 
     #[test]
     fn a_disconnected_self_loop_still_propagates_liveness() {
-        let mut code = made_then_read(1, &[0]);
+        let mut code = defines_then_reads(1, &[0]);
         let entry = BlockId::at(0);
         code.blocks[entry].instructions = Range::EMPTY;
         let define = BlockId::at(1);
@@ -3712,15 +3728,15 @@ mod tests {
 
     #[test]
     fn a_machine_of_two_registers_spills_what_it_cannot_hold() {
-        let (liveness, _, states) = allocate_recording(&pressed(5)).unwrap();
+        let (liveness, _, states) = allocate_recording(&under_pressure(5)).unwrap();
         assert!((0..5).any(|value| spilled(&liveness, &states, value)));
-        let (liveness, _, states) = allocate_recording(&pressed(2)).unwrap();
+        let (liveness, _, states) = allocate_recording(&under_pressure(2)).unwrap();
         assert!(!(0..2).any(|value| spilled(&liveness, &states, value)));
     }
 
     #[test]
     fn what_is_read_furthest_ahead_waits_in_memory() {
-        let (liveness, _, states) = allocate_recording(&made_then_read(3, &[1, 2, 0])).unwrap();
+        let (liveness, _, states) = allocate_recording(&defines_then_reads(3, &[1, 2, 0])).unwrap();
         let spilled = |value: usize| spilled(&liveness, &states, value);
         assert!(spilled(0));
         assert!(!spilled(1));
@@ -3733,7 +3749,7 @@ mod tests {
     /// writes the value twice.
     #[test]
     fn a_value_spilled_once_is_written_where_it_goes_into_memory() {
-        let code = made_then_read(3, &[1, 2, 0]);
+        let code = defines_then_reads(3, &[1, 2, 0]);
         let (liveness, allocation, states) = allocate_recording(&code).unwrap();
         assert!(spilled(&liveness, &states, 0));
         assert!(allocation.stores.is_empty(), "{:?}", allocation.stores);
@@ -3780,7 +3796,7 @@ mod tests {
     /// Builds code that creates `v0`, then loops, reading `v1` and creating
     /// two values of its own on every iteration, and then reads `v0`.
     fn loop_past() -> Code<Two> {
-        let mut code = made_then_read(0, &[]);
+        let mut code = defines_then_reads(0, &[]);
         code.values = 4;
         code.blocks = Pool::default();
         append(&mut code, &[], Some(VReg::at(0)));
@@ -3793,7 +3809,7 @@ mod tests {
         let body = code.order.len();
         append(&mut code, &[VReg::at(1)], Some(VReg::at(2)));
         append(&mut code, &[VReg::at(2), VReg::at(1)], Some(VReg::at(3)));
-        let round = Terminator::Branch {
+        let loop_back = Terminator::Branch {
             condition: VReg::at(3),
             allowed: RegSet(u64::MAX),
             then_target: BlockId::at(1),
@@ -3801,7 +3817,7 @@ mod tests {
             else_target: BlockId::at(2),
             else_args: Range::EMPTY,
         };
-        close(&mut code, body, round);
+        close(&mut code, body, loop_back);
         let after = code.order.len();
         append(&mut code, &[VReg::at(0)], None);
         close(&mut code, after, Terminator::Halt);
@@ -3835,7 +3851,7 @@ mod tests {
     /// head, which creates `v2` from `v1`. Last comes a block that runs the
     /// loop again while `v2` is true.
     fn exit_laid_out_first() -> Code<Two> {
-        let mut code = made_then_read(0, &[]);
+        let mut code = defines_then_reads(0, &[]);
         code.values = 3;
         code.blocks = Pool::default();
         append(&mut code, &[], Some(VReg::at(1)));
@@ -3851,7 +3867,7 @@ mod tests {
         let head = code.order.len();
         append(&mut code, &[VReg::at(1)], Some(VReg::at(2)));
         close(&mut code, head, into(3));
-        let round = Terminator::Branch {
+        let loop_back = Terminator::Branch {
             condition: VReg::at(2),
             allowed: RegSet(u64::MAX),
             then_target: BlockId::at(2),
@@ -3860,7 +3876,7 @@ mod tests {
             else_args: Range::EMPTY,
         };
         let end = code.order.len();
-        close(&mut code, end, round);
+        close(&mut code, end, loop_back);
         code
     }
 
@@ -3895,7 +3911,7 @@ mod tests {
     /// taken arm, laid out after the join where the two arms meet. The join
     /// reads `v0`. With `looped`, the join leads back to the branch.
     fn rare_arm_first(looped: bool) -> Code<Two> {
-        let mut code = made_then_read(0, &[]);
+        let mut code = defines_then_reads(0, &[]);
         code.values = 2;
         code.blocks = Pool::default();
         let jump = |target| Terminator::Jump {
@@ -3974,7 +3990,7 @@ mod tests {
     ///
     /// `v0` is read again after the loop.
     fn back_from_two_arms() -> Code<Two> {
-        let mut code = made_then_read(0, &[]);
+        let mut code = defines_then_reads(0, &[]);
         code.values = 2;
         code.blocks = Pool::default();
         append(&mut code, &[], Some(VReg::at(0)));
@@ -4016,7 +4032,7 @@ mod tests {
         let distances = Distances::new(&code, &liveness);
         let head = liveness.blocks[1].entry;
         let next = distances.next(&liveness, BlockId::at(1), head, VReg::at(0));
-        assert!(next < distance::LEAVING, "{next}");
+        assert!(next < distance::LOOP_EXIT_COST, "{next}");
     }
 
     /// `v0` is evicted from register A by `v1`, which is created there.
@@ -4026,7 +4042,7 @@ mod tests {
     /// than to B and then on again.
     #[test]
     fn what_is_put_out_waits_nowhere_it_would_be_put_out_again() {
-        let mut code = made_then_read(1, &[]);
+        let mut code = defines_then_reads(1, &[]);
         code.values = 2;
         code.blocks = Pool::default();
         append(&mut code, &[], Some(VReg::at(1)));
@@ -4055,7 +4071,7 @@ mod tests {
     /// left free, and `v0` itself never moves.
     #[test]
     fn what_outlives_an_instruction_overwriting_it_stays_where_it_is() {
-        let mut code = made_then_read(1, &[]);
+        let mut code = defines_then_reads(1, &[]);
         code.values = 2;
         code.blocks = Pool::default();
         append(&mut code, &[VReg::at(0)], Some(VReg::at(1)));
