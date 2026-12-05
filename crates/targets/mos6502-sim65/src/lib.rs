@@ -134,7 +134,7 @@ impl Target for Mos6502Sim65 {
 
     fn limits(&self, program: &Program) -> Result<(), String> {
         startup_parameters(program, self.name())?;
-        limits(program, Machine::Sim65)
+        check_limits(program, Machine::Sim65)
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
@@ -161,7 +161,7 @@ fn budget() -> Budget {
 
 /// What the code generator holds a program to, whichever machine it writes
 /// for: its calling convention, its frames, and an image that fits.
-fn limits(program: &Program, machine: Machine) -> Result<(), String> {
+fn check_limits(program: &Program, machine: Machine) -> Result<(), String> {
     let target = machine.name();
     for function in program.functions() {
         let name = program.name(function.name);

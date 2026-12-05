@@ -25,11 +25,11 @@ pub(crate) fn reserves(program: &Program) -> Vec<Option<u16>> {
     let callees = callees(program);
     let cycles = cycles(&callees);
     let nothing = vec![0; callees.len()];
-    let mut walk = Walk::new(&callees, &cycles, &nothing, RETURN_ADDRESS);
+    let mut measure = ChainMeasure::new(&callees, &cycles, &nothing, RETURN_ADDRESS);
     (0..callees.len())
         .map(|at| {
             cycles[at].then(|| {
-                let pushed = walk.from(at).bytes;
+                let pushed = measure.deepest_from(at).bytes;
                 u16::try_from(pushed).unwrap_or(u16::MAX)
             })
         })
@@ -41,7 +41,7 @@ pub(crate) fn reserves(program: &Program) -> Vec<Option<u16>> {
 #[derive(Clone, Copy)]
 pub(crate) struct Chain {
     pub(crate) bytes: u32,
-    pub(crate) ends: FunctionId,
+    pub(crate) last_function: FunctionId,
 }
 
 /// How deep calls from the entry go in a program whose calls cannot go
@@ -59,13 +59,13 @@ pub(crate) struct Depth {
 pub(crate) fn depth(program: &Program, sizes: &[u32]) -> Option<Depth> {
     let callees = callees(program);
     let cycles = cycles(&callees);
-    if cycles.iter().any(|&round| round) {
+    if cycles.iter().any(|&in_cycle| in_cycle) {
         return None;
     }
     let entry = program.entry().index();
     let nothing = vec![0; callees.len()];
-    let pushed = Walk::new(&callees, &cycles, &nothing, RETURN_ADDRESS).from(entry);
-    let framed = Walk::new(&callees, &cycles, sizes, 0).from(entry);
+    let pushed = ChainMeasure::new(&callees, &cycles, &nothing, RETURN_ADDRESS).deepest_from(entry);
+    let framed = ChainMeasure::new(&callees, &cycles, sizes, 0).deepest_from(entry);
     Some(Depth { pushed, framed })
 }
 
@@ -105,8 +105,8 @@ fn cycles(callees: &[Vec<Option<usize>>]) -> Vec<bool> {
 /// Whether a function reaches itself through what it calls.
 fn reaches_itself(callees: &[Vec<Option<usize>>], start: usize) -> bool {
     let mut seen = vec![false; callees.len()];
-    let mut held: Vec<usize> = callees[start].iter().flatten().copied().collect();
-    while let Some(at) = held.pop() {
+    let mut pending: Vec<usize> = callees[start].iter().flatten().copied().collect();
+    while let Some(at) = pending.pop() {
         if at == start {
             return true;
         }
@@ -114,7 +114,7 @@ fn reaches_itself(callees: &[Vec<Option<usize>>], start: usize) -> bool {
             continue;
         }
         seen[at] = true;
-        held.extend(callees[at].iter().flatten());
+        pending.extend(callees[at].iter().flatten());
     }
     false
 }
@@ -122,7 +122,7 @@ fn reaches_itself(callees: &[Vec<Option<usize>>], start: usize) -> bool {
 /// Chains of calls, measured as `step` bytes for each call and `own` for
 /// each body. A chain ends where it reaches a function that checks, which
 /// is one in a cycle, or a routine the simulator answers.
-struct Walk<'a> {
+struct ChainMeasure<'a> {
     callees: &'a [Vec<Option<usize>>],
     cycles: &'a [bool],
     own: &'a [u32],
@@ -132,7 +132,7 @@ struct Walk<'a> {
     below: Vec<Option<Chain>>,
 }
 
-impl<'a> Walk<'a> {
+impl<'a> ChainMeasure<'a> {
     fn new(
         callees: &'a [Vec<Option<usize>>],
         cycles: &'a [bool],
@@ -152,42 +152,42 @@ impl<'a> Walk<'a> {
     /// any call adds, a step for the call and below one to a function that
     /// does not check, that one's deepest chain. Functions outside every
     /// cycle call round nothing, so this comes to an end.
-    fn from(&mut self, function: usize) -> Chain {
+    fn deepest_from(&mut self, function: usize) -> Chain {
         let mut most = Chain {
             bytes: 0,
-            ends: FunctionId::at(function),
+            last_function: FunctionId::at(function),
         };
         let callees = self.callees;
         for &callee in &callees[function] {
             let beneath = match callee {
-                Some(at) if !self.cycles[at] => self.unchecked(at),
+                Some(at) if !self.cycles[at] => self.deepest_unchecked(at),
                 _ => Chain {
                     bytes: 0,
-                    ends: FunctionId::at(function),
+                    last_function: FunctionId::at(function),
                 },
             };
             let reach = self.step.saturating_add(beneath.bytes);
             if reach > most.bytes {
                 most = Chain {
                     bytes: reach,
-                    ends: beneath.ends,
+                    last_function: beneath.last_function,
                 };
             }
         }
         let own = self.own[function];
         Chain {
             bytes: own.saturating_add(most.bytes),
-            ends: most.ends,
+            last_function: most.last_function,
         }
     }
 
     /// The deepest chain from a function that does not check, worked out the
     /// first time it is asked for.
-    fn unchecked(&mut self, function: usize) -> Chain {
+    fn deepest_unchecked(&mut self, function: usize) -> Chain {
         if let Some(known) = self.below[function] {
             return known;
         }
-        let found = self.from(function);
+        let found = self.deepest_from(function);
         self.below[function] = Some(found);
         found
     }

@@ -56,12 +56,12 @@ fn frame(pairs: usize) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
-        let held: Vec<_> = (1..pairs)
+        let values: Vec<_> = (1..pairs)
             .map(|_| b.binary(Binary::Add, zero, zero))
             .collect();
-        let total = held[1..]
-            .iter()
-            .fold(held[0], |total, &value| b.binary(Binary::Add, total, value));
+        let total = values[1..].iter().fold(values[0], |total, &value| {
+            b.binary(Binary::Add, total, value)
+        });
         b.ret(&[total]);
     });
     program

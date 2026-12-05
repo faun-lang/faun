@@ -63,8 +63,8 @@ fn values_crossing_an_edge_in_a_ring_each_land_where_they_were_sent() {
             .collect();
         let zero = b.constant(word, 0);
         let one = b.constant(word, 1);
-        let left = b.loop_(&start, &[word; 4], |b, held| {
-            let &[first, second, third, fourth, turns] = held else {
+        let left = b.loop_(&start, &[word; 4], |b, values| {
+            let &[first, second, third, fourth, turns] = values else {
                 unreachable!("five values go round")
             };
             let done = b.compare(Relation::Equal, turns, zero);
@@ -99,14 +99,14 @@ fn a_frame_of_many_pages_holds_every_value_it_is_given() {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
         let one = b.constant(Class::Word, 1);
-        let mut held = vec![b.binary(Binary::Add, one, one)];
+        let mut values = vec![b.binary(Binary::Add, one, one)];
         for _ in 2..700 {
-            let last = held[held.len() - 1];
-            held.push(b.binary(Binary::Add, last, one));
+            let last = values[values.len() - 1];
+            values.push(b.binary(Binary::Add, last, one));
         }
-        let total = held[1..]
-            .iter()
-            .fold(held[0], |total, &value| b.binary(Binary::Add, total, value));
+        let total = values[1..].iter().fold(values[0], |total, &value| {
+            b.binary(Binary::Add, total, value)
+        });
         b.ret(&[total]);
     });
     // 2 to 700 add up to 245,349, whose low byte is 101.
@@ -207,7 +207,7 @@ fn it_holds_what_a_program_holds() {
 fn only_a_program_that_calls_something_sets_the_stack() {
     // ldx #$FF, txs.
     const SETS_IT: &[u8] = &[0xA2, 0xFF, 0x9A];
-    let held = |program: &Program| {
+    let sets_stack = |program: &Program| {
         let image = TARGET
             .compile_machine_ir(program)
             .expect("scalar compilation");
@@ -215,16 +215,19 @@ fn only_a_program_that_calls_something_sets_the_stack() {
         image[code..].starts_with(SETS_IT)
     };
     assert!(
-        !held(&shared::read(shared::EXIT_ZERO).expect("a program")),
+        !sets_stack(&shared::read(shared::EXIT_ZERO).expect("a program")),
         "one that calls nothing"
     );
     assert!(
-        held(&faun_core::programs::calls_a_function()),
+        sets_stack(&faun_core::programs::calls_a_function()),
         "one that calls something"
     );
     // A hook is reached by `jsr` like anything else, so asking the simulator
     // for something counts as calling something.
-    assert!(held(&faun_core::programs::hello_world()), "one that writes");
+    assert!(
+        sets_stack(&faun_core::programs::hello_world()),
+        "one that writes"
+    );
 }
 
 /// Every value a function answers comes back as it left, each in its own
@@ -324,7 +327,7 @@ fn define_countdown(program: &mut Program, kept: u64) -> FunctionId {
         let n = params[0];
         let zero = b.constant(Class::Word, 0);
         let done = b.compare(Relation::Equal, n, zero);
-        let answer = b.if_(
+        let result = b.if_(
             done,
             &[Class::Word],
             |b| {
@@ -348,7 +351,7 @@ fn define_countdown(program: &mut Program, kept: u64) -> FunctionId {
                 b.yield_(&[total]);
             },
         );
-        b.ret(&answer);
+        b.ret(&result);
     });
     down
 }
@@ -396,8 +399,8 @@ fn frames_meeting_the_heap_say_the_stack_overflowed() {
             b.if_(full, &[], |b| b.break_(&[]), |b| b.continue_(&[]));
         });
         let hundred = b.constant(Class::Word, 100);
-        let answer = b.call(down, &[hundred]);
-        b.ret(&answer);
+        let result = b.call(down, &[hundred]);
+        b.ret(&result);
     });
     says_stack_overflow(&program);
 }
@@ -416,8 +419,8 @@ fn frames_reaching_the_image_say_the_stack_overflowed() {
         let one = b.load(Width::Byte, at, Offset::Bytes(0));
         let hundred = b.constant(Class::Word, 100);
         let depth = b.binary(Binary::Add, hundred, one);
-        let answer = b.call(down, &[depth]);
-        b.ret(&answer);
+        let result = b.call(down, &[depth]);
+        b.ret(&result);
     });
     says_stack_overflow(&program);
 }
@@ -459,19 +462,19 @@ fn chain(links: u64, kept: u64, filler: usize) -> Program {
         let filler = b.data(&vec![0; filler.max(1)]);
         let at = b.address_of(filler);
         let zero = b.load(Width::Byte, at, Offset::Bytes(0));
-        let answer = b.call(functions[0], &[zero]);
-        b.ret(&answer);
+        let result = b.call(functions[0], &[zero]);
+        b.ret(&result);
     });
     program
 }
 
 /// What `chain` answers: the last link's count, and each other link's
 /// products of its own.
-fn chain_answer(links: u64, kept: u64) -> u16 {
+fn chain_result(links: u64, kept: u64) -> u16 {
     let each: u64 = (1..=kept).sum();
     let products: u64 = (0..links - 1).map(|at| at * each).sum();
-    let answer = (links - 1 + products) % 0x1_0000;
-    u16::try_from(answer).expect("a word")
+    let result = (links - 1 + products) % 0x1_0000;
+    u16::try_from(result).expect("a word")
 }
 
 /// Where calls cannot go round, how deep they go is known before the program
@@ -495,8 +498,8 @@ fn calls_too_deep_for_the_stack_without_a_cycle_are_refused() {
 fn calls_as_deep_as_the_stack_holds_run() {
     let (status, stdout, stderr) = run_reporting(&chain(127, 0, 0));
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
-    let answer = chain_answer(127, 0);
-    assert_eq!(status, Some(i32::from(answer.to_le_bytes()[0])));
+    let result = chain_result(127, 0);
+    assert_eq!(status, Some(i32::from(result.to_le_bytes()[0])));
 }
 
 /// Frames that would reach down into the image, in a program whose calls
@@ -528,6 +531,6 @@ fn frames_too_deep_for_memory_without_a_cycle_are_refused() {
     );
     let (status, stdout, stderr) = run_reporting(&chain(LINKS, KEPT, room(2000)));
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
-    let answer = chain_answer(LINKS, KEPT);
-    assert_eq!(status, Some(i32::from(answer.to_le_bytes()[0])));
+    let result = chain_result(LINKS, KEPT);
+    assert_eq!(status, Some(i32::from(result.to_le_bytes()[0])));
 }
