@@ -14,10 +14,16 @@ use faun_core::ir::natural::Run;
 /// The loop `run` is.
 pub(crate) fn emit(asm: &mut Builder, run: Run) {
     match run {
-        Run::Add => pairs(asm, false),
-        Run::Sub => pairs(asm, true),
+        Run::Add => pairs(asm, Sign::Add),
+        Run::Sub => pairs(asm, Sign::Subtract),
         Run::Mul | Run::MulAdd | Run::MulSub => products(asm, run),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sign {
+    Add,
+    Subtract,
 }
 
 fn code(reg: Reg) -> u32 {
@@ -35,14 +41,20 @@ fn store_next(src: Reg, base: Reg) -> Inst {
 }
 
 /// `adcs` or `sbcs`.
-fn carried(subtract: bool, dst: Reg, left: Reg, right: Reg) -> Inst {
-    let base = if subtract { 0xFA00_0000 } else { 0xBA00_0000 };
+fn carried(sign: Sign, dst: Reg, left: Reg, right: Reg) -> Inst {
+    let base = match sign {
+        Sign::Subtract => 0xFA00_0000,
+        Sign::Add => 0xBA00_0000,
+    };
     Inst::Raw(base | (code(right) << 16) | (code(left) << 5) | code(dst))
 }
 
 /// `adds` or `subs`.
-fn flagged(subtract: bool, dst: Reg, left: Reg, right: Reg) -> Inst {
-    let base = if subtract { 0xEB00_0000 } else { 0xAB00_0000 };
+fn flagged(sign: Sign, dst: Reg, left: Reg, right: Reg) -> Inst {
+    let base = match sign {
+        Sign::Subtract => 0xEB00_0000,
+        Sign::Add => 0xAB00_0000,
+    };
     Inst::Raw(base | (code(right) << 16) | (code(left) << 5) | code(dst))
 }
 
@@ -60,7 +72,7 @@ fn count_down(asm: &mut Builder, reg: Reg, again: crate::machine::Label) {
 /// `out = a ± c` over `n` digits, `(x0, x1, x2, x3)`, answering what carries
 /// out, or the borrow. A subtraction's carry is set where nothing is
 /// borrowed, so it starts set.
-fn pairs(asm: &mut Builder, subtract: bool) {
+fn pairs(asm: &mut Builder, sign: Sign) {
     let (out, a, c, n) = (Reg::x(0), Reg::x(1), Reg::x(2), Reg::x(3));
     let (left, right) = (Reg::x(4), Reg::x(5));
     let (again, none, done) = (asm.label(), asm.label(), asm.label());
@@ -70,15 +82,18 @@ fn pairs(asm: &mut Builder, subtract: bool) {
         wide: true,
         target: none,
     });
-    asm.push(flagged(subtract, Reg::ZR, Reg::ZR, Reg::ZR));
+    asm.push(flagged(sign, Reg::ZR, Reg::ZR, Reg::ZR));
     asm.bind(again);
     asm.push(load_next(left, a));
     asm.push(load_next(right, c));
-    asm.push(carried(subtract, left, left, right));
+    asm.push(carried(sign, left, left, right));
     asm.push(store_next(left, out));
     count_down(asm, n, again);
     // cset x0, hs, or lo for a borrow.
-    asm.push(Inst::Raw(if subtract { 0x9A9F_27E0 } else { 0x9A9F_37E0 }));
+    asm.push(Inst::Raw(match sign {
+        Sign::Subtract => 0x9A9F_27E0,
+        Sign::Add => 0x9A9F_37E0,
+    }));
     asm.jump(done);
     asm.bind(none);
     asm.mov_imm(Reg::x(0), 0);
@@ -118,19 +133,19 @@ fn products(asm: &mut Builder, run: Run) {
         left: high,
         right: x,
     });
-    asm.push(flagged(false, low, low, carry));
+    asm.push(flagged(Sign::Add, low, low, carry));
     // adc carry, high, xzr
     asm.push(Inst::Raw(0x9A1F_0000 | (code(high) << 5) | code(carry)));
     let written = match run {
         Run::MulAdd => {
             asm.load(crate::machine::MemWidth::B64, old, out, 0);
-            asm.push(flagged(false, low, low, old));
+            asm.push(flagged(Sign::Add, low, low, old));
             asm.push(Inst::Raw(0x9A1F_0000 | (code(carry) << 5) | code(carry)));
             low
         }
         Run::MulSub => {
             asm.load(crate::machine::MemWidth::B64, old, out, 0);
-            asm.push(flagged(true, old, old, low));
+            asm.push(flagged(Sign::Subtract, old, old, low));
             // cinc carry, carry, lo: one more where it borrowed.
             asm.push(Inst::Raw(
                 0x9A80_2400 | (code(carry) << 16) | (code(carry) << 5) | code(carry),

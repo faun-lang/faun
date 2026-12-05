@@ -9,8 +9,8 @@
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point, Transition, place};
 use crate::machine::{
-    ADDRESS_SCRATCH, Address, Alu, Builder, COPY, Cond, FloatOp, Inst, Label, MemWidth, Reg,
-    ShiftKind, add_immediate, logical_immediate,
+    ADDRESS_SCRATCH, AddImmediate, Address, Alu, Builder, COPY, Cond, FloatOp, Inst, Label,
+    MemWidth, Reg, ShiftKind, add_immediate, logical_immediate,
 };
 use crate::select::{BlockId, Immediate, InstId, Opcode, Selected, Terminator, VReg};
 use barb::index::Range;
@@ -86,9 +86,25 @@ pub(super) fn lower(
     selected: &Selected,
     liveness: &Liveness,
     allocation: &Allocation,
-    (entry, favour): (FunctionId, Favour),
+    entry: FunctionId,
+    favour: Favour,
 ) -> Result<crate::machine::Allocated, String> {
     Lowering::new(selected, liveness, allocation).run(entry, favour)
+}
+
+/// Which side of an instruction a transition is emitted on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Before,
+    After,
+}
+
+/// Whether [`Lowering::keep_for_caller`] puts the registers in the frame or
+/// takes them back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeping {
+    Save,
+    Restore,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -151,6 +167,14 @@ impl Uses {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ExtractedBit {
+    length: usize,
+    value: VReg,
+    source: Reg,
+    bit: u8,
+}
+
 struct Lowering<'a> {
     selected: &'a Selected,
     liveness: &'a Liveness,
@@ -168,7 +192,7 @@ struct Lowering<'a> {
     /// The last instruction written, where it took one bit of a register
     /// out: how much code there was after it, the value it made, the
     /// register and the bit.
-    extracted_bit: Option<(usize, VReg, Reg, u8)>,
+    extracted_bit: Option<ExtractedBit>,
     saved: Vec<Vec<Reg>>,
     frames: Vec<Frame>,
     opened: Vec<bool>,
@@ -259,9 +283,9 @@ impl<'a> Lowering<'a> {
             self.emit_stores(layout.entry);
             for points in &layout.instructions {
                 self.emit_instruction_setup(points)?;
-                self.emit_late_transitions(points, true)?;
+                self.emit_late_transitions(points, Side::Before)?;
                 self.emit_instruction(points)?;
-                self.emit_late_transitions(points, false)?;
+                self.emit_late_transitions(points, Side::After)?;
                 self.emit_stores(points.late);
             }
             self.emit_transitions(layout.terminator)?;
@@ -621,14 +645,16 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
-    fn emit_late_transitions(&mut self, points: &InstPoints, before: bool) -> Result<(), String> {
+    fn emit_late_transitions(&mut self, points: &InstPoints, side: Side) -> Result<(), String> {
         let transitions = self.allocation.transitions_at(points.late);
         if transitions.is_empty() {
             return Ok(());
         }
         let copies: Vec<_> = transitions
             .iter()
-            .filter(|transition| is_transition_before_instruction(**transition) == before)
+            .filter(|transition| {
+                is_transition_before_instruction(**transition) == (side == Side::Before)
+            })
             .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
             .collect();
         let owner = self.owner_at(points.late);
@@ -773,11 +799,11 @@ impl<'a> Lowering<'a> {
         if bytes > 0 {
             self.asm.add_imm(Reg::SP, Reg::SP, -i64::from(bytes), true);
         }
-        self.keep_for_caller(owner, true);
+        self.keep_for_caller(owner, Keeping::Save);
     }
 
     fn close_frame(&mut self, owner: FunctionId) {
-        self.keep_for_caller(owner, false);
+        self.keep_for_caller(owner, Keeping::Restore);
         let bytes = self.frame_bytes(owner);
         if bytes > 0 {
             self.asm.add_imm(Reg::SP, Reg::SP, i64::from(bytes), true);
@@ -786,7 +812,7 @@ impl<'a> Lowering<'a> {
 
     /// Put what `owner` keeps for its caller in its frame, two at a time
     /// where they can be, or back.
-    fn keep_for_caller(&mut self, owner: FunctionId, entering: bool) {
+    fn keep_for_caller(&mut self, owner: FunctionId, keeping: Keeping) {
         let first = self.spill_slots(owner);
         let saved = self.saved.get(owner.index()).cloned().unwrap_or_default();
         let mut at = 0;
@@ -795,25 +821,23 @@ impl<'a> Lowering<'a> {
             if at + 1 < saved.len() && offset % 8 == 0 && (-512..504).contains(&offset) {
                 let offset = i32::try_from(offset).expect("small");
                 let (first, second) = (saved[at], saved[at + 1]);
-                self.asm.push(if entering {
-                    Inst::StorePair {
+                self.asm.push(match keeping {
+                    Keeping::Save => Inst::StorePair {
                         first,
                         second,
                         offset,
-                    }
-                } else {
-                    Inst::LoadPair {
+                    },
+                    Keeping::Restore => Inst::LoadPair {
                         first,
                         second,
                         offset,
-                    }
+                    },
                 });
                 at += 2;
             } else {
-                if entering {
-                    self.asm.store(MemWidth::B64, saved[at], Reg::SP, offset);
-                } else {
-                    self.asm.load(MemWidth::B64, saved[at], Reg::SP, offset);
+                match keeping {
+                    Keeping::Save => self.asm.store(MemWidth::B64, saved[at], Reg::SP, offset),
+                    Keeping::Restore => self.asm.load(MemWidth::B64, saved[at], Reg::SP, offset),
                 }
                 at += 1;
             }
@@ -1081,8 +1105,9 @@ impl<'a> Lowering<'a> {
                 match right(1)? {
                     Ok(source) => self.asm.alu(Alu::Subs, dst, reg(0)?, source, wide),
                     Err(number) => {
-                        let (imm, high) = add_immediate(number & crate::machine::mask(wide))
-                            .expect("a folded number fits");
+                        let AddImmediate { imm, high } =
+                            add_immediate(number & crate::machine::mask(wide))
+                                .expect("a folded number fits");
                         self.asm.push(Inst::AddImm {
                             dst,
                             left: reg(0)?,
@@ -1476,7 +1501,7 @@ impl<'a> Lowering<'a> {
         // A single bit taken out of a register, which a branch may test
         // where it is instead: see [`Lowering::emit_terminator`].
         self.extracted_bit = inst.result.zip(result_reg).and_then(|(value, dst)| {
-            let bit = match self.asm.last()? {
+            let (source, bit) = match self.asm.last()? {
                 Inst::LogicImm {
                     op: Alu::And,
                     dst: written,
@@ -1494,12 +1519,12 @@ impl<'a> Lowering<'a> {
                 } if written == dst && immr == imms => (src, u32::from(immr)),
                 _ => return None,
             };
-            Some((
-                self.asm.code.insts().len(),
+            Some(ExtractedBit {
+                length: self.asm.code.insts().len(),
                 value,
-                bit.0,
-                u8::try_from(bit.1).ok()?,
-            ))
+                source,
+                bit: u8::try_from(bit).ok()?,
+            })
         });
         Ok(())
     }
@@ -1521,13 +1546,13 @@ impl<'a> Lowering<'a> {
             Multiplier::Zero => self.asm.mov(dst, Reg::ZR),
             Multiplier::Power(0) => self.asm.mov(dst, src),
             Multiplier::Power(by) => self.asm.shift(ShiftKind::Lsl, dst, src, by, wide),
-            Multiplier::PowerPlusOne(by, then) => {
+            Multiplier::PowerPlusOne { by, then } => {
                 sum(&mut self.asm, Alu::Add, src, by);
                 if then > 0 {
                     self.asm.shift(ShiftKind::Lsl, dst, dst, then, wide);
                 }
             }
-            Multiplier::PowerLessOne(by, then) => {
+            Multiplier::PowerLessOne { by, then } => {
                 // x * (2^k - 1) is x less x shifted up, negated.
                 sum(&mut self.asm, Alu::Sub, src, by);
                 self.asm.alu(Alu::Sub, dst, Reg::ZR, dst, wide);
@@ -1968,65 +1993,87 @@ impl<'a> Lowering<'a> {
                         let at = self.asm.code.insts().len() - 1;
                         self.asm.code.remove(at);
                         let _ = value;
-                        BranchTest::Zero(left, wide, cond == Cond::Ne)
+                        BranchTest::Zero {
+                            reg: left,
+                            wide,
+                            nonzero: cond == Cond::Ne,
+                        }
                     }
                     (Some((_, cond)), _) => BranchTest::Flags(cond),
-                    (None, _) => BranchTest::Zero(register, true, true),
+                    (None, _) => BranchTest::Zero {
+                        reg: register,
+                        wide: true,
+                        nonzero: true,
+                    },
                 };
                 // Whether one bit of a register is nought, where the bit was
                 // just taken out for this alone, is `tbz` or `tbnz` on it.
                 let pending = match (pending, self.extracted_bit) {
-                    (BranchTest::Zero(reg, _, nonzero), Some((length, value, source, bit)))
-                        if length == self.asm.code.insts().len()
-                            && self.uses.operands[value.index()] == 1
-                            && matches!(
-                                self.asm.last(),
-                                Some(Inst::LogicImm { dst, .. } | Inst::Bitfield { dst, .. })
-                                    if dst == reg
-                            ) =>
+                    (
+                        BranchTest::Zero { reg, nonzero, .. },
+                        Some(ExtractedBit {
+                            length,
+                            value,
+                            source,
+                            bit,
+                        }),
+                    ) if length == self.asm.code.insts().len()
+                        && self.uses.operands[value.index()] == 1
+                        && matches!(
+                            self.asm.last(),
+                            Some(Inst::LogicImm { dst, .. } | Inst::Bitfield { dst, .. })
+                                if dst == reg
+                        ) =>
                     {
                         let at = self.asm.code.insts().len() - 1;
                         self.asm.code.remove(at);
-                        BranchTest::Bit(source, bit, nonzero)
+                        BranchTest::Bit {
+                            reg: source,
+                            bit,
+                            set: nonzero,
+                        }
                     }
                     (pending, _) => pending,
                 };
-                let jump = |cond_true: bool, target: Label| match pending {
-                    BranchTest::Bit(reg, bit, set) => Inst::TestBit {
-                        reg,
-                        bit,
-                        set: set == cond_true,
-                        target,
-                    },
-                    BranchTest::Zero(reg, wide, nonzero) => Inst::JumpZero {
-                        reg,
-                        nonzero: nonzero == cond_true,
-                        wide,
-                        target,
-                    },
-                    BranchTest::Flags(cond) => Inst::JumpIf {
-                        cond: if cond_true { cond } else { cond.invert() },
-                        target,
-                    },
+                let jump = |way: Way, target: Label| {
+                    let cond_true = way == Way::True;
+                    match pending {
+                        BranchTest::Bit { reg, bit, set } => Inst::TestBit {
+                            reg,
+                            bit,
+                            set: set == cond_true,
+                            target,
+                        },
+                        BranchTest::Zero { reg, wide, nonzero } => Inst::JumpZero {
+                            reg,
+                            nonzero: nonzero == cond_true,
+                            wide,
+                            target,
+                        },
+                        BranchTest::Flags(cond) => Inst::JumpIf {
+                            cond: if cond_true { cond } else { cond.invert() },
+                            target,
+                        },
+                    }
                 };
                 let edges_are_empty = self.edge_is_empty(layout.block, then_target)?
                     && self.edge_is_empty(layout.block, else_target)?;
                 let then_label = self.block_labels[then_target.index()];
                 let else_label = self.block_labels[else_target.index()];
                 if Some(then_target) == next && edges_are_empty {
-                    self.asm.push(jump(false, else_label));
+                    self.asm.push(jump(Way::False, else_label));
                 } else if Some(else_target) == next && edges_are_empty {
-                    self.asm.push(jump(true, then_label));
+                    self.asm.push(jump(Way::True, then_label));
                 } else if Some(then_target) == next {
                     let then_path = self.asm.label();
-                    self.asm.push(jump(true, then_path));
+                    self.asm.push(jump(Way::True, then_path));
                     self.emit_edge(layout.block, else_target)?;
                     self.asm.jump(else_label);
                     self.asm.bind(then_path);
                     self.emit_edge(layout.block, then_target)?;
                 } else {
                     let otherwise = self.asm.label();
-                    self.asm.push(jump(false, otherwise));
+                    self.asm.push(jump(Way::False, otherwise));
                     self.emit_edge(layout.block, then_target)?;
                     self.asm.jump(then_label);
                     self.asm.bind(otherwise);
@@ -2116,9 +2163,15 @@ enum Multiplier {
     Zero,
     Power(u8),
     /// `2^then * (2^by + 1)`.
-    PowerPlusOne(u8, u8),
+    PowerPlusOne {
+        by: u8,
+        then: u8,
+    },
     /// `2^then * (2^by - 1)`.
-    PowerLessOne(u8, u8),
+    PowerLessOne {
+        by: u8,
+        then: u8,
+    },
 }
 
 fn multiplier(number: u64) -> Option<Multiplier> {
@@ -2132,13 +2185,13 @@ fn multiplier(number: u64) -> Option<Multiplier> {
     }
     if (odd - 1).is_power_of_two() {
         let by = u8::try_from((odd - 1).trailing_zeros()).ok()?;
-        return Some(Multiplier::PowerPlusOne(by, then));
+        return Some(Multiplier::PowerPlusOne { by, then });
     }
     // Three instructions would be one more than writing the number and
     // multiplying by it.
     if then == 0 && odd.checked_add(1).is_some_and(u64::is_power_of_two) {
         let by = u8::try_from((odd + 1).trailing_zeros()).ok()?;
-        return Some(Multiplier::PowerLessOne(by, then));
+        return Some(Multiplier::PowerLessOne { by, then });
     }
     None
 }
@@ -2148,9 +2201,24 @@ fn multiplier(number: u64) -> Option<Multiplier> {
 #[derive(Clone, Copy)]
 enum BranchTest {
     Flags(Cond),
-    Zero(Reg, bool, bool),
+    Zero {
+        reg: Reg,
+        wide: bool,
+        nonzero: bool,
+    },
     /// One bit of a register, where `set` is what takes the true way.
-    Bit(Reg, u8, bool),
+    Bit {
+        reg: Reg,
+        bit: u8,
+        set: bool,
+    },
+}
+
+/// Which way of a branch a jump takes: where its test holds, or where not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    True,
+    False,
 }
 
 const fn successors(terminator: Terminator) -> [Option<BlockId>; 2] {
