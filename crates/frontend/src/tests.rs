@@ -101,7 +101,7 @@ fn an_update_names_a_field_of_a_field_by_its_path() {
 #[test]
 fn a_block_stands_wherever_an_expression_does() {
     let (tree, written) = body("f(x) -> [1].map(|y| (\n  z = y\n  z + x\n))\n");
-    let ExprKind::Method(_, _, arguments) = tree[written].kind else {
+    let ExprKind::Method { arguments, .. } = tree[written].kind else {
         panic!("a method call, found {:?}", tree[written].kind);
     };
     assert!(matches!(
@@ -141,7 +141,10 @@ fn a_line_goes_on_after_an_arrow_or_an_operator_and_into_a_chain() {
     let (tree, written) = body("f(x) ->\n  x\n    .g()\n    + 1 *\n    2\n");
     assert!(matches!(
         tree[written].kind,
-        ExprKind::Binary(BinaryOp::Add, ..)
+        ExprKind::Binary {
+            op: BinaryOp::Add,
+            ..
+        }
     ));
     let module = parse(
         "sum : List(a) -> a where\n  a.zero : a,\n  a.add : (a, a) -> a\nsum(values) -> values\n",
@@ -181,7 +184,7 @@ fn elements_are_parted_by_commas_however_they_are_spaced() {
     assert!(matches!(
         tree[written].kind,
         ExprKind::List(elements, None) if elements.len() == 3
-            && tree[elements].iter().all(|&element| matches!(tree[element].kind, ExprKind::Binary(..)))
+            && tree[elements].iter().all(|&element| matches!(tree[element].kind, ExprKind::Binary { .. }))
     ));
     // A prefix touches what it takes, so `a -b` would be two values.
     for (source, said) in [
@@ -329,7 +332,7 @@ fn a_pattern_is_the_expression_that_builds_what_it_matches() {
         Statement::Binding { pattern, .. } if matches!(tree[pattern], Pattern::Constructor { .. })
     ));
     assert!(
-        matches!(written[1], Statement::Value(answer) if matches!(tree[answer].kind, ExprKind::Method(..)))
+        matches!(written[1], Statement::Value(answer) if matches!(tree[answer].kind, ExprKind::Method { .. }))
     );
 }
 
@@ -543,7 +546,10 @@ fn a_guard_stands_between_a_clause_s_patterns_and_its_arrow() {
     };
     assert!(matches!(
         guarded.guard.map(|guard| tree[guard].kind),
-        Some(ExprKind::Binary(BinaryOp::Or, ..))
+        Some(ExprKind::Binary {
+            op: BinaryOp::Or,
+            ..
+        })
     ));
     assert_eq!(lines(&tree, guarded.body).len(), 2);
     assert!(fallback.guard.is_none());
@@ -769,17 +775,23 @@ fn and_binds_before_or_and_each_chains() {
     ] {
         let (tree, mut read) = clauses(source);
         let clause = read.remove(0);
-        let ExprKind::Binary(op, left, right) = tree[clause.body].kind else {
+        let ExprKind::Binary { op, left, right } = tree[clause.body].kind else {
             panic!("{source}: {:?}", tree[clause.body]);
         };
         assert_eq!(op, outer, "{source}");
         match inner_left {
             Some(inner) => assert!(
-                matches!(tree[left].kind, ExprKind::Binary(op, ..) if op == inner),
+                matches!(tree[left].kind, ExprKind::Binary { op, .. } if op == inner),
                 "{source}: left first"
             ),
             None => assert!(
-                matches!(tree[right].kind, ExprKind::Binary(BinaryOp::And, ..)),
+                matches!(
+                    tree[right].kind,
+                    ExprKind::Binary {
+                        op: BinaryOp::And,
+                        ..
+                    }
+                ),
                 "{source}: `&` first"
             ),
         }
@@ -806,16 +818,27 @@ fn and_or_and_xor_join_comparisons() {
         parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     let (tree, read) = clauses("f(x, y) -> x == 3 ^ y + 1 > 5");
-    let ExprKind::Binary(BinaryOp::Xor, left, right) = tree[read[0].body].kind else {
+    let ExprKind::Binary {
+        op: BinaryOp::Xor,
+        left,
+        right,
+    } = tree[read[0].body].kind
+    else {
         panic!("{:?}", tree[read[0].body]);
     };
     assert!(matches!(
         tree[left].kind,
-        ExprKind::Binary(BinaryOp::Equal, ..)
+        ExprKind::Binary {
+            op: BinaryOp::Equal,
+            ..
+        }
     ));
     assert!(matches!(
         tree[right].kind,
-        ExprKind::Binary(BinaryOp::Greater, ..)
+        ExprKind::Binary {
+            op: BinaryOp::Greater,
+            ..
+        }
     ));
 }
 
@@ -913,33 +936,45 @@ fn a_shift_is_refused_as_written() {
     assert_eq!((error.line, error.column), (2, 3), "{error}");
 }
 
+const SHIFTS_BESIDE_COMPARISONS: [&str; 13] = [
+    "f(x, y) -> x << 3 == y",
+    "f(x, y) -> y == x << 3",
+    "f(x, y) -> x >> 1 < y << 1",
+    "f(x, y) -> x == 1 & y >> 3 == 2",
+    "f(x, y) -> y >> 3 == 2 & x == 1",
+    "f(x, y) -> x & y << 2 == y",
+    "f(x, y) -> x == y << 2 | y",
+    "f(x, y) -> x << 2 is 8",
+    "f(x, y) -> (x >> 5) & 7",
+    "f(x, y) -> (x << 8) | y",
+    "f(x, y) -> ((x << 8) | y) >> 4 == (x + 1) << 2",
+    "f(x, y) -> x.shift_left(3) == x << 3",
+    "f(x, y) -> x\n  << 3\n  == y",
+];
+
 /// A shift binds tighter than a comparison and looser than a call or a
 /// prefix, so a comparison of shifts, and shifts joined by comparisons,
 /// need no parentheses, and parenthesized shifts mix with anything.
 #[test]
 fn a_shift_binds_tighter_than_a_comparison() {
-    for source in [
-        "f(x, y) -> x << 3 == y",
-        "f(x, y) -> y == x << 3",
-        "f(x, y) -> x >> 1 < y << 1",
-        "f(x, y) -> x == 1 & y >> 3 == 2",
-        "f(x, y) -> y >> 3 == 2 & x == 1",
-        "f(x, y) -> x & y << 2 == y",
-        "f(x, y) -> x == y << 2 | y",
-        "f(x, y) -> x << 2 is 8",
-        "f(x, y) -> (x >> 5) & 7",
-        "f(x, y) -> (x << 8) | y",
-        "f(x, y) -> ((x << 8) | y) >> 4 == (x + 1) << 2",
-        "f(x, y) -> x.shift_left(3) == x << 3",
-        "f(x, y) -> x\n  << 3\n  == y",
-    ] {
+    for source in SHIFTS_BESIDE_COMPARISONS {
         parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     let (tree, read) = clauses("f(x, y) -> -x.low() << 3 == y >> 1");
-    let ExprKind::Binary(BinaryOp::Equal, left, right) = tree[read[0].body].kind else {
+    let ExprKind::Binary {
+        op: BinaryOp::Equal,
+        left,
+        right,
+    } = tree[read[0].body].kind
+    else {
         panic!("{:?}", tree[read[0].body]);
     };
-    let ExprKind::Binary(BinaryOp::ShiftLeft, shifted, _) = tree[left].kind else {
+    let ExprKind::Binary {
+        op: BinaryOp::ShiftLeft,
+        left: shifted,
+        ..
+    } = tree[left].kind
+    else {
         panic!("{:?}", tree[left]);
     };
     assert!(
@@ -949,7 +984,10 @@ fn a_shift_binds_tighter_than_a_comparison() {
     );
     assert!(matches!(
         tree[right].kind,
-        ExprKind::Binary(BinaryOp::ShiftRight, ..)
+        ExprKind::Binary {
+            op: BinaryOp::ShiftRight,
+            ..
+        }
     ));
 }
 

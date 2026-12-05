@@ -45,7 +45,7 @@ fn parentheses_and_sections_are_nodes_of_their_own() {
     let tree = &module.tree;
     assert!(matches!(tree[body].kind, ExprKind::Paren(_)));
     assert_eq!(tree[body].span.text(source), "((xs.map(.trim().len())))");
-    let ExprKind::Method(_, _, arguments) = tree[tree.bare(body)].kind else {
+    let ExprKind::Method { arguments, .. } = tree[tree.bare(body)].kind else {
         panic!("a method call");
     };
     let section = tree.get(arguments, 0);
