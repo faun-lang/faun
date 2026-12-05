@@ -86,9 +86,9 @@ struct Symbols {
 }
 
 impl Symbols {
-    fn new(code: &Code, program: &Program, wanted: SymbolTable) -> Self {
+    fn new(code: &Code, program: &Program, requested: SymbolTable) -> Self {
         let mut table = Self::default();
-        if wanted == SymbolTable::Omitted {
+        if requested == SymbolTable::Omitted {
             return table;
         }
         table.names.push(0);
