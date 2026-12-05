@@ -1,8 +1,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-/// The allocator the compiler runs with, so what is timed is what a compile
-/// spends.
+/// The compiler uses this allocator, so the timings match a real compile.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -25,8 +24,8 @@ fn main() {
     benchmark("clauses", &clauses, LINES);
     benchmark("mixed", &mixed, LINES);
     benchmark("ctors", &constructors, LINES);
-    // A table written out as data: the bundled time zone database, a module
-    // of records and lists, as a large generated source is.
+    // The time zone database is a module of records and lists, like a large
+    // generated source.
     let tzdb = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../frontend/examples/libraries/datetime/src/tzdb.fn"
@@ -39,7 +38,6 @@ fn main() {
     benchmark("tzdb", &tzdb, items);
 }
 
-/// Time lexing and parsing `source`, which holds `items` items.
 fn benchmark(name: &str, source: &str, items: usize) {
     let tokens = faun_syntax::lex::lex(black_box(source)).expect("benchmark source lexes");
     black_box(tokens);

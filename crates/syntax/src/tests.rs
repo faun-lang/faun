@@ -1,11 +1,10 @@
-//! The tree is what is written.
+//! Tests that the tree keeps the source as written.
 
 use super::ast::{ExprId, ExprKind, Item, MethodItem, Module, Pattern, Statement};
 use super::lex;
 use super::visit::{self, Visit};
 use super::{parse, parse_lenient};
 
-/// The one clause of `source` and its module.
 fn clause_body(source: &str) -> (Module, ExprId) {
     let module = parse(source).unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
     let Some(Item::Clause(clause)) = module.items.first() else {
@@ -34,7 +33,7 @@ fn a_block_keeps_its_lines_as_written_leaving_lines_among_them() {
             Statement::Binding { .. },
         ]
     ));
-    // The block is written from its `(` to its `)`.
+    // The block's span runs from its `(` to its `)`.
     assert_eq!(tree[body].span.text(source), &source[8..source.len() - 1]);
 }
 
@@ -91,7 +90,7 @@ fn a_lenient_parse_answers_the_lines_that_read_and_an_error_item_for_each_that_d
     };
     assert_eq!(span.text(source), "g(x) -> @");
     assert!(parse(source).is_err());
-    // A method line too: the type is kept, and the line is an error there.
+    // A failed method line is an error inside the type, which is kept.
     let source = "Box : [Box(Nat)].(\n  get(Box(n)) -> @\n  put(Box(n)) -> n\n)\n";
     let (module, errors) = parse_lenient(source);
     assert_eq!(errors.len(), 1, "{errors:?}");
@@ -120,7 +119,6 @@ fn comments_are_found_between_the_tokens() {
 
 #[test]
 fn a_visit_walks_what_the_items_hold_in_the_order_written() {
-    /// Every name in an expression, and every name a pattern binds.
     struct Names<'s>(&'s str, Vec<&'s str>);
     impl Visit for Names<'_> {
         fn expr(&mut self, tree: &super::ast::Tree, expr: ExprId) {
