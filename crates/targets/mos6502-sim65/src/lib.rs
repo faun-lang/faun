@@ -1,29 +1,13 @@
-//! The MOS 6502: under cc65's sim65, and in a Nintendo Entertainment System.
+//! The MOS 6502, under cc65's sim65 and in a Nintendo Entertainment System.
 //!
-//! One code generator writes for both, and `machine` says where they
-//! differ; what follows is sim65's, and `nes` says what a cartridge has
-//! instead.
+//! One code generator writes for both. The `machine` module holds where they
+//! differ, and `nes` holds what a cartridge has in place of sim65's hooks.
 //!
-//! A word is sixteen bits, the width of an address, and the registers are
-//! eight, so every word operation is two byte operations with a carry.
-//! Values live in a frame on a software stack, reached through a zero-page
-//! pointer, and a second one 256 bytes on for a frame past what an index
-//! register reaches; the hardware stack carries only return addresses,
-//! which bounds recursion at 128 deep until those move too. A function in
-//! a call cycle checks the stack pointer on the way in, and a call that
-//! would go deeper says `stack overflow` on standard error and exits with
-//! status 3. Where calls cannot go round, how deep they go is known before
-//! the program runs, and one whose calls would go deeper, or whose frames
-//! would reach the image, is refused rather than built.
-//!
-//! The image is a twelve-byte header, the data, the globals and the code,
-//! loaded at `$0200`. The platform is the simulator's hooks. Memory past the
-//! image is the heap's and the frames': `grow` bumps the heap up from the
-//! image's end, refusing to pass where the frames have reached, and a
-//! function making a frame leaves where it would reach down into the heap:
-//! saying `stack overflow` with status 3 in a program whose calls can go
-//! round, and otherwise with status 2, as a heap with no more room does.
-//! Neither has a size of its own; each has what the other leaves.
+//! A word is sixteen bits and the registers are eight, so every word
+//! operation is two byte operations with a carry. Frames live on a software
+//! stack, and the hardware stack holds only return addresses, so recursion
+//! is bounded at 128 deep. A program without recursion is refused if its
+//! calls or frames would not fit, and a recursive one checks its stack.
 
 #[cfg(test)]
 mod abi_tests;
@@ -45,52 +29,39 @@ use faun_core::targets::{Target, startup_parameters, write_image};
 use machine::Machine;
 pub use nes::Mos6502Nes;
 
-/// Where sim65 loads the image, and the zero-page pairs below it.
+/// sim65 loads the image here.
 const LOAD: u16 = 0x0200;
 
-/// The C stack the simulator's hooks take their arguments on. Its address
-/// goes in the header, and nothing else uses it.
+/// sim65's hooks take their arguments on this C stack, and nothing else
+/// uses it.
 const CSP: u8 = 0x02;
 const CSTACK_TOP: u16 = 0xFE00;
 
-/// The frame pointer, which walks down the stack of frames from where the
-/// machine says its top is: under sim65, a page below the C stack's.
 const FP: u8 = 0x04;
 
-/// Scratch pairs: every two-operand form works through these.
 const T0: u8 = 0x06;
 const T1: u8 = 0x08;
-/// The pair an indirect load or store reaches its address through.
 const PTR: u8 = 0x0A;
-/// Where a function leaves its results, and where a caller puts arguments.
+/// Results overlap the arguments, which are dead once a function returns.
 ///
-/// The results are in the pairs from `R0` on, which run into the arguments:
-/// those were read on the way in and are nothing's by the way out. A list
-/// is two words, and a function answering one in two pairs answers it
-/// without a cell on the heap to carry them, made for every call and given
-/// back after it.
+/// Returning a list's two words in pairs saves a heap cell on every call.
 const R0: u8 = 0x0C;
 const RESULT_COUNT: u8 = 4;
 const ARGS: u8 = 0x0E;
 const ARG_COUNT: u8 = 4;
-/// The bump allocator's cursor, set at reset to the end of the image.
 const HEAP: u8 = 0x16;
-/// Zero-page pairs a function may keep its most used values in, rather than
-/// reaching them through `FP`. Each costs the function saving and restoring
-/// it around calls, so the count is modest.
+/// Each home costs a save and a restore around calls, so the count is
+/// modest.
 const HOMES: u8 = 0x18;
 const HOME_COUNT: u8 = 16;
 
-/// Where the count of arguments is kept, read once at reset.
 const ARGC: u8 = HOMES + 2 * HOME_COUNT;
 
-/// Where a frame goes on past the 256 bytes `FP` reaches with `Y`: `FP`
-/// plus 256, set by a function whose frame is that large on the way in and
-/// again after each call, since a callee sets its own. A frame larger still
-/// has a pair for each page more, in the pairs after this one.
+/// A function whose frame passes 256 bytes sets this to `FP` plus 256 on
+/// entry and after each call, since a callee sets its own.
 const FQ: u8 = ARGC + 2;
 
-/// The simulator's hooks: a `jmp` or `jsr` to one is answered by the host.
+/// The simulator handles a `jmp` or `jsr` to one of these addresses.
 const HOOK_OPEN: u16 = 0xFFF4;
 const HOOK_CLOSE: u16 = 0xFFF5;
 const HOOK_READ: u16 = 0xFFF6;
@@ -98,12 +69,9 @@ const HOOK_WRITE: u16 = 0xFFF7;
 const HOOK_ARGS: u16 = 0xFFF8;
 const HOOK_EXIT: u16 = 0xFFF9;
 
-/// How far past the data's start the globals start: past the data, on an
-/// even address, where an object in them has one, as a natural's must.
 pub(crate) fn globals_offset(program: &Program) -> usize {
     let data = program.data().len();
-    // Only globals that may hold a natural's object are placed anywhere in
-    // particular.
+    // A natural's object must be on an even address.
     if program.globals().is_empty() || !program.has_runtime_naturals() {
         data
     } else {
@@ -111,11 +79,10 @@ pub(crate) fn globals_offset(program: &Program) -> usize {
     }
 }
 
-/// How wide this machine's own word is, which is the widest value it holds
-/// and what any class but a fixed one means here.
+/// The machine holds no value wider than this, and every class except a
+/// fixed one is this wide.
 pub(crate) const WORD_BITS: u16 = 16;
 
-/// This target, for whoever is choosing between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mos6502Sim65;
 
@@ -143,14 +110,11 @@ impl Target for Mos6502Sim65 {
         image::image(&code, program)
     }
 
-    /// An image named `output.bin`, for `sim65` to run.
     fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
         write_image(output, ".bin", image, false)
     }
 }
 
-/// What the code generator carries across each boundary, whichever machine
-/// it writes for.
 fn budget() -> Budget {
     Budget::new(
         usize::from(ARG_COUNT),
@@ -159,8 +123,6 @@ fn budget() -> Budget {
     )
 }
 
-/// What the code generator holds a program to, whichever machine it writes
-/// for: its calling convention, its frames, and an image that fits.
 fn check_limits(program: &Program, machine: Machine) -> Result<(), String> {
     let target = machine.name();
     for function in program.functions() {
@@ -179,21 +141,17 @@ fn check_limits(program: &Program, machine: Machine) -> Result<(), String> {
         }
     }
     lower::check_frames(program, machine)?;
-    // Only laying the code out says how large it is.
+    // Only laying the code out tells how large it is.
     lower::lower(program, machine).map(|_| ())
 }
 
-/// Values a region edge carries, each to a place of its own: far more
-/// than a loop or a branch is written with, and few enough that an edge
-/// alone cannot fill a frame. Past it the rest are packed into a cell, as
-/// what a call cannot carry is, which costs an allocation each time round.
+/// This is far more than a loop or a branch carries, yet too few for one
+/// edge to fill a frame; values past it go in a cell, which costs an
+/// allocation on every iteration.
 const TRANSFER_COUNT: usize = 32;
 
 struct Code {
     bytes: Vec<u8>,
-    /// Where the code begins, which is after the data, and so where the
-    /// machine has to be started.
     reset: u16,
-    /// Whether anything in it pushes onto the hardware stack.
     pushes: bool,
 }

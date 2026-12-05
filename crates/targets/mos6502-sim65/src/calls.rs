@@ -1,26 +1,22 @@
-//! How deep calls can go on the hardware stack.
+//! Call depth on the hardware stack.
 //!
-//! The hardware stack is one page, and every `jsr` pushes two bytes onto it,
-//! so it holds 128 return addresses. A function that can reach itself through
-//! calls can go deeper than that, and is the one place a check is needed:
-//! anything else calls only so deep. Each function in a call cycle checks
-//! the stack pointer on the way in, leaving room for whatever its body
-//! pushes before it reaches the next function that checks. In a program
-//! whose calls cannot go round, how deep they go, and how much of the frames'
-//! stack they take, is known before it runs, and one that would not fit is
-//! refused rather than built.
+//! The hardware stack is one page, and every `jsr` pushes two bytes, so it
+//! has room for 128 return addresses. Only a function that can reach itself
+//! through calls can go deeper than a fixed depth, so only those need a
+//! check. Each function in a call cycle checks the stack pointer on entry,
+//! leaving room for what its body pushes before the next function that
+//! checks. In a program without call cycles, the call depth and the frame
+//! bytes are known before it runs, and a program that would not fit is
+//! rejected rather than built.
 
 use faun_core::ir::{FunctionId, Op, Program};
 
-/// What a `jsr` pushes: its return address.
 pub(crate) const RETURN_ADDRESS: u32 = 2;
 
-/// The bytes of hardware stack there are: one page.
 pub(crate) const STACK: u32 = 256;
 
-/// For each function in a call cycle, the bytes of hardware stack its body
-/// may push before anything it calls checks again; nothing for the rest.
-/// A program whose calls cannot go round has nothing for every function.
+/// Each function in a call cycle gets the bytes its body may push before a
+/// function it calls checks again. Every other function gets `None`.
 pub(crate) fn reserves(program: &Program) -> Vec<Option<u16>> {
     let callees = callees(program);
     let cycles = cycles(&callees);
@@ -36,26 +32,22 @@ pub(crate) fn reserves(program: &Program) -> Vec<Option<u16>> {
         .collect()
 }
 
-/// The deepest a chain of calls goes, by some measure: how many bytes it
-/// takes, and the last function on it with a body.
 #[derive(Clone, Copy)]
 pub(crate) struct Chain {
     pub(crate) bytes: u32,
+    /// The last function on the chain that has a body.
     pub(crate) last_function: FunctionId,
 }
 
-/// How deep calls from the entry go in a program whose calls cannot go
-/// round.
 pub(crate) struct Depth {
-    /// The return addresses its body pushes at once, the entry's own aside.
+    /// Excludes the entry's own return address.
     pub(crate) pushed: Chain,
-    /// The bytes of frames held at once, the entry's own among them, where
-    /// `sizes` says how large each function's is.
+    /// Includes the entry's own frame.
     pub(crate) framed: Chain,
 }
 
-/// How deep calls from the entry go, where they cannot go round; nothing
-/// where they can, since then a function in a cycle checks as it runs.
+/// Returns `None` if the program has a call cycle, since then a function in
+/// the cycle checks the stack as it runs.
 pub(crate) fn depth(program: &Program, sizes: &[u32]) -> Option<Depth> {
     let callees = callees(program);
     let cycles = cycles(&callees);
@@ -69,8 +61,8 @@ pub(crate) fn depth(program: &Program, sizes: &[u32]) -> Option<Depth> {
     Some(Depth { pushed, framed })
 }
 
-/// What each function calls: another body, by index, or `None` for a routine
-/// the simulator answers, which a `jsr` to one of its hooks reaches.
+/// `None` is a routine the simulator provides, which a `jsr` to one of its
+/// hooks reaches.
 fn callees(program: &Program) -> Vec<Vec<Option<usize>>> {
     program
         .functions()
@@ -95,14 +87,12 @@ fn callee(program: &Program, function: FunctionId) -> Option<usize> {
     defined.then_some(function.index())
 }
 
-/// Which functions are in a call cycle.
 fn cycles(callees: &[Vec<Option<usize>>]) -> Vec<bool> {
     (0..callees.len())
         .map(|at| reaches_itself(callees, at))
         .collect()
 }
 
-/// Whether a function reaches itself through what it calls.
 fn reaches_itself(callees: &[Vec<Option<usize>>], start: usize) -> bool {
     let mut seen = vec![false; callees.len()];
     let mut pending: Vec<usize> = callees[start].iter().flatten().copied().collect();
@@ -119,16 +109,13 @@ fn reaches_itself(callees: &[Vec<Option<usize>>], start: usize) -> bool {
     false
 }
 
-/// Chains of calls, measured as `step` bytes for each call and `own` for
-/// each body. A chain ends where it reaches a function that checks, which
-/// is one in a cycle, or a routine the simulator answers.
+/// A chain ends at a function that checks, which is one in a cycle, or at a
+/// routine the simulator provides.
 struct ChainMeasure<'a> {
     callees: &'a [Vec<Option<usize>>],
     cycles: &'a [bool],
     own: &'a [u32],
     step: u32,
-    /// The deepest chain from each function that does not check, worked
-    /// out the first time it is asked for.
     below: Vec<Option<Chain>>,
 }
 
@@ -148,10 +135,8 @@ impl<'a> ChainMeasure<'a> {
         }
     }
 
-    /// The deepest chain from a function's body: its own bytes, and the most
-    /// any call adds, a step for the call and below one to a function that
-    /// does not check, that one's deepest chain. Functions outside every
-    /// cycle call round nothing, so this comes to an end.
+    /// The recursion ends because no function outside every cycle can call
+    /// itself.
     fn deepest_from(&mut self, function: usize) -> Chain {
         let mut most = Chain {
             bytes: 0,
@@ -181,8 +166,6 @@ impl<'a> ChainMeasure<'a> {
         }
     }
 
-    /// The deepest chain from a function that does not check, worked out the
-    /// first time it is asked for.
     fn deepest_unchecked(&mut self, function: usize) -> Chain {
         if let Some(known) = self.below[function] {
             return known;

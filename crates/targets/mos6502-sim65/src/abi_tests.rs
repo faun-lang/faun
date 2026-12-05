@@ -15,8 +15,6 @@ fn rejects_valid_ir_outside_the_function_calling_convention() {
     }
 }
 
-/// A function answers as many values as it has pairs to leave them in,
-/// two addresses among them, with no cell made to carry them.
 #[test]
 fn a_function_answers_as_many_values_as_it_has_pairs_for() {
     for returns in 1..=4 {
@@ -31,8 +29,7 @@ fn a_function_answers_as_many_values_as_it_has_pairs_for() {
     Mos6502Sim65.emit(&program);
 }
 
-/// A region's edge carries as many values as a program hands it, each to a
-/// place of its own: only a call is held to what the convention passes.
+/// Only a call is limited to what the calling convention passes.
 #[test]
 fn a_region_edge_carries_more_values_than_a_call_passes() {
     let program = abi::function(4, 1);
@@ -49,9 +46,8 @@ fn a_region_edge_carries_more_values_than_a_call_passes() {
     }
 }
 
-/// A function holding `pairs` places at once: that many values worked out,
-/// then added up, so each is wanted until its turn comes, and the first sum
-/// is wanted beside all of them.
+/// Each value is live until it is added, and the first sum is live beside
+/// all of them, so `pairs` places are live at once.
 fn frame(pairs: usize) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
@@ -69,10 +65,9 @@ fn frame(pairs: usize) -> Program {
 
 #[test]
 fn checks_actual_spill_plan_before_emission() {
-    // Sixteen home pairs are not part of the software frame, a slot is
-    // held by one value at a time, and sixteen pages hold 2048 of them:
-    // 600 take five pages, which is as many as fit beside the code that
-    // fills them.
+    // Sixteen home pairs are outside the software frame, and a slot contains
+    // one value at a time. Sixteen pages contain 2048 slots; 600 slots take
+    // five pages, as many as fit beside the code that fills them.
     let fitting = frame(16 + 600);
     validate(&fitting).unwrap();
     Mos6502Sim65.accepts(&fitting).unwrap();

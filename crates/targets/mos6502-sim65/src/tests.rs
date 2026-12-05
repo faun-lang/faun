@@ -1,4 +1,5 @@
-//! Target-specific limits; conformance cases and size baselines are shared.
+//! Tests of this target's own limits; conformance cases and size baselines
+//! are shared.
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -26,8 +27,7 @@ fn code(program: &Program) -> Vec<u8> {
 
 #[test]
 fn byte_arithmetic_uses_the_6502_carry_and_early_exit_loop() {
-    // White Flame's fifteen-byte loop: initialize A, enter at the multiplier
-    // shift, and leave as soon as its remaining bits are zero.
+    // White Flame's fifteen-byte multiply loop.
     const BYTE_MULTIPLY: &[u8] = &[
         0xA9, 0x00, 0xF0, 0x05, 0x18, 0x65, T0, 0x06, T0, 0x46, T1, 0xB0, 0xF7, 0xD0, 0xF8,
     ];
@@ -48,10 +48,6 @@ fn byte_arithmetic_uses_the_6502_carry_and_early_exit_loop() {
     );
 }
 
-/// Four values a loop turns round in a ring each time it goes round, a
-/// fifth counted down beside them, and two pairs changing places as it
-/// leaves: every one lands where it was sent, though each move of a ring
-/// writes what another has yet to read.
 #[test]
 fn values_crossing_an_edge_in_a_ring_each_land_where_they_were_sent() {
     let (mut program, main) = Program::new("main");
@@ -78,8 +74,8 @@ fn values_crossing_an_edge_in_a_ring_each_land_where_they_were_sent() {
                 },
             );
         });
-        // Six turns of a ring of four leave 3, 4, 1, 2, which leave as 4,
-        // 3, 2, 1: weighed 1, 2, 4 and 8, that is 26.
+        // Six rotations of four give 3, 4, 1, 2, and the break swaps them to
+        // 4, 3, 2, 1; weighted 1, 2, 4 and 8, they sum to 26.
         let mut status = left[3];
         for &next in left[..3].iter().rev() {
             status = b.binary(Binary::Add, status, status);
@@ -95,9 +91,6 @@ fn values_crossing_an_edge_in_a_ring_each_land_where_they_were_sent() {
     assert_eq!(status, Some(26), "{said}");
 }
 
-/// Seven hundred numbers held at once, each one more than the last, and
-/// then added up: far more than the two pages `FP` and `FQ` reach, so most
-/// are read back through the pointer to a page further on.
 #[test]
 fn a_frame_of_many_pages_holds_every_value_it_is_given() {
     let (mut program, main) = Program::new("main");
@@ -137,13 +130,6 @@ fn narrow_equality_does_not_compare_known_zero_high_bytes() {
     );
 }
 
-/// A one-byte answer an arm leaves with, where the `if`'s answer is read as
-/// both bytes, has its high byte written as nought. The arm works its answer
-/// out in the place the `if`'s lives, a frame slot here since the answer
-/// outlives a call, and leaving moved nothing between a place and itself:
-/// the high byte was whatever the slot held before, and `223` printed as
-/// `65503`. The writer probe's twin printed the wrong checksum this way
-/// with both backends.
 #[test]
 fn a_byte_an_arm_leaves_with_is_read_whole() {
     let program = shared::read(
@@ -165,9 +151,6 @@ fn a_byte_an_arm_leaves_with_is_read_whole() {
     assert_eq!(shared::execute(&prepared), (0, "223\n".to_owned()));
 }
 
-/// The same where both live in zero page: an arm's byte, worked out where
-/// the `if`'s two-byte answer lives, has nought written above it on the way
-/// out, whatever that pair held before.
 #[test]
 fn a_byte_an_arm_leaves_in_a_pair_is_read_whole() {
     use faun_core::ir::Direction;
@@ -206,11 +189,8 @@ fn it_holds_what_a_program_holds() {
     );
 }
 
-/// Setting the stack pointer costs three bytes, and there is no cheaper way
-/// to reach a known one: nothing may assume where the simulator left it, and
-/// `X` is the only thing it can be set from. What a program can do is not
-/// need one -- nothing here pushes but `jsr`, so one that calls nothing has
-/// nothing to push.
+/// Nothing here pushes but `jsr`, so a program that calls nothing needs no
+/// stack pointer.
 #[test]
 fn only_a_program_that_calls_something_sets_the_stack() {
     // ldx #$FF, txs.
@@ -230,16 +210,14 @@ fn only_a_program_that_calls_something_sets_the_stack() {
         sets_stack(&faun_core::programs::calls_a_function()),
         "one that calls something"
     );
-    // A hook is reached by `jsr` like anything else, so asking the simulator
-    // for something counts as calling something.
+    // A hook is reached by `jsr`, so a program that writes calls something.
     assert!(
         sets_stack(&faun_core::programs::hello_world()),
         "one that writes"
     );
 }
 
-/// Every value a function answers comes back as it left, each in its own
-/// pair: the fixture's status is how many did not.
+/// The fixture's status is the number of values that came back wrong.
 #[test]
 fn every_value_a_function_answers_comes_back() {
     for params in [0, 1, 4] {
@@ -255,7 +233,6 @@ fn every_value_a_function_answers_comes_back() {
     }
 }
 
-/// Two addresses answered are two addresses, neither taken for the other.
 #[test]
 fn two_addresses_answered_are_each_their_own() {
     let (mut program, main) = Program::new("main");
@@ -282,12 +259,6 @@ fn two_addresses_answered_are_each_their_own() {
     assert_eq!(status, Some(61), "{said}");
 }
 
-/// Prepare `program` and run it under the simulator: its status, what it
-/// wrote on standard output, and what it wrote on standard error.
-///
-/// # Panics
-///
-/// If it has not finished in ten seconds, which is a program that hangs.
 fn run_reporting(program: &Program) -> Run {
     let dir = std::env::temp_dir().join(format!(
         "faun-sim65-stack-{}-{}",
@@ -338,7 +309,6 @@ struct Run {
     stderr: String,
 }
 
-/// Assert that `program` ends saying its stack overflowed, and nothing else.
 fn says_stack_overflow(program: &Program) {
     let Run {
         status,
@@ -350,8 +320,6 @@ fn says_stack_overflow(program: &Program) {
     assert_eq!(status, Some(3));
 }
 
-/// A function counting `n` down to nought through calls to itself, keeping
-/// `kept` products of `n` across each call: each is a slot in its frame.
 fn define_countdown(program: &mut Program, kept: u64) -> FunctionId {
     let down = program.declare("down", &[Class::Word], &[Class::Word]);
     program.define(down, |b, params| {
@@ -387,9 +355,6 @@ fn define_countdown(program: &mut Program, kept: u64) -> FunctionId {
     down
 }
 
-/// A call going deeper than the hardware stack has room for, 128 return
-/// addresses, ends the program saying so on standard error, with a status
-/// of its own, rather than wrapping the stack and hanging.
 #[test]
 fn a_call_too_deep_for_the_stack_says_so() {
     let program = shared::read(
@@ -409,17 +374,12 @@ fn a_call_too_deep_for_the_stack_says_so() {
     says_stack_overflow(&program);
 }
 
-/// Frames reaching down into a heap that has taken the rest of memory are
-/// the stack running out as well, and say so, rather than ending with the
-/// status a heap with no more room ends with.
 #[test]
 fn frames_meeting_the_heap_say_the_stack_overflowed() {
     let (mut program, main) = Program::new("main");
     let grow = faun_core::platform::Routines::builtin().declare(&mut program, "grow");
     let down = define_countdown(&mut program, 1);
-    // The heap takes all it can, a little at a time, until `grow` answers
-    // that nothing more fits; then calls go a hundred deep, well within
-    // what the hardware stack holds.
+    // A hundred calls deep is well within what the hardware stack holds.
     program.define(main, |b, _| {
         b.loop_(&[], &[], |b, _| {
             let size = b.constant(Class::Word, 32);
@@ -436,10 +396,8 @@ fn frames_meeting_the_heap_say_the_stack_overflowed() {
     says_stack_overflow(&program);
 }
 
-/// Where nothing grows a heap, frames reaching down into the image are the
-/// stack running out too, and say so, before they write over the code.
-/// Each call here keeps two hundred values across the next, and data fills
-/// half of memory, so the frames run out long before the hardware stack.
+/// Each call keeps two hundred values across the next, and data fills half
+/// of memory, so the frames run out long before the hardware stack does.
 #[test]
 fn frames_reaching_the_image_say_the_stack_overflowed() {
     let (mut program, main) = Program::new("main");
@@ -456,10 +414,6 @@ fn frames_reaching_the_image_say_the_stack_overflowed() {
     says_stack_overflow(&program);
 }
 
-/// A chain of `links` functions from `main`, each handing the next one more
-/// than it was handed, from nought, and keeping `kept` products of what it
-/// was handed across the call; the last answers what it was handed. Data of
-/// `filler` bytes goes before the code.
 fn chain(links: u64, kept: u64, filler: usize) -> Program {
     let (mut program, main) = Program::new("main");
     let functions: Vec<FunctionId> = (0..links)
@@ -499,8 +453,6 @@ fn chain(links: u64, kept: u64, filler: usize) -> Program {
     program
 }
 
-/// What `chain` answers: the last link's count, and each other link's
-/// products of its own.
 fn chain_result(links: u64, kept: u64) -> u16 {
     let each: u64 = (1..=kept).sum();
     let products: u64 = (0..links - 1).map(|at| at * each).sum();
@@ -508,11 +460,7 @@ fn chain_result(links: u64, kept: u64) -> u16 {
     u16::try_from(result).expect("a word")
 }
 
-/// Where calls cannot go round, how deep they go is known before the program
-/// runs, and nothing checks it as it does: one going deeper than the
-/// hardware stack's 128 return addresses is refused rather than built, and
-/// says how deep, from where to where. The reset routine's call to `main` is
-/// one of them.
+/// The reset routine's call to `main` counts toward the depth.
 #[test]
 fn calls_too_deep_for_the_stack_without_a_cycle_are_refused() {
     let refused = TARGET.prepare(&chain(140, 0, 0)).unwrap_err();
@@ -524,7 +472,6 @@ fn calls_too_deep_for_the_stack_without_a_cycle_are_refused() {
     assert!(refused.contains("go 129 deep"), "{refused}");
 }
 
-/// Calls exactly as deep as the hardware stack holds build, and run.
 #[test]
 fn calls_as_deep_as_the_stack_holds_run() {
     let Run {
@@ -537,10 +484,8 @@ fn calls_as_deep_as_the_stack_holds_run() {
     assert_eq!(status, Some(i32::from(result.to_le_bytes()[0])));
 }
 
-/// Frames that would reach down into the image, in a program whose calls
-/// cannot go round, are refused too, before they could write over the code.
-/// Data fills memory up to a little short of where the frames begin, less
-/// than the chain's frames take; with more room left, it runs.
+/// The first chain leaves less room than its frames take, and the second
+/// leaves more.
 #[test]
 fn frames_too_deep_for_memory_without_a_cycle_are_refused() {
     const LINKS: u64 = 4;
@@ -551,8 +496,7 @@ fn frames_too_deep_for_memory_without_a_cycle_are_refused() {
             .expect("a chain that fits");
         image.len() - filler
     };
-    // Without the data, how much image the rest takes; the frames' top is
-    // `$FD00`, and the image is loaded at `$0200`.
+    // The frames' top is `$FD00`, and the image is loaded at `$0200`.
     let rest = code(1);
     let room = |left: usize| 0xFD00 - 0x0200 - rest - left;
     let refused = TARGET.prepare(&chain(LINKS, KEPT, room(100))).unwrap_err();
