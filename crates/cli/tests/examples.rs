@@ -3,6 +3,8 @@
 
 mod support;
 
+use support::{Checked, Exited, Ran};
+
 use std::path::{Path, PathBuf};
 
 fn example(name: &str) -> PathBuf {
@@ -21,7 +23,8 @@ fn advent_of_code_2015_day_one_answers_the_puzzle_examples() {
         ("))(((((", "Ok({part1: 3, part2: 1})\n"),
     ];
     for (input, expected) in cases {
-        let (status, written) = support::run_file(&example("aoc/201501.fn"), input.as_bytes());
+        let Exited { status, written } =
+            support::run_file(&example("aoc/201501.fn"), input.as_bytes());
         assert_eq!((status, written.as_str()), (0, *expected), "{input}");
     }
 }
@@ -34,7 +37,10 @@ fn word_squares_are_read_and_said_a_line_each() {
     let words = "ghijklmno\nabcdefghi\ndefxyzjkl\ndefxyzzzz\n";
     assert_eq!(
         support::run_file(&example("squares.fn"), words.as_bytes()),
-        (0, "abcdefghi,defxyzjkl,ghijklmno\n".to_owned())
+        Exited {
+            status: 0,
+            written: "abcdefghi,defxyzjkl,ghijklmno\n".to_owned()
+        }
     );
 }
 
@@ -42,13 +48,17 @@ fn word_squares_are_read_and_said_a_line_each() {
 fn word_squares_skip_short_words() {
     assert_eq!(
         support::run_file(&example("squares.fn"), b"a\n"),
-        (0, String::new())
+        Exited {
+            status: 0,
+            written: String::new()
+        }
     );
 }
 
 #[test]
 fn word_break_uses_utf8_suffixes() {
-    let (failed, count) = support::test_file(&example("libraries/trie/examples/segment.fn"));
+    let Checked { failed, count } =
+        support::test_file(&example("libraries/trie/examples/segment.fn"));
     assert!(failed.is_empty(), "{failed:?}");
     assert!(count >= 5, "all word-break cases should run");
 }
@@ -59,7 +69,10 @@ fn word_break_uses_utf8_suffixes() {
 fn minimal_hello_says_hello() {
     assert_eq!(
         support::run_file(&example("minimal-hello.fn"), b""),
-        (0, "Hello, world!".to_owned())
+        Exited {
+            status: 0,
+            written: "Hello, world!".to_owned()
+        }
     );
 }
 
@@ -88,17 +101,23 @@ fn streams_answer_what_they_moved_or_what_they_met() {
     let long = "ab".repeat(700);
     assert_eq!(
         support::run_file(&package.entry(), long.as_bytes()),
-        (1400 % 100, long.clone())
+        Exited {
+            status: 1400 % 100,
+            written: long.clone()
+        }
     );
     // Not UTF-8, so not read as text.
     assert_eq!(
         support::run_file(&package.entry(), &[0x66, 0xC0, 0x80]),
-        (10, "unreadable".to_owned())
+        Exited {
+            status: 10,
+            written: "unreadable".to_owned()
+        }
     );
     // Linux's EPIPE and ENOSPC, as the host module reads them.
     for (errno, status) in [(32, 101), (28, 102), (5, 103)] {
         assert_eq!(
-            support::run_with_failing_writes(&package.entry(), b"x", Some(errno)).0,
+            support::run_with_failing_writes(&package.entry(), b"x", Some(errno)).status,
             status
         );
     }
@@ -139,7 +158,10 @@ fn a_helper_takes_a_host_stream_or_a_fake_with_its_method() {
     );
     assert_eq!(
         support::run_file(&package.entry(), b""),
-        (0, "a<b>c!<d!>".to_owned())
+        Exited {
+            status: 0,
+            written: "a<b>c!<d!>".to_owned()
+        }
     );
 }
 
@@ -160,7 +182,10 @@ fn runners_print_what_a_program_answers() {
     );
     assert_eq!(
         support::run_file(&constant_app.entry(), b""),
-        (0, "42\n".to_owned())
+        Exited {
+            status: 0,
+            written: "42\n".to_owned()
+        }
     );
 
     let checking = support::Package::new(
@@ -176,11 +201,17 @@ fn runners_print_what_a_program_answers() {
     );
     assert_eq!(
         support::run_file(&checking.entry(), b"ab"),
-        (0, "Ok(2)\n".to_owned())
+        Exited {
+            status: 0,
+            written: "Ok(2)\n".to_owned()
+        }
     );
     assert_eq!(
         support::run_file(&checking.entry(), b"abcd"),
-        (0, "Err(\"too long\")\n".to_owned())
+        Exited {
+            status: 0,
+            written: "Err(\"too long\")\n".to_owned()
+        }
     );
 }
 
@@ -207,7 +238,10 @@ fn an_effect_on_its_own_line_goes_on_to_the_next() {
     );
     assert_eq!(
         support::run_file(&package.entry(), b""),
-        (3, "Hello, world!\nHi, Faun\n".to_owned())
+        Exited {
+            status: 3,
+            written: "Hello, world!\nHi, Faun\n".to_owned()
+        }
     );
 }
 
@@ -234,7 +268,10 @@ fn an_effect_passing_its_failure_on_goes_on_to_the_next() {
     );
     assert_eq!(
         support::run_file(&package.entry(), b""),
-        (3, "Hi, Faun\n".to_owned())
+        Exited {
+            status: 3,
+            written: "Hi, Faun\n".to_owned()
+        }
     );
 }
 
@@ -252,7 +289,13 @@ fn argument_runners_hand_the_program_its_arguments() {
 
          main!(host) -> host.run!(count)",
     );
-    assert_eq!(run(&counting, &["a", "b"]), (Some(0), "3\n".to_owned()));
+    assert_eq!(
+        run(&counting, &["a", "b"]),
+        Answered {
+            status: Some(0),
+            written: "3\n".to_owned()
+        }
+    );
 
     let second = support::Package::new(
         "run-result-args",
@@ -263,19 +306,35 @@ fn argument_runners_hand_the_program_its_arguments() {
     );
     assert_eq!(
         run(&second, &["hello"]),
-        (Some(0), "Ok(\"hello\")\n".to_owned())
+        Answered {
+            status: Some(0),
+            written: "Ok(\"hello\")\n".to_owned()
+        }
     );
     assert_eq!(
         run(&second, &[]),
-        (Some(0), "Err(OutOfBounds)\n".to_owned())
+        Answered {
+            status: Some(0),
+            written: "Err(OutOfBounds)\n".to_owned()
+        }
     );
 }
 
-/// `package` run with `args`, `input` on its standard input: how it exits,
-/// and what it writes.
-fn run(package: &support::Package, args: &[&str], input: &str) -> (Option<i32>, String) {
-    let (status, written, _) = support::faun(&["run"], &package.entry(), args, input.as_bytes());
-    (status, written)
+/// How a program run on the machine exits, and what it writes.
+#[derive(Debug, PartialEq, Eq)]
+struct Answered {
+    status: Option<i32>,
+    written: String,
+}
+
+/// `package` run with `args`, `input` on its standard input.
+fn run(package: &support::Package, args: &[&str], input: &str) -> Answered {
+    let Ran {
+        status,
+        stdout: written,
+        ..
+    } = support::faun(&["run"], &package.entry(), args, input.as_bytes());
+    Answered { status, written }
 }
 
 /// A call whose answer is needed and never comes back hangs the program
@@ -341,7 +400,11 @@ fn a_call_that_never_comes_back_with_five_arguments_runs_everywhere() {
          main!(host) -> count!(host, 1, 2, 3, 4, 5)",
     );
     for target in support::MACHINES {
-        let (status, written, said) = run_on(target, &package.entry(), b"hello world\n");
+        let Ran {
+            status,
+            stdout: written,
+            stderr: said,
+        } = run_on(target, &package.entry(), b"hello world\n");
         assert_eq!(
             (status, written.as_str()),
             (Some(0), "27\n"),
@@ -369,7 +432,11 @@ fn a_byte_an_arm_leaves_with_prints_as_itself_everywhere() {
          )",
     );
     for target in support::MACHINES {
-        let (status, written, said) = run_on(target, &package.entry(), b"");
+        let Ran {
+            status,
+            stdout: written,
+            stderr: said,
+        } = run_on(target, &package.entry(), b"");
         assert_eq!(
             (status, written.as_str()),
             (Some(0), "223\n"),
@@ -394,7 +461,11 @@ fn shift_operators_are_the_shift_methods_everywhere() {
         let package =
             support::Package::new(&format!("shift-{name}"), &write_shift_program(name, width));
         for target in support::MACHINES {
-            let (status, written, said) = run_on(target, &package.entry(), b"");
+            let Ran {
+                status,
+                stdout: written,
+                stderr: said,
+            } = run_on(target, &package.entry(), b"");
             assert_eq!(
                 (status, written.as_str()),
                 (Some(0), expected),
@@ -470,7 +541,11 @@ fn records_sort_by_a_key_or_a_written_cmp_everywhere() {
          )",
     );
     for target in support::MACHINES {
-        let (status, written, said) = run_on(target, &package.entry(), b"");
+        let Ran {
+            status,
+            stdout: written,
+            stderr: said,
+        } = run_on(target, &package.entry(), b"");
         assert_eq!(
             (status, written.as_str()),
             (Some(0), "[0, 5, 3, 8, 1, 6, 4, 2, 7] True\n"),
@@ -480,9 +555,8 @@ fn records_sort_by_a_key_or_a_written_cmp_everywhere() {
 }
 
 /// Build `entry` for `target` and run it with `input` on
-/// standard input: its status, and what it wrote to standard output and to
-/// standard error.
-fn run_on(target: &str, entry: &Path, input: &[u8]) -> (Option<i32>, String, String) {
+/// standard input.
+fn run_on(target: &str, entry: &Path, input: &[u8]) -> Ran {
     support::faun(&["run", "--target", target], entry, &[], input)
 }
 
@@ -640,7 +714,13 @@ fn the_stdin_runner_hands_the_program_arguments_and_input() {
 
          main!(host) -> host.run_stdin!(both)",
     );
-    assert_eq!(run(&both, &["a"], "in"), (Some(0), "2 in\n".to_owned()));
+    assert_eq!(
+        run(&both, &["a"], "in"),
+        Answered {
+            status: Some(0),
+            written: "2 in\n".to_owned()
+        }
+    );
     let named = support::Package::new(
         "run-result-input",
         "named : {args: List(Str), stdin: List(U8)} -> Result(Str, [OutOfBounds])
@@ -654,11 +734,17 @@ fn the_stdin_runner_hands_the_program_arguments_and_input() {
     );
     assert_eq!(
         run(&named, &["x"], "y"),
-        (Some(0), "Ok(\"x: y\")\n".to_owned())
+        Answered {
+            status: Some(0),
+            written: "Ok(\"x: y\")\n".to_owned()
+        }
     );
     assert_eq!(
         run(&named, &[], "y"),
-        (Some(0), "Err(OutOfBounds)\n".to_owned())
+        Answered {
+            status: Some(0),
+            written: "Err(OutOfBounds)\n".to_owned()
+        }
     );
 }
 
@@ -694,7 +780,7 @@ fn the_ported_programs_and_libraries_hold() {
             .map(|file| (file, scope.spawn(|| support::test_file(file))))
             .collect();
         for (file, run) in runs {
-            let (failed, _) = run
+            let Checked { failed, .. } = run
                 .join()
                 .unwrap_or_else(|_| panic!("{} panicked", file.display()));
             assert_eq!(failed, Vec::<String>::new(), "{}", file.display());
@@ -719,7 +805,7 @@ fn is_inner_module(path: &Path) -> bool {
 /// examples holds.
 #[test]
 fn the_syntax_examples_hold() {
-    let (failed, count) = support::test_file(&example("syntax/main.fn"));
+    let Checked { failed, count } = support::test_file(&example("syntax/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 178);
 }
@@ -871,7 +957,7 @@ fn the_benchmarks_game_programs_write_the_games_output() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn newton_finds_the_square_root_of_two() {
-    let (failed, count) = support::test_file(&example("newton.fn"));
+    let Checked { failed, count } = support::test_file(&example("newton.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 3);
 
@@ -890,7 +976,7 @@ fn newton_finds_the_square_root_of_two() {
 /// Quicksort, as the README shows it: its expectations hold.
 #[test]
 fn quicksort_sorts_numbers_and_strings() {
-    let (failed, count) = support::test_file(&example("quicksort.fn"));
+    let Checked { failed, count } = support::test_file(&example("quicksort.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 2);
 }
@@ -900,7 +986,7 @@ fn quicksort_sorts_numbers_and_strings() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn the_sat_solver_colours_australia_and_refutes_the_impossible() {
-    let (failed, count) = support::test_file(&example("sat.fn"));
+    let Checked { failed, count } = support::test_file(&example("sat.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 7);
 
@@ -921,7 +1007,7 @@ fn the_sat_solver_colours_australia_and_refutes_the_impossible() {
 #[test]
 fn the_benchmark_programs_hold() {
     for name in ["bench/grep.fn", "bench/sat.fn"] {
-        let (failed, count) = support::test_file(&example(name));
+        let Checked { failed, count } = support::test_file(&example(name));
         assert_eq!(failed, Vec::<String>::new(), "{name}");
         assert_eq!(count, 1, "{name}");
     }
@@ -932,7 +1018,7 @@ fn the_benchmark_programs_hold() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn regular_expressions_match_by_derivatives() {
-    let (failed, count) = support::test_file(&example("regex.fn"));
+    let Checked { failed, count } = support::test_file(&example("regex.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 6);
 
@@ -958,7 +1044,7 @@ fn regular_expressions_match_by_derivatives() {
 /// library: its expectations hold.
 #[test]
 fn connected_components_group_what_each_walk_reaches() {
-    let (failed, count) = support::test_file(&example("components.fn"));
+    let Checked { failed, count } = support::test_file(&example("components.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 3);
 }
@@ -969,7 +1055,7 @@ fn connected_components_group_what_each_walk_reaches() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn the_rps_arena_plays_ori_s_tournament() {
-    let (failed, count) = support::test_file(&example("rps-arena/main.fn"));
+    let Checked { failed, count } = support::test_file(&example("rps-arena/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 18);
 
@@ -1038,9 +1124,9 @@ fn files_answer_what_opening_one_met() {
          close_any!(Err(_)) -> 0",
     );
     let files = [("here.txt".to_owned(), b"there".to_vec())].into();
-    let (status, _, left) = support::run_with_files(&package.entry(), files);
-    assert_eq!(status, 0);
-    assert_eq!(left["here.txt"], b"there!");
+    let ran = support::run_with_files(&package.entry(), files);
+    assert_eq!(ran.status, 0);
+    assert_eq!(ran.files["here.txt"], b"there!");
 }
 
 /// The generator answers exactly what was asked: none without asking,
@@ -1069,20 +1155,34 @@ fn entropy_draws_exactly_what_was_asked() {
     );
     for target in ["x86_64-linux", "wasm32-wasi"] {
         let run = || support::faun(&["run", "--target", target], &package.entry(), &[], b"");
-        let (first, drawn, error) = run();
+        let Ran {
+            status: first,
+            stdout: drawn,
+            stderr: error,
+        } = run();
         assert_eq!(first, Some(0), "{target}: {error}");
-        let (second, again, error) = run();
+        let Ran {
+            status: second,
+            stdout: again,
+            stderr: error,
+        } = run();
         assert_eq!(second, Some(0), "{target}: {error}");
         assert_ne!(drawn, again, "{target}: two runs drew the same bytes");
     }
-    let (status, _, error) = support::faun(
+    let built = build_for_6502(&package);
+    let error = built.stderr;
+    assert_ne!(built.status, Some(0));
+    assert!(error.contains("`EntropyError` is not exported"), "{error}");
+}
+
+/// `package` built for the 6502, which has no host for what it asks.
+fn build_for_6502(package: &support::Package) -> Ran {
+    support::faun(
         &["build", "--target", "mos6502-sim65"],
         &package.entry(),
         &[],
         b"",
-    );
-    assert_ne!(status, Some(0));
-    assert!(error.contains("`EntropyError` is not exported"), "{error}");
+    )
 }
 
 /// A generator seeded from the host's entropy deals the whole deck, each
@@ -1093,7 +1193,11 @@ fn a_generator_seeded_from_entropy_deals_differently() {
     let deal = example("libraries/random/examples/deal.fn");
     for target in ["x86_64-linux", "wasm32-wasi"] {
         let run = || support::faun(&["run", "--target", target], &deal, &[], b"");
-        let (status, first, error) = run();
+        let Ran {
+            status,
+            stdout: first,
+            stderr: error,
+        } = run();
         assert_eq!(status, Some(0), "{target}: {error}");
         let mut cards: Vec<u32> = first
             .split_whitespace()
@@ -1101,7 +1205,11 @@ fn a_generator_seeded_from_entropy_deals_differently() {
             .collect();
         cards.sort_unstable();
         assert_eq!(cards, (0..52).collect::<Vec<_>>(), "{target}: {first}");
-        let (status, second, error) = run();
+        let Ran {
+            status,
+            stdout: second,
+            stderr: error,
+        } = run();
         assert_eq!(status, Some(0), "{target}: {error}");
         assert_ne!(first, second, "{target}: two runs dealt alike");
     }
@@ -1129,8 +1237,11 @@ fn the_monotonic_clock_never_goes_back() {
          )",
     );
     for target in ["x86_64-linux", "wasm32-wasi"] {
-        let (status, printed, error) =
-            support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stdout: printed,
+            stderr: error,
+        } = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {error}");
         assert!(
             ["ns\n", "µs\n", "ms\n", "s\n"]
@@ -1139,13 +1250,9 @@ fn the_monotonic_clock_never_goes_back() {
             "{target}: {printed}"
         );
     }
-    let (status, _, error) = support::faun(
-        &["build", "--target", "mos6502-sim65"],
-        &package.entry(),
-        &[],
-        b"",
-    );
-    assert_ne!(status, Some(0));
+    let built = build_for_6502(&package);
+    let error = built.stderr;
+    assert_ne!(built.status, Some(0));
     assert!(error.contains("`Monotonic` is not exported"), "{error}");
 }
 
@@ -1174,8 +1281,11 @@ fn the_wall_clock_says_the_time_of_day() {
     };
     for target in ["x86_64-linux", "wasm32-wasi"] {
         let before = seconds();
-        let (status, printed, error) =
-            support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stdout: printed,
+            stderr: error,
+        } = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
         let after = seconds();
         assert_eq!(status, Some(0), "{target}: {error}");
         let (read, written) = printed.trim_end().split_once(' ').expect("two fields");
@@ -1186,13 +1296,9 @@ fn the_wall_clock_says_the_time_of_day() {
             "{target}: {printed}"
         );
     }
-    let (status, _, error) = support::faun(
-        &["build", "--target", "mos6502-sim65"],
-        &package.entry(),
-        &[],
-        b"",
-    );
-    assert_ne!(status, Some(0));
+    let built = build_for_6502(&package);
+    let error = built.stderr;
+    assert_ne!(built.status, Some(0));
     assert!(error.contains("`WallClock` is not exported"), "{error}");
 }
 
@@ -1224,8 +1330,11 @@ fn a_sleep_never_wakes_early() {
          )",
     );
     for target in ["x86_64-linux", "wasm32-wasi"] {
-        let (status, _, error) =
-            support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stderr: error,
+            ..
+        } = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {error}");
     }
 }
@@ -1261,8 +1370,11 @@ fn an_effect_calls_the_effectful_callback_it_is_handed_in_order() {
          )",
     );
     for target in support::MACHINES {
-        let (status, printed, error) =
-            support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stdout: printed,
+            stderr: error,
+        } = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {error}");
         assert_eq!(printed, "one!\ntwo!\nthree!\nthree!\n", "{target}");
     }
@@ -1301,8 +1413,11 @@ fn a_refused_read_answers_its_error_rather_than_the_end() {
          said(Ok(Data(_))) -> 3",
     );
     for target in ["x86_64-linux", "wasm32-wasi"] {
-        let (status, _, error) =
-            support::faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stderr: error,
+            ..
+        } = support::faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {error}");
     }
 }

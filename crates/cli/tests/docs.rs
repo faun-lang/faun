@@ -29,7 +29,7 @@ fn main() {
             .unwrap_or(&file)
             .display()
             .to_string();
-        for (line, code) in extract_blocks(&text) {
+        for Block { line, code } in extract_blocks(&text) {
             let name = format!("{shown}:{line}");
             trials.push(Trial::test(name.clone(), move || run_block(&name, &code)));
         }
@@ -66,17 +66,27 @@ fn find_markdown(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Each ```` ```ruby ```` block `text` holds, unmarked, and the line its
-/// fence is on.
-fn extract_blocks(text: &str) -> Vec<(usize, String)> {
+/// A ```` ```ruby ```` block, unmarked, and the line its fence is on.
+struct Block {
+    line: usize,
+    code: String,
+}
+
+/// Each ```` ```ruby ```` block `text` holds.
+fn extract_blocks(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
-    let mut open: Option<(usize, String)> = None;
+    let mut open: Option<Block> = None;
     for (index, line) in text.lines().enumerate() {
         match &mut open {
-            None if line == "```ruby" => open = Some((index + 1, String::new())),
+            None if line == "```ruby" => {
+                open = Some(Block {
+                    line: index + 1,
+                    code: String::new(),
+                });
+            }
             None => {}
             Some(_) if line == "```" => blocks.extend(open.take()),
-            Some((_, code)) => {
+            Some(Block { code, .. }) => {
                 code.push_str(line);
                 code.push('\n');
             }

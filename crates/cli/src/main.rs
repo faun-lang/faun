@@ -14,7 +14,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, ExitCode};
 
-use args::{Color, Command, Stage};
+use args::{Color, Command, Invocation, Stage};
 use faun_aarch64_macos::Aarch64Macos;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
@@ -66,7 +66,7 @@ fn main() -> ExitCode {
         .name("faun".to_owned())
         .stack_size(STACK)
         .spawn(|| {
-            let (command, color) = args::parse();
+            let Invocation { command, color } = args::parse();
             run_command(command, color)
         })
         .expect("the compiler's thread starts")
@@ -85,7 +85,7 @@ fn run_command(command: Command, color: Color) -> ExitCode {
             favour,
             symbols,
             debug,
-        } => build(&source, target, &output, (favour, symbols), debug).map(|()| ExitCode::SUCCESS),
+        } => build(&source, target, &output, favour, symbols, debug).map(|()| ExitCode::SUCCESS),
         Command::Run {
             target,
             source,
@@ -132,7 +132,12 @@ fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
         Err(_) => diagnostic,
     };
     let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if is_colored(color, variable, io::stderr().is_terminal()) {
+    let stderr = if io::stderr().is_terminal() {
+        Stderr::Terminal
+    } else {
+        Stderr::Elsewhere
+    };
+    if is_colored(color, variable, stderr) {
         eprintln!("{}", diagnostic.colored());
     } else {
         eprintln!("{diagnostic}");
@@ -141,14 +146,14 @@ fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
 
 /// Whether diagnostics are coloured: as `--color` says, or for `auto`, as
 /// the environment does, read through `variable`, which answers only those
-/// set to something, and otherwise where standard error is a `terminal`.
+/// set to something, and otherwise where `stderr` is a terminal.
 /// `CLICOLOR_FORCE` or `FORCE_COLOR` forces it, other than `0`, over
 /// `NO_COLOR`, which turns it off, as the `anstream` crate cargo uses
 /// decides.
 fn is_colored(
     color: Color,
     variable: impl Fn(&str) -> Option<std::ffi::OsString>,
-    terminal: bool,
+    stderr: Stderr,
 ) -> bool {
     match color {
         Color::Always => true,
@@ -157,9 +162,16 @@ fn is_colored(
             let forced = ["CLICOLOR_FORCE", "FORCE_COLOR"]
                 .into_iter()
                 .any(|name| variable(name).is_some_and(|value| value != "0"));
-            forced || (variable("NO_COLOR").is_none() && terminal)
+            forced || (variable("NO_COLOR").is_none() && stderr == Stderr::Terminal)
         }
     }
+}
+
+/// Where standard error goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stderr {
+    Terminal,
+    Elsewhere,
 }
 
 /// Check a package against the target's host: a library by the frontend
@@ -181,7 +193,8 @@ fn build(
     source: &Path,
     target: &dyn Target,
     output: &Path,
-    (favour, symbols): (Favour, SymbolTable),
+    favour: Favour,
+    symbols: SymbolTable,
     debug: bool,
 ) -> Result<(), Diagnostic> {
     let faun_frontend::Package::Application(barb) = faun_frontend::check_package_using(
@@ -470,7 +483,7 @@ fn file_error(action: &str, path: &Path, error: &io::Error) -> Diagnostic {
 
 #[cfg(test)]
 mod tests {
-    use super::{Color, is_colored};
+    use super::{Color, Stderr, is_colored};
     use std::ffi::OsString;
 
     /// `auto` colours a terminal unless `NO_COLOR` is set, and anywhere a
@@ -486,29 +499,37 @@ mod tests {
                     .map(|(_, value)| OsString::from(value))
             }
         };
-        assert!(is_colored(Color::Auto, set(&[]), true));
-        assert!(!is_colored(Color::Auto, set(&[]), false));
-        assert!(!is_colored(Color::Auto, set(&[("NO_COLOR", "1")]), true));
+        assert!(is_colored(Color::Auto, set(&[]), Stderr::Terminal));
+        assert!(!is_colored(Color::Auto, set(&[]), Stderr::Elsewhere));
+        assert!(!is_colored(
+            Color::Auto,
+            set(&[("NO_COLOR", "1")]),
+            Stderr::Terminal
+        ));
         assert!(is_colored(
             Color::Auto,
             set(&[("CLICOLOR_FORCE", "1")]),
-            false
+            Stderr::Elsewhere
         ));
         assert!(is_colored(
             Color::Auto,
             set(&[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]),
-            false
+            Stderr::Elsewhere
         ));
         assert!(!is_colored(
             Color::Auto,
             set(&[("FORCE_COLOR", "0")]),
-            false
+            Stderr::Elsewhere
         ));
-        assert!(is_colored(Color::Always, set(&[("NO_COLOR", "1")]), false));
+        assert!(is_colored(
+            Color::Always,
+            set(&[("NO_COLOR", "1")]),
+            Stderr::Elsewhere
+        ));
         assert!(!is_colored(
             Color::Never,
             set(&[("FORCE_COLOR", "1")]),
-            true
+            Stderr::Terminal
         ));
     }
 }

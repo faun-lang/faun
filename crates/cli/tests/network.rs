@@ -7,6 +7,8 @@
 
 mod support;
 
+use support::Ran;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -240,7 +242,11 @@ impl Drop for Server {
 /// The package built as a program for this machine.
 fn build_program(package: &support::Package) -> std::path::PathBuf {
     let output = package.entry().with_extension("");
-    let (status, _, error) = support::faun(
+    let Ran {
+        status,
+        stderr: error,
+        ..
+    } = support::faun(
         &["build", &format!("--output={}", output.display())],
         &package.entry(),
         &[],
@@ -321,9 +327,14 @@ fn a_poller_serves_many_connections_and_gives_up_on_an_idle_one() {
     assert!(started.elapsed() < Duration::from_secs(3));
 }
 
-/// A response's status line and body, read off `stream` to the length its
-/// `Content-Length` says.
-fn read_response(stream: &mut TcpStream) -> (String, Vec<u8>) {
+/// A response's status line and body.
+struct Response {
+    status: String,
+    body: Vec<u8>,
+}
+
+/// A response, read off `stream` to the length its `Content-Length` says.
+fn read_response(stream: &mut TcpStream) -> Response {
     let mut head = Vec::new();
     let mut byte = [0];
     while !head.ends_with(b"\r\n\r\n") {
@@ -337,7 +348,10 @@ fn read_response(stream: &mut TcpStream) -> (String, Vec<u8>) {
         .map_or(0, |n| n.trim().parse().unwrap());
     let mut body = vec![0; length];
     stream.read_exact(&mut body).unwrap();
-    (head.lines().next().unwrap().to_owned(), body)
+    Response {
+        status: head.lines().next().unwrap().to_owned(),
+        body,
+    }
 }
 
 /// The hello server answers every request, several on one connection kept
@@ -358,13 +372,13 @@ fn the_hello_server_keeps_connections_alive() {
         stream
             .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
             .unwrap();
-        let (status, body) = read_response(&mut stream);
+        let Response { status, body } = read_response(&mut stream);
         assert_eq!(status, "HTTP/1.1 200 OK");
         assert_eq!(body, b"Hello, world!");
     }
     let mut bad = connect(port);
     bad.write_all(b"nonsense\r\n\r\n").unwrap();
-    assert_eq!(read_response(&mut bad).0, "HTTP/1.1 400 Bad Request");
+    assert_eq!(read_response(&mut bad).status, "HTTP/1.1 400 Bad Request");
 }
 
 /// The site reads the files it is asked for as they are asked for, greets
@@ -392,17 +406,17 @@ fn the_site_serves_its_files_and_counts_requests() {
             .unwrap();
         read_response(&mut stream)
     };
-    let (status, body) = get("/");
+    let Response { status, body } = get("/");
     assert_eq!(status, "HTTP/1.1 200 OK");
     assert!(String::from_utf8(body).unwrap().contains("Served by Faun"));
-    assert_eq!(get("/style.css").0, "HTTP/1.1 200 OK");
+    assert_eq!(get("/style.css").status, "HTTP/1.1 200 OK");
     assert_eq!(
-        get("/hello/J%C3%BCrgen?from=test").1,
+        get("/hello/J%C3%BCrgen?from=test").body,
         "Hello, Jürgen!\n".as_bytes()
     );
-    assert_eq!(get("/missing").0, "HTTP/1.1 404 Not Found");
-    assert_eq!(get("/..").0, "HTTP/1.1 404 Not Found");
-    let (_, counted) = get("/stats");
+    assert_eq!(get("/missing").status, "HTTP/1.1 404 Not Found");
+    assert_eq!(get("/..").status, "HTTP/1.1 404 Not Found");
+    let counted = get("/stats").body;
     assert_eq!(
         String::from_utf8(counted).unwrap(),
         "{\"requests\": 6, \"paths\": {\"/\": 1, \"/..\": 1, \"/hello/Jürgen\": 1, \"/missing\": 1, \"/stats\": 1, \"/style.css\": 1}}"
@@ -445,7 +459,7 @@ fn ctrl_c_stops_the_site_cleanly() {
     for _ in 0..2 {
         kept.write_all(b"GET /hello/ada HTTP/1.1\r\nHost: test\r\n\r\n")
             .unwrap();
-        assert_eq!(read_response(&mut kept).0, "HTTP/1.1 200 OK");
+        assert_eq!(read_response(&mut kept).status, "HTTP/1.1 200 OK");
     }
     let interrupted = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
