@@ -41,13 +41,13 @@ const TIERS: [(&str, &[&str]); 3] = [
 
 #[test]
 fn every_host_in_a_tier_answers_for_it_alike() {
-    for (tier, answering) in TIERS {
+    for (tier, supporting) in TIERS {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/host-surface")
             .join(format!("{tier}.fn"));
         for target in TARGETS {
             let (status, _, said) = faun(&["check", "--target", target], &path, &[], b"");
-            if answering.contains(&target) {
+            if supporting.contains(&target) {
                 assert_eq!(status, Some(0), "{target} should answer for {tier}: {said}");
             } else {
                 assert_ne!(status, Some(0), "{target} answers for {tier}, not listed");

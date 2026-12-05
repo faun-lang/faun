@@ -5,26 +5,26 @@
 //! where the caller made it.
 mod support;
 
-use support::{Package, run_counted};
+use support::{Package, run_counting_fuel};
 
 /// The fuel a program spends on `steps` bytes of input, which it takes as
 /// how many steps to make, and what it prints.
-fn spent(package: &Package, steps: usize) -> (String, u64) {
-    let (status, written, fuel) = run_counted(&package.entry(), &vec![0; steps]);
+fn measure_fuel(package: &Package, steps: usize) -> (String, u64) {
+    let (status, written, fuel) = run_counting_fuel(&package.entry(), &vec![0; steps]);
     assert_eq!(status, 0);
     (written.trim().to_owned(), fuel)
 }
 
 /// What 100 steps more cost, a step.
-fn per_step(package: &Package) -> (String, u64) {
-    let (_, first) = spent(package, 100);
-    let (printed, second) = spent(package, 200);
+fn measure_step_cost(package: &Package) -> (String, u64) {
+    let (_, first) = measure_fuel(package, 100);
+    let (printed, second) = measure_fuel(package, 200);
     (printed, (second - first) / 100)
 }
 
 /// A program making `steps` steps, each of them `step(at, total)`, which
 /// the definitions in `source` define, printing the total.
-fn stepping(name: &str, source: &str) -> Package {
+fn build_stepping_program(name: &str, source: &str) -> Package {
     Package::new(
         name,
         &format!(
@@ -46,11 +46,11 @@ fn stepping(name: &str, source: &str) -> Package {
 
 /// That the natural spelling of a step prints what the loop written by
 /// hand prints, and costs no more than `slack` percent more a step.
-fn as_cheap(name: &str, slack: u64, natural: &str, by_hand: &str) {
-    let natural = stepping(name, natural);
-    let by_hand = stepping(&format!("{name}-by-hand"), by_hand);
-    let (natural_printed, natural_step) = per_step(&natural);
-    let (hand_printed, hand_step) = per_step(&by_hand);
+fn assert_as_cheap(name: &str, slack: u64, natural: &str, by_hand: &str) {
+    let natural = build_stepping_program(name, natural);
+    let by_hand = build_stepping_program(&format!("{name}-by-hand"), by_hand);
+    let (natural_printed, natural_step) = measure_step_cost(&natural);
+    let (hand_printed, hand_step) = measure_step_cost(&by_hand);
     assert_eq!(natural_printed, hand_printed);
     assert!(
         natural_step * 100 <= hand_step * (100 + slack),
@@ -60,7 +60,7 @@ fn as_cheap(name: &str, slack: u64, natural: &str, by_hand: &str) {
 
 #[test]
 fn a_range_folded_is_never_built() {
-    as_cheap(
+    assert_as_cheap(
         "unbuilt-range-fold",
         2,
         r"
@@ -83,7 +83,7 @@ fn a_range_folded_is_never_built() {
 /// out, so it costs what stepping `n.times` costs.
 #[test]
 fn a_range_folded_without_its_elements_costs_what_times_costs() {
-    as_cheap(
+    assert_as_cheap(
         "unbuilt-range-unread",
         0,
         r"
@@ -100,7 +100,7 @@ fn a_range_folded_without_its_elements_costs_what_times_costs() {
 /// A program printing `fib` of a number it reads from its input, its bytes
 /// as the digits of a number base 256 and their count added, so nothing
 /// bounds it: as many zero bytes, that many.
-fn reading(name: &str, source: &str) -> Package {
+fn build_reading_program(name: &str, source: &str) -> Package {
     Package::new(
         name,
         &format!(
@@ -123,7 +123,7 @@ fn reading(name: &str, source: &str) -> Package {
 /// costs what the step's own predecessor does, as `n.times` reads it.
 #[test]
 fn a_count_taken_one_from_costs_what_times_costs() {
-    let natural = reading(
+    let natural = build_reading_program(
         "unbuilt-count-down",
         r"
         down : (Nat, Nat, Nat) -> Nat
@@ -134,7 +134,7 @@ fn a_count_taken_one_from_costs_what_times_costs() {
         fib(n) -> down(n, 0, 1)
         ",
     );
-    let times = reading(
+    let times = build_reading_program(
         "unbuilt-count-times",
         r"
         fib : Nat -> Nat
@@ -144,8 +144,8 @@ fn a_count_taken_one_from_costs_what_times_costs() {
         )
         ",
     );
-    let (natural_printed, natural_step) = per_step(&natural);
-    let (times_printed, times_step) = per_step(&times);
+    let (natural_printed, natural_step) = measure_step_cost(&natural);
+    let (times_printed, times_step) = measure_step_cost(&times);
     assert_eq!(natural_printed, times_printed);
     assert!(
         natural_step <= times_step,
@@ -155,7 +155,7 @@ fn a_count_taken_one_from_costs_what_times_costs() {
 
 #[test]
 fn a_repeat_summed_is_never_built() {
-    as_cheap(
+    assert_as_cheap(
         "unbuilt-repeat",
         2,
         r"
@@ -177,7 +177,7 @@ fn a_repeat_summed_is_never_built() {
 fn a_range_filtered_and_mapped_through_recursion_is_never_built() {
     // Queens: each column a queen can stand in, the ways to fill the rows
     // after it summed, which walks a range again for every queen placed.
-    as_cheap(
+    assert_as_cheap(
         "unbuilt-queens",
         20,
         r"
@@ -222,7 +222,7 @@ fn a_range_filtered_and_mapped_through_recursion_is_never_built() {
 #[test]
 fn a_list_literal_compared_is_never_built() {
     // PNG's tRNS: a grey sample hidden where it is the key's one element.
-    as_cheap(
+    assert_as_cheap(
         "unbuilt-literal",
         5,
         r"
@@ -248,7 +248,7 @@ fn a_list_literal_compared_is_never_built() {
 #[test]
 fn a_longer_literal_compared_is_taken_apart_an_element_at_a_time() {
     // And an RGB sample, three elements against three.
-    as_cheap(
+    assert_as_cheap(
         "unbuilt-literal-rgb",
         2,
         r"
@@ -276,7 +276,7 @@ fn a_range_mapped_and_read_by_position_is_never_built() {
     // Each element read once, by `get` at a position counted up, and two
     // positions past the end, which find nothing there as they would in
     // the list built.
-    as_cheap(
+    assert_as_cheap(
         "unbuilt-positions",
         5,
         r"

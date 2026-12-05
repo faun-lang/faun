@@ -5,7 +5,7 @@
 mod support;
 
 use faun_x86_64_linux::X86_64Linux;
-use support::{Package, crc32, run_counted};
+use support::{Package, crc32, run_counting_fuel};
 
 /// CRC-32 a byte at a time, through a table named inside the walk: too
 /// large to fold, so worked out as the program runs.
@@ -30,7 +30,7 @@ const CRC: &str = r"
     main!(host) -> host.run_stdin!(app)
 ";
 
-fn optimized(package: &Package) -> barb::Program {
+fn optimize_package(package: &Package) -> barb::Program {
     let program =
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
             .unwrap();
@@ -40,7 +40,7 @@ fn optimized(package: &Package) -> barb::Program {
 }
 
 /// Whether any definition is named `name`, or takes a parameter named so.
-fn named(program: &barb::Program, name: &str) -> (bool, bool) {
+fn find_name(program: &barb::Program, name: &str) -> (bool, bool) {
     let defined = program
         .function_ids()
         .any(|id| program.name(program.function(id).name) == name);
@@ -60,7 +60,7 @@ fn a_table_named_in_a_walk_is_built_once() {
         .collect();
     let mut spent = Vec::new();
     for len in [64, 128] {
-        let (status, written, fuel) = run_counted(&package.entry(), &bytes[..len]);
+        let (status, written, fuel) = run_counting_fuel(&package.entry(), &bytes[..len]);
         assert_eq!(status, 0);
         assert_eq!(written.trim(), crc32(&bytes[..len]).to_string());
         spent.push(fuel);
@@ -74,7 +74,7 @@ fn a_table_named_in_a_walk_is_built_once() {
         "64 bytes and the table took {first}, 64 more {}",
         both - first
     );
-    let (_, taken) = named(&optimized(&package), "table");
+    let (_, taken) = find_name(&optimize_package(&package), "table");
     assert!(taken, "the table is handed to the walk");
 }
 
@@ -93,7 +93,10 @@ fn a_constant_read_once_is_left_where_it_is_read() {
         package.run(),
         u32::try_from(3 * 4_999_950_000u64 % 256).unwrap()
     );
-    assert_eq!(named(&optimized(&package), "total"), (false, false));
+    assert_eq!(
+        find_name(&optimize_package(&package), "total"),
+        (false, false)
+    );
 }
 
 #[test]
@@ -114,10 +117,13 @@ fn a_constant_that_folds_is_a_known_value() {
         main!(host) -> host.run_stdin!(app)
     ",
     );
-    let (status, written, _) = run_counted(&package.entry(), b"faun");
+    let (status, written, _) = run_counting_fuel(&package.entry(), b"faun");
     let expected: u32 = b"faun".iter().map(|&byte| u32::from(byte % 8).pow(2)).sum();
     assert_eq!((status, written.trim()), (0, expected.to_string().as_str()));
-    assert_eq!(named(&optimized(&package), "squares"), (false, false));
+    assert_eq!(
+        find_name(&optimize_package(&package), "squares"),
+        (false, false)
+    );
 }
 
 /// A walk summing a range it counts, handed a known count, is worked out
@@ -138,9 +144,12 @@ fn a_walk_over_a_fused_range_handed_a_known_count_folds() {
         main!(host) -> host.run_stdin!(app)
     ",
     );
-    let (status, written, _) = run_counted(&package.entry(), b"");
+    let (status, written, _) = run_counting_fuel(&package.entry(), b"");
     assert_eq!((status, written.trim()), (0, "1210"));
-    assert_eq!(named(&optimized(&package), "squares"), (false, false));
+    assert_eq!(
+        find_name(&optimize_package(&package), "squares"),
+        (false, false)
+    );
 }
 
 /// A map of codes, built by a call whose argument is written where it is:
@@ -182,7 +191,7 @@ fn a_closed_call_named_in_a_walk_is_worked_out_once() {
         .collect();
     let mut spent = Vec::new();
     for len in [64, 128] {
-        let (status, written, fuel) = run_counted(&package.entry(), &bytes[..len]);
+        let (status, written, fuel) = run_counting_fuel(&package.entry(), &bytes[..len]);
         assert_eq!(status, 0);
         assert_eq!(written.trim(), closed_sum(&bytes[..len]).to_string());
         spent.push(fuel);
@@ -195,7 +204,7 @@ fn a_closed_call_named_in_a_walk_is_worked_out_once() {
         "64 bytes and the map took {first}, 64 more {}",
         both - first
     );
-    let (_, taken) = named(&optimized(&package), "lookup.closed");
+    let (_, taken) = find_name(&optimize_package(&package), "lookup.closed");
     assert!(taken, "the map is handed to the walk");
 }
 
@@ -224,12 +233,12 @@ fn closed_calls_written_alike_are_one_constant() {
     ",
     );
     let bytes: Vec<u8> = (0..=255).collect();
-    let (status, written, _) = run_counted(&package.entry(), &bytes);
+    let (status, written, _) = run_counting_fuel(&package.entry(), &bytes);
     assert_eq!(
         (status, written.trim()),
         (0, closed_sum(&bytes).to_string().as_str())
     );
-    let program = optimized(&package);
+    let program = optimize_package(&package);
     let constants: std::collections::BTreeSet<&str> = program
         .function_ids()
         .flat_map(|id| program.parameter_names(id))
@@ -264,7 +273,7 @@ fn a_closed_argument_handed_a_helper_is_worked_out_once() {
         .collect();
     let mut spent = Vec::new();
     for len in [64, 128] {
-        let (status, written, fuel) = run_counted(&package.entry(), &bytes[..len]);
+        let (status, written, fuel) = run_counting_fuel(&package.entry(), &bytes[..len]);
         assert_eq!(status, 0);
         assert_eq!(written.trim(), closed_sum(&bytes[..len]).to_string());
         spent.push(fuel);

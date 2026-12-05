@@ -22,7 +22,7 @@ use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
 
-fn crates() -> PathBuf {
+fn crates_directory() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
@@ -40,10 +40,10 @@ enum Input {
 /// The suite's programs at sizes a walked float routine keeps to a fraction
 /// of a second, the probes, and the examples that print floats.
 #[expect(clippy::too_many_lines, reason = "one list of every program")]
-fn programs() -> Vec<(PathBuf, Input)> {
-    let game = crates().join("frontend/examples/benchmarks-game");
-    let kernels = crates().join("../eval/workloads");
-    let examples = crates().join("frontend/examples");
+fn collect_programs() -> Vec<(PathBuf, Input)> {
+    let game = crates_directory().join("frontend/examples/benchmarks-game");
+    let kernels = crates_directory().join("../eval/workloads");
+    let examples = crates_directory().join("frontend/examples");
     let mut programs: Vec<(PathBuf, Input)> = [
         ("binary-trees", Input::Argument("10")),
         ("fannkuch-redux", Input::Argument("7")),
@@ -75,7 +75,7 @@ fn programs() -> Vec<(PathBuf, Input)> {
         .into_iter()
         .map(|(name, input)| (kernels.join(name).join("main.fn"), input)),
     );
-    let mut probes: Vec<_> = std::fs::read_dir(crates().join("../probes"))
+    let mut probes: Vec<_> = std::fs::read_dir(crates_directory().join("../probes"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.join("sizes").exists())
@@ -102,7 +102,7 @@ enum Backend {
 
 /// The image `source` makes favouring speed, as `faun build` makes it, or
 /// with every float operation walked.
-fn image(source: &Path, backend: Backend, walked: bool) -> Vec<u8> {
+fn build_image(source: &Path, backend: Backend, walked: bool) -> Vec<u8> {
     let target: &dyn Target = match backend {
         Backend::X86 => &X86_64Linux,
         Backend::Wasm => &Wasm32Wasi,
@@ -141,7 +141,7 @@ fn run(image: &[u8], backend: Backend, input: Input, path: &Path) -> (i32, Vec<u
     if let Input::Argument(argument) = input {
         command.arg(argument);
     }
-    let stdin = given(input);
+    let stdin = input_bytes(input);
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -161,13 +161,13 @@ fn run(image: &[u8], backend: Backend, input: Input, path: &Path) -> (i32, Vec<u
 }
 
 /// What a program reads on standard input.
-fn given(input: Input) -> Vec<u8> {
+fn input_bytes(input: Input) -> Vec<u8> {
     match input {
         Input::Argument(_) | Input::Nothing => Vec::new(),
-        Input::Fasta => {
-            std::fs::read(crates().join("frontend/examples/benchmarks-game/fasta/1000.out"))
-                .unwrap()
-        }
+        Input::Fasta => std::fs::read(
+            crates_directory().join("frontend/examples/benchmarks-game/fasta/1000.out"),
+        )
+        .unwrap(),
         // A fixed walk of bytes, every value among them.
         Input::Bytes(count) => (0..count)
             .map(|at| u8::try_from((at * 167 + 13) % 256).unwrap())
@@ -181,7 +181,7 @@ fn check(backend: Backend) {
         std::process::id()
     ));
     std::fs::create_dir_all(&scratch).unwrap();
-    let programs = programs();
+    let programs = collect_programs();
     let failures: Vec<String> = std::thread::scope(|scope| {
         #[expect(
             clippy::needless_collect,
@@ -192,7 +192,9 @@ fn check(backend: Backend) {
             .enumerate()
             .map(|(at, (source, input))| {
                 let scratch = &scratch;
-                scope.spawn(move || checked(source, *input, backend, &scratch.join(at.to_string())))
+                scope.spawn(move || {
+                    check_program(source, *input, backend, &scratch.join(at.to_string()))
+                })
             })
             .collect();
         running
@@ -207,9 +209,9 @@ fn check(backend: Backend) {
 /// What is wrong with `source` built for `backend` with its float routines
 /// walked, its images written beside `scratch`; nothing where it writes what
 /// it writes recognized.
-fn checked(source: &Path, input: Input, backend: Backend, scratch: &Path) -> Option<String> {
-    let recognized = image(source, backend, false);
-    let walked = image(source, backend, true);
+fn check_program(source: &Path, input: Input, backend: Backend, scratch: &Path) -> Option<String> {
+    let recognized = build_image(source, backend, false);
+    let walked = build_image(source, backend, true);
     if recognized == walked {
         // On x86-64 a program computing with floats must differ, or
         // nothing was recognized to walk.

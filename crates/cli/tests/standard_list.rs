@@ -153,7 +153,7 @@ const CASES: &[(&str, &str, u32)] = &[
 
 #[test]
 fn every_list_function_answers_what_ori_says() {
-    for (name, answer, expected) in CASES {
+    for (name, expression, expected) in CASES {
         let package = Package::new(
             name,
             &format!(
@@ -165,11 +165,11 @@ fn every_list_function_answers_what_ori_says() {
                  main!(host) -> (
                    n = 4 + small(host.args.len())
                    xs = [0, 1, 2, 3, n - 1]
-                   host.exit!(U8.of_nat({answer}))
+                   host.exit!(U8.of_nat({expression}))
                  )"
             ),
         );
-        assert_eq!(package.run(), *expected, "`{name}`: {answer}");
+        assert_eq!(package.run(), *expected, "`{name}`: {expression}");
     }
 }
 

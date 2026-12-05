@@ -20,17 +20,17 @@ fn example(name: &str) -> PathBuf {
 fn copy_reads_one_file_into_another() {
     let text = b"hello file\n".to_vec();
     let files = [("input.txt".to_owned(), text.clone())].into();
-    let (status, written, left) = support::run_among(&example("copy.fn"), files);
+    let (status, written, left) = support::run_with_files(&example("copy.fn"), files);
     assert_eq!((status, written.as_str()), (0, "copied\n"));
     assert_eq!(left["output.txt"], text);
-    let (status, _, left) = support::run_among(&example("copy.fn"), Directory::new());
+    let (status, _, left) = support::run_with_files(&example("copy.fn"), Directory::new());
     assert_eq!((status, left), (2, Directory::new()));
 }
 
 /// Files travel in lists, split and merged, and are each closed once.
 #[test]
 fn files_travel_in_lists_and_are_each_closed_once() {
-    let (status, _, left) = support::run_among(&example("resource-list.fn"), Directory::new());
+    let (status, _, left) = support::run_with_files(&example("resource-list.fn"), Directory::new());
     assert_eq!(status, 0);
     assert_eq!(left.keys().collect::<Vec<_>>(), ["a.tmp", "b.tmp"]);
 }
@@ -40,7 +40,7 @@ fn files_travel_in_lists_and_are_each_closed_once() {
 /// answered. A name that does not open is passed over.
 #[test]
 fn files_opened_by_one_recursion_are_closed_by_another() {
-    let (status, written, left) = support::run_among(&example("batch.fn"), Directory::new());
+    let (status, written, left) = support::run_with_files(&example("batch.fn"), Directory::new());
     assert_eq!((status, written.as_str()), (2, "a.txt\nb.txt\n"));
     assert_eq!(left.keys().collect::<Vec<_>>(), ["a.txt", "b.txt"]);
 }
@@ -51,7 +51,7 @@ fn files_opened_by_one_recursion_are_closed_by_another() {
 fn a_lent_file_may_be_held_where_a_function_leaves() {
     let text = "héllo wörld\n".as_bytes().to_vec();
     let files = [("input.txt".to_owned(), text.clone())].into();
-    let (status, written, left) = support::run_among(&example("trickle.fn"), files);
+    let (status, written, left) = support::run_with_files(&example("trickle.fn"), files);
     assert_eq!((status, written.as_str()), (0, "trickled\n"));
     assert_eq!(left["output.txt"], text);
 }
@@ -82,7 +82,7 @@ fn a_branch_that_never_answers_closes_what_it_holds() {
            )
          )",
     );
-    let (status, written, left) = support::run_among(&package.entry(), Directory::new());
+    let (status, written, left) = support::run_with_files(&package.entry(), Directory::new());
     assert_eq!((status, written.as_str()), (2, ""));
     assert_eq!(left["a.txt"], b"");
 }
@@ -109,7 +109,7 @@ fn a_file_closed_in_both_branches_of_an_if_is_closed_once() {
            Ok(n)
          )",
     );
-    let (status, _, left) = support::run_among(&package.entry(), Directory::new());
+    let (status, _, left) = support::run_with_files(&package.entry(), Directory::new());
     assert_eq!(status, 0);
     assert_eq!(left.keys().collect::<Vec<_>>(), ["a.txt"]);
 }
@@ -152,7 +152,7 @@ fn a_test_showing_a_value_holds_no_file_leaves_nothing_to_close() {
            2
          )",
     );
-    let (status, _, left) = support::run_among(&package.entry(), Directory::new());
+    let (status, _, left) = support::run_with_files(&package.entry(), Directory::new());
     assert_eq!(status, 3);
     assert_eq!(left.keys().collect::<Vec<_>>(), ["a.txt", "b.txt"]);
 }
@@ -184,7 +184,7 @@ fn files_in_a_record_are_used_up_field_by_field() {
          )
          done!(Err(_)) -> 0",
     );
-    let (status, _, left) = support::run_among(&package.entry(), Directory::new());
+    let (status, _, left) = support::run_with_files(&package.entry(), Directory::new());
     assert_eq!(status, 5);
     assert_eq!(left["a.txt"], b"hi");
     assert_eq!(left["b.txt"], b"hi");
@@ -233,7 +233,7 @@ fn a_fake_holding_a_file_is_lent_to_a_generic_helper() {
            host.exit!(U8.of_nat(closed))
          )",
     );
-    let (status, written, left) = support::run_among(&package.entry(), Directory::new());
+    let (status, written, left) = support::run_with_files(&package.entry(), Directory::new());
     assert_eq!((status, written.as_str()), (0, "two"));
     assert_eq!(left["log.txt"], b"one three");
 }
@@ -261,6 +261,6 @@ fn a_name_holding_a_nought_byte_is_refused() {
          shut!(Err(Other(_))) -> 6
          shut!(Err(_)) -> 7",
     );
-    let (status, _, left) = support::run_among(&package.entry(), Directory::new());
+    let (status, _, left) = support::run_with_files(&package.entry(), Directory::new());
     assert_eq!((status, left), (6, Directory::new()));
 }

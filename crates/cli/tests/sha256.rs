@@ -10,10 +10,10 @@ mod support;
 use std::fmt::Write;
 
 use sha2::{Digest, Sha256};
-use support::{Built, pipe};
+use support::{BuiltExamples, pipe};
 
 /// Bytes from a fixed xorshift, so the input is the same every run.
-fn noise(len: usize) -> Vec<u8> {
+fn generate_noise(len: usize) -> Vec<u8> {
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     (0..len)
         .map(|_| {
@@ -26,7 +26,7 @@ fn noise(len: usize) -> Vec<u8> {
 }
 
 /// What the example `name` prints for `input`.
-fn printed(built: &Built, name: &str, input: &[u8]) -> String {
+fn run_example(built: &BuiltExamples, name: &str, input: &[u8]) -> String {
     let output = pipe(&mut built.command(name), input);
     assert!(output.status.success(), "{name}");
     String::from_utf8(output.stdout).unwrap()
@@ -44,9 +44,9 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn a_million_as_hash_to_the_digest_fips_180_4_gives() {
-    let built = Built::new("sha256", &["stream"]);
+    let built = BuiltExamples::new("sha256", &["stream"]);
     assert_eq!(
-        printed(&built, "stream", &vec![b'a'; 1_000_000]),
+        run_example(&built, "stream", &vec![b'a'; 1_000_000]),
         "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0\n"
     );
 }
@@ -56,20 +56,20 @@ fn a_million_as_hash_to_the_digest_fips_180_4_gives() {
 /// can.
 #[test]
 fn every_length_agrees_with_the_sha2_crates_digest() {
-    let built = Built::new("sha256", &["basic", "stream"]);
+    let built = BuiltExamples::new("sha256", &["basic", "stream"]);
     let lengths = [
         0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 1000, 65_535, 65_536, 65_537, 65_600, 3_000_017,
     ];
     for len in lengths {
-        let input = noise(len);
+        let input = generate_noise(len);
         let digest = hex(&input);
         assert_eq!(
-            printed(&built, "basic", &input),
+            run_example(&built, "basic", &input),
             format!("{digest}  -\n"),
             "basic, {len} bytes"
         );
         assert_eq!(
-            printed(&built, "stream", &input),
+            run_example(&built, "stream", &input),
             format!("{digest}\n"),
             "stream, {len} bytes"
         );
