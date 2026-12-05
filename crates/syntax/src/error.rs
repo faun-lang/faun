@@ -43,11 +43,11 @@ pub trait Advised: Sized {
 /// it fails, answers a value no larger than what it reads where it does
 /// not.
 #[derive(Debug)]
-pub struct SyntaxError(Box<Refused>);
+pub struct SyntaxError(Box<ErrorDetails>);
 
 /// What a [`SyntaxError`] says: where, what, and what it advises.
 #[derive(Debug)]
-pub struct Refused {
+pub struct ErrorDetails {
     pub span: Span,
     pub message: String,
     pub advice: Advice,
@@ -55,7 +55,7 @@ pub struct Refused {
 
 impl SyntaxError {
     pub(crate) fn new(span: Span, message: impl Into<String>) -> Self {
-        Self(Box::new(Refused {
+        Self(Box::new(ErrorDetails {
             span,
             message: message.into(),
             advice: Advice::default(),
@@ -64,20 +64,20 @@ impl SyntaxError {
 
     /// What is refused, owned.
     #[must_use]
-    pub fn into_inner(self) -> Refused {
+    pub fn into_inner(self) -> ErrorDetails {
         *self.0
     }
 }
 
 impl std::ops::Deref for SyntaxError {
-    type Target = Refused;
-    fn deref(&self) -> &Refused {
+    type Target = ErrorDetails;
+    fn deref(&self) -> &ErrorDetails {
         &self.0
     }
 }
 
 impl std::ops::DerefMut for SyntaxError {
-    fn deref_mut(&mut self) -> &mut Refused {
+    fn deref_mut(&mut self) -> &mut ErrorDetails {
         &mut self.0
     }
 }

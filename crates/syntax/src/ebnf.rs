@@ -31,10 +31,10 @@ impl Kinds {
     }
 
     fn has(self, terminal: Option<usize>) -> bool {
-        terminal.is_some_and(|terminal| self.meets(Self::one(terminal)))
+        terminal.is_some_and(|terminal| self.intersects(Self::one(terminal)))
     }
 
-    const fn meets(self, other: Self) -> bool {
+    const fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
     }
 }
@@ -294,7 +294,7 @@ impl Grammar {
                     let mut seen = Kinds::default();
                     for branch in branches {
                         let first = self.first(branch);
-                        if first.meets(seen) {
+                        if first.intersects(seen) {
                             conflicts.push(format!("`{name}`: two branches begin alike"));
                         }
                         seen = seen.with(first);
@@ -306,7 +306,7 @@ impl Grammar {
                     if empty > 1 {
                         conflicts.push(format!("`{name}`: two branches may be empty"));
                     }
-                    if empty > 0 && seen.meets(after) {
+                    if empty > 0 && seen.intersects(after) {
                         conflicts.push(format!(
                             "`{name}`: a branch begins as what follows an empty one"
                         ));
@@ -316,7 +316,7 @@ impl Grammar {
                     if self.nullable(inner) {
                         conflicts.push(format!("`{name}`: an optional part may be empty"));
                     }
-                    if self.first(inner).meets(after) {
+                    if self.first(inner).intersects(after) {
                         conflicts.push(format!(
                             "`{name}`: an optional part begins as what follows it"
                         ));
@@ -383,14 +383,14 @@ impl Grammar {
     /// The rules `file` never reaches.
     fn unreached(&self) -> Vec<&str> {
         let mut reached = vec![false; self.rules.len()];
-        let mut waiting = vec![0];
-        while let Some(rule) = waiting.pop() {
+        let mut pending = vec![0];
+        while let Some(rule) = pending.pop() {
             if std::mem::replace(&mut reached[rule], true) {
                 continue;
             }
             self.visit(&self.rules[rule], Kinds::default(), &mut |node, _| {
                 if let Node::Rule(inner) = node {
-                    waiting.push(*inner);
+                    pending.push(*inner);
                 }
             });
         }
@@ -539,7 +539,7 @@ fn the_grammar_reads_every_program_in_the_repository_as_the_parser_does() {
 }
 
 /// Programs both read, one probing each rule.
-const READ: &[&str] = &[
+const ACCEPTED: &[&str] = &[
     "import std.host {Host, List.*, x: y}\nexport {f, Host.*}\npackage {faun: \"0.1\", uses: {md5: \"../md5\"}, test_uses: {}}\n",
     "f : (List(a), a -> b) -> {x: a, *} where Show(a), Eq(a), a.show : a -> Str\n",
     "sum : List(a) -> a where\n  a.zero : a,\n  a.add : (a, a) -> a\n",
@@ -578,7 +578,7 @@ const READ: &[&str] = &[
 ];
 
 /// Programs both refuse.
-const REFUSED: &[&str] = &[
+const REJECTED: &[&str] = &[
     "f : a -> a where a.zero : a b.one : b\n",
     "main! : Host -> [] main!(host) -> 0\n",
     "Name = 1 + 2\n",
@@ -636,10 +636,10 @@ const REFUSED: &[&str] = &[
 #[test]
 fn the_grammar_reads_and_refuses_what_the_parser_does() {
     let grammar = Grammar::read(GRAMMAR);
-    for source in READ {
+    for source in ACCEPTED {
         assert!(agree(&grammar, source, source), "{source} is read");
     }
-    for source in REFUSED {
+    for source in REJECTED {
         assert!(!agree(&grammar, source, source), "{source} is refused");
     }
 }
@@ -650,7 +650,7 @@ fn the_grammar_reads_and_refuses_commas_as_the_parser_does() {
     let read = "f(x,) -> [x, *,]\ng : (Nat,) -> {a: Nat, *,}\nh : ((a, b)) -> [A,]\n\
                 i([*r, a], [*, a,], [a, *r, b, c]) -> 1\n";
     assert!(agree(&grammar, read, read), "{read} is read");
-    for refused in [
+    for rejected in [
         "f(x) -> [*r a]\n",
         "f(x) -> [*r, a, *s]\n",
         "f(x) -> {*r, a}\n",
@@ -660,7 +660,10 @@ fn the_grammar_reads_and_refuses_commas_as_the_parser_does() {
         "f : (a b) -> c\n",
         "f : {a: Nat *} -> c\n",
     ] {
-        assert!(!agree(&grammar, refused, refused), "{refused} is refused");
+        assert!(
+            !agree(&grammar, rejected, rejected),
+            "{rejected} is refused"
+        );
     }
 }
 
@@ -673,14 +676,17 @@ fn the_grammar_reads_and_refuses_a_splice_s_width_as_the_parser_does() {
     let grammar = Grammar::read(GRAMMAR);
     let read = "f(x) -> \"${x:<12}${x + 1:>7}${\"a\":>0x10}${{a: x}}\"\n";
     assert!(agree(&grammar, read, read), "{read} is read");
-    for refused in [
+    for rejected in [
         "f(x) -> \"${x:12}\"\n",
         "f(x) -> \"${x:>w}\"\n",
         "f(x) -> \"${x:>}\"\n",
         "f(x) -> \"${x:^9}\"\n",
         "f(x) -> \"${x:>'a'}\"\n",
     ] {
-        assert!(!agree(&grammar, refused, refused), "{refused} is refused");
+        assert!(
+            !agree(&grammar, rejected, rejected),
+            "{rejected} is refused"
+        );
     }
 }
 
@@ -689,8 +695,11 @@ fn the_grammar_reads_and_refuses_a_range_s_ends_as_the_parser_does() {
     let grammar = Grammar::read(GRAMMAR);
     let read = "f(_..-1, -3..5, 'a'.._, -2..-1, [0x80..0xbf, *r]) -> 1\n";
     assert!(agree(&grammar, read, read), "{read} is read");
-    for refused in ["f(1..) -> 1\n", "f(1..-_) -> 1\n", "f(_..x) -> 1\n"] {
-        assert!(!agree(&grammar, refused, refused), "{refused} is refused");
+    for rejected in ["f(1..) -> 1\n", "f(1..-_) -> 1\n", "f(_..x) -> 1\n"] {
+        assert!(
+            !agree(&grammar, rejected, rejected),
+            "{rejected} is refused"
+        );
     }
 }
 
@@ -701,7 +710,7 @@ fn the_grammar_reads_and_refuses_sections_as_the_parser_does() {
                 g(xs) -> xs.fold(0, .len()).map(\n  .items.all(.ok()?).equals(True),\n)\n\
                 h(xs) -> xs.map(.Ok, .walk!())\n";
     assert!(agree(&grammar, read, read), "{read} is read");
-    for refused in [
+    for rejected in [
         "f(xs) -> xs.map(.0)\n",
         "f(xs) -> xs.map(.a | .b)\n",
         "f(xs) -> xs.map(1 + .a)\n",
@@ -713,7 +722,10 @@ fn the_grammar_reads_and_refuses_sections_as_the_parser_does() {
         "f(xs) -> xs.map(. a)\n",
         "f(xs) -> xs.map(.)\n",
     ] {
-        assert!(!agree(&grammar, refused, refused), "{refused} is refused");
+        assert!(
+            !agree(&grammar, rejected, rejected),
+            "{rejected} is refused"
+        );
     }
 }
 

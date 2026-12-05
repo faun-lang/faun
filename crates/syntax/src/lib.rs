@@ -33,7 +33,7 @@ mod tests;
 mod ebnf;
 
 pub use ast::{Module, Span};
-pub use error::{Advice, Advised, Refused, SyntaxError};
+pub use error::{Advice, Advised, ErrorDetails, SyntaxError};
 
 /// How many syntax errors a file is read for: the rest of it is passed over
 /// once there are this many.
@@ -66,13 +66,13 @@ pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
     let tokens = match lex::lex(source) {
         Ok(tokens) => tokens,
         Err(error) => {
-            let refused = SyntaxError::new(Span::default(), error.to_string());
-            return (Module::default(), vec![refused]);
+            let lex_error = SyntaxError::new(Span::default(), error.to_string());
+            return (Module::default(), vec![lex_error]);
         }
     };
     let grammar::File {
         items,
-        refused,
+        first_error,
         mut tree,
         mut errors,
     } = grammar::file(&tokens, source);
@@ -85,7 +85,7 @@ pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
         }
         return (Module { items, tree }, errors);
     }
-    let refused = refused
+    let first_error = first_error
         .map_or_else(|| lines::validate(&items, &mut tree, source), Err)
         .err()
         .or_else(|| {
@@ -93,5 +93,5 @@ pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
                 .err()
                 .map(|error| SyntaxError::new(error.span, error.message))
         });
-    (Module { items, tree }, refused.into_iter().collect())
+    (Module { items, tree }, first_error.into_iter().collect())
 }
