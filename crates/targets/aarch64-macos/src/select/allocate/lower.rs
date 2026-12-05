@@ -923,7 +923,7 @@ impl<'a> Lowering<'a> {
         for at in 0..points {
             let point = Point::at(at).expect("a point");
             let occupied = self.allocation.occupied(point);
-            let live = self.allocation.spills_at(point)
+            let live = self.allocation.has_spill_at(point)
                 || CALLEE_SAVED.iter().any(|&reg| occupied.contains(reg));
             let stored = self.allocation.stores_at(point).next().is_some();
             before[at + 1] = before[at] + u32::from(live || stored);
