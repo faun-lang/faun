@@ -1,31 +1,23 @@
-//! Computes how far each value is from its next read, counting loops.
+//! How far ahead each value's next read is, counting loops.
 //!
 //! When registers run out, the value whose next read is furthest ahead is
 //! the one to spill, because it is the longest time before it has to be
-//! reloaded. Distance is counted in points along the shortest path. Leaving
-//! a loop costs as much as a long path, so a value read after a loop is
-//! evicted ahead of one read inside the loop.
+//! reloaded. Leaving a loop costs as much as a long path, so a value read
+//! after a loop is evicted ahead of one read inside the loop.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use super::{BlockId, Code, Liveness, Point, Register, VReg, successors, visit_terminator_values};
 
-/// The cost of leaving one loop, in points.
 pub(super) const LOOP_EXIT_COST: u32 = 1 << 16;
 
-/// The distance when there is no later read at all.
 pub(super) const NEVER: u32 = u32::MAX;
 
 pub(super) struct Distances {
-    /// For each block, its reads, in order.
     reads: Vec<Vec<Read>>,
-    /// For each block, how far from its end each value live at its end is
-    /// next read.
-    ///
-    /// The entries are in the order the values are live there.
+    /// The entries are in the order the values are live at the block's end.
     out: Vec<Vec<u32>>,
-    /// For each block, the point of its terminator.
     ends: Vec<Point>,
     in_loop: Vec<bool>,
 }
@@ -83,15 +75,9 @@ impl Distances {
         distances
     }
 
-    /// Propagates each block's distances back to its predecessors until no
-    /// distance gets shorter, revisiting only blocks whose successors changed.
-    ///
-    /// The pending block that the traversal finished first is processed
-    /// next. So a block is usually propagated back once its successors are
-    /// resolved. A block outside loops is propagated once, and a loop's body
-    /// as many times as the loop has to iterate. In any other order, a
-    /// distance shortened late is propagated back again through every block
-    /// it has already passed through.
+    /// Blocks go in the order the traversal finished them, so a block is
+    /// usually propagated once its successors are resolved. In any other
+    /// order, a distance shortened late passes again through every block.
     fn solve<R: Register>(
         &mut self,
         code: &Code<R>,
@@ -130,9 +116,6 @@ impl Distances {
         }
     }
 
-    /// Shortens the distance `from` has for each value it passes to `target`.
-    ///
-    /// Returns whether any distance got shorter.
     fn relax<R: Register>(
         &mut self,
         code: &Code<R>,
@@ -166,8 +149,6 @@ impl Distances {
         changed
     }
 
-    /// Returns how many points from `point`, in `block`, `value` is next
-    /// read.
     pub(super) fn next(
         &self,
         liveness: &Liveness,
@@ -206,8 +187,6 @@ fn predecessors<R: Register>(code: &Code<R>) -> Vec<Vec<BlockId>> {
     predecessors
 }
 
-/// A block is a loop head when some edge the traversal finds goes back to
-/// it.
 pub(super) fn loop_heads<R: Register>(code: &Code<R>) -> Vec<bool> {
     let mut heads = vec![false; code.blocks.len()];
     for (at, back) in depth_first(code).back.iter().enumerate() {
@@ -221,17 +200,10 @@ pub(super) fn loop_heads<R: Register>(code: &Code<R>) -> Vec<bool> {
     heads
 }
 
-/// The result of a depth-first traversal from each function's entry.
 pub(super) struct DepthFirst {
-    /// For each block, which of its edges go back to a block the traversal
-    /// is still within.
-    ///
-    /// These are the edges that close a loop. Block order does not show
-    /// them, because a branch's join may be created before its arms, so
-    /// each one is found by the traversal.
+    /// Block order does not show back edges, because a branch's join may be
+    /// created before its arms.
     pub(super) back: Vec<[bool; 2]>,
-    /// Every block, in the order the traversal finished it.
-    ///
     /// Each block comes after every successor it reaches by an edge that is
     /// not a back edge.
     finished: Vec<BlockId>,
@@ -244,8 +216,6 @@ pub(super) fn depth_first<R: Register>(code: &Code<R>) -> DepthFirst {
         back: vec![[false; 2]; count],
         finished: Vec::with_capacity(count),
     };
-    // Traverse every function from its entry, then any block that no entry
-    // reaches.
     let roots = code
         .functions
         .iter()
@@ -273,7 +243,6 @@ fn depth_first_from<R: Register>(
     traversal: &mut DepthFirst,
 ) {
     seen[root.index()] = Seen::Within;
-    // Each block being traversed, and which of its edges is next.
     let mut stack = vec![Visit {
         block: root,
         edge: 0,
@@ -310,18 +279,11 @@ struct Visit {
     edge: usize,
 }
 
-/// Returns the loops each block is in, numbered in the order they were
-/// found.
-///
-/// A loop is found by an edge back to a block the traversal is still
-/// within. Its body is every block that reaches that edge's source without
-/// passing through the loop's head.
 fn enclosing_loops<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<usize>> {
     let predecessors = predecessors(code);
     let mut enclosing: Vec<Vec<usize>> = vec![Vec::new(); code.blocks.len()];
-    // The loop of each head. Every edge back to the same head closes the
-    // same loop. This happens when a tail call taken on several arms goes
-    // back to the start from each of them.
+    // Every edge back to the same head closes the same loop. A tail call
+    // taken on several arms gives one such edge from each arm.
     let mut numbers: Vec<Option<usize>> = vec![None; code.blocks.len()];
     let mut loops = 0;
     for (id, block) in code.blocks.iter_enumerated() {
@@ -346,8 +308,6 @@ fn enclosing_loops<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u
     enclosing
 }
 
-/// Returns, for each block, the cost of taking each of its edges for the
-/// loops the edge leaves, and whether the block is in a loop.
 fn exit_costs<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> LoopExits {
     let enclosing = enclosing_loops(code, back);
     let exit_costs = code

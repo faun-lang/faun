@@ -1,22 +1,13 @@
 //! Decides where each spilled value is written to its slot.
 //!
-//! A value never changes. Once its slot contains the value, the slot keeps
-//! it for good, so along any path only the first spill of the value needs
-//! to be written. Writing the value at its definition covers every path at
-//! once. But it costs a store each time the value is defined, even though
-//! the value may be spilled only on a cold path, such as around a rarely
-//! taken call. Writing the value where it is spilled costs a store only
-//! where the spill happens. But the spill then happens on each iteration
-//! of a loop that contains it, if the value was defined outside that loop.
-//!
-//! So a value is written where it is spilled when it is spilled in only
-//! one place, and that place is in no deeper a loop than its definition.
-//! This follows how LLVM's spill placement and regalloc2 weigh where a
-//! store goes. The store then runs no more often than the value is
-//! defined, and it is still one instruction. Otherwise the value is
-//! written at its definition, just as a loop-invariant store is hoisted
-//! out of the loop. After that, a spill is written only where no path to
-//! it has already written the value.
+//! A value never changes, so along any path only its first spill needs a
+//! store. A store at the definition covers every path, but runs each time
+//! the value is defined, even if the value is spilled only on a cold path.
+//! A store at the spill runs only there, but repeats on each iteration of a
+//! loop that contains the spill and not the definition. So a value is
+//! written where it is spilled when it is spilled in only one place, in no
+//! deeper a loop than its definition, and at its definition otherwise. This
+//! follows how LLVM's spill placement and regalloc2 weigh where a store goes.
 
 use super::{
     Allocator, BlockId, BlockPoints, Location, Predecessor, Register, Transition, VReg, edges,
@@ -27,17 +18,13 @@ type Predecessors = [Vec<Predecessor>];
 
 pub(super) struct Spills {
     pub(super) at_definition: Vec<bool>,
-    /// Each value that is written where it is spilled has a number. Numbers
-    /// start from zero.
+    /// Only a value written where it is spilled has a number.
     spill_numbers: Vec<Option<usize>>,
-    /// For each block, the numbered values written along every path to its
-    /// end.
+    /// The numbered values written along every path to each block's end.
     written: Vec<Words>,
 }
 
 impl Spills {
-    /// Returns whether a move of `value` into its slot at the end of `from`
-    /// writes nothing new.
     pub(super) fn is_already_stored(&self, from: BlockId, value: VReg) -> bool {
         self.at_definition[value.index()]
             || self.spill_numbers[value.index()]
@@ -45,7 +32,6 @@ impl Spills {
     }
 }
 
-/// A set of values written where they are spilled, indexed by their numbers.
 #[derive(Clone, PartialEq, Eq)]
 struct Words(Vec<u64>);
 
@@ -73,10 +59,6 @@ impl Words {
     }
 }
 
-/// Each block's transitions that write a value into its own slot.
-///
-/// Each entry gives the transition's position in the list, and the value's
-/// number if the value is written where it is spilled.
 type Writes = [Vec<SpillWrite>];
 
 #[derive(Clone, Copy, Debug)]
@@ -86,12 +68,10 @@ struct SpillWrite {
 }
 
 impl<R: Register> Allocator<'_, R> {
-    /// Also drops each transition into memory that writes nothing new.
     pub(super) fn place_spills(&mut self, predecessors: &Predecessors) -> Spills {
         let at_definition = self.stored_at_definition();
-        // The values that are written where they are spilled are numbered
-        // separately within each function. So the set for a block is as
-        // wide as the set for its own function.
+        // Numbers are per function, so a block's set is only as wide as the
+        // set for its own function.
         let definition_blocks = self.definition_blocks();
         let owners = function_count(self.code);
         let mut spill_numbers = vec![None; self.code.values];
@@ -136,9 +116,6 @@ impl<R: Register> Allocator<'_, R> {
         writes
     }
 
-    /// A transition writes nothing new when its value is written at its
-    /// definition, or when every path to the transition has already written
-    /// the value.
     fn redundant_writes(
         &self,
         predecessors: &Predecessors,
@@ -166,10 +143,8 @@ impl<R: Register> Allocator<'_, R> {
         redundant
     }
 
-    /// Returns the numbers of the values each block starts with in memory.
-    ///
-    /// Only values that are written where they are spilled are counted.
-    /// Such a value is in memory only because it was written.
+    /// A value written where it is spilled is in memory only because it was
+    /// written.
     fn starting_in_memory(
         &self,
         spill_numbers: &[Option<usize>],
@@ -193,8 +168,6 @@ impl<R: Register> Allocator<'_, R> {
         starts
     }
 
-    /// Returns the value that `transition` writes into its own slot from a
-    /// register.
     fn written_into_slot(&self, transition: Transition<R>) -> Option<VReg> {
         match (transition.from, transition.to) {
             (Location::Register(_), Location::Spill(slot))
@@ -206,12 +179,9 @@ impl<R: Register> Allocator<'_, R> {
         }
     }
 
-    /// A value is written at its definition when it is spilled in more than
-    /// one place, or in a deeper loop than its definition.
     fn stored_at_definition(&self) -> Vec<bool> {
         let depth = self.loop_depths();
         let definition_blocks = self.definition_blocks();
-        // For each value: how many places spill it, and the deepest depth.
         let mut places = vec![(0u32, 0u32); self.code.values];
         let mut count_spill = |value: VReg, block: BlockId| {
             let (count, deepest) = &mut places[value.index()];
@@ -272,10 +242,6 @@ impl<R: Register> Allocator<'_, R> {
         depth
     }
 
-    /// Returns the values that the edge moves from a register into their own
-    /// slots.
-    ///
-    /// The result omits any parameter that the edge passes a value to.
     fn stored_on_edge(&self, from: BlockId, target: BlockId) -> Vec<VReg> {
         let (Some(end), Some(start)) = (
             self.state(self.liveness.blocks[from.index()].terminator),
@@ -299,12 +265,8 @@ impl<R: Register> Allocator<'_, R> {
             .collect()
     }
 
-    /// Returns what has been written to memory along every path to each
-    /// block's end.
-    ///
-    /// Every block's set starts with everything and shrinks until no set
-    /// changes. So a loop's head contains what both its entry and the path
-    /// around the loop have written.
+    /// Every block's set starts full and only shrinks. So a loop's head
+    /// contains what both its entry and the path around the loop have written.
     fn written_at_ends(
         &self,
         predecessors: &Predecessors,
@@ -318,8 +280,7 @@ impl<R: Register> Allocator<'_, R> {
             .ids()
             .map(|block| Words::full(count(block)))
             .collect();
-        // The blocks of one function are consecutive. So each function is
-        // computed on its own, until nothing in it changes.
+        // The blocks of one function are consecutive.
         let blocks = &self.liveness.blocks;
         let mut first = 0;
         while first < blocks.len() {
@@ -373,7 +334,6 @@ impl<R: Register> Allocator<'_, R> {
     }
 }
 
-/// Returns what every path into `block` has written to memory.
 fn written_at_entry(
     predecessors: &Predecessors,
     block: BlockId,
