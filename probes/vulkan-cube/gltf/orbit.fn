@@ -1,0 +1,42 @@
+package {}
+
+import std.host {Chunk.*}
+
+View = {yaw: Nat, pitch: Nat, zoom: Nat}
+initial : View
+initial = {yaw: 128, pitch: 128, zoom: 128}
+
+move : (View, U8) -> View
+move({yaw, pitch, zoom}, 'L') -> {yaw: (yaw + 248) % 256, pitch, zoom}
+move({yaw, pitch, zoom}, 'R') -> {yaw: (yaw + 8) % 256, pitch, zoom}
+move({yaw, pitch, zoom}, 'U') -> {yaw, pitch: (pitch + 8).min(192), zoom}
+move({yaw, pitch, zoom}, 'D') -> {yaw, pitch: (pitch - 8).max(64), zoom}
+move({yaw, pitch, zoom}, '+') -> {yaw, pitch, zoom: (zoom + 12).min(240)}
+move({yaw, pitch, zoom}, '-') -> {yaw, pitch, zoom: (zoom - 12).max(32)}
+move(_, '0') -> initial
+move(view, _) -> view
+
+angles({yaw, pitch, zoom}) -> [U8.wrap(yaw), U8.wrap(pitch), U8.wrap(zoom)]
+
+main!(host) -> poll!(host, initial)
+
+poll!(host, view) -> (
+  input = host.stdin.read!(1)
+  after!(host, view, input)
+)
+
+after!(host, _, Ok(End)) -> host.exit!(0)
+after!(host, _, Ok(Data(['q']))) -> host.exit!(0)
+after!(host, view, Ok(Data([key]))) -> (
+  next = move(view, key)
+  said = host.stdout.write_all!(angles(next))
+  continued!(host, next, said)
+)
+after!(host, _, _) -> host.exit!(1)
+
+continued!(host, view, Ok(_)) -> poll!(host, view)
+continued!(host, _, Err(_)) -> host.exit!(1)
+
+expect angles(initial) == [128,128,128]
+expect angles(move(move(move(initial, 'R'), 'U'), '+')) == [136,136,140]
+expect angles(move({yaw: 0, pitch: 64, zoom: 32}, 'D')) == [0,64,32]
