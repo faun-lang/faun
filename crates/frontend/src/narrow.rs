@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use barb::{Answering, Constant, ConstantView, CtorId, FnId, Unanswered};
+use barb::{ConstEvalError, ConstEvaluator, Constant, ConstantView, CtorId, FnId};
 use num_bigint::BigUint;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -29,11 +29,11 @@ pub(crate) struct Narrowings<'a> {
     /// Each definition made ready to be asked, and nothing while it is
     /// being made: one that reaches a numeral of its own type asks itself.
     made: RefCell<HashMap<FunctionKey, Option<Rc<Narrowing>>>>,
-    answers: RefCell<HashMap<(FunctionKey, BigUint), Narrowed>>,
+    results: RefCell<HashMap<(FunctionKey, BigUint), Narrowed>>,
 }
 
 struct Narrowing {
-    asked: Answering,
+    evaluator: ConstEvaluator,
     function: FnId,
     constructors: HashMap<CtorId, Symbol>,
 }
@@ -53,7 +53,7 @@ impl<'a> Narrowings<'a> {
             program,
             cx,
             made: RefCell::default(),
-            answers: RefCell::default(),
+            results: RefCell::default(),
         }
     }
 
@@ -70,25 +70,25 @@ impl<'a> Narrowings<'a> {
         shown: &str,
         written: &BigUint,
     ) -> Result<Narrowed, Refusal> {
-        let asked = (key.clone(), written.clone());
-        if let Some(found) = self.answers.borrow().get(&asked) {
+        let cached = (key.clone(), written.clone());
+        if let Some(found) = self.results.borrow().get(&cached) {
             return Ok(found.clone());
         }
         let narrowing = self.narrowing(key, shown)?;
         let answer = narrowing
-            .asked
-            .answer(narrowing.function, std::slice::from_ref(written))
+            .evaluator
+            .evaluate(narrowing.function, std::slice::from_ref(written))
             .map_err(|unanswered| {
                 Refusal::from(match unanswered {
-                    Unanswered::Outside => format!(
+                    ConstEvalError::NeedsRuntime => format!(
                         "cannot work out `{shown}({written})` while compiling: it depends on something only known when the program runs"
                     ),
-                    Unanswered::Limit(_) => format!(
+                    ConstEvalError::Limit(_) => format!(
                         "`{shown}({written})` takes too long to work out while compiling"
                     ),
                 })
             })?;
-        let answer = narrowing.asked.read(&answer);
+        let answer = narrowing.evaluator.view(&answer);
         let ok =
             narrowing.constructors.get(&answer.constructor()) == Some(&self.cx.prelude.result_ok);
         let narrowed = match (ok, answer.view()) {
@@ -105,7 +105,7 @@ impl<'a> Narrowings<'a> {
             }
             _ => Narrowed::Refused(narrowing.shown(answer, self.cx)),
         };
-        self.answers.borrow_mut().insert(asked, narrowed.clone());
+        self.results.borrow_mut().insert(cached, narrowed.clone());
         Ok(narrowed)
     }
 
@@ -144,10 +144,10 @@ impl<'a> Narrowings<'a> {
         let program = crate::callbacks::lower(program, cx).map_err(told)?;
         let program = crate::pattern_compile::compile(program, cx).map_err(told)?;
         let lowered = crate::barb_lower::lower_definition(program, cx)?;
-        let asked = Answering::new(lowered.program)
+        let evaluator = ConstEvaluator::new(lowered.program)
             .map_err(|refusal| Refusal::from(refusal.to_string()))?;
         Ok(Narrowing {
-            asked,
+            evaluator,
             function: lowered.function,
             constructors: lowered.constructors,
         })
