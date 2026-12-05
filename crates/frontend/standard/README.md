@@ -260,10 +260,12 @@ met by any type having the member, with no trait and no runtime dictionary.
 A signature writes them after `where`, parted by commas, often a member to a line:
 `sum : List(a) -> a where` over `a.zero : a` and `a.add : (a, a) -> a`, a
 value member named on the type as `a.zero`; an unsigned definition
-infers them, so `double(x) -> x.mul(2)` serves every type with a `mul`. Where
-every method a generic receiver could have shares a shape, that shape is
-context before any default, so the `2` is whatever `x` is, built through its
-type's `of_nat`. Each specialization calls the concrete type's own member.
+infers them. In `double(x) -> x.mul(2)`, the shared shape of `mul` lets
+`2` take the type of `x`. The function requires both `mul` and a type that
+accepts that integer literal. Only `Nat`, `Int`, `U8`, `U16`, `U32` and
+`U64` accept integer literals. For `Int` and the word types, the compiler
+evaluates `from_nat` at compile time. Each specialization calls the concrete
+type's own `mul`.
 A bound may mention a variable the signature does not, and another bound may be
 on it: in `r.fold : (r, Nat, (Nat, x) -> Nat) -> Nat` with `x.name : x -> Str`, `x`
 is whatever `r`'s `fold` hands over, which `r`'s implementation says at each

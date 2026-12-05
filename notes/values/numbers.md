@@ -8,34 +8,27 @@ own note.
 
 ## Numerals
 
-A numeral has no type of its own. Its position decides, and the numeral is
-built through that type's `of_nat`; at `Nat` the numeral already is the
-value. Hexadecimal, binary and character literals are other spellings of
-the same thing, a character standing for its Unicode scalar value, and at
-a `U8` only an ASCII one ([strings](strings.md)):
+Context decides whether an integer literal is a `Nat`, `Int`, `U8`, `U16`,
+`U32` or `U64`. With no other context it is a `Nat`, or an `Int` if negated.
+Hexadecimal and binary literals spell the same values in different bases.
+A character literal gives its Unicode scalar value, and at `U8` only ASCII
+is allowed ([strings](strings.md)).
 
 ```ruby
 double(x) -> x.mul(2)
 
+byte : U8
+byte = 200
+
 expect double(21) == 42
-expect double(U8.of_nat(200)) == 144
+expect double(byte) == 144
 expect 0xff == 255 & 0b1101 == 13 & ')' == 41
 ```
 
-The `2` in `double` is whatever `x` is, so `double` serves every type with a
-`mul`. Where nothing decides, a numeral is a `Nat`, and a negated one an
-`Int`: `(-3).abs()` is `3`.
-
-A numeral may be a `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`, and nothing
-else. A type does not become numeric by defining `of_nat`; it is built with
-an explicit call such as `Money.of_nat(7)`. Anything else is refused, with
-that call named where the type has one:
-
-```
-error: a numeral cannot be a `Money`
-  = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`
-  = help: make one from a `Nat` with `Money.of_nat`
-```
+The `2` in `double` takes the same type as `x`. The function works for
+the integer types above, not for every type with `mul`. A custom type does
+not gain literal syntax by defining a conversion from `Nat`. Call the
+conversion explicitly.
 
 A numeral is a `Nat`, and at an `Int` or a word it is shorthand for the
 type's constructor from a natural: what its `from_nat` answers for the
@@ -188,10 +181,11 @@ zero. They count their bits as Rust's integers do: `count_ones`,
 each a `Nat`, and the last two the width for nought; `count_zeros`,
 `leading_ones` and `trailing_ones` count the complement's. `Int` has no bitwise
 operations. `wrap` keeps the destination's low bits, whether the input is a `Nat` or
-another word: `U8.wrap(256)` is 0 and `U8.wrap(U16.of_nat(300))` is 44.
-Use `from_nat` when a value must fit: `U8.from_nat(256)` is `Err(TooBig)`.
-Exact widening, such as `U64.of_u8`, cannot wrap. The older `of_nat`
-spelling still wraps and remains the numeral constructor.
+another word: `U8.wrap(256)` is 0 and `U8.wrap(300)` is 44.
+Use `from_nat` when a value must fit: `U8.from_nat(300)` returns
+`Err(TooBig)`. Exact widening, such as `U64.of_u8`, cannot wrap.
+On word types, `of_nat` is a compatibility spelling that wraps, not the
+constructor used for literals.
 
 Each word is held in machine words, and so is its arithmetic. A `U32`'s
 sums and products are worked out at 64 bits and narrowed after. A `U64`'s
