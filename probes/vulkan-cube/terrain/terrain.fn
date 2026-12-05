@@ -1,0 +1,64 @@
+package {}
+
+import std.host {Chunk.*}
+
+Camera : {position: Nat}.(
+  start : Camera
+  start = Camera({position: 8})
+
+  move : (Camera, U8) -> Camera
+  move(Camera({position}), 'r') -> Camera({position: (position + 1).min(111)})
+  move(Camera({position}), 'l') -> Camera({position: position - 1})
+  move(Camera({position}), 'R') -> Camera({position: (position + 16).min(111)})
+  move(Camera({position}), 'L') -> Camera({position: position - 16})
+  move(camera, _) -> camera
+
+  frame : Camera -> List(U8)
+  frame(Camera({position})) -> (
+    left = position / 16
+    ['F', U8.wrap(left), U8.wrap(left + 1), U8.wrap(position % 16)]
+  )
+)
+
+wave(i, length) -> (i % (length * 2)).min(length * 2 - i % (length * 2))
+
+tile(i) -> (
+  x = i % 256
+  y = i / 256
+  height = wave(x + y * 2, 34) * 4 + wave(y + x * 2, 19) * 3 + wave(x + y, 13) * 2
+  [U8.wrap(height), 0, 0, 0]
+)
+
+chunk(id) -> List.range(1024).flat_map(|i| tile(i / 32 * 256 + id * 32 + i % 32))
+
+seed : List(U8)
+seed = ['N','G','T','1', *List.range(8).flat_map(chunk)]
+
+main!(host) -> (
+  sent = host.stdout.write_all!(seed)
+  next!(host, Camera.start, sent)
+)
+
+next!(host, _, Err(_)) -> host.exit!(1)
+next!(host, camera, Ok(_)) -> (
+  input = host.stdin.read!(1)
+  control!(host, camera, input)
+)
+
+control!(host, _, Ok(End)) -> host.exit!(0)
+control!(host, _, Ok(Data(['q']))) -> host.exit!(0)
+control!(host, camera, Ok(Data([key]))) if key == 't' | key == 'r' | key == 'l' | key == 'R' | key == 'L' -> (
+  next = camera.move(key)
+  sent = host.stdout.write_all!(next.frame())
+  next!(host, next, sent)
+)
+control!(host, _, _) -> host.exit!(1)
+
+expect Camera.start.frame() == ['F',0,1,8]
+expect Camera.start.move('R').frame() == ['F',1,2,8]
+expect Camera.start.move('l').frame() == ['F',0,1,7]
+expect Camera.start.move('L').move('l').frame() == ['F',0,1,0]
+expect Camera({position: 111}).move('R').frame() == ['F',6,7,15]
+expect tile(0) == [0,0,0,0]
+expect tile(1) == [12,0,0,0]
+expect seed.len() == 32772
