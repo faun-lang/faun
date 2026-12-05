@@ -34,7 +34,7 @@ const BASELINES: &[(Case, usize, u64)] = &[
 ];
 
 #[test]
-fn guarded_argc_expressions_stay_within_size_and_cycle_ceilings() {
+fn guarded_expressions_within_size_and_cycle_ceilings() {
     assert_eq!(CASES.len(), BASELINES.len());
     for (case, &(expected, size, ceiling)) in CASES.into_iter().zip(BASELINES) {
         assert_eq!(case, expected, "baselines must match the corpus");

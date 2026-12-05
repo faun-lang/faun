@@ -75,7 +75,7 @@ fn run(program: &Program) -> (u64, i32) {
 }
 
 #[test]
-fn a_loop_iteration_stays_within_its_cycle_ceiling() {
+fn loop_iteration_within_cycle_ceiling() {
     const CEILING: u64 = 36;
     let (low, high) = (300u64, 1300u64);
 
@@ -104,7 +104,7 @@ fn a_loop_iteration_stays_within_its_cycle_ceiling() {
 /// Loops that count by value take tens of thousands of iterations on these
 /// inputs, so bitwise legalization must stay bounded by sixteen word bits.
 #[test]
-fn arithmetic_cost_is_bounded_by_word_bits_not_values() {
+fn arithmetic_cost_bounded_by_word_bits() {
     for (op, pair) in [
         (Binary::Mul, (1, 65535)),
         (Binary::Mul, (65535, 1)),

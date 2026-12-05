@@ -5,7 +5,7 @@ use faun_core::targets::Target;
 use crate::Mos6502Sim65;
 
 #[test]
-fn rejects_valid_ir_outside_the_function_calling_convention() {
+fn rejects_functions_beyond_calling_convention() {
     for (params, returns, diagnostic) in [(5, 1, "5 parameters"), (0, 5, "5 results")] {
         let program = abi::function(params, returns);
         validate(&program).unwrap();
@@ -16,7 +16,7 @@ fn rejects_valid_ir_outside_the_function_calling_convention() {
 }
 
 #[test]
-fn a_function_answers_as_many_values_as_it_has_pairs_for() {
+fn accepts_up_to_four_results() {
     for returns in 1..=4 {
         let program = abi::function(4, returns);
         validate(&program).unwrap();
@@ -31,7 +31,7 @@ fn a_function_answers_as_many_values_as_it_has_pairs_for() {
 
 /// Only a call is limited to what the calling convention passes.
 #[test]
-fn a_region_edge_carries_more_values_than_a_call_passes() {
+fn accepts_region_edges_beyond_call_limit() {
     let program = abi::function(4, 1);
     validate(&program).unwrap();
     Mos6502Sim65.accepts(&program).unwrap();
