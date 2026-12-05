@@ -135,3 +135,9 @@ The [texture viewer](viewer/README.md) exercises file hot reload, Faun-owned
 pan and zoom, and replacement of a shared image with two older submissions
 still in flight. Its regression test uses three per-frame captures rather
 than checking only the last image.
+
+## Tile map
+
+The [tile map](tilemap/README.md) compares one texture array with four
+different-size textures. Both share the same Faun controller, map, and
+materials and produce the same pixels with one instanced scene draw.

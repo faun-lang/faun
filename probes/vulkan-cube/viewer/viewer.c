@@ -1,4 +1,4 @@
-#include <SDL3/SDL.h>
+#include "../controller.h"
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
@@ -229,39 +229,13 @@ static bool test_replacement(SDL_GPUDevice *device, TextureSlot *slot, Capture c
 }
 
 static bool crop_from(SDL_Process *controller, Uint8 key, Crop *crop) {
-    SDL_IOStream *input = SDL_GetProcessInput(controller);
-    SDL_IOStream *output = SDL_GetProcessOutput(controller);
-    if (!input || !output || SDL_WriteIO(input, &key, 1) != 1) return false;
     Uint8 bytes[3];
-    size_t ready = 0;
-    const Uint64 deadline = SDL_GetTicks() + 1000;
-    while (ready < sizeof bytes) {
-        ready += SDL_ReadIO(output, bytes + ready, sizeof bytes - ready);
-        if (ready == sizeof bytes) break;
-        if (SDL_GetIOStatus(output) != SDL_IO_STATUS_NOT_READY || SDL_GetTicks() >= deadline)
-            return SDL_SetError("Faun controller did not return a crop");
-        SDL_Delay(1);
-    }
+    if (!controller_send(controller, key) || !controller_read(controller, bytes, sizeof bytes))
+        return false;
     if (bytes[2] == 0 || (unsigned)bytes[0] + bytes[2] > 255 || (unsigned)bytes[1] + bytes[2] > 255)
         return SDL_SetError("invalid crop from Faun controller");
     *crop = (Crop){bytes[0], bytes[1], bytes[2]};
     return true;
-}
-
-static void stop_controller(SDL_Process *controller) {
-    SDL_IOStream *input = SDL_GetProcessInput(controller);
-    const char stop = 'q';
-    if (input) SDL_WriteIO(input, &stop, 1);
-    const Uint64 until = SDL_GetTicks() + 100;
-    while (!SDL_WaitProcess(controller, false, NULL)) {
-        if (SDL_GetTicks() >= until) {
-            SDL_KillProcess(controller, true);
-            SDL_WaitProcess(controller, true, NULL);
-            break;
-        }
-        SDL_Delay(1);
-    }
-    SDL_DestroyProcess(controller);
 }
 
 static bool load_bmp(SDL_GPUDevice *device, const char *path, TextureSlot *slot) {
@@ -405,7 +379,7 @@ int main(int argc, char **argv) {
     }
 
     if (!ok) fprintf(stderr, "viewer: %s\n", SDL_GetError());
-    if (controller) stop_controller(controller);
+    if (controller) controller_stop(controller);
     if (device) {
         SDL_WaitForGPUIdle(device);
         for (unsigned i = 0; i < Samples; ++i) {
