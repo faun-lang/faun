@@ -68,7 +68,7 @@ impl Selected {
             blocks: self.blocks.clone(),
             functions,
             registers: registers(),
-            copies: Some(COPY),
+            copy_scratch: Some(COPY),
             rare: self.rare_blocks(),
         }
     }

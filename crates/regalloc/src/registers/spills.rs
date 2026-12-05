@@ -34,7 +34,7 @@ pub(super) struct Spills {
     pub(super) at_definition: Vec<bool>,
     /// The number of each value that is written where it is spilled.
     /// Numbers start from zero.
-    moved: Vec<Option<usize>>,
+    spill_numbers: Vec<Option<usize>>,
     /// For each block, which of those values have been written along every
     /// path to the block's end.
     written: Vec<Words>,
@@ -43,9 +43,10 @@ pub(super) struct Spills {
 impl Spills {
     /// Returns whether a move of `value` into its slot at the end of `from`
     /// writes nothing new.
-    pub(super) fn holds(&self, from: BlockId, value: VReg) -> bool {
+    pub(super) fn is_already_stored(&self, from: BlockId, value: VReg) -> bool {
         self.at_definition[value.index()]
-            || self.moved[value.index()].is_some_and(|at| self.written[from.index()].has(at))
+            || self.spill_numbers[value.index()]
+                .is_some_and(|at| self.written[from.index()].has(at))
     }
 }
 
@@ -88,46 +89,48 @@ impl<R: Register> Allocator<'_, R> {
     /// Decides where each spilled value is written, and drops each
     /// transition into memory that writes nothing new.
     pub(super) fn place_spills(&mut self, predecessors: &Predecessors) -> Spills {
-        let at_definition = self.written_where_made();
+        let at_definition = self.stored_at_definition();
         // The values that are written where they are spilled are numbered
         // separately within each function. So the set for a block is as
         // wide as the set for its own function.
-        let made = self.made_in();
+        let definition_blocks = self.definition_blocks();
         let owners = function_count(self.code);
-        let mut moved = vec![None; self.code.values];
+        let mut spill_numbers = vec![None; self.code.values];
         let mut counts = vec![0; owners];
         for (value, slot) in self.value_spills.iter().enumerate() {
-            if let (Some(_), false, Some(block)) = (slot, at_definition[value], made[value]) {
+            if let (Some(_), false, Some(block)) =
+                (slot, at_definition[value], definition_blocks[value])
+            {
                 let count = &mut counts[self.code.blocks[block].owner.index()];
-                moved[value] = Some(*count);
+                spill_numbers[value] = Some(*count);
                 *count += 1;
             }
         }
         let count = |block: BlockId| counts[self.code.blocks[block].owner.index()];
-        let starts = self.starting_in_memory(&moved, &count);
-        let writes = self.writes_by_block(&moved);
+        let starts = self.starting_in_memory(&spill_numbers, &count);
+        let writes = self.writes_by_block(&spill_numbers);
         let written = self.written_at_ends(predecessors, &count, &starts, &writes);
-        let quiet = self.quiet(predecessors, &count, &starts, &writes, &written);
+        let redundant = self.redundant_writes(predecessors, &count, &starts, &writes, &written);
         let mut at = 0;
         self.transitions.retain(|_| {
             at += 1;
-            !quiet[at - 1]
+            !redundant[at - 1]
         });
         Spills {
             at_definition,
-            moved,
+            spill_numbers,
             written,
         }
     }
 
     /// Returns each block's transitions that write a value into its own
     /// slot.
-    fn writes_by_block(&self, moved: &[Option<usize>]) -> Vec<Vec<(usize, Option<usize>)>> {
+    fn writes_by_block(&self, spill_numbers: &[Option<usize>]) -> Vec<Vec<(usize, Option<usize>)>> {
         let mut writes = vec![Vec::new(); self.code.blocks.len()];
         for (at, &transition) in self.transitions.iter().enumerate() {
             if let Some(value) = self.written_into_slot(transition) {
                 let block = self.liveness.block_at(transition.at).index();
-                writes[block].push((at, moved[value.index()]));
+                writes[block].push((at, spill_numbers[value.index()]));
             }
         }
         writes
@@ -138,7 +141,7 @@ impl<R: Register> Allocator<'_, R> {
     /// A transition writes nothing new when its value is written at its
     /// definition, or when every path to the transition has already written
     /// the value.
-    fn quiet(
+    fn redundant_writes(
         &self,
         predecessors: &Predecessors,
         count: &impl Fn(BlockId) -> usize,
@@ -146,23 +149,23 @@ impl<R: Register> Allocator<'_, R> {
         writes: &Writes,
         written: &[Words],
     ) -> Vec<bool> {
-        let mut quiet = vec![false; self.transitions.len()];
+        let mut redundant = vec![false; self.transitions.len()];
         for layout in &self.liveness.blocks {
             let block = layout.block.index();
-            let mut held =
+            let mut stored =
                 written_at_entry(predecessors, layout.block, count(layout.block), written);
             for &at in &starts[block] {
-                held.add(at);
+                stored.add(at);
             }
             for &(at, number) in &writes[block] {
-                quiet[at] = number.is_none_or(|number| {
-                    let already = held.has(number);
-                    held.add(number);
+                redundant[at] = number.is_none_or(|number| {
+                    let already = stored.has(number);
+                    stored.add(number);
                     already
                 });
             }
         }
-        quiet
+        redundant
     }
 
     /// Returns the numbers of the values each block starts with in memory.
@@ -171,7 +174,7 @@ impl<R: Register> Allocator<'_, R> {
     /// Such a value is in memory only because it was written.
     fn starting_in_memory(
         &self,
-        moved: &[Option<usize>],
+        spill_numbers: &[Option<usize>],
         count: &impl Fn(BlockId) -> usize,
     ) -> Vec<Vec<usize>> {
         let mut starts = vec![Vec::new(); self.code.blocks.len()];
@@ -185,7 +188,7 @@ impl<R: Register> Allocator<'_, R> {
                     .live(layout.entry)
                     .iter()
                     .filter(|&value| matches!(state.location(value), Some(Location::Spill(_))))
-                    .filter_map(|value| moved[value.index()])
+                    .filter_map(|value| spill_numbers[value.index()])
                     .collect();
             }
         }
@@ -209,52 +212,53 @@ impl<R: Register> Allocator<'_, R> {
     ///
     /// A value is written there when it is spilled in more than one place,
     /// or in a deeper loop than its definition.
-    fn written_where_made(&self) -> Vec<bool> {
+    fn stored_at_definition(&self) -> Vec<bool> {
         let depth = self.loop_depths();
-        let made = self.made_in();
+        let definition_blocks = self.definition_blocks();
         // For each value, how many places spill it, and the depth of the
         // deepest of those places.
         let mut places = vec![(0u32, 0u32); self.code.values];
-        let mut goes = |value: VReg, block: BlockId| {
+        let mut count_spill = |value: VReg, block: BlockId| {
             let (count, deepest) = &mut places[value.index()];
             *count = count.saturating_add(1);
             *deepest = (*deepest).max(depth[block.index()]);
         };
         for &transition in &self.transitions {
             if let Some(value) = self.written_into_slot(transition) {
-                goes(value, self.liveness.block_at(transition.at));
+                count_spill(value, self.liveness.block_at(transition.at));
             }
         }
         for layout in &self.liveness.blocks {
             for (target, _) in edges(self.code.blocks[layout.block].terminator) {
                 for value in self.stored_on_edge(layout.block, target) {
-                    goes(value, layout.block);
+                    count_spill(value, layout.block);
                 }
             }
         }
         (0..self.code.values)
             .map(|at| {
                 let (count, deepest) = places[at];
-                count > 1 || made[at].is_none_or(|block| deepest > depth[block.index()])
+                count > 1
+                    || definition_blocks[at].is_none_or(|block| deepest > depth[block.index()])
             })
             .collect()
     }
 
     /// Returns the block where each value is defined.
-    fn made_in(&self) -> Vec<Option<BlockId>> {
-        let mut made = vec![None; self.code.values];
+    fn definition_blocks(&self) -> Vec<Option<BlockId>> {
+        let mut definition_blocks = vec![None; self.code.values];
         for layout in &self.liveness.blocks {
             let block = self.code.blocks[layout.block];
             for &param in &self.code.block_params[block.params.range()] {
-                made[param.index()] = Some(layout.block);
+                definition_blocks[param.index()] = Some(layout.block);
             }
             for points in &layout.instructions {
                 if let Some(result) = self.code.instructions[points.instruction].result {
-                    made[result.index()] = Some(layout.block);
+                    definition_blocks[result.index()] = Some(layout.block);
                 }
             }
         }
-        made
+        definition_blocks
     }
 
     /// Returns how many loops contain each block.
@@ -267,8 +271,8 @@ impl<R: Register> Allocator<'_, R> {
             let from = layout.block.index();
             for (target, _) in edges(self.code.blocks[layout.block].terminator) {
                 if target.index() <= from {
-                    for held in &mut depth[target.index()..=from] {
-                        *held += 1;
+                    for block_depth in &mut depth[target.index()..=from] {
+                        *block_depth += 1;
                     }
                 }
             }
@@ -363,16 +367,16 @@ impl<R: Register> Allocator<'_, R> {
             changed = false;
             for layout in function {
                 let block = layout.block.index();
-                let mut held =
+                let mut stored =
                     written_at_entry(predecessors, layout.block, count(layout.block), written);
                 for &at in &starts[block] {
-                    held.add(at);
+                    stored.add(at);
                 }
                 for number in writes[block].iter().filter_map(|&(_, number)| number) {
-                    held.add(number);
+                    stored.add(number);
                 }
-                if held != written[block] {
-                    written[block] = held;
+                if stored != written[block] {
+                    written[block] = stored;
                     changed = true;
                 }
             }
@@ -389,13 +393,13 @@ fn written_at_entry(
     count: usize,
     written: &[Words],
 ) -> Words {
-    let mut held: Option<Words> = None;
+    let mut common: Option<Words> = None;
     for &(from, _) in &predecessors[block.index()] {
         let from = &written[from.index()];
-        match &mut held {
-            None => held = Some(from.clone()),
-            Some(held) => held.meet(from),
+        match &mut common {
+            None => common = Some(from.clone()),
+            Some(common) => common.meet(from),
         }
     }
-    held.unwrap_or_else(|| Words::empty(count))
+    common.unwrap_or_else(|| Words::empty(count))
 }

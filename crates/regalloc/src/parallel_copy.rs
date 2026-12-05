@@ -186,14 +186,14 @@ pub fn plan<R: Register>(
     temporary: Option<Place<R>>,
 ) -> Result<MovePlan<R>, PlanError<R>> {
     validate(copies)?;
-    if copies.len() <= SMALL {
+    if copies.len() <= MAX_SEARCHED_COPIES {
         return plan_small(copies, temporary);
     }
     let mut planning = Planning::of(copies)?;
     let mut checked_temporary = false;
-    while let Some(&first) = planning.left.first() {
+    while let Some(&first) = planning.remaining.first() {
         if let Some(at) = planning.ready.pop_first() {
-            planning.go(at);
+            planning.emit(at);
             continue;
         }
         // Every remaining destination is still needed as a source. Save one
@@ -228,7 +228,7 @@ pub fn plan<R: Register>(
 /// An instruction or an edge usually needs only a few copies. For so few,
 /// searching is faster than counting and indexing them. Both methods produce
 /// the same plan.
-const SMALL: usize = 16;
+const MAX_SEARCHED_COPIES: usize = 16;
 
 /// Does the same as [`plan`] for a few copies, by searching the copies still
 /// pending to find each one that is ready.
@@ -306,11 +306,11 @@ fn plan_small<R: Register>(
 /// far.
 struct Planning<R> {
     pending: Vec<Pending<R>>,
-    readers: HashMap<u64, usize>,
-    reading: HashMap<u64, Vec<usize>>,
+    reader_counts: HashMap<u64, usize>,
+    readers: HashMap<u64, Vec<usize>>,
     writer: HashMap<u64, usize>,
     ready: BTreeSet<usize>,
-    left: BTreeSet<usize>,
+    remaining: BTreeSet<usize>,
     moves: Vec<Move<R>>,
 }
 
@@ -327,33 +327,33 @@ impl<R: Register> Planning<R> {
                 origin: CopyId(u32::try_from(at).map_err(|_| PlanError::TooManyCopies)?),
             });
         }
-        let mut readers: HashMap<u64, usize> = HashMap::new();
-        let mut reading: HashMap<u64, Vec<usize>> = HashMap::new();
+        let mut reader_counts: HashMap<u64, usize> = HashMap::new();
+        let mut readers: HashMap<u64, Vec<usize>> = HashMap::new();
         let mut writer: HashMap<u64, usize> = HashMap::new();
         for (at, copy) in pending.iter().enumerate() {
             let CopySource::Place(source) = copy.source;
-            *readers.entry(key(source)).or_insert(0) += 1;
-            reading.entry(key(source)).or_default().push(at);
+            *reader_counts.entry(key(source)).or_insert(0) += 1;
+            readers.entry(key(source)).or_default().push(at);
             writer.insert(key(copy.destination), at);
         }
         let ready = (0..pending.len())
             .filter(|&at| {
-                readers
+                reader_counts
                     .get(&key(pending[at].destination))
                     .copied()
                     .unwrap_or(0)
                     == 0
             })
             .collect();
-        let left = (0..pending.len()).collect();
+        let remaining = (0..pending.len()).collect();
         let moves = Vec::with_capacity(pending.len().saturating_add(1));
         Ok(Self {
             pending,
+            reader_counts,
             readers,
-            reading,
             writer,
             ready,
-            left,
+            remaining,
             moves,
         })
     }
@@ -362,8 +362,8 @@ impl<R: Register> Planning<R> {
     ///
     /// Its source then has one fewer copy reading it. When no copy reads the
     /// source any more, the copy that writes the source may go.
-    fn go(&mut self, at: usize) {
-        self.left.remove(&at);
+    fn emit(&mut self, at: usize) {
+        self.remaining.remove(&at);
         let copy = self.pending[at];
         self.moves.push(Move {
             source: copy.source,
@@ -371,13 +371,13 @@ impl<R: Register> Planning<R> {
             origin: Some(copy.origin),
         });
         let CopySource::Place(source) = copy.source;
-        let count = self.readers.entry(key(source)).or_insert(1);
+        let count = self.reader_counts.entry(key(source)).or_insert(1);
         *count -= 1;
         if *count == 0
-            && let Some(&waiting) = self.writer.get(&key(source))
-            && self.left.contains(&waiting)
+            && let Some(&writer) = self.writer.get(&key(source))
+            && self.remaining.contains(&writer)
         {
-            self.ready.insert(waiting);
+            self.ready.insert(writer);
         }
     }
 
@@ -392,20 +392,20 @@ impl<R: Register> Planning<R> {
             destination: temporary,
             origin: None,
         });
-        let redirected = self.reading.remove(&key(saved)).unwrap_or_default();
+        let redirected = self.readers.remove(&key(saved)).unwrap_or_default();
         let mut redirections = 0;
         for &at in &redirected {
-            if self.left.contains(&at) && self.pending[at].source == CopySource::Place(saved) {
+            if self.remaining.contains(&at) && self.pending[at].source == CopySource::Place(saved) {
                 self.pending[at].source = CopySource::Place(temporary);
                 redirections += 1;
             }
         }
-        *self.readers.entry(key(temporary)).or_insert(0) += redirections;
-        self.reading
+        *self.reader_counts.entry(key(temporary)).or_insert(0) += redirections;
+        self.readers
             .entry(key(temporary))
             .or_default()
             .extend(redirected);
-        self.readers.insert(key(saved), 0);
+        self.reader_counts.insert(key(saved), 0);
         self.ready.insert(first);
     }
 }
@@ -434,7 +434,7 @@ pub struct Distinct {
 impl Distinct {
     /// Returns whether `copy` is not in `copies`, which it is about to join.
     pub fn new_copy<R: Register>(&mut self, copies: &[Copy<R>], copy: Copy<R>) -> bool {
-        if self.numbered.is_none() && copies.len() < SMALL {
+        if self.numbered.is_none() && copies.len() < MAX_SEARCHED_COPIES {
             return !copies.contains(&copy);
         }
         self.numbered
@@ -456,7 +456,7 @@ fn validate<R: Register>(copies: &[Copy<R>]) -> Result<(), PlanError<R>> {
     if copies.len() > usize::try_from(u32::MAX).expect("u32 fits usize") {
         return Err(PlanError::TooManyCopies);
     }
-    if copies.len() <= SMALL {
+    if copies.len() <= MAX_SEARCHED_COPIES {
         for (at, copy) in copies.iter().enumerate() {
             if copies[..at]
                 .iter()
@@ -650,7 +650,7 @@ mod tests {
         pairs.extend((201..300).map(|at| (at, at + 1)));
         pairs.extend([(400, 401), (401, 400)]);
         let copies = among_slots(&pairs);
-        assert!(copies.len() > SMALL);
+        assert!(copies.len() > MAX_SEARCHED_COPIES);
         let temporary = Some(RAX);
         let indexed = plan(&copies, temporary).unwrap();
         let looked = plan_small(&copies, temporary).unwrap();
