@@ -104,7 +104,7 @@ impl Reg {
         u8::from(self) & 7
     }
 
-    pub(super) fn extended(self) -> bool {
+    pub(super) fn is_extended(self) -> bool {
         u8::from(self) & 8 != 0
     }
 }
@@ -443,7 +443,7 @@ impl Inst {
         clippy::too_many_lines,
         reason = "exhaustive bank contract for the physical instruction vocabulary"
     )]
-    fn valid_banks(self) -> bool {
+    fn has_valid_banks(self) -> bool {
         match self {
             Self::Exchange { left, right } => !left.is_xmm() && !right.is_xmm() && left != right,
             Self::FloatCompare { left, right, bits } => {
@@ -582,7 +582,7 @@ impl Allocated {
     )]
     fn verify(&self) -> Result<(), String> {
         for (at, inst) in self.instructions().iter().enumerate() {
-            if !inst.valid_banks() {
+            if !inst.has_valid_banks() {
                 return Err(format!("x86 instruction {at} has invalid register banks"));
             }
             match *inst {
@@ -839,7 +839,7 @@ impl AllocatedBuilder {
     /// `dst` times what was just written into `src` as a constant, taking
     /// the constant back into the instruction. Answers whether it could.
     pub(crate) fn fold_multiply_immediate(&mut self, dst: Reg, src: Reg, bits: u16) -> bool {
-        let Some(immediate) = self.take_back_constant(src, bits) else {
+        let Some(immediate) = self.remove_written_constant(src, bits) else {
             return false;
         };
         self.push(match immediate {
@@ -976,13 +976,13 @@ impl AllocatedBuilder {
     /// of the register stands where it was written, so a jump to either
     /// lands on it, and the register it took is not needed. Answers whether
     /// it did; the flags then say `NotEqual` where nought was below.
-    pub(crate) fn fold_nought_below(&mut self, nought: Reg, right: Reg, bits: u16) -> bool {
+    pub(crate) fn fold_zero_below(&mut self, zero: Reg, right: Reg, bits: u16) -> bool {
         let len = self.code.insts().len();
         if self.code.labelled_from(len) {
             return false;
         }
         match self.code.insts().last() {
-            Some(&Inst::XorSelf { dst }) if dst == nought && nought != right => {
+            Some(&Inst::XorSelf { dst }) if dst == zero && zero != right => {
                 self.code.remove(len - 1);
                 self.alu(Alu::Test, right, right, bits);
                 true
@@ -1115,7 +1115,7 @@ impl AllocatedBuilder {
             });
             return true;
         }
-        let Some(immediate) = self.take_back_constant(src, bits) else {
+        let Some(immediate) = self.remove_written_constant(src, bits) else {
             return false;
         };
         if op == Alu::Add && self.displace_scale(dst, immediate, bits) {
@@ -1131,11 +1131,11 @@ impl AllocatedBuilder {
     }
 
     /// The number last written to `src`, as the immediate an operation at
-    /// `bits` reads, taken back: where only spills, reloads and moves of
+    /// `bits` reads, removed: where only spills, reloads and moves of
     /// other registers stand after it, which neither read it nor touch what
     /// it wrote, and nothing jumps in among them. An allocator often spills
     /// the register an operation is about to overwrite just before it.
-    fn take_back_constant(&mut self, src: Reg, bits: u16) -> Option<i32> {
+    fn remove_written_constant(&mut self, src: Reg, bits: u16) -> Option<i32> {
         let insts = self.code.insts();
         let past = |inst: &Inst| match *inst {
             Inst::StoreFrame { src: stored, .. } => stored != src,
@@ -1178,7 +1178,7 @@ impl AllocatedBuilder {
         {
             self.code.remove(len - 1);
             0
-        } else if let Some(immediate) = self.take_back_constant(src, bits) {
+        } else if let Some(immediate) = self.remove_written_constant(src, bits) {
             immediate
         } else {
             return false;
@@ -1203,7 +1203,7 @@ impl AllocatedBuilder {
             return false;
         }
         let Some(Inst::Scale {
-            dst: held,
+            dst: scaled_dst,
             plus,
             bits: scaled,
             ..
@@ -1214,7 +1214,7 @@ impl AllocatedBuilder {
         let Some(sum) = plus.checked_add(immediate) else {
             return false;
         };
-        if *held != dst || *scaled != bits {
+        if *scaled_dst != dst || *scaled != bits {
             return false;
         }
         *plus = sum;
@@ -1247,8 +1247,8 @@ impl AllocatedBuilder {
         }
     }
 
-    /// Take back the call [`Self::last_call`] names.
-    pub(crate) fn take_last_call(&mut self) {
+    /// Remove the call [`Self::last_call`] names.
+    pub(crate) fn remove_last_call(&mut self) {
         let at = self.code.insts().len() - 1;
         debug_assert!(matches!(self.code.insts()[at], Inst::Call { .. }));
         self.code.remove(at);
@@ -1280,7 +1280,7 @@ impl AllocatedBuilder {
                 ..
             } => Some(Condition::NotEqual),
             Inst::Alu { op, bits, .. } | Inst::AluImmediate { op, bits, .. }
-                if answers_nought(op, bits, 64) =>
+                if can_skip_zero_test(op, bits, 64) =>
             {
                 Some(Condition::NotEqual)
             }
@@ -1293,7 +1293,7 @@ impl AllocatedBuilder {
     /// arithmetic or logical step wrote `reg` and nothing since touched the
     /// flags. Only whether it is nought reads the same; the carry differs.
     /// Answers whether it did.
-    pub(crate) fn drop_nought_test(&mut self, reg: Reg, bits: u16) -> bool {
+    pub(crate) fn drop_zero_test(&mut self, reg: Reg, bits: u16) -> bool {
         let len = self.code.insts().len();
         if len == 0
             || self.code.labelled_from(len - 1)
@@ -1307,7 +1307,7 @@ impl AllocatedBuilder {
         {
             return false;
         }
-        let answered =
+        let redundant =
             self.flags_writer(reg, len - 1)
                 .is_some_and(|at| match self.code.insts()[at] {
                     Inst::Narrow {
@@ -1319,13 +1319,13 @@ impl AllocatedBuilder {
                     }
                     | Inst::AluImmediate {
                         op, bits: wrote, ..
-                    } => answers_nought(op, wrote, bits),
+                    } => can_skip_zero_test(op, wrote, bits),
                     _ => false,
                 });
-        if answered {
+        if redundant {
             self.code.remove(len - 1);
         }
-        answered
+        redundant
     }
 
     /// The last instruction before `end` to set the flags, where it wrote
@@ -1376,7 +1376,7 @@ impl AllocatedBuilder {
 /// register is nought as a test of it at `tested` bits would: a step at 32
 /// bits or fewer clears the register above them, so any test reads it
 /// alike, but a whole word's answer is not its low half's.
-const fn answers_nought(op: Alu, wrote: u16, tested: u16) -> bool {
+const fn can_skip_zero_test(op: Alu, wrote: u16, tested: u16) -> bool {
     matches!(op, Alu::Add | Alu::Subtract | Alu::And | Alu::Or | Alu::Xor)
         && (wrote <= 32 || tested > 32)
 }
@@ -1506,12 +1506,12 @@ mod tests {
     fn nought_below_a_register_tests_the_register() {
         let mut builder = AllocatedBuilder::default();
         builder.xor_self(Reg::Rax);
-        assert!(builder.fold_nought_below(Reg::Rax, Reg::R15, 64));
+        assert!(builder.fold_zero_below(Reg::Rax, Reg::R15, 64));
         builder.xor_self(Reg::Rax);
-        assert!(!builder.fold_nought_below(Reg::Rax, Reg::Rax, 64));
+        assert!(!builder.fold_zero_below(Reg::Rax, Reg::Rax, 64));
         let after = builder.label();
         builder.bind(after);
-        assert!(!builder.fold_nought_below(Reg::Rax, Reg::Rcx, 64));
+        assert!(!builder.fold_zero_below(Reg::Rax, Reg::Rcx, 64));
         assert_eq!(
             builder.finish().unwrap().instructions(),
             &[
@@ -1541,15 +1541,15 @@ mod tests {
         builder.alu_immediate(Alu::And, Reg::Rax, 1, 32);
         builder.store_slot(Reg::Rcx, FrameSlot::at(0));
         builder.alu(Alu::Test, Reg::Rax, Reg::Rax, 64);
-        assert!(builder.drop_nought_test(Reg::Rax, 64));
+        assert!(builder.drop_zero_test(Reg::Rax, 64));
         builder.alu_immediate(Alu::Add, Reg::Rdx, 1, 64);
         builder.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 32);
-        assert!(!builder.drop_nought_test(Reg::Rdx, 32));
+        assert!(!builder.drop_zero_test(Reg::Rdx, 32));
         builder.alu_immediate(Alu::Subtract, Reg::Rsi, 1, 64);
         let at = builder.label();
         builder.bind(at);
         builder.alu(Alu::Test, Reg::Rsi, Reg::Rsi, 64);
-        assert!(!builder.drop_nought_test(Reg::Rsi, 64));
+        assert!(!builder.drop_zero_test(Reg::Rsi, 64));
         let program = builder.finish().unwrap();
         assert_eq!(program.instructions().len(), 6);
         assert_eq!(program.instructions()[3], test(Reg::Rdx, 32));

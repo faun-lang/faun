@@ -180,7 +180,7 @@ fn float_pressure_calls_and_stack_results_preserve_every_bit() {
         &[Class::fixed(64); 32],
     );
     program.define(worker, |b, args| {
-        let answers: Vec<_> = args
+        let results: Vec<_> = args
             .iter()
             .map(|&arg| {
                 b.float(
@@ -192,7 +192,7 @@ fn float_pressure_calls_and_stack_results_preserve_every_bit() {
                 )
             })
             .collect();
-        b.ret(&answers);
+        b.ret(&results);
     });
     program.define(main, |b, _| {
         let input = b.address_of(source);

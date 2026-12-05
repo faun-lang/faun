@@ -26,11 +26,11 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn new(p: &Program) -> Self {
-        let mut defs = vec![None; p.values_count()];
+    pub(super) fn new(program: &Program) -> Self {
+        let mut defs = vec![None; program.values_count()];
         let mut joins = Vec::new();
-        for body in p.functions().iter().filter_map(Function::body) {
-            for (op, results) in p.walk_within(body) {
+        for body in program.functions().iter().filter_map(Function::body) {
+            for (op, results) in program.walk_within(body) {
                 if let [result] = *results {
                     defs[result.index()] = Some(op);
                     if let Op::Binary {
@@ -44,7 +44,10 @@ impl Plan {
                 }
             }
         }
-        let shapes = Shapes { p, defs: &defs };
+        let shapes = Shapes {
+            program,
+            defs: &defs,
+        };
         let mut plan = Self::default();
         for (result, left, right) in joins {
             if let Some(rotate) = shapes
@@ -55,22 +58,22 @@ impl Plan {
             }
         }
         if !plan.roots.is_empty() {
-            plan.omit_unused_inputs(p, &defs);
+            plan.omit_unused_inputs(program, &defs);
         }
         plan
     }
 
-    fn omit_unused_inputs(&mut self, p: &Program, defs: &[Option<&Op>]) {
+    fn omit_unused_inputs(&mut self, program: &Program, defs: &[Option<&Op>]) {
         // Only remove producers whose last use disappeared in a replaced
         // expression. An input used at another site or exit must still exist.
-        let mut uses = p.use_counts();
+        let mut uses = program.use_counts();
         let mut removed = Vec::new();
         for (&root, rotate) in &self.roots {
             uses[rotate.value.index()] += 1;
             if let Count::Register(count) = rotate.count {
                 uses[count.index()] += 1;
             }
-            removed.extend(p.operands(defs[root.index()].unwrap()));
+            removed.extend(program.operands(defs[root.index()].unwrap()));
         }
         while let Some(value) = removed.pop() {
             uses[value.index()] -= 1;
@@ -89,7 +92,7 @@ impl Plan {
                         }
                 ) {
                     self.omitted.insert(value);
-                    removed.extend(p.operands(op));
+                    removed.extend(program.operands(op));
                 }
             }
         }
@@ -97,7 +100,7 @@ impl Plan {
 }
 
 struct Shapes<'a> {
-    p: &'a Program,
+    program: &'a Program,
     defs: &'a [Option<&'a Op>],
 }
 
@@ -107,7 +110,7 @@ impl Shapes<'_> {
     }
 
     fn bits(&self, value: ValueId) -> u16 {
-        self.p.class(value).bits(WORD_BITS)
+        self.program.class(value).bits(WORD_BITS)
     }
 
     /// A right shift, optionally narrowed only far enough to discard zeros.

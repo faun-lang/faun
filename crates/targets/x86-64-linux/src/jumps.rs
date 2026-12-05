@@ -121,11 +121,11 @@ fn copy_short_runs(code: &mut Code<Inst>) -> bool {
             else {
                 return None;
             };
-            let moves = alone[target.index()]
+            let movable = alone[target.index()]
                 && code
                     .position(target)
-                    .is_some_and(|start| !falls_into(code, start));
-            moves
+                    .is_some_and(|start| !has_fallthrough_into(code, start));
+            movable
                 .then(|| short_run(code, target, &landed))
                 .flatten()
                 .map(|run| (at, run))
@@ -153,7 +153,7 @@ fn reached_once(code: &Code<Inst>) -> Vec<bool> {
 }
 
 /// Whether what stands before `at` goes on into it.
-fn falls_into(code: &Code<Inst>, at: usize) -> bool {
+fn has_fallthrough_into(code: &Code<Inst>, at: usize) -> bool {
     at > 0
         && !matches!(
             code.insts()[at - 1],
@@ -209,7 +209,7 @@ fn retarget(code: &mut Code<Inst>) -> bool {
         .insts()
         .iter()
         .map(|inst| match *inst {
-            Inst::Jump { target, .. } => Some(landing(code, target, &mut landed)),
+            Inst::Jump { target, .. } => Some(follow_jumps(code, target, &mut landed)),
             _ => None,
         })
         .collect();
@@ -230,7 +230,7 @@ fn retarget(code: &mut Code<Inst>) -> bool {
 /// somewhere, each label passed is kept in `landed` with where they end,
 /// so a chain many jumps land in is followed once rather than once for
 /// each of them.
-fn landing(code: &Code<Inst>, mut label: Label, landed: &mut [Option<Label>]) -> Label {
+fn follow_jumps(code: &Code<Inst>, mut label: Label, landed: &mut [Option<Label>]) -> Label {
     let mut seen = Vec::new();
     let mut passed = HashSet::default();
     let mut ended = true;
@@ -297,7 +297,7 @@ fn drop_redundant(code: &mut Code<Inst>) -> bool {
             _ => {}
         }
     }
-    let dropped = kept.iter().any(|&held| !held);
+    let dropped = kept.iter().any(|&keep| !keep);
     code.keep(&kept);
     dropped
 }
@@ -314,19 +314,19 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
     let labelled = landed_on(code);
     let mut kept = vec![true; code.insts().len()];
     // The comparison the flags hold, and the conditions known not to hold.
-    let mut held: Option<(Inst, Vec<Condition>)> = None;
+    let mut flags: Option<(Inst, Vec<Condition>)> = None;
     for (at, &inst) in code.insts().iter().enumerate() {
         if labelled[at] {
-            held = None;
+            flags = None;
         }
-        if compared(inst).is_some() {
-            match &held {
-                Some((standing, _)) if *standing == inst => kept[at] = false,
-                _ => held = Some((inst, Vec::new())),
+        if compared_registers(inst).is_some() {
+            match &flags {
+                Some((comparison, _)) if *comparison == inst => kept[at] = false,
+                _ => flags = Some((inst, Vec::new())),
             }
             continue;
         }
-        let Some((standing, untaken)) = &mut held else {
+        let Some((comparison, untaken)) = &mut flags else {
             continue;
         };
         match inst {
@@ -342,12 +342,12 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
             }
             _ => match quiet_write(inst) {
                 Quiet::Nothing => {}
-                Quiet::Writes(reg) if !reads(*standing, reg) => {}
-                Quiet::Writes(_) | Quiet::Loud => held = None,
+                Quiet::Writes(reg) if !has_operand(*comparison, reg) => {}
+                Quiet::Writes(_) | Quiet::Loud => flags = None,
             },
         }
     }
-    let dropped = kept.iter().any(|&held| !held);
+    let dropped = kept.iter().any(|&keep| !keep);
     if dropped {
         code.keep(&kept);
     }
@@ -355,7 +355,7 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
 }
 
 /// The registers a comparison reads, where `inst` is one.
-const fn compared(inst: Inst) -> Option<(Reg, Option<Reg>)> {
+const fn compared_registers(inst: Inst) -> Option<(Reg, Option<Reg>)> {
     match inst {
         Inst::Alu {
             op: Alu::Compare | Alu::Test,
@@ -373,8 +373,8 @@ const fn compared(inst: Inst) -> Option<(Reg, Option<Reg>)> {
 }
 
 /// Whether the comparison `inst` reads `reg`.
-fn reads(inst: Inst, reg: Reg) -> bool {
-    compared(inst).is_some_and(|(left, right)| left == reg || right == Some(reg))
+fn has_operand(inst: Inst, reg: Reg) -> bool {
+    compared_registers(inst).is_some_and(|(left, right)| left == reg || right == Some(reg))
 }
 
 /// What an instruction leaving the flags and the way on alone writes.

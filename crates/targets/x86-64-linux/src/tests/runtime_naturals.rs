@@ -45,14 +45,14 @@ fn runtime_naturals_write_all_result_bytes() {
 #[test]
 fn comparisons_of_naturals_passed_as_words_answer_as_the_naturals_do() {
     use faun_core::programs::comparisons;
-    for (p, answer) in [
+    for (program, expected) in [
         (comparisons::of_words().0, 3),
         (comparisons::one_past_a_word(), 5),
         (comparisons::a_compared_peer_escapes(), 1),
     ] {
         assert_eq!(
-            super::shared::status(&super::TARGET.prepare(&p).unwrap()),
-            answer
+            super::shared::status(&super::TARGET.prepare(&program).unwrap()),
+            expected
         );
     }
 }
