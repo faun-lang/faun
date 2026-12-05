@@ -5,11 +5,18 @@ mod support;
 
 use support::Package;
 
+/// A program, and the status it exits with.
+struct Program {
+    name: &'static str,
+    source: &'static str,
+    expected: u32,
+}
+
 /// Programs and the status each exits with.
-const RUNNING: &[(&str, &str, u32)] = &[
-    (
-        "a numeral an expression's arms test is tested as a clause's is",
-        "bucket : Nat -> Nat
+const RUNNING: &[Program] = &[
+    Program {
+        name: "a numeral an expression's arms test is tested as a clause's is",
+        source: "bucket : Nat -> Nat
          bucket(x) -> x is (
            70 then 1
            200 then 2
@@ -21,11 +28,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat(bucket(n + 69) * 10 + bucket(n + 199) + bucket(n)))
          )",
-        12,
-    ),
-    (
-        "numerals past what is taken apart beside a successor are each tested once",
-        "f : Nat -> Nat
+        expected: 12,
+    },
+    Program {
+        name: "numerals past what is taken apart beside a successor are each tested once",
+        source: "f : Nat -> Nat
          f(0) -> 3
          f(2000) -> 1
          f(70) -> 5
@@ -36,22 +43,22 @@ const RUNNING: &[(&str, &str, u32)] = &[
            k = host.args.len()
            host.exit!(U8.of_nat(f(k - 1) + f(k + 1999) * 10 + f(k + 69) * 20 + f(k + 9) + f(k + 300)))
          )",
-        129,
-    ),
-    (
-        "a bound asking its own method again at the same types is met where it is asked",
-        "Box(a) : [B(a)].(
+        expected: 129,
+    },
+    Program {
+        name: "a bound asking its own method again at the same types is met where it is asked",
+        source: "Box(a) : [B(a)].(
            foo : (Box(a), b) -> Nat where b.foo : (b, b) -> Nat
            foo(_, _) -> 6
          )
          
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(B(1).foo(B(2))))",
-        6,
-    ),
-    (
-        "a bound on a constructor that can refuse is met by every type with one, refusing with its own",
-        "Level : Nat.(
+        expected: 6,
+    },
+    Program {
+        name: "a bound on a constructor that can refuse is met by every type with one, refusing with its own",
+        source: "Level : Nat.(
            from_nat : Nat -> Result(Level, [TooHigh])
            from_nat(n) if n <= 9 -> Ok(Level(n))
            from_nat(_) -> Err(TooHigh)
@@ -70,11 +77,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            integer = made(20, -1).abs()
            host.exit!(U8.wrap(level + byte + integer + made(3, 0)))
          )",
-        232,
-    ),
-    (
-        "a numeral at a signature's variable is what the type handed answers, as one inferred is",
-        "bumped : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e)
+        expected: 232,
+    },
+    Program {
+        name: "a numeral at a signature's variable is what the type handed answers, as one inferred is",
+        source: "bumped : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e)
          bumped(x) -> x + 3
          
          lowered : a -> a where a.add : (a, a) -> a, a.from_nat : Nat -> Result(a, e), a.neg : a -> a
@@ -82,11 +89,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
          
          main! : Host -> []
          main!(host) -> host.exit!(bumped(U8.wrap(4)) + U8.wrap(bumped(10) + lowered(-1).abs()))",
-        24,
-    ),
-    (
-        "a record holding itself through another record is held whole there",
-        "import std.host {Host, File}
+        expected: 24,
+    },
+    Program {
+        name: "a record holding itself through another record is held whole there",
+        source: "import std.host {Host, File}
          
          Wrap(a) : {x: a}
          Node : {file: File, next: Wrap(Node)}
@@ -96,11 +103,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
          
          main! : Host -> []
          main!(host) -> host.exit!(9)",
-        9,
-    ),
-    (
-        "clauses ending a list in fewer elements each try the next once, not once for each way the last fails",
-        "f : List(Nat) -> Nat
+        expected: 9,
+    },
+    Program {
+        name: "clauses ending a list in fewer elements each try the next once, not once for each way the last fails",
+        source: "f : List(Nat) -> Nat
          f([*_, a0, a1, a2, a3, a4, a5, a6, a7]) -> 8 * 10 + a0
          f([*_, a0, a1, a2, a3, a4, a5, a6]) -> 7 * 10 + a0
          f([*_, a0, a1, a2, a3, a4, a5]) -> 6 * 10 + a0
@@ -116,11 +123,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat(f([n, 2, 3]) + f([n]) + f([]) + f([n, 1, 1, 1, 1, 1, 1, 1, 1, 1])))
          )",
-        123,
-    ),
-    (
-        "guarded clauses each fall through to the next once, not once for each way the guard fails",
-        "Opt : [Some(Nat), None]
+        expected: 123,
+    },
+    Program {
+        name: "guarded clauses each fall through to the next once, not once for each way the guard fails",
+        source: "Opt : [Some(Nat), None]
          
          g : Opt -> Nat
          g(x) if x is Some(y) & y == 0 -> 0
@@ -148,11 +155,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat(g(Some(n + 4)) + g(Some(n + 40)) + g(None)))
          )",
-        105,
-    ),
-    (
-        "a guard of alternatives each testing goes on to the next clause once",
-        "h : (Bool, Bool) -> Nat
+        expected: 105,
+    },
+    Program {
+        name: "a guard of alternatives each testing goes on to the next clause once",
+        source: "h : (Bool, Bool) -> Nat
          h(a, b) if (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) & (a is True | b is True) -> 7
          h(_, _) -> 3
          
@@ -161,11 +168,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat(h(n == 1, False) * 10 + h(False, n == 2)))
          )",
-        73,
-    ),
-    (
-        "a chain of else ifs each testing is written once, not once for each part of the tests before",
-        "Opt : [Some(Nat), None]
+        expected: 73,
+    },
+    Program {
+        name: "a chain of else ifs each testing is written once, not once for each part of the tests before",
+        source: "Opt : [Some(Nat), None]
          
          pick : Opt -> Nat
          pick(o) -> (
@@ -199,11 +206,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat(pick(Some(n + 6)) + pick(Some(n + 60)) + pick(None)))
          )",
-        107,
-    ),
-    (
-        "a buffer handed through many ifs in a step is asked about once for each",
-        "work : (List(U8), Nat) -> Nat
+        expected: 107,
+    },
+    Program {
+        name: "a buffer handed through many ifs in a step is asked about once for each",
+        source: "work : (List(U8), Nat) -> Nat
          work(xs, n) -> worked(xs, 0, 0, n)
 
          worked : (List(U8), Nat, Nat, Nat) -> Nat
@@ -243,11 +250,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
          
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(work([1, 2, 3], host.args.len())))",
-        31,
-    ),
-    (
-        "a walk building a list whose base case answers something else of it compiles",
-        "w : (List(Nat), List(Nat)) -> Nat
+        expected: 31,
+    },
+    Program {
+        name: "a walk building a list whose base case answers something else of it compiles",
+        source: "w : (List(Nat), List(Nat)) -> Nat
          w(xs, built) -> xs is (
            [] then built.len()
            [x, *rest] then w(rest, built.append(x + 1))
@@ -255,11 +262,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(w([1, 2, 3].take(host.args.len() + 1), [])))",
-        2,
-    ),
-    (
-        "a helper doubling what it is handed is no larger for arithmetic recognition to read",
-        "d : Nat -> Nat
+        expected: 2,
+    },
+    Program {
+        name: "a helper doubling what it is handed is no larger for arithmetic recognition to read",
+        source: "d : Nat -> Nat
          d(n) -> (
            m = n + n
            p = m + m
@@ -275,11 +282,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            k = host.args.len()
            host.exit!(U8.of_nat(w(k, k) / 65536))
          )",
-        64,
-    ),
-    (
-        "a recursive call at another type that stops growing needs finitely many definitions",
-        "size : (a, Nat) -> Nat
+        expected: 64,
+    },
+    Program {
+        name: "a recursive call at another type that stops growing needs finitely many definitions",
+        source: "size : (a, Nat) -> Nat
          size(_, 0) -> 0
          size(_, n) -> 1 + size(n, n - 1)
 
@@ -294,11 +301,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            tree = Node([Leaf(\"a\"), Node([Leaf(\"b\"), Leaf(\"c\")])])
            host.exit!(U8.of_nat(size(\"s\", 3) * 10 + leaves(tree)))
          )",
-        33,
-    ),
-    (
-        "an order chained with `|` works out the next only where the first ties",
-        "forever : Nat -> Nat
+        expected: 33,
+    },
+    Program {
+        name: "an order chained with `|` works out the next only where the first ties",
+        source: "forever : Nat -> Nat
          forever(n) -> forever(n + 1)
 
          main! : Host -> []
@@ -307,22 +314,22 @@ const RUNNING: &[(&str, &str, u32)] = &[
            order = n.cmp(n + 1) | forever(n).cmp(0)
            host.exit!(if order.lt() then 7 else 0)
          )",
-        7,
-    ),
-    (
-        "a list of words mapped, written without asking, is read after as it was",
-        "main! : Host -> []
+        expected: 7,
+    },
+    Program {
+        name: "a list of words mapped, written without asking, is read after as it was",
+        source: "main! : Host -> []
          main!(host) -> (
            n = host.args.len()
            xs = [U32.of_nat(n), U32.of_nat(n + 1), U32.of_nat(n + 2)]
            ys = xs.map(|x| x + 10)
            host.exit!(U8.of_nat(xs.fold(0, |s, x| s + x.to_nat()) * 10 + ys.fold(0, |s, y| s + y.to_nat()) + ys.len() - 3))
          )",
-        96,
-    ),
-    (
-        "a list a walk rewrites through another walk is read after as it was",
-        "pass : List(Nat) -> List(Nat)
+        expected: 96,
+    },
+    Program {
+        name: "a list a walk rewrites through another walk is read after as it was",
+        source: "pass : List(Nat) -> List(Nat)
          pass([x, *rest]) -> (
            (total, others) = rest.map_accum(x, |s, y| (s + y, y + 1))
            [total, *pass(others)]
@@ -336,11 +343,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            ys = pass(xs)
            host.exit!(U8.of_nat(xs.fold(0, |s, x| s * 10 + x) - 100 + ys.fold(0, |s, y| s + y) + ys.len() - 3))
          )",
-        41,
-    ),
-    (
-        "a walk going on with what it worked out is fused with the map after it",
-        "pass : List(Nat) -> List(Nat)
+        expected: 41,
+    },
+    Program {
+        name: "a walk going on with what it worked out is fused with the map after it",
+        source: "pass : List(Nat) -> List(Nat)
          pass([x, *rest]) -> (
            (total, others) = rest.map_accum(x, |s, y| (s + y, y + 1))
            [total, *pass(others)]
@@ -353,42 +360,42 @@ const RUNNING: &[(&str, &str, u32)] = &[
            ys = pass([n, n + 1, n + 2]).map(|y| y * 2)
            host.exit!(U8.of_nat(ys.fold(0, |s, y| s + y) + ys.len() - 3))
          )",
-        36,
-    ),
-    (
-        "a list mapped is read after as it was",
-        "main! : Host -> []
+        expected: 36,
+    },
+    Program {
+        name: "a list mapped is read after as it was",
+        source: "main! : Host -> []
          main!(host) -> (
            n = host.args.len()
            xs = [n, n + 1, n + 2]
            ys = xs.map(|x| x + 10)
            host.exit!(U8.of_nat(xs.fold(0, |s, x| s + x) * 10 + ys.fold(0, |s, y| s + y) + ys.len() - 3))
          )",
-        96,
-    ),
-    (
-        "a list nothing else holds is mapped where it lies",
-        "main! : Host -> []
+        expected: 96,
+    },
+    Program {
+        name: "a list nothing else holds is mapped where it lies",
+        source: "main! : Host -> []
          main!(host) -> (
            n = host.args.len()
            ys = [n, n + 1, n + 2].map(|x| x * 2)
            host.exit!(U8.of_nat(ys.fold(0, |s, y| s * 10 + y) + ys.len() - 3))
          )",
-        246,
-    ),
-    (
-        "a list mapped with a running state keeps the state and the order",
-        "main! : Host -> []
+        expected: 246,
+    },
+    Program {
+        name: "a list mapped with a running state keeps the state and the order",
+        source: "main! : Host -> []
          main!(host) -> (
            n = host.args.len()
            (total, ys) = [n, n + 1, n + 2].map_accum(0, |s, x| (s + x, s))
            host.exit!(U8.of_nat(total * 10 + ys.fold(0, |s, y| s * 10 + y)))
          )",
-        73,
-    ),
-    (
-        "a definition that never stops for some inputs is a program all the same",
-        "step : Nat -> Nat
+        expected: 73,
+    },
+    Program {
+        name: "a definition that never stops for some inputs is a program all the same",
+        source: "step : Nat -> Nat
          step(Succ(n)) -> hop(n)
          step(Zero) -> 7
 
@@ -397,11 +404,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(step(0)))",
-        7,
-    ),
-    (
-        "a large numeral is a test, however large",
-        "code : Nat -> Nat
+        expected: 7,
+    },
+    Program {
+        name: "a large numeral is a test, however large",
+        source: "code : Nat -> Nat
          code(13) -> 1
          code(95) -> 2
          code(2000) -> 3
@@ -409,28 +416,28 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(95) * 27 + code(2000) * 9 + code(13) * 3 + code(7)))",
-        84,
-    ),
-    (
-        "a large signed numeral is a sign and a test",
-        "sign : Int -> Nat
+        expected: 84,
+    },
+    Program {
+        name: "a large signed numeral is a sign and a test",
+        source: "sign : Int -> Nat
          sign(-40) -> 5
          sign(40) -> 6
          sign(_) -> 7
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(sign(-40) * 25 + sign(40) * 5 + sign(-39)))",
-        162,
-    ),
-    (
-        "a type nothing pins is Nat",
-        "main! : Host -> []
+        expected: 162,
+    },
+    Program {
+        name: "a type nothing pins is Nat",
+        source: "main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat([].len() + [[], []].len()))",
-        2,
-    ),
-    (
-        "a function, a constructor and a lambda are passed into calls",
-        "twice : Nat -> Nat
+        expected: 2,
+    },
+    Program {
+        name: "a function, a constructor and a lambda are passed into calls",
+        source: "twice : Nat -> Nat
          twice(n) -> n * 2
 
          main! : Host -> []
@@ -439,11 +446,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            wrapped = [3].map(Ok).map(|r| r.ok_or(0)).fold(0, |s, x| s + x)
            host.exit!(U8.of_nat(doubled + wrapped))
          )",
-        9,
-    ),
-    (
-        "an alias is its type",
-        "MyError = [NotFound, SomethingElse]
+        expected: 9,
+    },
+    Program {
+        name: "an alias is its type",
+        source: "MyError = [NotFound, SomethingElse]
          Point = {x: Nat, y: Nat}
          Numbers = List(Nat)
 
@@ -460,11 +467,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(cat(5).ok_or(0) + sum({x: 1, y: 2}) + total([4])))",
-        12,
-    ),
-    (
-        "an alias with parameters is its type at each use's arguments",
-        "Edge(e) = {target: Nat, weight: e}
+        expected: 12,
+    },
+    Program {
+        name: "an alias with parameters is its type at each use's arguments",
+        source: "Edge(e) = {target: Nat, weight: e}
          Pair(a, b) = (a, b)
          Weighted(e) = List(Edge(e))
 
@@ -484,11 +491,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            labelled = [{target: 3, weight: \"x\"}]
            host.exit!(U8.of_nat(heaviest(edges) + targets(labelled).sum() + named.len()))
          )",
-        34,
-    ),
-    (
-        "the ordering operators are views of one cmp",
-        "bit : Bool -> Nat
+        expected: 34,
+    },
+    Program {
+        name: "the ordering operators are views of one cmp",
+        source: "bit : Bool -> Nat
          bit(b) -> b.to_nat()
 
          main! : Host -> []
@@ -498,11 +505,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            b = bit(-2 < 1) * 16 + bit(-3 < -2) * 32 + bit(False < True) * 64 + bit(2 > 7) * 128
            host.exit!(U8.of_nat(a + b))
          )",
-        123,
-    ),
-    (
-        "a type is ordered by defining cmp",
-        "Size : [Small, Large].(
+        expected: 123,
+    },
+    Program {
+        name: "a type is ordered by defining cmp",
+        source: "Size : [Small, Large].(
            cmp : (Size, Size) -> Order
            cmp(Small, Large) -> Lt
            cmp(Large, Small) -> Gt
@@ -511,11 +518,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat((Small < Large).to_nat() + (Large <= Small).to_nat() * 2))",
-        1,
-    ),
-    (
-        "? answers an Err early and joins its producers' rows",
-        "cat : Nat -> Result(Nat, [NotFound, SomethingElse])
+        expected: 1,
+    },
+    Program {
+        name: "? answers an Err early and joins its producers' rows",
+        source: "cat : Nat -> Result(Nat, [NotFound, SomethingElse])
          cat(0) -> Err(NotFound)
          cat(1) -> Err(SomethingElse)
          cat(n) -> Ok(n)
@@ -542,11 +549,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(foo(5)) + code(foo(1)) + code(foo(0)) + code(inline(3)) - 190))",
-        31,
-    ),
-    (
-        "? in a lambda answers from the lambda",
-        "half : Nat -> Result(Nat, [Odd])
+        expected: 31,
+    },
+    Program {
+        name: "? in a lambda answers from the lambda",
+        source: "half : Nat -> Result(Nat, [Odd])
          half(n) if n % 2 == 0 -> Ok(n / 2)
          half(_) -> Err(Odd)
 
@@ -555,11 +562,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            halves = [2, 4].map(|n| Ok(half(n)? + 1))
            host.exit!(U8.of_nat(halves.map(|r| r.ok_or(0)).fold(0, |s, x| s + x)))
          )",
-        5,
-    ),
-    (
-        "tuples, record rows, updates and destructuring",
-        "swap : ((Nat, Bool)) -> (Bool, Nat)
+        expected: 5,
+    },
+    Program {
+        name: "tuples, record rows, updates and destructuring",
+        source: "swap : ((Nat, Bool)) -> (Bool, Nat)
          swap((n, b)) -> (b, n)
 
          first((k, _)) -> k
@@ -585,11 +592,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            pairs = [(1, 2), (3, 4)].map(|(a, b)| a * b).fold(0, |s, x| s + x)
            host.exit!(U8.of_nat(n + flag.to_nat() + get_name(user) + age + age_of(user) + first((5, 6)) + sub(9, 4) + pairs))
          )",
-        96,
-    ),
-    (
-        "a name bound twice in a clause's head matches equal values",
-        "doubled : List(Nat) -> Bool
+        expected: 96,
+    },
+    Program {
+        name: "a name bound twice in a clause's head matches equal values",
+        source: "doubled : List(Nat) -> Bool
          doubled([a, a]) -> True
          doubled(_) -> False
 
@@ -607,11 +614,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            two = doubled([n, n]).select(1, 0) + doubled([n, n + 1]).select(10, 0)
            host.exit!(U8.of_nat((two + same(n, n) + same(n, 2) + paired([(\"a\", n), (\"a\", 2)])) % 64))
          )",
-        1 + 4 + 3,
-    ),
-    (
-        "a guard's gap that closes ends a loop",
-        "upto : (Nat, Nat) -> Nat
+        expected: 1 + 4 + 3,
+    },
+    Program {
+        name: "a guard's gap that closes ends a loop",
+        source: "upto : (Nat, Nat) -> Nat
          upto(i, n) if i < n -> upto(Succ(i), n)
          upto(i, _) -> i
 
@@ -632,11 +639,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat((upto(n, 5) + countdown(n + 2, 0) + bisect(n + 15, 0, n + 16)) % 64))
          )",
-        5 + 3 + 4,
-    ),
-    (
-        "a sift down closes the gap to its bound, once built",
-        "at : (List(Nat), Nat) -> Nat
+        expected: 5 + 3 + 4,
+    },
+    Program {
+        name: "a sift down closes the gap to its bound, once built",
+        source: "at : (List(Nat), Nat) -> Nat
          at(xs, i) -> xs.get(i).ok_or(0)
 
          larger : (List(Nat), Nat, Nat, Nat) -> Nat
@@ -655,11 +662,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            heap = sift([host.args.len(), 9, 4, 7, 8], 0, 5)
            host.exit!(U8.of_nat((at(heap, 0) * 10 + at(heap, 1)) % 128))
          )",
-        98,
-    ),
-    (
-        "a walk goes round on a list a call answers no longer than a part",
-        "pull : (Nat, List(Nat)) -> (Nat, List(Nat))
+        expected: 98,
+    },
+    Program {
+        name: "a walk goes round on a list a call answers no longer than a part",
+        source: "pull : (Nat, List(Nat)) -> (Nat, List(Nat))
          pull(held, []) -> (held, [])
          pull(held, [x, *rest]) -> (
            (last, others) = pull(held + x, rest)
@@ -694,11 +701,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            walked = walk(xs).fold(0, |sum, x| sum + x)
            host.exit!(U8.of_nat(walked + shifted(xs) + carried(xs) + kept(xs)))
          )",
-        24 + 11 + 3 + 4,
-    ),
-    (
-        "a walk goes round on a list cut shorter than one it knows the length of",
-        "merge : (List(Nat), List(Nat)) -> List(Nat)
+        expected: 24 + 11 + 3 + 4,
+    },
+    Program {
+        name: "a walk goes round on a list cut shorter than one it knows the length of",
+        source: "merge : (List(Nat), List(Nat)) -> List(Nat)
          merge([], right) -> right
          merge(left, []) -> left
          merge([x, *xs], [y, *ys]) if x <= y -> [x, *merge(xs, [y, *ys])]
@@ -730,11 +737,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            sorted = sort(xs)
            host.exit!(U8.of_nat(sorted.get(0).ok_or(9) * 10 + tails(xs) + fronts(xs) + halvings(sorted.len())))
          )",
-        10 + 5 + 5 + 3,
-    ),
-    (
-        "a number a guard keeps at least ten, or one grown past a bound, ends a walk",
-        "digits : (Nat, Nat) -> Nat
+        expected: 10 + 5 + 5 + 3,
+    },
+    Program {
+        name: "a number a guard keeps at least ten, or one grown past a bound, ends a walk",
+        source: "digits : (Nat, Nat) -> Nat
          digits(n, count) if n < 10 -> count + 1
          digits(n, count) -> digits(n / 10, count + 1)
 
@@ -762,11 +769,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat(digits(12345 * n, 0) + below(n, 1000, 1) + hundreds(n, 1000, 1) + narrow(50 * n, 0, 64)))
          )",
-        5 + 3 + 2 + 8,
-    ),
-    (
-        "a parser goes round on the rest it answers inside an `Ok`",
-        "Read : [Found(Nat, List(Nat)), NotFound]
+        expected: 5 + 3 + 2 + 8,
+    },
+    Program {
+        name: "a parser goes round on the rest it answers inside an `Ok`",
+        source: "Read : [Found(Nat, List(Nat)), NotFound]
 
          until : (List(Nat), Nat, Nat) -> Read
          until([], _, _) -> NotFound
@@ -801,11 +808,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            (total, _) = value([0, 2, n, 3, 1]).ok_or((0, []))
            host.exit!(U8.of_nat((total + skipped([n, 5, 7, 7, 6, n])) % 64))
          )",
-        2 + (1 + 2 + 1),
-    ),
-    (
-        "a closed row joins a wider one where answers meet",
-        "merge(Absent) -> Found(1)
+        expected: 2 + (1 + 2 + 1),
+    },
+    Program {
+        name: "a closed row joins a wider one where answers meet",
+        source: "merge(Absent) -> Found(1)
          merge(Found(n)) -> Found(n + 1)
 
          scan(0) -> Absent
@@ -821,11 +828,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(value(scanned(host.args.len() + 2)) % 64))",
-        3,
-    ),
-    (
-        "a bare word on a receiver not yet known reads a field",
-        "Args : Nat.(
+        expected: 3,
+    },
+    Program {
+        name: "a bare word on a receiver not yet known reads a field",
+        source: "Args : Nat.(
            rest : Args -> Nat
            rest(Args(n)) -> n
          )
@@ -834,11 +841,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat((count({rest: [1, 2], size: 4}) + Args(3).rest) % 64))",
-        9,
-    ),
-    (
-        "a signature may name a function type by its alias",
-        "Step = (Nat -> Nat)
+        expected: 9,
+    },
+    Program {
+        name: "a signature may name a function type by its alias",
+        source: "Step = (Nat -> Nat)
 
          twice : (Step, Nat) -> Nat
          twice(step, n) -> step(step(n))
@@ -848,11 +855,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(twice(bump, host.args.len()) % 64))",
-        7,
-    ),
-    (
-        "a binding takes apart a type's one constructor",
-        "Memo : List(Nat)
+        expected: 7,
+    },
+    Program {
+        name: "a binding takes apart a type's one constructor",
+        source: "Memo : List(Nat)
          Pair : [Pair(Nat, Nat)]
          Box : {size: Nat, name: Str}
 
@@ -867,11 +874,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            Box(whole) = Box({size: left, name: \"bb\"})
            host.exit!(U8.of_nat((value + entries.len() + size + whole.size + whole.name.len()) % 64))
          )",
-        2 + 2 + 10 + 2 + 2,
-    ),
-    (
-        "a numeral takes the word its position asks for",
-        "byte : U8 -> U8
+        expected: 2 + 2 + 10 + 2 + 2,
+    },
+    Program {
+        name: "a numeral takes the word its position asks for",
+        source: "byte : U8 -> U8
          byte(b) -> b + 250
 
          wide : U16 -> U16
@@ -879,11 +886,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(byte(10).to_nat() + wide(300).to_nat() % 256 + (0 - U64.of_nat(1)).to_nat() % 7))",
-        149,
-    ),
-    (
-        "a value's numeral used where nothing types it takes its default",
-        "t = 200
+        expected: 149,
+    },
+    Program {
+        name: "a value's numeral used where nothing types it takes its default",
+        source: "t = 200
          n = -3
          half = 0.5
 
@@ -899,11 +906,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            both = if byte.to_nat() + nat == 400 then 100 else 0
            host.exit!(U8.of_nat(said + (n + n).to_str().len() * 10 + (half + half).to_str().len() * 40 + both))
          )",
-        3 + 20 + 120 + 100,
-    ),
-    (
-        "a field's numeral a generic definition answers takes its default where nothing types it",
-        "make(n) -> {n: n, k: 1, low: -2, half: 0.5}
+        expected: 3 + 20 + 120 + 100,
+    },
+    Program {
+        name: "a field's numeral a generic definition answers takes its default where nothing types it",
+        source: "make(n) -> {n: n, k: 1, low: -2, half: 0.5}
          keep(f) -> {call: f, k: 1}
 
          main! : Host -> []
@@ -912,11 +919,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            y = keep(4)
            host.exit!(U8.of_nat(x.n + y.call + x.low.to_str().len() * 10 + x.half.to_str().len() * 40))
          )",
-        3 + 4 + 20 + 120,
-    ),
-    (
-        "a numeral a generic receiver's method takes is what the method takes where the receiver is known",
-        "Quiet : [Quiet(Host)].(
+        expected: 3 + 4 + 20 + 120,
+    },
+    Program {
+        name: "a numeral a generic receiver's method takes is what the method takes where the receiver is known",
+        source: "Quiet : [Quiet(Host)].(
            println! : (Quiet, Str) -> {}
            println!(Quiet(_), _) -> {}
            exit! : (Quiet, Nat) -> []
@@ -929,11 +936,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
          )
 
          main!(host) -> if host.args.len() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")",
-        1,
-    ),
-    (
-        "a numeral reaches the type a bound takes through two calls",
-        "Quiet : [Quiet(Host)].(
+        expected: 1,
+    },
+    Program {
+        name: "a numeral reaches the type a bound takes through two calls",
+        source: "Quiet : [Quiet(Host)].(
            println! : (Quiet, Str) -> {}
            println!(Quiet(_), _) -> {}
            exit! : (Quiet, Nat) -> []
@@ -949,22 +956,22 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> if host.args.len() == 1 then fail!(host, \"x\") else fail!(Quiet(host), \"q\")",
-        5,
-    ),
-    (
-        "a numeral a generic receiver's method takes is met where a `?` widened what it answers",
-        "second(r) -> (
+        expected: 5,
+    },
+    Program {
+        name: "a numeral a generic receiver's method takes is met where a `?` widened what it answers",
+        source: "second(r) -> (
            n = Nat.from_str(r.words.get(1)?)?
            Ok(n)
          )
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(second({words: [\"a\", \"7\"]}).ok_or(0) + second({words: [\"a\"]}).ok_or(10)))",
-        17,
-    ),
-    (
-        "a block's binding is its own, unseen by the arguments after it",
-        "assigned(n) -> (
+        expected: 17,
+    },
+    Program {
+        name: "a block's binding is its own, unseen by the arguments after it",
+        source: "assigned(n) -> (
            x = n
            (x = 5
            x).add(x)
@@ -977,35 +984,35 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(assigned(1) + called(1) * 10))",
-        66,
-    ),
-    (
-        "values say themselves as text",
-        "main! : Host -> []
+        expected: 66,
+    },
+    Program {
+        name: "values say themselves as text",
+        source: "main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(1234.to_str().len() + (-56).to_str().len() * 10 + True.to_str().concat(\"x\").len() * 100))",
-        22,
-    ),
-    (
-        "a splice is its value's text",
-        "main! : Host -> []
+        expected: 22,
+    },
+    Program {
+        name: "a splice is its value's text",
+        source: "main! : Host -> []
          main!(host) -> (
            n = host.args.len() + 41
            host.exit!(U8.of_nat(\"n is ${n}, big ${n > 3}, neg ${-7}!\".len() + \"${n}${n}\".len() * 10))
          )",
-        66,
-    ),
-    (
-        "strings are ordered by their bytes",
-        "bit : Bool -> Nat
+        expected: 66,
+    },
+    Program {
+        name: "strings are ordered by their bytes",
+        source: "bit : Bool -> Nat
          bit(b) -> b.to_nat()
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(bit(\"apple\" < \"banana\") + bit(\"ab\" < \"a\") * 2 + bit(\"x\" == \"x\") * 4))",
-        5,
-    ),
-    (
-        "bounds, written and inferred, are met by each type's own members",
-        "double(x) -> x.mul(2)
+        expected: 5,
+    },
+    Program {
+        name: "bounds, written and inferred, are met by each type's own members",
+        source: "double(x) -> x.mul(2)
 
          total : List(a) -> a where
            a.zero : a,
@@ -1019,11 +1026,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            c = [[1, 2], [3]].contains([3]).to_nat() + ([1, 2] == [1, 2]).to_nat() * 2
            host.exit!(U8.of_nat(a + b + c))
          )",
-        181,
-    ),
-    (
-        "a literal on a word or a string is an equality test",
-        "verb : Str -> Nat
+        expected: 181,
+    },
+    Program {
+        name: "a literal on a word or a string is an equality test",
+        source: "verb : Str -> Nat
          verb(\"get\") -> 1
          verb(\"put\") -> 2
          verb(_) -> 0
@@ -1041,11 +1048,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(verb(\"put\") + verb(\"post\") * 10 + bytes(255) + bytes(150) + bytes(3) + nested(Ok(7)) + nested(Err(\"x\")) * 10))",
-        113,
-    ),
-    (
-        "a record or a tuple is equal by its parts, and a tuple ordered by them",
-        "weigh : (Bool, Nat) -> Nat
+        expected: 113,
+    },
+    Program {
+        name: "a record or a tuple is equal by its parts, and a tuple ordered by them",
+        source: "weigh : (Bool, Nat) -> Nat
          weigh(True, n) -> n
          weigh(False, _) -> 0
 
@@ -1056,11 +1063,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            ordered = weigh((1, (2, \"b\")) < (1, (2, \"c\")), 8) + weigh((2, 1) > (1, 9), 32) + weigh((1, 1) < (1, 1), 128)
            host.exit!(U8.of_nat(same + differ + ordered + weigh([(1, 2), (3, 4)].contains((3, 4)), 16)))
          )",
-        63,
-    ),
-    (
-        "a declared type asks for equals, cmp, to_str and hash_into by its signature alone",
-        "Point : {x: Nat, y: Nat}.(
+        expected: 63,
+    },
+    Program {
+        name: "a declared type asks for equals, cmp, to_str and hash_into by its signature alone",
+        source: "Point : {x: Nat, y: Nat}.(
            equals : (Point, Point) -> Bool
            to_str : Point -> Str
          )
@@ -1092,11 +1099,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            keyed = Map.empty.insert(filled(\"a\", 1), 1).insert(removed, 2).insert(filled(\"a\", 1), 4)
            host.exit!(U8.of_nat(points + slots + ordered + printed - keyed.len() - keyed.get(removed).ok_or(0) + keyed.get(filled(\"a\", 1)).ok_or(0)))
          )",
-        255 - 2 - 2 + 4,
-    ),
-    (
-        "constraint aliases compose, each keeping its own variables",
-        "import sealed {Sized}
+        expected: 255 - 2 - 2 + 4,
+    },
+    Program {
+        name: "constraint aliases compose, each keeping its own variables",
+        source: "import sealed {Sized}
 
          Additive(a) = where
            a.zero : a,
@@ -1125,11 +1132,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(total([1, 2, 3]) + total([-4, -5]).abs() + tally([7, 8], \"e\") + measure(Crate(20))))",
-        37,
-    ),
-    (
-        "a bound's implementation determines a variable another bound is on",
-        "Person : [Person(Str)].(
+        expected: 37,
+    },
+    Program {
+        name: "a bound's implementation determines a variable another bound is on",
+        source: "Person : [Person(Str)].(
            name : Person -> Str
            name(Person(name)) -> name
          )
@@ -1141,11 +1148,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(row([Person(\"ab\"), Person(\"cde\")])))",
-        5,
-    ),
-    (
-        "a line beginning with an infix operator goes on with the one before",
-        "negated : Int -> Int
+        expected: 5,
+    },
+    Program {
+        name: "a line beginning with an infix operator goes on with the one before",
+        source: "negated : Int -> Int
          negated(m) -> (
            k = m
            -k
@@ -1161,11 +1168,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
              & negated(-7) == 7
            host.exit!(U8.of_nat(big.select(n, 0)))
          )",
-        14,
-    ),
-    (
-        "an or-pattern matches either alternative, binding the same names",
-        "Shape : [Circle(Nat), Square(Nat), Dot]
+        expected: 14,
+    },
+    Program {
+        name: "an or-pattern matches either alternative, binding the same names",
+        source: "Shape : [Circle(Nat), Square(Nat), Dot]
 
          size : Shape -> Nat
          size(Circle(n) | Square(n)) -> n
@@ -1187,11 +1194,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            opened = opens([2, 9]) + opens([7, 3]) * 2 + opens([7, 4]) * 4
            host.exit!(U8.of_nat(sizes + buckets + opened))
          )",
-        7 + 210 + 3,
-    ),
-    (
-        "tags compare and print structurally, and results compare by their sides",
-        "kind : Nat -> [Small, Big(Nat)]
+        expected: 7 + 210 + 3,
+    },
+    Program {
+        name: "tags compare and print structurally, and results compare by their sides",
+        source: "kind : Nat -> [Small, Big(Nat)]
          kind(n) if n < 10 -> Small
          kind(n) -> Big(n)
 
@@ -1212,11 +1219,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            results = bit(parse(\"48\") == Ok(48)) * 16 + bit(parse(\"x\") == Err(Malformed)) * 32
            host.exit!(U8.of_nat(tags + printed + results + opens([1, 2, 9]) * 64))
          )",
-        63 + 3 * 64,
-    ),
-    (
-        "a definition is made for each callback, so a callback's own calls stop as they would alone",
-        "vowels : List(U8) -> Nat
+        expected: 63 + 3 * 64,
+    },
+    Program {
+        name: "a definition is made for each callback, so a callback's own calls stop as they would alone",
+        source: "vowels : List(U8) -> Nat
          vowels(bytes) -> bytes.count(|byte| ['a', 'e'].contains(byte))
 
          twice : (Nat, Nat -> Nat) -> Nat
@@ -1235,11 +1242,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            nested = [[1, 2], [3]].map(|inner| inner.map(|x| x * 10).sum()).sum()
            host.exit!(U8.of_nat(counted + wrapped * 10 + nested))
          )",
-        2 + 70 + 60,
-    ),
-    (
-        "a list's end is matched from the back, what comes before it bound whole",
-        "import std.host {Host}
+        expected: 2 + 70 + 60,
+    },
+    Program {
+        name: "a list's end is matched from the back, what comes before it bound whole",
+        source: "import std.host {Host}
 
          ends : List(Nat) -> Nat
          ends([]) -> 0
@@ -1251,11 +1258,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat(ends([n, 2, 3, n + 3]) + ends([n + 6]) + ends([])))
          )",
-        141,
-    ),
-    (
-        "a list's end tests what it holds, and a list too short for it goes on to the next clause",
-        "import std.host {Host}
+        expected: 141,
+    },
+    Program {
+        name: "a list's end tests what it holds, and a list too short for it goes on to the next clause",
+        source: "import std.host {Host}
 
          kind : List(Nat) -> Nat
          kind([*, 0]) -> 1
@@ -1268,11 +1275,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat(kind([n, 0]) + kind([n + 4, n, n]) + kind([n, n]) + kind([])))
          )",
-        155,
-    ),
-    (
-        "a list's front and end are matched together, the middle bound whole",
-        "import std.host {Host}
+        expected: 155,
+    },
+    Program {
+        name: "a list's front and end are matched together, the middle bound whole",
+        source: "import std.host {Host}
 
          shape : List(Nat) -> Nat
          shape([first, second, *middle, y, z]) -> first + second + middle.len() * 20 + y * 10 + z
@@ -1283,11 +1290,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            n = host.args.len()
            host.exit!(U8.of_nat(shape([n, 2, 3, 4, 5, n + 6]) + shape([n, 2, 3]) + shape([n, 2, 3, 4])))
          )",
-        137,
-    ),
-    (
-        "a list's end matches a range, holds any type and stands inside a tuple",
-        "import std.host {Host}
+        expected: 137,
+    },
+    Program {
+        name: "a list's end matches a range, holds any type and stands inside a tuple",
+        source: "import std.host {Host}
 
          ends_in_digit : List(U8) -> Bool
          ends_in_digit([*, '0'..'9']) -> True
@@ -1310,11 +1317,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            (w, v) = last_two([\"x\", \"yz\"]).ok_or((\"\", \"\"))
            host.exit!(U8.of_nat(digit * 100 + letter * 50 + a * 10 + b + w.len() + v.len() + beside(([n, 4], 5)) + beside(([], 9))))
          )",
-        146,
-    ),
-    (
-        "`&` and `|` on `Bool` work out their right side only where the left has not decided",
-        "spin : Nat -> Bool
+        expected: 146,
+    },
+    Program {
+        name: "`&` and `|` on `Bool` work out their right side only where the left has not decided",
+        source: "spin : Nat -> Bool
          spin(n) -> spin(n)
 
          main! : Host -> []
@@ -1327,11 +1334,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            c = if no & (if n == 0 then spin(n) else spin(n + 1)) then 0 else 4
            host.exit!(U8.of_nat(a + b + c))
          )",
-        7,
-    ),
-    (
-        "a generic `&` and `|` is the connective where it is specialized at `Bool`, and its method elsewhere",
-        "spin : Nat -> Bool
+        expected: 7,
+    },
+    Program {
+        name: "a generic `&` and `|` is the connective where it is specialized at `Bool`, and its method elsewhere",
+        source: "spin : Nat -> Bool
          spin(n) -> spin(n)
 
          both(a, f) -> a & f(a)
@@ -1348,11 +1355,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            host.exit!(U8.of_nat(a + b) + c * 4 + d)
          )",
         // 13 & 19 is 1, and 16 | 32 is 48.
-        55,
-    ),
-    (
-        "a character literal is its scalar at a wide integer, and an ASCII one is a byte",
-        "import std.host {Host}
+        expected: 55,
+    },
+    Program {
+        name: "a character literal is its scalar at a wide integer, and an ASCII one is a byte",
+        source: "import std.host {Host}
 
          lower : U8 -> Bool
          lower('a'..'z') -> True
@@ -1378,29 +1385,29 @@ const RUNNING: &[(&str, &str, u32)] = &[
            bytes = bit(a == 97) * 8 + bit(lower('q')) * 16 + bit(\"q\".to_utf8() == ['q']) * 32
            host.exit!(U8.of_nat(wide + bytes))
          )",
-        63,
-    ),
-    (
-        "a branch that never answers takes the type of the other, which answers here",
-        "main! : Host -> []
+        expected: 63,
+    },
+    Program {
+        name: "a branch that never answers takes the type of the other, which answers here",
+        source: "main! : Host -> []
          main!(host) -> (
            n = if host.args.len() > 0 then 3 else host.exit!(2)
            host.exit!(U8.of_nat(n))
          )",
-        3,
-    ),
-    (
-        "a branch that never answers takes the type of the other, and ends the program",
-        "main! : Host -> []
+        expected: 3,
+    },
+    Program {
+        name: "a branch that never answers takes the type of the other, and ends the program",
+        source: "main! : Host -> []
          main!(host) -> (
            n = if host.args.len() > 1 then 3 else host.exit!(2)
            host.exit!(U8.of_nat(n))
          )",
-        2,
-    ),
-    (
-        "an arm whose block never answers takes the type of the arm that does",
-        "main! : Host -> []
+        expected: 2,
+    },
+    Program {
+        name: "an arm whose block never answers takes the type of the arm that does",
+        source: "main! : Host -> []
          main!(host) -> (
            text = if host.args.len() > 1 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
@@ -1412,11 +1419,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            )
            host.exit!(U8.of_nat(v))
          )",
-        42,
-    ),
-    (
-        "an arm that never answers ends the program with the status it is given",
-        "main! : Host -> []
+        expected: 42,
+    },
+    Program {
+        name: "an arm that never answers ends the program with the status it is given",
+        source: "main! : Host -> []
          main!(host) -> (
            text = if host.args.len() > 0 then \"forty\" else \"42\"
            v = Nat.from_str(text) is (
@@ -1425,11 +1432,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            )
            host.exit!(U8.of_nat(v))
          )",
-        1,
-    ),
-    (
-        "a leaving line returning what never answers meets the clause's answer",
-        "port! : (Host, Str) -> Nat
+        expected: 1,
+    },
+    Program {
+        name: "a leaving line returning what never answers meets the clause's answer",
+        source: "port! : (Host, Str) -> Nat
          port!(host, text) -> (
            Nat.from_str(text) is Ok(n) else return host.exit!(2)
            n
@@ -1441,11 +1448,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            bad = port!(host, \"eight\")
            host.exit!(U8.of_nat(good + bad))
          )",
-        2,
-    ),
-    (
-        "nested branches that never answer, and a helper that never answers",
-        "fail! : (Host, Nat) -> []
+        expected: 2,
+    },
+    Program {
+        name: "nested branches that never answer, and a helper that never answers",
+        source: "fail! : (Host, Nat) -> []
          fail!(host, status) -> (
            printed = host.print!(\"failed\")
            host.exit!(U8.of_nat(status))
@@ -1464,13 +1471,18 @@ const RUNNING: &[(&str, &str, u32)] = &[
            c = pick!(host, n + 1)
            host.exit!(U8.of_nat(a + b + c))
          )",
-        2,
-    ),
+        expected: 2,
+    },
 ];
 
 #[test]
 fn programs_answer_what_they_say() {
-    for (name, source, expected) in RUNNING {
+    for Program {
+        name,
+        source,
+        expected,
+    } in RUNNING
+    {
         assert_eq!(Package::new(name, source).run(), *expected, "{name}");
     }
 }

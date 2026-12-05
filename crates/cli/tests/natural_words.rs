@@ -7,23 +7,42 @@
 mod support;
 
 use std::process::Command;
-use support::{MACHINES, Package, faun, run_counting_fuel};
+use support::{Counted, MACHINES, Package, Ran, faun, run_counting_fuel};
+
+/// What a program printed, and the fuel it spent.
+struct Measured {
+    printed: String,
+    fuel: u64,
+}
 
 /// The fuel a program spends on `steps` bytes of input, and what it prints.
-fn measure_fuel(package: &Package, steps: usize) -> (String, u64) {
+fn measure_fuel(package: &Package, steps: usize) -> Measured {
     let input: Vec<u8> = (0..steps)
         .map(|at| u8::try_from(at * 7 % 13).unwrap())
         .collect();
-    let (status, written, fuel) = run_counting_fuel(&package.entry(), &input);
+    let Counted {
+        status,
+        written,
+        fuel,
+    } = run_counting_fuel(&package.entry(), &input);
     assert_eq!(status, 0);
-    (written.trim().to_owned(), fuel)
+    Measured {
+        printed: written.trim().to_owned(),
+        fuel,
+    }
 }
 
 /// What 100 bytes of input more cost, a byte.
-fn measure_byte_cost(package: &Package) -> (String, u64) {
-    let (_, first) = measure_fuel(package, 200);
-    let (printed, second) = measure_fuel(package, 300);
-    (printed, (second - first) / 100)
+fn measure_byte_cost(package: &Package) -> Measured {
+    let Measured { fuel: first, .. } = measure_fuel(package, 200);
+    let Measured {
+        printed,
+        fuel: second,
+    } = measure_fuel(package, 300);
+    Measured {
+        printed,
+        fuel: (second - first) / 100,
+    }
 }
 
 /// A program printing `walk(input.stdin)`, which `source` defines.
@@ -46,9 +65,14 @@ fn build_walking_program(name: &str, source: &str) -> Package {
 /// That the natural spelling prints what the workaround over `U64` prints,
 /// and costs no more than `slack` percent more a byte.
 fn assert_as_cheap(name: &str, slack: u64, natural: &str, workaround: &str) {
-    let (natural_printed, natural_byte) = measure_byte_cost(&build_walking_program(name, natural));
-    let (workaround_printed, workaround_byte) =
-        measure_byte_cost(&build_walking_program(&format!("{name}-u64"), workaround));
+    let Measured {
+        printed: natural_printed,
+        fuel: natural_byte,
+    } = measure_byte_cost(&build_walking_program(name, natural));
+    let Measured {
+        printed: workaround_printed,
+        fuel: workaround_byte,
+    } = measure_byte_cost(&build_walking_program(&format!("{name}-u64"), workaround));
     assert_eq!(natural_printed, workaround_printed);
     assert!(
         natural_byte * 100 <= workaround_byte * (100 + slack),
@@ -338,8 +362,11 @@ fn a_words_difference_from_nought_is_worked_out_in_the_word() {
 /// That `package` prints `expected` built for every target.
 fn assert_prints_everywhere(package: &Package, expected: &str) {
     for target in MACHINES {
-        let (status, written, said) =
-            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stdout: written,
+            stderr: said,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(
             (status, written.trim()),
             (Some(0), expected),

@@ -348,15 +348,32 @@ fn collect_expressions(program: &barb::Program, body: barb::Body) -> Vec<barb::E
     result
 }
 
+/// A name as Faun spells it, and as Barb's table does.
+#[derive(Clone, Copy)]
+struct Spelling {
+    faun: &'static str,
+    barb: &'static str,
+}
+
+const fn spelled(faun: &'static str, barb: &'static str) -> Spelling {
+    Spelling { faun, barb }
+}
+
 /// Every float operation the standard has, at both formats.
-const FLOATS: [(&str, &str); 2] = [("F64", "Binary64"), ("F32", "Binary32")];
-const OPERATIONS: [(&str, &str); 5] = [
-    ("add", "Add"),
-    ("sub", "Sub"),
-    ("mul", "Mul"),
-    ("div", "Div"),
-    ("sqrt", "Sqrt"),
+const FLOATS: [Spelling; 2] = [spelled("F64", "Binary64"), spelled("F32", "Binary32")];
+const OPERATIONS: [Spelling; 5] = [
+    spelled("add", "Add"),
+    spelled("sub", "Sub"),
+    spelled("mul", "Mul"),
+    spelled("div", "Div"),
+    spelled("sqrt", "Sqrt"),
 ];
+
+/// A float operation as Barb's table names it.
+struct Recognized {
+    operation: &'static str,
+    format: &'static str,
+}
 
 /// A program asking every float operation of both formats.
 fn every_float_operation() -> Package {
@@ -377,7 +394,7 @@ fn every_float_operation() -> Package {
 
 /// Each standard float operation's fingerprint, as its code comes to after
 /// canonicalizing, on every target, with the operation and format it is.
-fn reference_fingerprints() -> BTreeMap<u128, (&'static str, &'static str)> {
+fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
     let package = every_float_operation();
     let targets: [&dyn Target; 4] = [
         &X86_64Linux,
@@ -390,8 +407,16 @@ fn reference_fingerprints() -> BTreeMap<u128, (&'static str, &'static str)> {
         let mut program =
             faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(target)).unwrap();
         barb::test_support::canonical(&mut program);
-        for (float, format) in FLOATS {
-            for (method, operation) in OPERATIONS {
+        for Spelling {
+            faun: float,
+            barb: format,
+        } in FLOATS
+        {
+            for Spelling {
+                faun: method,
+                barb: operation,
+            } in OPERATIONS
+            {
                 let name = format!("{float}.{method}");
                 let id = program
                     .function_ids()
@@ -399,7 +424,7 @@ fn reference_fingerprints() -> BTreeMap<u128, (&'static str, &'static str)> {
                     .unwrap_or_else(|| panic!("the standard has no `{name}`"));
                 let print = barb::test_support::fingerprint(&program, id)
                     .unwrap_or_else(|| panic!("`{name}` has no fingerprint"));
-                known.insert(print, (operation, format));
+                known.insert(print, Recognized { operation, format });
             }
         }
     }
@@ -415,7 +440,7 @@ fn reference_table() -> String {
          use crate::float::{Float, Format, Operation};\n\n\
          pub(super) const KNOWN: &[(u128, Float)] = &[\n",
     );
-    for (print, (operation, format)) in reference_fingerprints() {
+    for (print, Recognized { operation, format }) in reference_fingerprints() {
         let digits = format!("{print:032x}");
         let print = digits
             .as_bytes()
@@ -488,8 +513,16 @@ fn program_calling(float: &str, method: &str) -> Package {
 /// the software routines.
 #[test]
 fn every_float_operation_is_recognized_by_its_code() {
-    for (float, format) in FLOATS {
-        for (method, operation) in OPERATIONS {
+    for Spelling {
+        faun: float,
+        barb: format,
+    } in FLOATS
+    {
+        for Spelling {
+            faun: method,
+            barb: operation,
+        } in OPERATIONS
+        {
             let name = format!("{float}.{method}");
             let optimized = optimize_package(&program_calling(float, method));
             let (program, facts) = (optimized.program(), optimized.facts());

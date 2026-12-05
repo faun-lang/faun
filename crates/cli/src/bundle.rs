@@ -56,12 +56,22 @@ pub(crate) fn bundle(
     Ok(written)
 }
 
-/// Each file of the bundle of `modules`, the root first: its path in the
-/// bundle and its text.
-fn collect_files(modules: &[(PathBuf, String)]) -> Result<Vec<(String, String)>, Diagnostic> {
+/// A file of a bundle.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct File {
+    /// Its path in the bundle.
+    path: String,
+    text: String,
+}
+
+/// Each file of the bundle of `modules`, the root first.
+fn collect_files(modules: &[(PathBuf, String)]) -> Result<Vec<File>, Diagnostic> {
     let (root, root_text) = &modules[0];
     let base = root.parent().unwrap_or_else(|| Path::new("."));
-    let mut files = vec![("main.fn".to_owned(), add_language_version(root_text)?)];
+    let mut files = vec![File {
+        path: "main.fn".to_owned(),
+        text: add_language_version(root_text)?,
+    }];
     for (path, text) in &modules[1..] {
         let relative = path
             .strip_prefix(base)
@@ -79,7 +89,10 @@ fn collect_files(modules: &[(PathBuf, String)]) -> Result<Vec<(String, String)>,
             )
             .help("rename it, or make it the root"));
         }
-        files.push((relative, text.clone()));
+        files.push(File {
+            path: relative,
+            text: text.clone(),
+        });
     }
     files.extend(find_licenses(base));
     Ok(files)
@@ -88,9 +101,9 @@ fn collect_files(modules: &[(PathBuf, String)]) -> Result<Vec<(String, String)>,
 /// The license files of the package whose root module is in `base`: those
 /// of the nearest directory holding any, from `base` up to its repository's
 /// root, so a library in a repository of its own carries the repository's.
-fn find_licenses(base: &Path) -> Vec<(String, String)> {
+fn find_licenses(base: &Path) -> Vec<File> {
     for directory in base.ancestors() {
-        let mut found: Vec<(String, String)> = fs::read_dir(directory)
+        let mut found: Vec<File> = fs::read_dir(directory)
             .into_iter()
             .flatten()
             .flatten()
@@ -101,7 +114,7 @@ fn find_licenses(base: &Path) -> Vec<(String, String)> {
                     .iter()
                     .any(|prefix| upper.starts_with(prefix));
                 let text = fs::read_to_string(entry.path()).ok()?;
-                (licensing && entry.path().is_file()).then_some((name, text))
+                (licensing && entry.path().is_file()).then_some(File { path: name, text })
             })
             .collect();
         if !found.is_empty() {
@@ -154,12 +167,12 @@ fn add_language_version(text: &str) -> Result<String, Diagnostic> {
 
 /// `files` as a tar archive compressed with zstd, each entry written alike
 /// wherever it is made.
-fn build_archive(files: &[(String, String)]) -> Result<Vec<u8>, Diagnostic> {
+fn build_archive(files: &[File]) -> Result<Vec<u8>, Diagnostic> {
     let failed =
         |error: std::io::Error| Diagnostic::new(format!("cannot write the bundle: {error}"));
     let mut builder = tar::Builder::new(Vec::new());
     builder.mode(tar::HeaderMode::Deterministic);
-    for (path, text) in files {
+    for File { path, text } in files {
         let mut header = tar::Header::new_ustar();
         header.set_entry_type(tar::EntryType::Regular);
         header.set_size(u64::try_from(text.len()).unwrap_or(u64::MAX));

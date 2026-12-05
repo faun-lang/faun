@@ -14,7 +14,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use support::{Package, faun};
+use support::{Checked, Package, Ran, faun};
 
 fn example(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -39,12 +39,20 @@ fn build_cartridge(package: &Package, source: &Path) -> PathBuf {
     output.with_extension("nes")
 }
 
+/// What a script playing a cartridge in Mesen did.
+struct Played {
+    /// The status the script ended with.
+    status: Option<i32>,
+    /// What it printed.
+    said: String,
+}
+
 /// Run `cartridge` in Mesen under the script `name`, with a controller in
-/// the first port: the status the script ended with, and what it printed.
+/// the first port.
 ///
 /// Mesen opens a window to be set up in the first time it runs, wherever
 /// it finds no settings, so it is given a home of its own that has some.
-fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> (Option<i32>, String) {
+fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> Played {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/nes")
         .join(name);
@@ -68,10 +76,10 @@ fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> (Option<i3
         .env_remove("WAYLAND_DISPLAY")
         .output()
         .expect("Mesen on the path, as in the flake's `nes` shell");
-    (
-        ran.status.code(),
-        String::from_utf8_lossy(&ran.stdout).into_owned(),
-    )
+    Played {
+        status: ran.status.code(),
+        said: String::from_utf8_lossy(&ran.stdout).into_owned(),
+    }
 }
 
 /// A cartridge is a sixteen-byte header and the 32 KiB the console reads,
@@ -107,7 +115,11 @@ fn a_console_has_no_streams() {
           host.exit!(0)
         )",
     );
-    let (status, _, said) = faun(
+    let Ran {
+        status,
+        stderr: said,
+        ..
+    } = faun(
         &["check", "--target", "mos6502-nes"],
         &package.entry(),
         &[],
@@ -122,7 +134,7 @@ fn a_console_has_no_streams() {
 /// built on them fits a cartridge.
 #[test]
 fn brick_breaker_holds_its_rules_and_fits_a_cartridge() {
-    let (failed, count) = support::test_file(&example("bricks/game.fn"));
+    let Checked { failed, count } = support::test_file(&example("bricks/game.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 16);
     let package = Package::new("nes-bricks", "main!(host) -> host.exit!(0)");
@@ -134,7 +146,7 @@ fn brick_breaker_holds_its_rules_and_fits_a_cartridge() {
 fn the_ball_follows_the_controller() {
     let package = Package::new("nes-ball", "main!(host) -> host.exit!(0)");
     let cartridge = build_cartridge(&package, &example("ball.fn"));
-    let (status, said) = play_cartridge(&package, &cartridge, "ball.lua");
+    let Played { status, said } = play_cartridge(&package, &cartridge, "ball.lua");
     assert_eq!(status, Some(0), "{said}");
 }
 
@@ -156,7 +168,7 @@ fn a_program_ends_with_the_status_it_worked_out() {
         )",
     );
     let cartridge = build_cartridge(&package, &package.entry());
-    let (status, said) = play_cartridge(&package, &cartridge, "status.lua");
+    let Played { status, said } = play_cartridge(&package, &cartridge, "status.lua");
     // The squares below ten sum to 285, which is 29 in a byte.
     assert_eq!(status, Some(29), "{said}");
 }
@@ -166,7 +178,7 @@ fn a_program_ends_with_the_status_it_worked_out() {
 fn brick_breaker_breaks_bricks_at_full_speed() {
     let package = Package::new("nes-bricks-played", "main!(host) -> host.exit!(0)");
     let cartridge = build_cartridge(&package, &example("bricks/main.fn"));
-    let (status, said) = play_cartridge(&package, &cartridge, "bricks.lua");
+    let Played { status, said } = play_cartridge(&package, &cartridge, "bricks.lua");
     assert_eq!(status, Some(0), "{said}");
 }
 
@@ -176,16 +188,32 @@ fn brick_breaker_breaks_bricks_at_full_speed() {
 /// The cycles are what the code generator writes for a loop, counted, so
 /// a change to it shows here as the kernels it sped and the ones it
 /// slowed, and is recorded by writing the new counts down.
-const KERNELS: [(&str, u8, u64); 8] = [
-    ("array", 128, 876_266),
-    ("band", 160, 793_541),
-    ("count", 32, 1_013_510),
-    ("find", 172, 751_978),
-    ("glide", 4, 355_345),
-    ("move", 83, 389_449),
-    ("rand", 90, 421_002),
-    ("touch", 16, 411_067),
+const KERNELS: [Kernel; 8] = [
+    kernel("array", 128, 876_266),
+    kernel("band", 160, 793_541),
+    kernel("count", 32, 1_013_510),
+    kernel("find", 172, 751_978),
+    kernel("glide", 4, 355_345),
+    kernel("move", 83, 389_449),
+    kernel("rand", 90, 421_002),
+    kernel("touch", 16, 411_067),
 ];
+
+/// A kernel, what it answers, and the cycles it takes to.
+#[derive(Debug, PartialEq, Eq)]
+struct Kernel {
+    name: &'static str,
+    answer: u8,
+    cycles: u64,
+}
+
+const fn kernel(name: &'static str, answer: u8, cycles: u64) -> Kernel {
+    Kernel {
+        name,
+        answer,
+        cycles,
+    }
+}
 
 #[test]
 #[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
@@ -193,7 +221,7 @@ fn the_kernels_take_the_cycles_recorded() {
     let package = Package::new("nes-kernels", "main!(host) -> host.exit!(0)");
     let run = |name: &str| -> (u8, u64) {
         let cartridge = build_cartridge(&package, &example(&format!("kernels/{name}.fn")));
-        let (status, said) = play_cartridge(&package, &cartridge, "cycles.lua");
+        let Played { status, said } = play_cartridge(&package, &cartridge, "cycles.lua");
         assert_eq!(status, Some(0), "{name}: {said}");
         let mut fields = said
             .lines()
@@ -209,11 +237,11 @@ fn the_kernels_take_the_cycles_recorded() {
         (u8::try_from(result).unwrap(), cycles)
     };
     let (_, start) = run("base");
-    let measured: Vec<(&str, u8, u64)> = KERNELS
+    let measured: Vec<Kernel> = KERNELS
         .iter()
-        .map(|&(name, ..)| {
-            let (result, cycles) = run(name);
-            (name, result, cycles - start)
+        .map(|&Kernel { name, .. }| {
+            let (answer, cycles) = run(name);
+            kernel(name, answer, cycles - start)
         })
         .collect();
     assert_eq!(measured, KERNELS, "(kernel, answer, cycles)");

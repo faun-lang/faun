@@ -37,14 +37,20 @@ enum Input {
     Nothing,
 }
 
+/// A program to build, and what it is handed.
+struct Program {
+    source: PathBuf,
+    input: Input,
+}
+
 /// The suite's programs at sizes a walked float routine keeps to a fraction
 /// of a second, the probes, and the examples that print floats.
 #[expect(clippy::too_many_lines, reason = "one list of every program")]
-fn collect_programs() -> Vec<(PathBuf, Input)> {
+fn collect_programs() -> Vec<Program> {
     let game = crates_directory().join("frontend/examples/benchmarks-game");
     let kernels = crates_directory().join("../eval/workloads");
     let examples = crates_directory().join("frontend/examples");
-    let mut programs: Vec<(PathBuf, Input)> = [
+    let mut programs: Vec<Program> = [
         ("binary-trees", Input::Argument("10")),
         ("fannkuch-redux", Input::Argument("7")),
         ("fasta", Input::Argument("1000")),
@@ -56,7 +62,10 @@ fn collect_programs() -> Vec<(PathBuf, Input)> {
         ("spectral-norm", Input::Argument("6")),
     ]
     .into_iter()
-    .map(|(name, input)| (game.join(name).join("main.fn"), input))
+    .map(|(name, input)| Program {
+        source: game.join(name).join("main.fn"),
+        input,
+    })
     .collect();
     programs.extend(
         [
@@ -73,7 +82,10 @@ fn collect_programs() -> Vec<(PathBuf, Input)> {
             ("sort", Input::Argument("24")),
         ]
         .into_iter()
-        .map(|(name, input)| (kernels.join(name).join("main.fn"), input)),
+        .map(|(name, input)| Program {
+            source: kernels.join(name).join("main.fn"),
+            input,
+        }),
     );
     let mut probes: Vec<_> = std::fs::read_dir(crates_directory().join("../probes"))
         .unwrap()
@@ -83,14 +95,20 @@ fn collect_programs() -> Vec<(PathBuf, Input)> {
     probes.sort();
     for probe in probes {
         for file in ["main.fn", "twin.fn"] {
-            programs.push((probe.join(file), Input::Argument("8")));
+            programs.push(Program {
+                source: probe.join(file),
+                input: Input::Argument("8"),
+            });
         }
     }
-    programs.push((examples.join("newton.fn"), Input::Nothing));
-    programs.push((
-        examples.join("nbody-untyped/main.fn"),
-        Input::Argument("50"),
-    ));
+    programs.push(Program {
+        source: examples.join("newton.fn"),
+        input: Input::Nothing,
+    });
+    programs.push(Program {
+        source: examples.join("nbody-untyped/main.fn"),
+        input: Input::Argument("50"),
+    });
     programs
 }
 
@@ -100,16 +118,24 @@ enum Backend {
     Wasm,
 }
 
-/// The image `source` makes favouring speed, as `faun build` makes it, or
-/// with every float operation walked.
-fn build_image(source: &Path, backend: Backend, walked: bool) -> Vec<u8> {
+/// How an image computes with floats.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Floats {
+    /// As `faun build` makes it, each operation recognized.
+    Recognized,
+    /// With every float operation walked.
+    Walked,
+}
+
+/// The image `source` makes favouring speed, its floats as `floats` says.
+fn build_image(source: &Path, backend: Backend, floats: Floats) -> Vec<u8> {
     let target: &dyn Target = match backend {
         Backend::X86 => &X86_64Linux,
         Backend::Wasm => &Wasm32Wasi,
     };
     let mut program = faun_frontend::lower_to_barb(source, &faun_driver::platform(target))
         .unwrap_or_else(|error| panic!("{}: {}", source.display(), error.message));
-    if walked {
+    if floats == Floats::Walked {
         barb::test_support::walk_floats(&mut program);
     }
     let program = faun_driver::optimize(program, target);
@@ -118,8 +144,15 @@ fn build_image(source: &Path, backend: Backend, walked: bool) -> Vec<u8> {
     built.unwrap_or_else(|error| panic!("{} on {backend:?}: {error}", source.display()))
 }
 
-/// What an image writes and the status it leaves with, run on `input`.
-fn run(image: &[u8], backend: Backend, input: Input, path: &Path) -> (i32, Vec<u8>) {
+/// The status an image left with, and what it wrote.
+#[derive(PartialEq, Eq)]
+struct Finished {
+    status: i32,
+    output: Vec<u8>,
+}
+
+/// An image run on `input`.
+fn run(image: &[u8], backend: Backend, input: Input, path: &Path) -> Finished {
     // An image is written and started one at a time: a child another
     // thread starts while this one's image is open to write would hold it
     // open, and the image would be busy when it is run.
@@ -157,7 +190,10 @@ fn run(image: &[u8], backend: Backend, input: Input, path: &Path) -> (i32, Vec<u
     });
     let output = child.wait_with_output().unwrap();
     feeding.join().unwrap();
-    (output.status.code().unwrap_or(-1), output.stdout)
+    Finished {
+        status: output.status.code().unwrap_or(-1),
+        output: output.stdout,
+    }
 }
 
 /// What a program reads on standard input.
@@ -190,7 +226,7 @@ fn check(backend: Backend) {
         let running: Vec<_> = programs
             .iter()
             .enumerate()
-            .map(|(at, (source, input))| {
+            .map(|(at, Program { source, input })| {
                 let scratch = &scratch;
                 scope.spawn(move || {
                     check_program(source, *input, backend, &scratch.join(at.to_string()))
@@ -210,8 +246,8 @@ fn check(backend: Backend) {
 /// walked, its images written beside `scratch`; nothing where it writes what
 /// it writes recognized.
 fn check_program(source: &Path, input: Input, backend: Backend, scratch: &Path) -> Option<String> {
-    let recognized = build_image(source, backend, false);
-    let walked = build_image(source, backend, true);
+    let recognized = build_image(source, backend, Floats::Recognized);
+    let walked = build_image(source, backend, Floats::Walked);
     if recognized == walked {
         // On x86-64 a program computing with floats must differ, or
         // nothing was recognized to walk.
@@ -226,15 +262,15 @@ fn check_program(source: &Path, input: Input, backend: Backend, scratch: &Path) 
         &scratch.with_extension("recognized"),
     );
     let said = run(&walked, backend, input, &scratch.with_extension("walked"));
-    (expected.0 != 0 || said != expected).then(|| {
+    (expected.status != 0 || said != expected).then(|| {
         format!(
             "{}: recognized left {} writing {} bytes, walked left {} writing {} bytes{}",
             source.display(),
-            expected.0,
-            expected.1.len(),
-            said.0,
-            said.1.len(),
-            if said.1 == expected.1 {
+            expected.status,
+            expected.output.len(),
+            said.status,
+            said.output.len(),
+            if said.output == expected.output {
                 ""
             } else {
                 ", and they differ"

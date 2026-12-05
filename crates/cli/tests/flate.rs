@@ -11,9 +11,14 @@ use std::process::Stdio;
 
 use support::{BuiltExamples, exit_code, file_name as name, library, pipe};
 
-/// The status `gzip -d` exits with on `input`, read as `format`, and what
-/// it wrote to standard output.
-fn decompress(gzip: &BuiltExamples, format: Option<&str>, input: &[u8]) -> (i32, Vec<u8>) {
+/// The status a program exited with, and what it wrote to standard output.
+struct Finished {
+    status: i32,
+    written: Vec<u8>,
+}
+
+/// `gzip -d` run on `input`, read as `format`.
+fn decompress(gzip: &BuiltExamples, format: Option<&str>, input: &[u8]) -> Finished {
     let output = pipe(
         gzip.command("gzip")
             .arg("-d")
@@ -21,12 +26,22 @@ fn decompress(gzip: &BuiltExamples, format: Option<&str>, input: &[u8]) -> (i32,
             .stderr(Stdio::null()),
         input,
     );
-    (exit_code(&output), output.stdout)
+    Finished {
+        status: exit_code(&output),
+        written: output.stdout,
+    }
 }
 
-/// The fixtures, each with the format flag it is read with and the input
-/// it was made from.
-fn collect_fixtures() -> Vec<(PathBuf, Option<&'static str>, Vec<u8>)> {
+/// A compressed stream, the format flag it is read with and the input it
+/// was made from.
+struct Fixture {
+    path: PathBuf,
+    format: Option<&'static str>,
+    expected: Vec<u8>,
+}
+
+/// The fixtures.
+fn collect_fixtures() -> Vec<Fixture> {
     let dir = library("flate").join("fixtures");
     let mut found: Vec<_> = std::fs::read_dir(dir.join("deflate"))
         .unwrap()
@@ -44,7 +59,11 @@ fn collect_fixtures() -> Vec<(PathBuf, Option<&'static str>, Vec<u8>)> {
             };
             let input = name.split('.').next().unwrap();
             let expected = std::fs::read(dir.join("input").join(input)).unwrap();
-            (path, format, expected)
+            Fixture {
+                path,
+                format,
+                expected,
+            }
         })
         .collect()
 }
@@ -54,8 +73,14 @@ fn every_fixture_inflates_to_its_input() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
     let all = collect_fixtures();
     assert!(all.len() >= 70, "{} fixtures", all.len());
-    for (path, format, expected) in all {
-        let (status, written) = decompress(&gzip, format, &std::fs::read(&path).unwrap());
+    for Fixture {
+        path,
+        format,
+        expected,
+    } in all
+    {
+        let Finished { status, written } =
+            decompress(&gzip, format, &std::fs::read(&path).unwrap());
         assert_eq!(status, 0, "{}", name(&path));
         assert!(written == expected, "{} inflates to its input", name(&path));
     }
@@ -66,13 +91,13 @@ fn every_fixture_inflates_to_its_input() {
 #[test]
 fn a_stream_cut_short_is_refused() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
-    for (path, format, _) in collect_fixtures() {
+    for Fixture { path, format, .. } in collect_fixtures() {
         let stream = std::fs::read(&path).unwrap();
         let len = stream.len();
         let step = (len / 12).max(1);
         let cuts = (0..len).step_by(step).chain(len.saturating_sub(4)..len);
         for cut in cuts {
-            let (status, _) = decompress(&gzip, format, &stream[..cut]);
+            let Finished { status, .. } = decompress(&gzip, format, &stream[..cut]);
             assert_eq!(status, 1, "{} cut to {cut} of {len}", name(&path));
         }
     }
@@ -92,7 +117,12 @@ fn a_corrupted_stream_is_refused_or_read_never_a_crash() {
         seed ^= seed << 17;
         seed
     };
-    for (path, format, expected) in collect_fixtures() {
+    for Fixture {
+        path,
+        format,
+        expected,
+    } in collect_fixtures()
+    {
         let stream = std::fs::read(&path).unwrap();
         if stream.len() < 24 {
             continue;
@@ -104,7 +134,7 @@ fn a_corrupted_stream_is_refused_or_read_never_a_crash() {
             let from = if format.is_none() { 10 } else { 0 };
             let at = from + usize::try_from(next()).unwrap() % (stream.len() - from);
             flipped[at] ^= 1 << (next() % 8);
-            let (status, written) = decompress(&gzip, format, &flipped);
+            let Finished { status, written } = decompress(&gzip, format, &flipped);
             let read_alike = status == 0 && written == expected;
             if format == Some("--raw") {
                 assert!(status <= 1, "{} flipped at {at}: {status}", name(&path));
@@ -116,7 +146,7 @@ fn a_corrupted_stream_is_refused_or_read_never_a_crash() {
     for size in [1, 2, 3, 7, 64, 1000, 20000] {
         let noise: Vec<u8> = (0..size).map(|_| next().to_le_bytes()[0]).collect();
         for format in [None, Some("--zlib"), Some("--raw")] {
-            let (status, _) = decompress(&gzip, format, &noise);
+            let Finished { status, .. } = decompress(&gzip, format, &noise);
             assert!(status <= 1, "{size} random bytes as {format:?}: {status}");
         }
     }
