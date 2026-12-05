@@ -202,6 +202,13 @@ above is part of the program, and deleting it changes the answer. That
 happens only where nothing else picks the type; it is the same defaulting
 Haskell has.
 
+A type that nothing picks and whose values are only shown or compared
+defaults to `[]`, as GHCi's extended defaulting picks `()`. A stub's
+`Ok("")` leaves its error type open, and printing the `Result` needs that
+type's `to_str`. Nothing builds a value of the type, so no call of it runs
+and the choice cannot change what the program does. A type that needs any
+other member, such as `cmp` to sort, is still an error.
+
 `_` covers the common middle case. A function's input and answer are worth
 writing; its failure row is the union of whatever its `?`s pass on, and
 writing that out by hand means editing the signature every time a callee
