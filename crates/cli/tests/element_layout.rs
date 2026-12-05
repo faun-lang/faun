@@ -55,7 +55,7 @@ fn a_list_of_small_tags_reads_back_what_was_written_on_every_target() {
 
 /// A million symbols gathered, then counted, the program waiting on its
 /// input before it ends, so its peak memory can be read while it lives.
-fn gathering(symbol: &str, appended: (&str, &str), weighed: &str) -> String {
+fn write_gathering_program(symbol: &str, appended: (&str, &str), weighed: &str) -> String {
     format!(
         r#"
     gather : (Nat, Nat, List({symbol})) -> List({symbol})
@@ -76,7 +76,7 @@ fn gathering(symbol: &str, appended: (&str, &str), weighed: &str) -> String {
 
 /// The most memory the program at `entry`, built for x86-64, held, in
 /// kilobytes, and what it printed.
-fn peak(entry: &std::path::Path) -> (u64, String) {
+fn measure_peak(entry: &std::path::Path) -> (u64, String) {
     let image = entry.with_file_name("image");
     let built = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["build", "-o"])
@@ -99,14 +99,14 @@ fn peak(entry: &std::path::Path) -> (u64, String) {
         .read_line(&mut line)
         .unwrap();
     let status = std::fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
-    let held = status
+    let peak_kilobytes = status
         .lines()
         .find_map(|line| line.strip_prefix("VmHWM:"))
         .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse().ok())
         .expect("a peak resident size");
     child.stdin.take().unwrap().write_all(b"x").unwrap();
     assert!(child.wait().unwrap().success());
-    (held, line.trim().to_owned())
+    (peak_kilobytes, line.trim().to_owned())
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
     weigh(total, Literal(byte)) -> total + byte.to_nat()
     weigh(total, Match(length, distance)) -> total + length + distance
 {}",
-            gathering(
+            write_gathering_program(
                 "Symbol",
                 ("Match(x % 256 + 3, x % 32768 + 1)", "Literal(U8.of_nat(x))"),
                 "weigh(total, symbol)",
@@ -129,7 +129,7 @@ fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
     );
     let packed = Package::new(
         "element-layout-words",
-        &gathering(
+        &write_gathering_program(
             "U32",
             (
                 "U32.of_nat((x % 256 + 3) * 65536 + x % 32768 + 1)",
@@ -138,9 +138,9 @@ fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
             "if symbol < 65536 then total + symbol.to_nat() else total + symbol.shift_right(16).to_nat() + (symbol & 0xffff).to_nat()",
         ),
     );
-    let (tags, said) = peak(&natural.entry());
-    let (words, answer) = peak(&packed.entry());
-    assert_eq!(said, answer);
+    let (tags, said) = measure_peak(&natural.entry());
+    let (words, packed_output) = measure_peak(&packed.entry());
+    assert_eq!(said, packed_output);
     // Six bytes a symbol, each number in bytes of its own, would hold half
     // as much again.
     assert!(

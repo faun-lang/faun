@@ -67,7 +67,7 @@ fn main() -> ExitCode {
         .stack_size(STACK)
         .spawn(|| {
             let (command, color) = args::parse();
-            answer(command, color)
+            run_command(command, color)
         })
         .expect("the compiler's thread starts")
         .join()
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
 }
 
 /// Do what `command` says, and say what went wrong where anything did.
-fn answer(command: Command, color: Color) -> ExitCode {
+fn run_command(command: Command, color: Color) -> ExitCode {
     let outcome = match command {
         Command::Check { target, source } => check(&source, target).map(|()| ExitCode::SUCCESS),
         Command::Build {
@@ -106,18 +106,18 @@ fn answer(command: Command, color: Color) -> ExitCode {
             target,
             source,
             output,
-        } => bundled(&source, &output, target).map(|()| ExitCode::SUCCESS),
+        } => write_bundle(&source, &output, target).map(|()| ExitCode::SUCCESS),
         Command::Fetch { source } => fetch(&source).map(|()| ExitCode::SUCCESS),
-        Command::Uses { source } => uses(&source).map(|()| ExitCode::SUCCESS),
+        Command::Uses { source } => print_uses(&source).map(|()| ExitCode::SUCCESS),
     };
     outcome.unwrap_or_else(|diagnostic| {
-        tell(diagnostic, color);
+        report_diagnostic(diagnostic, color);
         ExitCode::FAILURE
     })
 }
 
 /// Write the package at `source` as a bundle into `output`, and say where.
-fn bundled(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
+fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
     let written = bundle::bundle(source, output, target)?;
     println!("wrote {}", written.display());
     Ok(())
@@ -125,14 +125,14 @@ fn bundled(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diag
 
 /// Write a diagnostic to standard error, its paths shown from where this
 /// runs, as they were given, and coloured where `color` says.
-fn tell(diagnostic: Diagnostic, color: Color) {
+fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
     let here = std::env::current_dir().and_then(fs::canonicalize);
     let diagnostic = match here {
         Ok(here) => diagnostic.relative_to(&here),
         Err(_) => diagnostic,
     };
     let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if colored(color, variable, io::stderr().is_terminal()) {
+    if is_colored(color, variable, io::stderr().is_terminal()) {
         eprintln!("{}", diagnostic.colored());
     } else {
         eprintln!("{diagnostic}");
@@ -145,7 +145,7 @@ fn tell(diagnostic: Diagnostic, color: Color) {
 /// `CLICOLOR_FORCE` or `FORCE_COLOR` forces it, other than `0`, over
 /// `NO_COLOR`, which turns it off, as the `anstream` crate cargo uses
 /// decides.
-fn colored(
+fn is_colored(
     color: Color,
     variable: impl Fn(&str) -> Option<std::ffi::OsString>,
     terminal: bool,
@@ -165,7 +165,11 @@ fn colored(
 /// Check a package against the target's host: a library by the frontend
 /// alone, an application by lowering it as far as Barb.
 fn check(source: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
-    faun_frontend::check_package_using(source, &faun_driver::platform(target), &fetched(source)?)?;
+    faun_frontend::check_package_using(
+        source,
+        &faun_driver::platform(target),
+        &resolve_packages(source)?,
+    )?;
     println!("checked {}", source.display());
     Ok(())
 }
@@ -183,7 +187,7 @@ fn build(
     let faun_frontend::Package::Application(barb) = faun_frontend::check_package_using(
         source,
         &faun_driver::platform(target).with_debug(debug),
-        &fetched(source)?,
+        &resolve_packages(source)?,
     )?
     else {
         println!(
@@ -207,12 +211,12 @@ fn run(
     debug: bool,
     args: &[String],
 ) -> Result<ExitCode, Diagnostic> {
-    let runner = runner(target)?;
+    let runner = find_runner(target)?;
     let image = faun_driver::compile_barb(
         faun_frontend::lower_to_barb_using(
             source,
             &faun_driver::platform(target).with_debug(debug),
-            &fetched(source)?,
+            &resolve_packages(source)?,
         )?,
         target,
         Favour::Speed,
@@ -250,8 +254,8 @@ fn stopping_signal(_status: std::process::ExitStatus) -> Option<i32> {
 /// comparison among them saw, after what each `dbg` wrote where `debug`
 /// asks.
 fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result<(), Diagnostic> {
-    let runner = runner(target)?;
-    let packages = fetched(source)?;
+    let runner = find_runner(target)?;
+    let packages = resolve_packages(source)?;
     let mut tests = faun_frontend::lower_tests_to_barb_using(
         source,
         &faun_driver::platform(target).with_debug(debug),
@@ -269,25 +273,25 @@ fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result
     // Standard output carries the expectations' records; what the `dbg`s
     // wrote is on standard error, passed on as it came.
     io::stderr().write_all(&output.stderr).ok();
-    let answered = tests.answered(&output.stdout).map_err(Diagnostic::new)?;
+    let results = tests.answered(&output.stdout).map_err(Diagnostic::new)?;
     if !output.status.success() {
-        tell_failures(&answered.failed, color);
+        report_failures(&results.failed, color);
         // Each record is printed as its expectation is asked, so the one
         // after the last is the one that stopped.
         let message = format!("the expectations stopped with {}", output.status);
         let stopped = Diagnostic::new(message);
-        return Err(match tests.expectations.get(answered.asked) {
-            Some(asked) => stopped
-                .at_location(asked.location.clone())
+        return Err(match tests.expectations.get(results.asked) {
+            Some(running) => stopped
+                .at_location(running.location.clone())
                 .note("this expectation was being asked"),
             None => stopped,
         });
     }
-    report(&answered.failed, count, color)
+    report_summary(&results.failed, count, color)
 }
 
 /// Tell each expectation that failed, with what each comparison saw.
-fn tell_failures(failed: &[Failure<'_>], color: Color) {
+fn report_failures(failed: &[Failure<'_>], color: Color) {
     for failure in failed {
         let diagnostic = Diagnostic::new("this expectation does not hold");
         let expectation = failure.expectation;
@@ -307,15 +311,15 @@ fn tell_failures(failed: &[Failure<'_>], color: Color) {
             }
             None => {}
         }
-        tell(diagnostic, color);
+        report_diagnostic(diagnostic, color);
         eprintln!();
     }
 }
 
 /// Tell each expectation that failed, and how many of `count` held: an
 /// error where any failed.
-fn report(failed: &[Failure<'_>], count: usize, color: Color) -> Result<(), Diagnostic> {
-    tell_failures(failed, color);
+fn report_summary(failed: &[Failure<'_>], count: usize, color: Color) -> Result<(), Diagnostic> {
+    report_failures(failed, color);
     let counted = if count == 1 {
         "1 expectation".to_owned()
     } else {
@@ -333,7 +337,7 @@ fn report(failed: &[Failure<'_>], count: usize, color: Color) -> Result<(), Diag
 }
 
 /// A runtime and its options, or an empty command for native execution.
-fn runner(target: &dyn Target) -> Result<&'static [&'static str], Diagnostic> {
+fn find_runner(target: &dyn Target) -> Result<&'static [&'static str], Diagnostic> {
     if NATIVE.is_some_and(|native| native.name() == target.name()) {
         return Ok(&[]);
     }
@@ -358,7 +362,7 @@ fn execute<T>(
     start: impl FnOnce(&mut Process) -> io::Result<T>,
 ) -> Result<T, Diagnostic> {
     let directory = std::env::temp_dir().join(format!("faun-run-{}", std::process::id()));
-    fs::create_dir_all(&directory).map_err(|error| cannot("create", &directory, &error))?;
+    fs::create_dir_all(&directory).map_err(|error| file_error("create", &directory, &error))?;
     let outcome = write(target, image, &directory.join("program")).and_then(|program| {
         let (command, options) = runner
             .split_first()
@@ -370,20 +374,20 @@ fn execute<T>(
             process.args(options).arg(&program);
         }
         start(&mut process).map_err(|error| {
-            let said = cannot("run", command, &error);
+            let diagnostic = file_error("run", command, &error);
             // A runner that is not there is the likeliest thing to be
             // wrong, and its name alone does not say what it was for.
             if runner.is_empty() || error.kind() != io::ErrorKind::NotFound {
-                return said;
+                return diagnostic;
             }
-            said.help(format!(
+            diagnostic.help(format!(
                 "{} programs run in `{}`, which is not on the path",
                 target.name(),
                 command.display()
             ))
         })
     });
-    fs::remove_dir_all(&directory).map_err(|error| cannot("remove", &directory, &error))?;
+    fs::remove_dir_all(&directory).map_err(|error| file_error("remove", &directory, &error))?;
     outcome
 }
 
@@ -392,7 +396,7 @@ fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnost
     let barb = faun_frontend::lower_to_barb_using(
         source,
         &faun_driver::platform(target),
-        &fetched(source)?,
+        &resolve_packages(source)?,
     )?;
     let barb = faun_driver::optimize(barb, target);
     let machine = || faun_driver::lower_to_machine_ir(&barb, target).map_err(Diagnostic::new);
@@ -412,7 +416,7 @@ fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnost
 
 /// Every URL dependency of the package at `source`, fetched where it is not
 /// cached, with the version each is read at.
-fn fetched(source: &Path) -> Result<Packages, Diagnostic> {
+fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {
     Fetcher::new()?.resolve(source)
 }
 
@@ -433,8 +437,8 @@ fn fetch(source: &Path) -> Result<(), Diagnostic> {
 /// Print the packages the package at `source` uses, as a tree: each by the
 /// URL or path its header wrote, with the version chosen in its place where
 /// one was, and marked where it was shown before.
-fn uses(source: &Path) -> Result<(), Diagnostic> {
-    let packages = fetched(source)?;
+fn print_uses(source: &Path) -> Result<(), Diagnostic> {
+    let packages = resolve_packages(source)?;
     println!("{}", source.display());
     for used in &packages.tree {
         let indent = "  ".repeat(used.depth + 1);
@@ -456,17 +460,17 @@ fn uses(source: &Path) -> Result<(), Diagnostic> {
 fn write(target: &dyn Target, image: &[u8], output: &Path) -> Result<PathBuf, Diagnostic> {
     target
         .write(image, output)
-        .map_err(|error| cannot("write", output, &error))
+        .map_err(|error| file_error("write", output, &error))
 }
 
-/// What the file system refused: to `act` on `path`.
-fn cannot(act: &str, path: &Path, error: &io::Error) -> Diagnostic {
-    Diagnostic::new(format!("cannot {act} {}: {error}", path.display()))
+/// What the file system refused: to `action` on `path`.
+fn file_error(action: &str, path: &Path, error: &io::Error) -> Diagnostic {
+    Diagnostic::new(format!("cannot {action} {}: {error}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Color, colored};
+    use super::{Color, is_colored};
     use std::ffi::OsString;
 
     /// `auto` colours a terminal unless `NO_COLOR` is set, and anywhere a
@@ -482,17 +486,29 @@ mod tests {
                     .map(|(_, value)| OsString::from(value))
             }
         };
-        assert!(colored(Color::Auto, set(&[]), true));
-        assert!(!colored(Color::Auto, set(&[]), false));
-        assert!(!colored(Color::Auto, set(&[("NO_COLOR", "1")]), true));
-        assert!(colored(Color::Auto, set(&[("CLICOLOR_FORCE", "1")]), false));
-        assert!(colored(
+        assert!(is_colored(Color::Auto, set(&[]), true));
+        assert!(!is_colored(Color::Auto, set(&[]), false));
+        assert!(!is_colored(Color::Auto, set(&[("NO_COLOR", "1")]), true));
+        assert!(is_colored(
+            Color::Auto,
+            set(&[("CLICOLOR_FORCE", "1")]),
+            false
+        ));
+        assert!(is_colored(
             Color::Auto,
             set(&[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]),
             false
         ));
-        assert!(!colored(Color::Auto, set(&[("FORCE_COLOR", "0")]), false));
-        assert!(colored(Color::Always, set(&[("NO_COLOR", "1")]), false));
-        assert!(!colored(Color::Never, set(&[("FORCE_COLOR", "1")]), true));
+        assert!(!is_colored(
+            Color::Auto,
+            set(&[("FORCE_COLOR", "0")]),
+            false
+        ));
+        assert!(is_colored(Color::Always, set(&[("NO_COLOR", "1")]), false));
+        assert!(!is_colored(
+            Color::Never,
+            set(&[("FORCE_COLOR", "1")]),
+            true
+        ));
     }
 }

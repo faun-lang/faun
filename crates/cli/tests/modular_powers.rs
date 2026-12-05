@@ -2,7 +2,7 @@
 //! the unreduced power.
 mod support;
 
-use support::{Package, run_counted};
+use support::{Package, run_counting_fuel};
 
 #[test]
 fn large_powers_are_reduced_before_they_grow() {
@@ -25,7 +25,7 @@ fn large_powers_are_reduced_before_they_grow() {
         main!(host) -> host.run_stdin!(app)
         "#,
     );
-    let (status, output, _) = run_counted(&package.entry(), &[1]);
+    let (status, output, _) = run_counting_fuel(&package.entry(), &[1]);
     assert_eq!(status, 0);
     assert_eq!(
         output.trim(),
@@ -58,7 +58,7 @@ fn zero_moduli_and_other_uses_preserve_the_original_arithmetic() {
         ([0, 0, 7], "1 1 1"),
         ([3, 4, 7], "4 81 4"),
     ] {
-        let (status, output, _) = run_counted(&package.entry(), &input);
+        let (status, output, _) = run_counting_fuel(&package.entry(), &input);
         assert_eq!(status, 0);
         assert_eq!(output.trim(), expected, "{input:?}");
     }

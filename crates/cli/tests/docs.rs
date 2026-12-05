@@ -22,16 +22,16 @@ fn main() {
     let arguments = Arguments::from_args();
     let root = root();
     let mut trials = Vec::new();
-    for file in markdown(&root) {
+    for file in find_markdown(&root) {
         let text = fs::read_to_string(&file).expect("a Markdown file is readable");
         let shown = file
             .strip_prefix(&root)
             .unwrap_or(&file)
             .display()
             .to_string();
-        for (line, code) in blocks(&text) {
+        for (line, code) in extract_blocks(&text) {
             let name = format!("{shown}:{line}");
-            trials.push(Trial::test(name.clone(), move || holds(&name, &code)));
+            trials.push(Trial::test(name.clone(), move || run_block(&name, &code)));
         }
     }
     libtest_mimic::run(&arguments, trials).exit();
@@ -44,7 +44,7 @@ fn root() -> PathBuf {
 
 /// Every Markdown file under `directory`, but in build output, version
 /// control and other hidden directories.
-fn markdown(directory: &Path) -> Vec<PathBuf> {
+fn find_markdown(directory: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let Ok(entries) = fs::read_dir(directory) else {
         return files;
@@ -57,7 +57,7 @@ fn markdown(directory: &Path) -> Vec<PathBuf> {
             continue;
         }
         if path.is_dir() {
-            files.extend(markdown(&path));
+            files.extend(find_markdown(&path));
         } else if path.extension().is_some_and(|extension| extension == "md") {
             files.push(path);
         }
@@ -68,7 +68,7 @@ fn markdown(directory: &Path) -> Vec<PathBuf> {
 
 /// Each ```` ```ruby ```` block `text` holds, unmarked, and the line its
 /// fence is on.
-fn blocks(text: &str) -> Vec<(usize, String)> {
+fn extract_blocks(text: &str) -> Vec<(usize, String)> {
     let mut blocks = Vec::new();
     let mut open: Option<(usize, String)> = None;
     for (index, line) in text.lines().enumerate() {
@@ -86,7 +86,7 @@ fn blocks(text: &str) -> Vec<(usize, String)> {
 }
 
 /// Run `code` with `faun test`, in a directory of its own.
-fn holds(name: &str, code: &str) -> Result<(), Failed> {
+fn run_block(name: &str, code: &str) -> Result<(), Failed> {
     let slug: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })

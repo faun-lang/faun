@@ -51,7 +51,7 @@ enum Value {
 }
 
 #[derive(Clone, Debug)]
-enum Pat {
+enum Pattern {
     Wild,
     Bind(String),
     Bool(bool),
@@ -77,15 +77,15 @@ enum Pat {
 #[derive(Clone, Debug)]
 enum Guard {
     /// `if x`, of a bound `Bool`.
-    Holds(String),
+    IsTrue(String),
     /// `if n > k`, of a bound `Nat`.
     Above(String, u32),
     /// `if o is Some(m) & m > k`, of a bound `Opt`.
-    Holding(String, String, u32),
+    IsSomeAbove(String, String, u32),
 }
 
 struct Clause {
-    patterns: Vec<Pat>,
+    patterns: Vec<Pattern>,
     guard: Option<Guard>,
 }
 
@@ -149,123 +149,123 @@ impl Binding<'_> {
         name
     }
 
-    fn pattern(&mut self, ty: Ty, depth: usize) -> Pat {
+    fn pattern(&mut self, ty: Ty, depth: usize) -> Pattern {
         if ty != Ty::List && depth > 0 && self.draw.below(8) == 0 {
             return self.alternatives(ty, depth - 1);
         }
         match ty {
             Ty::Bool => match self.draw.weighted(&[2, 1, 2, 2]) {
-                0 => Pat::Wild,
-                1 => Pat::Bind(self.name(Ty::Bool)),
-                choice => Pat::Bool(choice == 2),
+                0 => Pattern::Wild,
+                1 => Pattern::Bind(self.name(Ty::Bool)),
+                choice => Pattern::Bool(choice == 2),
             },
             Ty::Nat => match self.draw.weighted(&[2, 1, 3, usize::from(depth > 0) * 2]) {
-                0 => Pat::Wild,
-                1 => Pat::Bind(self.name(Ty::Nat)),
-                2 => Pat::Num([0, 1, 2, 3, 70][self.draw.below(5)]),
-                _ => Pat::Succ(Box::new(self.pattern(Ty::Nat, depth - 1))),
+                0 => Pattern::Wild,
+                1 => Pattern::Bind(self.name(Ty::Nat)),
+                2 => Pattern::Num([0, 1, 2, 3, 70][self.draw.below(5)]),
+                _ => Pattern::Succ(Box::new(self.pattern(Ty::Nat, depth - 1))),
             },
             Ty::List => self.list(),
             Ty::Opt => match self.draw.weighted(&[1, 1, 3, 2]) {
-                0 => Pat::Wild,
-                1 => Pat::Bind(self.name(Ty::Opt)),
-                2 => Pat::Some(Box::new(self.pattern(Ty::Nat, depth))),
-                _ => Pat::None,
+                0 => Pattern::Wild,
+                1 => Pattern::Bind(self.name(Ty::Opt)),
+                2 => Pattern::Some(Box::new(self.pattern(Ty::Nat, depth))),
+                _ => Pattern::None,
             },
         }
     }
 
-    fn list(&mut self) -> Pat {
+    fn list(&mut self) -> Pattern {
         let element = |binding: &mut Self| Box::new(binding.pattern(Ty::Bool, 0));
         match self.draw.weighted(&[1, 1, 2, 2, 2, 1, 1, 1]) {
-            0 => Pat::Wild,
-            1 => Pat::Bind(self.name(Ty::List)),
-            2 => Pat::Nil,
+            0 => Pattern::Wild,
+            1 => Pattern::Bind(self.name(Ty::List)),
+            2 => Pattern::Nil,
             3 => {
                 let head = element(self);
                 let rest = (self.draw.below(2) == 0).then(|| self.name(Ty::List));
-                Pat::Head(head, rest)
+                Pattern::Head(head, rest)
             }
-            4 => Pat::Last(element(self)),
-            5 => Pat::One(element(self)),
-            6 => Pat::Two(element(self), element(self)),
-            _ => Pat::LastTwo(element(self), element(self)),
+            4 => Pattern::Last(element(self)),
+            5 => Pattern::One(element(self)),
+            6 => Pattern::Two(element(self), element(self)),
+            _ => Pattern::LastTwo(element(self), element(self)),
         }
     }
 
     /// Two or three patterns of `ty`, each binding nothing, as each
     /// alternative must bind what the others do.
-    fn alternatives(&mut self, ty: Ty, depth: usize) -> Pat {
+    fn alternatives(&mut self, ty: Ty, depth: usize) -> Pattern {
         let bound = std::mem::take(&mut self.bound);
         let count = 2 + self.draw.below(2);
         let each = (0..count)
-            .map(|_| unbound(self.pattern(ty, depth)))
+            .map(|_| unbind(self.pattern(ty, depth)))
             .collect();
         self.bound = bound;
-        Pat::Or(each)
+        Pattern::Or(each)
     }
 
     /// A guard on something the clause bound, where it bound something a
     /// guard can ask of.
     fn guard(&mut self) -> Option<Guard> {
-        let askable: Vec<(String, Ty)> = self
+        let guardable: Vec<(String, Ty)> = self
             .bound
             .iter()
             .filter(|(_, ty)| *ty != Ty::List)
             .cloned()
             .collect();
-        if askable.is_empty() {
+        if guardable.is_empty() {
             return None;
         }
-        let (name, ty) = askable[self.draw.below(askable.len())].clone();
+        let (name, ty) = guardable[self.draw.below(guardable.len())].clone();
         let bound = [0, 1, 3, 70][self.draw.below(4)];
         Some(match ty {
-            Ty::Bool => Guard::Holds(name),
+            Ty::Bool => Guard::IsTrue(name),
             Ty::Nat => Guard::Above(name, bound),
-            Ty::Opt => Guard::Holding(name, format!("m{}", self.bound.len()), bound),
+            Ty::Opt => Guard::IsSomeAbove(name, format!("m{}", self.bound.len()), bound),
             Ty::List => unreachable!("lists are not asked of"),
         })
     }
 }
 
 /// `pattern` binding nothing: each name it binds taken anything instead.
-fn unbound(pattern: Pat) -> Pat {
-    let inner = |inner: Box<Pat>| Box::new(unbound(*inner));
+fn unbind(pattern: Pattern) -> Pattern {
+    let inner = |inner: Box<Pattern>| Box::new(unbind(*inner));
     match pattern {
-        Pat::Bind(_) => Pat::Wild,
-        Pat::Succ(p) => Pat::Succ(inner(p)),
-        Pat::Head(head, _) => Pat::Head(inner(head), None),
-        Pat::Last(p) => Pat::Last(inner(p)),
-        Pat::One(p) => Pat::One(inner(p)),
-        Pat::Two(p, q) => Pat::Two(inner(p), inner(q)),
-        Pat::LastTwo(p, q) => Pat::LastTwo(inner(p), inner(q)),
-        Pat::Some(p) => Pat::Some(inner(p)),
-        Pat::Or(each) => Pat::Or(each.into_iter().map(unbound).collect()),
+        Pattern::Bind(_) => Pattern::Wild,
+        Pattern::Succ(p) => Pattern::Succ(inner(p)),
+        Pattern::Head(head, _) => Pattern::Head(inner(head), None),
+        Pattern::Last(p) => Pattern::Last(inner(p)),
+        Pattern::One(p) => Pattern::One(inner(p)),
+        Pattern::Two(p, q) => Pattern::Two(inner(p), inner(q)),
+        Pattern::LastTwo(p, q) => Pattern::LastTwo(inner(p), inner(q)),
+        Pattern::Some(p) => Pattern::Some(inner(p)),
+        Pattern::Or(each) => Pattern::Or(each.into_iter().map(unbind).collect()),
         other => other,
     }
 }
 
-fn function(draw: &mut Draw, name: String) -> Function {
+fn draw_function(draw: &mut Draw, name: String) -> Function {
     let parameters: Vec<Ty> = (0..=draw.below(2))
         .map(|_| [Ty::Bool, Ty::Nat, Ty::List, Ty::Opt][draw.below(4)])
         .collect();
     let mut clauses: Vec<Clause> = (0..=draw.below(6))
-        .map(|_| clause(draw, &parameters))
+        .map(|_| draw_clause(draw, &parameters))
         .collect();
     // Half end taking anything, so that half are likely to cover every case.
     let ends_taking_anything = draw.below(2) == 0;
     if ends_taking_anything {
         clauses.push(Clause {
-            patterns: vec![Pat::Wild; parameters.len()],
+            patterns: vec![Pattern::Wild; parameters.len()],
             guard: None,
         });
     }
-    let ending = clauses
+    let has_list_end = clauses
         .iter()
         .flat_map(|clause| &clause.patterns)
-        .any(|pattern| matches!(pattern, Pat::Last(_) | Pat::LastTwo(..)));
+        .any(|pattern| matches!(pattern, Pattern::Last(_) | Pattern::LastTwo(..)));
     let form = match draw.below(3) {
-        _ if ending => Form::Clauses,
+        _ if has_list_end => Form::Clauses,
         1 => Form::Arms,
         2 if ends_taking_anything => Form::Chain,
         _ => Form::Clauses,
@@ -278,7 +278,7 @@ fn function(draw: &mut Draw, name: String) -> Function {
     }
 }
 
-fn clause(draw: &mut Draw, parameters: &[Ty]) -> Clause {
+fn draw_clause(draw: &mut Draw, parameters: &[Ty]) -> Clause {
     let mut binding = Binding {
         draw,
         bound: Vec::new(),
@@ -295,7 +295,7 @@ fn clause(draw: &mut Draw, parameters: &[Ty]) -> Clause {
     Clause { patterns, guard }
 }
 
-const fn spelled_type(ty: Ty) -> &'static str {
+const fn spell_type(ty: Ty) -> &'static str {
     match ty {
         Ty::Bool => "Bool",
         Ty::Nat => "Nat",
@@ -304,32 +304,34 @@ const fn spelled_type(ty: Ty) -> &'static str {
     }
 }
 
-fn spelled_pattern(pattern: &Pat) -> String {
-    let one = |inner: &Pat| spelled_pattern(inner);
+fn spell_pattern(pattern: &Pattern) -> String {
+    let one = |inner: &Pattern| spell_pattern(inner);
     match pattern {
-        Pat::Wild => "_".to_owned(),
-        Pat::Bind(name) => name.clone(),
-        Pat::Bool(value) => if *value { "True" } else { "False" }.to_owned(),
-        Pat::Num(number) => number.to_string(),
-        Pat::Succ(inner) => format!("Succ({})", one(inner)),
-        Pat::Nil => "[]".to_owned(),
-        Pat::Head(head, rest) => format!("[{}, *{}]", one(head), rest.as_deref().unwrap_or("_")),
-        Pat::Last(last) => format!("[*_, {}]", one(last)),
-        Pat::One(only) => format!("[{}]", one(only)),
-        Pat::Two(first, second) => format!("[{}, {}]", one(first), one(second)),
-        Pat::LastTwo(first, second) => format!("[*_, {}, {}]", one(first), one(second)),
-        Pat::Some(inner) => format!("Some({})", one(inner)),
-        Pat::None => "None".to_owned(),
-        Pat::Or(each) => format!("({})", joined(each.iter().map(spelled_pattern), " | ")),
+        Pattern::Wild => "_".to_owned(),
+        Pattern::Bind(name) => name.clone(),
+        Pattern::Bool(value) => if *value { "True" } else { "False" }.to_owned(),
+        Pattern::Num(number) => number.to_string(),
+        Pattern::Succ(inner) => format!("Succ({})", one(inner)),
+        Pattern::Nil => "[]".to_owned(),
+        Pattern::Head(head, rest) => {
+            format!("[{}, *{}]", one(head), rest.as_deref().unwrap_or("_"))
+        }
+        Pattern::Last(last) => format!("[*_, {}]", one(last)),
+        Pattern::One(only) => format!("[{}]", one(only)),
+        Pattern::Two(first, second) => format!("[{}, {}]", one(first), one(second)),
+        Pattern::LastTwo(first, second) => format!("[*_, {}, {}]", one(first), one(second)),
+        Pattern::Some(inner) => format!("Some({})", one(inner)),
+        Pattern::None => "None".to_owned(),
+        Pattern::Or(each) => format!("({})", join_parts(each.iter().map(spell_pattern), " | ")),
     }
 }
 
-fn joined(parts: impl Iterator<Item = String>, between: &str) -> String {
+fn join_parts(parts: impl Iterator<Item = String>, between: &str) -> String {
     parts.collect::<Vec<_>>().join(between)
 }
 
 /// Several parts as one: one alone, or a tuple of them.
-fn tupled(parts: impl Iterator<Item = String>) -> String {
+fn join_as_tuple(parts: impl Iterator<Item = String>) -> String {
     let parts: Vec<_> = parts.collect();
     match parts.as_slice() {
         [one] => one.clone(),
@@ -337,74 +339,75 @@ fn tupled(parts: impl Iterator<Item = String>) -> String {
     }
 }
 
-fn spelled_guard(guard: &Guard) -> String {
+fn spell_guard(guard: &Guard) -> String {
     match guard {
-        Guard::Holds(name) => name.clone(),
+        Guard::IsTrue(name) => name.clone(),
         Guard::Above(name, bound) => format!("{name} > {bound}"),
-        Guard::Holding(name, inner, bound) => {
+        Guard::IsSomeAbove(name, inner, bound) => {
             format!("{name} is Some({inner}) & {inner} > {bound}")
         }
     }
 }
 
 /// A clause's guard, written after `lead`, or nothing.
-fn guarded(clause: &Clause, lead: &str) -> String {
+fn spell_guard_after(clause: &Clause, lead: &str) -> String {
     clause
         .guard
         .as_ref()
-        .map(|guard| format!(" {lead} {}", spelled_guard(guard)))
+        .map(|guard| format!(" {lead} {}", spell_guard(guard)))
         .unwrap_or_default()
 }
 
-fn spelled_function(function: &Function) -> String {
+fn spell_function(function: &Function) -> String {
     let types = function
         .parameters
         .iter()
-        .map(|&ty| spelled_type(ty).to_owned());
-    let mut written = format!("{} : {} -> Nat\n", function.name, tupled(types));
+        .map(|&ty| spell_type(ty).to_owned());
+    let mut written = format!("{} : {} -> Nat\n", function.name, join_as_tuple(types));
     let names = || (0..function.parameters.len()).map(|at| format!("a{at}"));
-    let head = format!("{}({})", function.name, joined(names(), ", "));
-    let subject = tupled(names());
+    let head = format!("{}({})", function.name, join_parts(names(), ", "));
+    let subject = join_as_tuple(names());
     match function.form {
         Form::Clauses => {
             for (at, clause) in function.clauses.iter().enumerate() {
-                let patterns = joined(clause.patterns.iter().map(spelled_pattern), ", ");
-                let guard = guarded(clause, "if");
+                let patterns = join_parts(clause.patterns.iter().map(spell_pattern), ", ");
+                let guard = spell_guard_after(clause, "if");
                 writeln!(written, "{}({patterns}){guard} -> {at}", function.name)
                     .expect("writing to a string");
             }
         }
-        Form::Arms => written.push_str(&arms(function, &head, &subject)),
-        Form::Chain => written.push_str(&chain(function, &head, &subject)),
+        Form::Arms => written.push_str(&spell_arms(function, &head, &subject)),
+        Form::Chain => written.push_str(&spell_chain(function, &head, &subject)),
     }
     written
 }
 
 /// What a clause tests: its one pattern, or a tuple of them.
-fn tested(clause: &Clause) -> String {
-    tupled(clause.patterns.iter().map(spelled_pattern))
+fn spell_tested(clause: &Clause) -> String {
+    join_as_tuple(clause.patterns.iter().map(spell_pattern))
 }
 
-fn arms(function: &Function, head: &str, subject: &str) -> String {
+fn spell_arms(function: &Function, head: &str, subject: &str) -> String {
     let mut written = format!("{head} -> {subject} is (\n");
     for (at, clause) in function.clauses.iter().enumerate() {
-        let guard = guarded(clause, "if");
-        writeln!(written, "  {}{guard} then {at}", tested(clause)).expect("writing to a string");
+        let guard = spell_guard_after(clause, "if");
+        writeln!(written, "  {}{guard} then {at}", spell_tested(clause))
+            .expect("writing to a string");
     }
     written.push_str(")\n");
     written
 }
 
-fn chain(function: &Function, head: &str, subject: &str) -> String {
+fn spell_chain(function: &Function, head: &str, subject: &str) -> String {
     let tests = &function.clauses[..function.clauses.len() - 1];
     let mut written = format!("{head} ->");
     for (at, clause) in tests.iter().enumerate() {
         let lead = if at == 0 { "if" } else { "else if" };
-        let guard = guarded(clause, "&");
+        let guard = spell_guard_after(clause, "&");
         write!(
             written,
             " {lead} {subject} is {}{guard} then {at}",
-            tested(clause)
+            spell_tested(clause)
         )
         .expect("writing to a string");
     }
@@ -413,12 +416,15 @@ fn chain(function: &Function, head: &str, subject: &str) -> String {
     written
 }
 
-fn spelled_value(value: &Value) -> String {
-    let truth = |value: bool| if value { "True" } else { "False" }.to_owned();
+fn spell_value(value: &Value) -> String {
+    let spell_bool = |value: bool| if value { "True" } else { "False" }.to_owned();
     match value {
-        Value::Bool(value) => truth(*value),
+        Value::Bool(value) => spell_bool(*value),
         Value::Nat(number) => number.to_string(),
-        Value::List(elements) => format!("[{}]", joined(elements.iter().map(|&e| truth(e)), ", ")),
+        Value::List(elements) => format!(
+            "[{}]",
+            join_parts(elements.iter().map(|&e| spell_bool(e)), ", ")
+        ),
         Value::Opt(None) => "None".to_owned(),
         Value::Opt(Some(number)) => format!("Some({number})"),
     }
@@ -445,9 +451,10 @@ fn sample(ty: Ty) -> Vec<Value> {
     }
 }
 
-fn arguments(parameters: &[Ty]) -> Vec<Vec<Value>> {
-    parameters.iter().fold(vec![Vec::new()], |made, &ty| {
-        made.iter()
+fn sample_arguments(parameters: &[Ty]) -> Vec<Vec<Value>> {
+    parameters.iter().fold(vec![Vec::new()], |prefixes, &ty| {
+        prefixes
+            .iter()
             .flat_map(|before| {
                 sample(ty).into_iter().map(move |value| {
                     let mut after = before.clone();
@@ -460,32 +467,34 @@ fn arguments(parameters: &[Ty]) -> Vec<Vec<Value>> {
 }
 
 /// Whether `pattern` matches `value`, binding what it names into `bound`.
-fn matches(pattern: &Pat, value: &Value, bound: &mut HashMap<String, Value>) -> bool {
+fn matches(pattern: &Pattern, value: &Value, bound: &mut HashMap<String, Value>) -> bool {
     match (pattern, value) {
-        (Pat::Wild, _) | (Pat::None, Value::Opt(None)) => true,
-        (Pat::Bind(name), _) => {
+        (Pattern::Wild, _) | (Pattern::None, Value::Opt(None)) => true,
+        (Pattern::Bind(name), _) => {
             bound.insert(name.clone(), value.clone());
             true
         }
-        (Pat::Bool(wanted), Value::Bool(found)) => wanted == found,
-        (Pat::Num(wanted), Value::Nat(found)) => wanted == found,
-        (Pat::Succ(inner), Value::Nat(found)) => {
+        (Pattern::Bool(expected), Value::Bool(found)) => expected == found,
+        (Pattern::Num(expected), Value::Nat(found)) => expected == found,
+        (Pattern::Succ(inner), Value::Nat(found)) => {
             *found > 0 && matches(inner, &Value::Nat(found - 1), bound)
         }
-        (Pat::Some(inner), Value::Opt(Some(found))) => matches(inner, &Value::Nat(*found), bound),
-        (Pat::Or(each), _) => each.iter().any(|pattern| matches(pattern, value, bound)),
+        (Pattern::Some(inner), Value::Opt(Some(found))) => {
+            matches(inner, &Value::Nat(*found), bound)
+        }
+        (Pattern::Or(each), _) => each.iter().any(|pattern| matches(pattern, value, bound)),
         (_, Value::List(elements)) => matches_list(pattern, elements, bound),
         _ => false,
     }
 }
 
-fn matches_list(pattern: &Pat, elements: &[bool], bound: &mut HashMap<String, Value>) -> bool {
+fn matches_list(pattern: &Pattern, elements: &[bool], bound: &mut HashMap<String, Value>) -> bool {
     let mut element =
-        |pattern: &Pat, at: usize| matches(pattern, &Value::Bool(elements[at]), bound);
+        |pattern: &Pattern, at: usize| matches(pattern, &Value::Bool(elements[at]), bound);
     let length = elements.len();
     match pattern {
-        Pat::Nil => length == 0,
-        Pat::Head(head, rest) => {
+        Pattern::Nil => length == 0,
+        Pattern::Head(head, rest) => {
             if length == 0 {
                 return false;
             }
@@ -495,22 +504,24 @@ fn matches_list(pattern: &Pat, elements: &[bool], bound: &mut HashMap<String, Va
             }
             matched
         }
-        Pat::Last(last) => length > 0 && element(last, length - 1),
-        Pat::One(only) => length == 1 && element(only, 0),
-        Pat::Two(first, second) => length == 2 && element(first, 0) && element(second, 1),
-        Pat::LastTwo(first, second) => {
+        Pattern::Last(last) => length > 0 && element(last, length - 1),
+        Pattern::One(only) => length == 1 && element(only, 0),
+        Pattern::Two(first, second) => length == 2 && element(first, 0) && element(second, 1),
+        Pattern::LastTwo(first, second) => {
             length >= 2 && element(first, length - 2) && element(second, length - 1)
         }
         _ => false,
     }
 }
 
-fn holds(guard: &Guard, bound: &HashMap<String, Value>) -> bool {
+fn is_guard_satisfied(guard: &Guard, bound: &HashMap<String, Value>) -> bool {
     match guard {
-        Guard::Holds(name) => bound[name] == Value::Bool(true),
-        Guard::Above(name, wanted) => matches!(bound[name], Value::Nat(found) if found > *wanted),
-        Guard::Holding(name, _, wanted) => {
-            matches!(bound[name], Value::Opt(Some(found)) if found > *wanted)
+        Guard::IsTrue(name) => bound[name] == Value::Bool(true),
+        Guard::Above(name, expected) => {
+            matches!(bound[name], Value::Nat(found) if found > *expected)
+        }
+        Guard::IsSomeAbove(name, _, expected) => {
+            matches!(bound[name], Value::Opt(Some(found)) if found > *expected)
         }
     }
 }
@@ -518,24 +529,25 @@ fn holds(guard: &Guard, bound: &HashMap<String, Value>) -> bool {
 /// Whether `pattern` is counted as covering what it matches. A list's end
 /// that tests its elements covers nothing whole, as checking reads one:
 /// that it is a test is all it says.
-fn counted(pattern: &Pat) -> bool {
-    let anything = |inner: &Pat| matches!(inner, Pat::Wild | Pat::Bind(_));
+fn is_covering(pattern: &Pattern) -> bool {
+    let anything = |inner: &Pattern| matches!(inner, Pattern::Wild | Pattern::Bind(_));
     match pattern {
-        Pat::Last(last) => anything(last),
-        Pat::LastTwo(first, second) => anything(first) && anything(second),
-        Pat::Succ(inner) | Pat::Some(inner) | Pat::One(inner) | Pat::Head(inner, _) => {
-            counted(inner)
-        }
-        Pat::Two(first, second) => counted(first) && counted(second),
-        Pat::Or(each) => each.iter().all(counted),
+        Pattern::Last(last) => anything(last),
+        Pattern::LastTwo(first, second) => anything(first) && anything(second),
+        Pattern::Succ(inner)
+        | Pattern::Some(inner)
+        | Pattern::One(inner)
+        | Pattern::Head(inner, _) => is_covering(inner),
+        Pattern::Two(first, second) => is_covering(first) && is_covering(second),
+        Pattern::Or(each) => each.iter().all(is_covering),
         _ => true,
     }
 }
 
 /// The clause answering `values`, and whether one with no guard matches
 /// them, counted as covering them, which is what covering them is.
-fn answer(function: &Function, values: &[Value]) -> (Option<usize>, bool) {
-    let mut answered = None;
+fn evaluate_model(function: &Function, values: &[Value]) -> (Option<usize>, bool) {
+    let mut result = None;
     let mut covered = false;
     for (at, clause) in function.clauses.iter().enumerate() {
         let mut bound = HashMap::new();
@@ -547,27 +559,27 @@ fn answer(function: &Function, values: &[Value]) -> (Option<usize>, bool) {
         if !matched {
             continue;
         }
-        covered |= clause.guard.is_none() && clause.patterns.iter().all(counted);
-        let holding = clause
+        covered |= clause.guard.is_none() && clause.patterns.iter().all(is_covering);
+        let is_admitted = clause
             .guard
             .as_ref()
-            .is_none_or(|guard| holds(guard, &bound));
-        if answered.is_none() && holding {
-            answered = Some(at);
+            .is_none_or(|guard| is_guard_satisfied(guard, &bound));
+        if result.is_none() && is_admitted {
+            result = Some(at);
         }
     }
-    (answered, covered)
+    (result, covered)
 }
 
-fn program(functions: &[&Function], calls: impl Fn(&Function) -> String) -> String {
+fn write_program(functions: &[&Function], spell_calls: impl Fn(&Function) -> String) -> String {
     let mut written = "Opt : [Some(Nat), None]\n\n".to_owned();
     for function in functions {
-        written.push_str(&spelled_function(function));
+        written.push_str(&spell_function(function));
         written.push('\n');
     }
     written.push_str("main! : Host -> []\nmain!(host) -> (\n");
     for function in functions {
-        let called = calls(function);
+        let called = spell_calls(function);
         if !called.is_empty() {
             writeln!(written, "  host.println!([{called}].to_str())").expect("writing to a string");
         }
@@ -576,41 +588,43 @@ fn program(functions: &[&Function], calls: impl Fn(&Function) -> String) -> Stri
     written
 }
 
-fn calls(function: &Function) -> String {
-    let each = arguments(&function.parameters).into_iter().map(|values| {
-        let spelled = joined(values.iter().map(spelled_value), ", ");
-        format!("{}({spelled})", function.name)
-    });
-    joined(each, ", ")
+fn spell_calls(function: &Function) -> String {
+    let each = sample_arguments(&function.parameters)
+        .into_iter()
+        .map(|values| {
+            let spelled = join_parts(values.iter().map(spell_value), ", ");
+            format!("{}({spelled})", function.name)
+        });
+    join_parts(each, ", ")
 }
 
 /// What checking says of the program at `entry`: a refusal's message, or
 /// what the compiler said where it broke rather than refusing.
-fn lowered(entry: &std::path::Path) -> Result<(), Lowered> {
+fn check_program(entry: &std::path::Path) -> Result<(), CheckFailure> {
     match std::panic::catch_unwind(|| {
         faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
     }) {
         Ok(Ok(_)) => Ok(()),
-        Ok(Err(error)) => Err(Lowered::Refused(error.message)),
-        Err(panic) => Err(Lowered::Broke(said(&*panic))),
+        Ok(Err(error)) => Err(CheckFailure::Rejected(error.message)),
+        Err(panic) => Err(CheckFailure::Panicked(panic_message(&*panic))),
     }
 }
 
-enum Lowered {
-    Refused(String),
-    Broke(String),
+enum CheckFailure {
+    Rejected(String),
+    Panicked(String),
 }
 
-impl Lowered {
+impl CheckFailure {
     fn message(&self) -> String {
         match self {
-            Self::Refused(message) => message.clone(),
-            Self::Broke(message) => format!("the compiler broke: {message}"),
+            Self::Rejected(message) => message.clone(),
+            Self::Panicked(message) => format!("the compiler broke: {message}"),
         }
     }
 }
 
-fn said(panic: &(dyn std::any::Any + Send)) -> String {
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<String>()
         .cloned()
@@ -619,7 +633,7 @@ fn said(panic: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// The numbers a line `[0, 3, 1]` holds.
-fn answers(line: &str) -> Vec<usize> {
+fn parse_clause_numbers(line: &str) -> Vec<usize> {
     line.trim_matches(|c| c == '[' || c == ']')
         .split(", ")
         .filter(|part| !part.is_empty())
@@ -627,15 +641,19 @@ fn answers(line: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Whether `pattern`, or a pattern inside it, is one `wanted` says.
-fn holds_one(pattern: &Pat, wanted: &dyn Fn(&Pat) -> bool) -> bool {
-    wanted(pattern)
+/// Whether `pattern`, or a pattern inside it, is one `expected` says.
+fn contains_pattern(pattern: &Pattern, expected: &dyn Fn(&Pattern) -> bool) -> bool {
+    expected(pattern)
         || match pattern {
-            Pat::Succ(p) | Pat::Head(p, _) | Pat::Last(p) | Pat::One(p) | Pat::Some(p) => {
-                holds_one(p, wanted)
+            Pattern::Succ(p)
+            | Pattern::Head(p, _)
+            | Pattern::Last(p)
+            | Pattern::One(p)
+            | Pattern::Some(p) => contains_pattern(p, expected),
+            Pattern::Two(p, q) | Pattern::LastTwo(p, q) => {
+                contains_pattern(p, expected) || contains_pattern(q, expected)
             }
-            Pat::Two(p, q) | Pat::LastTwo(p, q) => holds_one(p, wanted) || holds_one(q, wanted),
-            Pat::Or(each) => each.iter().any(|p| holds_one(p, wanted)),
+            Pattern::Or(each) => each.iter().any(|p| contains_pattern(p, expected)),
             _ => false,
         }
 }
@@ -643,13 +661,13 @@ fn holds_one(pattern: &Pat, wanted: &dyn Fn(&Pat) -> bool) -> bool {
 /// Numerals in a row out of order, one asked twice, one beside them and
 /// anything else: a run planning searches rather than asks in turn, which
 /// drawn functions, holding few clauses, seldom hold.
-fn searched(name: String, form: Form) -> Function {
+fn build_numeral_run(name: String, form: Form) -> Function {
     let numbered = [2, 0, 3, 1, 2, 70].map(|number| Clause {
-        patterns: vec![Pat::Num(number)],
+        patterns: vec![Pattern::Num(number)],
         guard: None,
     });
     let anything = Clause {
-        patterns: vec![Pat::Wild],
+        patterns: vec![Pattern::Wild],
         guard: None,
     };
     Function {
@@ -663,46 +681,49 @@ fn searched(name: String, form: Form) -> Function {
 /// Refuse a draw missing any form, alternatives, list ends, the largest
 /// numeral, a run of numerals or an `is` guard, so a change to the weights
 /// cannot quietly stop asking about one.
-fn drawn_whole(functions: &[Function]) {
+fn assert_draw_is_complete(functions: &[Function]) {
     let clauses = || functions.iter().flat_map(|function| &function.clauses);
-    let drawn = |wanted: &dyn Fn(&Pat) -> bool| {
+    let is_drawn = |expected: &dyn Fn(&Pattern) -> bool| {
         clauses()
             .flat_map(|clause| &clause.patterns)
-            .any(|pattern| holds_one(pattern, wanted))
+            .any(|pattern| contains_pattern(pattern, expected))
     };
     for form in [Form::Clauses, Form::Arms, Form::Chain] {
         let found = functions.iter().any(|function| function.form == form);
         assert!(found, "no {form:?} drawn");
     }
-    assert!(drawn(&|p| matches!(p, Pat::Or(_))), "no `|` drawn");
-    assert!(drawn(&|p| matches!(p, Pat::LastTwo(..))), "no end drawn");
-    assert!(drawn(&|p| matches!(p, Pat::Num(70))), "no 70 drawn");
+    assert!(is_drawn(&|p| matches!(p, Pattern::Or(_))), "no `|` drawn");
+    assert!(
+        is_drawn(&|p| matches!(p, Pattern::LastTwo(..))),
+        "no end drawn"
+    );
+    assert!(is_drawn(&|p| matches!(p, Pattern::Num(70))), "no 70 drawn");
     // Four numerals in a row, matched in one place, are searched rather
     // than asked in turn.
-    let searched = functions.iter().any(|function| {
+    let has_numeral_run = functions.iter().any(|function| {
         (0..function.parameters.len()).any(|at| {
             (0..4).all(|number| {
                 function
                     .clauses
                     .iter()
-                    .any(|clause| matches!(clause.patterns[at], Pat::Num(n) if n == number))
+                    .any(|clause| matches!(clause.patterns[at], Pattern::Num(n) if n == number))
             })
         })
     });
-    assert!(searched, "no run of four numerals drawn");
-    let asked = clauses().any(|clause| matches!(clause.guard, Some(Guard::Holding(..))));
-    assert!(asked, "no `is` guard drawn");
+    assert!(has_numeral_run, "no run of four numerals drawn");
+    let has_is_guard = clauses().any(|clause| matches!(clause.guard, Some(Guard::IsSomeAbove(..))));
+    assert!(has_is_guard, "no `is` guard drawn");
 }
 
 /// What is wrong of a function the model says covers not every case: it
 /// must be refused as not covering them.
-fn refused_as_uncovering(function: &Function, values: &[Value]) -> Option<String> {
+fn check_rejected_as_uncovering(function: &Function, values: &[Value]) -> Option<String> {
     let package = Package::new(
         &format!("patterns-{}", function.name),
-        &program(&[function], |_| String::new()),
+        &write_program(&[function], |_| String::new()),
     );
-    let said = match lowered(&package.entry()) {
-        Err(Lowered::Refused(message)) if message.contains("does not handle every") => {
+    let said = match check_program(&package.entry()) {
+        Err(CheckFailure::Rejected(message)) if message.contains("does not handle every") => {
             return None;
         }
         Err(error) => format!("refused as `{}`", error.message()),
@@ -710,25 +731,25 @@ fn refused_as_uncovering(function: &Function, values: &[Value]) -> Option<String
     };
     Some(format!(
         "{}{said}, where it does not cover {values:?}",
-        spelled_function(function)
+        spell_function(function)
     ))
 }
 
 /// What is wrong of functions the model says each cover every case: each
 /// must be accepted and answer every sampled value as the model does.
-fn answered_as_modelled(batch: usize, functions: &[&Function]) -> Vec<String> {
-    let source = program(functions, calls);
+fn check_results_as_modelled(batch: usize, functions: &[&Function]) -> Vec<String> {
+    let source = write_program(functions, spell_calls);
     let package = Package::new(&format!("patterns-batch-{batch}"), &source);
-    if let Err(error) = lowered(&package.entry()) {
+    if let Err(error) = check_program(&package.entry()) {
         // Said of the first refused, each on its own.
         let first = functions.iter().find(|function| {
             let alone = Package::new(
                 &format!("patterns-alone-{}", function.name),
-                &program(&[function], |_| String::new()),
+                &write_program(&[function], |_| String::new()),
             );
-            lowered(&alone.entry()).is_err()
+            check_program(&alone.entry()).is_err()
         });
-        let written = first.map_or_else(String::new, |function| spelled_function(function));
+        let written = first.map_or_else(String::new, |function| spell_function(function));
         return vec![format!(
             "{written}refused as `{}`, where it covers every case",
             error.message()
@@ -741,34 +762,34 @@ fn answered_as_modelled(batch: usize, functions: &[&Function]) -> Vec<String> {
     functions
         .iter()
         .zip(written.lines())
-        .filter_map(|(function, line)| compared(function, line))
+        .filter_map(|(function, line)| compare_results(function, line))
         .collect()
 }
 
 /// What is wrong of what `function` answered, as `line` says, for each of
 /// its sampled values in turn.
-fn compared(function: &Function, line: &str) -> Option<String> {
-    let values = arguments(&function.parameters);
-    let found = answers(line);
-    let meant = values.iter().map(|values| {
-        answer(function, values)
+fn compare_results(function: &Function, line: &str) -> Option<String> {
+    let values = sample_arguments(&function.parameters);
+    let found = parse_clause_numbers(line);
+    let expected = values.iter().map(|values| {
+        evaluate_model(function, values)
             .0
             .expect("a covered value is answered")
     });
     let mismatch = values
         .iter()
-        .zip(found.iter().zip(meant))
-        .find(|(_, (said, meant))| **said != *meant);
-    if let Some((values, (said, meant))) = mismatch {
+        .zip(found.iter().zip(expected))
+        .find(|(_, (said, expected))| **said != *expected);
+    if let Some((values, (said, expected))) = mismatch {
         return Some(format!(
-            "{}answers {values:?} by clause {said}, where clause {meant} matches first",
-            spelled_function(function)
+            "{}answers {values:?} by clause {said}, where clause {expected} matches first",
+            spell_function(function)
         ));
     }
     (found.len() != values.len()).then(|| {
         format!(
             "{}answered {} values of {}",
-            spelled_function(function),
+            spell_function(function),
             found.len(),
             values.len()
         )
@@ -783,28 +804,28 @@ fn clauses_cover_and_answer_as_their_patterns_say() {
         .unwrap_or(CASES);
     let mut draw = Draw(0x9e37_79b9_7f4a_7c15);
     let mut functions: Vec<Function> = (0..cases)
-        .map(|at| function(&mut draw, format!("f{at}")))
+        .map(|at| draw_function(&mut draw, format!("f{at}")))
         .collect();
     functions.extend(
         [Form::Clauses, Form::Arms, Form::Chain]
             .into_iter()
             .enumerate()
-            .map(|(at, form)| searched(format!("s{at}"), form)),
+            .map(|(at, form)| build_numeral_run(format!("s{at}"), form)),
     );
-    drawn_whole(&functions);
+    assert_draw_is_complete(&functions);
     let mut wrong = Vec::new();
     let mut covering = Vec::new();
     for function in &functions {
-        let uncovered = arguments(&function.parameters)
+        let uncovered = sample_arguments(&function.parameters)
             .into_iter()
-            .find(|values| !answer(function, values).1);
+            .find(|values| !evaluate_model(function, values).1);
         match uncovered {
             None => covering.push(function),
-            Some(values) => wrong.extend(refused_as_uncovering(function, &values)),
+            Some(values) => wrong.extend(check_rejected_as_uncovering(function, &values)),
         }
     }
     for (batch, functions) in covering.chunks(BATCH).enumerate() {
-        wrong.extend(answered_as_modelled(batch, functions));
+        wrong.extend(check_results_as_modelled(batch, functions));
     }
     assert!(
         wrong.is_empty(),

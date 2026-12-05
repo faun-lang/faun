@@ -197,7 +197,7 @@ const TIMER: &str = "import std.host {Monotonic, Poller, Source.*, Event.*, Inst
          dropped!(Interrupted(_, _)) -> {}";
 
 /// A port nothing listens on now.
-fn free_port() -> u16 {
+fn find_free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -238,7 +238,7 @@ impl Drop for Server {
 }
 
 /// The package built as a program for this machine.
-fn built(package: &support::Package) -> std::path::PathBuf {
+fn build_program(package: &support::Package) -> std::path::PathBuf {
     let output = package.entry().with_extension("");
     let (status, _, error) = support::faun(
         &["build", &format!("--output={}", output.display())],
@@ -263,8 +263,8 @@ fn connect(port: u16) -> TcpStream {
 #[test]
 fn a_blocking_server_echoes_one_connection() {
     let package = support::Package::new("echo-once", ECHO_ONCE);
-    let program = built(&package);
-    let port = free_port();
+    let program = build_program(&package);
+    let port = find_free_port();
     let mut child = Command::new(&program)
         .arg(port.to_string())
         .spawn()
@@ -293,8 +293,8 @@ fn a_blocking_server_echoes_one_connection() {
 #[test]
 fn a_poller_serves_many_connections_and_gives_up_on_an_idle_one() {
     let package = support::Package::new("echo-many", ECHO_MANY);
-    let program = built(&package);
-    let port = free_port();
+    let program = build_program(&package);
+    let port = find_free_port();
     let directory = program.parent().unwrap().to_owned();
     let _server = Server::start(&program, &[port.to_string()], &directory, port);
     let mut idle = connect(port);
@@ -323,7 +323,7 @@ fn a_poller_serves_many_connections_and_gives_up_on_an_idle_one() {
 
 /// A response's status line and body, read off `stream` to the length its
 /// `Content-Length` says.
-fn response(stream: &mut TcpStream) -> (String, Vec<u8>) {
+fn read_response(stream: &mut TcpStream) -> (String, Vec<u8>) {
     let mut head = Vec::new();
     let mut byte = [0];
     while !head.ends_with(b"\r\n\r\n") {
@@ -344,11 +344,11 @@ fn response(stream: &mut TcpStream) -> (String, Vec<u8>) {
 /// alive, and refuses a malformed one.
 #[test]
 fn the_hello_server_keeps_connections_alive() {
-    let built = support::Built::new("http", &["hello"]);
-    let port = free_port();
+    let build_program = support::BuiltExamples::new("http", &["hello"]);
+    let port = find_free_port();
     let directory = std::env::temp_dir();
     let _server = Server::start(
-        &built.0.join("hello"),
+        &build_program.0.join("hello"),
         &[port.to_string()],
         &directory,
         port,
@@ -358,13 +358,13 @@ fn the_hello_server_keeps_connections_alive() {
         stream
             .write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
             .unwrap();
-        let (status, body) = response(&mut stream);
+        let (status, body) = read_response(&mut stream);
         assert_eq!(status, "HTTP/1.1 200 OK");
         assert_eq!(body, b"Hello, world!");
     }
     let mut bad = connect(port);
     bad.write_all(b"nonsense\r\n\r\n").unwrap();
-    assert_eq!(response(&mut bad).0, "HTTP/1.1 400 Bad Request");
+    assert_eq!(read_response(&mut bad).0, "HTTP/1.1 400 Bad Request");
 }
 
 /// The site reads the files it is asked for as they are asked for, greets
@@ -373,10 +373,15 @@ fn the_hello_server_keeps_connections_alive() {
 /// counted, by path, a query apart.
 #[test]
 fn the_site_serves_its_files_and_counts_requests() {
-    let built = support::Built::new("http", &["site"]);
-    let port = free_port();
+    let build_program = support::BuiltExamples::new("http", &["site"]);
+    let port = find_free_port();
     let directory = support::library("http").join("examples/site");
-    let _server = Server::start(&built.0.join("site"), &[port.to_string()], &directory, port);
+    let _server = Server::start(
+        &build_program.0.join("site"),
+        &[port.to_string()],
+        &directory,
+        port,
+    );
     let get = |path: &str| {
         let mut stream = connect(port);
         stream
@@ -385,7 +390,7 @@ fn the_site_serves_its_files_and_counts_requests() {
                     .as_bytes(),
             )
             .unwrap();
-        response(&mut stream)
+        read_response(&mut stream)
     };
     let (status, body) = get("/");
     assert_eq!(status, "HTTP/1.1 200 OK");
@@ -409,7 +414,7 @@ fn the_site_serves_its_files_and_counts_requests() {
 #[test]
 fn a_timer_fires_on_time_and_then_the_poller_is_empty() {
     let package = support::Package::new("timer", TIMER);
-    let program = built(&package);
+    let program = build_program(&package);
     let status = Command::new(&program).status().unwrap();
     assert_eq!(status.code(), Some(0));
 }
@@ -419,10 +424,10 @@ fn a_timer_fires_on_time_and_then_the_poller_is_empty() {
 /// being stopped there and then.
 #[test]
 fn ctrl_c_stops_the_site_cleanly() {
-    let built = support::Built::new("http", &["site"]);
-    let port = free_port();
+    let build_program = support::BuiltExamples::new("http", &["site"]);
+    let port = find_free_port();
     let directory = support::library("http").join("examples/site");
-    let child = Command::new(built.0.join("site"))
+    let child = Command::new(build_program.0.join("site"))
         .arg(port.to_string())
         .current_dir(&directory)
         .stdout(Stdio::piped())
@@ -440,7 +445,7 @@ fn ctrl_c_stops_the_site_cleanly() {
     for _ in 0..2 {
         kept.write_all(b"GET /hello/ada HTTP/1.1\r\nHost: test\r\n\r\n")
             .unwrap();
-        assert_eq!(response(&mut kept).0, "HTTP/1.1 200 OK");
+        assert_eq!(read_response(&mut kept).0, "HTTP/1.1 200 OK");
     }
     let interrupted = Command::new("kill")
         .args(["-INT", &child.id().to_string()])

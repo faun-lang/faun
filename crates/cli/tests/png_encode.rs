@@ -11,10 +11,10 @@ mod support;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use support::{Built, exit_code, file_name as name, library, pipe};
+use support::{BuiltExamples, exit_code, file_name as name, library, pipe};
 
 /// The status the example `name` exits with on `input`, and what it wrote.
-fn run(examples: &Built, name: &str, args: &[&str], input: &[u8]) -> (i32, Vec<u8>) {
+fn run(examples: &BuiltExamples, name: &str, args: &[&str], input: &[u8]) -> (i32, Vec<u8>) {
     let output = pipe(
         examples.command(name).args(args).stderr(Stdio::null()),
         input,
@@ -69,7 +69,7 @@ for path in sys.argv[1:]:
     sys.stdout.buffer.write(out)";
 
 /// Every image `PngSuite` holds that is not corrupt.
-fn suite() -> Vec<PathBuf> {
+fn collect_suite() -> Vec<PathBuf> {
     let mut paths: Vec<_> = std::fs::read_dir(library("png").join("fixtures/pngsuite"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -88,12 +88,12 @@ fn pixels(pam: &[u8]) -> &[u8] {
 
 #[test]
 fn every_image_encoded_reads_back_through_both_readers() {
-    let examples = Built::new("png", &["topam", "topng"]);
+    let examples = BuiltExamples::new("png", &["topam", "topng"]);
     let written = examples.0.join("written");
     std::fs::create_dir_all(&written).unwrap();
     let mut files = Vec::new();
     let mut expected = Vec::new();
-    for path in suite() {
+    for path in collect_suite() {
         let (status, pam) = run(&examples, "topam", &[], &std::fs::read(&path).unwrap());
         assert_eq!(status, 0, "{} decodes", name(&path));
         for flags in [&[][..], &["-0"], &["-1", "--unfiltered"], &["-9"]] {
@@ -123,7 +123,7 @@ fn every_image_encoded_reads_back_through_both_readers() {
 
 #[test]
 fn a_file_not_understood_is_refused() {
-    let examples = Built::new("png", &["topam", "topng"]);
+    let examples = BuiltExamples::new("png", &["topam", "topng"]);
     for input in [
         &b""[..],
         b"P6\n1 1\n255\n\0\0\0",

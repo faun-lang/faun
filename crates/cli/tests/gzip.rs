@@ -10,11 +10,11 @@ mod support;
 
 use std::process::{Command, Stdio};
 
-use support::{Built, exit_code, library, pipe};
+use support::{BuiltExamples, exit_code, library, pipe};
 
 /// The examples, built once for each test.
-fn built() -> Built {
-    Built::new("gzip", &["gzip", "gunzip"])
+fn build_gzip() -> BuiltExamples {
+    BuiltExamples::new("gzip", &["gzip", "gunzip"])
 }
 
 /// The status a command leaves with on `input`, and what it wrote.
@@ -24,7 +24,7 @@ fn run(command: &mut Command, input: &[u8]) -> (i32, Vec<u8>) {
 }
 
 /// The flate fixtures' inputs, a run, and bytes from a fixed xorshift.
-fn inputs() -> Vec<(String, Vec<u8>)> {
+fn collect_inputs() -> Vec<(String, Vec<u8>)> {
     let dir = library("flate").join("fixtures/input");
     let mut found: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -54,8 +54,8 @@ fn inputs() -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn gzip_reads_what_the_library_writes() {
-    let built = built();
-    for (name, input) in inputs() {
+    let built = build_gzip();
+    for (name, input) in collect_inputs() {
         for level in [0, 1, 6, 9] {
             let flag = format!("-{level}");
             let header = ["--name", "notes.txt", "--comment", "a comment"];
@@ -80,7 +80,7 @@ fn gzip_reads_what_the_library_writes() {
 /// `gzip -lN` finds the name the library put in the header.
 #[test]
 fn gzip_finds_the_name_the_library_wrote() {
-    let built = built();
+    let built = build_gzip();
     let (_, file) = run(built.command("gzip").args(["--name", "kept.txt"]), b"hello");
     let directory = std::env::temp_dir().join(format!("faun-gzip-name-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -95,8 +95,8 @@ fn gzip_finds_the_name_the_library_wrote() {
 
 #[test]
 fn the_library_reads_what_gzip_writes() {
-    let built = built();
-    let all = inputs();
+    let built = build_gzip();
+    let all = collect_inputs();
     for (name, input) in &all {
         for level in ["-1", "-6", "-9"] {
             let (_, file) = run(Command::new("gzip").args(["-c", level]), input);
@@ -131,7 +131,7 @@ fn the_library_reads_what_gzip_writes() {
 /// Python wrote with every optional field reads back with them.
 #[test]
 fn the_library_reads_the_header_gzip_wrote() {
-    let built = built();
+    let built = build_gzip();
     let directory = std::env::temp_dir().join(format!("faun-gzip-header-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("story.txt");
@@ -170,7 +170,7 @@ fn the_library_reads_the_header_gzip_wrote() {
 /// anywhere is refused or read as the same input, never a crash.
 #[test]
 fn a_damaged_file_is_refused() {
-    let built = built();
+    let built = build_gzip();
     let mut seed: u64 = 1953;
     let mut next = move || {
         seed ^= seed << 13;
@@ -178,7 +178,7 @@ fn a_damaged_file_is_refused() {
         seed ^= seed << 17;
         seed
     };
-    for (name, input) in inputs() {
+    for (name, input) in collect_inputs() {
         let (_, file) = run(
             built
                 .command("gzip")

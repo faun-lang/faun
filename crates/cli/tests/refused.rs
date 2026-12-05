@@ -22,22 +22,25 @@ use libtest_mimic::{Arguments, Failed, Trial};
 
 fn main() {
     let arguments = Arguments::from_args();
-    let directory = refused();
+    let directory = refused_directory();
     let mut trials = Vec::new();
-    for case in cases(&directory) {
+    for case in collect_cases(&directory) {
         let name = case.name.clone();
         let trial = Trial::test(name, move || check(&case));
         trials.push(trial);
     }
     trials.push(Trial::test("every_err_file_has_its_case", move || {
-        orphans(&directory)
+        check_orphans(&directory)
     }));
-    trials.push(Trial::test("color_always_paints_what_it_says", painted));
+    trials.push(Trial::test(
+        "color_always_paints_what_it_says",
+        check_colors,
+    ));
     libtest_mimic::run(&arguments, trials).exit();
 }
 
 /// Where the cases are.
-fn refused() -> PathBuf {
+fn refused_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/refused")
 }
 
@@ -51,7 +54,7 @@ struct Case {
 }
 
 /// Every case under `directory`, by name.
-fn cases(directory: &Path) -> Vec<Case> {
+fn collect_cases(directory: &Path) -> Vec<Case> {
     let mut cases = Vec::new();
     for entry in fs::read_dir(directory).expect("tests/refused is readable") {
         let path = entry.expect("tests/refused is readable").path();
@@ -81,7 +84,7 @@ fn check(case: &Case) -> Result<(), Failed> {
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["check", "--target", "x86_64-linux"])
         .arg(&case.entry)
-        .current_dir(refused())
+        .current_dir(refused_directory())
         // Not on a terminal, it is uncoloured unless the environment
         // forces colour, which these must not inherit.
         .env_remove("CLICOLOR_FORCE")
@@ -91,24 +94,24 @@ fn check(case: &Case) -> Result<(), Failed> {
     if output.status.success() {
         return Err("faun check accepted this; a refused case must be refused".into());
     }
-    let told = String::from_utf8(output.stderr).map_err(|_| "faun wrote non-UTF-8")?;
-    if blessing() {
-        fs::write(&case.golden, &told)
+    let reported = String::from_utf8(output.stderr).map_err(|_| "faun wrote non-UTF-8")?;
+    if is_blessing() {
+        fs::write(&case.golden, &reported)
             .map_err(|error| format!("cannot write {}: {error}", case.golden.display()))?;
         return Ok(());
     }
     let Ok(expected) = fs::read_to_string(&case.golden) else {
         let message = format!(
-            "{} is missing; run `just bless` and read what it wrote\n\n{told}",
+            "{} is missing; run `just bless` and read what it wrote\n\n{reported}",
             case.golden.display()
         );
         return Err(message.into());
     };
-    if told != expected {
+    if reported != expected {
         let message = format!(
             "faun check said something else.\n\n\
              --- expected ({}) ---\n{expected}\n\
-             --- said ---\n{told}\n\
+             --- said ---\n{reported}\n\
              If what it says now is better, run `just bless` and read the diff.",
             case.golden.display()
         );
@@ -120,15 +123,15 @@ fn check(case: &Case) -> Result<(), Failed> {
 /// `--color=always` paints a diagnostic in rustc's colours, even where
 /// standard error is not a terminal, and says what its `.err` says beneath
 /// them.
-fn painted() -> Result<(), Failed> {
+fn check_colors() -> Result<(), Failed> {
     let case = "a_method_given_fewer_arguments_than_it_takes";
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["check", "--color=always", "--target", "x86_64-linux"])
         .arg(format!("{case}.fn"))
-        .current_dir(refused())
+        .current_dir(refused_directory())
         .output()
         .map_err(|error| format!("cannot run faun: {error}"))?;
-    let told = String::from_utf8(output.stderr).map_err(|_| "faun wrote non-UTF-8")?;
+    let reported = String::from_utf8(output.stderr).map_err(|_| "faun wrote non-UTF-8")?;
     let painted = [
         // `error` bold red, the message bold.
         "\x1b[1;31merror\x1b[0m\x1b[1m: `blocks` takes 1 argument, but 0 were given\x1b[0m\n",
@@ -141,11 +144,11 @@ fn painted() -> Result<(), Failed> {
         // `help` bright cyan.
         "\x1b[1;34m =\x1b[0m \x1b[1;96mhelp\x1b[0m: provide the argument",
     ];
-    if let Some(missing) = painted.iter().find(|part| !told.contains(*part)) {
-        return Err(format!("no {missing:?} in {told:?}").into());
+    if let Some(missing) = painted.iter().find(|part| !reported.contains(*part)) {
+        return Err(format!("no {missing:?} in {reported:?}").into());
     }
-    let plain = strip(&told);
-    let golden = fs::read_to_string(refused().join(format!("{case}.err")))
+    let plain = strip_colors(&reported);
+    let golden = fs::read_to_string(refused_directory().join(format!("{case}.err")))
         .map_err(|error| format!("cannot read the golden: {error}"))?;
     if plain != golden {
         return Err(format!("beneath its colours it said {plain:?}, not {golden:?}").into());
@@ -154,7 +157,7 @@ fn painted() -> Result<(), Failed> {
 }
 
 /// `text` without its colours.
-fn strip(text: &str) -> String {
+fn strip_colors(text: &str) -> String {
     let mut plain = String::new();
     let mut rest = text;
     while let Some(at) = rest.find('\x1b') {
@@ -168,25 +171,25 @@ fn strip(text: &str) -> String {
 
 /// Every `.err` belongs to a case: one left behind when its case moved or
 /// was removed is a failure, not a file nobody reads.
-fn orphans(directory: &Path) -> Result<(), Failed> {
-    let cases = cases(directory);
-    let mut orphans = Vec::new();
+fn check_orphans(directory: &Path) -> Result<(), Failed> {
+    let cases = collect_cases(directory);
+    let mut check_orphans = Vec::new();
     for entry in fs::read_dir(directory).expect("tests/refused is readable") {
         let path = entry.expect("tests/refused is readable").path();
         if path.extension().is_none_or(|extension| extension != "err") {
             continue;
         }
         if !cases.iter().any(|case| case.golden == path) {
-            orphans.push(path.display().to_string());
+            check_orphans.push(path.display().to_string());
         }
     }
-    if orphans.is_empty() {
+    if check_orphans.is_empty() {
         return Ok(());
     }
-    Err(format!("no case for {}", orphans.join(", ")).into())
+    Err(format!("no case for {}", check_orphans.join(", ")).into())
 }
 
 /// Whether to write each `.err` from what the compiler says now.
-fn blessing() -> bool {
+fn is_blessing() -> bool {
     std::env::var_os("FAUN_BLESS").is_some_and(|value| value != "0")
 }

@@ -52,13 +52,13 @@ fn serve(root: &Path) -> String {
     let root = root.to_path_buf();
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            answer(stream, &root);
+            serve_request(stream, &root);
         }
     });
     address
 }
 
-fn answer(mut stream: TcpStream, root: &Path) {
+fn serve_request(mut stream: TcpStream, root: &Path) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
@@ -101,7 +101,7 @@ const AREA: &str = "export {square}\n\nsquare : Nat -> Nat\nsquare(n) -> n * n\n
 
 /// Bundle the library into `served/shapes/1.0.0/`, and answer the bundle's
 /// file name.
-fn bundled(scratch: &Scratch) -> String {
+fn bundle_library(scratch: &Scratch) -> String {
     scratch.write("LICENSE", "Permission is hereby granted.\n");
     let root = scratch.write("library/shapes.fn", LIBRARY);
     scratch.write("library/area.fn", AREA);
@@ -125,7 +125,7 @@ fn bundled(scratch: &Scratch) -> String {
     names.remove(0)
 }
 
-fn app(scratch: &Scratch, url: &str) -> PathBuf {
+fn write_app(scratch: &Scratch, url: &str) -> PathBuf {
     scratch.write(
         "app/main.fn",
         &format!(
@@ -138,12 +138,12 @@ fn app(scratch: &Scratch, url: &str) -> PathBuf {
 #[test]
 fn a_package_is_bundled_served_fetched_and_built_against() {
     let scratch = Scratch::new("served");
-    let bundle = bundled(&scratch);
-    let again = bundled(&scratch);
+    let bundle = bundle_library(&scratch);
+    let again = bundle_library(&scratch);
     assert_eq!(bundle, again, "bundling twice writes the same bytes");
     let address = serve(&scratch.0.join("served"));
     let url = format!("{address}/files/shapes/1.0.0/{bundle}");
-    let entry = app(&scratch, &url);
+    let entry = write_app(&scratch, &url);
     let entry = entry.to_str().unwrap();
     let checked = scratch.faun(&["check", entry]);
     assert!(
@@ -178,9 +178,9 @@ fn a_package_is_bundled_served_fetched_and_built_against() {
 #[test]
 fn a_redirect_is_followed_and_a_bundle_not_the_one_named_is_refused() {
     let scratch = Scratch::new("redirect");
-    let bundle = bundled(&scratch);
+    let bundle = bundle_library(&scratch);
     let address = serve(&scratch.0.join("served"));
-    let moved = app(&scratch, &format!("{address}/moved/shapes/1.0.0/{bundle}"));
+    let moved = write_app(&scratch, &format!("{address}/moved/shapes/1.0.0/{bundle}"));
     let checked = scratch.faun(&["check", moved.to_str().unwrap()]);
     assert!(
         checked.status.success(),
@@ -192,10 +192,10 @@ fn a_redirect_is_followed_and_a_bundle_not_the_one_named_is_refused() {
     let wrong = format!("{}.tar.zst", "1".repeat(32));
     let served = scratch.0.join("served/shapes/1.0.0");
     fs::copy(served.join(&bundle), served.join(&wrong)).unwrap();
-    let entry = app(&other, &format!("{address}/files/shapes/1.0.0/{wrong}"));
-    let refused = other.faun(&["check", entry.to_str().unwrap()]);
-    let said = String::from_utf8_lossy(&refused.stderr);
-    assert!(!refused.status.success());
+    let entry = write_app(&other, &format!("{address}/files/shapes/1.0.0/{wrong}"));
+    let rejected = other.faun(&["check", entry.to_str().unwrap()]);
+    let said = String::from_utf8_lossy(&rejected.stderr);
+    assert!(!rejected.status.success());
     assert!(said.contains("is not the one its URL names"), "{said}");
 }
 
