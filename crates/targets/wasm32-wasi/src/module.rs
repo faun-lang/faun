@@ -171,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn it_starts_with_the_wasm_preamble() {
+    fn module_starts_with_magic_and_version() {
         assert_eq!(&hello()[..8], b"\0asm\x01\0\0\0");
     }
 
@@ -192,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn one_page_holds_a_greeting() {
+    fn hello_world_fits_in_one_page() {
         assert_eq!(
             pages(&super::super::lower::lower(
                 &faun_core::programs::hello_world()

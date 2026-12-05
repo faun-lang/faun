@@ -4,12 +4,12 @@ mod faun;
 include!("../../../core/tests/support/runtime_naturals.rs");
 
 #[test]
-fn source_runtime_naturals_can_be_compared_before_a_bounded_host_effect() {
+fn compares_source_naturals_before_exit() {
     source_check(&faun_wasm32_wasi::Wasm32Wasi, Some("wasmtime"));
 }
 
 #[test]
-fn compilation_wrappers_preserve_supported_multivalue_abis() {
+fn compile_accepts_multivalue_abis() {
     use faun_core::programs::abi;
     let target = faun_wasm32_wasi::Wasm32Wasi;
     for p in [

@@ -17,7 +17,7 @@ const TARGET: Wasm32Wasi = Wasm32Wasi;
 const RUNNER: Option<&str> = Some("wasmtime");
 
 #[test]
-fn it_holds_what_a_program_holds() {
+fn accepts_fixed_widths_up_to_32_bits() {
     assert!(TARGET.accepts(&wide(70_000)).is_ok());
     assert!(TARGET.accepts(&wide(4)).is_ok());
     assert!(TARGET.accepts(&narrow(32)).is_ok());
@@ -30,7 +30,7 @@ fn it_holds_what_a_program_holds() {
 
 /// `proc_exit(0)` at the end of the entry needs no import, memory or data.
 #[test]
-fn the_smallest_module_imports_nothing() {
+fn zero_exit_compiles_like_empty_program() {
     assert_eq!(execute(&programs::empty()).1, "");
     let written = read(EXIT_ZERO).expect("a program");
     assert_eq!(bytes(&written), bytes(&programs::empty()));
@@ -38,7 +38,7 @@ fn the_smallest_module_imports_nothing() {
 
 /// WASM uses its operand stack for multiple returns and region transfers.
 #[test]
-fn multivalue_function_and_region_abis_are_supported() {
+fn runs_multivalue_function_and_region_abis() {
     assert_eq!(status(&programs::abi::function(7, 3)), 0);
     for kind in [
         programs::abi::Transfer::If,
@@ -52,7 +52,7 @@ fn multivalue_function_and_region_abis_are_supported() {
 /// Each bit count is one instruction at any width up to the word's width.
 /// A 64-bit word is counted one half at a time.
 #[test]
-fn a_count_of_bits_is_counted_a_word_at_a_time() {
+fn counts_bits_one_word_at_a_time() {
     use faun_core::ir::{Function, Op};
     for (word, bits) in [("U8", 8), ("U16", 16), ("U32", 32), ("U64", 32)] {
         for method in ["count_ones", "trailing_zeros", "leading_zeros"] {

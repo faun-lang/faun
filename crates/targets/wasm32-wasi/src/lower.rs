@@ -1684,7 +1684,7 @@ mod tests {
     }
 
     #[test]
-    fn the_vector_points_at_the_message() {
+    fn iovec_points_at_message() {
         let code = lower(&faun_core::programs::hello_world());
         assert_eq!(code.data[0].offset, IOVECS);
         // The base, 16, is the first byte past the vector itself. The
@@ -1694,7 +1694,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nonzero_status_has_to_be_called_in() {
+    fn nonzero_exit_calls_proc_exit() {
         let program = entry(|b| {
             let status = b.constant(Class::Word, 3);
             b.ret(&[status]);
@@ -1708,7 +1708,7 @@ mod tests {
     /// A whole program that exits with zero has no call and no import. Its
     /// body contains nothing but the `end` that every body ends with.
     #[test]
-    fn leaving_with_nought_is_the_end_of_the_entry() {
+    fn zero_exit_ends_entry_without_call() {
         let (mut program, main) = Program::new("main");
         let exit = faun_core::platform::Routines::builtin().declare(&mut program, "exit!");
         program.define(main, |b, _| {
@@ -1725,7 +1725,7 @@ mod tests {
     /// returning does not end the program, so the exit has to be the
     /// routine.
     #[test]
-    fn leaving_with_nought_from_elsewhere_is_a_call() {
+    fn zero_exit_outside_entry_calls_proc_exit() {
         let (mut program, main) = Program::new("main");
         let exit = faun_core::platform::Routines::builtin().declare(&mut program, "exit!");
         let leave = program.declare_never("leave", &[]);
@@ -1745,7 +1745,7 @@ mod tests {
     /// Structured control flow is emitted as it was given: a `loop` inside
     /// a `block`, where `br 0` repeats the loop and `br 1` exits.
     #[test]
-    fn a_loop_is_a_loop() {
+    fn loop_lowers_to_loop_inside_block() {
         let program = entry(|b| {
             let start = b.constant(Class::Word, 1);
             b.loop_(&[start], &[], |b, params| {
