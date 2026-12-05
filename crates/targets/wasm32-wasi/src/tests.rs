@@ -20,10 +20,10 @@ fn it_holds_what_a_program_holds() {
     assert!(TARGET.accepts(&wide(70_000)).is_ok());
     assert!(TARGET.accepts(&wide(4)).is_ok());
     assert!(TARGET.accepts(&narrow(32)).is_ok());
-    let refused = TARGET.accepts(&narrow(33)).unwrap_err();
+    let error = TARGET.accepts(&narrow(33)).unwrap_err();
     assert!(
-        refused.contains("holds 32 bits, and a value here needs 33"),
-        "{refused}"
+        error.contains("holds 32 bits, and a value here needs 33"),
+        "{error}"
     );
 }
 
