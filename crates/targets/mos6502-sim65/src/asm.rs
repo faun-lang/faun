@@ -254,7 +254,20 @@ pub(crate) struct MachineState {
     flags: Flags,
     /// What `Y` holds, where whoever loaded it said: something of theirs
     /// to name it by, and how far past it `Y` has stepped since.
-    y: Option<(u32, u8)>,
+    y: Option<YIndex>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct YIndex {
+    named: u32,
+    past: u8,
+}
+
+/// Which way a branch went.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Edge {
+    Taken,
+    NotTaken,
 }
 
 impl MachineState {
@@ -294,7 +307,8 @@ impl MachineState {
         }
     }
 
-    const fn after_branch(mut self, cc: Cc, taken: bool) -> Self {
+    const fn after_branch(mut self, cc: Cc, edge: Edge) -> Self {
+        let taken = matches!(edge, Edge::Taken);
         match cc {
             Cc::Equal => self.flags.zero = Some(taken),
             Cc::NotEqual => self.flags.zero = Some(!taken),
@@ -829,9 +843,12 @@ impl Assembler {
             },
             M::Iny | M::Dey => MachineState {
                 flags: before.flags.with_nz(None),
-                y: before.y.map(|(named, past)| {
+                y: before.y.map(|YIndex { named, past }| {
                     let step = if mnemonic == M::Iny { 1 } else { u8::MAX };
-                    (named, past.wrapping_add(step))
+                    YIndex {
+                        named,
+                        past: past.wrapping_add(step),
+                    }
                 }),
                 ..before
             },
@@ -1373,12 +1390,12 @@ impl Assembler {
     pub(crate) fn y_past(&self, named: u32) -> Option<u8> {
         self.state
             .y
-            .and_then(|(name, past)| (name == named).then_some(past))
+            .and_then(|held| (held.named == named).then_some(held.past))
     }
 
     /// Say that `Y` now holds what `named` names and `past` more.
     pub(crate) const fn record_y(&mut self, named: u32, past: u8) {
-        self.state.y = Some((named, past));
+        self.state.y = Some(YIndex { named, past });
     }
 
     /// `y = [at]`: an index kept in a byte, for reaching through a pointer
@@ -1575,8 +1592,8 @@ impl Assembler {
                 self.code.push(Inst::Branch { cc, to: label });
             }
             None => {
-                self.record_edge(label, self.state.after_branch(cc, true));
-                self.state = self.state.after_branch(cc, false);
+                self.record_edge(label, self.state.after_branch(cc, Edge::Taken));
+                self.state = self.state.after_branch(cc, Edge::NotTaken);
                 self.stored = [0; 4];
                 self.code.push(Inst::Branch { cc, to: label });
             }

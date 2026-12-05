@@ -188,10 +188,27 @@ struct Reach {
 
 /// What a move across a region's edge still has to read: a value where it
 /// lives, or the one saved in `T1` to break a ring.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Moved {
     Value(ValueId),
     Saved,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Move {
+    from: Moved,
+    destination: ValueId,
+}
+
+/// Note `value` read from the frame slot `slot`.
+fn note_read(read: &mut Vec<SlotReads>, slot: u16, value: ValueId) {
+    match read.iter_mut().find(|known| known.slot == slot) {
+        Some(known) => known.values.push(value),
+        None => read.push(SlotReads {
+            slot,
+            values: vec![value],
+        }),
+    }
 }
 
 /// Where a function keeps what it holds.
@@ -204,33 +221,56 @@ struct Plan {
 /// Each value sharing a place beside the one whose place it is, and which
 /// values share at all. A value may live with one that lives with another:
 /// each lives where the last of them does, which is the one given a place.
-fn rooted(
-    shared: &[(ValueId, ValueId)],
-) -> (
-    Vec<(ValueId, ValueId)>,
-    rustc_hash::FxHashMap<ValueId, ValueId>,
-) {
-    let with: rustc_hash::FxHashMap<ValueId, ValueId> = shared.iter().copied().collect();
+fn rooted(shared: &[Sharing]) -> Rooted {
+    let with: rustc_hash::FxHashMap<ValueId, ValueId> = shared
+        .iter()
+        .map(|sharing| (sharing.value, sharing.with))
+        .collect();
     let rooted = shared
         .iter()
-        .map(|&(value, mut param)| {
+        .map(|&Sharing { value, with: first }| {
+            let mut param = first;
             while let Some(&next) = with.get(&param) {
                 param = next;
             }
-            (value, param)
+            Sharing { value, with: param }
         })
         .collect();
-    (rooted, with)
+    Rooted {
+        shared: rooted,
+        with,
+    }
+}
+
+/// A value living in the place of `with`.
+#[derive(Clone, Copy, Debug)]
+struct Sharing {
+    value: ValueId,
+    with: ValueId,
+}
+
+/// Each value beside the one whose place it is, and which values share at all.
+#[derive(Debug)]
+struct Rooted {
+    shared: Vec<Sharing>,
+    with: rustc_hash::FxHashMap<ValueId, ValueId>,
+}
+
+/// Where something is first and last wanted, in emission order.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    first: usize,
+    last: usize,
 }
 
 /// The first of `places`, or a new one while fewer than `most` are taken,
 /// that holds nothing wanted while `span` is, now holding that too.
-fn free(places: &mut Vec<Vec<(usize, usize)>>, span: (usize, usize), most: usize) -> Option<usize> {
-    let disjoint = |&(first, last): &(usize, usize)| last < span.0 || span.1 < first;
+fn free(places: &mut Vec<Vec<Span>>, span: Span, most: usize) -> Option<usize> {
+    let disjoint = |held: &Span| held.last < span.first || span.last < held.first;
     // Something never touched is wanted nowhere, and shares with nothing.
     let at = places
         .iter()
-        .position(|spans| span.0 <= span.1 && spans.iter().all(disjoint))
+        .position(|spans| span.first <= span.last && spans.iter().all(disjoint))
         .or_else(|| {
             (places.len() < most).then(|| {
                 places.push(Vec::new());
@@ -249,7 +289,13 @@ struct Spans {
     last: Vec<usize>,
     calls: Vec<usize>,
     /// Each loop's body, and where it begins and ends.
-    loops: Vec<(RegionId, usize, usize)>,
+    loops: Vec<LoopSpan>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LoopSpan {
+    body: RegionId,
+    span: Span,
 }
 
 impl Spans {
@@ -277,6 +323,33 @@ impl Spans {
                 self.last[value] = last.max(to);
             }
         }
+    }
+
+    /// The loop of `body`, from `from` to `to`, with what it reads widened.
+    fn add_loop(&mut self, body: RegionId, from: usize, to: usize) {
+        self.widen(from, to);
+        self.loops.push(LoopSpan {
+            body,
+            span: Span {
+                first: from,
+                last: to,
+            },
+        });
+    }
+
+    /// Where a value is first and last touched.
+    fn span(&self, value: ValueId) -> Span {
+        Span {
+            first: self.first[value.index()],
+            last: self.last[value.index()],
+        }
+    }
+
+    /// Whether a call happens inside `span`, the start of a loop's.
+    fn calls_within(&self, span: Span) -> bool {
+        self.calls
+            .iter()
+            .any(|&call| span.first < call && call <= span.last)
     }
 }
 
@@ -309,7 +382,131 @@ struct LoopTest {
 
 /// Where a branch answering by jumping goes: for nought, and for anything
 /// else.
-type BranchTargets = (super::asm::Label, super::asm::Label);
+#[derive(Clone, Copy, Debug)]
+struct BranchTargets {
+    zero: super::asm::Label,
+    nonzero: super::asm::Label,
+}
+
+impl BranchTargets {
+    /// The same two, the other way up.
+    const fn flipped(self) -> Self {
+        Self {
+            zero: self.nonzero,
+            nonzero: self.zero,
+        }
+    }
+}
+
+/// The answer of a branch, as where it jumped.
+#[derive(Clone, Copy, Debug)]
+struct Jumped {
+    value: ValueId,
+    targets: BranchTargets,
+}
+
+/// Where a branch answers by jumping, and what the branch reading the answer asks.
+#[derive(Clone, Copy, Debug)]
+struct PlannedJumps {
+    into: BranchTargets,
+    next: Option<Jumped>,
+}
+
+#[derive(Clone, Debug)]
+struct OpenIf {
+    results: Vec<ValueId>,
+    end: Option<super::asm::Label>,
+    into: Option<BranchTargets>,
+}
+
+#[derive(Clone, Debug)]
+struct OpenLoop {
+    params: Vec<ValueId>,
+    head: super::asm::Label,
+    results: Vec<ValueId>,
+    end: super::asm::Label,
+}
+
+/// An arm of a branch on what the branch before it answered by jumping.
+#[derive(Clone, Copy, Debug)]
+struct Arm {
+    start: super::asm::Label,
+    region: RegionId,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Comparison {
+    relation: Relation,
+    left: ValueId,
+    right: ValueId,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingComparison {
+    condition: ValueId,
+    comparison: Comparison,
+}
+
+/// When a comparison branches.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum When {
+    Holds,
+    Fails,
+}
+
+/// `value` is never more than `most`.
+#[derive(Clone, Copy, Debug)]
+struct Bound {
+    value: ValueId,
+    most: u64,
+}
+
+#[derive(Clone, Debug)]
+struct KeptSlot {
+    body: RegionId,
+    slot: u16,
+    pair: u8,
+    values: Vec<ValueId>,
+}
+
+#[derive(Debug)]
+struct SlotReads {
+    slot: u16,
+    values: Vec<ValueId>,
+}
+
+/// The pointer and index reaching a byte of the frame.
+#[derive(Clone, Copy, Debug)]
+struct SlotAddress {
+    base: u8,
+    index: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ArgumentBlock {
+    label: super::asm::Label,
+    words: [u16; 2],
+}
+
+#[derive(Clone, Debug)]
+struct Sunk {
+    before: usize,
+    unit: Vec<usize>,
+    param: ValueId,
+}
+
+#[derive(Debug)]
+struct RegionOrder {
+    region: RegionId,
+    order: Vec<usize>,
+}
+
+/// Whether the reset routine sets the hardware stack pointer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StackPointer {
+    Set,
+    Unset,
+}
 
 /// Where an instruction can read a value without copying it anywhere first.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -425,18 +622,17 @@ fn continues(program: &Program, region: RegionId) -> usize {
 /// The chain of regions from a loop body down to its `continue`, each with
 /// the index of the instruction descended into. The innermost index is past
 /// the last instruction, since the `continue` is that region's terminator.
-fn path_to_continue(
-    program: &Program,
-    region: RegionId,
-    path: &mut Vec<(RegionId, usize)>,
-) -> bool {
+fn path_to_continue(program: &Program, region: RegionId, path: &mut Vec<Step>) -> bool {
     let ops = program.ops(region);
     if program
         .region(region)
         .terminator
         .is_some_and(|t| t.exit == Exit::Continue)
     {
-        path.push((region, ops.len()));
+        path.push(Step {
+            region,
+            descended: ops.len(),
+        });
         return true;
     }
     for (index, op) in ops.iter().enumerate() {
@@ -449,7 +645,10 @@ fn path_to_continue(
             continue;
         };
         for child in [then_region, else_region] {
-            path.push((region, index));
+            path.push(Step {
+                region,
+                descended: index,
+            });
             if path_to_continue(program, child, path) {
                 return true;
             }
@@ -459,22 +658,29 @@ fn path_to_continue(
     false
 }
 
+/// A region on the way down to a `continue`, and the instruction descended into.
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    region: RegionId,
+    descended: usize,
+}
+
 /// Whether the loop goes round along `path` only where `value` was found
 /// less than a limit `small` accepts: one of the branches the path takes
 /// is the one a comparison of the two sends it down when it holds.
 fn tested_below(
     program: &Program,
-    path: &[(RegionId, usize)],
+    path: &[Step],
     value: ValueId,
     small: impl Fn(ValueId) -> bool,
 ) -> bool {
     path.windows(2).any(|step| {
-        let ((region, index), (taken, _)) = (step[0], step[1]);
+        let (Step { region, descended }, taken) = (step[0], step[1].region);
         let Op::If {
             condition,
             then_region,
             ..
-        } = program.ops(region)[index]
+        } = program.ops(region)[descended]
         else {
             return false;
         };
@@ -791,14 +997,14 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
     // that calls nothing needs no stack to call with. The first round asks
     // the assembling, and dropping the two steps that set it can only take
     // a call away, never add one, so the question is asked once.
-    let mut stack = true;
+    let mut stack = StackPointer::Set;
     // Where each function keeps what it holds is a question about the
     // program alone, asked once for every round and for the frames after.
     let planned = plan_program(program, machine)?;
     for _ in 0..ROUNDS {
         let code = assemble(&planned, heap, stack)?;
-        if stack && !code.pushes {
-            stack = false;
+        if stack == StackPointer::Set && !code.pushes {
+            stack = StackPointer::Unset;
             continue;
         }
         // The heap starts past the image, on an even address, where every
@@ -927,12 +1133,12 @@ fn plan_program(program: &Program, machine: Machine) -> Result<Lowering<'_>, Str
 }
 
 /// The program written out with its heap starting at `heap`.
-fn assemble(planned: &Lowering, heap: u16, stack: bool) -> Result<Code, String> {
+fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Code, String> {
     let mut state = planned.clone();
     let (program, machine) = (state.program, state.machine);
     state.watch_the_stack(heap);
     state.reset(heap, stack);
-    state.functions(stack && !program.comes_back(program.entry()));
+    state.functions(stack == StackPointer::Set && !program.comes_back(program.entry()));
     state.emit_pool();
     state.emit_overflow_message();
 
@@ -969,41 +1175,32 @@ struct Lowering<'a> {
     needs: Vec<u16>,
     /// Argument blocks the target lays down itself, one per distinct pair of
     /// constant arguments, emitted after the code.
-    pool: Vec<(super::asm::Label, [u16; 2])>,
+    pool: Vec<ArgumentBlock>,
     /// Intermediates answered directly by their sole consumer, by value index.
     fused: rustc_hash::FxHashSet<usize>,
     /// A byte sum consumed only by a one-place downward shift. The sum's
     /// ninth bit can remain in carry until the shift reads it.
     halved_sums: Vec<Option<(ValueId, ValueId)>>,
     /// A comparison waiting for the `if` that reads its flags.
-    pending: Option<(ValueId, Relation, ValueId, ValueId)>,
+    pending: Option<PendingComparison>,
     starts: Vec<super::asm::Label>,
-    loops: Vec<(
-        Vec<ValueId>,
-        super::asm::Label,
-        Vec<ValueId>,
-        super::asm::Label,
-    )>,
+    loops: Vec<OpenLoop>,
     /// An absent label means the arm falls into its continuation.
     /// Each branch being written: what it answers into, where an arm
     /// goes once it has, and, for one answering by jumping, where to for
     /// nought and where to for anything else: see [`Self::plan_jumps`].
-    ifs: Vec<(
-        Vec<ValueId>,
-        Option<super::asm::Label>,
-        Option<BranchTargets>,
-    )>,
+    ifs: Vec<OpenIf>,
     /// Where the branch about to be written is to answer by jumping, and
     /// what the branch after it asks and where its arms then begin, where
     /// it is that branch that reads the answer.
-    planned_jumps: Option<(Option<(ValueId, BranchTargets)>, BranchTargets)>,
+    planned_jumps: Option<PlannedJumps>,
     /// The answer of the branch last written, as where it jumped.
-    threaded: Option<(ValueId, BranchTargets)>,
+    threaded: Option<Jumped>,
     /// The value an arm's last branch answered by jumping, which the
     /// arm's own answer is.
     jumped_result: Option<ValueId>,
     /// Path-local upper bounds established by enclosing comparisons.
-    bounds: Vec<(ValueId, u64)>,
+    bounds: Vec<Bound>,
     /// For each function in a call cycle, how much of the hardware stack it
     /// checks is left on the way in.
     reserves: Vec<Option<u16>>,
@@ -1056,11 +1253,11 @@ struct Lowering<'a> {
     framed: Vec<bool>,
     /// The spans of what each zero-page pair holds, in the function being
     /// planned: what [`Self::assign_places`] leaves for [`Self::lend`].
-    home_spans: Vec<Vec<(usize, usize)>>,
+    home_spans: Vec<Vec<Span>>,
     /// For a loop's body, the frame slots kept in a zero-page pair while
     /// the loop runs, each with the pair and the values read from it
     /// there: see [`Self::lend`].
-    kept_slots: Vec<(RegionId, u16, u8, Vec<ValueId>)>,
+    kept_slots: Vec<KeptSlot>,
 }
 
 /// The routine saying the stack overflowed, and what it hands the
@@ -1121,12 +1318,12 @@ impl Lowering<'_> {
     /// The hardware stack where one is needed, the two software stacks, the
     /// heap past the end of the image, then the entry; its result is the
     /// program's status.
-    fn reset(&mut self, heap: u16, stack: bool) {
+    fn reset(&mut self, heap: u16, stack: StackPointer) {
         // Where the simulator leaves the stack pointer is not something a
         // program may read, and there is no way to set it but through `X`.
         // One that never calls anything never pushes, and then what it says
         // about a stack nothing uses is nothing.
-        if stack {
+        if stack == StackPointer::Set {
             self.asm.ldx_imm(0xFF);
             self.asm.txs();
         }
@@ -1144,7 +1341,7 @@ impl Lowering<'_> {
             self.set_pair(HEAP, heap);
         }
         if self.machine.has_streams() {
-            self.fetch_arguments(heap, self.measured);
+            self.fetch_arguments(heap);
         }
 
         // An entry that leaves through the exit hook itself never comes back
@@ -1161,7 +1358,7 @@ impl Lowering<'_> {
     }
 
     /// The count and the arguments, where the entry reads them.
-    fn fetch_arguments(&mut self, heap: u16, grows: bool) {
+    fn fetch_arguments(&mut self, heap: u16) {
         // The hook is handed where to write the arguments themselves, in `A`
         // and `X`, and reads where the argument stack is from the pair the
         // image header named. Nothing has asked for memory yet, so it is
@@ -1186,7 +1383,7 @@ impl Lowering<'_> {
             if self.counts_wide() {
                 self.asm.stx_zp(ARGC + 1);
             }
-            if grows {
+            if self.measured {
                 self.start_heap_past_arguments(heap);
             }
             // The simulator wrote the arguments on its C stack, and where
@@ -1494,9 +1691,12 @@ impl Lowering<'_> {
     }
 
     /// The pointer and index reaching the frame's byte `offset`.
-    const fn slot(offset: u16) -> (u8, u8) {
+    const fn slot(offset: u16) -> SlotAddress {
         let [low, high] = offset.to_le_bytes();
-        (Self::page(high), low)
+        SlotAddress {
+            base: Self::page(high),
+            index: low,
+        }
     }
 
     /// Note which of a function's values nothing reads, and which one
@@ -1538,8 +1738,8 @@ impl Lowering<'_> {
         // A fused comparison answers in the flags and a shared value lives
         // in the parameter's place, so neither needs one of its own. The
         // weight a shared value carried belongs to the parameter it joins.
-        let (shared, with) = rooted(&shared);
-        for &(value, param) in &shared {
+        let Rooted { shared, with } = rooted(&shared);
+        for &Sharing { value, with: param } in &shared {
             weight[param.index()] += weight[value.index()];
         }
         values.retain(|value| !self.fused.contains(&value.index()) && !with.contains_key(value));
@@ -1548,7 +1748,7 @@ impl Lowering<'_> {
         // A shared value lives where its partner does, so the place has to
         // outlast both: one a call outlives makes the pair one too.
         let mut spans = self.spans(body);
-        for &(value, param) in &shared {
+        for &Sharing { value, with: param } in &shared {
             let (first, last) = (spans.first[value.index()], spans.last[value.index()]);
             if first <= last {
                 spans.touch(param, first);
@@ -1558,7 +1758,7 @@ impl Lowering<'_> {
         let reserved = self.reserve_bases(&spans);
         values.retain(|value| !self.unbuilt[value.index()]);
         let mut plan = self.assign_places(&values, &spans, reserved)?;
-        for (value, param) in shared {
+        for Sharing { value, with: param } in shared {
             self.source[value.index()] = self.source[param.index()];
             self.framed[value.index()] = self.framed[param.index()];
         }
@@ -1580,26 +1780,28 @@ impl Lowering<'_> {
     fn lend(&mut self, spans: &Spans, plan: &mut Plan) {
         let mut loops = spans.loops.clone();
         // Outer loops first, so an inner one finds what is already kept.
-        loops.sort_by_key(|&(_, from, to)| core::cmp::Reverse(to - from));
+        loops.sort_by_key(|&LoopSpan { span, .. }| core::cmp::Reverse(span.last - span.first));
         let mut homes = std::mem::take(&mut self.home_spans);
-        let mut outer: Vec<(usize, usize, u16)> = Vec::new();
-        for (body, from, to) in loops {
-            if spans.calls.iter().any(|&call| from < call && call <= to) {
+        let mut outer: Vec<(Span, u16)> = Vec::new();
+        for LoopSpan { body, span } in loops {
+            if spans.calls_within(span) {
                 continue;
             }
-            let mut read: Vec<(u16, Vec<ValueId>)> = Vec::new();
+            let mut read: Vec<SlotReads> = Vec::new();
             let mut written: Vec<u16> = Vec::new();
             self.frame_reads(body, &mut read, &mut written);
-            read.retain(|(slot, _)| {
-                !written.contains(slot)
-                    && !outer
-                        .iter()
-                        .any(|&(first, last, kept)| kept == *slot && first <= from && to <= last)
+            read.retain(|reads| {
+                !written.contains(&reads.slot)
+                    && !outer.iter().any(|&(kept_over, kept)| {
+                        kept == reads.slot
+                            && kept_over.first <= span.first
+                            && span.last <= kept_over.last
+                    })
             });
             // Those read most first: the pairs may run out.
-            read.sort_by_key(|(slot, values)| (core::cmp::Reverse(values.len()), *slot));
-            for (slot, mut values) in read {
-                let Some(at) = free(&mut homes, (from, to), usize::from(HOME_COUNT)) else {
+            read.sort_by_key(|reads| (core::cmp::Reverse(reads.values.len()), reads.slot));
+            for SlotReads { slot, mut values } in read {
+                let Some(at) = free(&mut homes, span, usize::from(HOME_COUNT)) else {
                     break;
                 };
                 let pair = HOMES + 2 * u8::try_from(at).expect("fewer pairs than a byte counts");
@@ -1608,8 +1810,13 @@ impl Lowering<'_> {
                 }
                 values.sort_unstable_by_key(|value| value.index());
                 values.dedup();
-                outer.push((from, to, slot));
-                self.kept_slots.push((body, slot, pair, values));
+                outer.push((span, slot));
+                self.kept_slots.push(KeptSlot {
+                    body,
+                    slot,
+                    pair,
+                    values,
+                });
             }
         }
     }
@@ -1664,15 +1871,15 @@ impl Lowering<'_> {
     /// and it is wanted for the whole of the loop, where a value worked
     /// out and read inside it is wanted for a few instructions. Half the
     /// pairs at most go this way.
-    fn reserve_bases(&mut self, spans: &Spans) -> Vec<Vec<(usize, usize)>> {
-        let mut homes: Vec<Vec<(usize, usize)>> = Vec::new();
-        for &(body, from, to) in &spans.loops {
-            if spans.calls.iter().any(|&call| from < call && call <= to) {
+    fn reserve_bases(&mut self, spans: &Spans) -> Vec<Vec<Span>> {
+        let mut homes: Vec<Vec<Span>> = Vec::new();
+        for &LoopSpan { body, span } in &spans.loops {
+            if spans.calls_within(span) {
                 continue;
             }
             let mut through = Vec::new();
             for reach in self.reach(body) {
-                let Some(at) = free(&mut homes, (from, to), usize::from(HOME_COUNT) / 2) else {
+                let Some(at) = free(&mut homes, span, usize::from(HOME_COUNT) / 2) else {
                     break;
                 };
                 let pair = pair_at(at);
@@ -1890,19 +2097,11 @@ impl Lowering<'_> {
     /// The frame slots `region` reads, however deep, with each value read
     /// from one as often as it is read, and the slots anything in it is
     /// written to.
-    fn frame_reads(
-        &self,
-        region: RegionId,
-        read: &mut Vec<(u16, Vec<ValueId>)>,
-        written: &mut Vec<u16>,
-    ) {
+    fn frame_reads(&self, region: RegionId, read: &mut Vec<SlotReads>, written: &mut Vec<u16>) {
         let program = self.program;
         let mut reading = |value: ValueId| {
             if let Some(slot) = self.framed_at(value) {
-                match read.iter_mut().find(|(known, _)| *known == slot) {
-                    Some((_, values)) => values.push(value),
-                    None => read.push((slot, vec![value])),
-                }
+                note_read(read, slot, value);
             }
         };
         // A conversion living where what it converts lives writes nothing,
@@ -1946,7 +2145,7 @@ impl Lowering<'_> {
         &mut self,
         values: &[ValueId],
         spans: &Spans,
-        reserved: Vec<Vec<(usize, usize)>>,
+        reserved: Vec<Vec<Span>>,
     ) -> Result<Plan, String> {
         let mut plan = Plan::default();
         // Each pair and slot, with the spans of what it holds: a value no
@@ -1954,9 +2153,9 @@ impl Lowering<'_> {
         // pairs are already held for a loop, and free outside it.
         let mut homes = reserved;
         plan.homes = (0..homes.len()).map(pair_at).collect();
-        let mut slots: Vec<Vec<(usize, usize)>> = Vec::new();
+        let mut slots: Vec<Vec<Span>> = Vec::new();
         for &value in values {
-            let span = (spans.first[value.index()], spans.last[value.index()]);
+            let span = spans.span(value);
             // A callee takes the pairs from the same place, so a value a
             // call outlives cannot hold one; the frame is out of a callee's
             // reach, and that is where such a value goes.
@@ -2120,8 +2319,7 @@ impl Lowering<'_> {
                     let from = *at;
                     let inner = program.values(program.region(body).params).to_vec();
                     self.span_region(body, &inner, at, spans);
-                    spans.widen(from, *at);
-                    spans.loops.push((body, from, *at));
+                    spans.add_loop(body, from, *at);
                 }
                 _ => {}
             }
@@ -2193,7 +2391,9 @@ impl Lowering<'_> {
         if continues(program, body) != 1 || !path_to_continue(program, body, &mut path) {
             return;
         }
-        let (innermost, _) = *path.last().expect("a path to the continue");
+        let Step {
+            region: innermost, ..
+        } = *path.last().expect("a path to the continue");
         let carried = program.outgoing(innermost).to_vec();
         let params = program.values(program.region(body).params).to_vec();
         for (slot, (&param, &next)) in params.iter().zip(&carried).enumerate() {
@@ -2563,9 +2763,10 @@ impl Lowering<'_> {
         &self,
         region: RegionId,
         descended: usize,
-        (value, param): (ValueId, ValueId),
+        value: ValueId,
+        param: ValueId,
         params: &[ValueId],
-    ) -> Option<(usize, Vec<usize>)> {
+    ) -> Option<Sunk> {
         let program = self.program;
         let ops = program.ops(region);
         let unit = self.find_computation(region, value)?;
@@ -2589,13 +2790,17 @@ impl Lowering<'_> {
             && !params.iter().any(|&other| {
                 other != param && unit.iter().any(|&at| self.reads_place(&ops[at], other))
             });
-        (before > last && (still_read || tested)).then_some((before, unit))
+        (before > last && (still_read || tested)).then_some(Sunk {
+            before,
+            unit,
+            param,
+        })
     }
 
     /// Each unit [`Self::sunk`] moves in `region`, the instruction it goes
     /// before, and the parameter its value becomes, in the order they are
     /// to be worked out where several go before one instruction.
-    fn sinking(&self, region: RegionId, params: &[ValueId]) -> Vec<(usize, Vec<usize>, ValueId)> {
+    fn sinking(&self, region: RegionId, params: &[ValueId]) -> Vec<Sunk> {
         let program = self.program;
         // Only a loop's own body: what is inside a branch of it is on the
         // way to the `continue` or it is not, and is deferred there.
@@ -2607,22 +2812,24 @@ impl Lowering<'_> {
         {
             return Vec::new();
         }
-        let (innermost, _) = *path.last().expect("a path to the continue");
-        let descended = path[0].1;
+        let Step {
+            region: innermost, ..
+        } = *path.last().expect("a path to the continue");
+        let descended = path[0].descended;
         let ops = program.ops(region);
         let mut tested = None;
-        let mut moved: Vec<(usize, Vec<usize>, ValueId)> = program
+        let mut moved: Vec<Sunk> = program
             .outgoing(innermost)
             .iter()
             .zip(params)
             .filter_map(|(&value, &param)| {
-                let (before, unit) = self.sink(region, descended, (value, param), params)?;
-                if matches!(ops[before], Op::Compare { .. })
-                    && op_reads(program, &ops[before], value)
+                let sunk = self.sink(region, descended, value, param, params)?;
+                if matches!(ops[sunk.before], Op::Compare { .. })
+                    && op_reads(program, &ops[sunk.before], value)
                 {
                     tested = Some(param);
                 }
-                Some((before, unit, param))
+                Some(sunk)
             })
             .collect();
         self.tested_last(ops, &mut moved, tested);
@@ -2632,14 +2839,14 @@ impl Lowering<'_> {
 
     /// One that overwrites a parameter goes after any other moved to the
     /// same place that still reads it.
-    fn overwriters_after(&self, ops: &[Op], moved: &mut Vec<(usize, Vec<usize>, ValueId)>) {
+    fn overwriters_after(&self, ops: &[Op], moved: &mut Vec<Sunk>) {
         for _ in 0..moved.len() {
             let clash = (0..moved.len()).find_map(|a| {
-                let (before, _, param) = moved[a];
+                let Sunk { before, param, .. } = moved[a];
                 let b = (a + 1..moved.len()).find(|&b| {
-                    moved[b].0 == before
+                    moved[b].before == before
                         && moved[b]
-                            .1
+                            .unit
                             .iter()
                             .any(|&at| self.reads_place(&ops[at], param))
                 })?;
@@ -2655,23 +2862,19 @@ impl Lowering<'_> {
     /// before the test that reads it, where no other there is to overwrite
     /// what it reads: a byte stepped where it lives leaves the flags
     /// saying whether it came to nought, which is then the test.
-    fn tested_last(
-        &self,
-        ops: &[Op],
-        moved: &mut Vec<(usize, Vec<usize>, ValueId)>,
-        tested: Option<ValueId>,
-    ) {
-        let Some(at) = moved
-            .iter()
-            .position(|&(_, _, param)| Some(param) == tested)
-        else {
+    fn tested_last(&self, ops: &[Op], moved: &mut Vec<Sunk>, tested: Option<ValueId>) {
+        let Some(at) = moved.iter().position(|sunk| Some(sunk.param) == tested) else {
             return;
         };
-        let (before, ref unit, _) = moved[at];
-        let free = moved.iter().all(|&(other, _, param)| {
-            Some(param) == tested
-                || other != before
-                || !unit.iter().any(|&at| self.reads_place(&ops[at], param))
+        let Sunk {
+            before, ref unit, ..
+        } = moved[at];
+        let free = moved.iter().all(|other| {
+            Some(other.param) == tested
+                || other.before != before
+                || !unit
+                    .iter()
+                    .any(|&at| self.reads_place(&ops[at], other.param))
         });
         if free {
             let last = moved.remove(at);
@@ -2694,15 +2897,15 @@ impl Lowering<'_> {
         if moved.is_empty() {
             return order;
         }
-        let lifted: Vec<usize> = moved.iter().flat_map(|(_, unit, _)| unit.clone()).collect();
+        let lifted: Vec<usize> = moved.iter().flat_map(|sunk| sunk.unit.clone()).collect();
         let mut sunk = Vec::with_capacity(order.len());
         for index in order {
             if lifted.contains(&index) {
                 continue;
             }
-            for (before, unit, _) in &moved {
-                if *before == index {
-                    sunk.extend(unit);
+            for moving in &moved {
+                if moving.before == index {
+                    sunk.extend(&moving.unit);
                 }
             }
             sunk.push(index);
@@ -2716,9 +2919,9 @@ impl Lowering<'_> {
     /// low bytes before writing the low result, and so tolerates sharing a
     /// place with its own operands -- and nothing reads the parameter
     /// between that computation and the `continue`.
-    fn share(&self, region: RegionId) -> Vec<(ValueId, ValueId)> {
+    fn share(&self, region: RegionId) -> Vec<Sharing> {
         let program = self.program;
-        let mut out: Vec<(ValueId, ValueId)> = Vec::new();
+        let mut out: Vec<Sharing> = Vec::new();
         let mut loops = vec![region];
         while let Some(region) = loops.pop() {
             for (op, results) in program.walk(region) {
@@ -2767,12 +2970,7 @@ impl Lowering<'_> {
     /// until the branch is over, and what an arm works out is not read once
     /// it has left. Both arms may do it, being alternatives rather than a
     /// sequence.
-    fn share_if(
-        &self,
-        results: &[ValueId],
-        arms: [RegionId; 2],
-        out: &mut Vec<(ValueId, ValueId)>,
-    ) {
+    fn share_if(&self, results: &[ValueId], arms: [RegionId; 2], out: &mut Vec<Sharing>) {
         let program = self.program;
         for arm in arms {
             let carried = program.outgoing(arm);
@@ -2785,9 +2983,9 @@ impl Lowering<'_> {
                         self.source[value.index()],
                         Source::Const(_) | Source::Addr(_)
                     )
-                    || out
-                        .iter()
-                        .any(|(v, p)| *v == value || *v == result || *p == value)
+                    || out.iter().any(|sharing| {
+                        sharing.value == value || sharing.value == result || sharing.with == value
+                    })
                 {
                     continue;
                 }
@@ -2807,7 +3005,10 @@ impl Lowering<'_> {
                 {
                     continue;
                 }
-                out.push((value, result));
+                out.push(Sharing {
+                    value,
+                    with: result,
+                });
             }
         }
     }
@@ -2821,8 +3022,10 @@ impl Lowering<'_> {
     /// out, so its place holds it for as long as the conversion is wanted:
     /// only a loop's parameter is written again, and its next value takes
     /// its place early only once nothing reads a conversion of it either.
-    fn share_convert(&self, value: ValueId, result: ValueId, out: &mut Vec<(ValueId, ValueId)>) {
-        if self.alias[result.index()] != Some(value) || out.iter().any(|(v, _)| *v == result) {
+    fn share_convert(&self, value: ValueId, result: ValueId, out: &mut Vec<Sharing>) {
+        if self.alias[result.index()] != Some(value)
+            || out.iter().any(|sharing| sharing.value == result)
+        {
             return;
         }
         // A number known before the program runs has no place to share.
@@ -2832,10 +3035,13 @@ impl Lowering<'_> {
         ) {
             return;
         }
-        out.push((result, value));
+        out.push(Sharing {
+            value: result,
+            with: value,
+        });
     }
 
-    fn share_loop(&self, body: RegionId, out: &mut Vec<(ValueId, ValueId)>) {
+    fn share_loop(&self, body: RegionId, out: &mut Vec<Sharing>) {
         let program = self.program;
         let params = program.values(program.region(body).params).to_vec();
         if continues(program, body) != 1 {
@@ -2845,12 +3051,14 @@ impl Lowering<'_> {
         if !path_to_continue(program, body, &mut path) {
             return;
         }
-        let (innermost, _) = *path.last().expect("a path to the continue");
+        let Step {
+            region: innermost, ..
+        } = *path.last().expect("a path to the continue");
         let carried = program.outgoing(innermost).to_vec();
         // The order each region on the path is emitted in, worked out the
         // first time a parameter asks: it is the same for every one of
         // them, and a loop may carry many.
-        let mut orders: Vec<(RegionId, Vec<usize>)> = Vec::new();
+        let mut orders: Vec<RegionOrder> = Vec::new();
 
         for (slot, &value) in carried.iter().enumerate() {
             let Some(&param) = params.get(slot) else {
@@ -2862,7 +3070,7 @@ impl Lowering<'_> {
                     self.source[value.index()],
                     Source::Const(_) | Source::Addr(_)
                 )
-                || out.iter().any(|(v, _)| *v == value)
+                || out.iter().any(|sharing| sharing.value == value)
             {
                 continue;
             }
@@ -2875,9 +3083,8 @@ impl Lowering<'_> {
             {
                 continue;
             }
-            if let Some(unit) = self.overwrites_safely(&path, &params, (value, param), &mut orders)
-            {
-                out.extend(unit.into_iter().map(|value| (value, param)));
+            if let Some(unit) = self.overwrites_safely(&path, &params, value, param, &mut orders) {
+                out.extend(unit.into_iter().map(|value| Sharing { value, with: param }));
             }
         }
     }
@@ -2891,17 +3098,20 @@ impl Lowering<'_> {
     /// region asked of is emitted in.
     fn overwrites_safely(
         &self,
-        path: &[(RegionId, usize)],
+        path: &[Step],
         params: &[ValueId],
-        (value, param): (ValueId, ValueId),
-        orders: &mut Vec<(RegionId, Vec<usize>)>,
+        value: ValueId,
+        param: ValueId,
+        orders: &mut Vec<RegionOrder>,
     ) -> Option<Vec<ValueId>> {
         let program = self.program;
         // Where the value is computed, and how far down the path.
-        let level = path
-            .iter()
-            .position(|&(region, _)| program.walk(region).any(|(_, results)| results == [value]))?;
-        let (region, descended) = path[level];
+        let level = path.iter().position(|step| {
+            program
+                .walk(step.region)
+                .any(|(_, results)| results == [value])
+        })?;
+        let Step { region, descended } = path[level];
         let ops = program.ops(region);
         // Back through the conversions to the arithmetic.
         let unit = self.find_computation(region, value)?;
@@ -2915,22 +3125,23 @@ impl Lowering<'_> {
         // Nothing between the computation and the `continue` may read the
         // parameter: the rest of this region in the order it is emitted, and
         // every deeper level in full.
-        let known = orders
-            .iter()
-            .position(|&(known_region, _)| known_region == region);
+        let known = orders.iter().position(|known| known.region == region);
         let known = known.unwrap_or_else(|| {
-            orders.push((region, self.order(region, params)));
+            orders.push(RegionOrder {
+                region,
+                order: self.order(region, params),
+            });
             orders.len() - 1
         });
-        let order = &orders[known].1;
+        let order = &orders[known].order;
         let position = order.iter().position(|&at| at == index).expect("emitted");
         let upto = (descended + 1).min(ops.len());
         let after = order[position + 1..]
             .iter()
             .any(|&at| at < upto && self.reads_place(&ops[at], param));
-        let deeper = path[level + 1..].iter().any(|&(region, _)| {
+        let deeper = path[level + 1..].iter().any(|step| {
             program
-                .ops(region)
+                .ops(step.region)
                 .iter()
                 .any(|op| self.reads_place(op, param))
         });
@@ -3045,7 +3256,7 @@ impl Lowering<'_> {
             Source::Slot(offset) => {
                 // A slot is two bytes at an even offset, so both lie on the
                 // same side of 256.
-                let (base, index) = Self::slot(offset);
+                let SlotAddress { base, index } = Self::slot(offset);
                 self.asm.ldy_imm(index);
                 self.asm.lda_ind_y(base);
                 self.asm.sta_zp(pair);
@@ -3103,7 +3314,7 @@ impl Lowering<'_> {
             .and_then(|facts| facts.high);
         self.bounds
             .iter()
-            .filter_map(|&(bounded, high)| (bounded == value).then_some(high))
+            .filter_map(|bound| (bound.value == value).then_some(bound.most))
             .fold(declared, |known, high| {
                 Some(known.map_or(high, |known| known.min(high)))
             })
@@ -3117,7 +3328,7 @@ impl Lowering<'_> {
     }
 
     /// Emit a region under one bound established by the branch entering it.
-    fn region_below(&mut self, region: RegionId, bound: Option<(ValueId, u64)>) {
+    fn region_below(&mut self, region: RegionId, bound: Option<Bound>) {
         let depth = self.bounds.len();
         self.bounds.extend(bound);
         self.region(region);
@@ -3198,7 +3409,7 @@ impl Lowering<'_> {
                 }
             }
             Source::Slot(offset) => {
-                let (base, index) = Self::slot(offset);
+                let SlotAddress { base, index } = Self::slot(offset);
                 self.asm.ldy_imm(index);
                 self.load(from.byte(0));
                 self.asm.sta_ind_y(base);
@@ -3215,7 +3426,7 @@ impl Lowering<'_> {
     /// Move bytes through sim65's `write(fd, buffer, count)` or
     /// `read(fd, buffer, count)` hook: the first two through `CSP`, the count
     /// in A and X, and what it answers left in A and X.
-    fn move_bytes(&mut self, (fd, buffer, count): (Operand, ValueId, ValueId), hook: u16) {
+    fn move_bytes(&mut self, fd: Operand, buffer: ValueId, count: ValueId, hook: u16) {
         let at = self.operand(buffer, T1);
         let count = self.operand(count, T0);
         if let (Some(at), Operand::Imm(fd)) = (self.constant(buffer), fd) {
@@ -3240,7 +3451,7 @@ impl Lowering<'_> {
     /// top: an error, the only one it says.
     fn stream(&mut self, args: &[ValueId], hook: u16, result: ValueId) {
         let fd = self.operand(args[0], PTR);
-        self.move_bytes((fd, args[1], args[2]), hook);
+        self.move_bytes(fd, args[1], args[2], hook);
         self.store_hook_result(result);
     }
 
@@ -3329,17 +3540,17 @@ impl Lowering<'_> {
 
     /// The label of a block holding `words`, added to the pool if it is new.
     fn intern(&mut self, words: [u16; 2]) -> super::asm::Label {
-        if let Some((label, _)) = self.pool.iter().find(|(_, block)| *block == words) {
-            return *label;
+        if let Some(block) = self.pool.iter().find(|block| block.words == words) {
+            return block.label;
         }
         let label = self.asm.label();
-        self.pool.push((label, words));
+        self.pool.push(ArgumentBlock { label, words });
         label
     }
 
     /// The pool, after the code it belongs to.
     fn emit_pool(&mut self) {
-        for (label, words) in std::mem::take(&mut self.pool) {
+        for ArgumentBlock { label, words } in std::mem::take(&mut self.pool) {
             self.asm.bind(label);
             for word in words {
                 self.asm.word(word);
@@ -3355,7 +3566,7 @@ impl Lowering<'_> {
         let params = self
             .loops
             .last()
-            .map(|frame| frame.0.clone())
+            .map(|frame| frame.params.clone())
             .unwrap_or_default();
         let order = self.order(region, &params);
         self.run(region, &steps, &order);
@@ -3370,7 +3581,7 @@ impl Lowering<'_> {
         for (at, &index) in order.iter().enumerate() {
             let (op, results) = steps[index];
             let after = order[at + 1..].iter().map(|&later| steps[later]);
-            let jumped = self.plan_jumps(region, (op, results), after);
+            let jumped = self.plan_jumps(region, op, results, after);
             self.instruction(op, results);
             self.jumped_result = jumped.or(self.jumped_result);
             self.release_last_reads(region, op, results);
@@ -3390,7 +3601,8 @@ impl Lowering<'_> {
     fn plan_jumps<'o>(
         &mut self,
         region: RegionId,
-        (op, results): (&Op, &[ValueId]),
+        op: &Op,
+        results: &[ValueId],
         after: impl Iterator<Item = (&'o Op, &'o [ValueId])>,
     ) -> Option<ValueId> {
         let (Op::If { .. }, &[result]) = (op, results) else {
@@ -3407,8 +3619,8 @@ impl Lowering<'_> {
             after.filter(|(op, _)| !matches!(op, Op::Constant { .. } | Op::AddressOf(_)));
         match after.next() {
             Some((&Op::If { condition, .. }, _)) if condition == result => {
-                let targets = (self.asm.label(), self.asm.label());
-                self.planned_jumps = Some((Some((result, targets)), targets));
+                let targets = self.branch_targets();
+                self.plan_read_by(result, targets, targets);
                 None
             }
             // Asked whether it is nought, which is the same question the
@@ -3426,8 +3638,8 @@ impl Lowering<'_> {
                 let read_next = matches!(after.next(),
                     Some((&Op::If { condition, .. }, _)) if condition == tested);
                 if read_next && self.fused.contains(&tested.index()) {
-                    let targets = (self.asm.label(), self.asm.label());
-                    self.planned_jumps = Some((Some((tested, (targets.1, targets.0))), targets));
+                    let targets = self.branch_targets();
+                    self.plan_read_by(tested, targets, targets.flipped());
                 }
                 None
             }
@@ -3444,13 +3656,40 @@ impl Lowering<'_> {
         let yields = program.region(region).terminator.is_some_and(|exit| {
             exit.exit == Exit::Yield && program.values(exit.values) == [result]
         });
-        let &(_, _, Some(targets)) = self.ifs.last()? else {
+        let OpenIf {
+            into: Some(targets),
+            ..
+        } = *self.ifs.last()?
+        else {
             return None;
         };
         yields.then(|| {
-            self.planned_jumps = Some((None, targets));
+            self.planned_jumps = Some(PlannedJumps {
+                into: targets,
+                next: None,
+            });
             result
         })
+    }
+
+    /// Have the branch about to be written answer by jumping to `into`, and
+    /// the branch after it, asking `value`, begin its arms at `arms`.
+    const fn plan_read_by(&mut self, value: ValueId, into: BranchTargets, arms: BranchTargets) {
+        self.planned_jumps = Some(PlannedJumps {
+            into,
+            next: Some(Jumped {
+                value,
+                targets: arms,
+            }),
+        });
+    }
+
+    /// Two new labels, for nought and for anything else.
+    fn branch_targets(&mut self) -> BranchTargets {
+        BranchTargets {
+            zero: self.asm.label(),
+            nonzero: self.asm.label(),
+        }
     }
 
     /// Tell the assembler which places the instruction just written was
@@ -3527,7 +3766,7 @@ impl Lowering<'_> {
         // is what makes a coalesced loop parameter free -- unless it is one
         // byte and where it is going is two: it was written as one, and the
         // byte above it still has to be made nought.
-        let mut pending: Vec<(Moved, ValueId)> = sources
+        let mut pending: Vec<Move> = sources
             .iter()
             .zip(destinations)
             .filter(|&(&source, &destination)| {
@@ -3535,25 +3774,28 @@ impl Lowering<'_> {
                     && (!self.same_place(source, destination)
                         || (self.is_wide(destination) && !self.is_wide(source)))
             })
-            .map(|(&source, &destination)| (Moved::Value(source), destination))
+            .map(|(&source, &destination)| Move {
+                from: Moved::Value(source),
+                destination,
+            })
             .collect();
         while !pending.is_empty() {
             let free = (0..pending.len()).find(|&at| {
-                let destination = pending[at].1;
-                !pending.iter().enumerate().any(|(other, &(from, _))| {
+                let destination = pending[at].destination;
+                !pending.iter().enumerate().any(|(other, &Move { from, .. })| {
                     other != at
                         && matches!(from, Moved::Value(source) if self.same_place(destination, source))
                 })
             });
             let Some(at) = free else {
-                let Moved::Value(source) = pending[0].0 else {
+                let Moved::Value(source) = pending[0].from else {
                     unreachable!("a ring is unwound before the next is found")
                 };
                 self.read(T1, source);
-                pending[0].0 = Moved::Saved;
+                pending[0].from = Moved::Saved;
                 continue;
             };
-            let (from, destination) = pending.remove(at);
+            let Move { from, destination } = pending.remove(at);
             match from {
                 Moved::Value(source) => {
                     let from = self.operand(source, T0);
@@ -3576,12 +3818,13 @@ impl Lowering<'_> {
     /// Branch to `target` when a comparison comes out as `expected`, and fall
     /// through when it does not: by its low bytes alone where those settle
     /// it, see [`low_settles`].
-    fn decide(
-        &mut self,
-        (relation, left, right): (Relation, ValueId, ValueId),
-        expected: bool,
-        target: super::asm::Label,
-    ) {
+    fn decide(&mut self, comparison: Comparison, expected: When, target: super::asm::Label) {
+        let Comparison {
+            relation,
+            left,
+            right,
+        } = comparison;
+        let expected = expected == When::Holds;
         let settled = low_settles(self.program, relation, left, right);
         // The operands may load, and the flags have to outlive that, so
         // both are in hand before the comparison itself.
@@ -3610,11 +3853,11 @@ impl Lowering<'_> {
     fn branch_if_true(
         &mut self,
         condition: ValueId,
-        comparison: Option<(Relation, ValueId, ValueId)>,
+        comparison: Option<Comparison>,
         target: super::asm::Label,
     ) {
-        if let Some((relation, left, right)) = comparison {
-            self.decide((relation, left, right), true, target);
+        if let Some(comparison) = comparison {
+            self.decide(comparison, When::Holds, target);
             return;
         }
         self.read(T0, condition);
@@ -3627,11 +3870,11 @@ impl Lowering<'_> {
     fn branch_if_false(
         &mut self,
         condition: ValueId,
-        comparison: Option<(Relation, ValueId, ValueId)>,
+        comparison: Option<Comparison>,
         target: super::asm::Label,
     ) {
-        if let Some((relation, left, right)) = comparison {
-            self.decide((relation, left, right), false, target);
+        if let Some(comparison) = comparison {
+            self.decide(comparison, When::Fails, target);
             return;
         }
         self.read(T0, condition);
@@ -3641,17 +3884,29 @@ impl Lowering<'_> {
     }
 
     /// The upper bound established in the true arm of a comparison.
-    fn comparison_bound(
-        &self,
-        comparison: Option<(Relation, ValueId, ValueId)>,
-    ) -> Option<(ValueId, u64)> {
-        let (Relation::Less, left, right) = comparison? else {
+    fn comparison_bound(&self, comparison: Option<Comparison>) -> Option<Bound> {
+        let Comparison {
+            relation: Relation::Less,
+            left,
+            right,
+        } = comparison?
+        else {
             return None;
         };
         let Source::Const(limit) = self.source[right.index()] else {
             return None;
         };
-        limit.checked_sub(1).map(|high| (left, high))
+        limit.checked_sub(1).map(|high| Bound {
+            value: left,
+            most: high,
+        })
+    }
+
+    /// The comparison waiting for the branch on `condition`, where one is.
+    fn take_comparison(&mut self, condition: ValueId) -> Option<Comparison> {
+        self.pending
+            .take_if(|pending| pending.condition == condition)
+            .map(|pending| pending.comparison)
     }
 
     /// Whether this arm reaches its enclosing `if`'s continuation.
@@ -3670,9 +3925,13 @@ impl Lowering<'_> {
         results: &[ValueId],
     ) {
         let planned_jumps = self.planned_jumps.take();
-        let into = planned_jumps.map(|(_, targets)| targets);
+        let into = planned_jumps.map(|planned| planned.into);
         self.arms(condition, [then_region, else_region], results, into);
-        if let Some((Some(threaded), _)) = planned_jumps {
+        if let Some(PlannedJumps {
+            next: Some(threaded),
+            ..
+        }) = planned_jumps
+        {
             self.threaded = Some(threaded);
         }
     }
@@ -3686,10 +3945,7 @@ impl Lowering<'_> {
         results: &[ValueId],
         into: Option<BranchTargets>,
     ) {
-        let comparison = self
-            .pending
-            .take_if(|(value, ..)| *value == condition)
-            .map(|(_, relation, left, right)| (relation, left, right));
+        let comparison = self.take_comparison(condition);
         let bound = self.comparison_bound(comparison);
         // An arm answering by jumping never runs into what follows.
         let falls = |yields: bool| yields && into.is_none();
@@ -3697,7 +3953,9 @@ impl Lowering<'_> {
             falls(self.yields(then_region)),
             falls(self.yields(else_region)),
         );
-        if let Some((_, targets)) = self.threaded.take_if(|(value, _)| *value == condition) {
+        if let Some(Jumped { targets, .. }) =
+            self.threaded.take_if(|jumped| jumped.value == condition)
+        {
             // A comparison that was waiting for this branch is never
             // written, and reads nothing.
             self.dead_at_branch.clear();
@@ -3705,6 +3963,11 @@ impl Lowering<'_> {
             return;
         }
 
+        let open = OpenIf {
+            results: results.to_vec(),
+            end: None,
+            into,
+        };
         // Put an arm that cannot reach the continuation before the one that
         // can. The yielding arm then runs straight into the instructions
         // after the `if`, without a transfer through storage or a jump over
@@ -3712,13 +3975,9 @@ impl Lowering<'_> {
         if then_yields && !else_yields {
             let continuing = self.asm.label();
             self.branch_if_true(condition, comparison, continuing);
-            self.ifs.push((results.to_vec(), None, into));
-            self.region(else_region);
-            self.ifs.pop();
+            self.arm(else_region, open.clone(), None);
             self.asm.bind(continuing);
-            self.ifs.push((results.to_vec(), None, into));
-            self.region_below(then_region, bound);
-            self.ifs.pop();
+            self.arm(then_region, open, bound);
             return;
         }
         let otherwise = self.asm.label();
@@ -3728,14 +3987,21 @@ impl Lowering<'_> {
         // continuation has something to jump over. The else arm, written
         // last, runs straight into it.
         let over = then_yields && else_yields;
-        self.ifs.push((results.to_vec(), over.then_some(end), into));
-        self.region_below(then_region, bound);
-        self.ifs.pop();
+        let then_open = OpenIf {
+            end: over.then_some(end),
+            ..open.clone()
+        };
+        self.arm(then_region, then_open, bound);
         self.asm.bind(otherwise);
-        self.ifs.push((results.to_vec(), None, into));
-        self.region(else_region);
-        self.ifs.pop();
+        self.arm(else_region, open, None);
         self.asm.bind(end);
+    }
+
+    /// One arm of a branch being written as `open` says, under `bound`.
+    fn arm(&mut self, region: RegionId, open: OpenIf, bound: Option<Bound>) {
+        self.ifs.push(open);
+        self.region_below(region, bound);
+        self.ifs.pop();
     }
 
     /// The arms of a branch on what the branch before it answered by
@@ -3746,25 +4012,37 @@ impl Lowering<'_> {
     /// it.
     fn emit_threaded_arms(
         &mut self,
-        (zero, nonzero): BranchTargets,
+        targets: BranchTargets,
         [then_region, else_region]: [RegionId; 2],
         results: &[ValueId],
         into: Option<BranchTargets>,
     ) {
         let falls = |state: &Self, region: RegionId| into.is_none() && state.yields(region);
-        let mut order = [(nonzero, then_region), (zero, else_region)];
-        if self.asm.jumps_to() == Some(zero) {
+        let mut order = [
+            Arm {
+                start: targets.nonzero,
+                region: then_region,
+            },
+            Arm {
+                start: targets.zero,
+                region: else_region,
+            },
+        ];
+        if self.asm.jumps_to() == Some(targets.zero) {
             order.swap(0, 1);
         }
-        if falls(self, order[0].1) && !falls(self, order[1].1) {
+        if falls(self, order[0].region) && !falls(self, order[1].region) {
             order.swap(0, 1);
         }
         let end = self.asm.label();
-        let over = falls(self, order[0].1) && falls(self, order[1].1);
-        for (at, (label, region)) in order.into_iter().enumerate() {
-            self.asm.bind(label);
-            self.ifs
-                .push((results.to_vec(), (at == 0 && over).then_some(end), into));
+        let over = falls(self, order[0].region) && falls(self, order[1].region);
+        for (at, Arm { start, region }) in order.into_iter().enumerate() {
+            self.asm.bind(start);
+            self.ifs.push(OpenIf {
+                results: results.to_vec(),
+                end: (at == 0 && over).then_some(end),
+                into,
+            });
             self.region(region);
             self.ifs.pop();
         }
@@ -3893,7 +4171,11 @@ impl Lowering<'_> {
         self.asm.bind_reentered(top);
         // The arm that goes on, then whatever of the body follows the
         // branch, going round by running into the question.
-        self.ifs.push((Vec::new(), None, None));
+        self.ifs.push(OpenIf {
+            results: Vec::new(),
+            end: None,
+            into: None,
+        });
         self.region(test.continue_arm);
         self.ifs.pop();
         self.run(body, &steps, &order[test.at + 1..]);
@@ -3902,16 +4184,17 @@ impl Lowering<'_> {
         }
         self.asm.bind(question);
         self.run(body, &steps, &order[..test.at]);
-        let comparison = self
-            .pending
-            .take_if(|(value, ..)| *value == test.condition)
-            .map(|(_, relation, left, right)| (relation, left, right));
+        let comparison = self.take_comparison(test.condition);
         if test.continue_is_then {
             self.branch_if_true(test.condition, comparison, top);
         } else {
             self.branch_if_false(test.condition, comparison, top);
         }
-        self.ifs.push((Vec::new(), None, None));
+        self.ifs.push(OpenIf {
+            results: Vec::new(),
+            end: None,
+            into: None,
+        });
         self.region(test.exit_arm);
         self.ifs.pop();
     }
@@ -3936,19 +4219,23 @@ impl Lowering<'_> {
             }
         }
         let order = self.order(body, params);
+        let open = OpenLoop {
+            params: params.to_vec(),
+            head,
+            results: results.to_vec(),
+            end,
+        };
         if let Some(test) = self.find_loop_test(body, &order) {
-            self.loops
-                .push((params.to_vec(), head, results.to_vec(), end));
+            self.loops.push(open);
             self.loop_entered_at_test(body, &order, test, head);
         } else {
             self.asm.bind_reentered(head);
-            self.loops
-                .push((params.to_vec(), head, results.to_vec(), end));
+            self.loops.push(open);
             self.region(body);
         }
         self.loops.pop();
         self.asm.bind(end);
-        for (slot, _, values) in kept {
+        for KeptSlot { slot, values, .. } in kept {
             for value in values {
                 self.source[value.index()] = Source::Slot(slot);
             }
@@ -3970,15 +4257,18 @@ impl Lowering<'_> {
     /// Read what the loop `body` reads out of the frame every time round
     /// into the pair kept for each, once, and say it lives there: each
     /// slot kept, with its pair and the values read from it.
-    fn keep_slots(&mut self, body: RegionId) -> Vec<(u16, u8, Vec<ValueId>)> {
-        let kept: Vec<(u16, u8, Vec<ValueId>)> = self
+    fn keep_slots(&mut self, body: RegionId) -> Vec<KeptSlot> {
+        let kept: Vec<KeptSlot> = self
             .kept_slots
             .iter()
-            .filter(|(loop_body, ..)| *loop_body == body)
-            .map(|(_, slot, pair, values)| (*slot, *pair, values.clone()))
+            .filter(|kept| kept.body == body)
+            .cloned()
             .collect();
-        for (slot, pair, values) in &kept {
-            let (base, index) = Self::slot(*slot);
+        for KeptSlot {
+            slot, pair, values, ..
+        } in &kept
+        {
+            let SlotAddress { base, index } = Self::slot(*slot);
             self.asm.ldy_imm(index);
             self.asm.lda_ind_y(base);
             self.asm.sta_zp(*pair);
@@ -4167,7 +4457,7 @@ impl Lowering<'_> {
 
     fn platform_call(&mut self, name: &str, args: &[ValueId], results: &[ValueId]) {
         match name {
-            "write!" => self.move_bytes((Operand::Imm(1), args[0], args[1]), HOOK_WRITE),
+            "write!" => self.move_bytes(Operand::Imm(1), args[0], args[1], HOOK_WRITE),
             "write_fd!" => self.stream(args, HOOK_WRITE, results[0]),
             "read_fd!" => self.stream(args, HOOK_READ, results[0]),
             "open_at!" => self.open_at(args, results[0]),
@@ -4362,7 +4652,8 @@ impl Lowering<'_> {
     fn stepped(
         &mut self,
         op: Binary,
-        (left, right): (Operand, Operand),
+        left: Operand,
+        right: Operand,
         dest: u8,
         width: Width,
     ) -> bool {
@@ -4388,7 +4679,8 @@ impl Lowering<'_> {
     fn carried_up(
         &mut self,
         op: Binary,
-        (left, right): (Operand, Operand),
+        left: Operand,
+        right: Operand,
         dest: u8,
         width: Width,
     ) -> bool {
@@ -4445,7 +4737,7 @@ impl Lowering<'_> {
         {
             (left, right) = (right, left);
         }
-        if self.stepped(op, (left, right), dest, width) {
+        if self.stepped(op, left, right, dest, width) {
             return;
         }
         // Both low bytes are read before the low result is written, and both
@@ -4455,7 +4747,7 @@ impl Lowering<'_> {
         let low = self.begin_chain(op, right.byte(0));
         self.accumulate(op, low);
         self.asm.sta_zp(dest);
-        if self.carried_up(op, (left, right), dest, width) {
+        if self.carried_up(op, left, right, dest, width) {
             return;
         }
         // An answer of eight bits or fewer has nothing above them to write,
@@ -4492,7 +4784,7 @@ impl Lowering<'_> {
         } else {
             Width::Byte
         };
-        if self.stepped(Binary::Sub, (left, right), dest, width) {
+        if self.stepped(Binary::Sub, left, right, dest, width) {
             self.commit(result, dest);
             return;
         }
@@ -5091,10 +5383,10 @@ impl Lowering<'_> {
     }
 
     /// `dest = left relation right`, as one or zero.
-    fn comparison(&mut self, comparison: (Relation, ValueId, ValueId), dest: u8) {
+    fn comparison(&mut self, comparison: Comparison, dest: u8) {
         let yes = self.asm.label();
         let done = self.asm.label();
-        self.decide(comparison, true, yes);
+        self.decide(comparison, When::Holds, yes);
         self.set_pair(dest, 0);
         self.asm.jmp(done);
         self.asm.bind(yes);
@@ -5263,12 +5555,20 @@ impl Lowering<'_> {
             } => {
                 // When the next `if` is the only reader, the flags carry the
                 // answer and the one-or-zero word is never built.
+                let comparison = Comparison {
+                    relation: *relation,
+                    left: *left,
+                    right: *right,
+                };
                 if self.fused.contains(&results[0].index()) {
-                    self.pending = Some((results[0], *relation, *left, *right));
+                    self.pending = Some(PendingComparison {
+                        condition: results[0],
+                        comparison,
+                    });
                     return;
                 }
                 let dest = self.dest(results[0]);
-                self.comparison((*relation, *left, *right), dest);
+                self.comparison(comparison, dest);
                 self.commit(results[0], dest);
             }
             Op::Load {
@@ -5306,7 +5606,8 @@ impl Lowering<'_> {
     /// Leave an arm of a branch that answers by jumping: to where `value`
     /// being nought goes, or to where its being anything else does. An
     /// arm whose last branch answered so for it has already gone.
-    fn yield_by_jumping(&mut self, value: ValueId, (zero, nonzero): BranchTargets) {
+    fn yield_by_jumping(&mut self, value: ValueId, targets: BranchTargets) {
+        let BranchTargets { zero, nonzero } = targets;
         if self.jumped_result.take() == Some(value) {
             return;
         }
@@ -5326,9 +5627,9 @@ impl Lowering<'_> {
         let values = program.values(terminator.values);
         match terminator.exit {
             Exit::Yield => {
-                let (results, end, targets) =
+                let OpenIf { results, end, into } =
                     self.ifs.last().expect("a yield inside an if").clone();
-                if let Some(targets) = targets {
+                if let Some(targets) = into {
                     self.yield_by_jumping(values[0], targets);
                     return;
                 }
@@ -5339,13 +5640,13 @@ impl Lowering<'_> {
             }
             Exit::Continue => {
                 let frame = self.loops.last().expect("a continue inside a loop");
-                let (params, head) = (frame.0.clone(), frame.1);
+                let (params, head) = (frame.params.clone(), frame.head);
                 self.transfer(values, &params);
                 self.asm.jmp(head);
             }
             Exit::Break => {
                 let frame = self.loops.last().expect("a break inside a loop");
-                let (results, end) = (frame.2.clone(), frame.3);
+                let (results, end) = (frame.results.clone(), frame.end);
                 self.transfer(values, &results);
                 self.asm.jmp(end);
             }
