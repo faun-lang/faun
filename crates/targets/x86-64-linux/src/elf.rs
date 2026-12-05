@@ -1,39 +1,13 @@
-//! ELF header, program headers, then the segments they describe. In a
-//! program with naturals the data and the globals each start on a word,
-//! where an object in them has an even address, as a natural's must;
-//! nothing else is padded.
+//! Writes the ELF header, the program headers, then the segments they
+//! describe.
 //!
-//! Omitted, none of it consulted to execute a file:
-//!
-//! - Notes, page alignment, dynamic linking.
-//! - Section headers and a symbol table, unless [`SymbolTable::Written`] asks
-//!   for them, as `faun build --symbols` does: then a `.symtab` names each
-//!   function, so `perf` and `objdump -d` can say where they are, after
-//!   everything that is loaded. Without them `nm` finds nothing, and the
-//!   file is as small as it was.
-//!
-//! Position independence, at two bytes:
-//!
-//! - `lea rsi, [rip+d]` is 7 bytes against `mov esi, imm32`'s 5. `REX.W` is
-//!   required; without it the address truncates to 32 bits.
-//! - An absolute immediate needs a fixed load address, which puts the
-//!   container format inside the instruction selector.
-//! - Every address is a displacement within one mapping, so `ET_DYN` needs
-//!   no `PT_DYNAMIC`, no relocation processing, and no interpreter.
-//!
-//! Size:
-//!
-//! - 120 of 158 bytes are header.
-//! - Under about 140 needs code inside `e_shoff`, `e_flags`, or the
-//!   `e_ident` padding. Rejected: unreadable, and the specification does not
-//!   promise those fields stay unread.
-//!
-//! Segments come from a list. Two more are possible:
-//!
-//! - Read-only for the data, 56 bytes, no padding: two segments share a file
-//!   page when `p_vaddr` matches `p_offset` modulo the page size.
-//! - Writable, only for storage outliving every call. A heap comes from
-//!   `mmap` and the stack from the kernel, so neither needs a segment.
+//! In a program with naturals, the data and the globals each start on a word,
+//! so an object in them has the even address a natural's must have. Nothing
+//! else is padded. Section headers and a `.symtab` are written only for
+//! [`SymbolTable::Written`], so `perf` and `objdump -d` can name functions.
+//! Every address is a displacement within one mapping, so `ET_DYN` needs no
+//! `PT_DYNAMIC`, relocation processing or interpreter. An absolute immediate
+//! is two bytes shorter but needs a fixed load address.
 
 use super::Code;
 use faun_core::ir::{Origin, Program};
@@ -46,7 +20,6 @@ const SHDR_LEN: u16 = 64;
 const SYM_LEN: u64 = 24;
 const PAGE_SIZE: u64 = 0x1000;
 const PAGE: usize = 0x1000;
-/// What the data and the globals each start on, where naturals are held.
 const ALIGN: usize = 8;
 
 /// `p_flags`.
@@ -54,14 +27,12 @@ const READ: u32 = 4;
 const WRITE: u32 = 2;
 const EXECUTE: u32 = 1;
 
-/// One mapping the kernel makes.
 struct Segment {
     flags: u32,
     start: u32,
     file_len: u32,
     memory_len: u32,
-    /// Where it is mapped, which for everything but the writable region is
-    /// its own file offset.
+    /// Equals the file offset for every segment but the writable one.
     vaddr: u32,
 }
 
@@ -93,15 +64,10 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
     out.finish()
 }
 
-/// What follows the loaded segments where functions are named: a symbol for
-/// each, their names, the section names, and the headers of the four
-/// sections, each table on a word.
 struct Sections {
-    /// Each function's name and where its code starts and ends in the text,
-    /// in order.
+    /// In the order of their code in the text.
     functions: Vec<Symbol>,
-    /// File offsets of the text, of the end of what is loaded, and of the
-    /// symbol table, its names, the section names and the section headers.
+    /// This and the next five fields are file offsets.
     text: usize,
     end: usize,
     symtab: usize,
@@ -126,8 +92,6 @@ struct HeaderFields {
     shstrndx: u16,
 }
 
-/// The section names, each after a nought, and where each starts in them:
-/// the text, the symbols, their names, and these names.
 const SECTION_NAMES: &[u8] = b"\0.text\0.symtab\0.strtab\0.shstrtab\0";
 const TEXT_NAME: u32 = 1;
 const SYMTAB_NAME: u32 = 7;
@@ -161,8 +125,6 @@ impl Sections {
     }
 
     fn symbols(code: &Code, program: &Program) -> Vec<Symbol> {
-        // Code before the first function sets the program up; it is named
-        // for where it starts the program.
         let mut starts: Vec<(String, usize)> = Vec::with_capacity(code.functions.len() + 1);
         if code.functions.first().is_none_or(|&(_, at)| at > 0) {
             starts.push(("_start".to_owned(), 0));
@@ -188,8 +150,6 @@ impl Sections {
             .collect()
     }
 
-    /// Where the section headers start, how many there are, and which holds
-    /// the section names.
     fn header_fields(&self) -> HeaderFields {
         HeaderFields {
             shoff: as64(self.headers),
@@ -198,11 +158,9 @@ impl Sections {
         }
     }
 
-    /// Everything after what is loaded: the tables, then the headers.
     fn write(&self, out: &mut Bytes, text_len: usize) {
         out.bytes(&vec![0; self.symtab - self.end]);
-        // The first symbol is nothing; each function's is local, as nothing
-        // links against the file.
+        // Each function's symbol is local, as nothing links against the file.
         out.bytes(&[0; 24]);
         let mut name = 1;
         for Symbol {
@@ -267,9 +225,7 @@ impl Sections {
     }
 }
 
-/// One section header: its name, type and flags; where it lies; and its
-/// link, info, alignment and entry size. Only `.text` is loaded, at the
-/// address its offset is.
+/// Only `.text` is loaded, at an address equal to its offset.
 #[derive(Clone, Copy, Debug)]
 struct SectionHeader {
     name: u32,
@@ -283,7 +239,6 @@ struct SectionHeader {
     entry: u64,
 }
 
-/// The header of a table of names, which nothing loads or links.
 const fn string_table(name: u32, offset: usize, len: usize) -> SectionHeader {
     SectionHeader {
         name,
@@ -327,15 +282,13 @@ fn as64(value: usize) -> u64 {
 }
 
 struct Layout {
-    /// File offset of the code, and of the data that follows it.
     text: usize,
     data: usize,
-    /// File offset of the globals.
     globals: usize,
-    /// Initialized prefix of the writable segment. The kernel zeros its tail.
+    /// The kernel zeros the writable segment past this many bytes.
     initialized: usize,
-    /// Where the globals are *mapped*, which is not where they sit in the
-    /// file: they need a page of their own to be writable in.
+    /// Not the file offset: the globals need a page of their own to be
+    /// writable.
     globals_at: usize,
     segments: Vec<Segment>,
 }
@@ -350,12 +303,10 @@ fn initialized_bytes(data: &[u8]) -> usize {
 impl Layout {
     fn new(code: &Code, program: &Program) -> Self {
         // What is only read shares one mapping with the code and the headers.
-        // What is written needs its own, and only exists when something is.
+        // What is written needs its own, which exists only when something is.
         let writable = !program.globals().is_empty();
         let count = 1 + usize::from(writable);
         let text = usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * count;
-        // Only a region holding a natural's object is placed anywhere in
-        // particular.
         let aligned = |at: usize, len: usize| {
             if len == 0 || !program.has_runtime_naturals() {
                 at
@@ -366,9 +317,9 @@ impl Layout {
         let data = aligned(text + code.bytes.len(), program.data().len());
         let globals = aligned(data + program.data().len(), program.globals().len());
 
-        // A page further on. The two mappings then land on different pages
-        // of memory while sharing one page of the file, which the kernel
-        // allows so long as an address matches its offset modulo a page.
+        // The two mappings then land on different pages of memory while
+        // sharing one page of the file, which the kernel allows when an
+        // address matches its offset modulo a page.
         let globals_at = globals + PAGE;
 
         let initialized = initialized_bytes(program.globals());
@@ -401,16 +352,16 @@ impl Layout {
     }
 }
 
-/// Each address as a displacement from the end of its own instruction, which
-/// is why nothing here needs a load address.
+/// Each displacement counts from the end of its own instruction, so nothing
+/// here needs a load address.
 fn relocated(code: &Code, layout: &Layout, program: &Program) -> Vec<u8> {
     let mut text = code.bytes.clone();
     for reloc in &code.relocs {
         let from = layout.text + reloc.offset + 4;
         let span = program.datum(reloc.data);
         let start = usize::try_from(span.start).expect("an offset in the image");
-        // Addresses, not file offsets: the two happen to agree everywhere
-        // but in the writable mapping, which sits a page further along.
+        // Addresses, not file offsets: the two differ only in the writable
+        // mapping.
         let to = match span.origin {
             Origin::Data => layout.data + start,
             Origin::Globals => layout.globals_at + start,
@@ -455,8 +406,7 @@ fn header(out: &mut Bytes, layout: &Layout, sections: Option<&Sections>) {
     out.le16(shstrndx); // e_shstrndx
 }
 
-/// A segment's address has to match its file offset modulo the page size,
-/// which laying them out in order gives.
+/// A segment's address must match its file offset modulo the page size.
 fn program_header(out: &mut Bytes, segment: &Segment) {
     out.le32(1); // p_type: PT_LOAD
     out.le32(segment.flags);
@@ -497,10 +447,6 @@ mod tests {
         assert_eq!(usize::try_from(filesz).unwrap(), image.len());
     }
 
-    /// Symbols, asked for, follow everything that is loaded: the segment
-    /// and what it holds are as they were, and the header points at five
-    /// sections naming the program's functions. (A program that calls
-    /// functions also chains their frames, which this one does not.)
     #[test]
     fn symbols_follow_what_is_loaded() {
         let plain = hello();
@@ -521,8 +467,6 @@ mod tests {
         assert!(tables.windows(6).any(|name| name == b".text\0"));
     }
 
-    /// Nothing in the file names an address, which is what lets the kernel
-    /// put it wherever it likes.
     #[test]
     fn the_message_is_reached_from_the_instruction_pointer() {
         let image = hello();
@@ -533,8 +477,8 @@ mod tests {
             "the entry point is an offset, not an address"
         );
 
-        // Find `lea rsi, [rip+disp]`; the displacement follows its three-byte
-        // opcode and is counted from the end of the instruction.
+        // The displacement follows the three-byte opcode and counts from the
+        // end of the instruction.
         let lea = image[text..]
             .windows(3)
             .position(|bytes| bytes == [0x48, 0x8D, 0x35])

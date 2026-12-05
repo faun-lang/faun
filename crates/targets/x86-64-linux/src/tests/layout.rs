@@ -76,8 +76,8 @@ main!(host) -> (
 "#;
     let machine = super::faun::lower(source, &super::TARGET).unwrap();
     let entry = machine.function(machine.entry()).body().unwrap();
-    // The table is one object laid out in the image, rows and all, named
-    // where the entry starts, before the loop that looks up each name.
+    // The whole table, rows included, is one object in the image, named at
+    // the start of the entry, before the loop.
     assert!(
         machine
             .walk(entry)

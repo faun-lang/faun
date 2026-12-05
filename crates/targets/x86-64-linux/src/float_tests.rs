@@ -606,8 +606,7 @@ fn allocated_instructions_reject_wrong_banks_before_encoding() {
     assert!(b.finish().unwrap_err().contains("register banks"));
 }
 
-/// An input bit pattern keeps every operand live through the frontend. A
-/// runtime loop puts the standard sign observation beside its subtraction.
+/// Reading the bit pattern as input keeps every operand live in the frontend.
 fn difference_program(format: Format, expression: &str) -> Program {
     use faun_core::targets::Target;
     let bits = format.bits();

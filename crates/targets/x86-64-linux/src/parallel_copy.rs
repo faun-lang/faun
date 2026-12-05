@@ -1,4 +1,4 @@
-//! The shared planner of simultaneous moves, over this target's registers.
+//! Fits the shared planner of simultaneous moves to this target's registers.
 
 use super::machine::Reg;
 
