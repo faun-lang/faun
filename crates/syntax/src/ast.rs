@@ -417,20 +417,20 @@ pub enum Statement {
     /// `pattern = value`.
     Binding { pattern: PatternId, value: ExprId },
     /// `condition else return value`, written at `span`: where the
-    /// condition fails, `leave` leaves; where it holds, the lines after it
+    /// condition fails, `early_return` leaves; where it holds, the lines after it
     /// go on, seeing what it bound.
     Else {
         span: Span,
         condition: ExprId,
-        leave: ExprId,
+        early_return: ExprId,
     },
     /// `if condition return value`, written at `span`: where the condition
-    /// holds, `leave` leaves, seeing what it bound; where it fails, the
+    /// holds, `early_return` leaves, seeing what it bound; where it fails, the
     /// lines after it go on.
     If {
         span: Span,
         condition: ExprId,
-        leave: ExprId,
+        early_return: ExprId,
     },
 }
 
@@ -440,11 +440,15 @@ impl Statement {
         let (first, second) = match self {
             Self::Value(value) | Self::Binding { value, .. } => (value, None),
             Self::Else {
-                condition, leave, ..
+                condition,
+                early_return,
+                ..
             }
             | Self::If {
-                condition, leave, ..
-            } => (condition, Some(leave)),
+                condition,
+                early_return,
+                ..
+            } => (condition, Some(early_return)),
         };
         std::iter::once(first).chain(second)
     }
@@ -452,7 +456,7 @@ impl Statement {
     /// Whether it leaves where its condition says: `else return` or
     /// `if … return`.
     #[must_use]
-    pub const fn leaves(self) -> bool {
+    pub const fn is_early_return(self) -> bool {
         matches!(self, Self::Else { .. } | Self::If { .. })
     }
 }
@@ -628,16 +632,16 @@ pub struct Tree {
 }
 
 /// What a [`Tree`] holds runs of, each in a vector of its own.
-pub trait Held: Copy + Sized {
+pub trait Pooled: Copy + Sized {
     #[doc(hidden)]
     fn pool(tree: &Tree) -> &Vec<Self>;
     #[doc(hidden)]
     fn pool_mut(tree: &mut Tree) -> &mut Vec<Self>;
 }
 
-macro_rules! held {
+macro_rules! pooled {
     ($($ty:ty => $field:ident),* $(,)?) => {$(
-        impl Held for $ty {
+        impl Pooled for $ty {
             fn pool(tree: &Tree) -> &Vec<Self> {
                 &tree.$field
             }
@@ -648,7 +652,7 @@ macro_rules! held {
     )*};
 }
 
-held! {
+pooled! {
     ExprId => expr_runs,
     PatternId => pattern_runs,
     Name => names,
@@ -690,7 +694,7 @@ impl Tree {
     /// Whether the parser may refuse an expression of `kind` where it
     /// stands in a clause: a pattern's form left in an expression, a leave,
     /// arms, a test's `&` or `|`, or a block throwing a value away.
-    fn suspect(&self, kind: ExprKind) -> bool {
+    fn is_suspect(&self, kind: ExprKind) -> bool {
         match kind {
             ExprKind::Wild
             | ExprKind::Equal(_)
@@ -704,7 +708,7 @@ impl Tree {
             // be an effect.
             ExprKind::Block(lines) => {
                 let lines = &self[lines];
-                lines.iter().any(|line| line.leaves())
+                lines.iter().any(|line| line.is_early_return())
                     || lines.split_last().is_some_and(|(_, before)| {
                         before
                             .iter()
@@ -716,12 +720,12 @@ impl Tree {
     }
 
     /// Note where each expression the parser may refuse begins, in order,
-    /// for [`Self::suspect_within`].
+    /// for [`Self::has_suspect_within`].
     pub(crate) fn find_suspects(&mut self) {
         let suspects = self
             .exprs
             .iter()
-            .filter(|expr| self.suspect(expr.kind))
+            .filter(|expr| self.is_suspect(expr.kind))
             .map(|expr| expr.span.start)
             .collect();
         self.suspects = suspects;
@@ -729,7 +733,7 @@ impl Tree {
     }
 
     /// Whether an expression the parser may refuse begins within `span`.
-    pub(crate) fn suspect_within(&self, span: Span) -> bool {
+    pub(crate) fn has_suspect_within(&self, span: Span) -> bool {
         let at = self.suspects.partition_point(|&start| start < span.start);
         self.suspects.get(at).is_some_and(|&start| start < span.end)
     }
@@ -757,31 +761,31 @@ impl Tree {
     /// than being asked for what it does: arms, or an `if` whose branches
     /// each answer `{}`, as a block of bindings does.
     #[must_use]
-    pub fn goes_on(&self, value: ExprId) -> bool {
+    pub fn is_unit_valued(&self, value: ExprId) -> bool {
         match self[self.bare(value)].kind {
             ExprKind::Match(..) => true,
-            ExprKind::If(_, yes, no) => self.answers_nothing(yes) && self.answers_nothing(no),
+            ExprKind::If(_, yes, no) => self.is_unit_branch(yes) && self.is_unit_branch(no),
             _ => false,
         }
     }
 
     /// Whether a branch answers `{}`: written so, or a block whose answer
     /// is, or that ends in no value at all.
-    fn answers_nothing(&self, branch: ExprId) -> bool {
+    fn is_unit_branch(&self, branch: ExprId) -> bool {
         let branch = self.bare(branch);
         match self[branch].kind {
             ExprKind::Record(fields) => fields.is_empty(),
             ExprKind::Block(lines) => {
                 let lines = &self[lines];
-                if lines.iter().any(|line| line.leaves()) {
+                if lines.iter().any(|line| line.is_early_return()) {
                     return false;
                 }
                 match lines.last() {
-                    Some(&Statement::Value(answer)) => self.answers_nothing(answer),
+                    Some(&Statement::Value(result)) => self.is_unit_branch(result),
                     _ => true,
                 }
             }
-            _ => self.goes_on(branch),
+            _ => self.is_unit_valued(branch),
         }
     }
 
@@ -805,7 +809,7 @@ impl Tree {
     }
 
     /// Hold `items` as one run.
-    pub(crate) fn run<T: Held>(&mut self, items: &[T]) -> Run<T> {
+    pub(crate) fn run<T: Pooled>(&mut self, items: &[T]) -> Run<T> {
         let pool = T::pool_mut(self);
         let start = place(pool.len());
         pool.extend_from_slice(items);
@@ -818,7 +822,7 @@ impl Tree {
 
     /// Hold a run of `count`, each to be written in place with
     /// [`Self::set`].
-    pub(crate) fn reserve<T: Held + Default>(&mut self, count: usize) -> Run<T> {
+    pub(crate) fn reserve<T: Pooled + Default>(&mut self, count: usize) -> Run<T> {
         let pool = T::pool_mut(self);
         let start = place(pool.len());
         pool.resize(pool.len() + count, T::default());
@@ -830,14 +834,14 @@ impl Tree {
     }
 
     /// Write the `at`th of `run`.
-    pub(crate) fn set<T: Held>(&mut self, run: Run<T>, at: usize, item: T) {
+    pub(crate) fn set<T: Pooled>(&mut self, run: Run<T>, at: usize, item: T) {
         assert!(at < run.len(), "within the run");
         T::pool_mut(self)[index(run.start) + at] = item;
     }
 
     /// The `at`th of `run`.
     #[must_use]
-    pub fn get<T: Held>(&self, run: Run<T>, at: usize) -> T {
+    pub fn get<T: Pooled>(&self, run: Run<T>, at: usize) -> T {
         self[run][at]
     }
 
@@ -1005,7 +1009,7 @@ impl Index<PatternId> for Tree {
     }
 }
 
-impl<T: Held> Index<Run<T>> for Tree {
+impl<T: Pooled> Index<Run<T>> for Tree {
     type Output = [T];
     fn index(&self, run: Run<T>) -> &[T] {
         &T::pool(self)[index(run.start)..index(run.end)]
