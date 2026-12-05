@@ -1,7 +1,7 @@
 package {}
 
 import std.host {Stdout, IoError}
-export {Draw, Frame, GridFrame}
+export {Draw, Frame, Indirect, Pass, Plan, PlanError}
 
 Draw : {shape: [Triangle, Cube], yaw: F32, pitch: F32, x: F32, y: F32, scale: F32}.(
   triangle : {x: F32, y: F32, scale: F32} -> Draw
@@ -28,25 +28,55 @@ Frame : {clear: {red: U8, green: U8, blue: U8}, draws: List(Draw)}.(
   )
 )
 
-# The spike has one built-in compute pipeline. This is not a general shader API.
-GridFrame : {clear: {red: U8, green: U8, blue: U8}, candidates: U8, phase: U8}.(
-  cull :
-    ({red: U8, green: U8, blue: U8}, {candidates: U8, phase: U8}) -> GridFrame
-  cull(clear, {candidates, phase}) -> GridFrame({clear, candidates, phase})
+# An indirect result name is local to one plan, not a device handle.
+Indirect : U8.(
+  named : U8 -> Indirect
+  named(name) -> Indirect(name)
+)
 
-  submit! : (GridFrame, Stdout) -> Result({}, [TooManyCandidates, Write(IoError)])
-  submit!(frame, output) -> (
-    packet = encode_grid(frame)?
-    writing = output.write_all!(packet)
-    wrote = writing.map_err(|error| Write(error))?
+Pass : [Cull(Indirect, {candidates: U8, phase: U8}), DrawIndirect(Indirect)].(
+  cull : (Indirect, {candidates: U8, phase: U8}) -> Pass
+  cull(output, params) -> Cull(output, params)
+
+  draw_indirect : Indirect -> Pass
+  draw_indirect(input) -> DrawIndirect(input)
+)
+
+PlanError = [TooManyPasses, TooManyOutputs, TooManyCandidates, DuplicateOutput(U8), MissingOutput(U8)]
+
+Plan : List(U8).(
+  # Passes run in the order supplied. Every read names an earlier producer.
+  build : ({red: U8, green: U8, blue: U8}, List(Pass)) -> Result(Plan, PlanError)
+  build(_, passes) if passes.len() > 16 -> Err(TooManyPasses)
+  build(clear, passes) -> (
+    ops = lower(passes, [], [])?
+    Ok(Plan(['N', 'G', 'P', '1', clear.red, clear.green, clear.blue, U8.wrap(passes.len()), *ops]))
+  )
+
+  submit! : (Plan, Stdout) -> Result({}, IoError)
+  submit!(Plan(packet), output) -> (
+    wrote = output.write_all!(packet)?
     Ok({})
   )
 )
 
-encode_grid : GridFrame -> Result(List(U8), [TooManyCandidates])
-encode_grid(GridFrame({clear, candidates, phase})) if candidates <= 64 ->
-  Ok(['N', 'G', 'I', '1', clear.red, clear.green, clear.blue, candidates, phase])
-encode_grid(_) -> Err(TooManyCandidates)
+slot_of : (List(U8), U8, U8) -> Result(U8, [MissingOutput(U8)])
+slot_of([], name, _) -> Err(MissingOutput(name))
+slot_of([head, *tail], name, slot) ->
+  if head == name then Ok(slot) else slot_of(tail, name, slot + 1)
+
+lower : (List(Pass), List(U8), List(U8)) -> Result(List(U8), PlanError)
+lower([], _, reversed) -> Ok(reversed.reverse())
+lower([Cull(Indirect(name), _), *_], names, _) if names.contains(name) ->
+  Err(DuplicateOutput(name))
+lower([Cull(_, _), *_], names, _) if names.len() == 4 -> Err(TooManyOutputs)
+lower([Cull(_, {candidates, *}), *_], _, _) if candidates > 64 -> Err(TooManyCandidates)
+lower([Cull(Indirect(name), {candidates, phase}), *rest], names, reversed) ->
+  lower(rest, names.append(name), [phase, candidates, U8.wrap(names.len()), 0, *reversed])
+lower([DrawIndirect(Indirect(name)), *rest], names, reversed) -> (
+  slot = slot_of(names, name, 0)?
+  lower(rest, names, [0, 0, slot, 1, *reversed])
+)
 
 encode : Frame -> Result(List(U8), [TooManyDraws])
 encode(Frame({clear, draws})) if draws.len() <= 64 ->
@@ -83,6 +113,25 @@ expect (
 )
 expect encode(Frame({clear: black, draws: List.range(65).map(|_| test_draw(Cube))})) == Err(TooManyDraws)
 
-expect encode_grid(GridFrame.cull(black, {candidates: 0, phase: 3})) ==
-  Ok(['N', 'G', 'I', '1', 0, 0, 0, 0, 3])
-expect encode_grid(GridFrame.cull(black, {candidates: 65, phase: 0})) == Err(TooManyCandidates)
+packet(Plan(bytes)) -> bytes
+
+visible = Indirect.named(19)
+other = Indirect.named(33)
+culling = Pass.cull(visible, {candidates: 53, phase: 3})
+draw_visible = Pass.draw_indirect(visible)
+
+expect Plan.build(black, [culling, draw_visible]).map_ok(packet) ==
+  Ok(['N', 'G', 'P', '1', 0, 0, 0, 2, 0, 0, 53, 3, 1, 0, 0, 0])
+expect Plan.build(black, [draw_visible, culling]).map_ok(packet) == Err(MissingOutput(19))
+expect Plan.build(black, [culling, Pass.draw_indirect(other)]).map_ok(packet) == Err(MissingOutput(33))
+expect Plan.build(black, [culling, culling]).map_ok(packet) == Err(DuplicateOutput(19))
+expect Plan.build(black, [Pass.cull(visible, {candidates: 65, phase: 0})]).map_ok(packet) ==
+  Err(TooManyCandidates)
+expect Plan.build(black, List.range(5).map(|n| Pass.cull(Indirect.named(U8.wrap(n)),
+  {candidates: 2, phase: 0}))).map_ok(packet) == Err(TooManyOutputs)
+expect Plan.build(black, List.range(17).map(|_| draw_visible)).map_ok(packet) == Err(TooManyPasses)
+expect (
+  second = Pass.cull(other, {candidates: 25, phase: 1})
+  Plan.build(black, [culling, second, Pass.draw_indirect(other), draw_visible]).map_ok(packet) ==
+    Ok(['N', 'G', 'P', '1', 0, 0, 0, 4, 0, 0, 53, 3, 0, 1, 25, 1, 1, 1, 0, 0, 1, 0, 0, 0])
+)
