@@ -66,7 +66,7 @@ fn ladder_code_size_ratchets() {
 }
 
 #[test]
-fn it_holds_what_a_program_holds() {
+fn accepts_wide_and_narrow_programs() {
     assert!(TARGET.accepts(&wide(70_000)).is_ok());
     assert!(TARGET.accepts(&wide(4)).is_ok());
     assert!(TARGET.accepts(&narrow(32)).is_ok());
@@ -113,7 +113,7 @@ fn division_case(
 }
 
 #[test]
-fn unsigned_division_chooses_width_from_both_inputs_and_handles_zero() {
+fn unsigned_division_handles_widths_and_zero() {
     use crate::machine::{Inst, RegisterWidth};
 
     for (dividend_bits, divisor_bits, numerator, denominator) in [
@@ -173,7 +173,7 @@ fn low_word_multiplication_preserves_unsigned_high_bits() {
 /// `0 == mantissa` in the software float routines, and so mandelbrot
 /// without hardware floats.
 #[test]
-fn numbers_of_different_widths_are_compared_at_the_wider() {
+fn compares_mixed_widths_at_wider() {
     let top = |bits: u16| {
         if bits == 64 {
             u64::MAX
@@ -186,11 +186,11 @@ fn numbers_of_different_widths_are_compared_at_the_wider() {
         for &wide in widths.iter().filter(|&&wide| wide >= narrow) {
             let small = top(narrow);
             let big = (top(wide) & !u64::from(u32::MAX)) | (small & u64::from(u32::MAX));
-            let small = Held {
+            let small = Operand {
                 number: small,
                 bits: narrow,
             };
-            let big = Held {
+            let big = Operand {
                 number: big,
                 bits: wide,
             };
@@ -200,7 +200,7 @@ fn numbers_of_different_widths_are_compared_at_the_wider() {
                     | i32::from(left.number > right.number) << 2
                     | 1 << 3;
                 assert_eq!(
-                    compared(left, right),
+                    run_comparisons(left, right),
                     expected,
                     "{} at {} bits and {} at {}",
                     left.number,
@@ -214,13 +214,13 @@ fn numbers_of_different_widths_are_compared_at_the_wider() {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Held {
+struct Operand {
     number: u64,
     bits: u16,
 }
 
 /// The operands pass through a call so that nothing folds them.
-fn compared(left: Held, right: Held) -> i32 {
+fn run_comparisons(left: Operand, right: Operand) -> i32 {
     use faun_core::ir::{Binary, Class, Direction, Program, Relation};
     let class = |bits: u16| {
         if bits == 64 {
@@ -263,7 +263,7 @@ fn compared(left: Held, right: Held) -> i32 {
 /// The early return touches no callee-saved register, so favouring speed it
 /// returns without saving one; favouring size, the frame opens at the start.
 #[test]
-fn an_early_way_out_saves_nothing() {
+fn early_return_saves_no_registers() {
     use crate::machine::Inst;
     use faun_core::targets::Favour;
     let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
@@ -287,7 +287,7 @@ fn an_early_way_out_saves_nothing() {
 /// The entry pushes nothing because Linux starts it with `rbp` zero, which
 /// ends the chain.
 #[test]
-fn a_program_written_with_symbols_chains_its_frames() {
+fn kept_frame_pointers_chain_frames() {
     use crate::machine::{Inst, Reg, RegisterWidth};
     use faun_core::targets::Favour;
     let program = TARGET.prepare(&faun_core::programs::recurses()).unwrap();
@@ -327,7 +327,7 @@ fn a_program_written_with_symbols_chains_its_frames() {
 /// With chained frames, a function finds the arguments its caller left on
 /// the stack one word further up.
 #[test]
-fn chaining_frames_changes_no_answer() {
+fn chained_frames_keep_program_output() {
     use faun_core::targets::{Favour, SymbolTable};
     let mut programs = vec![
         faun_core::programs::recurses(),
@@ -363,7 +363,7 @@ fn chaining_frames_changes_no_answer() {
 
 /// The expected instruction is `lea d, [a + b]`.
 #[test]
-fn a_sum_beside_what_it_was_worked_out_from_is_one_instruction() {
+fn sum_beside_operand_is_one_instruction() {
     use faun_core::ir::Class;
     // A sum bounded below 2^47 is still computed in the full register, so
     // it gives the same result as a word sum.
@@ -434,7 +434,7 @@ fn sum_then_its_operand(
 
 /// The expected store is `mov [base+index+8], value`.
 #[test]
-fn a_store_at_an_index_adds_the_index_itself() {
+fn store_folds_index_into_address() {
     use crate::machine::{Inst, MemoryWidth};
     let program = TARGET.prepare(&stored_at_an_index()).unwrap();
     let allocated = crate::selected::select_and_allocate(&program).unwrap();
@@ -501,7 +501,7 @@ fn stored_at_an_index() -> faun_core::ir::Program {
 }
 
 #[test]
-fn a_condition_kept_and_branched_on_is_not_tested_again() {
+fn kept_condition_is_not_retested() {
     use crate::machine::{Alu, Inst};
     use faun_core::ir::{Binary, Class, Program, Relation};
     let (mut source, main) = Program::new("main");
@@ -540,7 +540,7 @@ fn a_condition_kept_and_branched_on_is_not_tested_again() {
 }
 
 #[test]
-fn a_branch_on_a_low_bit_jumps_on_the_mask() {
+fn low_bit_branch_skips_test() {
     use crate::machine::{Alu, Inst};
     use faun_core::ir::{Binary, Class, Program};
     let (mut source, main) = Program::new("main");
@@ -599,7 +599,7 @@ fn first_function_body(program: &faun_core::ir::Program) -> Vec<crate::machine::
 
 /// The expected address is `[base+index*8+8]`, with no shift and no sum.
 #[test]
-fn an_index_shifted_up_is_scaled_by_the_address() {
+fn shifted_index_uses_address_scale() {
     use crate::machine::Inst;
     let program = TARGET.prepare(&swapped_at_a_scaled_index()).unwrap();
     let body = first_function_body(&program);

@@ -78,7 +78,7 @@ fn scalar_patterns(format: Format) -> &'static [u64] {
 }
 
 #[test]
-fn scalar_arithmetic_preserves_rounding_signed_zero_and_operand_order() {
+fn scalar_float_ops_match_reference() {
     for format in [Format::Binary32, Format::Binary64] {
         let patterns = scalar_patterns(format);
         let (mut program, main) = Program::new("float matrix");
@@ -120,7 +120,7 @@ fn scalar_arithmetic_preserves_rounding_signed_zero_and_operand_order() {
 }
 
 #[test]
-fn doubling_by_addition_matches_multiplication_in_either_order() {
+fn multiply_by_two_becomes_addition() {
     for format in [Format::Binary32, Format::Binary64] {
         let mul = Float {
             format,
@@ -166,7 +166,7 @@ fn doubling_by_addition_matches_multiplication_in_either_order() {
     clippy::too_many_lines,
     reason = "floats live across a clobbering call, stack ABI, spill pressure and memory observations"
 )]
-fn float_pressure_calls_and_stack_results_preserve_every_bit() {
+fn float_spills_preserve_every_bit() {
     let (mut program, main) = Program::new("float spills");
     let buffer = program.global(&[0; 32 * 8]);
     let source = program.intern(
@@ -258,7 +258,7 @@ fn float_pressure_calls_and_stack_results_preserve_every_bit() {
 }
 
 #[test]
-fn float_loops_joins_and_repeated_operands_keep_live_inputs() {
+fn float_loops_keep_live_inputs() {
     let (mut program, main) = Program::new("float loop");
     program.define(main, |b, _| {
         let three = b.constant(Class::fixed(64), 3.0f64.to_bits());
@@ -300,7 +300,7 @@ fn float_loops_joins_and_repeated_operands_keep_live_inputs() {
 }
 
 #[test]
-fn binary32_stores_write_four_bytes_from_the_float_bank() {
+fn binary32_store_writes_four_bytes() {
     let (mut program, main) = Program::new("float store");
     let memory = program.global(&[0xA5; 8]);
     program.define(main, |b, _| {
@@ -333,7 +333,7 @@ fn binary32_stores_write_four_bytes_from_the_float_bank() {
     clippy::too_many_lines,
     reason = "exercise every physical register encoding and bit-preserving transfer width"
 )]
-fn all_register_encodings_preserve_patterns_and_narrow_copies_zero_extend() {
+fn register_copies_preserve_bits_and_zero_extend() {
     let mut b = AllocatedBuilder::default();
     let gprs = [
         Reg::Rax,
@@ -392,7 +392,7 @@ fn all_register_encodings_preserve_patterns_and_narrow_copies_zero_extend() {
 }
 
 #[test]
-fn binary32_sqrt_clears_a_dirty_destination_and_preserves_its_source() {
+fn binary32_sqrt_clears_destination_keeps_source() {
     let mut b = AllocatedBuilder::default();
     b.open_frame(16 * 16 * 2);
     let mut slot = 0;
@@ -477,7 +477,7 @@ fn execute(program: &Allocated) -> Vec<u8> {
 }
 
 #[test]
-fn xmm_memory_accesses_and_self_narrowing_preserve_scalar_widths() {
+fn xmm_memory_and_narrowing_keep_widths() {
     let mut b = AllocatedBuilder::default();
     b.open_frame(16 * 4);
     b.mov_reg(Reg::R12, Reg::Rsp, RegisterWidth::Word);
@@ -524,7 +524,7 @@ fn xmm_memory_accesses_and_self_narrowing_preserve_scalar_widths() {
     clippy::too_many_lines,
     reason = "one simultaneous cycle across both banks and two spill slots"
 )]
-fn mixed_bank_and_memory_copy_cycles_preserve_nan_payloads() {
+fn mixed_copy_cycles_preserve_nan_payloads() {
     use crate::parallel_copy::{Copy, CopySource, Place, plan, temporary};
     let mut b = AllocatedBuilder::default();
     b.open_frame(6);
@@ -586,7 +586,7 @@ fn mixed_bank_and_memory_copy_cycles_preserve_nan_payloads() {
 }
 
 #[test]
-fn allocated_instructions_reject_wrong_banks_before_encoding() {
+fn rejects_wrong_register_banks() {
     let mut b = AllocatedBuilder::default();
     b.mov_imm64(Reg::Xmm8, 0);
     assert!(b.finish().unwrap_err().contains("register banks"));
@@ -667,8 +667,9 @@ fn difference_sign(format: Format, left: u64, right: u64) -> i32 {
     i32::from(!nan && diff >> (format.bits() - 1) != 0)
 }
 
+/// A direct compare is right only where the difference cannot be negative zero.
 #[test]
-fn observed_difference_compares_directly_only_when_negative_zero_is_excluded() {
+fn difference_sign_uses_direct_compare() {
     for format in [Format::Binary32, Format::Binary64] {
         let bits = format.bits();
         let four = if bits == 32 {

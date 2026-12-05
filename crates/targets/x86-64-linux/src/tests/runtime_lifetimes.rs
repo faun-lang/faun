@@ -10,7 +10,7 @@ const W: Class = Class::Word;
 const C: Class = Class::Cell;
 
 #[test]
-fn nested_loops_reuse_a_tiny_heap_and_preserve_full_naturals() {
+fn nested_loops_reuse_tiny_heap() {
     for early_return in [false, true] {
         fixture::check(&crate::X86_64Linux, None, early_return);
     }
@@ -84,7 +84,7 @@ fn sum(p: &mut Program, leaf: ShapeId, node: ShapeId) -> FunctionId {
 }
 
 #[test]
-fn independent_regions_survive_loop_allocations_and_an_early_return() {
+fn regions_survive_loop_and_early_return() {
     let (mut p, main) = Program::new("main");
     let Spine { build, read, .. } = spine(&mut p);
     p.define(main, |b, _| {
@@ -125,7 +125,7 @@ fn independent_regions_survive_loop_allocations_and_an_early_return() {
 }
 
 #[test]
-fn returning_a_child_preserves_its_claim_across_another_construction() {
+fn returned_child_survives_new_construction() {
     let (mut p, main) = Program::new("main");
     let Spine { build, read, child } = spine(&mut p);
     p.define(main, |b, _| {
@@ -202,7 +202,7 @@ fn weight(p: &mut Program, empty: u32, pair: ShapeId) -> FunctionId {
 }
 
 #[test]
-fn nullable_regions_preserve_tags_and_project_fields_across_chunks() {
+fn nullable_regions_preserve_tags_and_fields() {
     for (empty, link) in [(0, 1), (1, 0), (19, 7)] {
         let (mut p, main) = Program::new("main");
         let Chain { build, read } = chain(&mut p, empty, link);
@@ -227,7 +227,7 @@ fn nullable_regions_preserve_tags_and_project_fields_across_chunks() {
 }
 
 #[test]
-fn one_reader_of_an_ordinary_cell_keeps_the_shared_tagged_layout() {
+fn ordinary_cell_reader_keeps_tagged_layout() {
     let (mut p, main) = Program::new("main");
     let Chain { build, read } = chain(&mut p, 2, 8);
     let nil = p.shape(&[]);
@@ -247,7 +247,7 @@ fn one_reader_of_an_ordinary_cell_keeps_the_shared_tagged_layout() {
 }
 
 #[test]
-fn payload_only_and_tagged_region_trees_can_coexist() {
+fn payload_only_and_tagged_trees_coexist() {
     let (mut p, main) = Program::new("main");
     let Chain {
         build: compact,

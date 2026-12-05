@@ -433,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn the_header_describes_a_loadable_executable() {
+    fn emits_elf_header() {
         let image = hello();
 
         assert_eq!(&image[..4], b"\x7FELF");
@@ -448,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn symbols_follow_what_is_loaded() {
+    fn appends_symbol_table_after_segment() {
         let plain = hello();
         let named = crate::X86_64Linux.emit_with(
             &faun_core::programs::hello_world(),
@@ -468,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn the_message_is_reached_from_the_instruction_pointer() {
+    fn addresses_message_relative_to_rip() {
         let image = hello();
         let text = usize::from(EHDR_LEN + PHDR_LEN);
         assert_eq!(
