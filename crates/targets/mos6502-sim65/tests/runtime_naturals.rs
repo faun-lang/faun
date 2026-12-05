@@ -2,8 +2,8 @@ use faun_core::ir::{Class, Program};
 use faun_core::targets::Target;
 use faun_mos6502_sim65::Mos6502Sim65;
 
-/// Raw acceptance still enforces the native convention; the compilation
-/// wrappers fit a program to it first, so none of these is refused.
+/// Raw acceptance enforces the native convention, but the compilation
+/// wrappers fit a program to it first.
 #[test]
 fn compilation_wrappers_fit_programs_to_native_abi_and_transfer_limits() {
     use faun_core::programs::abi;
@@ -22,7 +22,6 @@ fn compilation_wrappers_fit_programs_to_native_abi_and_transfer_limits() {
     }
 }
 
-/// A program using the natural runtime compiles.
 #[test]
 fn runtime_naturals_compile_below_half_of_memory() {
     let (mut p, main) = Program::new("main");
@@ -35,8 +34,8 @@ fn runtime_naturals_compile_below_half_of_memory() {
     Mos6502Sim65.compile_machine_ir(&p).unwrap();
 }
 
-/// An object's address is even wherever it lies, so data reaching past
-/// `$8000`, and a heap past it, hold naturals as well as any.
+/// An object's address is even wherever it is, so data past `$8000`, and a
+/// heap past it, can contain naturals.
 #[test]
 fn naturals_are_held_past_half_of_memory() {
     let (mut p, main) = Program::new("main");
