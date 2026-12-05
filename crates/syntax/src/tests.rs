@@ -15,7 +15,7 @@ fn clause_body(source: &str) -> (Module, ExprId) {
 }
 
 #[test]
-fn a_block_keeps_its_lines_as_written_leaving_lines_among_them() {
+fn keeps_block_lines_as_written() {
     let source =
         "f(x) -> (\n  log!(x)\n  y = x\n  y > 0 else return 0\n  if y > 9 return 9\n  z = y\n)\n";
     let (module, body) = clause_body(source);
@@ -38,7 +38,7 @@ fn a_block_keeps_its_lines_as_written_leaving_lines_among_them() {
 }
 
 #[test]
-fn parentheses_and_sections_are_nodes_of_their_own() {
+fn keeps_parentheses_and_sections_as_nodes() {
     let source = "f(xs) -> ((xs.map(.trim().len())))\n";
     let (module, body) = clause_body(source);
     let tree = &module.tree;
@@ -59,7 +59,7 @@ fn parentheses_and_sections_are_nodes_of_their_own() {
 }
 
 #[test]
-fn a_type_s_examples_stay_in_its_method_block() {
+fn keeps_expect_in_method_block() {
     let source = "Box : [Box(Nat)].(\n  get : Box -> Nat\n  get(Box(n)) -> n\n  expect Box(1).get() == 1\n)\n";
     let module = parse(source).unwrap_or_else(|errors| panic!("{errors:?}"));
     assert_eq!(module.items.len(), 1, "no example is moved out");
@@ -77,7 +77,7 @@ fn a_type_s_examples_stay_in_its_method_block() {
 }
 
 #[test]
-fn a_lenient_parse_answers_the_lines_that_read_and_an_error_item_for_each_that_does_not() {
+fn lenient_parse_marks_failed_lines_as_errors() {
     let source = "f(x) -> x\ng(x) -> @\nh(x) -> (x\n";
     let (module, errors) = parse_lenient(source);
     assert_eq!(errors.len(), 2, "{errors:?}");
@@ -104,7 +104,7 @@ fn a_lenient_parse_answers_the_lines_that_read_and_an_error_item_for_each_that_d
 }
 
 #[test]
-fn comments_are_found_between_the_tokens() {
+fn finds_comments_between_tokens() {
     let source =
         "# leading\nf(x) -> x # after\n# inner \"not a string\"\ng = \"# not a comment\"\n";
     let tokens = lex::lex(source).expect("a small source");
@@ -118,7 +118,7 @@ fn comments_are_found_between_the_tokens() {
 }
 
 #[test]
-fn a_visit_walks_what_the_items_hold_in_the_order_written() {
+fn visit_walks_names_in_source_order() {
     struct Names<'s>(&'s str, Vec<&'s str>);
     impl Visit for Names<'_> {
         fn expr(&mut self, tree: &super::ast::Tree, expr: ExprId) {

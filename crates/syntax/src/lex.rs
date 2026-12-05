@@ -740,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_s_paren_is_against_what_it_calls() {
+    fn lexes_call_paren_only_when_touching() {
         assert_eq!(kinds("f(x)")[1], Kind::CallParen);
         assert_eq!(kinds("f (x)")[1], Kind::LParen);
         assert_eq!(kinds("f(a, b)")[3], Kind::Comma);
@@ -749,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn a_section_s_dot_begins_an_argument_and_touches_its_member() {
+    fn lexes_section_dot_at_argument_start() {
         assert_eq!(kinds("f(.y)")[2], Kind::Dot);
         assert_eq!(kinds("f(a, .y)")[4], Kind::Dot);
         assert_eq!(kinds("f(a,\n  .y)")[4], Kind::Dot);
@@ -797,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn numerals_keep_their_points_for_the_grammar() {
+    fn lexes_dot_after_integer_separately() {
         assert_eq!(
             kinds("1..3")[..3],
             [Kind::Number, Kind::DotDot, Kind::Number]
@@ -812,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn a_character_literal_names_a_scalar_by_its_digits() {
+    fn lexes_character_escapes() {
         assert_eq!(kinds(r"'\u{e9}'"), [Kind::Char, Kind::Eof]);
         assert_eq!(
             kinds(r"'\u{80}'..'\u{ff}'"),
@@ -823,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn lines_end_between_what_ends_one_and_what_begins_one() {
+    fn lexes_newline_between_line_end_and_start() {
         use Kind::{
             Arrow, CallParen, Dot, DotParen, Ident, LParen, Minus, Newline, RParen, TypeIdent,
         };
@@ -883,7 +883,7 @@ mod tests {
     }
 
     #[test]
-    fn an_operator_is_one_kind_however_it_is_spaced_but_a_prefix_touches() {
+    fn lexes_operators_by_spacing() {
         use Kind::{Apart, Bang, Bar, EqEq, Minus, Star};
         for (source, at, kind) in [
             ("a - b", 1, Minus),
@@ -915,7 +915,7 @@ mod tests {
     }
 
     #[test]
-    fn effect_names_keep_their_bang_but_not_a_comparison() {
+    fn lexes_effect_names_and_identifiers() {
         assert_eq!(kinds("f!")[0], Kind::EffectIdent);
         assert_eq!(kinds("a!=b")[..3], [Kind::Ident, Kind::Ne, Kind::Ident]);
         assert_eq!(kinds("_")[0], Kind::Wild);
