@@ -224,7 +224,7 @@ mod tests {
     use crate::ast::{Numeral, NumeralKind, Span};
 
     #[test]
-    fn decoding_borrows_plain_text_and_allocates_escapes() {
+    fn decodes_escapes_and_borrows_plain_text() {
         assert!(matches!(
             decode_text("plain").unwrap(),
             Cow::Borrowed("plain")
@@ -234,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn nought_and_any_scalar_have_escapes() {
+    fn decodes_zero_and_unicode_escapes() {
         assert_eq!(decode_text("a\\0b").unwrap(), "a\0b");
         assert_eq!(decode_text("\\u{e9}\\u{1F600}").unwrap(), "\u{e9}\u{1F600}");
         for malformed in ["\\u", "\\u{}", "\\u{1234567}", "\\u{zz}", "\\ue9", "\\u{e9"] {
@@ -256,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn numerals_are_not_narrowed_to_a_host_word() {
+    fn reads_numeral_wider_than_u128() {
         let source = "340282366920938463463374607431768211456";
         let numeral = Numeral {
             span: Span::new(0, source.len()),

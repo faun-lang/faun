@@ -469,7 +469,7 @@ impl Reader<'_> {
     }
 }
 
-fn sources() -> Vec<(String, String)> {
+fn repository_programs() -> Vec<(String, String)> {
     fn gather(directory: &Path, found: &mut Vec<(String, String)>) {
         for entry in std::fs::read_dir(directory).expect("a directory") {
             let path = entry.expect("an entry").path();
@@ -488,7 +488,7 @@ fn sources() -> Vec<(String, String)> {
     found
 }
 
-fn agree(grammar: &Grammar, label: &str, source: &str) -> bool {
+fn parse_with_both(grammar: &Grammar, label: &str, source: &str) -> bool {
     let tokens = lex::lex(source).expect("a small source");
     let grammar_reads = grammar.reads(&tokens);
     let parser_reads = super::grammar::file(&tokens, source).errors.is_empty();
@@ -508,18 +508,18 @@ fn agree(grammar: &Grammar, label: &str, source: &str) -> bool {
 }
 
 #[test]
-fn the_grammar_is_ll1_and_every_rule_is_used() {
+fn grammar_is_ll1_and_fully_used() {
     let grammar = Grammar::read(GRAMMAR);
     assert_eq!(grammar.conflicts(), Vec::<String>::new());
     assert_eq!(grammar.unreached(), Vec::<&str>::new());
 }
 
 #[test]
-fn the_grammar_reads_every_program_in_the_repository_as_the_parser_does() {
+fn grammar_matches_parser_on_repository_programs() {
     let grammar = Grammar::read(GRAMMAR);
-    for (path, source) in sources() {
+    for (path, source) in repository_programs() {
         // A program in `tests/refused` may fail to parse; both must agree.
-        let read = agree(&grammar, &path, &source);
+        let read = parse_with_both(&grammar, &path, &source);
         assert!(read || path.contains("tests/refused/"), "{path} is read");
     }
 }
@@ -620,22 +620,28 @@ const REJECTED: &[&str] = &[
 ];
 
 #[test]
-fn the_grammar_reads_and_refuses_what_the_parser_does() {
+fn grammar_matches_parser_on_samples() {
     let grammar = Grammar::read(GRAMMAR);
     for source in ACCEPTED {
-        assert!(agree(&grammar, source, source), "{source} is read");
+        assert!(
+            parse_with_both(&grammar, source, source),
+            "{source} is read"
+        );
     }
     for source in REJECTED {
-        assert!(!agree(&grammar, source, source), "{source} is refused");
+        assert!(
+            !parse_with_both(&grammar, source, source),
+            "{source} is refused"
+        );
     }
 }
 
 #[test]
-fn the_grammar_reads_and_refuses_commas_as_the_parser_does() {
+fn grammar_matches_parser_on_commas() {
     let grammar = Grammar::read(GRAMMAR);
     let read = "f(x,) -> [x, *,]\ng : (Nat,) -> {a: Nat, *,}\nh : ((a, b)) -> [A,]\n\
                 i([*r, a], [*, a,], [a, *r, b, c]) -> 1\n";
-    assert!(agree(&grammar, read, read), "{read} is read");
+    assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
         "f(x) -> [*r a]\n",
         "f(x) -> [*r, a, *s]\n",
@@ -647,7 +653,7 @@ fn the_grammar_reads_and_refuses_commas_as_the_parser_does() {
         "f : {a: Nat *} -> c\n",
     ] {
         assert!(
-            !agree(&grammar, rejected, rejected),
+            !parse_with_both(&grammar, rejected, rejected),
             "{rejected} is refused"
         );
     }
@@ -658,10 +664,10 @@ fn the_grammar_reads_and_refuses_commas_as_the_parser_does() {
     clippy::literal_string_with_formatting_args,
     reason = "the strings are Faun's splices, not Rust's"
 )]
-fn the_grammar_reads_and_refuses_a_splice_s_width_as_the_parser_does() {
+fn grammar_matches_parser_on_splice_widths() {
     let grammar = Grammar::read(GRAMMAR);
     let read = "f(x) -> \"${x:<12}${x + 1:>7}${\"a\":>0x10}${{a: x}}\"\n";
-    assert!(agree(&grammar, read, read), "{read} is read");
+    assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
         "f(x) -> \"${x:12}\"\n",
         "f(x) -> \"${x:>w}\"\n",
@@ -670,32 +676,32 @@ fn the_grammar_reads_and_refuses_a_splice_s_width_as_the_parser_does() {
         "f(x) -> \"${x:>'a'}\"\n",
     ] {
         assert!(
-            !agree(&grammar, rejected, rejected),
+            !parse_with_both(&grammar, rejected, rejected),
             "{rejected} is refused"
         );
     }
 }
 
 #[test]
-fn the_grammar_reads_and_refuses_a_range_s_ends_as_the_parser_does() {
+fn grammar_matches_parser_on_range_ends() {
     let grammar = Grammar::read(GRAMMAR);
     let read = "f(_..-1, -3..5, 'a'.._, -2..-1, [0x80..0xbf, *r]) -> 1\n";
-    assert!(agree(&grammar, read, read), "{read} is read");
+    assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in ["f(1..) -> 1\n", "f(1..-_) -> 1\n", "f(_..x) -> 1\n"] {
         assert!(
-            !agree(&grammar, rejected, rejected),
+            !parse_with_both(&grammar, rejected, rejected),
             "{rejected} is refused"
         );
     }
 }
 
 #[test]
-fn the_grammar_reads_and_refuses_sections_as_the_parser_does() {
+fn grammar_matches_parser_on_sections() {
     let grammar = Grammar::read(GRAMMAR);
     let read = "f(xs) -> xs.map(.cost).filter(.damaged.not()) == ok & xs.any(.ok)\n\
                 g(xs) -> xs.fold(0, .len()).map(\n  .items.all(.ok()?).equals(True),\n)\n\
                 h(xs) -> xs.map(.Ok, .walk!())\n";
-    assert!(agree(&grammar, read, read), "{read} is read");
+    assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
         "f(xs) -> xs.map(.0)\n",
         "f(xs) -> xs.map(.a | .b)\n",
@@ -709,14 +715,14 @@ fn the_grammar_reads_and_refuses_sections_as_the_parser_does() {
         "f(xs) -> xs.map(.)\n",
     ] {
         assert!(
-            !agree(&grammar, rejected, rejected),
+            !parse_with_both(&grammar, rejected, rejected),
             "{rejected} is refused"
         );
     }
 }
 
 #[test]
-fn a_choice_the_next_token_cannot_make_is_found() {
+fn reports_ll1_conflicts_and_unused_rules() {
     let alike = Grammar::read("file = a | b ; a = NAME ; b = NAME TYPE ;");
     assert_eq!(alike.conflicts(), ["`file`: two branches begin alike"]);
     let greedy = Grammar::read("file = { NAME } NAME EOF ;");
