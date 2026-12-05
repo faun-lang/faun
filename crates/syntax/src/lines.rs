@@ -1,16 +1,13 @@
-//! From a file's lines to its items, a line apiece.
+//! Builds a file's items from its lines, one item per line.
 //!
-//! The grammar reads a line as a name and its arguments, and what the token
-//! after them says the line is: `: type` declares, `= value` names a value,
-//! and `-> value` is a clause. A pattern is written as the expression that
-//! would build what it matches, so a clause's arguments, a lambda's
-//! parameters and a block's bindings are read as expressions and made
-//! patterns here, once the line has said they are ones. A body of several lines is a block, and a `where` list's
-//! constraints are parted by commas, so each line is one item whole.
-//!
-//! An expression may hold what only a pattern can, `_`, a range, or a rest
-//! with nothing after its `*`, since it is read before anyone knows which it
-//! is; such a form is refused wherever it stays an expression.
+//! The token after a line's name and arguments decides what the line is:
+//! `: type` declares, `= value` names a value, and `-> value` is a clause.
+//! A body of several lines is a block, and commas separate a `where` list's
+//! constraints, so each line is a whole item. A pattern is written as the
+//! expression that would build what it matches, so arguments, parameters and
+//! bindings are parsed as expressions and converted to patterns here. An
+//! expression may contain a pattern-only form, because it is parsed before
+//! its role is known; such a form is an error wherever it stays an expression.
 
 use super::ast::{
     AliasDecl, BinaryOp, Bound, Clause, Constraint, ConstraintAliasDecl, DataDecl,
@@ -20,42 +17,33 @@ use super::ast::{
 };
 use super::error::{Advised, SyntaxError};
 
-/// One line of a file or of a method block, as the grammar reads it.
 #[derive(Debug)]
 pub(crate) enum Line {
     Header(HeaderDecl),
     Import(ImportDecl),
     Exports(ExportsDecl),
-    /// `expect` and what it expects.
     Expect(Span, ExprId),
-    /// `head if guard -> body`.
     Clause {
         head: ExprId,
         guard: Option<ExprId>,
         body: ExprId,
     },
-    /// `name = value`.
     Value {
         head: ExprId,
         value: ExprId,
     },
-    /// `head : ...`: a signature or a data declaration.
     Typed(ExprId, Typed),
-    /// `Name = type`.
     Alias(ExprId, TypeId),
-    /// `Name(a) = where constraints`.
     Constraints(ExprId, WhereList),
 }
 
-/// A `where` list's constraints, and where the last one ends.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WhereList {
     pub(crate) constraints: Run<Constraint>,
     pub(crate) end: Span,
 }
 
-/// A line as read, or `None` where it could not be, and where it is
-/// written.
+/// `line` is `None` where the line could not be parsed.
 #[derive(Debug)]
 pub(crate) struct Read {
     pub(crate) line: Option<Line>,
@@ -68,18 +56,15 @@ pub(crate) struct MethodBlock {
     pub(crate) end: Span,
 }
 
-/// `: parameters -> result where constraints .(methods)`.
 #[derive(Debug)]
 pub(crate) struct Typed {
     pub(crate) parameters: Run<TypeId>,
     pub(crate) result: TypeId,
     pub(crate) constraints: Option<WhereList>,
-    /// The block's lines, and where it ends.
     pub(crate) methods: Option<MethodBlock>,
 }
 
 impl Typed {
-    /// Where what it says ends.
     fn end(&self, tree: &Tree) -> Span {
         self.methods.as_ref().map_or_else(
             || {
@@ -92,8 +77,7 @@ impl Typed {
     }
 }
 
-/// A line of a block as the grammar reads it, before a binding's head is
-/// made the pattern it spells, which is once the block is read.
+/// A binding's head stays an expression until the whole block is parsed.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Written {
     Value(ExprId),
@@ -101,13 +85,11 @@ pub(crate) enum Written {
         pattern: ExprId,
         value: ExprId,
     },
-    /// `condition else otherwise`, written at `span`.
     Else {
         span: Span,
         condition: ExprId,
         early_return: ExprId,
     },
-    /// `if condition out`, written at `span`.
     If {
         span: Span,
         condition: ExprId,
@@ -115,22 +97,12 @@ pub(crate) enum Written {
     },
 }
 
-/// Whether `name` is a type's or a constructor's.
 pub(crate) fn is_type_name(name: Name, source: &str) -> bool {
     name.is_capitalised(source)
 }
 
-/// Refuse what the grammar read but no expression may be, in the clauses
-/// of `items`: a pattern-only form left in an expression, a leave where
-/// none may stand, or a body that throws a value away.
-///
-/// # Errors
-///
-/// The first such expression, in the order the items are written.
 pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<(), SyntaxError> {
     tree.find_suspects();
-    // A clause is walked only where it holds an expression it may be
-    // refused for.
     let checked = |clause: &Clause| {
         if tree.has_suspect_within(clause.span) {
             clause_expressions(tree, clause, source)
@@ -140,7 +112,7 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
     };
     let result = items.iter().try_for_each(|item| match item {
         Item::Clause(clause) | Item::Expect(Expect { clause, .. }) => checked(clause),
-        // A type's examples are said after its methods.
+        // Errors in a type's examples are reported after those in its methods.
         Item::Data(data) => {
             tree[data.methods]
                 .iter()
@@ -165,17 +137,12 @@ pub(crate) fn validate(items: &[Item], tree: &mut Tree, source: &str) -> Result<
     result
 }
 
-/// Items from lines, a line apiece, each given as it is read.
 pub(crate) struct Grouping<'s> {
     source: &'s str,
-    /// The type whose method block these lines are, which holds only
-    /// signatures, clauses and their examples.
     owner: Option<Name>,
     items: Vec<Item>,
-    /// The definition the last item was, or an example of, and where that
-    /// item ends: what an `expect` directly beneath is an example of.
+    /// The definition that an `expect` directly below would be an example of.
     above: Option<Above>,
-    /// The first line that made no item.
     first_error: Option<SyntaxError>,
 }
 
@@ -204,13 +171,10 @@ impl<'s> Grouping<'s> {
         self
     }
 
-    /// The items made, and the first line that made none.
     pub(crate) fn finish(self) -> (Vec<Item>, Option<SyntaxError>) {
         (self.items, self.first_error)
     }
 
-    /// Make `line`, written at `span`, an item: an error item where it
-    /// could not be read, or makes none.
     pub(crate) fn add_line(&mut self, tree: &mut Tree, line: Option<Line>, span: Span) {
         match line.map(|line| self.line(tree, line)) {
             Some(Ok(())) => {}
@@ -222,7 +186,6 @@ impl<'s> Grouping<'s> {
         }
     }
 
-    /// Make `line` an item.
     fn line(&mut self, tree: &mut Tree, line: Line) -> Result<(), SyntaxError> {
         match line {
             Line::Header(header) => self.item(header.span, Item::Header(header)),
@@ -249,8 +212,6 @@ impl<'s> Grouping<'s> {
         }
     }
 
-    /// `expect value`, an example of the definition directly above where
-    /// there is one, as an `expect` in a method block must be.
     fn expect(&mut self, tree: &Tree, keyword: Span, value: ExprId) -> Result<(), SyntaxError> {
         let example_of = self.example_of(keyword);
         if self.owner.is_some() && example_of.is_none() {
@@ -275,7 +236,6 @@ impl<'s> Grouping<'s> {
         )
     }
 
-    /// A clause: its head's name and patterns, its guard, and its body.
     fn clause(
         &mut self,
         tree: &mut Tree,
@@ -306,7 +266,6 @@ impl<'s> Grouping<'s> {
         )
     }
 
-    /// A value, `name = value`: a definition of no parameters.
     fn value(&mut self, tree: &Tree, head: ExprId, value: ExprId) -> Result<(), SyntaxError> {
         let Expr { span, kind } = tree[head];
         let ExprKind::Name(name) = kind else {
@@ -358,8 +317,6 @@ impl<'s> Grouping<'s> {
         )
     }
 
-    /// Add `item`, which a method block may not hold unless it is a
-    /// signature, a clause or an example.
     fn item(&mut self, span: Span, item: Item) -> Result<(), SyntaxError> {
         if self.owner.is_some()
             && !matches!(item, Item::Signature(_) | Item::Clause(_) | Item::Expect(_))
@@ -391,10 +348,10 @@ impl<'s> Grouping<'s> {
         Ok(())
     }
 
-    /// The definition an `expect` written at `keyword` is an example of:
-    /// the one whose last line, or the last line of an example of it, is
-    /// directly above, with no blank line between. A comment between, or
-    /// the end of a block, keeps them together.
+    /// An `expect` is an example of the definition directly above it only if
+    /// no blank line separates them.
+    ///
+    /// A comment between them, or the end of a block, does not separate them.
     fn example_of(&self, keyword: Span) -> Option<Example> {
         let Above { name, end } = self.above?;
         let between = Span {
@@ -403,8 +360,8 @@ impl<'s> Grouping<'s> {
         }
         .text(self.source);
         let lines: Vec<&str> = between.split('\n').collect();
-        // The first is the rest of the line above, and the last what comes
-        // before `expect` on its own.
+        // The first piece ends the line above, and the last starts the line
+        // of the `expect`.
         let inner = lines.get(1..lines.len() - 1)?;
         inner
             .iter()
@@ -415,7 +372,6 @@ impl<'s> Grouping<'s> {
             })
     }
 
-    /// A clause's name and what it is applied to: `name(patterns)`.
     fn clause_head(&self, tree: &Tree, head: ExprId) -> Result<(Name, Run<ExprId>), SyntaxError> {
         let Expr { span, kind } = tree[head];
         if let ExprKind::Call(callee, arguments) = kind
@@ -430,7 +386,6 @@ impl<'s> Grouping<'s> {
         ))
     }
 
-    /// The name `expr` is, where it is a type's.
     fn type_name(&self, tree: &Tree, expr: ExprId) -> Option<Name> {
         match tree[expr].kind {
             ExprKind::Name(name) if is_type_name(name, self.source) => Some(name),
@@ -438,8 +393,6 @@ impl<'s> Grouping<'s> {
         }
     }
 
-    /// A type's name and its parameters, if it is written with any:
-    /// `Name`, or `Name(a, b)`.
     fn type_head(
         &self,
         tree: &Tree,
@@ -479,8 +432,6 @@ impl<'s> Grouping<'s> {
         Ok((name, Some(parameters)))
     }
 
-    /// A signature or a data declaration, as its head is a term's name or
-    /// a type's.
     fn typed(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
         let Expr { span, kind } = tree[head];
         let callee = match kind {
@@ -507,7 +458,6 @@ impl<'s> Grouping<'s> {
                     }),
                 )
             }
-            // `f(x) : T` mixes a signature with a definition's head.
             (_, Some(ExprKind::Name(name))) if !is_type_name(name, self.source) => {
                 let name = name.text(self.source);
                 Err(SyntaxError::new(span, "a signature names the function without its parameters")
@@ -519,8 +469,6 @@ impl<'s> Grouping<'s> {
         }
     }
 
-    /// `Name(a) : type .(methods)`: a data declaration, whose type in
-    /// brackets is its constructors.
     fn data(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
         let span = tree[head].span.through(typed.end(tree));
         let (name, params) = self.type_head(tree, head)?;
@@ -549,7 +497,6 @@ impl<'s> Grouping<'s> {
         )
     }
 
-    /// The methods of the type `owner`, a line of its block apiece.
     fn methods(&mut self, tree: &mut Tree, owner: Name, lines: Vec<Read>) -> Run<MethodItem> {
         let (items, first_error) = Grouping::new(self.source, Some(owner))
             .group(tree, lines)
@@ -570,19 +517,15 @@ impl<'s> Grouping<'s> {
         tree.run(&methods)
     }
 
-    /// A line that could not be read, or made no item, written at `span`.
     fn error_item(&mut self, span: Span) {
         self.items.push(Item::Error(span));
         self.above = None;
     }
 }
 
-/// What a data declaration's type makes it: a sum of the constructors in
-/// brackets, or a wrapper of any other type.
 fn representation(tree: &Tree, result: TypeId) -> Result<DataRepresentation, SyntaxError> {
     match tree[result] {
-        // A declared type's constructors are all it has: no caller adds
-        // to them.
+        // No caller may add constructors to a declared type.
         Type::Variants {
             span, open: true, ..
         } => Err(SyntaxError::new(span, "a declared type's tags are its own")
@@ -592,13 +535,8 @@ fn representation(tree: &Tree, result: TypeId) -> Result<DataRepresentation, Syn
     }
 }
 
-/// A block's lines, each binding's head made the pattern it spells.
-///
-/// # Errors
-///
-/// A binding whose head is no pattern: the first in the lines after the
-/// block's first leaving line, and then the first before it, as the lines
-/// after a leaving line are read as what it holds.
+/// Errors in the lines after the first early return are reported before
+/// errors in the lines ahead of it.
 pub(crate) fn statements(
     tree: &mut Tree,
     lines: &[Written],
@@ -609,8 +547,6 @@ pub(crate) fn statements(
     Ok(statements)
 }
 
-/// Write `lines` into `statements` from `at`, the lines after the first leaving
-/// line before those ahead of it.
 fn write_statements(
     tree: &mut Tree,
     statements: Run<Statement>,
@@ -641,7 +577,6 @@ fn write_statements(
     Ok(())
 }
 
-/// The statement `line` is, a binding's head made the pattern it spells.
 fn statement(tree: &mut Tree, line: Written, source: &str) -> Result<Statement, SyntaxError> {
     Ok(match line {
         Written::Value(value) => Statement::Value(value),
@@ -673,9 +608,8 @@ fn statement(tree: &mut Tree, line: Written, source: &str) -> Result<Statement, 
     })
 }
 
-/// Refuse a line of a block whose value nothing keeps, unless it is a call
-/// written as an effect, its failure passed on with `?` or not, or a `dbg`,
-/// a line of its own for what it writes under `--debug`.
+/// A block line may discard its value only if it is an effect call, with or
+/// without `?`, or a `dbg` call, which writes its output under `--debug`.
 fn reject_discarded_values(
     tree: &Tree,
     lines: &[Statement],
@@ -710,10 +644,10 @@ fn reject_discarded_values(
     Ok(())
 }
 
-/// A clause's parameters: patterns, and also names ending `!`, each an
-/// effectful callback the clause is handed and calls as an effect. Only an
-/// effect takes one, since calling it is one, and only as a whole
-/// parameter, never inside a pattern, as a lambda's or a binding's.
+/// Only an effect may take a callback parameter named with `!`, since
+/// calling the callback is an effect.
+///
+/// Such a parameter must be a whole parameter, never part of a pattern.
 fn parameters(
     tree: &mut Tree,
     clause: Name,
@@ -747,7 +681,6 @@ fn parameters(
     Ok(patterns)
 }
 
-/// The patterns `exprs` spell.
 pub(crate) fn patterns(
     tree: &mut Tree,
     exprs: Run<ExprId>,
@@ -761,12 +694,6 @@ pub(crate) fn patterns(
     Ok(patterns)
 }
 
-/// The pattern `expr` spells: the expression that would build what it
-/// matches.
-///
-/// # Errors
-///
-/// An expression no pattern is spelled as.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm for each expression a pattern is spelled as"
@@ -835,7 +762,7 @@ pub(crate) fn pattern(
         }
         ExprKind::Range { start, end } => {
             if start.zip(end).is_some_and(|(start, end)| {
-                // A malformed end is told when literals are validated.
+                // A malformed end is reported when literals are validated.
                 bound_value(start, source)
                     .zip(bound_value(end, source))
                     .is_some_and(|(start, end)| start > end)
@@ -910,7 +837,6 @@ pub(crate) fn pattern(
             Some(qualifier) => constructor(tree, Some(qualifier), name, fields)?,
             None => return Err(not_a_pattern()),
         },
-        // The whole value named, and taken apart.
         ExprKind::Is(value, inner) => match tree[value].kind {
             ExprKind::Name(name) if !is_type_name(name, source) => Pattern::As {
                 span,
@@ -949,7 +875,6 @@ pub(crate) fn pattern(
     Ok(tree.add_pattern(built))
 }
 
-/// A record pattern of `fields`, each one name: a path is an update's.
 fn record(
     tree: &mut Tree,
     span: Span,
@@ -977,8 +902,6 @@ fn record(
     })
 }
 
-/// Refuse a pattern-only form left in a clause's expressions, and a value
-/// a body throws away.
 fn clause_expressions(tree: &Tree, clause: &Clause, source: &str) -> Result<(), SyntaxError> {
     if let Some(guard) = clause.guard {
         expression(tree, guard, source, Placement::Inner)?;
@@ -993,9 +916,6 @@ fn body_expressions(tree: &Tree, body: ExprId, source: &str) -> Result<(), Synta
     }
 }
 
-/// [`expression`] for a block's lines: those before its first leaving line
-/// and what they throw away, then that line, then the lines after it the
-/// same way; and the last line, where it is a value, its answer.
 fn lines_expressions(tree: &Tree, lines: &[Statement], source: &str) -> Result<(), SyntaxError> {
     let first_return = lines.iter().position(|line| line.is_early_return());
     let (bound, result) = match (first_return, lines.split_last()) {
@@ -1032,8 +952,6 @@ fn lines_expressions(tree: &Tree, lines: &[Statement], source: &str) -> Result<(
     })
 }
 
-/// Refuse a pattern-only form anywhere in `expr`, and a leaving arm where
-/// `expr` is not the `whole` of a line's value, or a branch of one.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm for each kind of expression, to reach every one it holds"
@@ -1113,7 +1031,7 @@ fn expression(
                 .map_or(span, |arm| tree[arm.pattern].span()),
             "arms stand after an `is`, which says what they match: `value is (P then a` … `)`",
         )),
-        // An arm is a branch, which may leave where a line could.
+        // An arm is a branch, so it may return early wherever a line could.
         ExprKind::Match(value, arms) => {
             expression(tree, value, source, Placement::Inner)?;
             for arm in &tree[arms] {
@@ -1138,7 +1056,7 @@ fn expression(
             }
             Ok(())
         }
-        // A branch may leave, as a body may.
+        // A branch may return early, as a body may.
         ExprKind::If { condition, yes, no } => {
             expression(tree, condition, source, Placement::Inner)?;
             expression(tree, yes, source, whole)?;
@@ -1155,14 +1073,13 @@ fn expression(
     }
 }
 
-/// Whether an expression is a line's whole value or a branch of one, or within one.
+/// `Whole` also covers a branch of a line's whole value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Placement {
     Whole,
     Inner,
 }
 
-/// Refuse a pattern-only form in what `early_return` leaves with.
 fn return_expressions(tree: &Tree, early_return: ExprId, source: &str) -> Result<(), SyntaxError> {
     match tree[early_return].kind {
         ExprKind::Return(value) => expression(tree, value, source, Placement::Whole),
@@ -1173,7 +1090,6 @@ fn return_expressions(tree: &Tree, early_return: ExprId, source: &str) -> Result
     }
 }
 
-/// Whether `expr` is a test, or a chain of `&` ending in one.
 fn is_test(tree: &Tree, expr: ExprId) -> bool {
     match tree[tree.bare(expr)].kind {
         ExprKind::Is(..) => true,
@@ -1186,8 +1102,6 @@ fn is_test(tree: &Tree, expr: ExprId) -> bool {
     }
 }
 
-/// Whether `expr` names a constructor, alone or applied: what an
-/// alternative after `is` would be.
 fn is_constructor(tree: &Tree, expr: ExprId, source: &str) -> bool {
     match tree[tree.bare(expr)].kind {
         ExprKind::Name(name) => is_type_name(name, source),
@@ -1196,8 +1110,8 @@ fn is_constructor(tree: &Tree, expr: ExprId, source: &str) -> bool {
     }
 }
 
-/// Where `expr` passes a failure on with `?` from the clause it stands in:
-/// a `?` in a lambda answers the lambda, so one there is not.
+/// A `?` inside a lambda returns from the lambda, not from the clause, so it
+/// is not counted.
 fn passed_on(tree: &Tree, expr: ExprId) -> Option<Span> {
     match tree[expr].kind {
         ExprKind::Try(_) => Some(tree[expr].span),
@@ -1208,7 +1122,6 @@ fn passed_on(tree: &Tree, expr: ExprId) -> Option<Span> {
     }
 }
 
-/// The value a range's end is written as, where its numeral reads.
 fn bound_value(bound: Bound, source: &str) -> Option<num_bigint::BigInt> {
     let magnitude =
         num_bigint::BigInt::from(crate::literal::magnitude(bound.numeral, source).ok()?);

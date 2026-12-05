@@ -1,15 +1,13 @@
-//! Syntax retained by the Ori-compatible frontend.
+//! Syntax tree built by the Ori-compatible frontend.
 //!
-//! Parsed modules own a source identity, while names and literals retain
-//! compact byte ranges into that source. Resolution replaces these ranges with
-//! interned symbols; the parser does not allocate a string for every name.
+//! Names and literals store byte ranges into the source, so the parser does
+//! not allocate a string for every name. Resolution replaces these ranges
+//! with interned symbols.
 //!
-//! A module's expressions and patterns are not each allocated: they are held
-//! in its [`Tree`], one vector of each kind of node, and name one another by
-//! their place in it, [`ExprId`] and [`PatternId`]. What holds several, a
-//! call's arguments or a block's lines, holds a [`Run`] of them, a stretch
-//! of one vector, so a node is a small value copied freely, and the whole
-//! tree is built and dropped a vector at a time.
+//! Expressions and patterns are not allocated one by one. A module's
+//! [`Tree`] stores one vector for each kind of node, and nodes refer to each
+//! other by index ([`ExprId`], [`PatternId`]) or by a [`Run`] of one vector.
+//! A node is then a small value that is copied freely.
 
 use serde::{Deserialize, Serialize};
 use std::marker::PhantomData;
@@ -25,11 +23,11 @@ pub struct Span {
 }
 
 impl Span {
-    /// The span from byte `start` to byte `end`.
+    /// Creates the span from byte `start` to byte `end`.
     ///
     /// # Panics
     ///
-    /// Panics where either is past 4 GiB.
+    /// Panics if either offset is past 4 GiB.
     #[must_use]
     pub fn new(start: usize, end: usize) -> Self {
         Self {
@@ -38,11 +36,11 @@ impl Span {
         }
     }
 
-    /// Return the source text covered by this span.
+    /// Returns the source text this span covers.
     ///
     /// # Panics
     ///
-    /// Panics when the span did not come from `source`.
+    /// Panics if the span did not come from `source`.
     #[must_use]
     pub fn text(self, source: &str) -> &str {
         let start = usize::try_from(self.start).expect("u32 fits usize");
@@ -50,7 +48,6 @@ impl Span {
         &source[start..end]
     }
 
-    /// From this span's start to `end`'s end.
     #[must_use]
     pub const fn through(self, end: Self) -> Self {
         Self {
@@ -60,18 +57,17 @@ impl Span {
     }
 }
 
-/// A name written in the source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Name(pub Span);
 
 impl Name {
-    /// Whether this name is written with a `!`, an effect's.
+    /// An effect's name ends with `!`.
     #[must_use]
     pub fn is_effect(self, source: &str) -> bool {
         self.0.end > self.0.start && source.as_bytes()[index(self.0.end) - 1] == b'!'
     }
 
-    /// Whether this name is capitalised, a type's or a constructor's.
+    /// The names of types and constructors are capitalised.
     #[must_use]
     pub fn is_capitalised(self, source: &str) -> bool {
         source
@@ -81,11 +77,11 @@ impl Name {
             && self.0.end > self.0.start
     }
 
-    /// Return this name's spelling.
+    /// Returns this name's spelling.
     ///
     /// # Panics
     ///
-    /// Panics when the name did not come from `source`.
+    /// Panics if the name did not come from `source`.
     #[must_use]
     pub fn text(self, source: &str) -> &str {
         self.0.text(source)
@@ -96,7 +92,6 @@ impl Name {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Module {
     pub items: Vec<Item>,
-    /// The expressions and patterns its items hold, each kind in one vector.
     pub tree: Tree,
 }
 
@@ -110,27 +105,22 @@ pub enum Item {
     Constraints(ConstraintAliasDecl),
     Signature(SignatureDecl),
     Clause(Clause),
-    /// `expect body`: a claim the module makes of its definitions, which
-    /// `faun test` runs.
+    /// `faun test` runs each `expect`.
     Expect(Expect),
-    /// A line that could not be read, or made no item: where it was
-    /// written. Only a lenient parse answers one.
+    /// Only a lenient parse returns this.
     Error(Span),
 }
 
-/// An `expect`: a clause of no parameters answering a `Bool`, named by its
-/// `expect` keyword.
+/// The clause of an `expect` has no parameters and returns a `Bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Expect {
     pub clause: Clause,
-    /// The definition it is an example of, where it is written directly
-    /// beneath one: below its last line, or another of its examples, with
-    /// no blank line between.
+    /// Present only when the `expect` is directly beneath a definition's
+    /// last line, or beneath another of its examples, with no blank line.
     pub example_of: Option<Example>,
 }
 
-/// The definition an `expect` is an example of: a type, a value or a
-/// function, or a method, which `owner` holds.
+/// For a method, `owner` names the type that contains it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Example {
     pub owner: Option<Name>,
@@ -138,7 +128,6 @@ pub struct Example {
 }
 
 impl Example {
-    /// The definition as a caller names it: `trim`, or `Str.trim`.
     #[must_use]
     pub fn text(self, source: &str) -> String {
         let name = self.name.text(source);
@@ -149,9 +138,10 @@ impl Example {
     }
 }
 
-/// `Name = Type`, or `Name(a) = Type`: a second spelling of a type, which
-/// mints nothing. Where it has parameters, each use applies it to as many
-/// types.
+/// An alias such as `Name(a) = Type` gives a type another name and creates
+/// no type.
+///
+/// Each use applies it to as many types as it has parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AliasDecl {
     pub span: Span,
@@ -160,8 +150,8 @@ pub struct AliasDecl {
     pub ty: TypeId,
 }
 
-/// `Name(a) = where ...`: a name for requirements a `where` clause may
-/// apply together, which is no type and mints nothing.
+/// `Name(a) = where ...` names requirements that a `where` clause may apply
+/// together, and is not a type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConstraintAliasDecl {
     pub span: Span,
@@ -175,14 +165,10 @@ pub enum HeaderKind {
     Package,
 }
 
-/// A package root's header, `package {}`, and its fields.
+/// Only a package root has a header, and the loader decides its fields.
 ///
-/// `package {faun: "0.1", uses: {md5: "../md5/src/md5"}}` names the
-/// language version the package is read by and the packages it depends on.
-/// Which names a field may have, and what each holds, the loader decides.
-///
-/// Whether a package builds a binary is whether its entry defines `main!`,
-/// not its header.
+/// Whether a package builds a binary depends on whether its entry defines
+/// `main!`, not on its header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeaderDecl {
     pub span: Span,
@@ -190,7 +176,6 @@ pub struct HeaderDecl {
     pub fields: Run<HeaderField>,
 }
 
-/// `name: "text"` or `name: {…}`, one field of a header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeaderField {
     pub span: Span,
@@ -200,23 +185,20 @@ pub struct HeaderField {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeaderValue {
-    /// A string's text, as written, escapes and all.
+    /// The string as written, with its escapes not decoded.
     Text(Run<Span>),
-    /// Packages, each by the name it is imported as.
     Packages(Run<Dependency>),
 }
 
-/// `name: "path"`: the package whose root module is at `path`, a module
-/// base relative to the header's file, imported as `name`.
+/// `path` locates the package's root module, relative to the header's file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dependency {
     pub span: Span,
     pub name: Name,
-    /// The path's text, as written, escapes and all.
+    /// The path as written, with its escapes not decoded.
     pub path: Run<Span>,
 }
 
-/// `import foo.bar {Name, Other.*, source: local}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImportDecl {
     pub span: Span,
@@ -224,7 +206,6 @@ pub struct ImportDecl {
     pub exposures: Run<Exposure>,
 }
 
-/// `export {Name, Other.*}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExportsDecl {
     pub span: Span,
@@ -244,7 +225,6 @@ pub struct Export {
     pub constructors: bool,
 }
 
-/// `Name(a) : [First, Second(a)].(methods)` or `Name : Repr.(methods)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DataDecl {
     pub span: Span,
@@ -261,7 +241,7 @@ pub enum DataRepresentation {
 }
 
 impl DataDecl {
-    /// Its constructors: a sum's, or none for a wrapper.
+    /// A wrapper has no constructors.
     #[must_use]
     pub const fn constructors(&self) -> Run<ConstructorDecl> {
         match self.representation {
@@ -277,26 +257,22 @@ pub struct ConstructorDecl {
     pub fields: Run<TypeId>,
 }
 
-/// A record type's field: its name and its type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TypeField {
     pub name: Name,
     pub ty: TypeId,
 }
 
-/// A method-block item. Module directives and nested types cannot occur here.
+/// Module directives and nested types cannot occur in a method block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MethodItem {
     Signature(SignatureDecl),
     Clause(Clause),
-    /// An example of the method above it, written in the block.
     Expect(Expect),
-    /// A line that could not be read, or made no method: where it was
-    /// written. Only a lenient parse answers one.
+    /// Only a lenient parse returns this.
     Error(Span),
 }
 
-/// A signature such as `add : (Nat, Nat) -> Nat where Hashable(a)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignatureDecl {
     pub span: Span,
@@ -306,11 +282,10 @@ pub struct SignatureDecl {
     pub constraints: Run<Constraint>,
 }
 
-/// One requirement in a `where` clause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Constraint {
-    /// `a.add : (a, a) -> a`, a method every type `a` stands for must have; or
-    /// `a.zero : a`, a value it must supply, read as `a.zero`.
+    /// `a.add : (a, a) -> a` requires a method of every type `a` can be, and
+    /// `a.zero : a` requires a value, read as `a.zero`.
     Member {
         span: Span,
         variable: Name,
@@ -318,7 +293,6 @@ pub enum Constraint {
         parameters: Run<TypeId>,
         result: TypeId,
     },
-    /// `Summable(a)`: a named conjunction of requirements, applied.
     Alias {
         span: Span,
         name: Name,
@@ -347,23 +321,23 @@ pub enum Type {
         parameters: Run<TypeId>,
         result: TypeId,
     },
-    /// `[A, B(T)]`, or with `*`, `[A, *]`: a tag row holding at least these
-    /// tags, whatever else a caller's holds.
+    /// With `*`, as in `[A, *]`, the tag row contains at least these tags,
+    /// and a caller's row may contain others.
     Variants {
         span: Span,
         constructors: Run<ConstructorDecl>,
         open: bool,
     },
-    /// `{x: T}`, or with `*`, `{x: T, *}`: a record with at least these
-    /// fields, whatever else a caller's has.
+    /// With `*`, as in `{x: T, *}`, the record has at least these fields,
+    /// and a caller's record may have others.
     Record {
         span: Span,
         fields: Run<TypeField>,
         open: bool,
     },
-    /// `(A, B)`: a positional product of two or more.
+    /// A tuple has two or more members.
     Tuple { span: Span, members: Run<TypeId> },
-    /// `_`: in a function's signature, whatever its clauses make it.
+    /// In a function's signature, `_` is whatever type its clauses give it.
     Hole { span: Span },
 }
 
@@ -381,19 +355,17 @@ impl Type {
     }
 }
 
-/// One `name(patterns) if guard -> body` row. Consecutive rows are grouped later.
+/// Consecutive clauses are grouped later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clause {
     pub span: Span,
     pub name: Name,
     pub patterns: Run<PatternId>,
     pub guard: Option<ExprId>,
-    /// What follows `->`, or `=` for a value: a block of lines, or one
-    /// expression.
+    /// For a value, the body follows `=` instead of `->`.
     pub body: ExprId,
 }
 
-/// `pattern if guard -> body`: one way an `is` with arms goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arm {
     pub pattern: PatternId,
@@ -402,31 +374,29 @@ pub struct Arm {
 }
 
 impl Arm {
-    /// Its guard, then its body.
     fn exprs(self) -> impl Iterator<Item = ExprId> {
         self.guard.into_iter().chain([self.body])
     }
 }
 
-/// One line of a block, as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Statement {
-    /// A value on a line of its own: the block's answer where it is the
-    /// last line, and otherwise asked for what it does.
+    /// On the last line, the value is the block's result; on any other
+    /// line, it is evaluated for its effect.
     Value(ExprId),
-    /// `pattern = value`.
-    Binding { pattern: PatternId, value: ExprId },
-    /// `condition else return value`, written at `span`: where the
-    /// condition fails, `early_return` leaves; where it holds, the lines after it
-    /// go on, seeing what it bound.
+    Binding {
+        pattern: PatternId,
+        value: ExprId,
+    },
+    /// `condition else return value` returns `early_return` if the condition
+    /// fails; otherwise the later lines run and see what it bound.
     Else {
         span: Span,
         condition: ExprId,
         early_return: ExprId,
     },
-    /// `if condition return value`, written at `span`: where the condition
-    /// holds, `early_return` leaves, seeing what it bound; where it fails, the
-    /// lines after it go on.
+    /// `if condition return value` returns `early_return`, which sees what
+    /// the condition bound, if it holds; otherwise the later lines run.
     If {
         span: Span,
         condition: ExprId,
@@ -435,7 +405,6 @@ pub enum Statement {
 }
 
 impl Statement {
-    /// The expressions it is written with, in order.
     pub fn exprs(self) -> impl Iterator<Item = ExprId> {
         let (first, second) = match self {
             Self::Value(value) | Self::Binding { value, .. } => (value, None),
@@ -453,8 +422,6 @@ impl Statement {
         std::iter::once(first).chain(second)
     }
 
-    /// Whether it leaves where its condition says: `else return` or
-    /// `if … return`.
     #[must_use]
     pub const fn is_early_return(self) -> bool {
         matches!(self, Self::Else { .. } | Self::If { .. })
@@ -467,15 +434,15 @@ impl Default for Statement {
     }
 }
 
-/// A written integer. Its type and magnitude are deliberately not decided by
-/// parsing; `span` retains every digit and radix marker for later elaboration.
+/// Parsing deliberately does not decide a numeral's type or magnitude.
+///
+/// `span` keeps every digit and radix marker for later elaboration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Numeral {
     pub span: Span,
     pub kind: NumeralKind,
 }
 
-/// One end of a range: a numeral, negated or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bound {
     pub numeral: Numeral,
@@ -486,7 +453,7 @@ pub struct Bound {
 pub enum NumeralKind {
     Number,
     Character,
-    /// `1.5` or `1.0e-12`: digits either side of a point, a float's.
+    /// A float has digits on both sides of a point, as in `1.5` or `1.0e-12`.
     Decimal,
 }
 
@@ -517,20 +484,16 @@ impl Numeral {
     }
 }
 
-/// An expression's place in its module's [`Tree`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExprId(u32);
 
-/// A type's place in its module's [`Tree`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TypeId(u32);
 
-/// A pattern's place in its module's [`Tree`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PatternId(u32);
 
-/// A stretch of one of a [`Tree`]'s vectors: the `T`s some node holds, in
-/// the order they are written.
+/// A range of one of a [`Tree`]'s vectors, in the order written.
 pub struct Run<T> {
     start: u32,
     end: u32,
@@ -538,7 +501,6 @@ pub struct Run<T> {
 }
 
 impl<T> Run<T> {
-    /// A run of nothing.
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -587,22 +549,18 @@ impl<T> std::fmt::Debug for Run<T> {
     }
 }
 
-/// A record expression's field: a name, or a path of them, and its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     pub path: Run<Name>,
     pub value: ExprId,
 }
 
-/// A record pattern's field: its name, and the pattern its value matches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PatternField {
     pub name: Name,
     pub pattern: PatternId,
 }
 
-/// Every expression and pattern of a module, and what they hold several
-/// of, each kind in a vector of its own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tree {
     exprs: Vec<Expr>,
@@ -626,12 +584,11 @@ pub struct Tree {
     dependencies: Vec<Dependency>,
     exposures: Vec<Exposure>,
     exports: Vec<Export>,
-    /// Where each expression the parser may refuse in a clause begins, in
-    /// order: a clause holding none of them is not walked to look for them.
+    /// Sorted start offsets of the expressions the parser may reject, so
+    /// that a clause containing none of them is not walked.
     suspects: Vec<u32>,
 }
 
-/// What a [`Tree`] holds runs of, each in a vector of its own.
 pub trait Pooled: Copy + Sized {
     #[doc(hidden)]
     fn pool(tree: &Tree) -> &Vec<Self>;
@@ -673,27 +630,23 @@ pooled! {
     Export => exports,
 }
 
-/// Where the next node of a vector `len` long goes.
 fn place(len: usize) -> u32 {
     u32::try_from(len).expect("a tree holds fewer than 4 billion of each node")
 }
 
-/// A place in one of a tree's vectors, as an index.
 fn index(at: u32) -> usize {
     usize::try_from(at).expect("u32 fits usize")
 }
 
 impl Tree {
-    /// Hold `expr`, and say where.
     pub(crate) fn add(&mut self, expr: Expr) -> ExprId {
         let id = ExprId(place(self.exprs.len()));
         self.exprs.push(expr);
         id
     }
 
-    /// Whether the parser may refuse an expression of `kind` where it
-    /// stands in a clause: a pattern's form left in an expression, a leave,
-    /// arms, a test's `&` or `|`, or a block throwing a value away.
+    /// The parser may reject a pattern form left in an expression, a
+    /// `return`, arms, a test's `&` or `|`, or a block that discards a value.
     fn is_suspect(&self, kind: ExprKind) -> bool {
         match kind {
             ExprKind::Wild
@@ -707,8 +660,7 @@ impl Tree {
                 op: BinaryOp::And | BinaryOp::Or,
                 ..
             } => true,
-            // A leaving line, or a value before the last line, which must
-            // be an effect.
+            // A value before the last line must be an effect.
             ExprKind::Block(lines) => {
                 let lines = &self[lines];
                 lines.iter().any(|line| line.is_early_return())
@@ -722,8 +674,6 @@ impl Tree {
         }
     }
 
-    /// Note where each expression the parser may refuse begins, in order,
-    /// for [`Self::has_suspect_within`].
     pub(crate) fn find_suspects(&mut self) {
         let suspects = self
             .exprs
@@ -735,14 +685,11 @@ impl Tree {
         self.suspects.sort_unstable();
     }
 
-    /// Whether an expression the parser may refuse begins within `span`.
     pub(crate) fn has_suspect_within(&self, span: Span) -> bool {
         let at = self.suspects.partition_point(|&start| start < span.start);
         self.suspects.get(at).is_some_and(|&start| start < span.end)
     }
 
-    /// The expression `id` holds in parentheses, however many: `id` itself
-    /// where it is not parenthesized.
     #[must_use]
     pub fn bare(&self, mut id: ExprId) -> ExprId {
         while let ExprKind::Paren(inner) = self[id].kind {
@@ -751,7 +698,6 @@ impl Tree {
         id
     }
 
-    /// The pattern `id` holds in parentheses, however many.
     #[must_use]
     pub fn bare_pattern(&self, mut id: PatternId) -> PatternId {
         while let Pattern::Paren { pattern, .. } = self[id] {
@@ -760,9 +706,8 @@ impl Tree {
         id
     }
 
-    /// Whether a value on a line of its own goes on with nothing, rather
-    /// than being asked for what it does: arms, or an `if` whose branches
-    /// each answer `{}`, as a block of bindings does.
+    /// Whether a value on a line of its own continues with `{}` rather than
+    /// being evaluated for its effect.
     #[must_use]
     pub fn is_unit_valued(&self, value: ExprId) -> bool {
         match self[self.bare(value)].kind {
@@ -772,8 +717,6 @@ impl Tree {
         }
     }
 
-    /// Whether a branch answers `{}`: written so, or a block whose answer
-    /// is, or that ends in no value at all.
     fn is_unit_branch(&self, branch: ExprId) -> bool {
         let branch = self.bare(branch);
         match self[branch].kind {
@@ -792,26 +735,23 @@ impl Tree {
         }
     }
 
-    /// Let go of what only the parser asks.
+    /// Only the parser needs the suspects.
     pub(crate) fn forget_suspects(&mut self) {
         self.suspects = Vec::new();
     }
 
-    /// Hold `ty`, and say where.
     pub(crate) fn add_type(&mut self, ty: Type) -> TypeId {
         let id = TypeId(place(self.types.len()));
         self.types.push(ty);
         id
     }
 
-    /// Hold `pattern`, and say where.
     pub(crate) fn add_pattern(&mut self, pattern: Pattern) -> PatternId {
         let id = PatternId(place(self.patterns.len()));
         self.patterns.push(pattern);
         id
     }
 
-    /// Hold `items` as one run.
     pub(crate) fn run<T: Pooled>(&mut self, items: &[T]) -> Run<T> {
         let pool = T::pool_mut(self);
         let start = place(pool.len());
@@ -823,8 +763,7 @@ impl Tree {
         }
     }
 
-    /// Hold a run of `count`, each to be written in place with
-    /// [`Self::set`].
+    /// Each element of the run must then be written with [`Self::set`].
     pub(crate) fn reserve<T: Pooled + Default>(&mut self, count: usize) -> Run<T> {
         let pool = T::pool_mut(self);
         let start = place(pool.len());
@@ -836,21 +775,19 @@ impl Tree {
         }
     }
 
-    /// Write the `at`th of `run`.
     pub(crate) fn set<T: Pooled>(&mut self, run: Run<T>, at: usize, item: T) {
         assert!(at < run.len(), "within the run");
         T::pool_mut(self)[index(run.start) + at] = item;
     }
 
-    /// The `at`th of `run`.
     #[must_use]
     pub fn get<T: Pooled>(&self, run: Run<T>, at: usize) -> T {
         self[run][at]
     }
 
-    /// Visit each expression directly inside `id`, in the order written,
-    /// stopping at the first `visit` refuses. A walk matches the forms it
-    /// has something to say of and leaves the rest to this.
+    /// Visits each expression directly inside `id`, in the order written.
+    ///
+    /// A walk matches the forms it cares about and passes the rest to this.
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per expression form, so a new form must say what is inside it"
@@ -858,7 +795,7 @@ impl Tree {
     ///
     /// # Errors
     ///
-    /// The first refusal `visit` answers.
+    /// Returns the first error `visit` returns.
     pub fn try_for_each_child<E>(
         &self,
         id: ExprId,
@@ -939,7 +876,6 @@ impl Tree {
 }
 
 impl Tree {
-    /// Visit each expression directly inside `id`, in the order written.
     pub fn for_each_child(&self, id: ExprId, mut visit: impl FnMut(ExprId)) {
         let _: Result<(), std::convert::Infallible> = self.try_for_each_child(id, |child| {
             visit(child);
@@ -947,12 +883,11 @@ impl Tree {
         });
     }
 
-    /// Visit each pattern directly inside `id`, in the order written,
-    /// stopping at the first `visit` refuses.
+    /// Visits each pattern directly inside `id`, in the order written.
     ///
     /// # Errors
     ///
-    /// The first refusal `visit` answers.
+    /// Returns the first error `visit` returns.
     pub fn try_for_each_subpattern<E>(
         &self,
         id: PatternId,
@@ -987,7 +922,6 @@ impl Tree {
         }
     }
 
-    /// Visit each pattern directly inside `id`, in the order written.
     pub fn for_each_subpattern(&self, id: PatternId, mut visit: impl FnMut(PatternId)) {
         let _: Result<(), std::convert::Infallible> = self.try_for_each_subpattern(id, |part| {
             visit(part);
@@ -1030,7 +964,7 @@ pub enum Pattern {
     Bind(Name),
     Constructor {
         span: Span,
-        /// The type a qualified `Type.Ctor` names its constructor through.
+        /// Present for a qualified `Type.Ctor`.
         qualifier: Option<Name>,
         name: Name,
         fields: Run<PatternId>,
@@ -1040,7 +974,7 @@ pub enum Pattern {
         numeral: Numeral,
         negative: bool,
     },
-    /// `lo..hi`, either end `_` to leave that side open.
+    /// Either end of `lo..hi` may be `_`, which makes that side open.
     Range {
         span: Span,
         start: Option<Bound>,
@@ -1051,14 +985,14 @@ pub enum Pattern {
         elements: Run<PatternId>,
         rest: Option<PatternId>,
     },
-    /// A list's rest with elements after it, `*front, a, b`: a list ending
-    /// in `a` and `b`, what comes before them matched by `front`.
+    /// `*front, a, b` matches a list ending in `a` and `b`, and `front`
+    /// matches what comes before them.
     Ending {
         span: Span,
         front: PatternId,
         last: Run<PatternId>,
     },
-    /// `{x}`, or with `*`, `{x, *}`: naming some fields and ignoring the rest.
+    /// With `*`, as in `{x, *}`, the fields not named are ignored.
     Record {
         span: Span,
         fields: Run<PatternField>,
@@ -1068,29 +1002,27 @@ pub enum Pattern {
         span: Span,
         members: Run<PatternId>,
     },
-    /// `"get"`: a string with no splice, matched by equality.
+    /// A string pattern has no splice and matches by equality.
     String {
         span: Span,
         parts: Run<Span>,
     },
-    /// `==name`: a value equal, by its type's `equals`, to `name`.
+    /// `==name` matches a value equal to `name` by its type's `equals`.
     Equal {
         span: Span,
         name: Name,
     },
-    /// `name is pattern`: the whole value named, and taken apart.
     As {
         span: Span,
         name: Name,
         pattern: PatternId,
     },
-    /// `A | B`: either alternative, each binding the same names. Only a
-    /// clause's parameters take one.
+    /// Each alternative binds the same names, and only a clause's parameters
+    /// may contain an `A | B` pattern.
     Or {
         span: Span,
         alternatives: Run<PatternId>,
     },
-    /// `(pattern)`: one pattern grouped.
     Paren {
         span: Span,
         pattern: PatternId,
@@ -1131,13 +1063,13 @@ pub enum ExprKind {
     Number(Numeral),
     String(Run<StringPart>),
     List(Run<ExprId>, Option<ExprId>),
-    /// `{x: e}`. A field is read as a path, as an update's is, and
-    /// refused once a path is seen to need a base.
+    /// A field is parsed as a path, as in an update, and is rejected once
+    /// the path is seen to need a base.
     Record(Run<Field>),
-    /// `{x: e, *base}`: `base` with the fields named replaced. A field
-    /// may be a path, `{a.b: e, *base}`, replacing a field of a field.
+    /// A field may be a path, as in `{a.b: e, *base}`, which replaces a
+    /// field of a field.
     Update(Run<Field>, ExprId),
-    /// `(a, b)`: a positional product of two or more.
+    /// A tuple has two or more members.
     Tuple(Run<ExprId>),
     Lambda(Run<PatternId>, ExprId),
     Call(ExprId, Run<ExprId>),
@@ -1153,66 +1085,60 @@ pub enum ExprKind {
         left: ExprId,
         right: ExprId,
     },
-    /// `value?`: an `Ok`'s value, or the `Err` answered at once.
+    /// `value?` evaluates to the `Ok`'s value, or returns the `Err` at once.
     Try(ExprId),
-    /// `if condition then yes else no`: only the branch the condition
-    /// chooses is worked out.
+    /// Only the branch the condition chooses is evaluated.
     If {
         condition: ExprId,
         yes: ExprId,
         no: ExprId,
     },
-    /// `value is pattern`: whether it matches, binding the pattern's names
-    /// where it is known to have.
+    /// `value is pattern` binds the pattern's names where the match is
+    /// known to have succeeded.
     Is(ExprId, PatternId),
-    /// `value is ( arms )`: the first arm whose pattern matches and whose
-    /// guard holds answers, what both bind seen by its body.
+    /// The first arm whose pattern matches and whose guard holds gives the
+    /// result, and its body sees what both bind.
     Match(ExprId, Run<Arm>),
-    /// `( pattern -> value` … `)`: arms, read before an `is` takes them,
-    /// and refused by the parser wherever no `is` does.
+    /// Arms are parsed before an `is` consumes them, and the parser rejects
+    /// them wherever no `is` does.
     Arms(Run<Arm>),
-    /// `return value`: the answer of the clause or lambda, which stands
-    /// only where a line's `else` leaves.
+    /// `return value` returns from the clause or lambda, and may appear only
+    /// in an `else return` or `if … return` line.
     Return(ExprId),
-    /// `(x = f(y)` … `x + 1)`: lines in parentheses, the last its answer
-    /// where it is a value. Its names are seen by its later lines alone.
+    /// Its names are visible only to its later lines, and its last line is
+    /// its result when that line is a value.
     Block(Run<Statement>),
-    /// `(value)`: one value grouped.
     Paren(ExprId),
-    /// `.name…`, a call's argument reading members from the argument a
-    /// lambda of one parameter is handed: `.trim().len()`. The chain's
-    /// first receiver is a [`ExprKind::Name`] spelled by the dot itself,
-    /// which no name written can be.
+    /// `.trim().len()` as an argument reads members of a one-parameter
+    /// lambda's argument, starting from an [`ExprKind::Name`] spelled by the
+    /// dot itself, which no written name can be.
     Section(ExprId),
-    /// `_`, or a rest with nothing after its `*`: read as an expression
-    /// before its line says it is a pattern, and refused by the parser
-    /// wherever it is not one, so it never leaves the parser.
+    /// `_`, or a rest with nothing after its `*`, is parsed as an expression
+    /// until its line shows it is a pattern; the parser rejects it anywhere
+    /// else, so it never appears in the parser's output.
     Wild,
-    /// `==name`: as `Wild`, a pattern's alone, matching a value equal to
-    /// `name`.
+    /// `==name` is a pattern form only, as `Wild` is.
     Equal(Name),
-    /// `1..9`, or `_..-1`: as `Wild`, a pattern's alone, which never leaves
-    /// the parser. An end written `_` is open.
+    /// `1..9` or `_..-1` is a pattern form only, as `Wild` is, and an end
+    /// written `_` is open.
     Range {
         start: Option<Bound>,
         end: Option<Bound>,
     },
-    /// `*front, a, b` as a list's rest: a list ending in `a` and `b`, what
-    /// comes before them `front`. As `Wild`, a pattern's alone.
+    /// `*front, a, b` as a list's rest is a pattern form only, as `Wild` is.
     Ending(ExprId, Run<ExprId>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StringPart {
-    /// Raw source text, including any written escapes. Decoding is explicit so
-    /// parsing a large source does not allocate a second copy of every string.
+    /// Escapes are not decoded, so parsing a large source does not allocate
+    /// a second copy of every string.
     Text(Span),
-    /// `${value}`, or `${value:>7}` with its text padded to a width.
     Splice(ExprId, Option<Width>),
 }
 
-/// A splice's `:<12` or `:>7`: its text padded with spaces to at
-/// least `columns` characters, on the side `align` leaves free.
+/// A splice's `:<12` or `:>7` pads its text with spaces to at least
+/// `columns` characters, on the side opposite `align`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Width {
     pub align: Align,

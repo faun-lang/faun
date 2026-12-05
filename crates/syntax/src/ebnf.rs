@@ -1,10 +1,10 @@
-//! The grammar written out in `grammar.ebnf`, held to the parser.
+//! Checks the grammar in `grammar.ebnf` against the parser.
 //!
-//! The file is read here into rules, which must be LL(1): at every choice,
-//! the next token names the one way on. A recognizer made from them, which
-//! only ever looks at the next token, must then read what the parser reads,
-//! from every program in the repository and from programs written to probe
-//! each rule, so the file and the parser cannot drift apart unnoticed.
+//! The rules must be LL(1): at every choice, the next token selects the one
+//! branch. A recognizer built from them looks only at the next token. It must
+//! accept what the parser accepts, for every program in the repository and
+//! for programs written to probe each rule. This keeps the file and the
+//! parser from drifting apart unnoticed.
 
 use super::lex::{self, Kind, Token};
 use std::collections::HashMap;
@@ -12,7 +12,6 @@ use std::path::Path;
 
 const GRAMMAR: &str = include_str!("grammar.ebnf");
 
-/// A set of the grammar's terminals, each by its number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Kinds(u128);
 
@@ -45,14 +44,13 @@ enum Node {
     Choice(Vec<Self>),
     Optional(Box<Self>),
     Repeated(Box<Self>),
-    /// A terminal, by its number in [`Grammar::terminals`].
+    /// Indexes [`Grammar::terminals`].
     Token(usize),
     Rule(usize),
 }
 
 struct Grammar {
     names: Vec<String>,
-    /// The token kind each terminal is.
     terminals: Vec<Kind>,
     rules: Vec<Node>,
     nullable: Vec<bool>,
@@ -60,7 +58,6 @@ struct Grammar {
     follow: Vec<Kinds>,
 }
 
-/// The token kind a terminal spells.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm for each terminal the grammar spells"
@@ -128,7 +125,6 @@ fn terminal(spelling: &str) -> Kind {
     }
 }
 
-/// The words of the file: names, terminals and punctuation, comments gone.
 fn words(text: &str) -> Vec<&str> {
     let mut words = Vec::new();
     let mut rest = text;
@@ -195,9 +191,7 @@ impl Grammar {
         grammar
     }
 
-    /// Which rules read nothing, what each begins with, and what may
-    /// follow each: the least sets that hold, found by repeating until
-    /// none grows.
+    /// Computes the nullable, first and follow sets as least fixed points.
     fn solve(&mut self) {
         let mut changed = true;
         while changed {
@@ -257,8 +251,7 @@ impl Grammar {
         }
     }
 
-    /// Call `seen` with every node under `node` and what may follow it,
-    /// where `after` may follow `node`.
+    /// The caller passes as `after` what may follow `node`.
     fn visit(&self, node: &Node, after: Kinds, seen: &mut impl FnMut(&Node, Kinds)) {
         seen(node, after);
         match node {
@@ -284,7 +277,6 @@ impl Grammar {
         }
     }
 
-    /// Every choice the next token does not settle, each said in words.
     fn conflicts(&self) -> Vec<String> {
         let mut conflicts = Vec::new();
         for (rule, body) in self.rules.iter().enumerate() {
@@ -328,15 +320,12 @@ impl Grammar {
         conflicts
     }
 
-    /// Whether `tokens` are a file, read by the next token alone.
     fn reads(&self, tokens: &[Token]) -> Result<(), usize> {
         let mut at = 0;
         self.read_node(&self.rules[0], tokens, &mut at)?;
         if at == tokens.len() { Ok(()) } else { Err(at) }
     }
 
-    /// The number of the terminal the token at `at` is, if the grammar
-    /// has one for it.
     fn terminal_at(&self, tokens: &[Token], at: usize) -> Option<usize> {
         let kind = tokens.get(at).map_or(Kind::Eof, |token| token.kind);
         self.terminals.iter().position(|terminal| *terminal == kind)
@@ -380,7 +369,6 @@ impl Grammar {
         }
     }
 
-    /// The rules `file` never reaches.
     fn unreached(&self) -> Vec<&str> {
         let mut reached = vec![false; self.rules.len()];
         let mut pending = vec![0];
@@ -481,7 +469,6 @@ impl Reader<'_> {
     }
 }
 
-/// Every Faun source in the repository.
 fn sources() -> Vec<(String, String)> {
     fn gather(directory: &Path, found: &mut Vec<(String, String)>) {
         for entry in std::fs::read_dir(directory).expect("a directory") {
@@ -501,7 +488,6 @@ fn sources() -> Vec<(String, String)> {
     found
 }
 
-/// Whether the grammar and the parser both read `source`, or both refuse it.
 fn agree(grammar: &Grammar, label: &str, source: &str) -> bool {
     let tokens = lex::lex(source).expect("a small source");
     let grammar_reads = grammar.reads(&tokens);
@@ -532,13 +518,13 @@ fn the_grammar_is_ll1_and_every_rule_is_used() {
 fn the_grammar_reads_every_program_in_the_repository_as_the_parser_does() {
     let grammar = Grammar::read(GRAMMAR);
     for (path, source) in sources() {
-        // A refused program may be refused as it is read; both must agree.
+        // A program in `tests/refused` may fail to parse; both must agree.
         let read = agree(&grammar, &path, &source);
         assert!(read || path.contains("tests/refused/"), "{path} is read");
     }
 }
 
-/// Programs both read, one probing each rule.
+/// Programs both accept, one probing each rule.
 const ACCEPTED: &[&str] = &[
     "import std.host {Host, List.*, x: y}\nexport {f, Host.*}\npackage {faun: \"0.1\", uses: {md5: \"../md5\"}, test_uses: {}}\n",
     "f : (List(a), a -> b) -> {x: a, *} where Show(a), Eq(a), a.show : a -> Str\n",
@@ -577,7 +563,7 @@ const ACCEPTED: &[&str] = &[
     "f(x, y) -> x << 3 == y >> 1 & (x >> 5) & 7\ng(x, y) -> (x << 8) | y | (x + 1) << 2 == y\nh(x) -> x\n  << 3\n  == 8 | x * 2 + 1 < -x >> 1 | x << 2 is 8\n",
 ];
 
-/// Programs both refuse.
+/// Programs both reject.
 const REJECTED: &[&str] = &[
     "f : a -> a where a.zero : a b.one : b\n",
     "main! : Host -> [] main!(host) -> 0\n",

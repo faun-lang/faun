@@ -1,23 +1,22 @@
-//! Why a source could not be read: a [`SyntaxError`] at a span, with what
-//! it [advises](Advice).
+//! Errors from parsing a source: a [`SyntaxError`] at a span, with its
+//! [`Advice`].
 
 use super::ast::Span;
 
-/// What a refusal says besides its message: what is at its place, what
-/// explains it, and what would fix it.
+/// What an error reports besides its message: notes explain it, and help
+/// says what would fix it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Advice {
-    /// What is at the place; may be empty.
+    /// Describes what is at the span. It may be empty.
     pub label: String,
     pub notes: Vec<String>,
     pub help: Vec<String>,
 }
 
-/// A refusal that carries [`Advice`], said as it is made.
+/// An error that carries [`Advice`], added while the error is built.
 pub trait Advised: Sized {
     fn advice(&mut self) -> &mut Advice;
 
-    /// The same, saying what is at its place.
     #[must_use]
     fn label(mut self, label: impl Into<String>) -> Self {
         self.advice().label = label.into();
@@ -37,15 +36,13 @@ pub trait Advised: Sized {
     }
 }
 
-/// Why a line could not be read, or could not be made an item.
+/// Why a line could not be parsed, or could not be made an item.
 ///
-/// Held apart, so that what reads a line, which answers one of these where
-/// it fails, answers a value no larger than what it reads where it does
-/// not.
+/// It is boxed so that a parser that can fail with it returns a value no
+/// larger than what it returns on success.
 #[derive(Debug)]
 pub struct SyntaxError(Box<ErrorDetails>);
 
-/// What a [`SyntaxError`] says: where, what, and what it advises.
 #[derive(Debug)]
 pub struct ErrorDetails {
     pub span: Span,
@@ -62,7 +59,6 @@ impl SyntaxError {
         }))
     }
 
-    /// What is refused, owned.
     #[must_use]
     pub fn into_inner(self) -> ErrorDetails {
         *self.0
