@@ -1,21 +1,17 @@
-//! The Faun compiler's one line, sequenced in one place.
+//! Sequences the Faun compiler's stages, from source to image.
 //!
 //! ```text
 //! source → faun-frontend → Barb → barb::optimize → faun-core → machine IR → target → image
 //! ```
 //!
-//! Each tier is a crate that does its one job and knows nothing of the
-//! next: the frontend reads a target only as a [`Platform`], Barb reads of
-//! one only what the machine tier tells it of values from outside the
-//! program, and the machine tier and the targets never see source. What
-//! joins them is here. [`platform`] says what the frontend reads of a
-//! target, [`optimize`] optimizes Barb for one, [`lower_to_machine_ir`] lowers it
-//! there, and [`compile_barb`] takes an application's Barb all the way to
-//! its image.
+//! [`platform`] describes a target to the frontend. [`optimize`] and
+//! [`lower_to_machine_ir`] run the Barb stages for a target. [`compile_barb`]
+//! compiles an application's Barb to its image.
 //!
-//! Which targets exist, and which back end compiles for one, is the
-//! command's to say: this crate depends on no target, so a target's own
-//! tests can run the whole line with it.
+//! Each stage is a crate that knows nothing of the next. The frontend sees a
+//! target only as a [`Platform`], and the machine tier and the targets never
+//! see source. This crate depends on no target, so the command chooses the
+//! targets and back ends, and a target's own tests can run the whole pipeline.
 
 use faun_core::ir;
 use faun_core::platform::Routines;
@@ -23,16 +19,13 @@ use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::Diagnostic;
 use faun_frontend::platform::{Platform, Routine};
 
-/// What the frontend reads of `target`: its name, which names its host
-/// module, and every routine it answers for, with whether each uses up
-/// what it is handed.
+/// Describes `target` to the frontend: its name, which names its host module,
+/// and each of its routines, with whether the routine consumes its arguments.
 #[must_use]
 pub fn platform(target: &dyn Target) -> Platform {
     platform_for(target.name(), &target.routines())
 }
 
-/// The target named `name` answering for `routines`, as the frontend reads
-/// it.
 fn platform_for(name: &str, routines: &Routines) -> Platform {
     Platform::new(
         name,
@@ -43,19 +36,19 @@ fn platform_for(name: &str, routines: &Routines) -> Platform {
     )
 }
 
-/// Optimize a frontend's Barb for `target`.
+/// Optimizes Barb from the frontend for `target`.
 ///
 /// # Panics
-/// Where the frontend handed on a program Barb refuses.
+/// Panics if the frontend passed a program that Barb rejects.
 #[must_use]
 pub fn optimize(barb: barb::Program, target: &dyn Target) -> barb::Optimized {
     faun_core::optimize(barb, &target.routines())
 }
 
-/// Lower optimized Barb to the machine IR `target` compiles.
+/// Lowers optimized Barb to the machine IR that `target` compiles.
 ///
 /// # Errors
-/// Names what the machine tier cannot represent.
+/// Returns an error naming what the machine tier cannot represent.
 pub fn lower_to_machine_ir(
     barb: &barb::Optimized,
     target: &dyn Target,
@@ -63,12 +56,11 @@ pub fn lower_to_machine_ir(
     faun_core::lower_to_machine_ir(barb, &target.routines())
 }
 
-/// Compile an application's Barb to `target`'s image: optimize it, lower
-/// it to machine IR, and let the target compile that.
+/// Compiles an application's Barb to an image for `target`.
 ///
-/// The image favours speed or size where they pull apart, as `favour`
-/// says, with symbols naming each function where `symbols` asks and the
-/// target writes them.
+/// Where speed and size conflict, `favour` chooses between them. The image
+/// names each function with a symbol when `symbols` requests it and the
+/// target writes symbols.
 ///
 /// # Errors
 /// Reports what the machine tier or the target cannot represent.
@@ -91,7 +83,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lowers_the_host_entry_through_the_machine_boundary() {
+    fn lowers_entry_to_machine_ir() {
         let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/examples/main.fn");
         let platform = platform_for("x86_64-linux", &Routines::builtin());
         let program = faun_frontend::lower_to_barb(&entry, &platform).unwrap();
@@ -99,15 +91,15 @@ mod tests {
             let routines = Routines::builtin().with_word(bits);
             let optimized = faun_core::optimize(program.clone(), &routines);
             let machine = faun_core::lower_to_machine_ir(&optimized, &routines).unwrap();
-            // A program reading only how many arguments it has is handed
-            // `argc` alone, into the entry's frame, as wide as its word.
+            // A program that reads only its argument count is passed only
+            // `argc`, in the entry's frame, as wide as its word.
             let entry = machine.entry();
             assert_eq!(machine.parameter_names(entry).collect::<Vec<_>>(), ["argc"]);
             let body = machine.function(entry).body().unwrap();
             let argc = machine.values(machine.region(body).params)[0];
             assert_eq!(machine.class(argc), ir::Class::fixed(bits));
-            // A status is a byte, so the count is taken modulo 256 where the
-            // program says so, rather than by whatever the target keeps.
+            // A status is a byte, so the program reduces the count modulo 256
+            // where it requests that, not by whatever the target keeps.
             let rendered = machine.render();
             assert!(rendered.contains("= convert v0 to 0..255"), "{rendered}");
             assert!(rendered.contains("call exit!(v1)"), "{rendered}");
