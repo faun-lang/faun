@@ -1,23 +1,13 @@
-//! Edges that carry a number to a block which only tests it, taken straight
-//! to where the test sends them.
+//! Sends an edge that carries a number to a block that only tests it straight
+//! to the side the test would take.
 //!
-//! A structured branch answering a condition, `a & b` or `a | b` among them,
-//! is selected as arms that each jump to a join with a number, nought or one,
-//! and a join that compares what it was handed and branches on that. Where an
-//! arm hands over a number, the comparison's answer on that edge is known
-//! before the join is reached, so the edge can go to the side the join would
-//! take. The join is then asked only by the arms that hand it something
-//! worked out, and a condition such as `count < most & …` becomes the
+//! A condition such as `a & b` is selected as arms that pass 0 or 1 to a join
+//! that tests it. Threading those edges turns `count < most & …` into the
 //! comparison and a conditional jump, with no number written and tested.
 //!
-//! A block is passed through only where nothing it writes, its parameters
-//! among them, is read outside it, and everything it does is arithmetic with
-//! no effect: skipping it then skips nothing anyone sees. A walk from an edge
-//! follows such blocks while what it carries stays a number or a value the
-//! edge already had, and stops at the first block it cannot pass or branch
-//! it cannot decide. The edge is moved only where the walk decided a branch,
-//! so an edge is never moved merely to land somewhere else. A block no edge
-//! reaches any more is dropped afterwards, with its instructions.
+//! A block is passed through only if nothing it writes, its parameters
+//! included, is read outside it, and all it does is arithmetic with no effect.
+//! An edge moves only where the walk decided a branch.
 
 use rustc_hash::FxHashMap as HashMap;
 
@@ -26,27 +16,20 @@ use barb::index::{Pool, Range};
 
 use super::{BlockId, InstId};
 
-/// The most blocks a walk from one edge passes through.
 const STEPS: usize = 8;
 
-/// What an instruction evaluates to, as a walk passing it sees it.
 enum Evaluation {
-    /// What it writes, where that is known.
     Known(Carried),
-    /// Something worked out from what is not known.
     Unknown,
-    /// It has an effect, or is not arithmetic a walk reads, so its block
+    /// The instruction has an effect or is not arithmetic, so its block
     /// cannot be passed.
     Stops,
 }
 
-/// What an edge carries, as a walk sees it.
+/// Every `VReg` here is a value the edge's source already has.
 #[derive(Clone, Copy)]
 enum Carried {
-    /// A value the edge's source already has.
     Value(VReg),
-    /// A number, with a value the source already has holding it where there
-    /// is one, and the width it was written at.
     Number {
         number: u64,
         holder: Option<VReg>,
@@ -55,8 +38,6 @@ enum Carried {
 }
 
 impl Selector<'_> {
-    /// Move every edge whose number decides a branch further on, then drop
-    /// what nothing reaches.
     #[expect(clippy::too_many_lines, reason = "one rewrite per kind of edge")]
     pub(super) fn thread(&mut self) {
         let numbers = self.numbers();
@@ -111,12 +92,8 @@ impl Selector<'_> {
         }
     }
 
-    /// A jump carrying `args` to `target`, a block that does nothing but
-    /// branch on one of what it is handed, as that branch itself, asked
-    /// where the jump was: a condition worked out before the jump is then
-    /// tested where it is worked out, and no number is handed over to be
-    /// tested again. What the branch hands on is what it would have, with
-    /// each of the block's parameters the jump's argument for it.
+    /// Copying the branch into the jump's block tests a condition where it is
+    /// computed, so no number is passed on to be tested again.
     fn inline_branch(
         &mut self,
         target: BlockId,
@@ -162,7 +139,6 @@ impl Selector<'_> {
         })
     }
 
-    /// The number each value written by a constant is.
     fn numbers(&self) -> HashMap<VReg, u64> {
         self.instructions
             .iter()
@@ -175,8 +151,6 @@ impl Selector<'_> {
             .collect()
     }
 
-    /// For each value, whether anything outside the block writing it reads
-    /// it: an instruction, a branch's condition or an edge.
     #[expect(clippy::too_many_lines, reason = "one walk over every kind of read")]
     fn read_outside(&self) -> Vec<bool> {
         let mut home = vec![None; self.widths.len()];
@@ -233,8 +207,6 @@ impl Selector<'_> {
         outside
     }
 
-    /// Where the edge from `from` to `target` carrying `args` can go
-    /// instead, and what it carries there, where the walk decided a branch.
     #[expect(
         clippy::too_many_lines,
         reason = "one walk through blocks, evaluating each"
@@ -301,8 +273,6 @@ impl Selector<'_> {
             if !passable {
                 break;
             }
-            // What a value read here is: its own where the block wrote it,
-            // and where not, what the edge's source already has.
             let read = |value: VReg| match known.get(&value) {
                 Some(&written) => written,
                 None => Some(
@@ -363,8 +333,6 @@ impl Selector<'_> {
         Some((target, append(&mut self.operands, &args)))
     }
 
-    /// What an instruction with no effect evaluates to on what it reads: a
-    /// number where all it reads are numbers.
     fn evaluate(&self, inst: Inst, known: &HashMap<VReg, Option<Carried>>) -> Evaluation {
         let operands = &self.operands[inst.operands.range()];
         let number = |at: usize| match known.get(&operands[at]) {
@@ -403,7 +371,6 @@ impl Selector<'_> {
         })
     }
 
-    /// A value holding `number` written at the end of `block`.
     fn constant(&mut self, block: BlockId, number: u64, width: u16) -> VReg {
         let result = VReg::at(self.widths.len());
         self.widths.push(width);
@@ -417,8 +384,6 @@ impl Selector<'_> {
         result
     }
 
-    /// Drop every block no function's entry reaches, and the instructions
-    /// they held, numbering what is left again in the same order.
     #[expect(
         clippy::too_many_lines,
         reason = "finding, renumbering and rebuilding in one place"
@@ -502,9 +467,8 @@ impl Selector<'_> {
 }
 
 impl Selector<'_> {
-    /// Move a comparison a block's branch alone reads to just before the
-    /// branch, so the branch reads its flags rather than a number written
-    /// from them and tested again.
+    /// Moving a comparison next to the branch that alone reads it lets the
+    /// branch read its flags rather than test a number written from them.
     #[expect(
         clippy::too_many_lines,
         reason = "counting every read, then one move per branch"
@@ -565,7 +529,6 @@ impl Selector<'_> {
     }
 }
 
-/// The low `bits` of `value`.
 const fn masked(value: u64, bits: u16) -> u64 {
     if bits >= 64 {
         value

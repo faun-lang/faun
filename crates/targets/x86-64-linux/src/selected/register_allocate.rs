@@ -1,6 +1,7 @@
-//! Register allocation for selected x86 code: the shared allocator of
-//! [`faun_regalloc::registers`], over this target's registers, then
-//! lowering what it says to symbolic instructions.
+//! Register allocation for selected x86 code.
+//!
+//! It runs the shared allocator of [`faun_regalloc::registers`] over this
+//! target's registers, then lowers the result to symbolic instructions.
 
 mod lower;
 
@@ -20,9 +21,8 @@ type Allocation = registers::Allocation<Reg>;
 type Location = registers::Location<Reg>;
 type Transition = registers::Transition<Reg>;
 
-/// Every register a value may be held in. Nothing outside the program
-/// calls into it, so none needs keeping for a caller: a call clobbers all
-/// of them, and `rbx`, `r11` and `rsp` keep their own jobs.
+/// Nothing outside the program calls into it, so no register needs
+/// preserving for a caller. `rbx`, `r11` and `rsp` have their own jobs.
 const ALLOCATABLE_REGISTERS: [Reg; 29] = [
     Reg::Rax,
     Reg::Rcx,
@@ -80,9 +80,6 @@ fn to_regalloc_set(set: RegSet) -> codegen::RegSet {
 }
 
 impl Selected {
-    /// What the allocator is handed: the same pools, with each instruction's
-    /// constraints read off its opcode. Keeping frame pointers, `rbp` holds
-    /// the frame's and nothing else.
     fn code(&self, frame_pointers: FramePointers) -> Code<Reg> {
         let mut specs = Vec::new();
         let instructions = self
@@ -118,8 +115,6 @@ impl Selected {
     }
 }
 
-/// One instruction as the allocator sees it, its constraints appended to
-/// `specs`: its result's first, then each operand's.
 fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
     let count = usize::from(inst.result.is_some()) + inst.operands.len();
     let start = specs.len();
@@ -137,9 +132,9 @@ fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst 
     }
 }
 
-/// The registers a call's result and those after it are in, from just
-/// after the call to where that result is named: nothing else may be put
-/// there between, where it would be written over what the call left.
+/// Between the call and where this result is named, nothing else may be
+/// placed in the registers of this result and the results after it. It
+/// would overwrite what the call left there.
 fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
     match (inst.opcode, inst.immediate) {
         (Opcode::CallResult, Immediate::Integer(place)) => {
@@ -196,8 +191,8 @@ mod tests {
         let (mut program, main) = Program::new("main");
         let words = program.global(&[0; 8 * 17]);
         program.define(main, |builder, _| {
-            // More live at once than there are registers: each read from
-            // memory, so none is written again where it is read.
+            // More values are live at once than there are registers. Each is
+            // read from memory, so none is written again where it is read.
             let at = builder.address_of(words);
             let mut values: Vec<_> = (0..17)
                 .map(|word| {
@@ -228,8 +223,8 @@ mod tests {
             let result = builder.constant(Class::Word, 3);
             builder.ret(&[result]);
         });
-        // More values live across the call than a call leaves registers
-        // for, so some wait in memory.
+        // More values are live across the call than a call leaves
+        // registers for, so some are stored in memory.
         program.define(main, |builder, _| {
             let one = builder.constant(Class::Word, 1);
             let across: Vec<_> = (0..8)
@@ -252,8 +247,6 @@ mod tests {
         }));
     }
 
-    /// A call whose answer is the function's answer jumps to what it calls,
-    /// which returns to the caller's caller.
     #[test]
     fn a_call_in_tail_position_is_a_jump() {
         let (mut program, main) = Program::new("main");
@@ -285,9 +278,6 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
-    /// A pair is answered in two registers: the caller reads both where
-    /// the call left them, nothing goes through memory, and a function
-    /// answering the pair a call answers jumps to it.
     #[test]
     fn a_pair_is_answered_in_registers() {
         let (mut program, main) = Program::new("main");
@@ -324,8 +314,6 @@ mod tests {
         )));
     }
 
-    /// `value` and the number `by` past it, kept below 64, answered as
-    /// found: nought, and the sum.
     fn stepped(b: &mut faun_core::ir::Builder, value: ValueId, by: u64) {
         let by = b.constant(Class::Word, by);
         let sum = b.binary(Binary::Add, value, by);
@@ -335,9 +323,6 @@ mod tests {
         b.yield_(&[zero, next]);
     }
 
-    /// Nested arms each answering a pair hand it to their joins where the
-    /// return wants it, each half made in its own register: nothing moves
-    /// at any join or at the return.
     #[test]
     fn nested_arms_hand_their_answer_where_the_return_wants_it() {
         let (mut program, main) = Program::new("main");
@@ -381,8 +366,6 @@ mod tests {
         assert_eq!(moves, 0);
     }
 
-    /// One value across a call waits in a register the call leaves alone,
-    /// and a function writing one of those puts it back before returning.
     #[test]
     fn a_value_across_a_call_waits_where_the_call_leaves_it() {
         let (mut program, main) = Program::new("main");
@@ -404,8 +387,9 @@ mod tests {
         });
         let allocated = crate::selected::select_and_allocate(&program).unwrap();
         let instructions = allocated.instructions();
-        // In `helper`, its argument outlives the call to `inner` in a kept
-        // register, which it saves on entry and restores before `ret`.
+        // In `helper`, the argument outlives the call to `inner` in a
+        // callee-saved register, which `helper` saves on entry and restores
+        // before `ret`.
         assert!(!instructions.iter().any(|inst| matches!(
             inst,
             crate::machine::Inst::StoreFrame { src, .. } if !lower::CALLEE_SAVED.contains(src)

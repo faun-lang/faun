@@ -251,34 +251,29 @@ const fn condition_code(condition: Condition) -> u8 {
     }
 }
 
-/// One step the lowering asked for, before anything says where it sits.
+/// Every instruction but a jump has the same bytes wherever it lands.
 ///
-/// Everything but a jump is the same bytes wherever it lands, so it is kept
-/// as the bytes it is. A jump is not: how far it reaches decides whether it
-/// spends one byte on the displacement or four, and how far it reaches is
-/// not known until everything before it has a width.
+/// A jump needs one or four bytes of displacement, depending on its reach,
+/// and its reach is unknown until everything before it has a width.
 enum RawInst {
     Fixed(Range),
     Jump {
         cc: Option<u8>,
         to: Option<usize>,
     },
-    /// There is no short form of a call, so this is always a full
-    /// displacement and never has to be measured.
+    /// A call has no short form, so its width never has to be measured.
     Call {
         to: Option<usize>,
     },
 }
 
 impl RawInst {
-    /// What it costs, given whether a jump was found to need four bytes.
     fn len(&self, far: bool) -> usize {
         match *self {
             Self::Fixed(bytes) => bytes.len(),
             Self::Call { .. } => 5,
-            // `EB cb` against `E9 cd`, and `7x cb` against `0F 8x cd`: the
-            // near forms are a byte of opcode and a byte of displacement
-            // either way, and only the far ones differ.
+            // The near forms are `EB cb` and `7x cb`. The far forms are
+            // `E9 cd` and `0F 8x cd`.
             Self::Jump { cc: None, .. } if far => 5,
             Self::Jump { cc: Some(_), .. } if far => 6,
             Self::Jump { .. } => 2,
@@ -288,16 +283,12 @@ impl RawInst {
 
 #[derive(Default)]
 struct RawEncoder {
-    /// The steps, in the order they were asked for.
     insts: Vec<RawInst>,
-    /// Every fixed step's bytes, end to end.
     pool: Vec<u8>,
-    /// Where the step now being written began, if one is open.
     open: Option<usize>,
 }
 
 impl RawEncoder {
-    /// Close whatever step was being written, keeping what it wrote.
     fn close(&mut self) {
         if let Some(start) = self.open.take()
             && self.pool.len() > start
@@ -307,25 +298,16 @@ impl RawEncoder {
         }
     }
 
-    /// Close the step being written and begin another. Every method below
-    /// starts with this, which is what makes a step a step.
+    /// Every method below starts with this call, so each one is one step.
     fn step(&mut self) {
         self.close();
         self.open = Some(self.pool.len());
     }
 
-    /// Where every step lands, and the bytes they come to.
+    /// Every jump starts near, and any that does not reach is widened.
     ///
-    /// A jump spends one byte on its displacement where it reaches and
-    /// four where it does not, and shortening one can pull another into
-    /// reach. So the widths are settled first, by measuring rather than by
-    /// writing anything: every jump starts near, and any found not to
-    /// reach is widened and the measuring done again. A jump only ever
-    /// widens, so this settles.
-    ///
-    /// # Panics
-    ///
-    /// If a jump was never aimed, or reaches further than two gigabytes.
+    /// The widths are then measured again. A jump only ever widens, so this
+    /// settles.
     fn finish(mut self) -> (Vec<u8>, Vec<usize>) {
         self.close();
         let (far, at) = self.settle_widths();
@@ -366,12 +348,6 @@ impl RawEncoder {
         (bytes, at)
     }
 
-    /// Which jumps need four bytes of displacement, and where every step
-    /// lands once they have them.
-    ///
-    /// # Panics
-    ///
-    /// If a jump was never aimed.
     fn settle_widths(&self) -> (Vec<bool>, Vec<usize>) {
         let len = |id: usize, far| self.insts[id].len(far);
         faun_core::targets::code::settled(self.insts.len(), len, |at, id| {
@@ -386,16 +362,16 @@ impl RawEncoder {
         })
     }
 
-    /// The shortest zeroing, and it clears all 64 bits despite naming the
-    /// 32-bit half.
+    /// This is the shortest zeroing, and it clears all 64 bits.
+    ///
+    /// It does so although it names the 32-bit half of the register.
     fn xor_self(&mut self, dst: Reg) {
         self.step();
         self.rex(false, Some(dst), dst);
         self.emit(&[0x31, modrm(dst, dst)]);
     }
 
-    /// `xchg left, right` at a word's width: one byte shorter where one of
-    /// them is `rax`.
+    /// The form is one byte shorter when one of the registers is `rax`.
     fn exchange(&mut self, left: Reg, right: Reg) {
         self.step();
         let (left, right) = if right == Reg::Rax {
@@ -435,7 +411,8 @@ impl RawEncoder {
                     self.emit(&[0x0F, 0x28, modrm(dst, src)]);
                 }
                 if !wide {
-                    // Truncate without a GPR scratch, including self copies.
+                    // This truncates without a general-purpose scratch
+                    // register, even for a copy to itself.
                     for extension in [6, 2] {
                         self.emit(&[0x66]);
                         self.rex(false, None, dst);
@@ -446,9 +423,7 @@ impl RawEncoder {
         }
     }
 
-    /// One step of bytes that are the same wherever it lands: a push of a
-    /// byte, which sign-extends to a full 64-bit stack slot, a `syscall`, a
-    /// `hlt` or a `ret`.
+    /// A pushed byte sign-extends to a full 64-bit stack slot.
     fn fixed(&mut self, bytes: &[u8]) {
         self.step();
         self.emit(bytes);
@@ -460,7 +435,7 @@ impl RawEncoder {
         self.emit(&[0x50 + src.low()]);
     }
 
-    /// `call` through `target`: `FF /2`.
+    /// The encoding is `FF /2`.
     fn call_register(&mut self, target: Reg) {
         self.step();
         self.rex(false, None, target);
@@ -473,7 +448,7 @@ impl RawEncoder {
         self.emit(&[0x58 + dst.low()]);
     }
 
-    /// Zero-extends to 64 bits.
+    /// The move zero-extends to 64 bits.
     fn mov_imm32(&mut self, dst: Reg, value: u32) {
         self.step();
         self.rex(false, None, dst);
@@ -481,7 +456,7 @@ impl RawEncoder {
         self.emit(&value.to_le_bytes());
     }
 
-    /// Sign-extended to 64 bits, for negative constants.
+    /// The move sign-extends to 64 bits, for negative constants.
     fn mov_sext_imm32(&mut self, dst: Reg, value: i32) {
         self.step();
         // ModRM.reg holds the opcode extension /0, not a register.
@@ -490,14 +465,13 @@ impl RawEncoder {
         self.emit(&value.to_le_bytes());
     }
 
-    /// The only form that carries a full 64-bit value.
+    /// This is the only form that carries a full 64-bit value.
     fn mov_imm64(&mut self, dst: Reg, value: u64) {
         self.step();
         self.emit(&[0x48 | u8::from(dst.is_extended()), 0xB8 + dst.low()]);
         self.emit(&value.to_le_bytes());
     }
 
-    /// `dst = [base + disp]` and its mirror, in whole words.
     fn load_word(&mut self, dst: Reg, base: Reg, disp: i32) {
         self.step();
         if dst.is_xmm() {
@@ -518,8 +492,6 @@ impl RawEncoder {
         }
     }
 
-    /// `dst = [base + index + disp]`, zero-extended from a narrower width as
-    /// [`Self::load_byte`] and the rest are.
     fn load_indexed(&mut self, width: MemoryWidth, dst: Reg, address: IndexedAddress, disp: i32) {
         self.step();
         match width {
@@ -538,9 +510,9 @@ impl RawEncoder {
         }
     }
 
-    /// `[base + index + disp] = src`, at the widths [`Self::store_byte`]
-    /// and the rest write. A byte store asks for a `REX` prefix whatever
-    /// else it needs, so that `sil` and `dil` are not read as `dh` and `bh`.
+    /// A byte store always takes a `REX` prefix.
+    ///
+    /// Without one, `sil` and `dil` would be read as `dh` and `bh`.
     fn store_indexed(&mut self, width: MemoryWidth, src: Reg, address: IndexedAddress, disp: i32) {
         self.step();
         match width {
@@ -562,9 +534,7 @@ impl RawEncoder {
         }
     }
 
-    /// `[base + index + disp] = immediate`, `C6 /0` for a byte and `C7 /0`
-    /// for the rest, the number after the address in as many bytes as are
-    /// stored, and no more than four of a word's.
+    /// The immediate takes as many bytes as are stored, but at most four.
     fn store_immediate(&mut self, width: MemoryWidth, address: Address, disp: i32, immediate: i32) {
         let Address { base, index, scale } = address;
         self.step();
@@ -593,8 +563,6 @@ impl RawEncoder {
         self.emit(&immediate.to_le_bytes()[..bytes]);
     }
 
-    /// An operation on `reg` and `[base + index * 2^scale + disp]`,
-    /// through a `SIB` byte; `wide` asks for `REX.W`.
     fn emit_indexed(
         &mut self,
         opcode: &[u8],
@@ -629,7 +597,6 @@ impl RawEncoder {
         self.emit(displacement);
     }
 
-    /// The low byte, zero-extended on the way in.
     fn load_byte(&mut self, dst: Reg, base: Reg, disp: i32) {
         self.step();
         self.emit_memory(&[0x0F, 0xB6], dst, base, disp);
@@ -640,20 +607,19 @@ impl RawEncoder {
         self.emit_memory(&[0x88], src, base, disp);
     }
 
-    /// Two bytes, zero-extended on the way in.
     fn load_bits16(&mut self, dst: Reg, base: Reg, disp: i32) {
         self.step();
         self.emit_memory(&[0x0F, 0xB7], dst, base, disp);
     }
 
-    /// The low two bytes, which the operand-size prefix asks for.
+    /// The operand-size prefix selects the low two bytes.
     fn store_bits16(&mut self, src: Reg, base: Reg, disp: i32) {
         self.step();
         self.emit(&[0x66]);
         self.emit_memory_narrow(&[0x89], src, base, disp);
     }
 
-    /// Four bytes: a 32-bit move zero-extends what it writes.
+    /// A 32-bit move zero-extends what it writes.
     fn load_bits32(&mut self, dst: Reg, base: Reg, disp: i32) {
         self.step();
         if dst.is_xmm() {
@@ -679,7 +645,6 @@ impl RawEncoder {
         self.emit_address(opcode, reg, base, disp);
     }
 
-    /// The same with no `REX.W`, for an operand narrower than a word.
     fn emit_memory_narrow(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
         self.rex(false, Some(reg), base);
         self.emit_address(opcode, reg, base, disp);
@@ -705,7 +670,6 @@ impl RawEncoder {
         self.emit(displacement);
     }
 
-    /// `dst` explicitly taken modulo two to the `bits`, including odd widths.
     fn narrow(&mut self, dst: Reg, bits: u16) {
         self.step();
         match bits {
@@ -748,19 +712,14 @@ impl RawEncoder {
         }
     }
 
-    /// `dst` with its bits moved `by` places, which is a product or quotient
-    /// by a power of two.
     fn shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
         self.step();
         self.emit_shift(direction, dst, by, bits);
     }
 
-    /// The bytes of one shift, opening no instruction of its own, so that a
-    /// pair of them can stand as the one thing they are written for.
+    /// This opens no step of its own, so that a pair of shifts can be one step.
     ///
-    /// One place has a form of its own that carries no distance, and it is
-    /// the common one: a doubling is a shift by one, and that form is as
-    /// short as the addition it stands in for.
+    /// A shift by one place has a form of its own that carries no count.
     fn emit_shift(&mut self, direction: ShiftDirection, dst: Reg, by: u8, bits: u16) {
         let extension = match direction {
             ShiftDirection::Left => 4,
@@ -775,8 +734,8 @@ impl RawEncoder {
         }
     }
 
-    /// `dst` moved by `cl` places, at a word's width, so a distance up to
-    /// the word's is the distance itself.
+    /// The shift is at a word's width, so a count up to that width is used
+    /// as it is.
     fn shift_by_count(&mut self, direction: ShiftDirection, dst: Reg) {
         self.step();
         let extension = match direction {
@@ -810,8 +769,6 @@ impl RawEncoder {
         }
     }
 
-    /// The low 64 bits of `dst * src`, leaving every other register alone.
-    /// `bsf dst, src` or `bsr dst, src`.
     fn bit_scan(&mut self, direction: ScanDirection, dst: Reg, src: Reg, wide: bool) {
         self.step();
         self.rex(wide, Some(dst), src);
@@ -822,7 +779,7 @@ impl RawEncoder {
         self.emit(&[0x0F, opcode, modrm(dst, src)]);
     }
 
-    /// `popcnt dst, src`, whose mandatory prefix comes before any REX.
+    /// The mandatory prefix of `popcnt` comes before any `REX` prefix.
     fn pop_count(&mut self, dst: Reg, src: Reg, wide: bool) {
         self.step();
         self.emit(&[0xF3]);
@@ -830,14 +787,13 @@ impl RawEncoder {
         self.emit(&[0x0F, 0xB8, modrm(dst, src)]);
     }
 
+    /// This form keeps the low 64 bits and leaves every other register alone.
     fn multiply(&mut self, dst: Reg, src: Reg) {
         self.step();
         self.rex(true, Some(dst), src);
         self.emit(&[0x0F, 0xAF, 0xC0 | (dst.low() << 3) | src.low()]);
     }
 
-    /// The low bits of `src * immediate` in `dst`, at a word's width where
-    /// `bits` needs one and at thirty-two otherwise.
     fn multiply_immediate(&mut self, dst: Reg, src: Reg, immediate: i32, bits: u16) {
         self.step();
         self.rex(bits > 32, Some(dst), src);
@@ -849,9 +805,7 @@ impl RawEncoder {
         }
     }
 
-    /// `lea dst, [base + index + plus]`, through a scaled-index byte so that
-    /// any base, `rsp` and `r12` among them, takes the same form; an index of
-    /// `rsp`'s number there means none.
+    /// In a scaled-index byte, an index with `rsp`'s number means no index.
     fn add3(&mut self, dst: Reg, base: Reg, index: Option<Reg>, plus: i32) {
         self.step();
         let index_extended = index.is_some_and(Reg::is_extended);
@@ -867,8 +821,8 @@ impl RawEncoder {
             Err(_) => (0b10, plus.to_le_bytes().to_vec()),
         };
         match index {
-            // A base alone names itself in the ModRM byte, except `rsp` or
-            // `r12`, whose number there says a SIB byte follows.
+            // A base alone goes in the ModRM byte, except `rsp` or `r12`,
+            // whose number there means that a SIB byte follows.
             None if base.low() != 0b100 => {
                 self.emit(&[0x8D, (mode << 6) | (dst.low() << 3) | base.low()]);
             }
@@ -881,7 +835,6 @@ impl RawEncoder {
         self.emit(&displacement);
     }
 
-    /// `lea dst, [src + src * (times - 1) + plus]`.
     fn scale(&mut self, dst: Reg, src: Reg, times: u8, plus: i32, bits: u16) {
         self.step();
         let factor = match times {
@@ -909,14 +862,14 @@ impl RawEncoder {
         self.emit(&displacement);
     }
 
-    /// Compute a scalar result in its allocated XMM register. Every value
-    /// has a canonical low 64-bit word, including zero above binary32 bits.
+    /// Every value has a canonical low 64-bit word, including zero above
+    /// binary32 bits.
     fn float(&mut self, float: barb::float::Float, dst: Reg, left: Reg, right: Option<Reg>) {
         use barb::float::{Format, Operation};
         self.step();
         let wide = float.format == Format::Binary64;
         if !wide && float.operation == Operation::Sqrt && dst != left {
-            // sqrtss leaves destination bits 32..127 untouched. They must
+            // sqrtss does not change destination bits 32..127. They must
             // not leak into a later word spill or integer bit observation.
             self.emit(&[0x66]);
             self.rex(false, Some(dst), dst);
@@ -935,13 +888,14 @@ impl RawEncoder {
         self.emit(&[0x0F, opcode, modrm(dst, source)]);
     }
 
-    /// `mul rcx`: the unsigned product of RAX and RCX, high in RDX.
+    /// `mul rcx` computes the unsigned product of RAX and RCX, with the high
+    /// half in RDX.
     fn multiply_wide(&mut self) {
         self.step();
         self.emit(&[0x48, 0xF7, 0xE1]);
     }
 
-    /// Unsigned quotient in (E)AX and remainder in (E)DX.
+    /// The unsigned quotient goes in (E)AX and the remainder in (E)DX.
     fn divide(&mut self, width: RegisterWidth) {
         self.step();
         if width == RegisterWidth::Word {
@@ -971,10 +925,9 @@ impl RawEncoder {
         }
     }
 
-    /// A load from a stack slot, `0x8B`, or a store to one, `0x89`. The
-    /// `ModRM` mode says how much displacement follows, so a slot near the
-    /// stack pointer costs less to reach than a distant one; an `rm` of 100
-    /// means a SIB byte follows, and 0x24 is rsp as the base with no index.
+    /// The opcode is `0x8B` to load from a stack slot or `0x89` to store to
+    /// one; an `rm` of 100 means a SIB byte follows, and 0x24 is rsp as the
+    /// base with no index.
     fn slot(&mut self, opcode: u8, reg: Reg, disp: u32) {
         self.step();
         let mode = match disp {
@@ -997,12 +950,9 @@ impl RawEncoder {
         }
     }
 
-    /// `dst = dst op src`, in the narrowest form that leaves nought above
-    /// the bits it answers. The eight- and sixteen-bit forms write only
-    /// their own half of the register and are no use for that; the
-    /// thirty-two-bit one zero-extends into the whole of it, which is both
-    /// shorter than the sixty-four-bit form and what keeps a value holding
-    /// nothing above what it needs.
+    /// The 8- and 16-bit forms write only part of the register, so they are
+    /// not used; the 32-bit form zero-extends into all of it, so no bits are
+    /// set above the result, and it is shorter than the 64-bit form.
     fn alu_sized(&mut self, opcode: u8, dst: Reg, src: Reg, bits: u16) {
         self.step();
         self.rex(bits > 32, Some(src), dst);
@@ -1032,7 +982,6 @@ impl RawEncoder {
         }
     }
 
-    /// `dst = 1` when the flags satisfy `cc`, else 0, zero-extended.
     fn set_if(&mut self, cc: u8, dst: Reg) {
         self.step();
         self.rex_byte(None, dst);
@@ -1041,32 +990,26 @@ impl RawEncoder {
         self.emit(&[0x0F, 0xB6, modrm(dst, dst)]);
     }
 
-    /// The displacement is measured from the end of this instruction, and
-    /// its offset is returned. `REX.W` is not optional: without it the
-    /// address truncates to 32 bits, which ASLR makes fatal.
-    /// Answers which step it is. What fills the hole is the layout rather
-    /// than [`RawEncoder::patch`], so what a caller keeps is the step, and
-    /// where in the file it lands is read off the finished positions.
+    /// The layout fills the displacement, not [`RawEncoder::patch`], so the
+    /// caller keeps the returned step.
     fn lea_rip(&mut self, dst: Reg) -> usize {
         self.step();
+        // Without `REX.W` the address truncates to 32 bits, which ASLR makes
+        // fatal.
         self.rex(true, Some(dst), Reg::Rax);
         self.emit(&[0x8D, (dst.low() << 3) | 5]);
         self.emit(&[0; 4]);
         self.insts.len()
     }
 
-    /// Leaves a hole for [`RawEncoder::patch`], like any other displacement.
-    /// There is no short form of a call, so this is always a full
-    /// displacement.
+    /// A call has no short form, so its displacement is always full.
     fn call(&mut self) -> usize {
         self.close();
         self.insts.push(RawInst::Call { to: None });
         self.insts.len() - 1
     }
 
-    /// `sub rsp` or `add rsp`, opening or closing a frame, which differ
-    /// only in their `ModRM`. The sign-extended byte form takes three bytes
-    /// fewer, so a small frame uses it.
+    /// The `ModRM` byte alone selects `sub rsp` or `add rsp`.
     fn adjust_rsp(&mut self, modrm: u8, bytes: u32) {
         self.step();
         if let Ok(small) = i8::try_from(bytes) {
@@ -1077,26 +1020,18 @@ impl RawEncoder {
         }
     }
 
-    /// Unconditional, or taken when the flags satisfy `cc`: which step it
-    /// is, for saying later where it goes.
     fn branch(&mut self, cc: Option<u8>) -> usize {
         self.close();
         self.insts.push(RawInst::Jump { cc, to: None });
         self.insts.len() - 1
     }
 
-    /// Which step comes next, for aiming a jump at it.
     fn here(&mut self) -> usize {
         self.close();
         self.open = Some(self.pool.len());
         self.insts.len()
     }
 
-    /// Where a jump goes, said once there is something to aim it at.
-    ///
-    /// # Panics
-    ///
-    /// If what was handed over is not a jump.
     fn patch(&mut self, jump: usize, target: usize) {
         let (RawInst::Jump { to, .. } | RawInst::Call { to }) = &mut self.insts[jump] else {
             panic!("only a jump or a call goes anywhere");
@@ -1104,8 +1039,7 @@ impl RawEncoder {
         *to = Some(target);
     }
 
-    /// `reg` is `None` for the forms with no `ModRM` byte. Omitted entirely
-    /// when every bit would be zero.
+    /// `reg` is `None` for the forms with no `ModRM` byte.
     fn rex(&mut self, wide: bool, reg: Option<Reg>, rm: Reg) {
         let reg = reg.is_some_and(Reg::is_extended);
         let bits = (u8::from(wide) << 3) | (u8::from(reg) << 2) | u8::from(rm.is_extended());
@@ -1142,8 +1076,7 @@ mod tests {
         encode(&instructions.finish().unwrap()).bytes
     }
 
-    /// A swap is `xchg`, one byte shorter where one side is `rax`:
-    /// `xchg %rax,%r14`, `xchg %rcx,%r12` and `xchg %rdx,%rsi`.
+    /// `xchg` is one byte shorter where one side is `rax`.
     #[test]
     fn a_swap_of_two_registers_is_one_exchange() {
         let swap = |left, right| encoded(|a| a.exchange(left, right));
@@ -1153,9 +1086,7 @@ mod tests {
         assert_eq!(swap(Reg::Rdx, Reg::Rsi), [0x48, 0x87, 0xD6]);
     }
 
-    /// A sum of a base and a number takes no SIB byte but where the base is
-    /// `rsp` or `r12`: `lea 0x1(%rdx),%rcx`, `lea 0x0(%r13),%rax`, `lea
-    /// 0x8(%r12),%rax` and `lea 0x100(%rsp),%rdi`.
+    /// Only a base of `rsp` or `r12` needs a SIB byte.
     #[test]
     fn a_base_and_a_number_add_without_a_sib_byte_where_they_can() {
         let add = |dst, base, plus| encoded(|a| a.add3(dst, base, None, plus));
@@ -1168,8 +1099,7 @@ mod tests {
         );
     }
 
-    /// A sum of `r13` and another register stands with the other as its
-    /// base, which takes no displacement of nought: `lea (%r12,%r13,1),%rax`.
+    /// The other register is the base, so `r13` needs no zero displacement.
     #[test]
     fn a_sum_of_r13_and_another_register_takes_no_displacement() {
         assert_eq!(
@@ -1178,9 +1108,7 @@ mod tests {
         );
     }
 
-    /// A load adding its index: `movzbq 0x38(%rax,%r10,1),%rax`, `mov
-    /// 0x38(%rdi,%r10,1),%rdx`, and a base of `r13`, which has no form
-    /// without a displacement.
+    /// A base of `r13` has no form without a displacement.
     #[test]
     fn an_indexed_load_adds_its_index_through_a_sib_byte() {
         let load = |width, dst, base, index, disp| {
@@ -1209,9 +1137,8 @@ mod tests {
         );
     }
 
-    /// A store adding its index mirrors the load: `mov %rdx,0x38(%rdi,%r10,1)`,
-    /// `mov %sil,(%rax,%rcx,1)`, which needs a `REX` prefix to name `sil`,
-    /// and `mov %ax,(%r13,%rcx,1)`, the operand-size prefix ahead of `REX`.
+    /// Naming `sil` needs a `REX` prefix, and the operand-size prefix goes
+    /// ahead of `REX`.
     #[test]
     fn an_indexed_store_adds_its_index_through_a_sib_byte() {
         let store = |width, src, base, index, disp| {
@@ -1236,9 +1163,6 @@ mod tests {
         );
     }
 
-    /// An index shifted up is read through the scale of the `SIB` byte:
-    /// `mov 0x38(%r13,%r9,8),%r13`, `movzbq 0x38(%rsi,%rdx,2),%rax`,
-    /// `mov %rdx,(%rdi,%r10,4)` and `movb $7,(%rax,%rcx,4)`.
     #[test]
     fn a_scaled_index_is_shifted_in_the_sib_byte() {
         let by_eight = IndexedAddress {
@@ -1279,8 +1203,6 @@ mod tests {
         );
     }
 
-    /// A number stored as itself: `movb $7,(%rax,%rcx,1)`, `movq $-1,8(%rdi)`
-    /// and `movw $0x1234,(%r12)`.
     #[test]
     fn a_stored_number_follows_its_address() {
         let store = |width, base, index, disp, immediate| {
@@ -1435,7 +1357,7 @@ mod tests {
 
     #[test]
     fn a_known_multiplier_is_taken_into_the_instruction() {
-        // Three, five and nine are an address worked out, and a number
+        // Three, five and nine are computed as an address, and a number
         // added next is its displacement.
         assert_eq!(
             encoded(|a| {

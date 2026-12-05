@@ -1,15 +1,12 @@
-//! `selected` flattens machine-IR regions into a verified target-local SSA
-//! CFG. Its allocator computes per-point liveness, splits around constraints
-//! and clobbers, plans transfers through `parallel_copy`, and lowers a fully
-//! verified symbolic `machine::Allocated` sequence. Allowed-register sets
-//! separate integer and scalar XMM operands; copies and spills preserve their
-//! low-word bit patterns across banks. `encode` alone lays that sequence out
-//! as bytes. Data addresses remain `Reloc`s until `elf` chooses
-//! the image layout and fills them in.
+//! The x86-64 Linux backend reads the machine IR every target shares, as
+//! `faun-core` lowers and legalizes it.
 //!
-//! It reads the machine IR every target shares, as `faun-core` lowers and
-//! legalizes it, and keeps its own instruction selection, register
-//! allocator and ELF emitter.
+//! It keeps its own instruction selection, register allocator and ELF
+//! emitter. `selected` turns machine-IR regions into a verified SSA CFG and
+//! allocates registers, planning transfers through `parallel_copy`. Copies
+//! and spills preserve low-word bit patterns across the integer and XMM
+//! banks. `encode` alone lays the result out as bytes. Data addresses remain
+//! `Reloc`s until `elf` chooses the image layout and fills them in.
 
 mod elf;
 mod encode;
@@ -27,30 +24,25 @@ use std::path::{Path, PathBuf};
 use faun_core::ir::{DataId, FunctionId, Program};
 use faun_core::targets::{Favour, SymbolTable, Target, startup_parameters, write_image};
 
-/// How wide this machine's own word is, which is the widest value it holds
-/// and what any class but a fixed one means here.
+/// The width of every class except a fixed one.
 pub(crate) const WORD_BITS: u16 = 64;
 
-/// Which instructions past the x86-64 baseline an image may use. None, so
-/// an image runs on every x86-64 processor, as rustc's do by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Extensions {
-    /// `popcnt`, which counts a word's set bits in one instruction where
-    /// the baseline takes a dozen. A count of ones is answered by it where
-    /// this is set, and by the definition's own arithmetic, Hacker's
-    /// Delight's count, where it is not, as rustc answers `count_ones` at
-    /// the baseline. `lzcnt` and `tzcnt`, from the same generation, would
-    /// answer the counts of zeros a jump shorter than `bsr` and `bsf` do.
+    /// Where unset, a count of ones uses Hacker's Delight's count, as rustc
+    /// does for `count_ones` at the baseline.
+    ///
+    /// `lzcnt` and `tzcnt` would make the counts of zeros a jump shorter.
     pub(crate) popcnt: bool,
 }
 
-/// The extensions images are built for: the baseline alone.
+/// Images use the baseline alone, so they run on every x86-64 processor, as
+/// rustc's do by default.
 pub(crate) const EXTENSIONS: Extensions = Extensions { popcnt: false };
 
-/// Parameters a call passes, one per System V integer argument register.
+/// One per System V integer argument register.
 const ARG_COUNT: usize = 6;
 
-/// This target, for whoever is choosing between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X86_64Linux;
 
@@ -63,7 +55,6 @@ impl Target for X86_64Linux {
         WORD_BITS
     }
 
-    /// The streams', and the kernel's cryptographically secure generator and clocks.
     fn provides(&self) -> &'static [&'static str] {
         faun_core::targets::LINUX
     }
@@ -73,9 +64,9 @@ impl Target for X86_64Linux {
         47
     }
 
-    /// SSE2 is part of x86-64: every processor it runs on has scalar
-    /// binary32 and binary64 arithmetic, correctly rounded to nearest-even
-    /// with exceptions masked, as the control word is when a process starts.
+    /// SSE2 is part of x86-64, so every processor has scalar binary32 and
+    /// binary64 arithmetic, and a process starts with rounding to
+    /// nearest-even and exceptions masked.
     fn floats(&self) -> bool {
         true
     }
@@ -84,7 +75,7 @@ impl Target for X86_64Linux {
         true
     }
 
-    /// `mul` answers a word times a word in two.
+    /// `mul` returns the product of two words in two words.
     fn multiplies_wide(&self) -> bool {
         true
     }
@@ -94,9 +85,8 @@ impl Target for X86_64Linux {
         true
     }
 
-    /// The counts of zeros are `bsf` and `bsr` at the baseline, with a jump
-    /// for nought; a count of ones is `popcnt`, past it, so only where
-    /// the target's extensions say, none by default.
+    /// A count of ones needs `popcnt`, which is past the baseline, but the
+    /// counts of zeros use `bsf` and `bsr`, with a jump for zero.
     fn counts(&self) -> barb::Counts {
         let zeros = barb::Counts::NONE
             .with(barb::Count::TrailingZeros)
@@ -118,7 +108,7 @@ impl Target for X86_64Linux {
 
     fn emit_with(&self, program: &Program, favour: Favour, symbols: SymbolTable) -> Vec<u8> {
         // A program written with its symbols is one to profile, so each
-        // function keeps a frame pointer a profiler can walk the stack by.
+        // function keeps a frame pointer for a profiler to walk the stack.
         let frame_pointers = if symbols == SymbolTable::Written {
             selected::FramePointers::Kept
         } else {
@@ -134,16 +124,13 @@ impl Target for X86_64Linux {
         elf::image(&code, program, symbols)
     }
 
-    /// An executable named `output`.
     fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
         write_image(output, "", image, true)
     }
 }
 
-/// A program reading a clock, with a word of its globals for where the
-/// vDSO's `clock_gettime` lies, which its start writes, or nought where the
-/// kernel mapped no vDSO or it has none; a program reading no clock has no
-/// such word, and nothing at its start looks for one.
+/// The program's start writes the address of the vDSO's `clock_gettime` to
+/// the slot, or zero where the kernel mapped no vDSO or it has none.
 fn vdso_slot(program: &Program) -> Option<(Program, DataId)> {
     let reads_a_clock = program
         .functions()
@@ -157,11 +144,9 @@ fn vdso_slot(program: &Program) -> Option<(Program, DataId)> {
     })
 }
 
-/// Machine code whose data addresses are not resolved yet.
 struct Code {
     bytes: Vec<u8>,
     relocs: Vec<Reloc>,
-    /// Each function and where in `bytes` its code starts, in order.
     functions: Vec<(FunctionId, usize)>,
 }
 

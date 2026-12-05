@@ -1,6 +1,6 @@
 //! Lowering from verified split allocation to symbolic x86 instructions.
 //!
-//! This is the only producer of `machine::Allocated`; every late pseudo
+//! This is the only producer of `machine::Allocated`. Every late pseudo
 //! expansion is verified before encoding.
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point, Transition, place};
@@ -22,78 +22,55 @@ const SYS_READ: u64 = 0;
 const SYS_WRITE: u64 = 1;
 const SYS_CLOSE: u64 = 3;
 const SYS_OPENAT2: u64 = 437;
-/// Bytes from the kernel's generator, where a program says.
 const SYS_GETRANDOM: u64 = 318;
-/// A clock's time, as a `timespec` where a program says.
 const SYS_CLOCK_GETTIME: u64 = 228;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
-/// Wait for a poller's events, as many at once as `EPOLL_EVENTS`, which a
-/// host module's buffer for them holds.
+/// The host module's buffer holds `EPOLL_EVENTS` events.
 const SYS_EPOLL_WAIT: u64 = 232;
 const EPOLL_EVENTS: u64 = 64;
 const EPOLL_EVENT_BYTES: u32 = 12;
-/// Sleep until a clock reads a time, its flag saying the time is absolute
-/// rather than a length from now.
 const SYS_CLOCK_NANOSLEEP: u64 = 230;
 const TIMER_ABSTIME: u64 = 1;
-/// Where the auxiliary vector says the vDSO's ELF header lies.
 const AT_SYSINFO_EHDR: i32 = 33;
-/// An ELF header's offset of its program headers, and their count.
 const ELF_PHOFF: i32 = 0x20;
 const ELF_PHNUM: i32 = 0x38;
-/// A program header: its size, its type's loadable and dynamic segments,
-/// and where in it its offset in the file and its address are.
 const PHDR_BYTES: i32 = 56;
 const PT_LOAD: i32 = 1;
 const PT_DYNAMIC: i32 = 2;
 const PHDR_OFFSET: i32 = 8;
 const PHDR_VADDR: i32 = 16;
-/// The dynamic segment's tags for the hash table, names and symbols.
 const DT_HASH: i32 = 4;
 const DT_STRTAB: i32 = 5;
 const DT_SYMTAB: i32 = 6;
-/// A symbol: its size, and where in it its section and value are.
 const SYM_BYTES: i32 = 24;
 const SYM_SHNDX: i32 = 6;
 const SYM_VALUE: i32 = 8;
-/// The symbol a clock read calls, without the nought ending it.
+/// The name leaves out the zero byte that ends it.
 const VDSO_CLOCK_GETTIME: &[u8; 20] = b"__vdso_clock_gettime";
-/// A name is read from where the program runs.
 const AT_FDCWD: u64 = (-100i64).cast_unsigned();
-/// A name reaching above where it is read from, by `..`, from the root, or
-/// through a link, is refused.
+/// The kernel refuses a path that escapes the directory by `..`, from the
+/// root, or through a link.
 const RESOLVE_BENEATH: i8 = 0x08;
-/// How many bytes `openat2`'s `how` is: three words.
 const OPEN_HOW_BYTES: u64 = 24;
 const SYS_MMAP: u64 = 9;
 const SYS_RT_SIGACTION: u64 = 13;
-/// Writing to a pipe nobody reads raises it, which ends the program unless
-/// it is ignored.
 const SIGPIPE: u64 = 13;
-/// What `rt_sigaction` reads the signal set's size as: one word.
 const SIGSET_BYTES: u64 = 8;
 const SYS_SIGALTSTACK: u64 = 131;
-/// What the kernel raises for an address the program may not touch, such
-/// as one past the end of its stack.
 const SIGSEGV: u64 = 11;
-/// `sa_flags`: hand the handler where the fault was, run it on the stack
-/// `sigaltstack` names, and return through `sa_restorer`, which x86-64
-/// insists on even for a handler that never returns.
+/// x86-64 needs `sa_restorer` even for a handler that never returns.
 const SA_SIGINFO_ONSTACK_RESTORER: u64 = 0x4 | 0x0800_0000 | 0x0400_0000;
-/// The stack a fault is handled on: room for the frame the kernel writes,
-/// which holds every register state the processor saves, and for the
-/// handler's two words.
+/// This has room for the kernel's signal frame, which holds every register
+/// state the processor saves, and for the handler's two words.
 const SIGNAL_STACK_BYTES: u32 = 16 * 1024;
-/// Where `siginfo_t` holds the address that faulted, and where `ucontext_t`
-/// holds the `rsp` it faulted at.
+/// These are offsets of the fault address in `siginfo_t` and of the `rsp`
+/// it faulted at in `ucontext_t`.
 const SIGINFO_ADDRESS: i32 = 16;
 const UCONTEXT_RSP: i32 = 160;
-/// How far a fault may lie above the stack pointer and still be the stack
-/// running out, as a power of two: a frame's slots lie above where `rsp`
-/// was moved to.
+/// A fault up to this power of two above `rsp` still counts as the stack
+/// running out, because a frame's slots lie above where `rsp` was moved to.
 const STACK_FAULT_REACH_BITS: u8 = 16;
-/// What a program whose stack ran out says, and the status it ends with:
-/// the one after the heap's, two.
+/// The exit status is the one after the heap's, which is 2.
 const STACK_OVERFLOW_MESSAGE: &[u8; 16] = b"stack overflow\n\0";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const SYS_EXIT: u64 = 60;
@@ -104,11 +81,9 @@ const PROT_READ_WRITE: u64 = 0x3;
 const MAP_PRIVATE_ANONYMOUS: u64 = 0x22;
 pub(super) const COPY_SCRATCH: Reg = Reg::R11;
 
-/// The registers of a cycle of moves among general registers that `moves`
-/// starts with, broken through [`COPY_SCRATCH`]: the first saved there,
-/// each then written from the next, and the last from what was saved.
-/// Swapping each with the next turns them round in one instruction a
-/// register where moving took one more, and two more for the save.
+/// Swapping a cycle of moves broken through [`COPY_SCRATCH`] takes one
+/// instruction a register, where moving took one more, and two more for the
+/// save.
 fn exchanged_cycle(moves: &[CopyMove]) -> Option<Vec<Reg>> {
     let register = |place| match place {
         Place::Register(reg) if !reg.is_xmm() && reg != COPY_SCRATCH => Some(reg),
@@ -139,7 +114,6 @@ fn exchanged_cycle(moves: &[CopyMove]) -> Option<Vec<Reg>> {
     }
     None
 }
-/// What a function keeps for whatever called it: a call leaves these alone.
 pub(crate) const CALLEE_SAVED: [Reg; 5] = [Reg::R12, Reg::R13, Reg::R14, Reg::R15, Reg::Rbp];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,29 +122,24 @@ enum Known {
     Data(DataId),
 }
 
-/// Which side of an instruction a transition is emitted on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
     Before,
     After,
 }
 
-/// Whether [`Lowering::keep_for_caller`] puts the registers in the frame or
-/// takes them back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keeping {
     Save,
     Restore,
 }
 
-/// Which half of a division's answer [`Lowering::emit_division`] keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Division {
     Quotient,
     Remainder,
 }
 
-/// A value and the register it is in.
 #[derive(Clone, Copy, Debug)]
 struct Operand {
     value: VReg,
@@ -201,29 +170,19 @@ struct Lowering<'a> {
     function_labels: Vec<Option<Label>>,
     known: [Option<Known>; 32],
     argument_count_in_rbx: bool,
-    /// Whether each function but the entry pushes `rbp` where it starts and
-    /// points it at what it pushed, so a profiler can walk the stack from
-    /// frame to frame. The entry, which never returns, pushes nothing: Linux
-    /// starts a program with `rbp` nought, which ends the chain, and the
+    /// Frame pointers let a profiler walk the stack. The entry pushes none:
+    /// Linux starts a program with `rbp` zero, which ends the chain, and the
     /// entry never holds anything else there.
     frame_pointers: bool,
-    /// The global the start writes the vDSO's `clock_gettime` into, or
-    /// nought where there is none, and a clock read calls it from, where
-    /// the program reads a clock: see [`Lowering::find_vdso_clock`].
     vdso: Option<DataId>,
-    /// How many bytes the program's start leaves on the stack above the
-    /// entry's frame, below the count of arguments.
+    /// These bytes lie above the entry's frame and below the argument count.
     start_stack_bytes: u32,
     pending_condition: Option<(VReg, Condition)>,
     exit_epilogue: Option<Label>,
     final_block: Option<BlockId>,
     uses: Uses,
-    /// The registers each function keeps for its caller: those a call
-    /// leaves alone that it writes, put back before it returns.
     saved: Vec<Vec<Reg>>,
     frames: Vec<Frame>,
-    /// Whether each block runs with its function's frame open: see
-    /// [`Lowering::open_blocks`].
     opened: Vec<bool>,
 }
 
@@ -234,20 +193,15 @@ struct Lowering<'a> {
 struct Frame {
     outgoing: u32,
     words: u32,
-    /// How many words of arguments it reads from its caller's frame.
     incoming: u32,
 }
 
-/// Where each value is defined and how often it is read, gathered once so
-/// that asking of one value costs nothing like the whole program.
+/// This is gathered once so that a query about one value does not cost as
+/// much as the whole program.
 struct Uses {
-    /// The instruction defining each value.
     definitions: Vec<Option<InstId>>,
-    /// The block listing each instruction.
     blocks: Vec<Option<BlockId>>,
-    /// How many operands read each value.
     operands: Vec<u32>,
-    /// How many branches test each value.
     branches: Vec<u32>,
 }
 
@@ -264,11 +218,9 @@ impl Uses {
                 uses.definitions[result.index()].get_or_insert_with(|| InstId::at(at));
             }
         }
-        // Only what a block still holds counts: selection rewrites an
-        // instruction's or an edge's operands by appending new ones, and
-        // the old ones it leaves behind read nothing any more. Counted, a
-        // number with one reader would look shared and a condition only a
-        // branch tests would be written out as well.
+        // Selection rewrites operands by appending new ones, and the old ones
+        // read nothing. Counting them would make a number with one reader look
+        // shared, and would materialize a condition only a branch tests.
         let mut read = |range: Range| {
             for &operand in &selected.operands[range.range()] {
                 uses.operands[operand.index()] += 1;
@@ -343,9 +295,9 @@ impl<'a> Lowering<'a> {
         self.configure_program(entry);
         self.saved = self.kept_for_callers(entry);
         self.frames = self.layout_frames()?;
-        // Favouring size, every function opens its frame where it starts:
-        // shrink-wrapped, it opens and closes it on each way into and out of
-        // the blocks needing it, more code than once at its start.
+        // Favouring size, every function opens its frame where it starts.
+        // Shrink-wrapping opens and closes it on each path into and out of the
+        // blocks that need it, which is more code than opening it once.
         self.opened = match favour {
             Favour::Speed => self.open_blocks(entry),
             Favour::Size => vec![true; self.selected.blocks.len()],
@@ -353,7 +305,6 @@ impl<'a> Lowering<'a> {
         self.find_vdso_clock();
         self.report_stack_overflow();
         self.ignore_broken_pipes();
-        // The function each block starts, where it starts one.
         let mut starts = vec![None; self.selected.blocks.len()];
         for function in self.selected.functions.iter().rev() {
             starts[function.entry.index()] = Some(*function);
@@ -395,20 +346,9 @@ impl<'a> Lowering<'a> {
         self.asm.finish()
     }
 
-    /// Before anything moves the stack in a program reading a clock, find
-    /// the vDSO's `clock_gettime`, which reads a clock without entering the
-    /// kernel, and write where it lies into [`Lowering::vdso`]'s word, or
-    /// leave that nought, so each read makes the syscall as before.
+    /// The vDSO's `clock_gettime` reads a clock without entering the kernel.
     ///
-    /// The kernel maps the vDSO as an ELF image and says where in the
-    /// auxiliary vector, `AT_SYSINFO_EHDR`, past the arguments and the
-    /// environment on the stack it starts a program with. Its first
-    /// loadable segment says how far its addresses are from where it lies;
-    /// its dynamic segment says where its symbols, their names and their
-    /// hash table are, whose count of chains is how many symbols there are;
-    /// and `__vdso_clock_gettime` is the defined symbol of that name. A
-    /// vDSO without any of these, and a kernel that maps none, leave the
-    /// word nought. Nothing is live yet, so any register may be written.
+    /// This runs before anything moves the stack, while nothing is live.
     fn find_vdso_clock(&mut self) {
         let Some(slot) = self.vdso else {
             return;
@@ -418,7 +358,7 @@ impl<'a> Lowering<'a> {
         }
         self.known.fill(None);
         let done = self.asm.label();
-        // The environment, past the count, the arguments and their nought.
+        // The environment follows the count, the arguments and their zero.
         self.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rsp, 0);
         self.asm.shift(ShiftDirection::Left, Reg::Rax, 3, 64);
         self.asm.add3(Reg::Rcx, Reg::Rsp, Some(Reg::Rax), 16);
@@ -428,7 +368,6 @@ impl<'a> Lowering<'a> {
         self.asm.alu_immediate(Alu::Add, Reg::Rcx, 8, 64);
         self.asm.alu(Alu::Test, Reg::Rdx, Reg::Rdx, 64);
         self.asm.jump_if(Condition::NotEqual, environment);
-        // The auxiliary vector's pairs, to `AT_SYSINFO_EHDR` or its end.
         let auxiliary = self.asm.label();
         let found = self.asm.label();
         self.asm.bind(auxiliary);
@@ -448,9 +387,8 @@ impl<'a> Lowering<'a> {
         self.known.fill(None);
     }
 
-    /// From the vDSO's ELF header in `rdi`, how far its addresses are from
-    /// where it lies, in `r8`, and its dynamic segment, in `r9`; or `done`
-    /// where it has none.
+    /// This needs the ELF header in `rdi`, leaves the load bias in `r8` and
+    /// the dynamic segment in `r9`, and jumps to `done` where there is none.
     fn find_vdso_dynamic(&mut self, done: Label) {
         self.asm
             .load(MemoryWidth::Word, Reg::Rsi, Reg::Rdi, ELF_PHOFF);
@@ -469,8 +407,8 @@ impl<'a> Lowering<'a> {
         self.asm.load(MemoryWidth::Bits32, Reg::Rax, Reg::Rsi, 0);
         self.asm.alu_immediate(Alu::Compare, Reg::Rax, PT_LOAD, 64);
         self.asm.jump_if(Condition::NotEqual, not_loaded);
-        // Where it lies, and its offset, less its address: the first
-        // loadable segment's, which the rest keep to.
+        // Every loadable segment keeps to the first one's offset less its
+        // address.
         self.asm.mov_reg(Reg::R8, Reg::Rdi, RegisterWidth::Word);
         self.asm
             .load(MemoryWidth::Word, Reg::R10, Reg::Rsi, PHDR_OFFSET);
@@ -495,15 +433,13 @@ impl<'a> Lowering<'a> {
         self.asm.alu(Alu::Add, Reg::R9, Reg::R8, 64);
     }
 
-    /// From the vDSO's dynamic segment in `r9` and how far its addresses
-    /// are from where it lies in `r8`, where `__vdso_clock_gettime` lies,
-    /// written to `slot`; or `done` where it is not there.
+    /// This needs the dynamic segment in `r9` and the load bias in `r8`, and
+    /// jumps to `done` where `__vdso_clock_gettime` is missing.
     #[expect(
         clippy::too_many_lines,
         reason = "the dynamic segment's tables, then the symbols, step by step"
     )]
     fn find_vdso_symbol(&mut self, slot: DataId, done: Label) {
-        // The names in `r10`, the symbols in `r11`, the hash table in `rdx`.
         for reg in [Reg::R10, Reg::R11, Reg::Rdx] {
             self.asm.xor_self(reg);
         }
@@ -532,7 +468,7 @@ impl<'a> Lowering<'a> {
             self.asm.jump_if(Condition::Equal, done);
             self.asm.alu(Alu::Add, reg, Reg::R8, 64);
         }
-        // How many symbols: the hash table's count of chains.
+        // The hash table's count of chains is the number of symbols.
         self.asm.load(MemoryWidth::Bits32, Reg::Rdx, Reg::Rdx, 4);
         let [first, second, third] = vdso_clock_name();
         self.asm.mov_imm64(Reg::R12, first);
@@ -556,7 +492,6 @@ impl<'a> Lowering<'a> {
             self.asm.alu(Alu::Compare, Reg::Rcx, expected, 64);
             self.asm.jump_if(Condition::NotEqual, next);
         }
-        // The name ends there, and the symbol is defined.
         self.asm.load(MemoryWidth::Byte, Reg::Rcx, Reg::Rax, 20);
         self.asm.alu(Alu::Test, Reg::Rcx, Reg::Rcx, 64);
         self.asm.jump_if(Condition::NotEqual, next);
@@ -576,13 +511,8 @@ impl<'a> Lowering<'a> {
         self.asm.jump(symbol);
     }
 
-    /// Read the clock `rdi` names through the vDSO's `clock_gettime`, where
-    /// the start wrote where it lies into `slot`, and go on at `joined`
-    /// with its nanoseconds in `rax`; where it wrote nought, go on past
-    /// this to the syscall. The call keeps to the C convention, which asks
-    /// the stack be aligned to sixteen bytes where it calls: the stack is
-    /// aligned, with where it was kept in `rbp`, which the call leaves
-    /// alone, and put back after.
+    /// The C convention needs the stack aligned to sixteen bytes at a call,
+    /// so the old stack pointer is kept in `rbp`, which the call leaves alone.
     fn call_vdso_clock(&mut self, slot: DataId, joined: Label) {
         let fallback = self.asm.label();
         self.load_data_address(Reg::Rax, slot);
@@ -609,12 +539,10 @@ impl<'a> Lowering<'a> {
         self.known.fill(None);
     }
 
-    /// Whether the program writes to a descriptor, which may be a pipe.
     fn has_writes(&self) -> bool {
         self.has_any_opcode(&[Opcode::Write, Opcode::WriteFd])
     }
 
-    /// Whether any instruction is one of `opcodes`.
     fn has_any_opcode(&self, opcodes: &[Opcode]) -> bool {
         self.liveness.blocks.iter().any(|layout| {
             layout.instructions.iter().any(|points| {
@@ -623,23 +551,14 @@ impl<'a> Lowering<'a> {
         })
     }
 
-    /// Before anything else runs in a program that writes, ignore `SIGPIPE`,
-    /// so a write to a pipe nobody reads answers `EPIPE` as a value, as it
-    /// does on every other target, rather than ending the program from
-    /// inside the write. A program that never writes pays nothing.
-    /// `rt_sigaction` reads the kernel's `struct sigaction` from the stack:
-    /// the handler, `SIG_IGN`, then flags, restorer and mask, all nought.
-    /// Nothing is live yet, and the stack is as the start left it once the
-    /// four words are popped, which matters only to a program reading what
-    /// the kernel left there: the arguments. One that does not leaves the
-    /// words where they are, still sixteen-byte aligned. A program that
-    /// starts another must restore the default in the child, which inherits
-    /// the disposition.
+    /// Ignoring `SIGPIPE` makes a write to a pipe nobody reads return `EPIPE`.
+    ///
+    /// A child inherits this, so its parent must restore the default in it.
     fn ignore_broken_pipes(&mut self) {
         if !self.has_writes() {
             return;
         }
-        // Nought is also where no old action is to be written.
+        // Zero also says no old action is to be written.
         self.materialize(Reg::Rdx, 0);
         for _ in 0..3 {
             self.asm.push_reg(Reg::Rdx);
@@ -650,6 +569,8 @@ impl<'a> Lowering<'a> {
         self.materialize(Reg::R10, SIGSET_BYTES);
         self.materialize(Reg::Rax, SYS_RT_SIGACTION);
         self.asm.syscall();
+        // Only a program that reads its arguments needs the stack as the start
+        // left it. Otherwise the words stay, and the stack stays aligned.
         if self.argument_count_in_rbx
             || self.has_any_opcode(&[Opcode::ArgumentCount, Opcode::ArgumentVector])
         {
@@ -660,10 +581,7 @@ impl<'a> Lowering<'a> {
         self.known.fill(None);
     }
 
-    /// Whether some function can call itself, directly or through others,
-    /// so that how deep calls go rests on what the program is handed. Every
-    /// function calling nothing is taken away, then every caller that leaves
-    /// calling nothing, until none does; what stands at the end calls round.
+    /// Only recursion makes the depth of calls depend on the program's input.
     fn can_recurse(&self) -> bool {
         let count = self.function_labels.len();
         let mut calls = vec![0usize; count];
@@ -691,33 +609,17 @@ impl<'a> Lowering<'a> {
         removed < count
     }
 
-    /// Before anything else runs in a program whose calls can go round,
-    /// have a fault at the end of the stack say `stack overflow` on
-    /// standard error and end the program with status 3, rather than end it
-    /// with `SIGSEGV` and nothing said. A program whose calls cannot go round
-    /// pays nothing, and one that can pays nothing until the fault.
+    /// This reports a stack overflow rather than end with a bare `SIGSEGV`.
     ///
-    /// The fault is handled on a stack of its own, since the program's has
-    /// no room left: the top of the program's own, which calls going deep
-    /// reach last. `sigaltstack` reads the kernel's `stack_t` from the
-    /// stack: where it starts, flags, and its size. `push rsp` pushes where
-    /// the stack was before it, so the handler's stack starts at the flags
-    /// and holds them and the size, which nothing reads again. The
-    /// program's stack goes on below, sixteen-byte aligned as it was.
-    ///
-    /// Then `rt_sigaction` reads the handler, flags, restorer and mask from
-    /// the stack too. The handler is written just after a call that steps
-    /// over it, so the call pushes the handler's address. The restorer is
-    /// never reached, as the handler never returns.
+    /// The handler runs on the stack's top, which deep calls reach last.
     fn report_stack_overflow(&mut self) {
         if !self.can_recurse() {
             return;
         }
-        // The handler's stack, then the `stack_t` naming it.
         self.asm.open_frame(SIGNAL_STACK_BYTES / 8 - 1);
         self.materialize(Reg::Rax, u64::from(SIGNAL_STACK_BYTES));
         self.asm.push_reg(Reg::Rax);
-        // Nought is the flags, and where no old stack is to be written.
+        // Zero is the flags, and also says no old stack is to be written.
         self.materialize(Reg::Rsi, 0);
         self.asm.push_reg(Reg::Rsi);
         self.asm.push_reg(Reg::Rsp);
@@ -726,35 +628,31 @@ impl<'a> Lowering<'a> {
         self.asm.syscall();
         self.forget_call_clobbers();
 
-        // The mask and the restorer are the nought `rsi` still holds, which
+        // The mask and the restorer are the zero `rsi` still holds, which
         // `syscall` leaves alone.
         self.asm.push_reg(Reg::Rsi);
         self.asm.push_reg(Reg::Rsi);
         self.materialize(Reg::Rax, SA_SIGINFO_ONSTACK_RESTORER);
         self.asm.push_reg(Reg::Rax);
         let install = self.asm.label();
+        // The call steps over the handler, so it pushes the handler's address.
         self.asm.call(install);
         self.handle_stack_fault();
         self.asm.bind(install);
         self.known.fill(None);
         self.asm.mov_reg(Reg::Rsi, Reg::Rsp, RegisterWidth::Word);
         self.materialize(Reg::Rdi, SIGSEGV);
-        // Nought is also where no old action is to be written.
+        // Zero also says no old action is to be written.
         self.materialize(Reg::Rdx, 0);
         self.materialize(Reg::R10, SIGSET_BYTES);
         self.materialize(Reg::Rax, SYS_RT_SIGACTION);
         self.asm.syscall();
         self.known.fill(None);
-        // What was opened, the three words of `stack_t`, then the action's
-        // four.
+        // The opened frame, the three words of `stack_t` and the action's four.
         self.start_stack_bytes = SIGNAL_STACK_BYTES - 8 + 3 * 8 + 4 * 8;
     }
 
-    /// The handler, run with the `siginfo_t` in `rsi` and the `ucontext_t`
-    /// in `rdx`. A fault where the stack ends lies just below the `rsp` it
-    /// faulted at, where a call or push writes, or a little above it, in a
-    /// frame just opened. Any other fault is no fault of the stack, and
-    /// says nothing: the handler faults in turn, with `SIGSEGV` held back
+    /// On any other fault the handler faults in turn, with `SIGSEGV` held back
     /// while it runs, so the kernel ends the program with it as before.
     fn handle_stack_fault(&mut self) {
         self.known.fill(None);
@@ -798,8 +696,8 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Words between a function's frame and the arguments its caller left:
-    /// the return address, and the caller's `rbp` where frames are chained.
+    /// These are the return address, and the caller's `rbp` where frames are
+    /// chained.
     const fn words_above_frame(&self) -> u32 {
         if self.frame_pointers { 2 } else { 1 }
     }
@@ -885,7 +783,6 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
-    /// The block holding `point`.
     fn block_at(&self, point: Point) -> BlockId {
         self.liveness.block_at(point)
     }
@@ -894,8 +791,6 @@ impl<'a> Lowering<'a> {
         self.selected.blocks[self.block_at(point)].owner
     }
 
-    /// How many bits `value` can take: what its class says, or fewer where
-    /// it was moved down from something narrower than that.
     fn significant_bits(&self, value: VReg) -> u16 {
         let width = self.selected.widths[value.index()];
         let Some(definition) = self.uses.definitions[value.index()] else {
@@ -912,17 +807,14 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Whether `value` is nought, and nothing but one comparison reads it.
     fn is_only_zero(&self, value: VReg) -> bool {
         self.uses.definitions[value.index()].is_some_and(|definition| {
             self.selected.instructions[definition].immediate == Immediate::Integer(0)
         }) && self.uses.operands[value.index()] == 1
     }
 
-    /// Whether `value` is a number written for this one reader alone, and
-    /// worth taking into its instruction, taken back from just before the
-    /// reader: where few other readers in its block ask for the same number,
-    /// which a register holding it would otherwise answer for less.
+    /// Folding a constant pays only where few other readers in its block need
+    /// the same number, since otherwise a register holding it costs less.
     fn is_unique_constant(&self, value: VReg) -> bool {
         let Some(definition_id) = self.uses.definitions[value.index()] else {
             return false;
@@ -946,8 +838,8 @@ impl<'a> Lowering<'a> {
                     && instruction.immediate == Immediate::Integer(integer)
             })
             .count();
-        // A byte taken in costs one byte more than a register read, and
-        // writing the register costs three: three readers or fewer take it.
+        // An immediate byte costs one byte more than a register operand, and
+        // writing the register costs three, so three readers or fewer fold it.
         let most = if i8::try_from(integer.cast_signed()).is_ok() {
             3
         } else {
@@ -983,8 +875,8 @@ impl<'a> Lowering<'a> {
                 .fold_alu_immediate(Alu::Compare, left, right_reg, bits)
         {
             self.forget(right_reg);
-            // Equal to nought is a test, which the step that wrote the
-            // register may already have answered.
+            // Comparing for equality with zero is a test, and the instruction
+            // that wrote the register may already have set the flags.
             if op == Opcode::Equal {
                 self.asm.drop_zero_test(left, bits);
             }
@@ -1009,9 +901,8 @@ impl<'a> Lowering<'a> {
         is_last && is_condition && uses == 1
     }
 
-    /// Lay out each function once, checking every frame-relative access
-    /// before emitting anything. A caller reuses one outgoing area for all
-    /// its calls; recursion gets a separate area in each activation.
+    /// A caller reuses one outgoing area for all its calls, and recursion gets
+    /// a separate area in each activation.
     fn layout_frames(&self) -> Result<Vec<Frame>, String> {
         let mut frames = vec![Frame::default(); self.allocation.spill_slots.len()];
         let mut incoming = vec![0u32; frames.len()];
@@ -1038,9 +929,9 @@ impl<'a> Lowering<'a> {
             let words = u64::from(frame.outgoing)
                 + u64::from(self.allocation.spill_slots[owner])
                 + u64::try_from(self.saved[owner].len()).expect("a few registers");
-            // The return address, and a chained frame pointer, are above the
-            // local frame. Check the incoming area too, not just the sub rsp
-            // immediate.
+            // The return address and a chained frame pointer sit above the
+            // local frame. The incoming area must fit too, not just the sub
+            // rsp immediate.
             if (words + u64::from(self.words_above_frame()) + u64::from(incoming[owner])) * 8
                 > i32::MAX.cast_unsigned().into()
             {
@@ -1056,9 +947,8 @@ impl<'a> Lowering<'a> {
         self.frames[owner.index()].words
     }
 
-    /// Whether the function starting at `label` may be jumped to in place
-    /// of a return: it reads no arguments from its caller's frame, which a
-    /// jump leaves as the caller's caller's.
+    /// A jump leaves the caller's caller's frame where the target expects its
+    /// caller's, so the target must read no arguments from it.
     fn can_tail_call(&self, label: Label) -> bool {
         self.function_labels
             .iter()
@@ -1070,7 +960,6 @@ impl<'a> Lowering<'a> {
         FrameSlot::at(self.frames[owner.index()].outgoing + slot.number())
     }
 
-    /// Put back what `owner` keeps for its caller, and give up its frame.
     fn close_frame(&mut self, owner: FunctionId) {
         self.keep_for_caller(owner, Keeping::Restore);
         let frame = self.frame(owner);
@@ -1079,8 +968,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Make room for `owner`'s frame, and keep there what it keeps for its
-    /// caller.
     fn open_frame(&mut self, owner: FunctionId) {
         let frame = self.frame(owner);
         if frame > 0 {
@@ -1089,27 +976,12 @@ impl<'a> Lowering<'a> {
         self.keep_for_caller(owner, Keeping::Save);
     }
 
-    /// Which blocks run with their function's frame open.
-    ///
-    /// A block touches the frame where a value lives in memory or in a
-    /// register a call leaves alone during it, where it writes a value to
-    /// memory, where it reads or writes the stack around a call, or where
-    /// the way out of it writes memory. A block from which no such block
-    /// can be reached runs without the frame. Any other block that one
-    /// touching the frame reaches runs with it, and so does each touching
-    /// it. The rest run without it. A way from a block without the frame to
-    /// one with it opens the frame, and a way from one with it to one
-    /// without closes it, after the way's moves: so a function whose early
-    /// way out touches nothing returns from there without saving what it
-    /// keeps for its caller, or making room it never uses, and a way out
-    /// that one touching the frame shares closes it before going on. The
-    /// entry, which never returns, and a function with no frame open it at
-    /// once, as before.
+    /// Opening the frame only where needed lets an early return that touches
+    /// nothing skip saving callee-saved registers and making room it never
+    /// uses.
     fn open_blocks(&self, entry: FunctionId) -> Vec<bool> {
         let blocks = &self.liveness.blocks;
         let needs = self.needing_frame(entry);
-        // Whether no block needing the frame can be reached from each, as
-        // the largest set closed under going on.
         let mut free: Vec<bool> = needs.iter().map(|&needed| !needed).collect();
         let mut changed = true;
         while changed {
@@ -1143,8 +1015,6 @@ impl<'a> Lowering<'a> {
         opened
     }
 
-    /// Which blocks touch the frame, as [`Self::open_blocks`] says, or are
-    /// in a function that opens it at once.
     fn needing_frame(&self, entry: FunctionId) -> Vec<bool> {
         let touching = self.points_touching_frame();
         let mut needs = vec![false; self.selected.blocks.len()];
@@ -1165,16 +1035,12 @@ impl<'a> Lowering<'a> {
         needs
     }
 
-    /// How many points before each touch the frame: where a value in memory
-    /// or in a register a call leaves alone is live, or a value is stored.
     fn points_touching_frame(&self) -> Vec<u32> {
         let points = self
             .liveness
             .blocks
             .last()
             .map_or(0, |layout| layout.terminator.index() + 1);
-        // How many values touching the frame are live from each point on,
-        // and then whether any is, at each point.
         let mut before = vec![0u32; points + 1];
         for at in 0..points {
             let point = Point::at(at).expect("a point");
@@ -1187,8 +1053,6 @@ impl<'a> Lowering<'a> {
         before
     }
 
-    /// Whether the moves on the way from `from` to `target` read or write
-    /// memory.
     fn has_frame_moves(&self, from: BlockId, target: BlockId) -> bool {
         self.edge_moves(from, target).is_ok_and(|moves| {
             moves.iter().any(|movement| {
@@ -1199,8 +1063,6 @@ impl<'a> Lowering<'a> {
         })
     }
 
-    /// Put what `owner` keeps for its caller in its frame, on entering, or
-    /// back, on leaving.
     fn keep_for_caller(&mut self, owner: FunctionId, keeping: Keeping) {
         let first = self.spill_slots(owner);
         let saved = self.saved.get(owner.index()).cloned().unwrap_or_default();
@@ -1219,9 +1081,7 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// For each function but the entry, which never returns, the registers
-    /// a call leaves alone that its allocation puts anything in, in the
-    /// order [`CALLEE_SAVED`] lists them.
+    /// The entry saves no registers because it never returns.
     fn kept_for_callers(&self, entry: FunctionId) -> Vec<Vec<Reg>> {
         let functions = self.allocation.spill_slots.len();
         let mut used = vec![faun_regalloc::RegSet::EMPTY; functions];
@@ -1249,8 +1109,6 @@ impl<'a> Lowering<'a> {
         self.allocation.spill_slots[owner.index()]
     }
 
-    /// Where the allocation breaks a cycle among `copies`: see
-    /// [`parallel_copy::temporary`].
     fn copy_temporary(&self, owner: FunctionId, copies: &[ParallelCopy]) -> Option<Place> {
         match parallel_copy::temporary(copies, Some(COPY_SCRATCH)) {
             Place::Frame(_) if self.spill_slots(owner) == 0 => None,
@@ -1258,7 +1116,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Write each value made at `point` that ever waits in memory there.
     fn emit_stores(&mut self, point: Point) {
         let stores: Vec<_> = self.allocation.stores_at(point).collect();
         if stores.is_empty() {
@@ -1275,8 +1132,8 @@ impl<'a> Lowering<'a> {
         self.emit_moves_keeping(moves, owner);
     }
 
-    /// The moves, each written: the allocation keeps only the moves into
-    /// memory that write something a slot does not already hold.
+    /// The allocation keeps only the moves into memory that write something a
+    /// slot does not already hold.
     fn emit_moves_keeping(&mut self, moves: &[CopyMove], owner: FunctionId) {
         let mut at = 0;
         while at < moves.len() {
@@ -1341,9 +1198,9 @@ impl<'a> Lowering<'a> {
         }
         match (inst.opcode, inst.immediate) {
             (Opcode::Constant, Immediate::Integer(value)) => {
-                // A number its one reader may take into its instruction is
-                // written afresh, as that reader can take back, rather than
-                // copied from a register already holding it.
+                // A constant that its one reader may fold is written afresh,
+                // so the reader can fold it back, rather than copied from a
+                // register that already holds it.
                 let alone = inst
                     .result
                     .is_some_and(|result| self.is_unique_constant(result));
@@ -1372,8 +1229,8 @@ impl<'a> Lowering<'a> {
                         self.asm.alu(Alu::Add, dst, right, 64);
                     }
                 } else if self.is_unique_constant(source) && self.asm.fold_add3(dst, left, right) {
-                    // Taken back, even where it was written where the sum
-                    // goes, the number displaces the other operand.
+                    // The folded constant displaces the other operand, even
+                    // where the constant was written to the destination.
                     self.forget(right);
                 } else if dst == right {
                     self.asm.alu(Alu::Add, dst, left, 64);
@@ -1414,7 +1271,7 @@ impl<'a> Lowering<'a> {
                 } else {
                     self.asm.alu(Alu::Subtract, result()?, source_reg, bits);
                 }
-                // Nothing borrowed means the difference stands.
+                // If nothing was borrowed, the difference is the result.
                 let kept = self.asm.label();
                 self.asm.jump_if(Condition::NotBelow, kept);
                 self.asm.xor_self(result()?);
@@ -1455,8 +1312,8 @@ impl<'a> Lowering<'a> {
                 };
                 self.asm.float(float, result()?, reg(0)?, right);
             }
-            // `mul rcx`: the operands are in `rax` and `rcx`, and the high
-            // word, in `rdx`, is the answer.
+            // `mul rcx` reads its operands from `rax` and `rcx`, and the high
+            // word, in `rdx`, is the result.
             (Opcode::MultiplyHigh, Immediate::Bits(_)) => {
                 self.asm.multiply_wide();
                 self.forget(Reg::Rax);
@@ -1495,7 +1352,7 @@ impl<'a> Lowering<'a> {
                     self.asm.set_if(condition, result);
                 }
             }
-            // A second operand is an index the address is the sum of.
+            // A second operand is an index, and the address is the sum.
             (
                 Opcode::Load,
                 Immediate::Memory {
@@ -1529,7 +1386,7 @@ impl<'a> Lowering<'a> {
                     scale,
                 },
             ) => {
-                // A third operand is an index the address is the sum of.
+                // A third operand is an index, and the address is the sum.
                 let operands = &self.selected.operands[inst.operands.range()];
                 let index = if operands.len() == 3 {
                     Some(reg(2)?)
@@ -1572,7 +1429,7 @@ impl<'a> Lowering<'a> {
                     self.asm.store_slot(reg(0)?, slot);
                 }
             }
-            // A conversion taking nothing off, and what a call left in a
+            // A conversion that drops no bits, and a value a call left in a
             // register, are already where they are read.
             (Opcode::Convert, Immediate::None) | (Opcode::CallResult, Immediate::Integer(_)) => {}
             (Opcode::Convert, Immediate::Bits(bits)) => {
@@ -1616,14 +1473,14 @@ impl<'a> Lowering<'a> {
                 self.materialize(Reg::Rax, call);
                 self.asm.syscall();
                 self.forget_call_clobbers();
-                // The count, or `-errno`, is where the kernel left it.
+                // The count, or `-errno`, is already where the kernel left it.
                 let dst = result()?;
                 debug_assert_eq!(dst, Reg::Rax);
                 self.forget(dst);
             }
             (Opcode::Random, Immediate::None) => {
-                // No flags: the urandom source, which blocks only until the
-                // kernel's generator is first ready.
+                // No flags selects the urandom source, which blocks only
+                // until the kernel's generator is first ready.
                 self.materialize(Reg::Rdx, 0);
                 self.materialize(Reg::Rax, SYS_GETRANDOM);
                 self.asm.syscall();
@@ -1633,13 +1490,9 @@ impl<'a> Lowering<'a> {
                 self.forget(dst);
             }
             (Opcode::Clock, Immediate::None) => {
-                // A `timespec` of noughts on the stack, which the kernel
-                // writes the time into: its seconds, then its nanoseconds,
-                // each a word, answered as nanoseconds. A clock the kernel
-                // could not read leaves the noughts, and nought. Where the
-                // start found the vDSO's `clock_gettime`, it is called
-                // instead, which reads the clock without entering the
-                // kernel and writes the same `timespec`.
+                // The `timespec` starts as zeros, so a clock the kernel cannot
+                // read gives zero. Where the start found the vDSO's
+                // `clock_gettime`, it is called instead to avoid the kernel.
                 let joined = self.asm.label();
                 if let Some(slot) = self.vdso {
                     self.call_vdso_clock(slot, joined);
@@ -1664,7 +1517,7 @@ impl<'a> Lowering<'a> {
                 self.forget(dst);
             }
             (Opcode::Syscall, Immediate::Integer(number)) => {
-                // Its words are where the kernel reads them already.
+                // The arguments are already where the kernel reads them.
                 self.materialize(Reg::Rax, number);
                 self.asm.syscall();
                 self.forget_call_clobbers();
@@ -1673,10 +1526,9 @@ impl<'a> Lowering<'a> {
                 self.forget(dst);
             }
             (Opcode::EpollWait, Immediate::None) => {
-                // As many events as the buffer it was handed holds, which
-                // is always `EPOLL_EVENTS`: twelve bytes each, packed. What
-                // it answers is how many it wrote, as bytes filled, so a
-                // read of them is as long as they are; `-errno` stays.
+                // The buffer always holds `EPOLL_EVENTS` packed events of
+                // twelve bytes. The result is the bytes filled, so a read of
+                // them is as long as they are. A `-errno` result stays.
                 let done = self.asm.label();
                 self.materialize(Reg::Rdx, EPOLL_EVENTS);
                 self.materialize(Reg::Rax, SYS_EPOLL_WAIT);
@@ -1694,11 +1546,9 @@ impl<'a> Lowering<'a> {
                 self.forget(dst);
             }
             (Opcode::Sleep, Immediate::None) => {
-                // The deadline, in `rax`, as a `timespec` on the stack:
-                // its seconds, then its nanoseconds, each a word. The
-                // clock sleeps until it reads that, `TIMER_ABSTIME`, so a
-                // deadline already past wakes at once, and one a signal
-                // interrupts is asked again unchanged.
+                // With `TIMER_ABSTIME` the clock sleeps until it reads the
+                // deadline, so a deadline already past wakes at once, and a
+                // sleep a signal interrupts is requested again unchanged.
                 self.materialize(Reg::Rdx, 0);
                 self.materialize(Reg::Rcx, NANOS_PER_SECOND);
                 self.asm.divide(RegisterWidth::Word);
@@ -1721,11 +1571,9 @@ impl<'a> Lowering<'a> {
                 self.forget(dst);
             }
             (Opcode::OpenAt, Immediate::None) => {
-                // `openat2`'s `how`, on the stack: the flags, the mode a
-                // file it makes is given, and that the name resolves
-                // beneath where the program runs. Each is pushed before
-                // anything is written, so wherever they were held is read
-                // as it was.
+                // `openat2`'s `how` holds the flags, the mode for a created
+                // file, and that the path resolves beneath the working
+                // directory. Pushing each first leaves its source unchanged.
                 self.asm.push_imm8(RESOLVE_BENEATH);
                 self.asm.push_reg(reg(3)?);
                 self.asm.push_reg(reg(2)?);
@@ -1785,7 +1633,7 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::ArgumentVector, Immediate::None) => {
                 // The count lies just above the entry's frame and what the
-                // start left, and the addresses just above the count.
+                // start left, and the argument addresses lie just above it.
                 let dst = result()?;
                 let owner = self.owner_at(points.late);
                 let displacement = self
@@ -1876,11 +1724,10 @@ impl<'a> Lowering<'a> {
         };
     }
 
-    /// `count` of the bits of `src`, nought above its width, in `dst`,
-    /// which may be `src`. A scan of nought sets the zero flag and leaves
-    /// its destination undefined, so a jump past what nought answers
-    /// follows it: the width for the lowest set bit, and for the highest
-    /// what the flip below the width's own top bit takes to the width.
+    /// Expects `src` to be zero above its width; `dst` may be `src`.
+    ///
+    /// A bit scan of zero sets the zero flag and leaves its destination
+    /// undefined, so a jump skips the result for zero.
     fn count_bits(&mut self, count: barb::BitCount, dst: Reg, src: Reg) {
         let width = if count.bits > 32 {
             RegisterWidth::Word
@@ -1897,9 +1744,9 @@ impl<'a> Lowering<'a> {
                 self.asm.mov_imm32(dst, bits);
                 self.asm.bind(found);
             }
-            // The highest set bit's index is below the width, so taking it
-            // from one less than the width flips its bits; nought answers
-            // what the same flip takes to the width.
+            // The highest set bit's index is below the width, so subtracting
+            // it from one less than the width flips its bits. For zero, the
+            // code loads the value that the same flip maps to the width.
             barb::Count::LeadingZeros => {
                 self.asm.bit_scan(ScanDirection::Reverse, dst, src, width);
                 let found = self.asm.label();
@@ -1916,8 +1763,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// `[base + index * 2^scale + displacement] = value`, the number itself
-    /// where `value` is one only this store reads, just written to `src`.
     fn emit_store(
         &mut self,
         width: MemoryWidth,
@@ -2088,9 +1933,9 @@ impl<'a> Lowering<'a> {
                         self.asm.syscall();
                     }
                 } else {
-                    // A call whose answer is the answer, made last, is a
-                    // jump once the frame is gone: what it calls returns
-                    // to this function's caller.
+                    // A last call whose result is the return value can be a
+                    // jump once the frame is closed, because the callee then
+                    // returns to this function's caller.
                     let tail = self
                         .asm
                         .last_call()
@@ -2131,14 +1976,11 @@ impl<'a> Lowering<'a> {
             })
     }
 
-    /// Whether the way from `from` to `target` writes nothing of its own.
     fn edge_is_empty(&self, from: BlockId, target: BlockId) -> Result<bool, String> {
         Ok(self.edge_moves(from, target)?.is_empty()
             && self.opened[from.index()] == self.opened[target.index()])
     }
 
-    /// Whether the way from `from` to `target` opens the frame: `from` runs
-    /// without it, and `target` with it.
     fn is_frame_opening(&self, from: BlockId, target: BlockId) -> bool {
         !self.opened[from.index()] && self.opened[target.index()]
     }
@@ -2157,7 +1999,6 @@ impl<'a> Lowering<'a> {
     }
 }
 
-/// The blocks a block may go on to.
 const fn successors(terminator: Terminator) -> [Option<BlockId>; 2] {
     match terminator {
         Terminator::Jump { target, .. } => [Some(target), None],
@@ -2170,9 +2011,9 @@ const fn successors(terminator: Terminator) -> [Option<BlockId>; 2] {
     }
 }
 
-/// A value leaves a register before the instruction may write it, into
-/// memory or a register the instruction leaves alone; one comes back from
-/// memory only after.
+/// A value moves out of a register before the instruction may write it.
+///
+/// A value comes back from memory only after the instruction.
 const fn is_transition_before_instruction(transition: Transition) -> bool {
     matches!(transition.from, Location::Register(_))
 }
@@ -2210,8 +2051,6 @@ fn displacement(offset: Offset) -> Result<i32, String> {
     }
 }
 
-/// `__vdso_clock_gettime` as the words a name is compared by: eight bytes,
-/// eight more, and the last four.
 fn vdso_clock_name() -> [u64; 3] {
     let (first, rest) = VDSO_CLOCK_GETTIME.split_at(8);
     let (second, third) = rest.split_at(8);
@@ -2236,9 +2075,6 @@ mod tests {
             .to_vec()
     }
 
-    /// A cycle among general registers is turned round by swaps, one fewer
-    /// than it has registers, where moving it took one more than it has
-    /// and the scratch register; one through memory is left as it is.
     #[test]
     fn a_cycle_of_registers_turns_round_by_swaps() {
         let reg = Place::Register;
@@ -2246,6 +2082,8 @@ mod tests {
             (reg(Reg::Rax), reg(Reg::R14)),
             (reg(Reg::R14), reg(Reg::Rax)),
         ]);
+        // Moving a cycle takes one more move than it has registers, through
+        // the scratch register.
         assert_eq!(two.len(), 3);
         let swapped = exchanged_cycle(&two).unwrap();
         assert_eq!(swapped.len(), 2);
@@ -2256,12 +2094,11 @@ mod tests {
             (reg(Reg::Rdx), reg(Reg::Rax)),
         ]);
         assert_eq!(exchanged_cycle(&three).map(|cycle| cycle.len()), Some(3));
-        // Swapping each with the next, from the first, ends with each
-        // register holding what the cycle moves into it.
+        // Swapping each register with the next, from the first, leaves each
+        // register with the value the cycle moves into it.
         let cycle = exchanged_cycle(&three).unwrap();
         let regs = [Reg::Rax, Reg::Rcx, Reg::Rdx];
         let at = |reg| regs.iter().position(|&listed| listed == reg).unwrap();
-        // What each register holds, by the register it was in first.
         let mut contents = regs;
         for pair in cycle.windows(2) {
             contents.swap(at(pair[0]), at(pair[1]));

@@ -1,8 +1,8 @@
 use faun_core::ir::{Binary, Class, Offset, Program, Relation, Width};
 use faun_core::programs::abi::{self, Transfer};
 
-// The shared runner validates raw emission, without pruning results or fitting
-// the ABI first. It serializes native process creation within the test binary.
+// The shared runner checks raw emission, without pruning results or fitting
+// the ABI first.
 use super::shared::status as execute;
 
 #[test]
@@ -39,8 +39,6 @@ fn stack_results_preserve_distinct_pointers() {
     assert_eq!(execute(&program), 61);
 }
 
-/// Every recursive activation has outgoing arguments/results, incoming
-/// arguments/results, spills and saved registers live at the same time.
 #[test]
 fn recursion_keeps_incoming_outgoing_and_spilled_values_separate() {
     let (mut program, main) = Program::new("main");
@@ -71,7 +69,7 @@ fn recursion_keeps_incoming_outgoing_and_spilled_values_separate() {
         let mut args = vec![b.constant(Class::Word, 4)];
         args.extend((1..=15).map(|n| b.constant(Class::Word, n)));
         let returned = b.call(recurse, &args);
-        // Four reversals/additions produce 3*x + 2*(16-x) = 32+x.
+        // Four reversals and additions give 3*x + 2*(16-x) = 32+x.
         let mut passed = b.constant(Class::Word, 0);
         for (value, expected) in returned.into_iter().zip(33..=47) {
             let expected = b.constant(Class::Word, expected);

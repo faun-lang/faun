@@ -7,8 +7,6 @@ fn source_runtime_naturals_can_be_compared_before_a_bounded_host_effect() {
     source_check(&crate::X86_64Linux, None);
 }
 
-/// Raw acceptance still enforces the native convention; the compilation
-/// wrappers fit a program to it first, managed results included.
 #[test]
 fn compilation_wrappers_fit_programs_to_native_abi_limits() {
     use faun_core::programs::abi;
@@ -40,8 +38,6 @@ fn runtime_naturals_write_all_result_bytes() {
     check(&crate::X86_64Linux, None);
 }
 
-/// Naturals passed as words where they only reach comparisons, and kept
-/// where they do not, order alike on this machine.
 #[test]
 fn comparisons_of_naturals_passed_as_words_answer_as_the_naturals_do() {
     use faun_core::programs::comparisons;
@@ -109,10 +105,8 @@ fn source_rotates_select_native_widths_and_wrap_the_count() {
     }
 }
 
-/// A count of zeros is one scan and a jump past what nought answers, where
-/// the definition's own arithmetic, a count of ones, takes a multiplication
-/// and a dozen more; a count of ones keeps that arithmetic at the baseline,
-/// as rustc does, and writes no `popcnt`.
+/// At the baseline a count of ones keeps the definition's arithmetic, which
+/// takes a multiplication, as rustc does, and writes no `popcnt`.
 #[test]
 fn counts_of_zeros_scan_and_a_count_of_ones_is_its_arithmetic() {
     use crate::machine::{Inst, ScanDirection};
