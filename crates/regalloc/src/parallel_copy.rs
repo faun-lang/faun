@@ -499,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_is_ordered_before_its_sources_are_overwritten() {
+    fn orders_chain_before_overwriting_sources() {
         let plan = plan(&[Copy::between(RAX, RCX), Copy::between(RCX, RDX)], None).unwrap();
         assert_eq!(
             plan.moves(),
@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cycle_saves_one_location_and_retains_copy_identity() {
+    fn cycle_saves_one_location_keeping_origins() {
         let temporary = frame(0);
         let plan = plan(
             &[Copy::between(RAX, RCX), Copy::between(RCX, RAX)],
@@ -549,14 +549,14 @@ mod tests {
     }
 
     #[test]
-    fn aliases_need_no_move() {
+    fn self_copy_needs_no_move() {
         let plan = plan(&[Copy::between(RAX, RAX)], None).unwrap();
         assert!(plan.moves().is_empty());
         assert_eq!(plan.cost(), TransitionCost::default());
     }
 
     #[test]
-    fn stack_moves_declare_expansion_scratch_and_transition_cost() {
+    fn memory_to_memory_move_cost() {
         let plan = plan(&[Copy::between(frame(0), frame(1))], None).unwrap();
         let requirements = plan.moves()[0].requirements();
         assert_eq!(requirements.instructions, 2);
@@ -587,8 +587,9 @@ mod tests {
         assert_eq!(plan.cost().memory_accesses, 2);
     }
 
+    /// A copy from one slot to another uses the copy register.
     #[test]
-    fn a_cycle_is_broken_in_the_copying_register_unless_memory_needs_it() {
+    fn breaks_cycle_in_copy_register_when_unused() {
         let swap = [Copy::between(RAX, RCX), Copy::between(RCX, RAX)];
         assert_eq!(temporary(&swap, Some(Reg::Rdi)), Place::Register(Reg::Rdi));
         let through = [Copy::between(RAX, RCX), Copy::between(frame(1), frame(2))];
@@ -608,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_copy_sets_are_rejected_before_planning() {
+    fn rejects_malformed_copy_sets() {
         assert_eq!(
             plan(&[Copy::between(RAX, RDX), Copy::between(RCX, RDX)], None,),
             Err(PlanError::DuplicateDestination(RDX))
@@ -618,7 +619,7 @@ mod tests {
         assert_eq!(plan(&cycle, Some(RAX)), Err(PlanError::TemporaryInUse(RAX)));
     }
 
-    fn among_slots(pairs: &[(u32, u32)]) -> Vec<Copy<Reg>> {
+    fn copies_between_slots(pairs: &[(u32, u32)]) -> Vec<Copy<Reg>> {
         pairs
             .iter()
             .map(|&(from, to)| Copy::between(frame(from), frame(to)))
@@ -628,11 +629,11 @@ mod tests {
     /// The copies are a rotation of a hundred slots, a chain of a hundred,
     /// and a swap.
     #[test]
-    fn many_copies_plan_as_few_do() {
+    fn indexed_plan_matches_searched_plan() {
         let mut pairs: Vec<(u32, u32)> = (1..=100).map(|at| (at, at % 100 + 1)).collect();
         pairs.extend((201..300).map(|at| (at, at + 1)));
         pairs.extend([(400, 401), (401, 400)]);
-        let copies = among_slots(&pairs);
+        let copies = copies_between_slots(&pairs);
         assert!(copies.len() > MAX_SEARCHED_COPIES);
         let temporary = Some(RAX);
         let indexed = plan(&copies, temporary).unwrap();

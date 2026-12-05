@@ -112,7 +112,7 @@ fn halt(code: &mut Code<Reg>) {
     clippy::too_many_lines,
     reason = "one tied read/write fixture and its locations"
 )]
-fn uses_move_between_banks_and_a_tied_input_survives_its_overwrite() {
+fn tied_cross_bank_input_survives_overwrite() {
     let mut code = code(3);
     inst(
         &mut code,
@@ -170,7 +170,7 @@ fn uses_move_between_banks_and_a_tied_input_survives_its_overwrite() {
 }
 
 #[test]
-fn repeated_operands_in_different_banks_keep_both_physical_copies() {
+fn repeated_operand_gets_copy_per_bank() {
     let mut code = code(2);
     inst(
         &mut code,
@@ -206,7 +206,7 @@ fn repeated_operands_in_different_banks_keep_both_physical_copies() {
 }
 
 #[test]
-fn fixed_duplicate_copies_cannot_be_reused_by_another_operand() {
+fn fixed_duplicate_copies_are_not_shared() {
     let mut code = code(2);
     inst(
         &mut code,
@@ -255,7 +255,7 @@ fn written_from(allocation: &Allocation<Reg>) -> Vec<Reg> {
 }
 
 #[test]
-fn bank_pressure_and_call_clobbers_spill_and_reload_float_values() {
+fn call_clobber_spills_and_reloads_floats() {
     let mut code = code(5);
     for at in 0..5 {
         inst(
@@ -297,7 +297,7 @@ fn bank_pressure_and_call_clobbers_spill_and_reload_float_values() {
     clippy::too_many_lines,
     reason = "one cyclic CFG and its bank-constrained edges"
 )]
-fn loop_edges_swap_banks_and_branch_conditions_are_constrained() {
+fn back_edge_and_condition_cross_banks() {
     let mut code = code(4);
     inst(
         &mut code,
@@ -355,7 +355,7 @@ fn loop_edges_swap_banks_and_branch_conditions_are_constrained() {
 }
 
 #[test]
-fn impossible_masks_and_ties_are_refused_before_allocation() {
+fn rejects_unsatisfiable_masks_and_ties() {
     for specs in [
         (
             spec(GP, Constraint::Any),
@@ -395,7 +395,7 @@ fn impossible_masks_and_ties_are_refused_before_allocation() {
 }
 
 #[test]
-fn single_use_tied_copies_propagate_the_consumers_bank_to_loads() {
+fn tied_chain_takes_consumer_bank() {
     let mut code = code(3);
     let both = RegSet(GP.0 | FP.0);
     inst(
@@ -436,7 +436,7 @@ fn single_use_tied_copies_propagate_the_consumers_bank_to_loads() {
 /// the way inside the loop and brought back each time the loop repeats.
 #[test]
 #[expect(clippy::too_many_lines, reason = "one loop and its banks")]
-fn a_loop_short_of_one_bank_waits_out_what_it_never_reads() {
+fn loop_head_spills_unread_mixed_bank_value() {
     let mut code = code(3);
     inst(
         &mut code,
