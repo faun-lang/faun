@@ -4,10 +4,6 @@
 //! source → faun-frontend → Barb → barb::optimize → faun-core → machine IR → target → image
 //! ```
 //!
-//! [`platform`] describes a target to the frontend. [`optimize`] and
-//! [`lower_to_machine_ir`] run the Barb stages for a target. [`compile_barb`]
-//! compiles an application's Barb to its image.
-//!
 //! Each stage is a crate that knows nothing of the next. The frontend sees a
 //! target only as a [`Platform`], and the machine tier and the targets never
 //! see source. This crate depends on no target, so the command chooses the
@@ -19,8 +15,7 @@ use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::Diagnostic;
 use faun_frontend::platform::{Platform, Routine};
 
-/// Describes `target` to the frontend: its name, which names its host module,
-/// and each of its routines, with whether the routine consumes its arguments.
+/// Describes `target` to the frontend.
 #[must_use]
 pub fn platform(target: &dyn Target) -> Platform {
     platform_for(target.name(), &target.routines())
@@ -57,10 +52,6 @@ pub fn lower_to_machine_ir(
 }
 
 /// Compiles an application's Barb to an image for `target`.
-///
-/// Where speed and size conflict, `favour` chooses between them. The image
-/// names each function with a symbol when `symbols` requests it and the
-/// target writes symbols.
 ///
 /// # Errors
 /// Reports what the machine tier or the target cannot represent.

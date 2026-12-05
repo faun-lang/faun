@@ -36,7 +36,6 @@ fn zero_exit_compiles_like_empty_program() {
     assert_eq!(bytes(&written), bytes(&programs::empty()));
 }
 
-/// WASM uses its operand stack for multiple returns and region transfers.
 #[test]
 fn runs_multivalue_function_and_region_abis() {
     assert_eq!(status(&programs::abi::function(7, 3)), 0);

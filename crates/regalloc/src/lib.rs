@@ -1,21 +1,15 @@
 //! Parts of code generation that a target with a register file uses.
 //!
 //! A new target of that kind provides a description of itself rather than an
-//! allocator.
-//!
-//! - [`registers`] does register allocation over a target's instructions.
-//!   Each instruction specifies which registers its operands must or may be
-//!   in.
-//! - [`parallel_copy`] moves several values between places at once. The
-//!   edges and operands that an allocation leaves need these moves.
+//! allocator. Enter at [`registers`]. An allocation leaves moves on edges and
+//! operands, and [`parallel_copy`] performs them.
 
 pub mod parallel_copy;
 pub mod registers;
 
 use barb::index::index;
 
-// Blocks of the same function share a frame. A target numbers its functions
-// as it likes.
+// Blocks of the same function share a frame.
 index!(pub FunctionId);
 
 /// A target numbers its registers below 64 so that they can be put in sets.
@@ -23,7 +17,6 @@ pub trait Register: Copy + Eq + core::fmt::Debug + 'static {
     fn number(self) -> u8;
 }
 
-/// A set of registers, identified by number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RegSet(pub u64);
 
@@ -46,8 +39,6 @@ impl RegSet {
     }
 }
 
-/// A slot in a function's frame, numbered from zero.
-///
 /// A target determines each slot's offset from the frame's base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameSlot(u32);

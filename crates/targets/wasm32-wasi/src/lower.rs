@@ -1,14 +1,13 @@
 //! Lowers machine IR to a WebAssembly module for WASI. Enter through `lower`.
 //!
 //! Wasm already has `if` and `loop`, so nothing is reconstructed. A word is
-//! an `i32`. Region parameters and results live in locals.
+//! an `i32`.
 //!
 //! - A transfer pushes every source before it sets any destination, so
 //!   wasm's operand stack performs the parallel move.
-//! - Returning from `_start` already exits with zero. So inside the entry,
-//!   an `exit 0` is a `return`, and at the end of the body it is the `end`
-//!   that is there anyway. A program that only ever exits with zero imports
-//!   nothing, and the imports would be most of a small module.
+//! - Returning from `_start` already exits with zero. A program that only
+//!   ever exits with zero imports nothing, and the imports would be most of
+//!   a small module.
 
 use super::{Body, CALL, Code, DROP, END, I32, I32_CONST, Segment};
 use crate::WORD_BITS;
@@ -21,21 +20,15 @@ use faun_core::targets::bytes::{Bytes, len32};
 const STDIN: i32 = 0;
 const STDOUT: i32 = 1;
 /// The first directory the runner passes, which is where the program runs.
-///
-/// Every name a program opens is looked up beneath it.
 const PREOPENED: i32 = 3;
-/// A link reached through a name is followed, but never above the directory.
 const SYMLINK_FOLLOW: i32 = 1;
 
 /// Linear memory holds, in order: the cell that `fd_write` or `fd_read`
 /// reports its byte count into, argument scratch, four-byte aligned WASI
 /// vectors, and program data.
 const NWRITTEN: i32 = 0;
-/// The cell where `args_sizes_get` reports the count.
-///
-/// The cell beside it is the one `fd_write` reports into. Neither cell is
-/// live while the call that writes the other runs. So the second result of
-/// `args_sizes_get` goes there and is dropped.
+/// The second result of `args_sizes_get` goes in the cell beside it and is
+/// dropped. Neither cell is live while the call that writes the other runs.
 const ARGC: i32 = 4;
 const IOVECS: u32 = 8;
 /// A sleep's scratch holds WASI's `subscription`, the `event` returned for
@@ -84,12 +77,9 @@ const I32_SHR_U: u8 = 0x76;
 const I64_EXTEND_I32_U: u8 = 0xAD;
 const MEMORY_GROW: u8 = 0x40;
 
-/// The alignment the globals start on. Naturals are stored in the globals.
 const ALIGN: u32 = 4;
 
-/// The size of a word on this target, in bytes.
 const WORD: i32 = 4;
-/// The size of a page, as a power of two.
 const PAGE_BITS: i32 = 16;
 const I32_ADD: u8 = 0x6A;
 const I32_SUB: u8 = 0x6B;
@@ -102,7 +92,6 @@ const I32_GE_U: u8 = 0x4F;
 const SELECT: u8 = 0x1B;
 const EMPTY: u8 = 0x40;
 
-/// The width a class is stored at. A class with no fixed width is a word.
 fn bits(class: Class) -> u16 {
     class.bits(WORD_BITS)
 }
@@ -133,8 +122,8 @@ pub(crate) fn lower(program: &Program) -> Code {
         iovec: after_writes,
         byte: after_writes + IOVEC_LEN,
     });
-    // Keep the following words aligned, so that an object in the data has an
-    // even address, as a natural requires. The read buffer itself is one byte.
+    // The read buffer is one byte, but a whole word keeps the data at an even
+    // address, as a natural requires.
     let mut data_start = after_writes + read_scratch.map_or(0, |_| IOVEC_LEN + 4);
     // WASI reads and writes a sleep's subscription, event and count of
     // events eight-byte aligned.
@@ -210,7 +199,6 @@ pub(crate) fn lower(program: &Program) -> Code {
     }
 }
 
-/// Adds one to the count for `local`. Locals are counted from zero.
 fn tally(counts: &mut Vec<u32>, local: u32) {
     let at = usize::try_from(local).expect("a local index fits");
     if counts.len() <= at {
@@ -219,7 +207,6 @@ fn tally(counts: &mut Vec<u32>, local: u32) {
     counts[at] += 1;
 }
 
-/// For each value, the number of low bits its class stores it in.
 fn stored_bits(program: &Program) -> Vec<u16> {
     let mut stored = Vec::with_capacity(program.values_count());
     for at in 0..program.values_count() {
@@ -234,15 +221,9 @@ fn stored_bits(program: &Program) -> Vec<u16> {
     stored
 }
 
-/// For each value, the number of its low bits that anything reads.
-///
-/// A sum, difference or product, and the bitwise operations, compute their
-/// low bits from their operands' low bits alone. A conversion reads no more
-/// bits than it keeps. Anything else reads the whole word, and so does every
-/// transfer, because a comparison sees bits that a conversion would have
-/// removed. Every reader comes after what it reads, so one backward pass over
-/// the instructions sees all of them. The exception is a value that a loop
-/// carries to its next iteration, and that is passed by a transfer.
+/// Every transfer reads the whole word, because a comparison sees bits that a
+/// conversion would have removed. Every reader comes after what it reads,
+/// except a loop's transfer, so one backward pass sees all the others.
 fn low_bits_read(program: &Program) -> Vec<u16> {
     let mut low = vec![0u16; program.values_count()];
     let mut ops = Vec::new();
@@ -273,8 +254,6 @@ fn low_bits_read(program: &Program) -> Vec<u16> {
     low
 }
 
-/// How many low bits of each operand an instruction reads, given that
-/// `result_bits_read` bits of what it writes are read.
 fn low_bits_of_operands(
     program: &Program,
     op: &Op,
@@ -306,14 +285,12 @@ fn low_bits_of_operands(
     }
 }
 
-/// The number of an operand's low bits that an instruction reads.
 #[derive(Clone, Copy, Debug)]
 struct OperandRead {
     value: ValueId,
     bits: u16,
 }
 
-/// Whether any instruction or transfer reads each value.
 fn read_anywhere(program: &Program) -> Vec<bool> {
     let mut read = vec![false; program.values_count()];
     for function in program.functions() {
@@ -336,7 +313,6 @@ fn read_anywhere(program: &Program) -> Vec<bool> {
     read
 }
 
-/// A region and every region within it.
 fn regions_within(program: &Program, region: RegionId) -> Vec<RegionId> {
     let mut found = vec![region];
     let mut at = 0;
@@ -359,28 +335,21 @@ fn regions_within(program: &Program, region: RegionId) -> Vec<RegionId> {
 
 #[derive(Clone, Copy)]
 struct Frame {
-    /// A dense index among emitted bodies. External functions do not occupy
-    /// wasm bodies.
+    /// An index among emitted bodies, which external functions do not occupy.
     index: u32,
 }
 
 struct Plan {
     source: Vec<Source>,
     locals: u32,
-    /// Each write and each read goes through one iovec of its own.
     iovec_count: usize,
     has_byte_read: bool,
-    /// Each import is listed once, as soon as a call needs it.
     required_imports: Vec<&'static str>,
     functions: Vec<Option<Frame>>,
 }
 
 impl Plan {
-    /// Local numbering restarts in each body, with parameters first and then
-    /// the rest.
-    ///
-    /// External declarations have no frame and do not consume an emitted body
-    /// index.
+    /// Local numbering restarts in each body, with parameters first.
     fn new(program: &Program) -> Self {
         let mut plan = Self {
             source: vec![Source::Local(0); program.values_count()],
@@ -432,8 +401,6 @@ impl Plan {
                 _ => None,
             };
             let required_import = match called {
-                // A read goes through an iovec of its own, so it counts one,
-                // as a write does.
                 Some("write!" | "write_fd!") => {
                     self.iovec_count += 1;
                     Some("fd_write")
@@ -479,8 +446,6 @@ impl Plan {
     }
 }
 
-/// A terminator branches to the `loop` to continue, or to the `block`
-/// around it to break out.
 struct LoopFrame {
     params: Vec<ValueId>,
     continue_label: usize,
@@ -507,7 +472,6 @@ impl FunctionRole {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Position {
     Interior,
-    /// The last instruction in the outermost region of the entry.
     EntryEnd,
 }
 
@@ -522,7 +486,6 @@ struct Iovec {
     length: u32,
 }
 
-/// The span of a `local.set` in the body.
 #[derive(Clone, Copy, Debug)]
 struct LocalSet {
     start: usize,
@@ -530,7 +493,6 @@ struct LocalSet {
     local: u32,
 }
 
-/// `named` is how many locals the body names, counting from the first.
 #[derive(Debug)]
 struct FinishedBody {
     code: Vec<u8>,
@@ -550,49 +512,31 @@ struct Lowering<'a> {
     role: FunctionRole,
     plan: Plan,
     body: Bytes,
-    /// The iovec of each call, where its contents were known.
+    /// Absent where a call's contents were not known.
     iovecs: Vec<Option<Iovec>>,
     read_scratch: Option<ReadScratch>,
-    /// The address of the subscription, event and event count for a sleep.
-    /// It is present only where the program sleeps.
+    /// Present only where the program sleeps.
     sleep_scratch: Option<u32>,
     next_iovec: usize,
-    /// How many labels enclose the instruction being emitted.
     depth: usize,
     open_ifs: Vec<OpenIf>,
     loops: Vec<LoopFrame>,
     imports: Vec<&'static str>,
-    /// Whether an enclosing comparison has already bounded each conversion.
     is_bounded: Vec<bool>,
-    /// The `local.set` emitted by the body's last instruction, if it set a
-    /// local. A read straight after it can keep the value it set.
+    /// A read straight after this set can keep the value it set.
     last_set: Option<LocalSet>,
-    /// The sets that have a read straight after them. Each of these keeps
-    /// its value on the stack.
     kept: Vec<LocalSet>,
-    /// How many times the body reads and sets each local.
     reads: Vec<u32>,
     sets: Vec<u32>,
-    /// The position in the body at the last return. Nothing after it is
-    /// reached.
+    /// Nothing after this position is reached.
     returned: Option<usize>,
-    /// Whether anything reads each value.
     is_read: Vec<bool>,
-    /// How many low bits of each value anything reads.
     bits_read: Vec<u16>,
-    /// How many low bits each value is stored in. The bits above them are
-    /// zero. The count is the width of the value's class, unless the value
-    /// was loaded narrower.
+    /// The bits above this count are zero.
     stored_bits: Vec<u16>,
 }
 
 impl Lowering<'_> {
-    /// Falling off the end of `_start` already means success.
-    ///
-    /// So a program that only ever exits with zero needs no import, and
-    /// that import is most of an import section. Any other exit needs the
-    /// import: a status that the entry did not compute as zero, and every
-    /// exit from a place where a `return` would not end the program.
     fn needs_proc_exit(&self) -> bool {
         self.program
             .functions()
@@ -605,10 +549,7 @@ impl Lowering<'_> {
             })
     }
 
-    /// Exiting `_start` with zero is a `return`.
-    ///
-    /// A `return` has the same effect and costs one byte. Exiting from
-    /// anywhere else, or with any other status, needs a call.
+    /// Exiting `_start` with zero is a `return`, which costs one byte.
     fn region_needs_proc_exit(&self, region: RegionId, role: FunctionRole) -> bool {
         let returns_nonzero_status = role == FunctionRole::Entry
             && self
@@ -651,7 +592,6 @@ impl Lowering<'_> {
     }
 
     /// `_start` returns nothing, whatever the signature of the entry says.
-    ///
     /// WASI takes the exit status through `proc_exit`.
     fn bodies(&mut self) -> Vec<Body> {
         let mut bodies = Vec::new();
@@ -671,8 +611,7 @@ impl Lowering<'_> {
             }
             self.region(body);
             // Wasm does not infer that both branches return, or that a
-            // void host import never returns. Emit the stack-polymorphic
-            // marker when a function with results has no final transfer.
+            // void host import never returns.
             if self.role != FunctionRole::Entry
                 && !function.returns.classes().is_empty()
                 && self.program.region(body).terminator.is_none()
@@ -738,12 +677,8 @@ impl Lowering<'_> {
     }
 
     fn region(&mut self, region: RegionId) {
-        // The program outlives this, so the walk borrows the program rather
-        // than `self`. The loop stays one pass over a contiguous run.
         let program = self.program;
         let terminator = program.region(region).terminator;
-        // The last instruction here may be the last of `_start`. Running
-        // off the end after it is already an exit with zero.
         let ending = self.role == FunctionRole::Entry && self.depth == 0 && terminator.is_none();
         let last = program.ops(region).len();
         for (at, (op, results)) in program.walk(region).enumerate() {
@@ -863,8 +798,6 @@ impl Lowering<'_> {
             Op::Convert { value } => {
                 self.push(*value);
                 let kept = bits(self.program.class(results[0]));
-                // The bits above the kept width are not cleared where
-                // nothing reads above that width either.
                 if kept < self.stored_bits[value.index()]
                     && !self.is_bounded[results[0].index()]
                     && self.bits_read[results[0].index()] > kept
@@ -920,8 +853,6 @@ impl Lowering<'_> {
         self.access(width, offset, STORES);
     }
 
-    /// A word on this target is 32 bits, so anything narrower is masked back
-    /// down.
     fn narrow(&mut self, kept: u16) {
         assert!(kept <= WORD_BITS, "no {kept}-bit form on this target");
         if kept < WORD_BITS {
@@ -932,7 +863,7 @@ impl Lowering<'_> {
     }
 
     /// Fixed widths are requirements that a value fits, so arithmetic never
-    /// masks a result. Only an explicit narrowing conversion may discard bits.
+    /// masks a result.
     fn binary(&mut self, opcode: u8, left: ValueId, right: ValueId, result: ValueId) {
         self.push(left);
         self.push(right);
@@ -940,8 +871,6 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// The result is the wrapped difference if the subtraction did not borrow,
-    /// and zero if it did. It is chosen without a branch.
     fn monus(&mut self, left: ValueId, right: ValueId, result: ValueId) {
         self.push(left);
         self.push(right);
@@ -1051,7 +980,6 @@ impl Lowering<'_> {
             }
             Exit::Return => {
                 if self.role == FunctionRole::Entry {
-                    // The status the entry returns is the program's status.
                     // A WASI command has no result of its own.
                     if let Some(index) = self.import("proc_exit") {
                         for &value in values {
@@ -1072,9 +1000,7 @@ impl Lowering<'_> {
     }
 
     /// Exiting `_start` with zero is the same as returning from it. A return
-    /// at the end of a body would repeat the `end` that the body ends with
-    /// anyway. Every other exit calls the routine, which is why it is
-    /// imported.
+    /// at the end of a body would repeat the `end` that the body ends with.
     fn exit(&mut self, status: ValueId, position: Position) {
         if self.role == FunctionRole::Entry && self.constant(status) == Some(0) {
             if position != Position::EntryEnd {
@@ -1086,9 +1012,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The call writes two cells, and only one is needed. The count comes
-    /// back through memory. The call returns an errno, and there is nobody to
-    /// report it to.
     fn load_argc(&mut self, result: ValueId) {
         self.constant_i32(ARGC);
         self.constant_i32(NWRITTEN);
@@ -1096,10 +1019,9 @@ impl Lowering<'_> {
             .import("args_sizes_get")
             .expect("a count imports args_sizes_get");
         self.call(sizes);
-        self.body.byte(DROP);
+        self.body.byte(DROP); // There is nobody to report the errno to.
         self.constant_i32(ARGC);
-        // Load only as much of the count as is read, if only the program
-        // reads it. The argument vector reads all of it.
+        // The argument vector reads all of the count.
         let read = if self.program.entry_parameter(1, "argv").is_some() {
             WORD_BITS
         } else {
@@ -1119,9 +1041,8 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// The arguments go in new pages: first their addresses, then their text.
     /// `args_sizes_get` left the length of the text in the cell beside the
-    /// count. Each address takes a word.
+    /// count.
     fn load_argv(&mut self, count: ValueId, addresses: ValueId) {
         self.push(count);
         self.constant_i32(WORD);
@@ -1151,8 +1072,7 @@ impl Lowering<'_> {
         self.body.byte(DROP); // There is nobody to report the errno to.
     }
 
-    /// Emits the opcode for the width, then its alignment as a power of two,
-    /// then the constant part of its address.
+    /// WebAssembly encodes the alignment as a power of two.
     fn access(&mut self, width: Width, offset: Offset, opcodes: WidthOpcodes) {
         let bytes = match offset {
             Offset::Bytes(bytes) => bytes,
@@ -1202,15 +1122,11 @@ impl Lowering<'_> {
         }
     }
 
-    /// Each call uses an iovec of its own. The errno that the call returns
-    /// is dropped.
     fn write_stdout(&mut self, args: &[ValueId]) {
         let index = self.next_iovec;
         self.next_iovec += 1;
         let iovec = IOVECS + IOVEC_LEN * len32(index);
 
-        // If both are constants, the iovec ships as initialised data.
-        // Otherwise the call fills it in itself.
         if let (Some(base), Some(length)) = (self.constant(args[0]), self.constant(args[1])) {
             self.iovecs[index] = Some(Iovec { base, length });
         } else {
@@ -1227,8 +1143,6 @@ impl Lowering<'_> {
         self.body.byte(DROP); // There is nobody to report the errno to.
     }
 
-    /// Moves bytes to or from a descriptor through an iovec of its own.
-    ///
     /// The result is how many bytes moved, or `-errno`, as a kernel would
     /// return.
     fn stream(&mut self, name: &str, args: &[ValueId], result: ValueId) {
@@ -1259,11 +1173,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Opens a zero-terminated name beneath the directory the program runs in.
-    ///
-    /// The result is the descriptor, or `-errno`. The flags contain
-    /// `path_open`'s open flags in their low byte and its descriptor flags
-    /// above that. The rights say what may be done with what is opened.
+    /// The flags contain `path_open`'s open flags in their low byte and its
+    /// descriptor flags above that.
     fn open_at(&mut self, args: &[ValueId], result: ValueId) {
         self.constant_i32(PREOPENED);
         self.constant_i32(SYMLINK_FOLLOW);
@@ -1285,8 +1196,7 @@ impl Lowering<'_> {
         self.set_result_from_errno(result);
     }
 
-    /// The result is zero, or `-errno`. WASI returns zero for no error, so
-    /// the result is zero minus what WASI returns.
+    /// WASI returns zero for no error.
     fn close_fd(&mut self, fd: ValueId, result: ValueId) {
         self.constant_i32(0);
         self.push(fd);
@@ -1296,10 +1206,7 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// Fills bytes from the runner's cryptographically secure generator.
-    ///
-    /// The result is how many bytes were filled, which is all of them, or
-    /// `-errno`. WASI fills every byte requested or returns an errno.
+    /// WASI fills every byte requested or returns an errno.
     fn random(&mut self, args: &[ValueId], result: ValueId) {
         self.push(args[0]);
         self.push(args[1]);
@@ -1307,8 +1214,6 @@ impl Lowering<'_> {
             .import("random_get")
             .expect("a fill imports random_get");
         self.call(random_get);
-        // The errno is stored here while the code decides which result to
-        // return.
         self.set(result);
         self.push(result);
         self.constant_i32(0);
@@ -1325,16 +1230,9 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// Reads a clock, chosen by WASI's number for it, in nanoseconds.
-    ///
-    /// The time is 64 bits, returned as two words, the less significant
-    /// first. The requested precision is one nanosecond, the finest there is.
-    ///
-    /// WASI writes the time only to eight aligned bytes. So it is written to
-    /// the cells at [`NWRITTEN`] and [`ARGC`], which together are eight
-    /// aligned bytes, and neither is in use while the clock is read. It is
-    /// read back a word at a time. The cells are set to zero first, so a clock
-    /// that WASI could not read reads as zero.
+    /// WASI writes the time only to eight aligned bytes. The cells at
+    /// [`NWRITTEN`] and [`ARGC`] together are eight aligned bytes, and neither
+    /// is in use while the clock is read.
     fn clock(&mut self, id: ValueId, results: &[ValueId]) {
         self.constant_i32(NWRITTEN);
         self.constant_i32(0);
@@ -1362,12 +1260,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Sleep until the clock with WASI id `args[0]` reaches the time in
-    /// `args[1]` and `args[2]`, less significant word first.
-    ///
-    /// The result is zero, or `-errno`. It uses one subscription to that
-    /// clock, flagged as an absolute time. Of the one event it returns,
-    /// only its arrival matters.
+    /// The deadline is in `args[1]` and `args[2]`, less significant word
+    /// first. Of the one event `poll_oneoff` returns, only its arrival matters.
     fn sleep(&mut self, args: &[ValueId], result: ValueId) {
         let at = self.sleep_scratch.expect("a sleep reserves its scratch");
         // The subscription contains no user data, the clock's tag and id,
@@ -1402,10 +1296,7 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// The result of a call that reports through [`NWRITTEN`] is the
-    /// reported value if its errno is zero, and `-errno` otherwise.
     fn set_result_from_errno(&mut self, result: ValueId) {
-        // Store the errno while it decides which result this is.
         self.set(result);
         self.push(result);
         self.constant_i32(0);
@@ -1423,8 +1314,8 @@ impl Lowering<'_> {
         self.set(result);
     }
 
-    /// Return zero at EOF or on a host error, and otherwise the byte plus
-    /// one. The offset preserves all 256 byte values in one scalar result.
+    /// The result is zero at EOF or on a host error, and otherwise the byte
+    /// plus one. The offset preserves all 256 byte values in one scalar result.
     fn read_byte(&mut self, result: ValueId) {
         let read = self.read_scratch.expect("a byte read reserves its scratch");
         self.constant_i32(STDIN);
@@ -1435,9 +1326,9 @@ impl Lowering<'_> {
         self.call(fd_read);
 
         self.constant_i32(0);
-        self.body.byte(I32_EQ); // errno == 0
+        self.body.byte(I32_EQ);
         self.body.byte(IF);
-        self.body.byte(I32); // one i32 result
+        self.body.byte(I32);
         self.open();
 
         self.constant_i32(NWRITTEN);
@@ -1445,7 +1336,7 @@ impl Lowering<'_> {
         self.constant_i32(1);
         self.body.byte(I32_EQ);
         self.body.byte(IF);
-        self.body.byte(I32); // one i32 result
+        self.body.byte(I32);
         self.open();
         self.constant_i32(read.byte.cast_signed());
         self.access(Width::Byte, Offset::Bytes(0), LOADS);
@@ -1520,15 +1411,8 @@ impl Lowering<'_> {
         self.returned = Some(self.body.len());
     }
 
-    /// Each set that is read straight after it becomes a tee, or is removed
-    /// where nothing else reads the value it set.
-    ///
     /// Wasm branches name enclosing blocks rather than offsets, so removing
     /// bytes moves nothing that any instruction points at.
-    ///
-    /// The result also counts the locals the code still names, from the
-    /// first. A local that is set and never read is still named. A local
-    /// whose value is only ever kept on the stack is not.
     fn finish_body(&mut self) -> FinishedBody {
         let mut code = std::mem::take(&mut self.body).finish();
         for LocalSet { start, end, local } in self.kept.drain(..).rev() {
@@ -1583,8 +1467,8 @@ impl Lowering<'_> {
         base + span.start
     }
 
-    /// The globals begin after the data, on a word boundary where they may
-    /// contain a natural's object.
+    /// The globals begin on a word boundary where they may contain a
+    /// natural's object.
     fn globals_offset(&self) -> u32 {
         let data = len32(self.program.data().len());
         if self.program.globals().is_empty() || !self.program.has_runtime_naturals() {
@@ -1594,10 +1478,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// The value's width is the whole word or less. For a narrower value,
-    /// a set bit just above its width stops the count of trailing zeros at
-    /// that width. Its count of leading zeros is the word's count minus the
-    /// bits above its width.
+    /// The value's width is the whole word or less.
     fn bit_count(&mut self, count: barb::BitCount, value: ValueId, result: ValueId) {
         self.push(value);
         let narrower = count.bits < WORD_BITS;
@@ -1687,8 +1568,7 @@ mod tests {
     fn iovec_points_at_message() {
         let code = lower(&faun_core::programs::hello_world());
         assert_eq!(code.data[0].offset, IOVECS);
-        // The base, 16, is the first byte past the vector itself. The
-        // length is 14.
+        // The base, 16, is the first byte past the vector. The length is 14.
         assert_eq!(code.data[0].bytes, [16, 0, 0, 0, 14, 0, 0, 0]);
         assert_eq!(code.data[1].bytes, b"Hello, World!\n");
     }
@@ -1705,8 +1585,7 @@ mod tests {
         assert_eq!(code.bodies[0].code, [0x41, 0x03, 0x10, 0x00]);
     }
 
-    /// A whole program that exits with zero has no call and no import. Its
-    /// body contains nothing but the `end` that every body ends with.
+    /// The body contains nothing but the `end` that every body ends with.
     #[test]
     fn zero_exit_ends_entry_without_call() {
         let (mut program, main) = Program::new("main");
@@ -1721,9 +1600,8 @@ mod tests {
         assert_eq!(code.bodies[0].code, []);
     }
 
-    /// This is the same exit, made from a name that the entry calls. There,
-    /// returning does not end the program, so the exit has to be the
-    /// routine.
+    /// Outside the entry, returning does not end the program, so the exit has
+    /// to be the routine.
     #[test]
     fn zero_exit_outside_entry_calls_proc_exit() {
         let (mut program, main) = Program::new("main");
@@ -1742,8 +1620,6 @@ mod tests {
         assert_eq!(code.imports, ["proc_exit"]);
     }
 
-    /// Structured control flow is emitted as it was given: a `loop` inside
-    /// a `block`, where `br 0` repeats the loop and `br 1` exits.
     #[test]
     fn loop_lowers_to_loop_inside_block() {
         let program = entry(|b| {

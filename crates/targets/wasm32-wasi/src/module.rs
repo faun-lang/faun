@@ -4,7 +4,7 @@
 use super::{Code, END, FUNC_TYPE, I32, I32_CONST, I64};
 use faun_core::targets::bytes::{Bytes, len32};
 
-/// Section ids. A module must list its sections in this order.
+/// A module must list its sections in this order.
 const TYPE: u8 = 1;
 const IMPORT: u8 = 2;
 const FUNCTION: u8 = 3;
@@ -28,8 +28,8 @@ pub(crate) fn encode(code: &Code) -> Vec<u8> {
     out.bytes(&[1, 0, 0, 0]);
 
     types(&mut out, code);
-    // A section with a count of zero is still a section, though it says
-    // nothing. So the guard is on the count, not on the bytes it writes.
+    // A section with a count of zero is still a section. So the guard is on
+    // the count, not on the bytes it writes.
     if !code.imports.is_empty() {
         out.section(IMPORT, |s| {
             s.uleb(imports);
@@ -61,9 +61,8 @@ pub(crate) fn encode(code: &Code) -> Vec<u8> {
     out.finish()
 }
 
-/// The table has one signature per import, then one per function. Functions
-/// of the same shape do not share a type. Nothing yet has enough of them for
-/// deduplicating the table to be worth it.
+/// Functions of the same shape do not share a type. Nothing yet has enough
+/// of them for deduplicating the table to be worth it.
 fn types(out: &mut Bytes, code: &Code) {
     out.section(TYPE, |s| {
         s.uleb(len32(code.imports.len() + code.bodies.len()));

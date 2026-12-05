@@ -20,8 +20,6 @@ const CALL: u8 = 0x10;
 const DROP: u8 = 0x1A;
 const END: u8 = 0x0B;
 
-/// The word is the widest value this machine stores. Every class except a
-/// fixed-width one has the word's width here.
 pub(crate) const WORD_BITS: u16 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,14 +38,11 @@ impl Target for Wasm32Wasi {
         WORD_BITS
     }
 
-    /// Provides the stream routines, and the system's cryptographically
-    /// secure random generator and clocks.
     fn provides(&self) -> &'static [&'static str] {
         faun_core::targets::HOSTED
     }
 
     /// Each count is one instruction: `i32.popcnt`, `i32.ctz` or `i32.clz`.
-    /// A 64-bit word is counted one half at a time, as it is stored.
     fn counts(&self) -> barb::Counts {
         barb::Counts::ALL
     }
@@ -60,7 +55,6 @@ impl Target for Wasm32Wasi {
         module::encode(&lower::lower(program))
     }
 
-    /// Writes a module named `output.wasm` for a WASI runtime to run.
     fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
         write_image(output, ".wasm", image, false)
     }
@@ -70,9 +64,7 @@ struct Code {
     bodies: Vec<Body>,
     entry: usize,
     data: Vec<Segment>,
-    /// The WASI functions the module calls, in index order. A module that
-    /// calls none of them imports nothing. It then declares no memory for
-    /// them to read.
+    /// The WASI functions the module calls, in index order.
     imports: Vec<&'static str>,
     has_memory: bool,
 }
