@@ -1,11 +1,9 @@
 //! `AArch64` machine code in a self-signed Mach-O image for macOS.
 //!
-//! dyld starts the image and loads libSystem, from which nothing is called:
-//! the program asks the kernel itself with `svc #0x80`. Below the machine
-//! IR every target shares, the code is selected and its registers
-//! allocated as on x86-64, by the shared allocator, then lowered to
-//! `AArch64` instructions, encoded, and laid out in the image. The crate's
-//! README says what differs from x86-64, and how it measures.
+//! dyld starts the image and loads libSystem, but the program calls nothing
+//! in it. The program makes system calls itself with `svc #0x80`. The
+//! crate's README says what differs from x86-64 and how the crate is
+//! measured.
 
 mod encode;
 mod jumps;
@@ -25,7 +23,7 @@ use std::{
 
 pub(crate) const WORD_BITS: u16 = 64;
 
-/// Parameters a call passes in registers, x0 to x7.
+/// A call passes this many parameters in registers, x0 to x7.
 pub(crate) const ARG_COUNT: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,15 +43,15 @@ impl Target for Aarch64Macos {
         47
     }
 
-    /// What Linux's host provides, sockets and the poller among them: the
-    /// poller's routines are `kqueue` and `kevent` here.
+    /// The host provides what Linux provides, but the poller uses `kqueue`
+    /// and `kevent` here.
     fn provides(&self) -> &'static [&'static str] {
         faun_core::targets::LINUX
     }
 
     /// Every `AArch64` processor has scalar binary32 and binary64
     /// arithmetic, correctly rounded to nearest-even with exceptions
-    /// masked, as a process starts.
+    /// masked when a process starts.
     fn floats(&self) -> bool {
         true
     }
@@ -62,7 +60,7 @@ impl Target for Aarch64Macos {
         true
     }
 
-    /// `umulh` answers the high word of a product.
+    /// `umulh` returns the high word of a product.
     fn multiplies_wide(&self) -> bool {
         true
     }
@@ -103,9 +101,8 @@ impl Target for Aarch64Macos {
     }
 }
 
-/// A program whose entry is handed its arguments, with two words of
-/// globals its start keeps their count and where they lie in, as dyld
-/// hands them in registers.
+/// dyld passes the arguments' count and address in registers, so the start
+/// keeps them in two words of globals.
 fn arguments_slot(program: &Program) -> Option<(Program, DataId)> {
     let entry = program.entry();
     let takes_arguments = program.parameter_names(entry).next().is_some();

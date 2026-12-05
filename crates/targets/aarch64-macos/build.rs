@@ -1,7 +1,8 @@
-//! Whether the shared conformance tests can run what this target builds:
-//! on an Apple Silicon Mac they run it where they are, and elsewhere only
-//! where `FAUN_AARCH64_RUNNER` names a command that runs an image there,
-//! such as one copying it to a Mac.
+//! Decides whether the conformance tests can run what this target builds.
+//!
+//! On an Apple Silicon Mac they run it directly. Elsewhere they run it only
+//! when `FAUN_AARCH64_RUNNER` names a command that runs an image, for
+//! example by copying it to a Mac.
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(runs_images)");

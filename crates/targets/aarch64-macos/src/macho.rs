@@ -1,10 +1,8 @@
 //! A dyld-loaded Mach-O with a libSystem load command and no imported symbols.
 //!
-//! `__TEXT` holds the header, the code and the program's data, read-only;
-//! `__DATA` its globals, writable; `__LINKEDIT` the signature. Apple
-//! Silicon requires every executable page to be signed, so the last of it
-//! is a minimal ad-hoc SHA-256 code directory, not a library dependency or
-//! a developer identity.
+//! Apple Silicon requires every executable page to be signed. The
+//! signature in `__LINKEDIT` is a minimal ad-hoc SHA-256 code directory,
+//! not a library dependency or a developer identity.
 
 use faun_core::ir::{Origin, Program};
 use faun_core::targets::SymbolTable;
@@ -38,8 +36,8 @@ const IDENTIFIER: &[u8] = b"faun-aarch64-macos\0";
 const CODE_DIRECTORY_FIXED: usize = 48;
 const SUPERBLOB_HEADER: usize = 20;
 
-/// Where each part of the image lies, as offsets in the file, which for
-/// `__TEXT` and `__DATA` are their addresses less [`BASE`].
+/// The fields are file offsets. For `__TEXT` and `__DATA`, an address is
+/// [`BASE`] plus its offset.
 struct Layout {
     code: usize,
     data: usize,
@@ -47,8 +45,6 @@ struct Layout {
     globals: usize,
     globals_size: usize,
     linkedit: usize,
-    /// The symbols and their names, at the start of `__LINKEDIT`, and
-    /// where the signature starts after them.
     symbols: usize,
     names: usize,
     signature: usize,
@@ -76,8 +72,7 @@ impl Layout {
     }
 }
 
-/// Each function's symbol and name, where a symbol table is written: a
-/// profiler and a debugger name the code by them.
+/// A profiler and a debugger name the code by these symbols.
 #[derive(Default)]
 struct Symbols {
     entries: Vec<u8>,
@@ -294,7 +289,7 @@ fn dylinker(out: &mut Bytes) {
 fn libsystem(out: &mut Bytes) {
     out.le32(0xC); // LC_LOAD_DYLIB
     out.le32(56);
-    out.le32(24); // name follows the command fields
+    out.le32(24);
     out.le32(0);
     out.le32(1 << 16);
     out.le32(1 << 16);
@@ -387,7 +382,7 @@ fn signature(signed: &[u8]) -> Vec<u8> {
     be32(&mut out, CODE_DIRECTORY_FIXED);
     be32(&mut out, 0); // special slots
     be32(&mut out, slots);
-    be32(&mut out, signed.len()); // signed bytes end at __LINKEDIT
+    be32(&mut out, signed.len());
     out.extend_from_slice(&[32, 2, 0, 12]); // SHA-256, 4 KiB hash pages
     be32(&mut out, 0); // spare2
     be32(&mut out, 0); // scatter offset
