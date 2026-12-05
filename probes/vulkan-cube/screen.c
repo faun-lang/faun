@@ -20,6 +20,8 @@ typedef struct {
 typedef struct {
     SDL_FColor clear;
     size_t count;
+    bool computed;
+    Uint32 phase;
     Draw draws[MaxDraws];
 } Frame;
 
@@ -38,12 +40,23 @@ static FrameRead read_frame(Frame *frame) {
     unsigned char header[8];
     const size_t size = fread(header, 1, sizeof header, stdin);
     if (size == 0 && feof(stdin) && !ferror(stdin)) return StreamEnded;
-    if (size != sizeof header || memcmp(header, "NGF1", 4) != 0 || header[7] > MaxDraws) {
-        SDL_SetError("invalid NGF1 frame header");
+    if (size != sizeof header || header[7] > MaxDraws ||
+        (memcmp(header, "NGF1", 4) != 0 && memcmp(header, "NGI1", 4) != 0)) {
+        SDL_SetError("invalid NoGFX frame header");
         return StreamInvalid;
     }
     frame->clear = (SDL_FColor){header[4] / 255.0f, header[5] / 255.0f, header[6] / 255.0f, 1};
     frame->count = header[7];
+    frame->computed = header[2] == 'I';
+    if (frame->computed) {
+        const int phase = fgetc(stdin);
+        if (phase == EOF) {
+            SDL_SetError("missing NGI1 grid phase");
+            return StreamInvalid;
+        }
+        frame->phase = (Uint32)phase;
+        return FrameReady;
+    }
     for (size_t i = 0; i < frame->count; ++i) {
         unsigned char bytes[21];
         if (fread(bytes, 1, sizeof bytes, stdin) != sizeof bytes || bytes[0] > 1) {
@@ -62,23 +75,103 @@ static FrameRead read_frame(Frame *frame) {
     return FrameReady;
 }
 
-static SDL_GPUShader *load_shader(SDL_GPUDevice *device, const char *directory,
-                                  const char *name, SDL_GPUShaderStage stage, bool metal) {
+static void *load_file(const char *directory, const char *name, size_t *size) {
     char path[4096];
     if (SDL_snprintf(path, sizeof path, "%s/%s", directory, name) >= (int)sizeof path) {
         SDL_SetError("shader path is too long");
         return NULL;
     }
+    return SDL_LoadFile(path, size);
+}
+
+static SDL_GPUShader *load_shader(SDL_GPUDevice *device, const char *directory,
+                                  const char *name, SDL_GPUShaderStage stage,
+                                  bool metal, bool grid) {
     size_t size = 0;
-    void *bytes = SDL_LoadFile(path, &size);
+    void *bytes = load_file(directory, name, &size);
     if (!bytes) return NULL;
     SDL_GPUShader *shader = SDL_CreateGPUShader(device, &(SDL_GPUShaderCreateInfo){
         .code = bytes, .code_size = size, .entrypoint = metal ? "main0" : "main",
         .format = metal ? SDL_GPU_SHADERFORMAT_MSL : SDL_GPU_SHADERFORMAT_SPIRV, .stage = stage,
-        .num_uniform_buffers = stage == SDL_GPU_SHADERSTAGE_VERTEX ? 1 : 0,
+        .num_uniform_buffers = stage == SDL_GPU_SHADERSTAGE_VERTEX && !grid ? 1 : 0,
+        .num_storage_buffers = grid ? 1 : 0,
     });
     SDL_free(bytes);
     return shader;
+}
+
+static SDL_GPUGraphicsPipeline *graphics_pipeline(SDL_GPUDevice *device, SDL_GPUShader *vertex,
+                                                   SDL_GPUShader *fragment) {
+    const SDL_GPUColorTargetDescription output = {.format = color_format};
+    return SDL_CreateGPUGraphicsPipeline(device, &(SDL_GPUGraphicsPipelineCreateInfo){
+        .vertex_shader = vertex, .fragment_shader = fragment,
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .depth_stencil_state = {
+            .compare_op = SDL_GPU_COMPAREOP_LESS, .enable_depth_test = true, .enable_depth_write = true,
+        },
+        .target_info = {
+            .color_target_descriptions = &output, .num_color_targets = 1,
+            .has_depth_stencil_target = true, .depth_stencil_format = depth_format,
+        },
+    });
+}
+
+typedef struct {
+    SDL_GPUComputePipeline *compute;
+    SDL_GPUGraphicsPipeline *draw;
+    SDL_GPUBuffer *visible;
+    SDL_GPUBuffer *indirect;
+} Grid;
+
+static bool init_grid(Grid *grid, SDL_GPUDevice *device, SDL_GPUShader *fragment,
+                      const char *directory, bool metal) {
+    size_t size = 0;
+    void *bytes = load_file(directory, metal ? "grid.comp.msl" : "grid.comp.spv", &size);
+    if (!bytes) return false;
+    grid->compute = SDL_CreateGPUComputePipeline(device, &(SDL_GPUComputePipelineCreateInfo){
+        .code = bytes, .code_size = size, .entrypoint = metal ? "main0" : "main",
+        .format = metal ? SDL_GPU_SHADERFORMAT_MSL : SDL_GPU_SHADERFORMAT_SPIRV,
+        .num_readwrite_storage_buffers = 2, .num_uniform_buffers = 1,
+        .threadcount_x = MaxDraws, .threadcount_y = 1, .threadcount_z = 1,
+    });
+    SDL_free(bytes);
+    if (!grid->compute) return false;
+    SDL_GPUShader *vertex = load_shader(device, directory, metal ? "grid.vert.msl" : "grid.vert.spv",
+                                       SDL_GPU_SHADERSTAGE_VERTEX, metal, true);
+    if (!vertex) return false;
+    grid->draw = graphics_pipeline(device, vertex, fragment);
+    SDL_ReleaseGPUShader(device, vertex);
+    if (!grid->draw) return false;
+    grid->visible = SDL_CreateGPUBuffer(device, &(SDL_GPUBufferCreateInfo){
+        .usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+        .size = MaxDraws * sizeof(Uint32),
+    });
+    if (!grid->visible) return false;
+    grid->indirect = SDL_CreateGPUBuffer(device, &(SDL_GPUBufferCreateInfo){
+        .usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_INDIRECT,
+        .size = sizeof(SDL_GPUIndirectDrawCommand),
+    });
+    return grid->indirect != NULL;
+}
+
+static void release_grid(Grid grid, SDL_GPUDevice *device) {
+    if (grid.compute) SDL_ReleaseGPUComputePipeline(device, grid.compute);
+    if (grid.draw) SDL_ReleaseGPUGraphicsPipeline(device, grid.draw);
+    if (grid.visible) SDL_ReleaseGPUBuffer(device, grid.visible);
+    if (grid.indirect) SDL_ReleaseGPUBuffer(device, grid.indirect);
+}
+
+static void cull(SDL_GPUCommandBuffer *commands, const Grid *grid, const Frame *frame) {
+    const Uint32 job[4] = {(Uint32)frame->count, frame->phase, 0, 0};
+    SDL_PushGPUComputeUniformData(commands, 0, job, sizeof job);
+    const SDL_GPUStorageBufferReadWriteBinding buffers[2] = {
+        {.buffer = grid->visible, .cycle = true},
+        {.buffer = grid->indirect, .cycle = true},
+    };
+    SDL_GPUComputePass *pass = SDL_BeginGPUComputePass(commands, NULL, 0, buffers, 2);
+    SDL_BindGPUComputePipeline(pass, grid->compute);
+    SDL_DispatchGPUCompute(pass, 1, 1, 1);
+    SDL_EndGPUComputePass(pass);
 }
 
 static SDL_GPUTexture *target(SDL_GPUDevice *device, SDL_GPUTextureFormat format,
@@ -90,7 +183,9 @@ static SDL_GPUTexture *target(SDL_GPUDevice *device, SDL_GPUTextureFormat format
 }
 
 static void render(SDL_GPUCommandBuffer *commands, SDL_GPUGraphicsPipeline *pipeline,
-                   SDL_GPUTexture *color, SDL_GPUTexture *depth, const Frame *frame) {
+                   SDL_GPUTexture *color, SDL_GPUTexture *depth, const Frame *frame,
+                   const Grid *grid) {
+    if (frame->computed) cull(commands, grid, frame);
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &(SDL_GPUColorTargetInfo){
         .texture = color, .clear_color = frame->clear,
         .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE,
@@ -99,6 +194,13 @@ static void render(SDL_GPUCommandBuffer *commands, SDL_GPUGraphicsPipeline *pipe
         .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_DONT_CARE,
         .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE, .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
     });
+    if (frame->computed) {
+        SDL_BindGPUGraphicsPipeline(pass, grid->draw);
+        SDL_BindGPUVertexStorageBuffers(pass, 0, &grid->visible, 1);
+        SDL_DrawGPUPrimitivesIndirect(pass, grid->indirect, 0, 1);
+        SDL_EndGPURenderPass(pass);
+        return;
+    }
     SDL_BindGPUGraphicsPipeline(pass, pipeline);
     for (size_t i = 0; i < frame->count; ++i) {
         const Draw *draw = &frame->draws[i];
@@ -192,6 +294,7 @@ int main(int argc, char **argv) {
     SDL_GPUGraphicsPipeline *pipeline = NULL;
     SDL_GPUTexture *color = NULL, *depth = NULL;
     bool claimed = false;
+    Grid grid = {0};
 
     if (!windowed && !metal) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     if (!SDL_Init(SDL_INIT_VIDEO)) goto done;
@@ -202,22 +305,11 @@ int main(int argc, char **argv) {
         if (!window || !SDL_ClaimWindowForGPUDevice(device, window)) goto done;
         claimed = true;
     }
-    vertex = load_shader(device, argv[2], metal ? "cube.vert.msl" : "cube.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, metal);
-    fragment = load_shader(device, argv[2], metal ? "cube.frag.msl" : "cube.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, metal);
+    vertex = load_shader(device, argv[2], metal ? "cube.vert.msl" : "cube.vert.spv", SDL_GPU_SHADERSTAGE_VERTEX, metal, false);
+    fragment = load_shader(device, argv[2], metal ? "cube.frag.msl" : "cube.frag.spv", SDL_GPU_SHADERSTAGE_FRAGMENT, metal, false);
     if (!vertex || !fragment) goto done;
 
-    const SDL_GPUColorTargetDescription output = {.format = color_format};
-    pipeline = SDL_CreateGPUGraphicsPipeline(device, &(SDL_GPUGraphicsPipelineCreateInfo){
-        .vertex_shader = vertex, .fragment_shader = fragment,
-        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
-        .depth_stencil_state = {
-            .compare_op = SDL_GPU_COMPAREOP_LESS, .enable_depth_test = true, .enable_depth_write = true,
-        },
-        .target_info = {
-            .color_target_descriptions = &output, .num_color_targets = 1,
-            .has_depth_stencil_target = true, .depth_stencil_format = depth_format,
-        },
-    });
+    pipeline = graphics_pipeline(device, vertex, fragment);
     color = target(device, color_format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
     depth = target(device, depth_format, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
     if (!pipeline || !color || !depth) goto done;
@@ -233,9 +325,11 @@ int main(int argc, char **argv) {
             break;
         }
 
+        if (frame.computed && !grid.compute && !init_grid(&grid, device, fragment, argv[2], metal))
+            goto done;
         SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(device);
         if (!commands) goto done;
-        render(commands, pipeline, color, depth, &frame);
+        render(commands, pipeline, color, depth, &frame, &grid);
         if (windowed && !present(commands, window, color, &presented)) {
             SDL_CancelGPUCommandBuffer(commands);
             goto done;
@@ -257,6 +351,7 @@ done:
     if (result) fprintf(stderr, "NoGFX after %d frames: %s\n", frames, SDL_GetError());
     if (device) {
         SDL_WaitForGPUIdle(device);
+        release_grid(grid, device);
         if (pipeline) SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
         if (vertex) SDL_ReleaseGPUShader(device, vertex);
         if (fragment) SDL_ReleaseGPUShader(device, fragment);
