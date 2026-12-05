@@ -103,7 +103,6 @@
 //! the file layout is not part of the public API.
 
 mod affine;
-mod answer;
 mod arithmetic;
 mod backward;
 mod bounds;
@@ -111,6 +110,7 @@ mod budget;
 mod builder;
 mod calls;
 mod cleanup;
+mod const_eval;
 mod constant;
 mod copy;
 mod counting;
@@ -162,9 +162,9 @@ mod validate;
 mod walk;
 
 pub use affine::Affine;
-pub use answer::{Answer, Answering, Unanswered};
 pub use bounds::Bounds;
 pub(crate) use budget::FoldLimits;
+pub use const_eval::{ConstEvalError, ConstEvaluator, EvaluatedConstant};
 // A constant too large to build says so through `ConstructionError`.
 pub use budget::LimitExceeded;
 pub use builder::Builder;

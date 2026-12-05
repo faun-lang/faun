@@ -16,27 +16,27 @@ use super::{FnId, LimitExceeded, Program, Refusal};
 
 /// A program whose definitions can be asked what they answer.
 #[derive(Debug)]
-pub struct Answering {
+pub struct ConstEvaluator {
     program: Program,
 }
 
 /// What a definition answered: a constant of the program asked.
 #[derive(Clone, Debug)]
-pub struct Answer {
+pub struct EvaluatedConstant {
     held: Held,
 }
 
 /// Why a definition gave no answer before the program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unanswered {
+pub enum ConstEvalError {
     /// The answer turns on something outside the program: a routine of the
     /// host's, or a value only a run supplies.
-    Outside,
+    NeedsRuntime,
     /// Working it out took more than evaluation is allowed.
     Limit(LimitExceeded),
 }
 
-impl Answering {
+impl ConstEvaluator {
     /// `program` made ready to be asked.
     ///
     /// # Errors
@@ -52,11 +52,15 @@ impl Answering {
     /// What `function` answers on `arguments`.
     ///
     /// # Errors
-    /// Where the answer is not to be had here; see [`Unanswered`].
+    /// Where the answer is not to be had here; see [`ConstEvalError`].
     ///
     /// # Panics
     /// Where `function` takes other than these many naturals.
-    pub fn answer(&self, function: FnId, arguments: &[BigUint]) -> Result<Answer, Unanswered> {
+    pub fn evaluate(
+        &self,
+        function: FnId,
+        arguments: &[BigUint],
+    ) -> Result<EvaluatedConstant, ConstEvalError> {
         let parameters = self.program.params(function);
         assert_eq!(parameters.len(), arguments.len(), "an argument each");
         let types = self.program.type_info();
@@ -72,15 +76,17 @@ impl Answering {
         };
         let mut budget = Budget::new(FoldLimits::default());
         match evaluator.call(function, fields, &mut budget) {
-            Ok(held) => Ok(Answer { held }),
-            Err(CannotFold::DynamicInput | CannotFold::ExternalCall) => Err(Unanswered::Outside),
-            Err(CannotFold::Limit(limit)) => Err(Unanswered::Limit(limit)),
+            Ok(held) => Ok(EvaluatedConstant { held }),
+            Err(CannotFold::DynamicInput | CannotFold::ExternalCall) => {
+                Err(ConstEvalError::NeedsRuntime)
+            }
+            Err(CannotFold::Limit(limit)) => Err(ConstEvalError::Limit(limit)),
         }
     }
 
     /// `answer`, which this program gave, to be read.
     #[must_use]
-    pub fn read<'a>(&'a self, answer: &'a Answer) -> Constant<'a> {
+    pub fn view<'a>(&'a self, answer: &'a EvaluatedConstant) -> Constant<'a> {
         answer.held.as_constant(self.program.type_info())
     }
 }
@@ -89,14 +95,14 @@ impl Answering {
 mod tests {
     use num_bigint::BigUint;
 
-    use super::Answering;
+    use super::ConstEvaluator;
     use crate::fixture::Library;
     use crate::{ConstantView, CtorId, FnId};
 
     /// `narrow(n, limit)`, which is `Fits(n)` where `n < limit` and
     /// `TooBig` otherwise: the shape of a word's `from_nat`. With it,
     /// `TooBig` and `Fits`.
-    fn narrowing() -> (Answering, FnId, CtorId, CtorId) {
+    fn narrowing() -> (ConstEvaluator, FnId, CtorId, CtorId) {
         let Library {
             mut program,
             nat,
@@ -120,20 +126,20 @@ mod tests {
             })
         });
         program.set_entry(narrow);
-        let asking = Answering::new(program).expect("a valid program");
-        (asking, narrow, too_big, fits)
+        let evaluator = ConstEvaluator::new(program).expect("a valid program");
+        (evaluator, narrow, too_big, fits)
     }
 
     #[test]
     fn a_narrowing_past_any_machine_word_is_answered_from_its_operands() {
-        let (asking, narrow, too_big, fits) = narrowing();
+        let (evaluator, narrow, too_big, fits) = narrowing();
         // Walked as `Succ` chains, either comparison would never end.
         let limit = BigUint::from(1_u8) << 64_u32;
         let largest = &limit - 1_u8;
-        let answer = asking
-            .answer(narrow, &[largest.clone(), limit.clone()])
+        let answer = evaluator
+            .evaluate(narrow, &[largest.clone(), limit.clone()])
             .expect("an answer");
-        let answer = asking.read(&answer);
+        let answer = evaluator.view(&answer);
         assert_eq!(answer.constructor(), fits);
         let ConstantView::Constructor(view) = answer.view() else {
             panic!("a constructor");
@@ -146,9 +152,9 @@ mod tests {
         };
         assert_eq!(held.to_biguint(), largest);
 
-        let answer = asking
-            .answer(narrow, &[limit.clone(), limit])
+        let answer = evaluator
+            .evaluate(narrow, &[limit.clone(), limit])
             .expect("an answer");
-        assert_eq!(asking.read(&answer).constructor(), too_big);
+        assert_eq!(evaluator.view(&answer).constructor(), too_big);
     }
 }
