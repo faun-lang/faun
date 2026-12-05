@@ -1,12 +1,11 @@
-//! Lowering the IR to 6502 code.
+//! Lowers the IR to 6502 code.
 //!
 //! Every value that is not a constant or an address lives in a zero-page
-//! pair or a two-byte frame slot, reached as `(FP),Y`, or past the 256
-//! bytes that reaches through a pointer to the page of the frame it is
-//! in, the first of which is `FQ`: a frame holds as many as sixteen pages
-//! do.
-//! Two-operand forms read their operands into the scratch pairs and work
-//! there, which is unhurried and obviously correct.
+//! pair or a two-byte frame slot. A slot is reached as `(FP),Y`, or, past
+//! the first 256 bytes, through a pointer to its page of the frame. The
+//! first of those pointers is `FQ`, and a frame holds up to sixteen pages.
+//! Two-operand forms load their operands into the scratch pairs and compute
+//! there, which is slow but obviously correct.
 
 use super::asm::{Assembler, ByteOperand, Cc, Half, Mnemonic};
 use super::machine::Machine;
@@ -20,25 +19,19 @@ use faun_core::ir::{
     Relation, Terminator, ValueId, Width,
 };
 
-/// A word here is the width of an address.
 const WORD: i32 = 2;
 
-/// The pages a frame may take: `FP` reaches the first with `Y`, and a
-/// zero-page pointer of its own each one after.
 const FRAME_PAGES: usize = 16;
 
-/// The most two-byte slots a frame holds: as many as its pages do.
 const MOST_SLOTS: usize = 128 * FRAME_PAGES;
 
-/// What a program whose calls went too deep says, on standard error, and
-/// the status it ends with: the one after the heap's, two.
+/// The stack overflow status is one more than the heap's, which is two.
 const STACK_OVERFLOW_MESSAGE: &[u8] = b"stack overflow\n";
 const STACK_OVERFLOW_STATUS: u8 = 3;
 const STDERR: u16 = 2;
 
-/// The most calls under way at once where the hardware stack is checked:
-/// a return address for each of 128, and the entry, which the reset routine
-/// may run into rather than call.
+/// This counts a return address for each of 128 calls, plus the entry, which
+/// the reset routine may run into rather than call.
 const DEEPEST: u32 = 129;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,9 +40,6 @@ enum FrameAction {
     Exit,
 }
 
-/// Every instruction in `region`, however deep, with what it answers;
-/// every value a region in it hands on; and every value a loop in it
-/// takes, which the loop writes each time round.
 fn collect_loop_contents<'p>(
     program: &'p Program,
     region: RegionId,
@@ -78,9 +68,6 @@ fn collect_loop_contents<'p>(
     }
 }
 
-/// How a loop reaches an address: through `pair`, with `Y` the byte
-/// `index` moved `scale` places up, counting from `least` bytes into what
-/// the pair points at.
 #[derive(Clone, Copy)]
 struct Reached {
     pair: u8,
@@ -89,26 +76,18 @@ struct Reached {
     least: u8,
 }
 
-/// The zero-page pair numbered `at` of those values live in.
 fn pair_at(at: usize) -> u8 {
     HOMES + 2 * u8::try_from(at).expect("fewer pairs than a byte counts")
 }
 
-/// A pair an address is reached through while a loop runs.
 #[derive(Clone)]
 struct Base {
-    /// The loop's body.
     body: RegionId,
     pair: u8,
-    /// What is added up into the pair where the loop begins.
     fixed: Vec<Term>,
-    /// The number added last.
     least: u8,
 }
 
-/// Something a loop does not change that an address is partly made of: a
-/// value, whether it is read as two bytes, and how many places up it is
-/// moved first.
 #[derive(Clone, Copy)]
 struct Term {
     value: ValueId,
@@ -116,7 +95,6 @@ struct Term {
     up: u16,
 }
 
-/// The regions an instruction holds: a branch's two, a loop's body.
 fn nested(op: &Op) -> Vec<RegionId> {
     match *op {
         Op::If {
@@ -129,9 +107,6 @@ fn nested(op: &Op) -> Vec<RegionId> {
     }
 }
 
-/// The offsets `address` is read or written at, where every instruction
-/// reading it loads or stores there and nothing more: each byte's, so a
-/// pair's two.
 fn byte_reads(program: &Program, ops: &[(&Op, &[ValueId])], address: ValueId) -> Option<Vec<u8>> {
     let mut offsets = Vec::new();
     let mut reached = |width: Width, offset: Offset| {
@@ -164,33 +139,26 @@ fn byte_reads(program: &Program, ops: &[(&Op, &[ValueId])], address: ValueId) ->
     Some(offsets)
 }
 
-/// What a loop's instructions say of a value: the instruction making it,
-/// whether it is made in the loop, and how many read it there.
 struct Within<'f, 'p> {
     definition: &'f dyn Fn(ValueId) -> Option<&'p (&'p Op, &'p [ValueId])>,
     is_inside: &'f dyn Fn(ValueId) -> bool,
     readers: &'f dyn Fn(ValueId) -> usize,
 }
 
-/// An address a loop reaches as a pair and a byte: see `Lowering::reach`.
+/// See `Lowering::reach`.
 struct Reach {
     address: ValueId,
-    /// The byte the loop changes, and how many places up it is moved.
     index: ValueId,
     scale: u16,
-    /// What the loop does not change, added up into the pair.
     fixed: Vec<Term>,
-    /// What the address was worked out through, now never worked out.
     through: Vec<ValueId>,
-    /// The least offset a byte is read or written at, added into the pair.
     least: u8,
 }
 
-/// What a move across a region's edge still has to read: a value where it
-/// lives, or the one saved in `T1` to break a ring.
 #[derive(Clone, Copy, Debug)]
 enum Moved {
     Value(ValueId),
+    /// The value saved in `T1` to break a cycle of moves.
     Saved,
 }
 
@@ -200,7 +168,6 @@ struct Move {
     destination: ValueId,
 }
 
-/// Note `value` read from the frame slot `slot`.
 fn note_read(read: &mut Vec<SlotReads>, slot: u16, value: ValueId) {
     match read.iter_mut().find(|known| known.slot == slot) {
         Some(known) => known.values.push(value),
@@ -211,16 +178,14 @@ fn note_read(read: &mut Vec<SlotReads>, slot: u16, value: ValueId) {
     }
 }
 
-/// Where a function keeps what it holds.
 #[derive(Clone, Default)]
 struct Plan {
     frame: u16,
     homes: Vec<u8>,
 }
 
-/// Each value sharing a place beside the one whose place it is, and which
-/// values share at all. A value may live with one that lives with another:
-/// each lives where the last of them does, which is the one given a place.
+/// A value may share with one that shares with another, and each lives
+/// where the last of the chain does, which is the one given a place.
 fn rooted(shared: &[Sharing]) -> Rooted {
     let with: rustc_hash::FxHashMap<ValueId, ValueId> = shared
         .iter()
@@ -242,32 +207,28 @@ fn rooted(shared: &[Sharing]) -> Rooted {
     }
 }
 
-/// A value living in the place of `with`.
 #[derive(Clone, Copy, Debug)]
 struct Sharing {
     value: ValueId,
     with: ValueId,
 }
 
-/// Each value beside the one whose place it is, and which values share at all.
 #[derive(Debug)]
 struct Rooted {
     shared: Vec<Sharing>,
     with: rustc_hash::FxHashMap<ValueId, ValueId>,
 }
 
-/// Where something is first and last wanted, in emission order.
+/// Positions are in emission order.
 #[derive(Clone, Copy, Debug)]
 struct Span {
     first: usize,
     last: usize,
 }
 
-/// The first of `places`, or a new one while fewer than `most` are taken,
-/// that holds nothing wanted while `span` is, now holding that too.
 fn free(places: &mut Vec<Vec<Span>>, span: Span, most: usize) -> Option<usize> {
     let disjoint = |held: &Span| held.last < span.first || span.last < held.first;
-    // Something never touched is wanted nowhere, and shares with nothing.
+    // A value never touched is live nowhere and shares with nothing.
     let at = places
         .iter()
         .position(|spans| span.first <= span.last && spans.iter().all(disjoint))
@@ -281,14 +242,11 @@ fn free(places: &mut Vec<Vec<Span>>, span: Span, most: usize) -> Option<usize> {
     Some(at)
 }
 
-/// Where each value is first and last touched in emission order, and where
-/// the calls are. A value whose span holds a call is live across it.
 #[derive(Default)]
 struct Spans {
     first: Vec<usize>,
     last: Vec<usize>,
     calls: Vec<usize>,
-    /// Each loop's body, and where it begins and ends.
     loops: Vec<LoopSpan>,
 }
 
@@ -304,18 +262,16 @@ impl Spans {
         self.last[value.index()] = self.last[value.index()].max(at);
     }
 
-    /// Whether a call happens while the value still matters. A call's own
-    /// argument dies at it and its result is born there, so neither counts.
+    /// A call's own argument dies at it and its result is born there, so
+    /// neither counts.
     fn crosses_call(&self, value: ValueId) -> bool {
         let (first, last) = (self.first[value.index()], self.last[value.index()]);
         first <= last && self.calls.iter().any(|at| first < *at && *at < last)
     }
 
-    /// What a loop reads that was worked out before it stays live for all
-    /// of it, since the body runs again and reads it again. What the body
-    /// works out itself is worked out again each time round, before
-    /// anything in that round reads it, so it is live only from there to
-    /// its last reader, as anywhere else.
+    /// A value computed before a loop and read in it stays live for the whole
+    /// loop, since the body runs again. A value the body computes is computed
+    /// again before each iteration reads it, so it ends at its last reader.
     fn widen(&mut self, from: usize, to: usize) {
         for value in 0..self.first.len() {
             let (first, last) = (self.first[value], self.last[value]);
@@ -325,7 +281,6 @@ impl Spans {
         }
     }
 
-    /// The loop of `body`, from `from` to `to`, with what it reads widened.
     fn add_loop(&mut self, body: RegionId, from: usize, to: usize) {
         self.widen(from, to);
         self.loops.push(LoopSpan {
@@ -337,7 +292,6 @@ impl Spans {
         });
     }
 
-    /// Where a value is first and last touched.
     fn span(&self, value: ValueId) -> Span {
         Span {
             first: self.first[value.index()],
@@ -345,7 +299,6 @@ impl Spans {
         }
     }
 
-    /// Whether a call happens inside `span`, the start of a loop's.
     fn calls_within(&self, span: Span) -> bool {
         self.calls
             .iter()
@@ -357,20 +310,17 @@ impl Spans {
 enum Source {
     Const(u64),
     Addr(DataId),
-    /// A zero-page pair. Only a value no call outlives gets one, so a
-    /// callee taking the same pair can never be noticed.
+    /// Only a value that no call outlives gets a pair, so a callee that uses
+    /// the same pair is never noticed.
     Home(u8),
-    /// A place in the frame, this many bytes on from `FP`.
+    /// The offset in bytes from `FP`.
     Slot(u16),
 }
 
-/// The most instructions a loop's body may hold after its question for
-/// the loop to be begun at the question: see `Lowering::asked_once`.
+/// The most instructions a loop body may have after its test for the loop
+/// to be entered at the test; see `Lowering::asked_once`.
 const SHORT_BODY: usize = 10;
 
-/// The branch a loop's body asks whether to go on by: where it is among
-/// the body's instructions as they are written, what it asks, the arm that
-/// goes on and the arm that leaves, and whether going on is the first.
 #[derive(Clone, Copy)]
 struct LoopTest {
     at: usize,
@@ -380,8 +330,6 @@ struct LoopTest {
     continue_is_then: bool,
 }
 
-/// Where a branch answering by jumping goes: for nought, and for anything
-/// else.
 #[derive(Clone, Copy, Debug)]
 struct BranchTargets {
     zero: super::asm::Label,
@@ -389,7 +337,6 @@ struct BranchTargets {
 }
 
 impl BranchTargets {
-    /// The same two, the other way up.
     const fn flipped(self) -> Self {
         Self {
             zero: self.nonzero,
@@ -398,14 +345,12 @@ impl BranchTargets {
     }
 }
 
-/// The answer of a branch, as where it jumped.
 #[derive(Clone, Copy, Debug)]
 struct Jumped {
     value: ValueId,
     targets: BranchTargets,
 }
 
-/// Where a branch answers by jumping, and what the branch reading the answer asks.
 #[derive(Clone, Copy, Debug)]
 struct PlannedJumps {
     into: BranchTargets,
@@ -427,7 +372,6 @@ struct OpenLoop {
     end: super::asm::Label,
 }
 
-/// An arm of a branch on what the branch before it answered by jumping.
 #[derive(Clone, Copy, Debug)]
 struct Arm {
     start: super::asm::Label,
@@ -447,7 +391,6 @@ struct PendingComparison {
     comparison: Comparison,
 }
 
-/// When a comparison branches.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum When {
     Holds,
@@ -475,7 +418,6 @@ struct SlotReads {
     values: Vec<ValueId>,
 }
 
-/// The pointer and index reaching a byte of the frame.
 #[derive(Clone, Copy, Debug)]
 struct SlotAddress {
     base: u8,
@@ -501,20 +443,17 @@ struct RegionOrder {
     order: Vec<usize>,
 }
 
-/// Whether the reset routine sets the hardware stack pointer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum StackPointer {
     Set,
     Unset,
 }
 
-/// Where an instruction can read a value without copying it anywhere first.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operand {
     Imm(u16),
-    /// A zero-page place, and whether a second byte of it is worth reading.
-    /// What a class of eight bits or fewer can be has a high half of
-    /// nought, so nothing keeps one and nothing reads one back.
+    /// A class of eight bits or fewer has a high byte of zero, so that byte
+    /// is never stored or read back.
     Zp {
         at: u8,
         wide: bool,
@@ -522,7 +461,6 @@ enum Operand {
 }
 
 impl Operand {
-    /// Its low byte alone, as an operand with nought above it.
     const fn low(self) -> Self {
         match self {
             Self::Imm(value) => Self::Imm(value & 0xFF),
@@ -530,12 +468,12 @@ impl Operand {
         }
     }
 
-    /// A scratch pair, which holds two bytes whatever is put in it.
+    /// A scratch pair holds two bytes whatever is put in it.
     const fn pair(at: u8) -> Self {
         Self::Zp { at, wide: true }
     }
 
-    /// The byte at `index`, low first.
+    /// Byte 0 is the low byte.
     const fn byte(self, index: u8) -> ByteOperand {
         match self {
             Self::Imm(value) => {
@@ -555,15 +493,12 @@ impl Operand {
     }
 }
 
-/// Whether a byte is the number nought, known before the program runs.
-///
-/// Nothing unsigned is under nought, so a branch saying something is under
-/// this one never runs and is not written.
+/// No unsigned value is below zero, so a branch taken when a value is below
+/// this byte never runs and is not emitted.
 const fn is_zero(byte: ByteOperand) -> bool {
     matches!(byte, ByteOperand::Imm(0))
 }
 
-/// Whether `value` is read anywhere in `region`, nested regions included.
 fn region_reads(program: &Program, region: RegionId, value: ValueId) -> bool {
     program.outgoing(region).contains(&value)
         || program
@@ -572,8 +507,6 @@ fn region_reads(program: &Program, region: RegionId, value: ValueId) -> bool {
             .any(|op| op_reads(program, op, value))
 }
 
-/// Whether a region works `value` out itself, rather than reading one from
-/// somewhere it can see.
 fn is_written_in(program: &Program, region: RegionId, value: ValueId) -> bool {
     program
         .walk(region)
@@ -596,8 +529,7 @@ fn op_reads(program: &Program, op: &Op, value: ValueId) -> bool {
         }
 }
 
-/// How many `continue`s a loop body has. A nested loop's own belongs to it,
-/// so the walk stops at one.
+/// A nested loop's `continue`s belong to it, so the walk stops at one.
 fn continues(program: &Program, region: RegionId) -> usize {
     let own = usize::from(
         program
@@ -619,9 +551,8 @@ fn continues(program: &Program, region: RegionId) -> usize {
         .sum::<usize>()
 }
 
-/// The chain of regions from a loop body down to its `continue`, each with
-/// the index of the instruction descended into. The innermost index is past
-/// the last instruction, since the `continue` is that region's terminator.
+/// The innermost step's index is past the last instruction, since the
+/// `continue` is that region's terminator.
 fn path_to_continue(program: &Program, region: RegionId, path: &mut Vec<Step>) -> bool {
     let ops = program.ops(region);
     if program
@@ -658,16 +589,12 @@ fn path_to_continue(program: &Program, region: RegionId, path: &mut Vec<Step>) -
     false
 }
 
-/// A region on the way down to a `continue`, and the instruction descended into.
 #[derive(Clone, Copy, Debug)]
 struct Step {
     region: RegionId,
     descended: usize,
 }
 
-/// Whether the loop goes round along `path` only where `value` was found
-/// less than a limit `small` accepts: one of the branches the path takes
-/// is the one a comparison of the two sends it down when it holds.
 fn tested_below(
     program: &Program,
     path: &[Step],
@@ -693,14 +620,9 @@ fn tested_below(
     })
 }
 
-/// Which functions anything running from the entry may call, the entry
-/// among them, by function index.
-///
-/// Legalization writes the routines a program's numbers and lists might
-/// want beside it, and what is worked out afterwards leaves some of them
-/// with nothing calling them. Nothing but a call names a function, so one
-/// no call reaches from the entry is never run: it is given no places and
-/// written nowhere.
+/// Legalization adds routines that later passes may leave uncalled. Only a
+/// call names a function, so one that no call reaches from the entry never
+/// runs, and it is given no places and is not emitted.
 fn called(program: &Program) -> Vec<bool> {
     let mut called = vec![false; program.functions().len()];
     let mut pending = vec![program.entry()];
@@ -721,8 +643,6 @@ fn called(program: &Program) -> Vec<bool> {
     called
 }
 
-/// Whether `left - right` can borrow: not where the least the first can
-/// be is at least the most the second can.
 fn may_borrow(program: &Program, left: ValueId, right: ValueId) -> bool {
     program
         .class(left)
@@ -731,15 +651,9 @@ fn may_borrow(program: &Program, left: ValueId, right: ValueId) -> bool {
         .is_none_or(|(first, second)| second.high.is_none_or(|most| first.low < most))
 }
 
-/// Whether the low bytes of a comparison's two numbers settle it alone,
-/// and if they do, whether it holds when they are the same.
-///
-/// Numbers no more than 255 apart differ in their low bytes, so two that
-/// are both known to lie in one such stretch are the same number exactly
-/// when their low bytes are. And where the first is never more than the
-/// second, it is less wherever it is not the same. A count that goes up to
-/// 256 and stops is asked whether it is below 256 so, by whether its low
-/// byte has come round to nought, and its high byte is read by nobody.
+/// Numbers within 255 of each other are equal exactly when their low bytes
+/// are, so a count up to 256 is tested by whether its low byte has wrapped
+/// to zero, and its high byte is never read.
 fn low_settles(
     program: &Program,
     relation: Relation,
@@ -762,13 +676,9 @@ fn low_settles(
     }
 }
 
-/// How many bits of each value anything reads.
-///
-/// A value may be able to be more than anything ever looks at: a sum
-/// narrowed as soon as it is worked out is read at the width it is narrowed
-/// to, and whatever it carried above that was worked out for nobody. Asking
-/// what is read rather than what can be there is what keeps a machine from
-/// carrying the second.
+/// Tracking the bits that are read, not the bits a value can hold, keeps a
+/// machine from computing bits nobody reads, such as those above a sum that
+/// is narrowed at once.
 fn reads(program: &Program) -> Vec<u16> {
     let mut needs = vec![0u16; program.values_count()];
     for function in program.functions() {
@@ -783,8 +693,6 @@ fn reads(program: &Program) -> Vec<u16> {
     needs
 }
 
-/// Where what a region hands on lands: a branch's answers, the parameters
-/// of the loop it goes round, and that loop's answers.
 #[derive(Clone, Copy, Default)]
 struct Edges<'p> {
     yields: &'p [ValueId],
@@ -792,29 +700,15 @@ struct Edges<'p> {
     breaks: &'p [ValueId],
 }
 
-/// How many bits of each value anything reads, worked back from what reads
-/// it.
-///
-/// The low bits of a sum, a difference, a product or a bitwise answer are
-/// worked out of the same low bits of what it is made from and nothing
-/// above them, so a value read only into such is read no further than
-/// their answers are. That holds round a loop: a total carried round and
-/// read at the end as a byte is a byte every time round, and its high
-/// half, which nothing ever looks at, is never worked out. Everything
-/// else, a comparison, a quotient, an address, a call, reads all of what
-/// it is given.
-///
-/// What reads a value comes after it, so a region is walked backwards and
-/// once. Only a loop's parameters are read before they are known, by what
-/// goes round to them, so a loop's body is walked again for as long as
-/// that found one of them read further than it was taken to be.
+/// The low bits of a sum, difference, product or bitwise result depend only
+/// on the same low bits of its operands. Readers come after what they read,
+/// so a region is walked backwards once, and a loop body until it settles.
 struct Reads<'p, 'n> {
     program: &'p Program,
     needs: &'n mut [u16],
 }
 
 impl<'p> Reads<'p, '_> {
-    /// Say `value` is read as far as `needed` bits, or all of it.
     fn require(&mut self, value: ValueId, needed: u16) {
         let needed = needed.min(bits(self.program.class(value)));
         if self.needs[value.index()] < needed {
@@ -832,8 +726,7 @@ impl<'p> Reads<'p, '_> {
                 Exit::Return => None,
             };
             for (at, &value) in program.values(terminator.values).iter().enumerate() {
-                // As far as where it lands is read; a function's answer,
-                // which its callers read, all of it.
+                // A returned value is read in full, since its callers read it.
                 let needed = lands
                     .and_then(|lands| lands.get(at))
                     .map_or(u16::MAX, |landing| self.needs[landing.index()]);
@@ -845,8 +738,6 @@ impl<'p> Reads<'p, '_> {
         }
     }
 
-    /// A branch's arms and a loop's body, each read knowing where what it
-    /// hands on lands, and then what the branch or the loop itself reads.
     fn nested(&mut self, op: &'p Op, results: &'p [ValueId], edges: Edges<'p>) {
         let program = self.program;
         match *op {
@@ -870,8 +761,6 @@ impl<'p> Reads<'p, '_> {
                     params,
                     breaks: results,
                 };
-                // Again for as long as what goes round to a parameter
-                // found it read further than it was taken to be.
                 let read = |needs: &[u16]| -> u32 {
                     params.iter().map(|p| u32::from(needs[p.index()])).sum()
                 };
@@ -902,12 +791,11 @@ impl<'p> Reads<'p, '_> {
             return self.require(status, 8);
         }
         match *op {
-            // A conversion looks at the bits it keeps and no more.
+            // A conversion reads only the bits it keeps.
             Op::Convert { value } => {
                 self.require(value, read.min(bits(program.class(results[0]))));
             }
-            // A saturating difference that cannot borrow is a difference:
-            // a byte less one, written as the byte and 256 less one.
+            // A saturating difference that cannot borrow is a difference.
             Op::Binary { op, left, right }
                 if matches!(
                     op,
@@ -922,7 +810,6 @@ impl<'p> Reads<'p, '_> {
                 self.require(left, read);
                 self.require(right, read);
             }
-            // A comparison its low bytes settle reads those.
             Op::Compare {
                 relation,
                 left,
@@ -945,7 +832,6 @@ impl<'p> Reads<'p, '_> {
         }
     }
 
-    /// Everything else reads all of what it is given.
     fn require_all(&mut self, op: &Op) {
         for value in self.program.operands(op) {
             self.require(value, u16::MAX);
@@ -965,41 +851,28 @@ fn exit_status(program: &Program, op: &Op) -> Option<ValueId> {
         .flatten()
 }
 
-/// What a round may learn and never unlearn: that the heap has to start
-/// further up. It is not taken back, and an address is two bytes however
-/// high it is, so a heap further out never makes the code that names it
-/// longer. Every program here settles in two, one to lay the image out and
-/// one to confirm it. Reaching this many means a round undid what an
-/// earlier one settled.
-///
-/// How far a branch reaches settles inside the assembling, where the steps
-/// can be measured without writing any of them out.
+/// The heap start only moves up and an address is two bytes however high,
+/// so every program here settles in two rounds; reaching this many means a
+/// round undid what an earlier one settled.
 const ROUNDS: usize = 32;
 
 /// # Panics
 ///
-/// If the layout does not settle, which is this target disagreeing with
-/// itself rather than anything a program did.
+/// If the layout does not settle, which is a fault in this target.
 pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String> {
-    // Before any code is laid out, the heap starts where the image does,
-    // or wherever a machine whose image is only read keeps it.
     let start = machine.heap_start(program, usize::from(machine.data_start()));
     let mut heap = u16::try_from(start).map_err(|_| too_large(machine, start))?;
-    // Where that is fixed, what a program keeps there has to fit below the
-    // frames before there is any question of the frames themselves.
     if heap > machine.frames_top() {
         return Err(format!(
             "{} globals end at ${heap:X}, past the memory the machine has to write in",
             machine.name()
         ));
     }
-    // Nothing here knows yet whether the program calls anything, and one
-    // that calls nothing needs no stack to call with. The first round asks
-    // the assembling, and dropping the two steps that set it can only take
-    // a call away, never add one, so the question is asked once.
+    // A program that calls nothing needs no stack pointer. Dropping the two
+    // steps that set it can only remove a call, never add one, so the first
+    // round decides this once.
     let mut stack = StackPointer::Set;
-    // Where each function keeps what it holds is a question about the
-    // program alone, asked once for every round and for the frames after.
+    // The plan depends on the program alone, so every round shares it.
     let planned = plan_program(program, machine)?;
     for _ in 0..ROUNDS {
         let code = assemble(&planned, heap, stack)?;
@@ -1007,8 +880,6 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
             stack = StackPointer::Unset;
             continue;
         }
-        // The heap starts past the image, on an even address, where every
-        // object's is.
         let end = machine.heap_start(program, usize::from(code.reset) + code.bytes.len());
         let end = u16::try_from(end).map_err(|_| too_large(machine, end))?;
         if end <= heap {
@@ -1020,8 +891,6 @@ pub(crate) fn lower(program: &Program, machine: Machine) -> Result<Code, String>
     panic!("the layout did not settle in {ROUNDS} rounds")
 }
 
-/// Run the actual home/slot allocation, without emitting instructions: a
-/// frame holds what `FP` and the pointers past it reach.
 /// This does not prove recursion stack depth or image/stack separation.
 pub(crate) fn check_frames(program: &Program, machine: Machine) -> Result<(), String> {
     let mut state = Lowering::new(program, machine, Assembler::new(0));
@@ -1041,16 +910,11 @@ pub(crate) fn check_frames(program: &Program, machine: Machine) -> Result<(), St
     Ok(())
 }
 
-/// Where calls cannot go round, refuse a program whose deepest calls would
-/// not fit: more return addresses than the hardware stack holds, or more
-/// frames than lie between the heap's start, at the end of the image, and
-/// the top of the frames. Nothing checks either as it runs, and saying so
-/// here costs the program nothing.
+/// Where calls cannot recurse, nothing checks the stack at run time, and
+/// checking here costs the program nothing.
 fn check_stack_depth(planned: &Lowering, heap: u16) -> Result<(), String> {
     let (program, machine) = (planned.program, planned.machine);
     let target = machine.name();
-    // How many bytes each function's frame takes, and nothing for one the
-    // simulator answers.
     let frames: Vec<u32> = planned
         .plans
         .iter()
@@ -1061,8 +925,8 @@ fn check_stack_depth(planned: &Lowering, heap: u16) -> Result<(), String> {
     };
     let entry = program.entry();
     let name = |id: FunctionId| program.name(program.function(id).name);
-    // The reset routine calls the entry where it comes back, and runs into
-    // it where it does not.
+    // The reset routine calls an entry that returns and falls into one that
+    // does not.
     let called = if program.comes_back(entry) {
         super::calls::RETURN_ADDRESS
     } else {
@@ -1099,11 +963,9 @@ fn too_large(machine: Machine, end: usize) -> String {
     )
 }
 
-/// A program with a place for everything each function holds and nothing
-/// written yet: what every round of laying it out starts from.
 fn plan_program(program: &Program, machine: Machine) -> Result<Lowering<'_>, String> {
     // The data sits at the front of the image and the code after it, so the
-    // code's own addresses depend on how much data there is.
+    // code's addresses depend on how much data there is.
     let blob = machine.origin(program);
     let origin = u16::try_from(blob).map_err(|_| too_large(machine, blob))?;
 
@@ -1112,8 +974,8 @@ fn plan_program(program: &Program, machine: Machine) -> Result<Lowering<'_>, Str
         .map(|_| state.asm.label())
         .collect();
     if machine.has_streams() {
-        // The simulator is told where the stack its hooks take arguments on
-        // is, and reads it without any instruction here saying so.
+        // The simulator's hooks read where their argument stack is, though no
+        // instruction here does.
         state.asm.read_outside(CSP);
         state.asm.read_outside(CSP + 1);
     }
@@ -1132,7 +994,6 @@ fn plan_program(program: &Program, machine: Machine) -> Result<Lowering<'_>, Str
     Ok(state)
 }
 
-/// The program written out with its heap starting at `heap`.
 fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Code, String> {
     let mut state = planned.clone();
     let (program, machine) = (state.program, state.machine);
@@ -1162,106 +1023,55 @@ fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Code, 
 #[derive(Clone)]
 struct Lowering<'a> {
     program: &'a Program,
-    /// The machine the code is for, and so where everything outside it is.
     machine: Machine,
     asm: Assembler,
     source: Vec<Source>,
     frame: u16,
-    /// The zero-page pairs this function keeps values in.
     homes: Vec<u8>,
-    /// Every function's plan, worked out before any code is emitted.
     plans: Vec<Option<Plan>>,
-    /// How many bits of each value anything reads.
     needs: Vec<u16>,
-    /// Argument blocks the target lays down itself, one per distinct pair of
-    /// constant arguments, emitted after the code.
+    /// Each distinct pair of constant arguments gets one block, emitted after
+    /// the code.
     pool: Vec<ArgumentBlock>,
-    /// Intermediates answered directly by their sole consumer, by value index.
     fused: rustc_hash::FxHashSet<usize>,
-    /// A byte sum consumed only by a one-place downward shift. The sum's
-    /// ninth bit can remain in carry until the shift reads it.
+    /// A byte sum read only by a one-place downward shift can keep its ninth
+    /// bit in carry until the shift reads it.
     halved_sums: Vec<Option<(ValueId, ValueId)>>,
-    /// A comparison waiting for the `if` that reads its flags.
     pending: Option<PendingComparison>,
     starts: Vec<super::asm::Label>,
     loops: Vec<OpenLoop>,
     /// An absent label means the arm falls into its continuation.
-    /// Each branch being written: what it answers into, where an arm
-    /// goes once it has, and, for one answering by jumping, where to for
-    /// nought and where to for anything else: see [`Self::plan_jumps`].
     ifs: Vec<OpenIf>,
-    /// Where the branch about to be written is to answer by jumping, and
-    /// what the branch after it asks and where its arms then begin, where
-    /// it is that branch that reads the answer.
     planned_jumps: Option<PlannedJumps>,
-    /// The answer of the branch last written, as where it jumped.
     threaded: Option<Jumped>,
-    /// The value an arm's last branch answered by jumping, which the
-    /// arm's own answer is.
     jumped_result: Option<ValueId>,
-    /// Path-local upper bounds established by enclosing comparisons.
+    /// These upper bounds are path-local, set by enclosing comparisons.
     bounds: Vec<Bound>,
-    /// For each function in a call cycle, how much of the hardware stack it
-    /// checks is left on the way in.
     reserves: Vec<Option<u16>>,
-    /// Where a program whose calls can go round says its stack overflowed.
     overflow: Option<Overflow>,
-    /// Whether a function making a frame checks that it stays clear of the
-    /// heap, or of the image where nothing grows a heap.
     measured: bool,
-    /// What each conversion that changes nothing a place holds converts,
-    /// by value index: see [`Self::carried_over`].
     alias: Vec<Option<ValueId>>,
-    /// For an address worked out in a loop as something the loop does not
-    /// change and a byte it does, by the address's value index: the pair
-    /// holding the first, the byte, and how far into what the pair points
-    /// at the byte counts from. See [`Self::reach`].
     reached: Vec<Option<Reached>>,
-    /// The values a reached address was worked out through, which nothing
-    /// else reads and so nothing works out, by value index.
     unbuilt: Vec<bool>,
-    /// For a loop's body, each pair a reached address goes through, what is
-    /// added up into it where the loop begins, each read as wide or not,
-    /// and the number added last.
     bases: Vec<Base>,
-    /// The order each region is emitted in, kept once it is worked out
-    /// with every conversion known: see [`Self::order`].
+    /// A region's order is kept only once every conversion is known.
     orders: std::cell::RefCell<rustc_hash::FxHashMap<RegionId, Vec<usize>>>,
-    /// Whether the function being planned has its conversions noted, so
-    /// that the order of a region is what it will stay.
+    /// Whether conversions are noted, so that a region's order is final.
     settled: bool,
-    /// Which values nothing reads, by value index: a place handed one
-    /// across an edge is handed nothing.
+    /// A place passed an unread value across an edge is passed nothing.
     unread: Vec<bool>,
-    /// Which values one thing reads, by value index, and the region each
-    /// value written so far was worked out in: see [`Self::release_last_reads`].
     read_once: Vec<bool>,
-    /// Which functions anything running from the entry may call, by
-    /// function index: see [`called`].
     called: Vec<bool>,
-    /// The number each value is, where it is one known before the program
-    /// runs read at a class that holds it, by value index.
     numbers: Vec<Option<u64>>,
-    /// The places a comparison waiting for its branch is the last to read.
     dead_at_branch: Vec<u8>,
     defined_in: Vec<Option<RegionId>>,
-    /// Which loop parameters are counts read as a byte though their class
-    /// says more, by value index: see [`Self::narrow_counts`].
     narrowed_counts: Vec<bool>,
-    /// Whether each value was given a slot of the frame, by value index: a
-    /// value given no place at all still says the first slot.
+    /// A value given no place at all still names the first slot.
     framed: Vec<bool>,
-    /// The spans of what each zero-page pair holds, in the function being
-    /// planned: what [`Self::assign_places`] leaves for [`Self::lend`].
     home_spans: Vec<Vec<Span>>,
-    /// For a loop's body, the frame slots kept in a zero-page pair while
-    /// the loop runs, each with the pair and the values read from it
-    /// there: see [`Self::lend`].
     kept_slots: Vec<KeptSlot>,
 }
 
-/// The routine saying the stack overflowed, and what it hands the
-/// simulator's `write`: the block of its arguments, and the message.
 #[derive(Clone, Copy)]
 struct Overflow {
     routine: super::asm::Label,
@@ -1315,28 +1125,21 @@ impl<'a> Lowering<'a> {
 }
 
 impl Lowering<'_> {
-    /// The hardware stack where one is needed, the two software stacks, the
-    /// heap past the end of the image, then the entry; its result is the
-    /// program's status.
     fn reset(&mut self, heap: u16, stack: StackPointer) {
-        // Where the simulator leaves the stack pointer is not something a
-        // program may read, and there is no way to set it but through `X`.
-        // One that never calls anything never pushes, and then what it says
-        // about a stack nothing uses is nothing.
+        // A program may not rely on where the simulator leaves the stack
+        // pointer, and only `X` can set it.
         if stack == StackPointer::Set {
             self.asm.ldx_imm(0xFF);
             self.asm.txs();
         }
-        // A heap grows up toward the frames, which grow down toward it, so
-        // where the frames have reached is what the heap is measured
-        // against, whether or not anything has a frame yet.
+        // The heap is measured against where the frames have reached, so
+        // `FP` is set whether or not anything has a frame yet.
         let grows = self.program.reaches("grow");
         if grows || self.plans.iter().flatten().any(|plan| plan.frame > 0) {
             self.set_pair(FP, self.machine.frames_top());
         }
-        // Where frames are measured and nothing grows, the heap stays where
-        // it starts, at the end of the image, and is what they are measured
-        // against.
+        // Where nothing grows, the heap stays at the end of the image, and
+        // measured frames are measured against it.
         if self.measured {
             self.set_pair(HEAP, heap);
         }
@@ -1344,10 +1147,8 @@ impl Lowering<'_> {
             self.fetch_arguments(heap);
         }
 
-        // An entry that leaves through the exit hook itself never comes back
-        // here, so there is nothing to write for after it: no result to read
-        // out of `R0`, and no second way out. It is written next, so running
-        // off the end of this is entering it.
+        // An entry that leaves through the exit hook never returns here. It
+        // is written next, so running off the end of this enters it.
         if !self.program.comes_back(self.program.entry()) {
             return;
         }
@@ -1357,18 +1158,14 @@ impl Lowering<'_> {
         self.asm.jmp_abs(self.machine.exit_address());
     }
 
-    /// The count and the arguments, where the entry reads them.
     fn fetch_arguments(&mut self, heap: u16) {
-        // The hook is handed where to write the arguments themselves, in `A`
-        // and `X`, and reads where the argument stack is from the pair the
-        // image header named. Nothing has asked for memory yet, so it is
-        // told the heap. What is wanted back is the count, which it leaves
-        // in `A` and `X`.
+        // The hook writes the arguments where `A` and `X` point, here the
+        // heap since nothing has asked for memory yet, finds the argument
+        // stack through the pair the header named, and returns the count.
         if self.program.entry_parameter(0, "argc").is_some() {
             let [low, high] = heap.to_le_bytes();
-            // `X` is free until the hook's argument goes in it, and holds
-            // what the stack pointer was set from, so the pair is written
-            // through it: a neighbour of a number `X` holds is a step away.
+            // `X` is free until the hook's argument and holds what the stack
+            // pointer was set from, so a neighbouring number is a step away.
             let [stack_low, stack_high] = (CSTACK_TOP - 2).to_le_bytes();
             self.asm.ldx_imm(stack_low);
             self.asm.stx_zp(CSP);
@@ -1378,16 +1175,14 @@ impl Lowering<'_> {
             self.asm.ldx_imm(high);
             self.jsr_hook(HOOK_ARGS);
             self.asm.sta_zp(ARGC);
-            // The high half only where something reads more of the count
-            // than its low byte.
             if self.counts_wide() {
                 self.asm.stx_zp(ARGC + 1);
             }
             if self.measured {
                 self.start_heap_past_arguments(heap);
             }
-            // The simulator wrote the arguments on its C stack, and where
-            // their addresses lie at the place it was handed: that is the
+            // The simulator wrote the arguments on its C stack and left where
+            // their addresses lie at the place it was passed; that is the
             // entry's second argument.
             if self.program.entry_parameter(1, "argv").is_some() {
                 self.set_pair(T0, heap);
@@ -1401,9 +1196,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Start the heap past the table of the arguments' addresses the hook
-    /// wrote where it begins: a pair for each argument and one more, whose
-    /// count the hook left in `A` and `X`.
+    /// The hook's table of argument addresses holds a pair for each argument
+    /// and one more, and the count is in `A` and `X` on entry.
     fn start_heap_past_arguments(&mut self, heap: u16) {
         self.asm.sta_zp(T0);
         self.asm.stx_zp(T0 + 1);
@@ -1424,11 +1218,8 @@ impl Lowering<'_> {
         self.asm.sta_zp(HEAP + 1);
     }
 
-    /// Whether anything reads more of the count than its low byte.
-    ///
-    /// The simulator answers in two registers and the reset routine keeps
-    /// what it answered, which is a byte nobody wants wherever every
-    /// program that asks the count narrows it.
+    /// The simulator returns the count in two registers, and keeping the high
+    /// byte is wasted wherever every reader narrows the count.
     fn counts_wide(&self) -> bool {
         self.program
             .entry_parameter(0, "argc")
@@ -1439,7 +1230,6 @@ impl Lowering<'_> {
         self.set_place(pair, value, true);
     }
 
-    /// A known number where a place holds it, in one byte or two.
     fn set_place(&mut self, at: u8, value: u16, wide: bool) {
         let [low, high] = value.to_le_bytes();
         self.asm.copy_byte(ByteOperand::Imm(low), at);
@@ -1448,12 +1238,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// Every function. The entry goes first, so the reset routine runs into
-    /// it rather than jumping to it, where `fallen`; everything else follows
-    /// in the order it was declared. The stack overflowing is said just
-    /// before the first function after the entry that checks for it, so
-    /// that one reaches it with a short branch back; where only the entry
-    /// checks, it is said after the rest.
+    /// The entry goes first so the reset routine can fall into it, and the
+    /// overflow routine goes before the first other function that checks the
+    /// stack, so that one reaches it with a short branch back.
     fn functions(&mut self, fallen: bool) {
         let entry = self.program.entry();
         let rest = (0..self.program.functions().len())
@@ -1472,9 +1259,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Which functions check the hardware stack, somewhere to say it ran
-    /// out where any does, and whether frames are measured as they are
-    /// made.
     fn watch_the_stack(&mut self, heap: u16) {
         self.reserves = super::calls::reserves(self.program);
         if self.reserves.iter().any(Option::is_some) {
@@ -1487,19 +1271,15 @@ impl Lowering<'_> {
         self.measured = self.frames_measured(heap);
     }
 
-    /// `fallen` says the reset routine ran into this one rather than
-    /// calling it, which is the one way a body is reached from a place that
-    /// knows what it left in the accumulator.
     fn function(&mut self, id: FunctionId, fallen: bool) {
         let function = self.program.function(id);
-        // What nothing calls is never run, and is not written.
         let Some(body) = function.body().filter(|_| self.called[id.index()]) else {
             return;
         };
         let start = self.starts[id.index()];
-        // A call may come from anywhere, knowing anything, including after
-        // this is written; only running into it from the reset routine,
-        // which is then the one way in, keeps what that left.
+        // A call may come from anywhere, even code written later; only
+        // falling in from the reset routine, then the one way in, keeps what
+        // that routine left in the accumulator.
         if fallen {
             self.asm.bind(start);
         } else {
@@ -1524,8 +1304,8 @@ impl Lowering<'_> {
             }
         }
 
-        // Arguments arrive in fixed pairs, so a callee takes its own copies
-        // before anything it calls can overwrite them.
+        // Arguments arrive in fixed pairs, so a callee copies them before
+        // anything it calls can overwrite them.
         let params = self.program.values(self.program.region(body).params);
         for (index, &param) in params.to_vec().iter().enumerate() {
             let pair =
@@ -1539,7 +1319,6 @@ impl Lowering<'_> {
         self.region(body);
     }
 
-    /// `FP` down by the frame, or back up again.
     fn adjust_frame(&mut self, frame: u16, action: FrameAction) {
         let [low, high] = frame.to_le_bytes();
         self.asm.lda_zp(FP);
@@ -1560,10 +1339,8 @@ impl Lowering<'_> {
         self.asm.sta_zp(FP + 1);
     }
 
-    /// Where the frame just made reaches down into the heap, say the stack
-    /// overflowed, in a program whose calls can go round; in one whose calls
-    /// cannot, how deep the frames go is fixed and the heap took the room,
-    /// so leave with status two, as a heap with no more room does.
+    /// Where calls cannot recurse, frame depth is fixed and the heap took the
+    /// room, so this exits with status two, as a heap with no more room does.
     fn clear_of_heap(&mut self) {
         self.asm.sec();
         self.asm.lda_zp(FP);
@@ -1581,12 +1358,9 @@ impl Lowering<'_> {
         self.asm.bind(clear);
     }
 
-    /// Whether frames have to be measured against the heap as they are made.
-    /// They do where a heap grows toward them. Where none does, the image is
-    /// all that lies below them, and in a program whose calls can go round,
-    /// the hardware stack's check bounds how many frames there are at once:
-    /// they are measured only where that many of the largest could reach
-    /// the image.
+    /// Where no heap grows, a recursive program's hardware stack check bounds
+    /// how many frames exist at once, so frames are measured only where that
+    /// many of the largest could reach the image.
     fn frames_measured(&self, heap: u16) -> bool {
         if self.program.reaches("grow") {
             return true;
@@ -1606,16 +1380,13 @@ impl Lowering<'_> {
         reached > u32::from(self.machine.frames_top())
     }
 
-    /// Say the stack overflowed where fewer than `reserve` bytes of the
-    /// hardware stack are left: what this body may push before anything it
-    /// calls checks again. `S` is the next byte a push writes, so `S + 1`
-    /// are left. Six cycles where the branch reaches, and five bytes.
+    /// `S` is the next byte a push writes, so `S + 1` bytes are left.
+    ///
+    /// The check costs six cycles where the branch reaches, and five bytes.
     fn check_stack(&mut self, reserve: u16) {
         let overflow = self
             .overflow
             .expect("a function that checks has somewhere to say so");
-        // What the machine keeps of the stack for itself is not the
-        // program's to push into.
         let kept = super::calls::STACK - self.machine.usable_stack();
         let least = u32::from(reserve).saturating_sub(1) + kept;
         let least = u8::try_from(least).unwrap_or(u8::MAX);
@@ -1624,16 +1395,11 @@ impl Lowering<'_> {
         self.asm.branch(Cc::NoCarry, overflow.routine);
     }
 
-    /// Write `stack overflow` on standard error and leave with status 3.
-    /// Reached by a branch from wherever the stack ran out, and nothing
-    /// runs into it. The simulator's `write` reads where the message is
-    /// and the descriptor through `CSP`, and its length in `A` and `X`. Its
-    /// `jsr` may push past the stack's end, which only overwrites return
-    /// addresses nothing goes back to.
+    /// The `jsr` to `write` may push past the stack's end, which only
+    /// overwrites return addresses nothing goes back to.
     fn say_stack_overflow(&mut self) {
         let overflow = self.overflow.expect("a routine to write");
         self.asm.bind_reentered(overflow.routine);
-        // A machine with nowhere to say it leaves with the status alone.
         if !self.machine.has_streams() {
             self.asm.lda_imm(STACK_OVERFLOW_STATUS);
             self.asm.jmp_abs(self.machine.exit_address());
@@ -1651,13 +1417,11 @@ impl Lowering<'_> {
         self.asm.jmp_abs(self.machine.exit_address());
     }
 
-    /// What `write` is handed to say the stack overflowed, after the code.
     fn emit_overflow_message(&mut self) {
         let Some(overflow) = self.overflow else {
             return;
         };
         self.asm.bind(overflow.arguments);
-        // A machine with nowhere to say it has nothing to hand a `write`.
         if !self.machine.has_streams() {
             self.asm.bind(overflow.message);
             return;
@@ -1668,9 +1432,8 @@ impl Lowering<'_> {
         self.asm.bytes(STACK_OVERFLOW_MESSAGE);
     }
 
-    /// Point a pair at each page of the frame past the first, where a frame
-    /// that large has slots `FP` cannot reach with `Y`: `FQ` at the second,
-    /// and the pair after it at the third.
+    /// A frame over a page has slots `FP` cannot reach with `Y`, so each page
+    /// past the first gets its own pair.
     fn reach_frame(&mut self) {
         for page in 1..self.frame.div_ceil(256) {
             let page = u8::try_from(page).expect("a frame of a few pages");
@@ -1684,13 +1447,10 @@ impl Lowering<'_> {
         }
     }
 
-    /// The pair pointing at page `page` of the frame, the first being
-    /// `FP`'s own.
     const fn page(page: u8) -> u8 {
         if page == 0 { FP } else { FQ + 2 * (page - 1) }
     }
 
-    /// The pointer and index reaching the frame's byte `offset`.
     const fn slot(offset: u16) -> SlotAddress {
         let [low, high] = offset.to_le_bytes();
         SlotAddress {
@@ -1699,8 +1459,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Note which of a function's values nothing reads, and which one
-    /// thing does.
     fn count_readers(&mut self, values: &[ValueId], uses: &[u32]) {
         for &value in values {
             self.unread[value.index()] = uses[value.index()] == 0;
@@ -1708,11 +1466,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// Give every value the function holds a place. The most used get a
-    /// zero-page pair, where an instruction can reach them in three cycles
-    /// rather than the twenty a frame slot costs; the rest get slots. Use
-    /// is counted per loop depth, so an inner loop outbids straight line
-    /// code for the pairs.
+    /// The most used values get zero-page pairs, at three cycles to a frame
+    /// slot's twenty, and use is counted per loop depth so that an inner loop
+    /// outbids straight-line code for the pairs.
     fn plan(&mut self, body: RegionId) -> Result<Plan, String> {
         let mut weight = vec![0u64; self.program.values_count()];
         let mut uses = vec![0u32; self.program.values_count()];
@@ -1735,9 +1491,9 @@ impl Lowering<'_> {
         self.settled = true;
         let shared = self.share(body);
 
-        // A fused comparison answers in the flags and a shared value lives
-        // in the parameter's place, so neither needs one of its own. The
-        // weight a shared value carried belongs to the parameter it joins.
+        // A fused comparison's result is in the flags and a shared value
+        // lives in its parameter's place, so neither needs a place of its
+        // own, and a shared value's weight belongs to its parameter.
         let Rooted { shared, with } = rooted(&shared);
         for &Sharing { value, with: param } in &shared {
             weight[param.index()] += weight[value.index()];
@@ -1745,8 +1501,8 @@ impl Lowering<'_> {
         values.retain(|value| !self.fused.contains(&value.index()) && !with.contains_key(value));
         values.sort_by_key(|value| (core::cmp::Reverse(weight[value.index()]), value.index()));
 
-        // A shared value lives where its partner does, so the place has to
-        // outlast both: one a call outlives makes the pair one too.
+        // A shared value lives where its partner does, so the place must
+        // outlast both; if a call outlives either, it outlives the pair.
         let mut spans = self.spans(body);
         for &Sharing { value, with: param } in &shared {
             let (first, last) = (spans.first[value.index()], spans.last[value.index()]);
@@ -1766,20 +1522,12 @@ impl Lowering<'_> {
         Ok(plan)
     }
 
-    /// Keep what a loop reads out of the frame in a zero-page pair while it
-    /// runs, wherever a pair is free that long.
-    ///
-    /// A value a call outlives lives in the frame, where reading it costs
-    /// some twenty cycles to a pair's three, and a loop that calls nothing
-    /// may read it every time round: a list's start, a limit, a step. Such
-    /// a value is worked out before the loop and never written in it, so a
-    /// copy made on the way in is good until the way out, and nothing is
-    /// written back. A pair is free where nothing it holds is wanted while
-    /// the loop runs; a loop inside one that already keeps a slot reads the
-    /// same pair.
+    /// A frame read costs some twenty cycles to a pair's three, and a value
+    /// computed before a loop that calls nothing and never written in it can
+    /// be copied on the way in, with nothing written back.
     fn lend(&mut self, spans: &Spans, plan: &mut Plan) {
         let mut loops = spans.loops.clone();
-        // Outer loops first, so an inner one finds what is already kept.
+        // Outer loops go first, so an inner one finds what is already kept.
         loops.sort_by_key(|&LoopSpan { span, .. }| core::cmp::Reverse(span.last - span.first));
         let mut homes = std::mem::take(&mut self.home_spans);
         let mut outer: Vec<(Span, u16)> = Vec::new();
@@ -1798,7 +1546,7 @@ impl Lowering<'_> {
                             && span.last <= kept_over.last
                     })
             });
-            // Those read most first: the pairs may run out.
+            // The most read slots go first, since the pairs may run out.
             read.sort_by_key(|reads| (core::cmp::Reverse(reads.values.len()), reads.slot));
             for SlotReads { slot, mut values } in read {
                 let Some(at) = free(&mut homes, span, usize::from(HOME_COUNT)) else {
@@ -1821,12 +1569,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// Mark unbuilt each of `through`, what the addresses the loop of
-    /// `body` reaches were worked out through, that nothing reads but a
-    /// load or a store reaching its address so, or what is itself left
-    /// unbuilt. Two addresses may share a part, an element's place moved
-    /// up before each field's offset is added, and the part is worked out
-    /// for neither; one read by anything else still is.
+    /// A value stays unbuilt only if nothing reads it but a load or store
+    /// reaching through it or another unbuilt value, so a part two addresses
+    /// share is built for neither, while one read by anything else still is.
     fn mark_unbuilt(&mut self, body: RegionId, mut through: Vec<ValueId>) {
         if through.is_empty() {
             return;
@@ -1862,15 +1607,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// Give each address a loop that calls nothing reaches as a pair and a
-    /// byte a pair of its own for as long as the loop runs, before anything
-    /// else is given one: the pairs taken, with the span each is held for.
-    ///
-    /// A pair an address is reached through saves two sums a turn, which
-    /// is more than any value it might have held saves by living in one,
-    /// and it is wanted for the whole of the loop, where a value worked
-    /// out and read inside it is wanted for a few instructions. Half the
-    /// pairs at most go this way.
+    /// Base pairs are reserved before any value gets a pair, for at most half
+    /// the pairs, because a base pair saves two sums per iteration, which is
+    /// more than any value saves by living in one.
     fn reserve_bases(&mut self, spans: &Spans) -> Vec<Vec<Span>> {
         let mut homes: Vec<Vec<Span>> = Vec::new();
         for &LoopSpan { body, span } in &spans.loops {
@@ -1902,16 +1641,9 @@ impl Lowering<'_> {
         homes
     }
 
-    /// The addresses the loop `body` works out, each time round, as
-    /// something it does not change and a byte it does, and reads or
-    /// writes single bytes at and nothing else.
-    ///
-    /// A list's element is at where the list is, and where it starts, and
-    /// which element it is: two sixteen-bit sums every time round, forty
-    /// cycles, to say what `(pair),y` says in none where the pair holds
-    /// the first two and `Y` the third. So the sums of what the loop does
-    /// not change are made once, into a pair of their own, where the loop
-    /// begins, and the sums in the loop are never made.
+    /// An element's address costs two 16-bit sums per iteration, forty
+    /// cycles, where `(pair),y` costs none with the list's address and start
+    /// in the pair and the element's index in `Y`.
     #[expect(
         clippy::too_many_lines,
         reason = "one walk of a loop's instructions, with what it asks of them"
@@ -1921,15 +1653,15 @@ impl Lowering<'_> {
         let (mut ops, mut outgoing) = (Vec::new(), Vec::new());
         let mut loop_params = program.values(program.region(body).params).to_vec();
         collect_loop_contents(program, body, &mut ops, &mut outgoing, &mut loop_params);
-        // Most loops reach nothing: ask before anything is counted.
+        // Most loops load and store nothing, so check that before counting.
         if !ops
             .iter()
             .any(|(op, _)| matches!(op, Op::Load { .. } | Op::Store { .. }))
         {
             return Vec::new();
         }
-        // Which instruction makes each value, and how many read it, found
-        // once: each is asked of every value an address is made of.
+        // These are computed once because every term of every address needs
+        // them.
         let mut makers: rustc_hash::FxHashMap<ValueId, usize> = rustc_hash::FxHashMap::default();
         let mut read: rustc_hash::FxHashMap<ValueId, usize> = rustc_hash::FxHashMap::default();
         for (at, &(op, results)) in ops.iter().enumerate() {
@@ -1957,7 +1689,6 @@ impl Lowering<'_> {
             {
                 continue;
             }
-            // Every reader a byte's load or store at the address.
             let Some(offsets) =
                 byte_reads(program, &ops, address).filter(|_| !outgoing.contains(&address))
             else {
@@ -1982,8 +1713,8 @@ impl Lowering<'_> {
             }
             let least = *offsets.iter().min().expect("a reader");
             let most = *offsets.iter().max().expect("a reader");
-            // `Y` counts on from the byte for each offset past the least,
-            // and must not wrap.
+            // `Y` is the byte plus each offset past the least, and must not
+            // wrap.
             let far = self
                 .at_most(reach.index)
                 .map_or(255, |high| high.min(255) << reach.scale);
@@ -1996,14 +1727,6 @@ impl Lowering<'_> {
         found
     }
 
-    /// Take `value`, moved `up` places, apart into what the loop does not
-    /// change and the one byte it does, noting each in `reach`: whether it
-    /// is a sum of such, through sums, moves up and conversions that change
-    /// nothing a place holds, each read by nothing else.
-    ///
-    /// What the loop does not change is a number known before the program
-    /// runs, or a value from before the loop, seen through conversions in
-    /// it that change nothing a place holds.
     #[expect(
         clippy::too_many_lines,
         reason = "each thing an address may be made of, one after another"
@@ -2026,11 +1749,10 @@ impl Lowering<'_> {
             });
             return true;
         }
-        // A value from before the loop, through conversions in it.
         let mut from = value;
         let mut seen = Vec::new();
         while (loop_.is_inside)(from) {
-            // Read by the sum alone, a conversion goes unbuilt with it.
+            // A conversion that only the sum reads is not emitted either.
             if (loop_.readers)(from) == 1 {
                 seen.push(from);
             }
@@ -2048,7 +1770,6 @@ impl Lowering<'_> {
             });
             return true;
         }
-        // The one byte the loop changes.
         if !self.is_wide(value)
             && bits(self.program.class(value)) > 0
             && reach.index == reach.address
@@ -2057,9 +1778,8 @@ impl Lowering<'_> {
             reach.scale = up;
             return true;
         }
-        // Something worked out here from such. Whether it is then worked
-        // out at all is asked once every address is known: it is not,
-        // where nothing reads it but what is not worked out either.
+        // Whether this value is emitted is decided once every address is
+        // known: it is not if only values that are not emitted read it.
         reach.through.push(value);
         if let Some(from) = self.alias[value.index()] {
             return self.decompose_sum(from, up, loop_, reach);
@@ -2082,7 +1802,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The frame slot a value was given, where it was given one.
     fn framed_at(&self, value: ValueId) -> Option<u16> {
         match self.source[value.index()] {
             Source::Slot(slot)
@@ -2094,9 +1813,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The frame slots `region` reads, however deep, with each value read
-    /// from one as often as it is read, and the slots anything in it is
-    /// written to.
     fn frame_reads(&self, region: RegionId, read: &mut Vec<SlotReads>, written: &mut Vec<u16>) {
         let program = self.program;
         let mut reading = |value: ValueId| {
@@ -2104,8 +1820,8 @@ impl Lowering<'_> {
                 note_read(read, slot, value);
             }
         };
-        // A conversion living where what it converts lives writes nothing,
-        // and is read from wherever that is kept.
+        // A conversion that shares its operand's place writes nothing, and
+        // reading it reads that place.
         let lives_there = |value: ValueId| {
             self.alias[value.index()].is_some_and(|from| self.same_place(from, value))
         };
@@ -2138,9 +1854,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The most used values get a zero-page pair and the rest frame slots,
-    /// with room after them to save the pairs, for a function that has
-    /// someone to give them back to.
     fn assign_places(
         &mut self,
         values: &[ValueId],
@@ -2148,19 +1861,13 @@ impl Lowering<'_> {
         reserved: Vec<Vec<Span>>,
     ) -> Result<Plan, String> {
         let mut plan = Plan::default();
-        // Each pair and slot, with the spans of what it holds: a value no
-        // longer wanted leaves its place to one wanted only after. Some
-        // pairs are already held for a loop, and free outside it.
         let mut homes = reserved;
         plan.homes = (0..homes.len()).map(pair_at).collect();
         let mut slots: Vec<Vec<Span>> = Vec::new();
         for &value in values {
             let span = spans.span(value);
-            // A callee takes the pairs from the same place, so a value a
-            // call outlives cannot hold one; the frame is out of a callee's
-            // reach, and that is where such a value goes.
-            // The most used take a pair each, as they come; after them,
-            // one whose pair is no longer wanted may take it again.
+            // A callee uses the same pairs, so a value that lives across a
+            // call goes in the frame, which a callee cannot reach.
             let home = if spans.crosses_call(value) {
                 None
             } else if homes.len() < usize::from(HOME_COUNT) {
@@ -2196,7 +1903,6 @@ impl Lowering<'_> {
         Ok(plan)
     }
 
-    /// What each value is, and how much the function leans on it.
     fn survey(
         &mut self,
         region: RegionId,
@@ -2247,9 +1953,9 @@ impl Lowering<'_> {
         self.survey_within(region, depth, weight, uses, values);
     }
 
-    /// The nested regions after the run they sit in, so each stays one scan
-    /// rather than a walk interleaved with recursion. A loop's body counts
-    /// for more, since everything in it happens more than once.
+    /// Nested regions are surveyed after the enclosing scan, not during it.
+    ///
+    /// A loop body weighs more because everything in it runs more than once.
     fn survey_within(
         &mut self,
         region: RegionId,
@@ -2274,7 +1980,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// Spans over the whole function, in the order it is emitted.
+    /// Spans follow the order in which the function is emitted.
     fn spans(&self, body: RegionId) -> Spans {
         let count = self.program.values_count();
         let mut spans = Spans {
@@ -2330,21 +2036,11 @@ impl Lowering<'_> {
         }
     }
 
-    /// Read as a byte every loop parameter in `region`, however deep, that
-    /// is never more than one can hold, whatever its class says.
-    ///
-    /// A loop that asks whether to go round where it goes round counts to
-    /// its limit and stops: the count reaches 256 only on the way out, and
-    /// its class, which is every number it is worked out as, says nine
-    /// bits for a count that is never more than 255 where anything reads
-    /// it. A parameter starts as what the loop is handed and is after that
-    /// only what a `continue` carries, so one that starts within a byte and
-    /// is carried only under a test that it is below 256 is always within
-    /// one. Its place still holds two: its next value may be worked out
-    /// there, and that is the one that reaches 256.
+    /// A loop parameter that starts within a byte and is carried only under a
+    /// test that it is below 256 fits a byte, whatever its class says; its
+    /// place still holds two, since its next value can reach 256 there.
     fn narrow_counts(&mut self, region: RegionId, small: &mut Vec<ValueId>, uses: &[u32]) {
         let program = self.program;
-        // Each value this region found below 256, by the test saying so.
         let mut tests: Vec<(ValueId, ValueId)> = Vec::new();
         for (op, results) in program.walk(region) {
             match *op {
@@ -2358,8 +2054,8 @@ impl Lowering<'_> {
                     then_region,
                     else_region,
                 } => {
-                    // What a test found below 256 is within a byte for as
-                    // long as the branch it sends that way.
+                    // A value tested below 256 fits a byte only within the
+                    // branch taken when the test holds.
                     let found = tests
                         .iter()
                         .find_map(|&(test, left)| (test == condition).then_some(left));
@@ -2406,10 +2102,8 @@ impl Lowering<'_> {
             {
                 self.needs[param.index()] = self.needs[param.index()].min(8);
                 self.narrowed_counts[param.index()] = true;
-                // The count's next value was wanted as far as the count
-                // was before this found it a byte. Read by the test and by
-                // going round and nothing else, and the test settled by
-                // its low byte, it is a byte as well.
+                // A next value that only the test and the `continue` read,
+                // where the low byte settles the test, fits a byte as well.
                 let settled = |limit| low_settles(program, Relation::Less, next, limit).is_some();
                 if uses[next.index()] == 2 && tested_below(program, &path, next, settled) {
                     self.needs[next.index()] = self.needs[next.index()].min(8);
@@ -2418,10 +2112,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Note that `result` is the number `value` is, where that is one
-    /// known before the program runs and `result` reads it at a class that
-    /// holds it: a count handed to its loop at the class it goes round at
-    /// starts at the number it was, whatever the class says it may reach.
+    /// A constant count passed to its loop starts at that constant, whatever
+    /// range its class allows.
     fn number_read(&mut self, value: ValueId, result: ValueId) {
         let facts = self.program.class(result).facts();
         if let (Source::Const(known), Some(facts)) = (self.source[value.index()], facts)
@@ -2432,14 +2124,10 @@ impl Lowering<'_> {
         }
     }
 
-    /// Whether a value is never more than `most`, by its class or by being
-    /// a number known before the program runs.
     fn is_within(&self, value: ValueId, most: u64) -> bool {
         self.at_most(value).is_some_and(|high| high <= most)
     }
 
-    /// The most a value can be, where its class or its being a number
-    /// known before the program runs says.
     fn at_most(&self, value: ValueId) -> Option<u64> {
         if let Source::Const(known) = self.source[value.index()] {
             return Some(known);
@@ -2453,9 +2141,8 @@ impl Lowering<'_> {
             .and_then(|facts| facts.high)
     }
 
-    /// The value a conversion reads, where the conversion changes nothing a
-    /// place holds: it takes nothing off that is there and wants nothing
-    /// that is not, so its answer may live where what it converts lives.
+    /// A conversion that drops nothing stored and needs nothing missing may
+    /// share its operand's place.
     fn carried_over(&self, op: &Op, result: ValueId) -> Option<ValueId> {
         if let Op::Binary {
             op: Binary::Add,
@@ -2473,21 +2160,18 @@ impl Lowering<'_> {
             return None;
         }
         let whole = if kept >= self.stored(value) {
-            // Nothing taken off: only a place of one byte read as two has
-            // a byte still to be made nought.
+            // Nothing is truncated, and only a one-byte place read as two
+            // bytes would still need its high byte cleared.
             !self.is_wide(result) || self.is_wide(value)
         } else {
-            // Taken off at a byte's edge, which is not reading the bytes
-            // above it.
+            // Truncating at a byte boundary only skips the bytes above it.
             kept.is_multiple_of(8)
         };
         whole.then_some(value)
     }
 
-    /// The number a sum is the low byte of, where the other is a number
-    /// of whole bytes known before the program runs and the sum is read
-    /// as one byte: 256 added before one is taken off, which is how a
-    /// byte less one that wraps is written, leaves the byte as it was.
+    /// Adding a constant multiple of 256 leaves the low byte unchanged; a
+    /// wrapping byte decrement is written as adding 256 before subtracting 1.
     fn added_whole_bytes(&self, left: ValueId, right: ValueId, result: ValueId) -> Option<ValueId> {
         let whole_bytes = |value: ValueId| matches!(self.source[value.index()], Source::Const(known) if known % 256 == 0);
         let kept = if whole_bytes(right) {
@@ -2500,8 +2184,6 @@ impl Lowering<'_> {
         (!self.is_wide(result) && bits(self.program.class(kept)) > 0).then_some(kept)
     }
 
-    /// What a value is a conversion of, through every conversion that
-    /// changes nothing a place holds: the value whose place it may share.
     fn origin(&self, value: ValueId) -> ValueId {
         let mut value = value;
         while let Some(from) = self.alias[value.index()] {
@@ -2510,8 +2192,6 @@ impl Lowering<'_> {
         value
     }
 
-    /// Note every conversion in `region`, however deep, that changes
-    /// nothing a place holds.
     fn alias_region(&mut self, region: RegionId) {
         let program = self.program;
         for (op, results) in program.walk(region) {
@@ -2540,22 +2220,11 @@ impl Lowering<'_> {
         }
     }
 
-    /// The value a branch answers with at `slot` whichever arm is taken,
-    /// where there is one: worked out before the branch, and held as wide
-    /// as the answer is.
-    ///
-    /// A record with one field changed down one arm and none down the
-    /// other answers with every other field as it was, and those answers
-    /// are the fields: nothing is moved for them, and they want no places
-    /// of their own. Each arm's answer may be the value under other names,
-    /// a conversion of it or what a branch inside the arm answered, so it
-    /// is the nearest value both are that is looked for. An arm that
-    /// leaves another way answers with nothing, and says nothing against
-    /// it.
+    /// A record with one field changed down one arm and none down the other
+    /// yields its other fields unchanged, so they need no moves or places.
     fn common_result(&self, slot: usize, result: ValueId, arms: [RegionId; 2]) -> Option<ValueId> {
         let program = self.program;
         let kept = bits(program.class(result));
-        // Whether `value` is `named`, under whatever names.
         let is_alias_of = |value: ValueId, named: ValueId| {
             let mut value = Some(value);
             while let Some(at) = value {
@@ -2589,8 +2258,6 @@ impl Lowering<'_> {
         None
     }
 
-    /// Whether `op`, or anything inside it, reads `param` or a conversion
-    /// of it that may be living in its place.
     fn reads_place(&self, op: &Op, param: ValueId) -> bool {
         let program = self.program;
         program.operands(op).any(|read| self.origin(read) == param)
@@ -2620,11 +2287,7 @@ impl Lowering<'_> {
                 .any(|op| self.reads_place(op, param))
     }
 
-    /// The instructions a `continue` carries the results of, which are read
-    /// nowhere else in the region and so can be computed last: each a sum
-    /// or the like, with whatever conversions stand between it and the
-    /// `continue`, changing nothing a place holds, each read by the next
-    /// alone.
+    /// A value that only the `continue` reads can be computed last.
     fn deferred(&self, region: RegionId) -> Vec<Vec<usize>> {
         let program = self.program;
         let Some(terminator) = program.region(region).terminator else {
@@ -2636,8 +2299,6 @@ impl Lowering<'_> {
         let carried = program.values(terminator.values);
         let ops = program.ops(region);
         let results: Vec<&[ValueId]> = program.walk(region).map(|(_, results)| results).collect();
-        // The one instruction of the region reading `value`, where one does
-        // and nothing inside another does.
         let reader = |value: ValueId| -> Option<usize> {
             let mut readers = (0..ops.len()).filter(|&at| op_reads(program, &ops[at], value));
             let only = readers.next()?;
@@ -2651,7 +2312,6 @@ impl Lowering<'_> {
                 };
                 let mut unit = vec![index];
                 let mut value = *value;
-                // Each conversion on the way to the `continue` goes with it.
                 while !carried.contains(&value) {
                     let next = reader(value)?;
                     let [converted] = results[next] else {
@@ -2669,13 +2329,12 @@ impl Lowering<'_> {
             .collect()
     }
 
-    /// The order a region's instructions are emitted in. Among the deferred
-    /// definitions, one that would overwrite a loop parameter goes after
-    /// every other that still has to read it, which is what lets the
-    /// parameter and its next value share a place.
+    /// A deferred definition that overwrites a loop parameter goes after every
+    /// other that still reads it, so the parameter and its next value can
+    /// share a place.
     fn order(&self, region: RegionId, params: &[ValueId]) -> Vec<usize> {
-        // Asked for by everything that walks a region as it is emitted,
-        // and the same each time once conversions are known.
+        // This is cached because every walk in emission order needs it, and
+        // it does not change once conversions are known.
         if let Some(known) = self.orders.borrow().get(&region) {
             return known.clone();
         }
@@ -2693,7 +2352,6 @@ impl Lowering<'_> {
         let results: Vec<&[ValueId]> = program.walk(region).map(|(_, results)| results).collect();
         let carried = program.outgoing(region);
 
-        // Which parameter the instructions of `unit` would overwrite.
         let overwrites = |unit: &[usize]| -> Option<ValueId> {
             let [value] = results[*unit.last()?] else {
                 return None;
@@ -2722,10 +2380,6 @@ impl Lowering<'_> {
         self.sunk(region, params, order)
     }
 
-    /// The arithmetic working `value` out in `region`, and the conversions
-    /// that change nothing a place holds between it and `value`, each read
-    /// by the next alone: where each is among the region's instructions,
-    /// the arithmetic first.
     fn find_computation(&self, region: RegionId, value: ValueId) -> Option<Vec<usize>> {
         let program = self.program;
         let ops = program.ops(region);
@@ -2749,16 +2403,9 @@ impl Lowering<'_> {
         matches!(ops[index], Op::Binary { .. }).then_some(unit)
     }
 
-    /// Where the arithmetic working `value` out in `region` may be moved to
-    /// so that it comes after whatever still reads `param`, whose place it
-    /// is to take: the instruction it then goes before, its first reader,
-    /// and the unit moved. Nothing where it is already late enough, or
-    /// where nothing between still reads the parameter.
-    ///
-    /// It is moved up to the test that reads it too, whatever is between,
-    /// where it reads none of the loop's other parameters: stepping a byte
-    /// where it lives leaves the flags saying whether it came to nought,
-    /// and what is worked out between would lose them.
+    /// Arithmetic that reads no other loop parameter also moves up to a test
+    /// that reads it: stepping a byte in place leaves the flags showing
+    /// whether the result is zero, and code between would lose them.
     fn sink(
         &self,
         region: RegionId,
@@ -2773,8 +2420,7 @@ impl Lowering<'_> {
         let last = *unit.last().expect("a unit has its arithmetic");
         let mut before = (last + 1..=descended.min(ops.len() - 1))
             .find(|&at| op_reads(program, &ops[at], value))?;
-        // A comparison answering in the flags for the branch after it
-        // stays beside that branch.
+        // A comparison whose flags feed the next branch stays beside it.
         if before > 0
             && matches!(ops[before - 1], Op::Compare { .. })
             && matches!(ops[before], Op::If { condition, .. }
@@ -2797,13 +2443,10 @@ impl Lowering<'_> {
         })
     }
 
-    /// Each unit [`Self::sunk`] moves in `region`, the instruction it goes
-    /// before, and the parameter its value becomes, in the order they are
-    /// to be worked out where several go before one instruction.
     fn sinking(&self, region: RegionId, params: &[ValueId]) -> Vec<Sunk> {
         let program = self.program;
-        // Only a loop's own body: what is inside a branch of it is on the
-        // way to the `continue` or it is not, and is deferred there.
+        // Only the loop's own body moves. Code inside a branch of it is
+        // either on the path to the `continue` or not, and is deferred there.
         let mut path = Vec::new();
         if params.is_empty()
             || program.values(program.region(region).params) != params
@@ -2837,8 +2480,6 @@ impl Lowering<'_> {
         moved
     }
 
-    /// One that overwrites a parameter goes after any other moved to the
-    /// same place that still reads it.
     fn overwriters_after(&self, ops: &[Op], moved: &mut Vec<Sunk>) {
         for _ in 0..moved.len() {
             let clash = (0..moved.len()).find_map(|a| {
@@ -2858,10 +2499,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Put the unit working out `tested`'s next value last of those moved
-    /// before the test that reads it, where no other there is to overwrite
-    /// what it reads: a byte stepped where it lives leaves the flags
-    /// saying whether it came to nought, which is then the test.
+    /// A byte stepped in place leaves the flags showing whether it reached
+    /// zero, and those flags then serve as the test.
     fn tested_last(&self, ops: &[Op], moved: &mut Vec<Sunk>, tested: Option<ValueId>) {
         let Some(at) = moved.iter().position(|sunk| Some(sunk.param) == tested) else {
             return;
@@ -2882,16 +2521,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// `order`, with a parameter's next value worked out as late as it may
-    /// be where the loop goes round from inside a branch of this region.
-    ///
-    /// The next value is then read by the test that decides whether to go
-    /// round, so nothing defers it, and worked out where it was written it
-    /// comes before whatever still reads the parameter, which keeps it out
-    /// of the parameter's place. Just before its first reader it comes
-    /// after them. Arithmetic reads only values, so it may be worked out
-    /// anywhere before what reads it; a comparison answering in the flags
-    /// for the branch after it stays beside that branch.
+    /// A next value computed late follows every reader of the parameter and
+    /// so can share its place; a comparison that sets the flags for the
+    /// branch after it stays beside that branch.
     fn sunk(&self, region: RegionId, params: &[ValueId], order: Vec<usize>) -> Vec<usize> {
         let moved = self.sinking(region, params);
         if moved.is_empty() {
@@ -2913,12 +2545,8 @@ impl Lowering<'_> {
         sunk
     }
 
-    /// Loop parameters whose `continue` value can simply overwrite them, so
-    /// the back edge copies nothing. A pair is safe when the loop has one
-    /// `continue`, the value is computed by arithmetic -- which reads both
-    /// low bytes before writing the low result, and so tolerates sharing a
-    /// place with its own operands -- and nothing reads the parameter
-    /// between that computation and the `continue`.
+    /// Arithmetic reads both low bytes before it writes the low result, so
+    /// it may share a place with its own operands.
     fn share(&self, region: RegionId) -> Vec<Sharing> {
         let program = self.program;
         let mut out: Vec<Sharing> = Vec::new();
@@ -2933,8 +2561,6 @@ impl Lowering<'_> {
                     } => {
                         loops.push(then_region);
                         loops.push(else_region);
-                        // An answer that is one value whichever arm is
-                        // taken lives where that value does.
                         for &result in results {
                             if let Some(value) = self.alias[result.index()] {
                                 self.share_convert(value, result, &mut out);
@@ -2963,13 +2589,9 @@ impl Lowering<'_> {
         out
     }
 
-    /// An arm's answer worked out where the branch's answer lives, so that
-    /// leaving the arm moves nothing.
-    ///
-    /// The two are never both wanted: what a branch answers is not read
-    /// until the branch is over, and what an arm works out is not read once
-    /// it has left. Both arms may do it, being alternatives rather than a
-    /// sequence.
+    /// A branch's result is read only after the branch and an arm's value is
+    /// not read after the arm exits, so they can share a place; both arms
+    /// may share, being alternatives rather than a sequence.
     fn share_if(&self, results: &[ValueId], arms: [RegionId; 2], out: &mut Vec<Sharing>) {
         let program = self.program;
         for arm in arms {
@@ -2989,9 +2611,9 @@ impl Lowering<'_> {
                 {
                     continue;
                 }
-                // Only what the arm works out itself, and only where
-                // leaving is all the arm does with it. Anything else has a
-                // reader this knows nothing about.
+                // Share only a value the arm computes and does nothing with
+                // but exit; any other value has a reader this check does not
+                // know about.
                 if !is_written_in(program, arm, value)
                     || carried
                         .iter()
@@ -3013,22 +2635,16 @@ impl Lowering<'_> {
         }
     }
 
-    /// A conversion that changes nothing a place holds lives where what it
-    /// converts lives.
-    ///
-    /// Reading a value at a width it already fits is not something a machine
-    /// does; it is something a program says. Where the two are in one place
-    /// nothing is said at all. A value is written once, where it is worked
-    /// out, so its place holds it for as long as the conversion is wanted:
-    /// only a loop's parameter is written again, and its next value takes
-    /// its place early only once nothing reads a conversion of it either.
+    /// A value is written once, so its place keeps it as long as a conversion
+    /// of it is needed; only a loop parameter is written again, and its next
+    /// value replaces it early only once nothing reads a conversion of it.
     fn share_convert(&self, value: ValueId, result: ValueId, out: &mut Vec<Sharing>) {
         if self.alias[result.index()] != Some(value)
             || out.iter().any(|sharing| sharing.value == result)
         {
             return;
         }
-        // A number known before the program runs has no place to share.
+        // A value known before the program runs has no place to share.
         if matches!(
             self.source[self.origin(value).index()],
             Source::Const(_) | Source::Addr(_)
@@ -3055,9 +2671,8 @@ impl Lowering<'_> {
             region: innermost, ..
         } = *path.last().expect("a path to the continue");
         let carried = program.outgoing(innermost).to_vec();
-        // The order each region on the path is emitted in, worked out the
-        // first time a parameter asks: it is the same for every one of
-        // them, and a loop may carry many.
+        // Each region's order is computed once and kept, because it is the
+        // same for every parameter and a loop may carry many.
         let mut orders: Vec<RegionOrder> = Vec::new();
 
         for (slot, &value) in carried.iter().enumerate() {
@@ -3074,8 +2689,8 @@ impl Lowering<'_> {
             {
                 continue;
             }
-            // A parameter carried on into another's place is still wanted
-            // where the loop goes round, as it was.
+            // A parameter carried into another's place is still needed,
+            // unchanged, when the loop repeats.
             if carried
                 .iter()
                 .enumerate()
@@ -3089,13 +2704,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Whether computing `value` may write straight into `param`'s place,
-    /// and if so every value that then lives there: it is arithmetic, with
-    /// whatever conversions that change nothing a place holds stand
-    /// between it and the `continue`; it runs on the way to the `continue`;
-    /// and nothing between it and the `continue` still reads the parameter
-    /// or a conversion living in its place. `orders` keeps the order each
-    /// region asked of is emitted in.
     fn overwrites_safely(
         &self,
         path: &[Step],
@@ -3105,7 +2713,6 @@ impl Lowering<'_> {
         orders: &mut Vec<RegionOrder>,
     ) -> Option<Vec<ValueId>> {
         let program = self.program;
-        // Where the value is computed, and how far down the path.
         let level = path.iter().position(|step| {
             program
                 .walk(step.region)
@@ -3113,18 +2720,16 @@ impl Lowering<'_> {
         })?;
         let Step { region, descended } = path[level];
         let ops = program.ops(region);
-        // Back through the conversions to the arithmetic.
         let unit = self.find_computation(region, value)?;
         let index = unit[0];
-        // Computed past the instruction the path descends into, so it never
-        // runs on the way to this `continue`.
+        // A value computed past the instruction the path descends into never
+        // runs on the path to this `continue`.
         if level + 1 < path.len() && index > descended {
             return None;
         }
 
         // Nothing between the computation and the `continue` may read the
-        // parameter: the rest of this region in the order it is emitted, and
-        // every deeper level in full.
+        // parameter.
         let known = orders.iter().position(|known| known.region == region);
         let known = known.unwrap_or_else(|| {
             orders.push(RegionOrder {
@@ -3149,8 +2754,6 @@ impl Lowering<'_> {
         (!after && !deeper).then(|| unit.iter().map(|&at| results[at][0]).collect())
     }
 
-    /// Mark adjacent producer/consumer pairs that can share machine state
-    /// instead of materializing their intermediate.
     #[expect(
         clippy::too_many_lines,
         reason = "producer and consumer patterns share one ordered region scan"
@@ -3165,7 +2768,7 @@ impl Lowering<'_> {
                 continue;
             }
             // Constants and addresses emit nothing, so one between the pair
-            // cannot disturb accumulator or flags.
+            // cannot disturb the accumulator or the flags.
             let next = ops[index + 1..]
                 .iter()
                 .enumerate()
@@ -3221,15 +2824,12 @@ impl Lowering<'_> {
         }
     }
 
-    /// Read `value` into a zero-page pair, both bytes of it.
-    ///
-    /// A scratch pair is read at whatever width the instruction reading it
-    /// works at, which is not something the value being read knows, so a
-    /// value narrower than a pair is widened on the way in. Nothing else
-    /// widens one: a place that holds a narrow value keeps one byte.
+    /// An instruction reads a scratch pair at its own width, so a narrow
+    /// value is widened here; nothing else widens one, and a place for a
+    /// narrow value keeps one byte.
     fn read(&mut self, pair: u8, value: ValueId) {
-        // A value of no bits is nought, and nothing keeps a place for it:
-        // what its place holds by the time it is read is anything.
+        // A value of no bits is zero, and nothing keeps a place for it, so
+        // its place may contain anything by the time it is read.
         if bits(self.program.class(value)) == 0 {
             self.set_pair(pair, 0);
             return;
@@ -3271,21 +2871,12 @@ impl Lowering<'_> {
         }
     }
 
-    /// Whether a value wants both bytes of a place.
-    ///
-    /// What a class of eight bits or fewer can be fits one, and the tier
-    /// above worked out what every value can be, so this is a question
-    /// already answered rather than one a target decides.
     fn is_wide(&self, value: ValueId) -> bool {
         self.needed(value) > 8
     }
 
-    /// How many bits of a value are actually there.
-    ///
-    /// A place holds whole bytes, so a value nothing reads above its eighth
-    /// bit still has eight of them, and whatever the value was above those
-    /// eight is in the one byte kept. Asking what is read rather than what
-    /// is there is how a mask gets left out that was doing something.
+    /// A place stores whole bytes, so a narrow value keeps all eight bits of
+    /// its byte; counting only the bits read would drop a mask that matters.
     fn stored(&self, value: ValueId) -> u16 {
         let class_bits = bits(self.program.class(value));
         if self.is_wide(value) {
@@ -3295,8 +2886,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// How many bits of a value anything reads, which is never more than it
-    /// can be and is sometimes fewer.
     fn needed(&self, value: ValueId) -> u16 {
         let class_bits = bits(self.program.class(value));
         self.needs
@@ -3305,7 +2894,6 @@ impl Lowering<'_> {
             .map_or(class_bits, |needs| needs.min(class_bits))
     }
 
-    /// The greatest this value can be along the path being emitted.
     fn upper_bound(&self, value: ValueId) -> Option<u64> {
         let declared = self
             .program
@@ -3320,14 +2908,12 @@ impl Lowering<'_> {
             })
     }
 
-    /// Whether taking this many low bits loses nothing on the current path.
     fn fits_on_path(&self, value: ValueId, bits: u16) -> bool {
         self.upper_bound(value).is_some_and(|high| {
             bits >= 64 || (bits == 0 && high == 0) || (bits > 0 && high < (1u64 << bits))
         })
     }
 
-    /// Emit a region under one bound established by the branch entering it.
     fn region_below(&mut self, region: RegionId, bound: Option<Bound>) {
         let depth = self.bounds.len();
         self.bounds.extend(bound);
@@ -3335,8 +2921,6 @@ impl Lowering<'_> {
         self.bounds.truncate(depth);
     }
 
-    /// `value` where an instruction can read it, copied into `scratch` only
-    /// when it lives in the frame.
     fn operand(&mut self, value: ValueId, scratch: u8) -> Operand {
         if bits(self.program.class(value)) == 0 {
             return Operand::Imm(0);
@@ -3346,8 +2930,8 @@ impl Lowering<'_> {
                 Operand::Imm(u16::try_from(word).expect("a word this target can hold"))
             }
             Source::Addr(id) => Operand::Imm(self.address(id)),
-            // A count read as a byte has nought above it in its pair, made
-            // so where its loop begins, so both bytes there are its own.
+            // A count read as a byte has zero in its pair's high byte, set
+            // where its loop begins, so both bytes of the pair are its own.
             Source::Home(home) => Operand::Zp {
                 at: home,
                 wide: self.is_wide(value) || self.narrowed_counts[value.index()],
@@ -3359,8 +2943,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Where a result is computed: its own pair, or the scratch it will be
-    /// written out of.
     fn dest(&self, value: ValueId) -> u8 {
         match self.source[value.index()] {
             Source::Home(home) => home,
@@ -3368,10 +2950,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Where a datum sits. The two regions differ only in where they
-    /// begin: one after the other where the image is loaded into memory a
-    /// program writes, and the globals in memory of their own where the
-    /// image is only read.
+    /// Data and globals sit one after the other in a writable image; where
+    /// the image is read-only, the globals have memory of their own.
     fn address(&self, data: DataId) -> u16 {
         let span = self.program.datum(data);
         let base = match span.origin {
@@ -3382,17 +2962,14 @@ impl Lowering<'_> {
         u16::try_from(base + start).expect("in range")
     }
 
-    /// A pair holding `value`'s result reaches wherever the value lives.
-    ///
-    /// Only as much of it as the value can be: a place holding a value of
-    /// eight bits or fewer keeps one byte, and whatever the pair had above
-    /// it was nought and is not worth writing down.
+    /// A place for a value of eight bits or fewer keeps one byte, because the
+    /// pair's high byte is zero and not worth writing.
     fn commit(&mut self, value: ValueId, pair: u8) {
         self.put(value, Operand::pair(pair));
     }
 
-    /// Write `from` wherever `value` lives, a byte at a time, so that a
-    /// literal or a one-byte place needs no pair to pass through.
+    /// Writing a byte at a time means a literal or a one-byte place needs no
+    /// pair to pass through.
     fn put(&mut self, value: ValueId, from: Operand) {
         let wide = self.is_wide(value);
         match self.source[value.index()] {
@@ -3401,9 +2978,9 @@ impl Lowering<'_> {
                 if !there {
                     self.asm.copy_byte(from.byte(0), home);
                 }
-                // A one-byte value already in a two-byte place wrote only
-                // the low byte of it: the high one is whatever the place
-                // held before, until nought is written there.
+                // A one-byte value already in a two-byte place has only its
+                // low byte written; the high byte keeps its old contents
+                // until zero is written there.
                 if wide && !(there && matches!(from, Operand::Zp { wide: true, .. })) {
                     self.asm.copy_byte(from.byte(1), home + 1);
                 }
@@ -3423,9 +3000,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// Move bytes through sim65's `write(fd, buffer, count)` or
-    /// `read(fd, buffer, count)` hook: the first two through `CSP`, the count
-    /// in A and X, and what it answers left in A and X.
+    /// sim65's `write(fd, buffer, count)` and `read(fd, buffer, count)` hooks
+    /// take the first two through `CSP` and the count in A and X, and return
+    /// the result in A and X.
     fn move_bytes(&mut self, fd: Operand, buffer: ValueId, count: ValueId, hook: u16) {
         let at = self.operand(buffer, T1);
         let count = self.operand(count, T0);
@@ -3446,19 +3023,16 @@ impl Lowering<'_> {
         self.jsr_hook(hook);
     }
 
-    /// Move bytes to or from what a descriptor names, and answer how many
-    /// moved, or the hook's `-1`, which is a word that far short of the
-    /// top: an error, the only one it says.
+    /// The hook returns how many bytes moved, or `-1`, its only error.
     fn stream(&mut self, args: &[ValueId], hook: u16, result: ValueId) {
         let fd = self.operand(args[0], PTR);
         self.move_bytes(fd, args[1], args[2], hook);
         self.store_hook_result(result);
     }
 
-    /// Open a name, ended by a nought byte, as cc65's `open` does: the
-    /// name, the flags and who may read and write what it makes, on the C
-    /// stack, and how many bytes of them in Y, since the last is optional.
-    /// The descriptor, or `-1`.
+    /// Follows cc65's `open`: the zero-terminated name, the flags and the
+    /// mode are pushed on the C stack with their byte count in Y, because
+    /// the mode is optional; the result is the descriptor, or `-1`.
     fn open_at(&mut self, args: &[ValueId], result: ValueId) {
         let name = self.operand(args[0], T1);
         let flags = self.operand(args[2], T0);
@@ -3469,7 +3043,7 @@ impl Lowering<'_> {
         self.store_hook_result(result);
     }
 
-    /// Give up a descriptor, handed in A and X: nought, or `-1`.
+    /// The hook takes the descriptor in A and X and returns zero, or `-1`.
     fn close_fd(&mut self, args: &[ValueId], result: ValueId) {
         let fd = self.operand(args[0], T0);
         match fd.byte(1) {
@@ -3481,16 +3055,14 @@ impl Lowering<'_> {
         self.store_hook_result(result);
     }
 
-    /// What a hook left in A and X, as `result`.
     fn store_hook_result(&mut self, result: ValueId) {
         self.asm.sta_zp(T0);
         self.asm.stx_zp(T0 + 1);
         self.commit(result, T0);
     }
 
-    /// Read one byte through sim65's `read(0, buffer, 1)` hook. Its result
-    /// count is at most one, so a low-byte comparison distinguishes success,
-    /// EOF, and the hook's `-1` error result.
+    /// The count from sim65's `read(0, buffer, 1)` hook is at most one, so a
+    /// low-byte comparison distinguishes success, EOF and the `-1` error.
     fn read_byte(&mut self, result: ValueId) {
         let block = self.intern([u16::from(T0), 0]);
         self.asm.lda_imm_half(block, Half::Low);
@@ -3520,8 +3092,6 @@ impl Lowering<'_> {
         self.commit(result, T0);
     }
 
-    /// Words a hook pops, written into the block below the C stack top,
-    /// the first where the C stack pointer is left.
     fn build_arguments(&mut self, words: &[Operand]) {
         let bytes = u16::try_from(2 * words.len()).expect("a few words");
         self.set_pair(CSP, CSTACK_TOP - bytes);
@@ -3538,7 +3108,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The label of a block holding `words`, added to the pool if it is new.
     fn intern(&mut self, words: [u16; 2]) -> super::asm::Label {
         if let Some(block) = self.pool.iter().find(|block| block.words == words) {
             return block.label;
@@ -3548,7 +3117,6 @@ impl Lowering<'_> {
         label
     }
 
-    /// The pool, after the code it belongs to.
     fn emit_pool(&mut self) {
         for ArgumentBlock { label, words } in std::mem::take(&mut self.pool) {
             self.asm.bind(label);
@@ -3559,8 +3127,8 @@ impl Lowering<'_> {
     }
 
     fn region(&mut self, region: RegionId) {
-        // The program outlives this, so the walk borrows it rather than
-        // `self`, and the loop stays one pass over a contiguous run.
+        // The walk borrows the program, which outlives this, rather than
+        // `self`, so the loop stays one pass over a contiguous run.
         let program = self.program;
         let steps: Vec<(&Op, &[ValueId])> = program.walk(region).collect();
         let params = self
@@ -3575,8 +3143,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Write the instructions of `region` that `order` names, in that
-    /// order.
     fn run(&mut self, region: RegionId, steps: &[(&Op, &[ValueId])], order: &[usize]) {
         for (at, &index) in order.iter().enumerate() {
             let (op, results) = steps[index];
@@ -3588,16 +3154,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// Have a branch answer by jumping where what it answers is only asked
-    /// whether it is nought, by the branch written next or by the arm it
-    /// ends answering so itself. The value it answers, in the second case.
-    ///
-    /// `a | b` is a branch on `a` answering one, or else whatever a branch
-    /// on `b` answers, and the `if` reading that is a third branch: a one
-    /// or a nought worked out, kept and tested, nineteen cycles where the
-    /// two comparisons and their branches are eight. An arm that answers a
-    /// number known before the program runs jumps to where the reader
-    /// would have gone for it, and the reader's arms begin there.
+    /// For `a | b` read by an `if`, computing, storing and testing a one or
+    /// a zero costs nineteen cycles, where the two comparisons and their
+    /// branches cost eight.
     fn plan_jumps<'o>(
         &mut self,
         region: RegionId,
@@ -3613,8 +3172,7 @@ impl Lowering<'_> {
         }
         let is_zero_constant =
             |value: ValueId| matches!(self.source[value.index()], Source::Const(0));
-        // What is written next: a number known before the program runs is
-        // nothing written.
+        // A value known before the program runs emits nothing.
         let mut after =
             after.filter(|(op, _)| !matches!(op, Op::Constant { .. } | Op::AddressOf(_)));
         match after.next() {
@@ -3623,8 +3181,7 @@ impl Lowering<'_> {
                 self.plan_read_by(result, targets, targets);
                 None
             }
-            // Asked whether it is nought, which is the same question the
-            // other way up.
+            // Testing for zero asks the same question the other way up.
             Some((
                 &Op::Compare {
                     relation: Relation::Equal,
@@ -3648,9 +3205,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// [`Self::plan_jumps`] for a branch its arm ends by answering with, where
-    /// the arm's own branch answers by jumping: this one goes where that
-    /// does. The value it answers, where it does.
     fn plan_jumps_through(&mut self, region: RegionId, result: ValueId) -> Option<ValueId> {
         let program = self.program;
         let yields = program.region(region).terminator.is_some_and(|exit| {
@@ -3672,8 +3226,6 @@ impl Lowering<'_> {
         })
     }
 
-    /// Have the branch about to be written answer by jumping to `into`, and
-    /// the branch after it, asking `value`, begin its arms at `arms`.
     const fn plan_read_by(&mut self, value: ValueId, into: BranchTargets, arms: BranchTargets) {
         self.planned_jumps = Some(PlannedJumps {
             into,
@@ -3684,7 +3236,6 @@ impl Lowering<'_> {
         });
     }
 
-    /// Two new labels, for nought and for anything else.
     fn branch_targets(&mut self) -> BranchTargets {
         BranchTargets {
             zero: self.asm.label(),
@@ -3692,21 +3243,12 @@ impl Lowering<'_> {
         }
     }
 
-    /// Tell the assembler which places the instruction just written was
-    /// the last to read, so that a store to one it took from a register
-    /// instead is taken back: see [`Assembler::mark_dead`].
-    ///
-    /// A value one instruction reads, worked out in the region that
-    /// instruction is in, is read by nothing once that instruction is
-    /// written: nothing goes round to it again without its being worked
-    /// out again first. A value that is another under a new name, in the
-    /// other's place, is so read where the other is read by its renaming
-    /// alone, all the way back. And the place is given up only where the
-    /// instruction's answer was not worked out there.
+    /// A value read by one instruction in the region that computes it is
+    /// dead after that instruction, since no loop reaches the instruction
+    /// again without computing the value again first.
     fn release_last_reads(&mut self, region: RegionId, op: &Op, results: &[ValueId]) {
         let program = self.program;
-        // An address reached another way has read nothing yet; and with
-        // no store unread there is nothing to take back.
+        // An address reached another way has read nothing yet.
         let unbuilt = results
             .first()
             .is_some_and(|result| self.unbuilt[result.index()]);
@@ -3735,8 +3277,7 @@ impl Lowering<'_> {
                 }
             }
             // A comparison waiting for its branch reads when the branch is
-            // written, and its places are given up then: see
-            // [`Self::decide`].
+            // written, so its places are released then; see [`Self::decide`].
             if self.pending.is_some() {
                 self.dead_at_branch = dead;
             } else {
@@ -3751,21 +3292,13 @@ impl Lowering<'_> {
         }
     }
 
-    /// Store each source into its destination as one simultaneous
-    /// assignment, however many there are.
+    /// Performs all the moves as one simultaneous assignment.
     ///
-    /// A move is made once nothing still to be moved reads the place it
-    /// writes, so most need no scratch: each destination is written once,
-    /// and what is left when none is free is moves going round in a ring,
-    /// each writing what the next reads. One of a ring's sources is then
-    /// held aside in `T1`, which frees the move writing its place, and the
-    /// ring unwinds from there to the move that takes `T1`, before another
-    /// ring can want it.
+    /// A cycle of moves is broken by saving one source in `T1`.
     fn transfer(&mut self, sources: &[ValueId], destinations: &[ValueId]) {
-        // A value that already lives where it is going does not move, which
-        // is what makes a coalesced loop parameter free -- unless it is one
-        // byte and where it is going is two: it was written as one, and the
-        // byte above it still has to be made nought.
+        // A value already at its destination does not move, so a coalesced
+        // loop parameter costs nothing. A one-byte value with a two-byte
+        // destination still moves, because the byte above it must be zeroed.
         let mut pending: Vec<Move> = sources
             .iter()
             .zip(destinations)
@@ -3806,7 +3339,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Whether two values are held in the very same place.
     fn same_place(&self, left: ValueId, right: ValueId) -> bool {
         match (self.source[left.index()], self.source[right.index()]) {
             (Source::Home(a), Source::Home(b)) => a == b,
@@ -3815,9 +3347,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Branch to `target` when a comparison comes out as `expected`, and fall
-    /// through when it does not: by its low bytes alone where those settle
-    /// it, see [`low_settles`].
     fn decide(&mut self, comparison: Comparison, expected: When, target: super::asm::Label) {
         let Comparison {
             relation,
@@ -3826,13 +3355,13 @@ impl Lowering<'_> {
         } = comparison;
         let expected = expected == When::Holds;
         let settled = low_settles(self.program, relation, left, right);
-        // The operands may load, and the flags have to outlive that, so
-        // both are in hand before the comparison itself.
+        // The flags must survive the operand loads, so both operands are
+        // loaded before the comparison.
         let left = self.operand(left, T0);
         let right = self.operand(right, T1);
-        // Where one comparison of a byte and one branch settle it, what
-        // it reads is read by the time the branch is written, and a store
-        // of what it took from a register instead is taken back there.
+        // When one byte comparison and one branch decide the result, the
+        // operands are read by the time the branch is written. A store of a
+        // value taken from a register can then be removed there.
         let once = settled.is_some() || left.byte(1) == right.byte(1);
         for home in std::mem::take(&mut self.dead_at_branch) {
             if once {
@@ -3849,7 +3378,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Branch when a condition is true.
     fn branch_if_true(
         &mut self,
         condition: ValueId,
@@ -3866,7 +3394,6 @@ impl Lowering<'_> {
         self.asm.branch(Cc::NotEqual, target);
     }
 
-    /// Branch when a condition is false.
     fn branch_if_false(
         &mut self,
         condition: ValueId,
@@ -3883,7 +3410,6 @@ impl Lowering<'_> {
         self.asm.branch(Cc::Equal, target);
     }
 
-    /// The upper bound established in the true arm of a comparison.
     fn comparison_bound(&self, comparison: Option<Comparison>) -> Option<Bound> {
         let Comparison {
             relation: Relation::Less,
@@ -3902,14 +3428,12 @@ impl Lowering<'_> {
         })
     }
 
-    /// The comparison waiting for the branch on `condition`, where one is.
     fn take_comparison(&mut self, condition: ValueId) -> Option<Comparison> {
         self.pending
             .take_if(|pending| pending.condition == condition)
             .map(|pending| pending.comparison)
     }
 
-    /// Whether this arm reaches its enclosing `if`'s continuation.
     fn yields(&self, region: RegionId) -> bool {
         self.program
             .region(region)
@@ -3936,8 +3460,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// A branch's two arms, answering into `results` or, given `into`, by
-    /// jumping there: see [`Self::plan_jumps`].
     fn arms(
         &mut self,
         condition: ValueId,
@@ -3947,7 +3469,7 @@ impl Lowering<'_> {
     ) {
         let comparison = self.take_comparison(condition);
         let bound = self.comparison_bound(comparison);
-        // An arm answering by jumping never runs into what follows.
+        // An arm that exits by jumping never falls through.
         let falls = |yields: bool| yields && into.is_none();
         let (then_yields, else_yields) = (
             falls(self.yields(then_region)),
@@ -3956,8 +3478,8 @@ impl Lowering<'_> {
         if let Some(Jumped { targets, .. }) =
             self.threaded.take_if(|jumped| jumped.value == condition)
         {
-            // A comparison that was waiting for this branch is never
-            // written, and reads nothing.
+            // A comparison waiting for this branch is never written, so it
+            // reads nothing.
             self.dead_at_branch.clear();
             self.emit_threaded_arms(targets, [then_region, else_region], results, into);
             return;
@@ -3968,10 +3490,9 @@ impl Lowering<'_> {
             end: None,
             into,
         };
-        // Put an arm that cannot reach the continuation before the one that
-        // can. The yielding arm then runs straight into the instructions
-        // after the `if`, without a transfer through storage or a jump over
-        // the terminal arm.
+        // An arm that cannot reach the continuation goes first, so the arm
+        // that can falls straight into the code after the `if`, without a
+        // transfer through storage or a jump over the terminal arm.
         if then_yields && !else_yields {
             let continuing = self.asm.label();
             self.branch_if_true(condition, comparison, continuing);
@@ -3983,9 +3504,9 @@ impl Lowering<'_> {
         let otherwise = self.asm.label();
         let end = self.asm.label();
         self.branch_if_false(condition, comparison, otherwise);
-        // Only a then arm with an else arm after it that also reaches the
-        // continuation has something to jump over. The else arm, written
-        // last, runs straight into it.
+        // Only a then arm followed by an else arm that also reaches the
+        // continuation needs a jump over the else arm. The else arm, written
+        // last, falls straight into the continuation.
         let over = then_yields && else_yields;
         let then_open = OpenIf {
             end: over.then_some(end),
@@ -3997,19 +3518,15 @@ impl Lowering<'_> {
         self.asm.bind(end);
     }
 
-    /// One arm of a branch being written as `open` says, under `bound`.
     fn arm(&mut self, region: RegionId, open: OpenIf, bound: Option<Bound>) {
         self.ifs.push(open);
         self.region_below(region, bound);
         self.ifs.pop();
     }
 
-    /// The arms of a branch on what the branch before it answered by
-    /// jumping: each begins where that one jumped for it, and nothing is
-    /// asked. The arm the last jump written goes to comes first, so that
-    /// jump is to the next instruction and is not written; but an arm
-    /// reaching what follows comes after one that does not, and runs into
-    /// it.
+    /// The target of the last written jump goes first, so that jump is omitted.
+    ///
+    /// An arm that reaches what follows still goes after one that does not.
     fn emit_threaded_arms(
         &mut self,
         targets: BranchTargets,
@@ -4049,14 +3566,10 @@ impl Lowering<'_> {
         self.asm.bind(end);
     }
 
-    /// Where a loop's body asks whether to go on, where what it asks first
-    /// settles that: one arm leaves the loop and the other goes on with
-    /// the body. See [`Self::loop_entered_at_test`].
+    /// See [`Self::loop_entered_at_test`].
     fn find_loop_test(&self, body: RegionId, order: &[usize]) -> Option<LoopTest> {
         let program = self.program;
         let exit = program.region(body).terminator.map(|exit| exit.exit);
-        // The first branch the body comes to, and nothing if it answers
-        // anything: what follows it would read that.
         let ops = program.ops(body);
         let at = order
             .iter()
@@ -4070,6 +3583,7 @@ impl Lowering<'_> {
         else {
             return None;
         };
+        // A branch with results is refused, because what follows reads them.
         if !results.is_empty() {
             return None;
         }
@@ -4081,8 +3595,8 @@ impl Lowering<'_> {
         } else {
             (else_region, then_region)
         };
-        // Something has to go round after the question for there to be a
-        // jump back to save, and the arm leaving must leave.
+        // Something must run after the test for a jump back to be saved,
+        // and the exit arm must exit the loop.
         let body_follows = at + 1 < order.len() || !program.ops(continue_arm).is_empty();
         let short = self.short_body(body, &order[at + 1..], continue_arm);
         (body_follows && short && !reaches_continue(exit_arm)).then_some(LoopTest {
@@ -4094,13 +3608,8 @@ impl Lowering<'_> {
         })
     }
 
-    /// Whether what goes round after a loop's question, the arm `on` and
-    /// the instructions of `body` that `after` names, is a few
-    /// instructions, none holding instructions of its own.
-    ///
-    /// A branch reaches 127 bytes back. Past that it is a branch over a
-    /// jump, which is what going round cost before, and the jump in is
-    /// then paid for nothing.
+    /// A branch reaches only 127 bytes back, and past that the loop pays for
+    /// a branch over a jump as well as the jump in.
     fn short_body(&self, body: RegionId, after: &[usize], continue_arm: RegionId) -> bool {
         let program = self.program;
         let following: Vec<&Op> = after
@@ -4114,8 +3623,6 @@ impl Lowering<'_> {
                 .all(|op| !matches!(op, Op::If { .. } | Op::Loop { .. } | Op::Call { .. }))
     }
 
-    /// Whether the first arm of the branch a loop's body asks by is the
-    /// one that goes on, where one arm goes on and the other leaves.
     fn continues_first(
         &self,
         exit: Option<Exit>,
@@ -4125,13 +3632,10 @@ impl Lowering<'_> {
         let program = self.program;
         let reaches_continue = |arm: RegionId| path_to_continue(program, arm, &mut Vec::new());
         match exit {
-            // The body goes round at its end: the arm that comes back to
-            // it goes on, and the other leaves.
+            // The body continues at its end, so the arm that yields continues.
             Some(Exit::Continue) if self.yields(then_region) != self.yields(else_region) => {
                 Some(self.yields(then_region))
             }
-            // The branch ends the body: one arm goes round and the other
-            // does not.
             None if ends_body && reaches_continue(then_region) != reaches_continue(else_region) => {
                 Some(reaches_continue(then_region))
             }
@@ -4139,24 +3643,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// A loop begun by a jump to its question, which is written after its
-    /// body rather than before:
-    ///
-    /// ```text
-    ///         jmp question
-    /// body:   ...
-    /// question: ...
-    ///         branch to body where it goes on
-    ///         ... leaving
-    /// ```
-    ///
-    /// Written as it reads, question first, each turn branches past the
-    /// way out and jumps back at the end: five cycles. Written so, the
-    /// question's own branch is the one that goes back, three, and the
-    /// jump is paid once, on the way in. It is the same instructions run
-    /// in the same order, so nothing needs showing but that every way to
-    /// the question is written before it: the way in, and each going
-    /// round from the body, the arm that leaves holding none.
+    /// The test goes after the body, so each iteration costs one taken
+    /// branch, three cycles, instead of a branch past the exit and a jump
+    /// back, five.
     fn loop_entered_at_test(
         &mut self,
         body: RegionId,
@@ -4169,8 +3658,6 @@ impl Lowering<'_> {
         let top = self.asm.label();
         self.asm.jmp(question);
         self.asm.bind_reentered(top);
-        // The arm that goes on, then whatever of the body follows the
-        // branch, going round by running into the question.
         self.ifs.push(OpenIf {
             results: Vec::new(),
             end: None,
@@ -4208,8 +3695,8 @@ impl Lowering<'_> {
         let kept = self.keep_slots(body);
         self.base_pairs(body);
         self.transfer(initial, params);
-        // A count read as a byte starts with nought above it in its pair:
-        // its next value is worked out there in both.
+        // A narrowed count has its next value computed in both bytes of its
+        // pair, so the high byte starts at zero.
         for &param in params {
             if let (true, Source::Home(home)) = (
                 self.narrowed_counts[param.index()],
@@ -4242,8 +3729,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The zero-page pair an address is reached through: the pair it
-    /// lives in, where it lives in one, and otherwise `PTR`, read into.
     fn pointer(&mut self, address: ValueId) -> u8 {
         if let Source::Home(home) = self.source[address.index()]
             && self.is_wide(address)
@@ -4254,9 +3739,6 @@ impl Lowering<'_> {
         PTR
     }
 
-    /// Read what the loop `body` reads out of the frame every time round
-    /// into the pair kept for each, once, and say it lives there: each
-    /// slot kept, with its pair and the values read from it.
     fn keep_slots(&mut self, body: RegionId) -> Vec<KeptSlot> {
         let kept: Vec<KeptSlot> = self
             .kept_slots
@@ -4282,8 +3764,6 @@ impl Lowering<'_> {
         kept
     }
 
-    /// Add up, where the loop `body` begins, what each address it reaches
-    /// through a pair is of that the loop does not change.
     fn base_pairs(&mut self, body: RegionId) {
         let bases: Vec<Base> = self
             .bases
@@ -4311,9 +3791,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// Where a term of an address can be read, both bytes, moved up as it
-    /// says: a number as it then is, a value as it lives, and one moved up
-    /// in `T0`.
     fn term(&mut self, term: Term) -> Operand {
         let from = match self.operand(term.value, T0) {
             Operand::Zp { at, .. } => Operand::Zp {
@@ -4334,7 +3811,6 @@ impl Lowering<'_> {
         Operand::pair(T0)
     }
 
-    /// A pair with something added to it, both bytes.
     fn add_into(&mut self, pair: u8, from: Operand) {
         self.asm.clc();
         self.asm.lda_zp(pair);
@@ -4345,10 +3821,8 @@ impl Lowering<'_> {
         self.asm.sta_zp(pair + 1);
     }
 
-    /// The pair an address is reached through, with `Y` saying how far on:
-    /// the pair a loop keeps for it and the byte the loop changes, where it
-    /// reaches the address so, and otherwise the address itself and the
-    /// offset alone. `Y` is set last, after anything that might use it.
+    /// Returns the pair that reaches `address`, with the offset in `Y`, which
+    /// is set after anything that might use it.
     fn reaching(&mut self, address: ValueId, offset: Offset) -> u8 {
         let at = displacement(offset);
         let Some(reached) = self.reached[address.index()] else {
@@ -4356,14 +3830,14 @@ impl Lowering<'_> {
             self.asm.ldy_imm(at);
             return base;
         };
-        // `Y` may hold the byte still, from the last byte reached with it,
-        // and then steps on to this one.
+        // `Y` may still contain the index from the last byte reached with
+        // it, and then only steps to this one.
         let named = u32::try_from(reached.index.index()).expect("fewer values") << 3
             | u32::from(reached.scale);
         let past = at - reached.least;
-        // Loading it afresh costs a read of the byte, moving it up where
-        // it is moved up, and the steps on from there; stepping back from
-        // where `Y` was left costs the steps, two cycles each.
+        // Loading afresh costs a read of the byte, its shifts, and the steps
+        // from there. Stepping back from where `Y` was left costs two cycles
+        // a step.
         let afresh = if reached.scale == 0 {
             3 + 2 * u16::from(past)
         } else {
@@ -4385,8 +3859,6 @@ impl Lowering<'_> {
         reached.pair
     }
 
-    /// Load `Y` with the byte an address is reached by, moved up as it is
-    /// to be, and `past` more, and say that it holds it.
     fn index_y(&mut self, reached: Reached, named: u32, past: u8) {
         match self.operand(reached.index, T1) {
             Operand::Imm(known) => {
@@ -4400,8 +3872,8 @@ impl Lowering<'_> {
                     self.asm.iny();
                 }
             }
-            // Moved up in the accumulator, with the offset past the least
-            // added there, since `Y` has only its steps of one.
+            // The shift and the addition of `past` happen in the
+            // accumulator, because `Y` can only step by one.
             Operand::Zp { at, .. } => {
                 self.asm.load(ByteOperand::Zero(at));
                 for _ in 0..reached.scale {
@@ -4420,15 +3892,14 @@ impl Lowering<'_> {
 
     fn load_at(&mut self, width: Width, address: ValueId, offset: Offset, result: ValueId) {
         let base = self.reaching(address, offset);
-        // The answer goes where it lives, unless that is the pair it is
-        // being read through, whose low half the high one still needs.
+        // The result goes to its home unless that is the pair being read
+        // through, whose low byte the read of the high byte still needs.
         let dest = match self.dest(result) {
             dest if dest == base => T0,
             dest => dest,
         };
         self.asm.lda_ind_y(base);
         self.asm.sta_zp(dest);
-        // A byte read as a byte has nothing above it to write.
         if width == Width::Byte && !self.is_wide(result) && dest != T0 {
             self.commit(result, dest);
             return;
@@ -4468,14 +3939,12 @@ impl Lowering<'_> {
                 self.load(status.byte(0));
                 self.asm.jmp_abs(self.machine.exit_address());
             }
-            // The console's memory, which is where everything it has is
-            // reached: a byte written where an address names, or read.
+            // The console exposes all its hardware through memory.
             "poke!" => self.poke(args[0], args[1]),
             "peek!" => self.peek(args[0], results[0]),
             "frame_shown!" => self.jsr_hook(nes::SHOW_FRAME),
-            // There is no kernel to ask, so the region is the next unused
-            // memory above the image, as far as where the frames have
-            // reached down to.
+            // There is no kernel to request memory from, so the region is
+            // the next unused memory above the image, up to the frames.
             "grow" => {
                 self.grow(args[0]);
                 self.commit(results[0], T1);
@@ -4484,11 +3953,8 @@ impl Lowering<'_> {
         }
     }
 
-    /// Write a byte where an address names. One known before the program
-    /// runs is written to directly, which reads nothing on the way: the
-    /// console's registers are reached so, and several of them count what
-    /// reads them. One worked out is reached through a pointer, which reads
-    /// the byte before writing it, so only memory may be named that way.
+    /// A store through a pointer reads the byte first, and several console
+    /// registers count reads, so only memory may be written through one.
     fn poke(&mut self, address: ValueId, value: ValueId) {
         if let Some(at) = self.known_address(address) {
             let byte = self.operand(value, T0);
@@ -4499,7 +3965,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// The address a value is, where that is known before the program runs.
     fn known_address(&self, address: ValueId) -> Option<u16> {
         match self.source[address.index()] {
             Source::Const(word) => u16::try_from(word).ok(),
@@ -4507,7 +3972,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// The byte an address names, read once.
+    /// Reads the byte exactly once.
     fn peek(&mut self, address: ValueId, result: ValueId) {
         if let Some(at) = self.known_address(address) {
             self.asm.lda_abs(at);
@@ -4520,14 +3985,12 @@ impl Lowering<'_> {
         }
     }
 
-    /// `bytes` more of the heap, where it starts in `T1`: or, where that
-    /// would pass the frames or the end of memory, `$FFFF`, which is where
-    /// no request fits, as a target that has no more answers.
+    /// Puts the start of the new region in `T1`, or `$FFFF` when it would
+    /// pass the frames or the end of memory, since no request fits there.
     fn grow(&mut self, bytes: ValueId) {
         self.read(T0, bytes);
         let no_room = self.asm.label();
         let done = self.asm.label();
-        // Where the heap would end, in `T0`.
         self.asm.clc();
         self.asm.lda_zp(HEAP);
         self.asm.adc_zp(T0);
@@ -4536,7 +3999,7 @@ impl Lowering<'_> {
         self.asm.adc_zp(T0 + 1);
         self.asm.sta_zp(T0 + 1);
         self.asm.branch(Cc::Carry, no_room);
-        // Past the frame pointer is into the frames.
+        // An end past the frame pointer would overlap the frames.
         self.asm.sec();
         self.asm.lda_zp(FP);
         self.asm.sbc_zp(T0);
@@ -4559,8 +4022,8 @@ impl Lowering<'_> {
         self.asm.bind(done);
     }
 
-    /// Arguments go in fixed pairs, so the callee has to take its copies
-    /// before anything it calls overwrites them.
+    /// Arguments pass in fixed pairs, so the callee must copy them before
+    /// anything it calls overwrites them.
     fn call(&mut self, function: FunctionId, args: &[ValueId], results: &[ValueId]) {
         for (index, &arg) in args.iter().enumerate() {
             let index = u8::try_from(index).expect("a few arguments");
@@ -4578,17 +4041,10 @@ impl Lowering<'_> {
     }
 
     /// Only explicit narrowing discards bits, including widths inside a byte.
-    /// A promotion leaves a fitting value unchanged.
-    /// A value read at another width.
     ///
-    /// An answer of eight bits or fewer is one byte worked out of one byte:
-    /// nothing above them survives, so nothing above them is read. Only a
-    /// wider answer goes through a scratch pair, where the half being kept
-    /// may be the high one.
+    /// A promotion leaves a fitting value unchanged.
     fn convert(&mut self, class: Class, value: ValueId, result: ValueId) {
         let kept = bits(class);
-        // Nothing to take off that a place holds, nothing wanted that is
-        // not there, and already where it is going.
         if self.same_place(value, result) && self.alias[result.index()] == Some(value) {
             return;
         }
@@ -4609,8 +4065,6 @@ impl Lowering<'_> {
                 self.asm.and_imm(mask);
                 self.asm.sta_zp(byte);
             }
-            // What is left above the bits kept is dropped by not writing it
-            // down, wherever the answer is narrow enough not to have any.
             if kept <= 8 && wide {
                 self.asm.lda_imm(0);
                 self.asm.sta_zp(T0 + 1);
@@ -4619,8 +4073,6 @@ impl Lowering<'_> {
         self.commit(result, T0);
     }
 
-    /// The same, where the answer is one byte: read the byte it is worked
-    /// out of, take off what the width does not keep, and write it down.
     fn narrow(&mut self, kept: u16, value: ValueId, result: ValueId) {
         let stored_bits = self.stored(value);
         let from = self.operand(value, T0);
@@ -4629,8 +4081,6 @@ impl Lowering<'_> {
             // Fixed0 has exactly one inhabitant: reduction modulo one.
             self.asm.lda_imm(0);
         } else {
-            // A value already where it is going, with nothing to take off
-            // it, is a value this has nothing to do about.
             if kept >= stored_bits && matches!(from, Operand::Zp { at, .. } if at == dest) {
                 return;
             }
@@ -4644,11 +4094,8 @@ impl Lowering<'_> {
         self.commit(result, dest);
     }
 
-    /// A step of one over the place the result already occupies is an
-    /// increment there: of a byte, or of a pair, which carries into the high
-    /// byte only on a wrap. Both bytes of a pair have to be the value's: a
-    /// byte in a pair says nothing of the byte above it. Whether it was
-    /// stepped so.
+    /// A pair is stepped only when both its bytes belong to the value,
+    /// because a byte in a pair says nothing of the byte above it.
     fn stepped(
         &mut self,
         op: Binary,
@@ -4672,10 +4119,9 @@ impl Lowering<'_> {
         true
     }
 
-    /// A byte added to a pair where the pair lives, its low half already
-    /// summed, reaches the high half only as a carry, which is a step
-    /// taken or not: three cycles where there is none, to the eight of
-    /// adding nought. Whether the high half was done so.
+    /// A byte added to a pair in place reaches the high half only as a carry,
+    /// so a branch costs three cycles where there is none, against the eight
+    /// of adding zero.
     fn carried_up(
         &mut self,
         op: Binary,
@@ -4713,11 +4159,9 @@ impl Lowering<'_> {
         width: Width,
         carry_after: Option<bool>,
     ) {
-        // A value added to itself is that value moved up one place.
-        // `simplify` says so wherever it can see one value read twice; what
-        // it cannot see is two values given the same place, and a place
-        // holds what it holds. It also never sees a program handed straight
-        // to a target.
+        // `simplify` shifts a value added to itself only where it sees one
+        // value read twice. It misses two values in the same place, and a
+        // program passed straight to a target.
         if op == Binary::Add && left == right {
             self.shifted(Direction::Up, left, dest, 1, width);
             if let Some(carry) = carry_after {
@@ -4725,11 +4169,9 @@ impl Lowering<'_> {
             }
             return;
         }
-        // Addition may start from either side. Keep the source order on a tie,
-        // but do not replace the byte already in the accumulator with the
-        // other one. This is deliberately byte-only: a word operation starts
-        // at its low half while the preceding operation leaves its high half
-        // in the accumulator.
+        // This is byte-only because a word operation starts at its low half
+        // while the preceding operation leaves its high half in the
+        // accumulator.
         if op == Binary::Add
             && width == Width::Byte
             && self.asm.needs_load(left.byte(0))
@@ -4750,8 +4192,8 @@ impl Lowering<'_> {
         if self.carried_up(op, left, right, dest, width) {
             return;
         }
-        // An answer of eight bits or fewer has nothing above them to write,
-        // and the place it goes to keeps nothing above them either.
+        // A byte result has no high half to write, and its destination keeps
+        // no high byte either.
         if width == Width::Byte {
             if let Some(carry) = carry_after {
                 self.asm.record_carry(carry);
@@ -4766,19 +4208,13 @@ impl Lowering<'_> {
         }
     }
 
-    /// A step of one over a pair, which reaches the high byte only where the
-    /// low one wrapped.
-    /// Whether `left - right` can borrow: not where the least the first
-    /// can be is at least the most the second can.
     fn may_borrow(&self, left: ValueId, right: ValueId) -> bool {
         may_borrow(self.program, left, right)
     }
 
-    /// `left - right` where nothing borrows: a subtraction with no test,
-    /// of the low bytes alone where that is all the answer is.
+    /// The caller must ensure that `left - right` does not borrow.
     fn difference(&mut self, left: Operand, right: Operand, result: ValueId) {
         let dest = self.dest(result);
-        // One less than what lives there is a step down where it lives.
         let width = if self.is_wide(result) {
             Width::Word
         } else {
@@ -4800,14 +4236,8 @@ impl Lowering<'_> {
         self.commit(result, dest);
     }
 
-    /// `left - right`, or nought where that borrows.
-    ///
-    /// The subtraction's carry is the comparison, set exactly where `left`
-    /// is at least `right`, so where the borrow is worked out anyway the
-    /// subtraction is the test. A one-byte answer out of two-byte operands
-    /// would work out a high byte for its borrow alone, pushing the low one
-    /// out of A; there the comparison decides first and only the low byte
-    /// is subtracted.
+    /// The subtraction is the test, because its carry is set exactly when
+    /// `left` is at least `right`.
     fn monus(&mut self, left: ValueId, right: ValueId, result: ValueId) {
         let borrows = self.may_borrow(left, right);
         let left = self.operand(left, T0);
@@ -4817,8 +4247,8 @@ impl Lowering<'_> {
         if !borrows {
             return self.difference(left, right, result);
         }
-        // High bytes that are the same literal or place leave the borrow as
-        // the low byte did.
+        // High bytes that are the same literal or place leave the borrow that
+        // the low bytes set.
         let ties = left.byte(1) == right.byte(1);
         if ties || wide {
             self.load(left.byte(0));
@@ -4837,6 +4267,8 @@ impl Lowering<'_> {
             self.clear(dest, wide);
             self.asm.bind(kept);
         } else {
+            // Subtracting the high bytes only for the borrow would push the
+            // low byte out of A, so the comparison decides first.
             let under = self.asm.label();
             let done = self.asm.label();
             self.branch_if_holds(Relation::Less, left, right, under);
@@ -4852,7 +4284,6 @@ impl Lowering<'_> {
         self.commit(result, dest);
     }
 
-    /// Nought in a place, one byte or both.
     fn clear(&mut self, at: u8, wide: bool) {
         self.asm.copy_byte(ByteOperand::Imm(0), at);
         if wide {
@@ -4860,13 +4291,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// Ready the carry for the low byte of a sum or difference, and say
-    /// what that byte is then combined with.
-    ///
-    /// A literal can take up a carry already the other way: with carry set,
-    /// `adc #v-1` answers what `adc #v` does with it clear, carry out
-    /// included, and with carry clear `sbc #v-1` answers `sbc #v`. Nought
-    /// has nothing below it to become.
+    /// A literal can absorb a carry already set the other way: with carry set,
+    /// `adc #v-1` gives what `adc #v` gives with it clear, carry out included,
+    /// and with carry clear `sbc #v-1` gives what `sbc #v` gives.
     fn begin_chain(&mut self, op: Binary, right: ByteOperand) -> ByteOperand {
         match (op, right, self.asm.known_carry()) {
             (Binary::Add, ByteOperand::Imm(value), Some(true))
@@ -4910,18 +4337,9 @@ impl Lowering<'_> {
         }
     }
 
-    /// A value with its bits moved, which this processor does one place at
-    /// a time.
-    ///
-    /// A byte stays in the accumulator throughout: one instruction a place,
-    /// and a single store at the end. Wider than that it cannot, so the
-    /// first move reads the value into the answer and the rest move the
-    /// answer where it lies, two instructions a place.
-    ///
-    /// The carry is what joins the halves. Neither the store of one byte nor
-    /// the load of the next touches it, so the bit leaving one is still
-    /// there to enter the other; moving up that means starting at the low
-    /// byte, and moving down, at the high one.
+    /// The carry joins the halves, and neither the store of one byte nor the
+    /// load of the next touches it, so a shift up starts at the low byte and a
+    /// shift down at the high one.
     fn shifted(&mut self, direction: Direction, value: Operand, dest: u8, by: u16, width: Width) {
         if width == Width::Byte {
             return self.shifted_byte(direction, value, dest, by);
@@ -4959,7 +4377,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// A byte moved in the accumulator, a place at a time.
     fn shifted_byte(&mut self, direction: Direction, value: Operand, dest: u8, by: u16) {
         self.load(value.byte(0));
         for _ in 0..by {
@@ -4971,15 +4388,8 @@ impl Lowering<'_> {
         self.asm.sta_zp(dest);
     }
 
-    /// A pair moved eight places or more, or seven, which is a byte's
-    /// move and the places left over: whether it was written so.
-    ///
-    /// Eight places up is the low byte where the high one was and nought
-    /// below it, and any more are the one byte moved up in the accumulator.
-    /// Seven is eight the one way and one back the other, the bit that
-    /// crosses going through the carry: twenty cycles, where a place at a
-    /// time through both bytes is seventy. Each half is read before the
-    /// other is written, so the pair may be moved where it lies.
+    /// A shift by seven is a byte move and one shift back through the carry,
+    /// which takes twenty cycles where one place at a time takes seventy.
     fn shifted_by_bytes(
         &mut self,
         direction: Direction,
@@ -4987,7 +4397,8 @@ impl Lowering<'_> {
         dest: u8,
         by: u16,
     ) -> bool {
-        // The byte that crosses to the other half, and the half it leaves.
+        // Each half is read before the other is written, so the pair may be
+        // shifted in place.
         let (crosses, left) = match direction {
             Direction::Up => (0, 1),
             Direction::Down => (1, 0),
@@ -5005,9 +4416,6 @@ impl Lowering<'_> {
                 self.asm.copy_byte(ByteOperand::Imm(0), dest + crosses);
             }
             7 => {
-                // The one bit of the half left behind that stays, in the
-                // carry, then into the byte that crosses, whose own last
-                // bit goes on into what was nought.
                 self.load(value.byte(left));
                 match direction {
                     Direction::Up => self.asm.lsr(),
@@ -5031,7 +4439,6 @@ impl Lowering<'_> {
         true
     }
 
-    /// Use the accumulator's shift for a byte-sized multiplication by three.
     /// The original remains in its home until the final store, so the result
     /// may share that home without losing the addend.
     fn multiply_by_three(&mut self, value: ValueId, result: ValueId) -> bool {
@@ -5059,21 +4466,19 @@ impl Lowering<'_> {
         true
     }
 
-    /// A byte multiplied by a number known before the program runs, by
-    /// doubling and adding in the accumulator: from the number's top bit
-    /// down, the sum so far is doubled, and the byte added where the bit is
-    /// set. Seven is two doublings and two additions, 17 cycles where the
-    /// loop that finds the bits as it runs takes some sixty. Only the low
-    /// byte of the product is kept, so only the number's low byte counts.
-    /// The original remains in its home until the final store, so the
-    /// result may share that home without losing the addend.
+    /// Multiplying by seven this way takes 17 cycles, where the loop that
+    /// finds the bits as it runs takes some sixty.
     fn multiply_by(&mut self, value: ValueId, by: u16, result: ValueId) -> bool {
+        // Only the low byte of the product is kept, so only the low byte of
+        // the multiplier counts.
         let by = by.to_le_bytes()[0];
         if self.needed(result) > 8 || by < 2 {
             return false;
         }
         let from = self.operand(value, T0);
         let dest = self.dest(result);
+        // The original remains in its home until the final store, so the
+        // result may share that home without losing the addend.
         self.load(from.byte(0));
         for bit in (0..by.ilog2()).rev() {
             self.asm.asl();
@@ -5087,9 +4492,8 @@ impl Lowering<'_> {
         true
     }
 
-    /// Keep a byte sum's ninth bit in carry while dividing it by two.
-    /// Both source bytes are consumed before the answer is written, so the
-    /// answer may share either source's home.
+    /// Both source bytes are consumed before the result is written, so the
+    /// result may share either source's home.
     fn halve_sum(&mut self, left: ValueId, right: ValueId, result: ValueId) {
         let mut left = self.operand(left, T0);
         let mut right = self.operand(right, T1);
@@ -5099,16 +4503,16 @@ impl Lowering<'_> {
         self.load(left.byte(0));
         self.asm.clc();
         self.accumulate(Binary::Add, right.byte(0));
+        // The rotate keeps the sum's ninth bit, which is in the carry.
         self.asm.ror();
         let dest = self.dest(result);
         self.asm.sta_zp(dest);
         self.commit(result, dest);
     }
 
-    /// Shift/add until an eight-bit multiplier is exhausted. Only the low
-    /// product byte is retained, so overflow and signedness do not matter.
-    /// Source values survive in their homes; the scratch bytes are clobbered.
-    /// This is White Flame's 2003 early-exit layout, with target-owned scratch.
+    /// This is White Flame's 2003 early-exit layout, which clobbers the scratch
+    /// bytes and keeps only the low product byte, so overflow and signedness
+    /// do not matter.
     fn multiply_byte(&mut self, left: ValueId, right: ValueId, result: ValueId) {
         let (mut multiplicand, mut multiplier) = (left, right);
         let left_high = self.upper_bound(left);
@@ -5143,9 +4547,8 @@ impl Lowering<'_> {
         self.commit(result, dest);
     }
 
-    /// Shift/add in exactly sixteen rounds, independent of operand values.
-    /// Only scratch pairs and X are destroyed; homes, ARGC and call arguments
-    /// are untouched. The fit proof guarantees the final product fits.
+    /// This destroys only the scratch pairs and X, and the fit proof
+    /// guarantees that the final product fits.
     fn multiply(&mut self) {
         self.set_pair(PTR, 0);
         self.asm.ldx_imm(16);
@@ -5170,10 +4573,8 @@ impl Lowering<'_> {
         self.asm.branch(Cc::NotEqual, head);
     }
 
-    /// Restoring unsigned long division: T0 becomes the quotient and PTR
-    /// the remainder. Each round consumes one dividend bit. The carry out
-    /// of the remainder is its seventeenth bit, not something to discard
-    /// before deciding to subtract. Division by zero is handled separately.
+    /// Restoring unsigned long division leaves the quotient in T0 and the
+    /// remainder in PTR.
     fn divide(&mut self) {
         let zero = self.asm.label();
         let done = self.asm.label();
@@ -5190,6 +4591,8 @@ impl Lowering<'_> {
         self.asm.rol_zp(T0 + 1);
         self.asm.rol_zp(PTR);
         self.asm.rol_zp(PTR + 1);
+        // The carry out of the remainder is its seventeenth bit, not something
+        // to discard before deciding to subtract.
         self.asm.branch(Cc::Carry, subtract);
         self.branch_if_holds(Relation::Less, Operand::pair(PTR), Operand::pair(T1), next);
         self.asm.bind(subtract);
@@ -5201,7 +4604,7 @@ impl Lowering<'_> {
             Width::Word,
             None,
         );
-        self.asm.inc_zp(T0); // the shifted-in quotient bit was zero
+        self.asm.inc_zp(T0); // The shifted-in quotient bit was zero.
         self.asm.bind(next);
         self.asm.dex();
         self.asm.branch(Cc::NotEqual, head);
@@ -5213,8 +4616,6 @@ impl Lowering<'_> {
         self.asm.bind(done);
     }
 
-    /// Read a byte the accumulator is about to work on. What it already
-    /// holds it does not read again.
     fn load(&mut self, byte: ByteOperand) {
         self.asm.load(byte);
     }
@@ -5234,8 +4635,8 @@ impl Lowering<'_> {
 
     fn compare_byte(&mut self, left: ByteOperand, right: ByteOperand) {
         // Comparing through X preserves a different byte already in A. The
-        // argument hook returns a word in A:X, so this can test its high half
-        // without spilling either register merely to load it back.
+        // argument hook returns a word in A:X, so its high half can be tested
+        // without a spill.
         if self.asm.needs_load(left) && self.asm.is_in_x(left) {
             match right {
                 ByteOperand::Imm(value) => self.asm.cpx_imm(value),
@@ -5250,16 +4651,14 @@ impl Lowering<'_> {
         }
     }
 
-    /// Set Z for a branch on whether two bytes are equal, and nothing a
-    /// branch on carry could read. Against nought, a byte Z already
-    /// reflects needs no compare at all.
+    /// The result is in Z only, and a branch on carry must not read it.
     fn test_equal(&mut self, left: ByteOperand, right: ByteOperand) {
         if is_zero(right) {
             if self.asm.is_reflected_in_z(left) {
                 return;
             }
-            // Read into the accumulator, the byte has just set the flag:
-            // unless `X` holds it, and is compared without a read.
+            // Loading the byte sets Z, but a byte that `X` holds is compared
+            // without a load.
             if matches!(left, ByteOperand::Zero(_)) && !self.asm.is_in_x(left) {
                 self.load(left);
                 if self.asm.is_reflected_in_z(left) {
@@ -5270,10 +4669,9 @@ impl Lowering<'_> {
         self.compare_byte(left, right);
     }
 
-    /// [`Self::branch_if_holds`] of two whose high bytes are the same literal or
-    /// place, as narrow values' are, both nought: they tie, and the low
-    /// byte decides alone, by one branch with no label after it for
-    /// anything else to land on.
+    /// High bytes that are the same literal or place tie, so the low byte
+    /// decides alone, by one branch with no label after it for anything else
+    /// to land on.
     fn branch_if_low_holds(
         &mut self,
         relation: Relation,
@@ -5297,8 +4695,6 @@ impl Lowering<'_> {
         self.asm.branch(cc, yes);
     }
 
-    /// Branch to `yes` when the relation holds, and fall through when it
-    /// does not.
     fn branch_if_holds(
         &mut self,
         relation: Relation,
@@ -5317,8 +4713,8 @@ impl Lowering<'_> {
                 self.test_equal(left.byte(1), right.byte(1));
                 self.asm.branch(Cc::Equal, yes);
             }
-            // Unsigned, high byte first; the low byte only decides a tie.
-            // Nothing is under nought, so against it only Z is read.
+            // The comparison is unsigned. Nothing is below zero, so against a
+            // zero high byte only Z is read.
             Relation::Less if is_zero(right.byte(1)) => {
                 self.test_equal(left.byte(1), right.byte(1));
                 self.asm.branch(Cc::NotEqual, no);
@@ -5339,8 +4735,6 @@ impl Lowering<'_> {
         self.asm.bind(no);
     }
 
-    /// Branch to `no` when the relation does not hold, and fall through when
-    /// it does.
     fn branch_unless_holds(
         &mut self,
         relation: Relation,
@@ -5382,7 +4776,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// `dest = left relation right`, as one or zero.
     fn comparison(&mut self, comparison: Comparison, dest: u8) {
         let yes = self.asm.label();
         let done = self.asm.label();
@@ -5400,7 +4793,7 @@ impl Lowering<'_> {
     )]
     fn instruction(&mut self, op: &Op, results: &[ValueId]) {
         let program = self.program;
-        // What a reached address was worked out through is never read.
+        // A value computed only to form a reached address is never read.
         if results
             .first()
             .is_some_and(|result| self.unbuilt[result.index()])
@@ -5440,7 +4833,7 @@ impl Lowering<'_> {
                 if self.halved_sums[results[0].index()].is_some() {
                     return;
                 }
-                // A sum that is one of its numbers lives where it does.
+                // A sum that equals one of its operands lives in its home.
                 if self.alias[results[0].index()].is_some() {
                     return;
                 }
@@ -5485,9 +4878,9 @@ impl Lowering<'_> {
                 let right_id = *right;
                 let left = self.operand(left_id, T0);
                 let right = self.operand(right_id, T1);
-                // As wide as anything reads the answer, which is not always
-                // as wide as the answer can be: a sum narrowed straight away
-                // has a high half nobody looks at and nothing writes it.
+                // The width is what readers need, not what the result can
+                // hold, so a sum narrowed at once has a high half that nothing
+                // reads or writes.
                 let width = if self.needed(results[0]) <= 8 {
                     Width::Byte
                 } else {
@@ -5519,9 +4912,9 @@ impl Lowering<'_> {
                     self.halve_sum(left, right, results[0]);
                     return;
                 }
-                // What a shift down keeps comes from `by` bits further up,
-                // so it is worked out that much wider than it is read,
-                // where the value it moves has bits there.
+                // A shift down keeps bits from `by` places further up, so it
+                // is computed that much wider than it is read, where the value
+                // has bits there.
                 let read = self.needed(results[0]);
                 let class_bits = bits(self.program.class(*value));
                 let needed = match direction {
@@ -5531,8 +4924,8 @@ impl Lowering<'_> {
                 let from = self.operand(*value, T0);
                 let dest = self.dest(results[0]);
                 if *direction == Direction::Down && read <= 8 && *by >= 8 && class_bits <= 16 {
-                    // A byte read from a word moved down a byte or more is
-                    // its high byte moved down the rest.
+                    // A byte of a word shifted down by eight or more is its
+                    // high byte shifted down by the rest.
                     self.load(from.byte(1));
                     for _ in 8..*by {
                         self.asm.lsr();
@@ -5554,7 +4947,7 @@ impl Lowering<'_> {
                 right,
             } => {
                 // When the next `if` is the only reader, the flags carry the
-                // answer and the one-or-zero word is never built.
+                // result and the one-or-zero word is never built.
                 let comparison = Comparison {
                     relation: *relation,
                     left: *left,
@@ -5603,9 +4996,7 @@ impl Lowering<'_> {
         }
     }
 
-    /// Leave an arm of a branch that answers by jumping: to where `value`
-    /// being nought goes, or to where its being anything else does. An
-    /// arm whose last branch answered so for it has already gone.
+    /// An arm whose last branch already jumped for it has already left.
     fn yield_by_jumping(&mut self, value: ValueId, targets: BranchTargets) {
         let BranchTargets { zero, nonzero } = targets;
         if self.jumped_result.take() == Some(value) {
@@ -5665,7 +5056,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// `value` when it is known at assembly time, without emitting anything.
     fn constant(&self, value: ValueId) -> Option<u16> {
         match self.source[value.index()] {
             Source::Const(word) => u16::try_from(word).ok(),
@@ -5681,8 +5071,6 @@ impl Lowering<'_> {
     }
 }
 
-/// A memory width as this machine moves it: sixteen bits is its word, and
-/// nothing is wider than that.
 fn machine_width(width: Width) -> Width {
     match width {
         Width::Byte => Width::Byte,
@@ -5691,12 +5079,10 @@ fn machine_width(width: Width) -> Width {
     }
 }
 
-/// How wide a class is held, which for anything unfixed is a word.
 fn bits(class: Class) -> u16 {
     class.bits(WORD_BITS)
 }
 
-/// A byte distance, which is what the machine addresses in.
 fn displacement(offset: Offset) -> u8 {
     let bytes = match offset {
         Offset::Bytes(bytes) => bytes,

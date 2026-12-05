@@ -1,14 +1,12 @@
-//! What a tight loop costs on the 6502, in cycles per iteration.
+//! The cost of a tight loop on the 6502, in cycles per iteration.
 //!
-//! One iteration count is subtracted from another so that startup, the
-//! frame, and exit all cancel and what is left is the body alone. Both
-//! counts are above 255, so that the bound the loop tests against is two
-//! bytes in each and the two bodies are the same code; one either side of
-//! that line compiles to different loops and subtracting them measures
-//! nothing. The
-//! ceiling is a ratchet, not a goal: lower it when the target improves,
-//! and do not raise it without saying why. For scale, `cc65 -O` compiles
-//! the same loop to 45 cycles an iteration.
+//! The cycles of one iteration count are subtracted from another's, so that
+//! startup, the frame and exit cancel. Both counts are above 255, so the
+//! loop bound is two bytes in each and the two bodies are the same code.
+//! Counts on either side of 255 compile to different loops, and subtracting
+//! them measures nothing. The ceiling is a ratchet, not a goal: lower it
+//! when the target improves, and do not raise it without saying why. For
+//! scale, `cc65 -O` compiles the same loop to 45 cycles an iteration.
 
 use std::fs;
 use std::process::Command;
@@ -18,7 +16,7 @@ use faun_core::ir::{Binary, Program, Relation};
 use faun_core::targets::Target;
 use faun_mos6502_sim65::Mos6502Sim65;
 
-/// `for (i = 0; i < limit; i++) acc += i;`, answering `acc`'s low byte.
+/// The same loop as `for (i = 0; i < limit; i++) acc += i;` in C.
 fn summing_loop(limit: u64) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
@@ -45,10 +43,9 @@ fn summing_loop(limit: u64) -> Program {
     program
 }
 
-/// The cycles the image took, and the status it left with.
 fn run(program: &Program) -> (u64, i32) {
-    // Tests run at once in one process, so a clock reading can repeat: a
-    // count cannot, and two runs never share a scratch directory.
+    // Tests run at once in one process, so a clock reading can repeat but a
+    // counter cannot.
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     faun_core::ir::validate(program).expect("a well-formed program");
     let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -65,8 +62,8 @@ fn run(program: &Program) -> (u64, i32) {
     fs::remove_dir_all(&dir).ok();
 
     let status = output.status.code().expect("the image was not signalled");
-    // The simulator prints its tally on one stream or the other depending
-    // on the build, so both are searched.
+    // The simulator prints its cycle count on stdout or stderr depending on
+    // the build.
     let text = String::from_utf8_lossy(&output.stderr).into_owned()
         + &String::from_utf8_lossy(&output.stdout);
     let cycles = text
@@ -85,8 +82,7 @@ fn a_loop_iteration_stays_within_its_cycle_ceiling() {
     let (cheap, small) = run(&summing_loop(low));
     let (dear, large) = run(&summing_loop(high));
 
-    // The sums the loop is supposed to reach, as the machine keeps them:
-    // the low byte is all an exit status carries.
+    // An exit status carries only the low byte of each sum.
     assert_eq!(
         small,
         i32::from(44850u16.to_le_bytes()[0]),
@@ -105,8 +101,8 @@ fn a_loop_iteration_stays_within_its_cycle_ceiling() {
     );
 }
 
-/// Value-counting loops took tens of thousands of iterations for these
-/// inputs. Bitwise legalization must stay bounded by sixteen word bits.
+/// Loops that count by value take tens of thousands of iterations on these
+/// inputs, so bitwise legalization must stay bounded by sixteen word bits.
 #[test]
 fn arithmetic_cost_is_bounded_by_word_bits_not_values() {
     for (op, pair) in [
