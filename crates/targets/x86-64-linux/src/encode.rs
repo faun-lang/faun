@@ -1078,7 +1078,7 @@ mod tests {
 
     /// `xchg` is one byte shorter where one side is `rax`.
     #[test]
-    fn a_swap_of_two_registers_is_one_exchange() {
+    fn encodes_register_swap_as_xchg() {
         let swap = |left, right| encoded(|a| a.exchange(left, right));
         assert_eq!(swap(Reg::R14, Reg::Rax), [0x49, 0x96]);
         assert_eq!(swap(Reg::Rax, Reg::R14), [0x49, 0x96]);
@@ -1088,7 +1088,7 @@ mod tests {
 
     /// Only a base of `rsp` or `r12` needs a SIB byte.
     #[test]
-    fn a_base_and_a_number_add_without_a_sib_byte_where_they_can() {
+    fn base_plus_offset_avoids_sib_byte() {
         let add = |dst, base, plus| encoded(|a| a.add3(dst, base, None, plus));
         assert_eq!(add(Reg::Rcx, Reg::Rdx, 1), [0x48, 0x8D, 0x4A, 0x01]);
         assert_eq!(add(Reg::Rax, Reg::R13, 0), [0x49, 0x8D, 0x45, 0x00]);
@@ -1101,7 +1101,7 @@ mod tests {
 
     /// The other register is the base, so `r13` needs no zero displacement.
     #[test]
-    fn a_sum_of_r13_and_another_register_takes_no_displacement() {
+    fn r13_plus_register_needs_no_displacement() {
         assert_eq!(
             encoded(|a| a.add3(Reg::Rax, Reg::R13, Some(Reg::R12), 0)),
             [0x4B, 0x8D, 0x04, 0x2C]
@@ -1110,7 +1110,7 @@ mod tests {
 
     /// A base of `r13` has no form without a displacement.
     #[test]
-    fn an_indexed_load_adds_its_index_through_a_sib_byte() {
+    fn indexed_load_uses_sib_byte() {
         let load = |width, dst, base, index, disp| {
             let address = IndexedAddress {
                 base,
@@ -1140,7 +1140,7 @@ mod tests {
     /// Naming `sil` needs a `REX` prefix, and the operand-size prefix goes
     /// ahead of `REX`.
     #[test]
-    fn an_indexed_store_adds_its_index_through_a_sib_byte() {
+    fn indexed_store_uses_sib_byte() {
         let store = |width, src, base, index, disp| {
             let address = IndexedAddress {
                 base,
@@ -1164,7 +1164,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scaled_index_is_shifted_in_the_sib_byte() {
+    fn sib_byte_encodes_index_scale() {
         let by_eight = IndexedAddress {
             base: Reg::R13,
             index: Reg::R9,
@@ -1204,7 +1204,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stored_number_follows_its_address() {
+    fn store_immediate_follows_address() {
         let store = |width, base, index, disp, immediate| {
             let address = Address {
                 base,
@@ -1287,7 +1287,7 @@ mod tests {
 
     /// `popcnt`'s mandatory prefix comes before the REX byte.
     #[test]
-    fn bit_scans_and_counts_encode_at_both_widths() {
+    fn encodes_bit_scans_and_counts() {
         assert_eq!(
             encoded(|a| a.bit_scan(
                 ScanDirection::Forward,
@@ -1313,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn scalar_sse_operands_encode_at_both_widths() {
+    fn encodes_scalar_sse_operations() {
         use barb::float::{Float, Format, Operation};
         let add = Float {
             format: Format::Binary64,
@@ -1337,7 +1337,7 @@ mod tests {
     }
 
     #[test]
-    fn folded_ladder_forms_use_the_short_encodings() {
+    fn folded_forms_use_short_encodings() {
         assert_eq!(
             encoded(|a| {
                 a.load_stack(Reg::Rax, 0);
@@ -1356,7 +1356,7 @@ mod tests {
     }
 
     #[test]
-    fn a_known_multiplier_is_taken_into_the_instruction() {
+    fn folds_constant_multiplier() {
         // Three, five and nine are computed as an address, and a number
         // added next is its displacement.
         assert_eq!(
@@ -1398,7 +1398,7 @@ mod tests {
     }
 
     #[test]
-    fn byte_registers_that_need_rex_never_name_legacy_high_bytes() {
+    fn byte_registers_avoid_legacy_high_bytes() {
         assert_eq!(
             encoded(|a| a.set_if(Condition::Below, Reg::Rsi)),
             [0x40, 0x0F, 0x92, 0xC6, 0x40, 0x0F, 0xB6, 0xF6]

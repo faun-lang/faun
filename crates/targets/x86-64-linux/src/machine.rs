@@ -1402,7 +1402,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_unbound_symbolic_label_is_rejected() {
+    fn rejects_unbound_label() {
         let mut builder = AllocatedBuilder::default();
         let target = builder.label();
         builder.jump(target);
@@ -1411,7 +1411,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_slots_stay_symbolic_in_the_instruction_sequence() {
+    fn frame_slots_stay_symbolic() {
         let mut builder = AllocatedBuilder::default();
         let slot = FrameSlot::at(3);
         builder.load_slot(Reg::Rax, slot);
@@ -1426,7 +1426,7 @@ mod tests {
     }
 
     #[test]
-    fn exit_status_does_not_need_to_be_zero_extended() {
+    fn omits_redundant_exit_narrow() {
         let mut builder = AllocatedBuilder::default();
         builder.narrow(Reg::Rax, 8);
         builder.mov_reg(Reg::Rdi, Reg::Rax, RegisterWidth::Word);
@@ -1445,7 +1445,7 @@ mod tests {
     /// A zero-extended constant folds only where the sign-extended immediate
     /// means the same value.
     #[test]
-    fn a_moved_constant_folds_where_its_immediate_means_the_same() {
+    fn folds_constant_when_immediate_matches() {
         let mut builder = AllocatedBuilder::default();
         builder.mov_sext_imm32(Reg::Rcx, -4095);
         assert!(builder.fold_alu_immediate(Alu::Compare, Reg::Rax, Reg::Rcx, 64));
@@ -1471,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_test_keeps_loads_needed_at_other_entry_points_or_widths() {
+    fn sign_bit_fold_keeps_needed_loads() {
         let mut builder = AllocatedBuilder::default();
         builder.mov_imm32(Reg::Rcx, 1 << 31);
         assert!(!builder.fold_below_sign_bit(Reg::Rax, Reg::Rcx, 64));
@@ -1485,7 +1485,7 @@ mod tests {
     }
 
     #[test]
-    fn nought_below_a_register_tests_the_register() {
+    fn zero_below_register_becomes_test() {
         let mut builder = AllocatedBuilder::default();
         builder.xor_self(Reg::Rax);
         assert!(builder.fold_zero_below(Reg::Rax, Reg::R15, 64));
@@ -1511,7 +1511,7 @@ mod tests {
     /// The flags of a whole word's sum do not describe its low half, so the
     /// 32-bit test of it stays.
     #[test]
-    fn a_test_the_last_step_answered_goes() {
+    fn drops_test_of_flags_already_set() {
         let test = |reg, bits| Inst::Alu {
             op: Alu::Test,
             dst: reg,
@@ -1538,7 +1538,7 @@ mod tests {
     }
 
     #[test]
-    fn a_constant_is_taken_back_past_a_spill_of_something_else() {
+    fn folds_constant_past_unrelated_spill() {
         let mut builder = AllocatedBuilder::default();
         builder.push_imm8(1);
         builder.pop(Reg::R10);
@@ -1566,7 +1566,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tail_rewrite_leaves_alone_what_a_label_enters() {
+    fn tail_rewrite_stops_at_label() {
         let mut builder = AllocatedBuilder::default();
         builder.push_imm8(5);
         builder.pop(Reg::Rcx);
@@ -1596,7 +1596,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unencodable_frame_slot_is_a_verification_error() {
+    fn rejects_unencodable_frame_slot() {
         let mut builder = AllocatedBuilder::default();
         builder.load_slot(Reg::Rax, FrameSlot::at(u32::MAX));
         let error = builder.finish().unwrap_err();

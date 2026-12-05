@@ -2076,7 +2076,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cycle_of_registers_turns_round_by_swaps() {
+    fn register_cycle_becomes_swaps() {
         let reg = Place::Register;
         let two = planned(&[
             (reg(Reg::Rax), reg(Reg::R14)),

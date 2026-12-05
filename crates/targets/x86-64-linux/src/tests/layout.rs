@@ -3,7 +3,7 @@ use faun_core::ir::{Class, Program, legalize, natural::Config};
 use faun_core::targets::Target;
 
 #[test]
-fn checked_native_compilation_rejects_foreign_runtime_layouts() {
+fn rejects_foreign_runtime_layouts() {
     let (mut program, main) = Program::new("seven");
     program.define(main, |b, _| {
         let seven = b.constant(Class::Natural, 7);
@@ -23,7 +23,7 @@ fn checked_native_compilation_rejects_foreign_runtime_layouts() {
 }
 
 #[test]
-fn short_table_rows_survive_projection_slicing_and_growth() {
+fn short_rows_survive_slicing_and_growth() {
     let source = r#"
 import std.host {Host}
 
@@ -54,7 +54,7 @@ main!(host) -> (
 }
 
 #[test]
-fn a_loop_builds_its_constant_lookup_table_once_and_can_return_a_row() {
+fn builds_constant_table_once_outside_loop() {
     let source = r#"
 import std.host {Host}
 
@@ -126,7 +126,7 @@ main!(host) -> (
 }
 
 #[test]
-fn input_room_covers_every_count_accepted_at_a_parameter() {
+fn buffer_room_covers_parameter_range() {
     use faun_core::ir::{Offset, Width};
     let (mut p, main) = Program::new("main");
     let byte = Class::fixed(8);
@@ -156,7 +156,7 @@ fn input_room_covers_every_count_accepted_at_a_parameter() {
 }
 
 #[test]
-fn short_scalar_buffers_keep_live_snapshots_across_growth_and_spill() {
+fn short_buffers_keep_snapshots_across_growth() {
     let source = r"
 import std.host {Host}
 

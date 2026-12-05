@@ -211,8 +211,9 @@ mod tests {
     use super::*;
     use faun_core::ir::Class;
 
+    /// The shared shift is not omitted because `main` also returns it.
     #[test]
-    fn recognition_requires_matching_halves_and_preserves_other_uses() {
+    fn rotate_requires_matching_halves() {
         let byte = Class::fixed(8);
         let wide = Class::fixed(16);
         // A count above 7 cannot rotate a byte in this expression. With
