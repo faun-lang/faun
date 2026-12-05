@@ -13,9 +13,13 @@ while IFS= read -r program; do
     "$base" build $flag --target="$target" -o "$out/base" "$program" >/dev/null 2>&1; a=$?
     "$new" build $flag --target="$target" -o "$out/new" "$program" >/dev/null 2>&1; b=$?
     if [ $a -ne 0 ] && [ $b -ne 0 ]; then skipped=$((skipped+1)); continue; fi
-    if [ $a -eq $b ] && cmp -s "$out/base" "$out/new"; then same=$((same+1)); else differ=$((differ+1)); echo "DIFFERS: $program $flag"; fi
+    # A target may add an extension to the path it is given.
+    base_image="$(ls "$out"/base* 2>/dev/null | head -1)"
+    new_image="$(ls "$out"/new* 2>/dev/null | head -1)"
+    if [ $a -eq $b ] && [ -n "$base_image" ] && cmp -s "$base_image" "$new_image"; then same=$((same+1)); else differ=$((differ+1)); echo "DIFFERS: $program $flag"; fi
+    rm -f "$out"/base* "$out"/new*
   done
-done < <(grep -rlE '^main! *:' --include='*.fn' crates/frontend/examples eval probes 2>/dev/null | sort)
+done < <(grep -rlE '^main!?( *:|\()' --include='*.fn' crates/frontend/examples eval probes 2>/dev/null | sort)
 rm -rf "$out"
 echo "$target: $same identical, $differ differ, $skipped built by neither"
 [ "$differ" -eq 0 ]
