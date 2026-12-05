@@ -26,7 +26,7 @@ fn code(program: &Program) -> Vec<u8> {
 }
 
 #[test]
-fn byte_arithmetic_uses_the_6502_carry_and_early_exit_loop() {
+fn byte_arithmetic_uses_6502_carry() {
     // White Flame's fifteen-byte multiply loop.
     const BYTE_MULTIPLY: &[u8] = &[
         0xA9, 0x00, 0xF0, 0x05, 0x18, 0x65, T0, 0x06, T0, 0x46, T1, 0xB0, 0xF7, 0xD0, 0xF8,
@@ -49,7 +49,7 @@ fn byte_arithmetic_uses_the_6502_carry_and_early_exit_loop() {
 }
 
 #[test]
-fn values_crossing_an_edge_in_a_ring_each_land_where_they_were_sent() {
+fn rotates_values_across_loop_edge() {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
         let word = Class::Word;
@@ -92,7 +92,7 @@ fn values_crossing_an_edge_in_a_ring_each_land_where_they_were_sent() {
 }
 
 #[test]
-fn a_frame_of_many_pages_holds_every_value_it_is_given() {
+fn frame_spanning_pages_keeps_every_value() {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
         let one = b.constant(Class::Word, 1);
@@ -116,7 +116,7 @@ fn a_frame_of_many_pages_holds_every_value_it_is_given() {
 }
 
 #[test]
-fn narrow_equality_does_not_compare_known_zero_high_bytes() {
+fn narrow_equality_skips_zero_high_bytes() {
     let code = code(&faun_core::programs::arithmetic::widened_byte_average());
     assert!(
         code.windows(2).any(|bytes| matches!(bytes, [0xC5, _])),
@@ -131,7 +131,7 @@ fn narrow_equality_does_not_compare_known_zero_high_bytes() {
 }
 
 #[test]
-fn a_byte_an_arm_leaves_with_is_read_whole() {
+fn byte_arm_result_read_in_full() {
     let program = shared::read(
         "import std.host {Host}
 
@@ -152,7 +152,7 @@ fn a_byte_an_arm_leaves_with_is_read_whole() {
 }
 
 #[test]
-fn a_byte_an_arm_leaves_in_a_pair_is_read_whole() {
+fn byte_arm_result_in_pair_read_in_full() {
     use faun_core::ir::Direction;
     let (mut program, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     let exit = TARGET.routines().declare(&mut program, "exit!");
@@ -178,7 +178,7 @@ fn a_byte_an_arm_leaves_in_a_pair_is_read_whole() {
 }
 
 #[test]
-fn it_holds_what_a_program_holds() {
+fn rejects_values_wider_than_16_bits() {
     assert!(TARGET.accepts(&wide(4)).is_ok());
     let refused = TARGET.accepts(&wide(70_000)).unwrap_err();
     assert!(refused.contains("holds 16 bits, and 70000"), "{refused}");
@@ -192,7 +192,7 @@ fn it_holds_what_a_program_holds() {
 /// Nothing here pushes but `jsr`, so a program that calls nothing needs no
 /// stack pointer.
 #[test]
-fn only_a_program_that_calls_something_sets_the_stack() {
+fn sets_stack_only_when_program_calls() {
     // ldx #$FF, txs.
     const SETS_IT: &[u8] = &[0xA2, 0xFF, 0x9A];
     let sets_stack = |program: &Program| {
@@ -219,7 +219,7 @@ fn only_a_program_that_calls_something_sets_the_stack() {
 
 /// The fixture's status is the number of values that came back wrong.
 #[test]
-fn every_value_a_function_answers_comes_back() {
+fn function_returns_every_result() {
     for params in [0, 1, 4] {
         for returns in 1..=4 {
             let program = faun_core::programs::abi::function(params, returns);
@@ -234,7 +234,7 @@ fn every_value_a_function_answers_comes_back() {
 }
 
 #[test]
-fn two_addresses_answered_are_each_their_own() {
+fn returns_two_distinct_addresses() {
     let (mut program, main) = Program::new("main");
     let left = program.intern(&[19]);
     let right = program.intern(&[42]);
@@ -309,7 +309,7 @@ struct Run {
     stderr: String,
 }
 
-fn says_stack_overflow(program: &Program) {
+fn assert_reports_stack_overflow(program: &Program) {
     let Run {
         status,
         stdout,
@@ -356,7 +356,7 @@ fn define_countdown(program: &mut Program, kept: u64) -> FunctionId {
 }
 
 #[test]
-fn a_call_too_deep_for_the_stack_says_so() {
+fn deep_recursion_reports_stack_overflow() {
     let program = shared::read(
         "import std.host {Host}
 
@@ -371,11 +371,11 @@ fn a_call_too_deep_for_the_stack_says_so() {
          )",
     )
     .expect("a program");
-    says_stack_overflow(&program);
+    assert_reports_stack_overflow(&program);
 }
 
 #[test]
-fn frames_meeting_the_heap_say_the_stack_overflowed() {
+fn frames_meeting_heap_report_stack_overflow() {
     let (mut program, main) = Program::new("main");
     let grow = faun_core::platform::Routines::builtin().declare(&mut program, "grow");
     let down = define_countdown(&mut program, 1);
@@ -393,13 +393,13 @@ fn frames_meeting_the_heap_say_the_stack_overflowed() {
         let result = b.call(down, &[hundred]);
         b.ret(&result);
     });
-    says_stack_overflow(&program);
+    assert_reports_stack_overflow(&program);
 }
 
 /// Each call keeps two hundred values across the next, and data fills half
 /// of memory, so the frames run out long before the hardware stack does.
 #[test]
-fn frames_reaching_the_image_say_the_stack_overflowed() {
+fn frames_reaching_image_report_stack_overflow() {
     let (mut program, main) = Program::new("main");
     let down = define_countdown(&mut program, 200);
     program.define(main, |b, _| {
@@ -411,7 +411,7 @@ fn frames_reaching_the_image_say_the_stack_overflowed() {
         let result = b.call(down, &[depth]);
         b.ret(&result);
     });
-    says_stack_overflow(&program);
+    assert_reports_stack_overflow(&program);
 }
 
 fn chain(links: u64, kept: u64, filler: usize) -> Program {
@@ -462,7 +462,7 @@ fn chain_result(links: u64, kept: u64) -> u16 {
 
 /// The reset routine's call to `main` counts toward the depth.
 #[test]
-fn calls_too_deep_for_the_stack_without_a_cycle_are_refused() {
+fn rejects_acyclic_calls_deeper_than_stack() {
     let refused = TARGET.prepare(&chain(140, 0, 0)).unwrap_err();
     assert_eq!(
         refused,
@@ -473,7 +473,7 @@ fn calls_too_deep_for_the_stack_without_a_cycle_are_refused() {
 }
 
 #[test]
-fn calls_as_deep_as_the_stack_holds_run() {
+fn runs_calls_at_full_stack_depth() {
     let Run {
         status,
         stdout,
@@ -487,7 +487,7 @@ fn calls_as_deep_as_the_stack_holds_run() {
 /// The first chain leaves less room than its frames take, and the second
 /// leaves more.
 #[test]
-fn frames_too_deep_for_memory_without_a_cycle_are_refused() {
+fn rejects_acyclic_frames_too_deep_for_memory() {
     const LINKS: u64 = 4;
     const KEPT: u64 = 60;
     let code = |filler: usize| {

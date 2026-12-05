@@ -494,7 +494,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_routines_a_program_reaches_are_where_it_is_told() {
+    fn entry_points_jump_into_routines() {
         let runtime = runtime(DATA, DATA, 0);
         let jump = |at: u16| {
             let at = usize::from(at - PRG);
@@ -509,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn the_routines_are_as_long_whatever_they_are_handed() {
+    fn runtime_layout_independent_of_arguments() {
         let short = runtime(DATA, DATA, 0);
         let long = runtime(0xC123, 0x9ABC, 0x0456);
         assert_eq!(short.bytes.len(), long.bytes.len());
@@ -518,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_back_lands_on_the_place_it_names() {
+    fn backward_branch_offset_reaches_label() {
         let mut asm = RuntimeAssembler::default();
         asm.label("again");
         asm.op(INX);
