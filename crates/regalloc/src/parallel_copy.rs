@@ -41,9 +41,12 @@ impl<R: Register> Copy<R> {
     /// The number lets a copy that was already requested be found without
     /// searching through the other copies.
     #[must_use]
-    pub fn key(self) -> (u64, u64) {
+    pub fn key(self) -> CopyKey {
         let CopySource::Place(source) = self.source;
-        (key(source), key(self.destination))
+        CopyKey {
+            source: key(source),
+            destination: key(self.destination),
+        }
     }
 
     /// Returns whether this copy goes from memory to memory through a
@@ -59,6 +62,13 @@ impl<R: Register> Copy<R> {
             _ => false,
         }
     }
+}
+
+/// A number for a copy, made of the numbers of its source and destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CopyKey {
+    source: u64,
+    destination: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,7 +438,7 @@ pub fn temporary<R: Register>(copies: &[Copy<R>], register: Option<R>) -> Place<
 /// them. Once there are many, copies are looked up by number.
 #[derive(Debug, Default)]
 pub struct Distinct {
-    numbered: Option<HashSet<(u64, u64)>>,
+    numbered: Option<HashSet<CopyKey>>,
 }
 
 impl Distinct {
