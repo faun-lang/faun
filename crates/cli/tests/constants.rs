@@ -5,7 +5,7 @@
 mod support;
 
 use faun_x86_64_linux::X86_64Linux;
-use support::{Package, crc32, run_counting_fuel};
+use support::{Counted, Package, crc32, run_counting_fuel};
 
 /// CRC-32 a byte at a time, through a table named inside the walk: too
 /// large to fold, so worked out as the program runs.
@@ -39,8 +39,17 @@ fn optimize_package(package: &Package) -> barb::Program {
         .clone()
 }
 
+/// Where a name is found in a program.
+#[derive(Debug, PartialEq, Eq)]
+struct Found {
+    /// Whether a definition is named so.
+    defined: bool,
+    /// Whether a definition takes a parameter named so.
+    taken: bool,
+}
+
 /// Whether any definition is named `name`, or takes a parameter named so.
-fn find_name(program: &barb::Program, name: &str) -> (bool, bool) {
+fn find_name(program: &barb::Program, name: &str) -> Found {
     let defined = program
         .function_ids()
         .any(|id| program.name(program.function(id).name) == name);
@@ -49,7 +58,7 @@ fn find_name(program: &barb::Program, name: &str) -> (bool, bool) {
             .parameter_names(id)
             .any(|parameter| parameter == name)
     });
-    (defined, taken)
+    Found { defined, taken }
 }
 
 #[test]
@@ -60,7 +69,11 @@ fn a_table_named_in_a_walk_is_built_once() {
         .collect();
     let mut spent = Vec::new();
     for len in [64, 128] {
-        let (status, written, fuel) = run_counting_fuel(&package.entry(), &bytes[..len]);
+        let Counted {
+            status,
+            written,
+            fuel,
+        } = run_counting_fuel(&package.entry(), &bytes[..len]);
         assert_eq!(status, 0);
         assert_eq!(written.trim(), crc32(&bytes[..len]).to_string());
         spent.push(fuel);
@@ -74,7 +87,7 @@ fn a_table_named_in_a_walk_is_built_once() {
         "64 bytes and the table took {first}, 64 more {}",
         both - first
     );
-    let (_, taken) = find_name(&optimize_package(&package), "table");
+    let Found { taken, .. } = find_name(&optimize_package(&package), "table");
     assert!(taken, "the table is handed to the walk");
 }
 
@@ -95,7 +108,10 @@ fn a_constant_read_once_is_left_where_it_is_read() {
     );
     assert_eq!(
         find_name(&optimize_package(&package), "total"),
-        (false, false)
+        Found {
+            defined: false,
+            taken: false
+        }
     );
 }
 
@@ -117,12 +133,17 @@ fn a_constant_that_folds_is_a_known_value() {
         main!(host) -> host.run_stdin!(app)
     ",
     );
-    let (status, written, _) = run_counting_fuel(&package.entry(), b"faun");
+    let Counted {
+        status, written, ..
+    } = run_counting_fuel(&package.entry(), b"faun");
     let expected: u32 = b"faun".iter().map(|&byte| u32::from(byte % 8).pow(2)).sum();
     assert_eq!((status, written.trim()), (0, expected.to_string().as_str()));
     assert_eq!(
         find_name(&optimize_package(&package), "squares"),
-        (false, false)
+        Found {
+            defined: false,
+            taken: false
+        }
     );
 }
 
@@ -144,11 +165,16 @@ fn a_walk_over_a_fused_range_handed_a_known_count_folds() {
         main!(host) -> host.run_stdin!(app)
     ",
     );
-    let (status, written, _) = run_counting_fuel(&package.entry(), b"");
+    let Counted {
+        status, written, ..
+    } = run_counting_fuel(&package.entry(), b"");
     assert_eq!((status, written.trim()), (0, "1210"));
     assert_eq!(
         find_name(&optimize_package(&package), "squares"),
-        (false, false)
+        Found {
+            defined: false,
+            taken: false
+        }
     );
 }
 
@@ -191,7 +217,11 @@ fn a_closed_call_named_in_a_walk_is_worked_out_once() {
         .collect();
     let mut spent = Vec::new();
     for len in [64, 128] {
-        let (status, written, fuel) = run_counting_fuel(&package.entry(), &bytes[..len]);
+        let Counted {
+            status,
+            written,
+            fuel,
+        } = run_counting_fuel(&package.entry(), &bytes[..len]);
         assert_eq!(status, 0);
         assert_eq!(written.trim(), closed_sum(&bytes[..len]).to_string());
         spent.push(fuel);
@@ -204,7 +234,7 @@ fn a_closed_call_named_in_a_walk_is_worked_out_once() {
         "64 bytes and the map took {first}, 64 more {}",
         both - first
     );
-    let (_, taken) = find_name(&optimize_package(&package), "lookup.closed");
+    let Found { taken, .. } = find_name(&optimize_package(&package), "lookup.closed");
     assert!(taken, "the map is handed to the walk");
 }
 
@@ -233,7 +263,9 @@ fn closed_calls_written_alike_are_one_constant() {
     ",
     );
     let bytes: Vec<u8> = (0..=255).collect();
-    let (status, written, _) = run_counting_fuel(&package.entry(), &bytes);
+    let Counted {
+        status, written, ..
+    } = run_counting_fuel(&package.entry(), &bytes);
     assert_eq!(
         (status, written.trim()),
         (0, closed_sum(&bytes).to_string().as_str())
@@ -273,7 +305,11 @@ fn a_closed_argument_handed_a_helper_is_worked_out_once() {
         .collect();
     let mut spent = Vec::new();
     for len in [64, 128] {
-        let (status, written, fuel) = run_counting_fuel(&package.entry(), &bytes[..len]);
+        let Counted {
+            status,
+            written,
+            fuel,
+        } = run_counting_fuel(&package.entry(), &bytes[..len]);
         assert_eq!(status, 0);
         assert_eq!(written.trim(), closed_sum(&bytes[..len]).to_string());
         spent.push(fuel);

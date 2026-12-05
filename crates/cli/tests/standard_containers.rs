@@ -6,7 +6,7 @@
 
 mod support;
 
-use support::Package;
+use support::{Checked, Package};
 
 /// Each value feeds a hasher its parts, a record's and a tuple's members
 /// in order, as the words and byte strings a tracing hasher records.
@@ -38,7 +38,7 @@ fn each_value_feeds_a_hasher_its_parts() {
          expect fed({x: 2, y: [3]}) == fed({y: [3], x: 2}) & fed({x: 2, y: [3]}).len() == 3
          expect fed(((1, 2), [(3, True)])) == [1, 2, 1, 3, 1]"#,
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 8));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(8));
 }
 
 /// A sorted map and set answer in key order, whatever order they were
@@ -66,7 +66,10 @@ fn sorted_containers_keep_their_keys_in_order() {
          expect SortedSet.of_list([3, 1, 2, 3, 1]).to_list() == [1, 2, 3]
          expect SortedSet.of_list([1, 2, 3]).union(SortedSet.of_list([3, 4])).to_list() == [1, 2, 3, 4]"#,
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 15));
+    assert_eq!(
+        support::test_file(&package.entry()),
+        Checked::all_passed(15)
+    );
 }
 
 /// A map and a set keyed by hash answer in insertion order, a key of any
@@ -111,5 +114,8 @@ fn hashed_containers_keep_insertion_order() {
          expect letters.difference(Set.of_list(["x"])).to_list() == ["y", "z"]
          expect letters == Set.of_list(["z", "y", "x"])"#,
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 27));
+    assert_eq!(
+        support::test_file(&package.entry()),
+        Checked::all_passed(27)
+    );
 }

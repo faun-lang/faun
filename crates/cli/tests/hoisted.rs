@@ -4,13 +4,16 @@
 
 mod support;
 
-use support::{MACHINES, Package, faun};
+use support::{MACHINES, Package, Ran, faun};
 
 /// That `package` prints `expected` built for every target.
 fn assert_prints_everywhere(package: &Package, expected: &str) {
     for target in MACHINES {
-        let (status, written, said) =
-            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stdout: written,
+            stderr: said,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(
             (status, written.trim()),
             (Some(0), expected),

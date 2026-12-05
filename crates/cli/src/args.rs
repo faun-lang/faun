@@ -55,6 +55,13 @@ pub(crate) enum Command {
     },
 }
 
+/// A command, and how its diagnostics are coloured.
+#[derive(Clone, Debug)]
+pub(crate) struct Invocation {
+    pub(crate) command: Command,
+    pub(crate) color: Color,
+}
+
 /// Whether diagnostics are coloured, as `--color` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Color {
@@ -78,10 +85,10 @@ pub(crate) enum Stage {
 
 /// Parse this process's arguments, printing help, the version or an error
 /// and exiting where they ask for no command.
-pub(crate) fn parse() -> (Command, Color) {
+pub(crate) fn parse() -> Invocation {
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
     match parse_arguments(&given) {
-        ParseOutcome::Command(command) => command,
+        ParseOutcome::Command(invocation) => invocation,
         ParseOutcome::Out(text) => {
             println!("{text}");
             std::process::exit(0)
@@ -100,7 +107,7 @@ const MISUSED: i32 = 2;
 
 /// What arguments ask for.
 enum ParseOutcome {
-    Command((Command, Color)),
+    Command(Invocation),
     /// Help or the version, asked for: written to standard output.
     Out(String),
     /// No command, or one missing what it needs: written to standard error.
@@ -114,7 +121,7 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
         return ParseOutcome::Misused(help(&parser, &["--help"]));
     }
     match parser.run_inner(Args::from(given).set_name("faun")) {
-        Ok(command) => ParseOutcome::Command(command),
+        Ok(invocation) => ParseOutcome::Command(invocation),
         Err(ParseFailure::Stdout(doc, full)) => {
             let text = doc.monochrome(full);
             let text = text.trim_end();
@@ -137,7 +144,7 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
 }
 
 /// Every command, parsed into a [`Command`] and its `--color`.
-fn parser() -> OptionParser<(Command, Color)> {
+fn parser() -> OptionParser<Invocation> {
     choice([
         check().boxed(),
         build().boxed(),
@@ -155,34 +162,46 @@ fn parser() -> OptionParser<(Command, Color)> {
 }
 
 /// The examples closing the help, each a real invocation and what it does.
-const EXAMPLES: [(&str, &str); 5] = [
-    ("faun run hello.fn", "Compile hello.fn and run it"),
-    (
-        "faun build -o hello hello.fn",
-        "Compile hello.fn into ./hello",
-    ),
-    ("faun check hello.fn", "Check hello.fn for errors"),
-    (
-        "faun test main.fn",
-        "Run the expectations in main.fn's package",
-    ),
-    (
-        "faun build --target wasm32-wasi hello.fn",
-        "Compile hello.fn for WebAssembly",
-    ),
+const EXAMPLES: [Example; 5] = [
+    Example {
+        invocation: "faun run hello.fn",
+        what: "Compile hello.fn and run it",
+    },
+    Example {
+        invocation: "faun build -o hello hello.fn",
+        what: "Compile hello.fn into ./hello",
+    },
+    Example {
+        invocation: "faun check hello.fn",
+        what: "Check hello.fn for errors",
+    },
+    Example {
+        invocation: "faun test main.fn",
+        what: "Run the expectations in main.fn's package",
+    },
+    Example {
+        invocation: "faun build --target wasm32-wasi hello.fn",
+        what: "Compile hello.fn for WebAssembly",
+    },
 ];
+
+/// An invocation shown in the help, and what it does.
+struct Example {
+    invocation: &'static str,
+    what: &'static str,
+}
 
 /// [`EXAMPLES`] as a section of help, a column each, indented as bpaf
 /// indents its own sections.
 fn examples() -> Doc {
     let width = EXAMPLES
         .iter()
-        .map(|(invocation, _)| invocation.len())
+        .map(|example| example.invocation.len())
         .max()
         .unwrap_or(0);
     let mut doc = Doc::default();
     doc.emphasis("Examples:");
-    for (invocation, what) in EXAMPLES {
+    for Example { invocation, what } in EXAMPLES {
         // A newline then a space is a line break to bpaf, which a newline
         // then four spaces would make a code block, left out of short help.
         doc.text("\n ");
@@ -193,7 +212,7 @@ fn examples() -> Doc {
 }
 
 /// The help `args` ask `parser` for, as it would print it.
-fn help(parser: &OptionParser<(Command, Color)>, args: &[&str]) -> String {
+fn help(parser: &OptionParser<Invocation>, args: &[&str]) -> String {
     match parser.run_inner(Args::from(args).set_name("faun")) {
         Err(ParseFailure::Stdout(doc, full)) => doc.monochrome(full).trim_end().to_owned(),
         _ => unreachable!("--help is always answered with help"),
@@ -203,7 +222,7 @@ fn help(parser: &OptionParser<(Command, Color)>, args: &[&str]) -> String {
 /// Where `message` says `command`, the first argument, was given without an argument it needs,
 /// that said in words, with the command's usage.
 fn describe_missing_argument(
-    parser: &OptionParser<(Command, Color)>,
+    parser: &OptionParser<Invocation>,
     command: &str,
     message: &str,
 ) -> Option<String> {
@@ -242,7 +261,7 @@ fn file_hint(first: &OsStr) -> String {
     }
 }
 
-fn check() -> impl Parser<(Command, Color)> {
+fn check() -> impl Parser<Invocation> {
     let target = target();
     let source = positional::<PathBuf>("PATH").help("The source file to check");
     with_color(construct!(Command::Check { target, source }))
@@ -251,7 +270,7 @@ fn check() -> impl Parser<(Command, Color)> {
         .command("check")
 }
 
-fn build() -> impl Parser<(Command, Color)> {
+fn build() -> impl Parser<Invocation> {
     let target = target();
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
     let output = short('o')
@@ -288,7 +307,7 @@ fn build() -> impl Parser<(Command, Color)> {
     .command("build")
 }
 
-fn run() -> impl Parser<(Command, Color)> {
+fn run() -> impl Parser<Invocation> {
     let target = target();
     let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
@@ -306,7 +325,7 @@ fn run() -> impl Parser<(Command, Color)> {
     .command("run")
 }
 
-fn test() -> impl Parser<(Command, Color)> {
+fn test() -> impl Parser<Invocation> {
     let target = target();
     let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file whose package to test");
@@ -320,7 +339,7 @@ fn test() -> impl Parser<(Command, Color)> {
     .command("test")
 }
 
-fn emit() -> impl Parser<(Command, Color)> {
+fn emit() -> impl Parser<Invocation> {
     let target = target();
     let stage = positional::<String>("STAGE")
         .help("The stage to print: barb, machine, claims or target")
@@ -342,7 +361,7 @@ fn emit() -> impl Parser<(Command, Color)> {
     .command("emit")
 }
 
-fn bundle() -> impl Parser<(Command, Color)> {
+fn bundle() -> impl Parser<Invocation> {
     let target = target();
     let output = short('o')
         .long("output")
@@ -361,7 +380,7 @@ fn bundle() -> impl Parser<(Command, Color)> {
     .command("bundle")
 }
 
-fn fetch() -> impl Parser<(Command, Color)> {
+fn fetch() -> impl Parser<Invocation> {
     let source = positional::<PathBuf>("PATH").help("The root module of the package");
     with_color(construct!(Command::Fetch { source }))
         .to_options()
@@ -369,7 +388,7 @@ fn fetch() -> impl Parser<(Command, Color)> {
         .command("fetch")
 }
 
-fn uses() -> impl Parser<(Command, Color)> {
+fn uses() -> impl Parser<Invocation> {
     let source = positional::<PathBuf>("PATH").help("The root module of the package");
     with_color(construct!(Command::Uses { source }))
         .to_options()
@@ -386,7 +405,7 @@ fn debug() -> impl Parser<bool> {
 }
 
 /// A subcommand's own arguments, with `--color`.
-fn with_color(command: impl Parser<Command>) -> impl Parser<(Command, Color)> {
+fn with_color(command: impl Parser<Command>) -> impl Parser<Invocation> {
     let color = long("color")
         .help("When to colour diagnostics: auto, always or never")
         .argument::<String>("WHEN")
@@ -398,7 +417,7 @@ fn with_color(command: impl Parser<Command>) -> impl Parser<(Command, Color)> {
         })
         .fallback(Color::Auto);
     // Options go before what a subcommand takes positionally.
-    construct!(color, command).map(|(color, command)| (command, color))
+    construct!(color, command).map(|(color, command)| Invocation { command, color })
 }
 
 /// `--target`, defaulting to [`NATIVE`] and required where there is none.

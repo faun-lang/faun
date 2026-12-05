@@ -3,7 +3,7 @@
 mod support;
 
 use std::process::Command;
-use support::{Package, faun};
+use support::{Package, Ran, faun};
 
 const BYTE_RESULT: &str = r"pick : (Nat, List(U8)) -> Result(List(U8), U8)
         pick(0, _) -> Err(11)
@@ -22,11 +22,18 @@ fn both_arms_run_on_wasm_and_6502() {
     let package = Package::new("byte-result-targets", BYTE_RESULT);
     for target in ["wasm32-wasi", "mos6502-sim65"] {
         for (args, expected) in [(vec![], 11), (vec!["a", "b"], 3)] {
-            let (status, _, said) =
-                faun(&["run", "--target", target], &package.entry(), &args, b"");
+            let Ran {
+                status,
+                stderr: said,
+                ..
+            } = faun(&["run", "--target", target], &package.entry(), &args, b"");
             assert_eq!(status, Some(expected), "{target}: {said}");
         }
-        let (status, _, said) = faun(&["test", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stderr: said,
+            ..
+        } = faun(&["test", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {said}");
     }
 }
@@ -75,7 +82,11 @@ fn shared_semantic_facts_lower_on_wasm_and_6502() {
     ",
     );
     for target in ["wasm32-wasi", "mos6502-sim65"] {
-        let (status, _, said) = faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stderr: said,
+            ..
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(2), "{target}: {said}");
     }
 }

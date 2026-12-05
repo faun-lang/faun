@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::fs;
 
 use faun_x86_64_linux::X86_64Linux;
-use support::Package;
+use support::{Checked, Exited, Package};
 
 /// Every expectation in the package is asked, the entry's and those of the
 /// modules it imports, numbered in the order the modules were loaded; the
@@ -37,7 +37,7 @@ fn a_test_build_asks_every_expectation_in_the_package() {
     )
     .unwrap();
 
-    let (failed, count) = support::test_file(&package.entry());
+    let Checked { failed, count } = support::test_file(&package.entry());
     assert_eq!(count, 5);
     assert_eq!(failed, ["main.fn:9", "halves.fn:7"]);
     // Built as an application, the package is its own `main!`.
@@ -60,7 +60,7 @@ fn a_package_of_thousands_of_expectations_is_asked() {
     }
     let package = Package::new("thousands", &source);
 
-    let (failed, count) = support::test_file_reporting_failures(&package.entry());
+    let Checked { failed, count } = support::test_file_reporting_failures(&package.entry());
     assert_eq!(count, expectation_count);
     // The entry's source starts with the host's import and a blank line,
     // then `main!` and a blank line.
@@ -132,7 +132,7 @@ fn a_record_literal_builds_through_a_pairing() {
          expect dims(\"3\", \"4\", \"5\") == Ok({width: 3, height: 4, depth: 5})
          expect dims(\"3\", \"x\", \"5\") == Err(Malformed)",
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 2));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
 /// Generated expressions must not need spare bytes in their source span.
@@ -152,7 +152,7 @@ fn record_builders_do_not_depend_on_whitespace() {
                  expect built == Ok({{a: 1, b: True, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10}})"
             ),
         );
-        assert_eq!(support::test_file(&package.entry()), (Vec::new(), 1));
+        assert_eq!(support::test_file(&package.entry()), Checked::all_passed(1));
     }
 }
 
@@ -171,7 +171,7 @@ fn a_method_without_a_signature_is_called_with_a_dot() {
         "export {Box}\n\nBox : Nat.(\n  of : Nat -> Box\n  of(n) -> Box(n)\n\n  twice(Box(n)) -> n * 2\n)\n\nexpect Box.of(3).twice() == 6\n",
     )
     .unwrap();
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 2));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
 /// An operator spelled as a method written without a signature is settled
@@ -195,7 +195,7 @@ fn an_operator_reaches_a_method_without_a_signature() {
          expect total([Pair.of(1, 2), Pair.of(3, 4)]).a == 4
          expect swapped([Pair.of(1, 2)]).map(|pair| pair.a) == [2]",
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 3));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
 /// A field read in a definition without a signature, off a value it takes
@@ -233,7 +233,7 @@ fn a_generic_field_read_is_met_by_any_type_having_the_field() {
          expect xs([Point.of(1, 0), Point.of(2, 0)]) == [1, 2]
          expect apart({at: Point.of(9, 1)}, {at: Point.of(2, 1)}) == 7",
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 8));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(8));
 }
 
 /// A generic field read written in one module is met by a declared type
@@ -256,7 +256,7 @@ fn a_generic_field_read_reaches_across_modules() {
         "export {Point, x_of}\n\nPoint : {x: Nat, y: Nat}.(\n  of(x, y) -> Point({x, y})\n)\n\nx_of(v) -> v.x\n",
     )
     .unwrap();
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 2));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
 /// A name read with no call is the field where a declared type has a field
@@ -280,7 +280,7 @@ fn a_bare_read_is_the_field_before_the_method() {
          expect called(Both.of(2)) == 200
          expect doubled(Both.of(4)) == 8",
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 3));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
 /// A closed record and a tuple say themselves as Ori writes them: a
@@ -295,7 +295,7 @@ fn records_and_tuples_say_themselves() {
          expect (1, \"a\").to_str() == \"(1, \\\"a\\\")\" & {}.to_str() == \"{}\"
          expect {name: \"n\", inner: {z: [1, 2], a: (True, -3)}}.to_str() == \"{inner: {a: (True, -3), z: [1, 2]}, name: \\\"n\\\"}\"",
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 3));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
 #[test]
@@ -308,7 +308,7 @@ fn a_result_that_cannot_fail_is_shown_and_compared() {
          expect never.to_str() == \"Ok(1)\"
          expect never == Ok(1)",
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 2));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
 /// A type nothing decides, whose values are only shown or compared, is `[]`.
@@ -322,7 +322,7 @@ fn an_undecided_type_only_read_defaults_to_the_empty_row() {
          expect \"finished: ${Ok(\"done\")}\" == \"finished: Ok(\\\"done\\\")\"
          expect stub(1).to_str() == \"Ok(\\\"\\\")\"",
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 3));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
 /// A constructor its module exports with its type's `.*` may be imported
@@ -341,13 +341,13 @@ fn a_constructor_is_imported_by_itself() {
         "export {Shape.*, Hidden, area}\n\nShape : [Circle(Nat), Square(Nat)]\nHidden : [Secret]\n\narea : Shape -> Nat\narea(Circle(r)) -> 3 * r * r\narea(Square(s)) -> s * s\n",
     )
     .unwrap();
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 1));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(1));
 }
 
 #[test]
 fn a_package_without_expectations_has_nothing_to_ask() {
     let package = Package::new("no-expectations", "main!(host) -> host.exit!(0)");
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 0));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(0));
 }
 
 /// `faun test` tells an expectation that does not hold as it tells any
@@ -420,8 +420,8 @@ fn a_failed_comparison_says_both_sides() {
     let reported = support::test_file_within(&package.entry(), 100_000_000).unwrap();
     assert_eq!(
         reported,
-        (
-            vec![
+        Checked {
+ failed: vec![
                 "main.fn:14: this expectation does not hold\n  left:  6\n  right: 7".to_owned(),
                 "main.fn:15: this expectation does not hold\n  left:  [\"a\", \"b\"]\n  right: [\"a\", \"b\"]".to_owned(),
                 "main.fn:16: this expectation does not hold\n  left:  9\n  right: 9".to_owned(),
@@ -430,8 +430,8 @@ fn a_failed_comparison_says_both_sides() {
                 "main.fn:22: this expectation does not hold\n  neither side is shown: `Level` has no `to_str`".to_owned(),
                 "main.fn:23: this expectation does not hold".to_owned(),
             ],
-            8
-        )
+ count: 8,
+ }
     );
 }
 
@@ -472,7 +472,7 @@ fn the_expectation_that_runs_out_of_steps_is_named() {
 /// expects of itself.
 #[test]
 fn the_standard_library_holds_its_expectations() {
-    let (failed, count) = support::test_file(faun_frontend::standard_path());
+    let Checked { failed, count } = support::test_file(faun_frontend::standard_path());
     assert!(count > 0);
     assert_eq!(failed, Vec::<String>::new());
 }
@@ -518,7 +518,7 @@ fn wide_words_work_bit_by_bit() {
          expect (U32.of_nat(0xf0f0f0f0) ^ 0xffffffff) == 0x0f0f0f0f
          expect U16.of_nat(0x8001).rotate_left(4) == 0x0018",
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 5));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(5));
 }
 
 /// A package asks its own expectations, which may call into a package it
@@ -541,7 +541,7 @@ fn a_dependency_is_called_and_its_expectations_are_its_own() {
         "package {}\n\nexport {double_square}\n\ndouble_square : Nat -> Nat\ndouble_square(n) -> n * n * 2\n\nexpect double_square(0) == 1\n",
     )
     .unwrap();
-    let (failed, count) = support::test_file(&package.entry());
+    let Checked { failed, count } = support::test_file(&package.entry());
     assert_eq!((failed, count), (vec!["main.fn:8".to_owned()], 2));
 }
 
@@ -562,7 +562,7 @@ fn floats_read_add_divide_and_say_themselves() {
          expect F64.from_str(\"0.1\") == Ok(0.1) & F32.from_str(\"1e\") == Err(Malformed)
          expect F32.sqrt(2.0).to_bits() == 0x3fb504f3 & F32.nan == F32.nan",
     );
-    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 6));
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(6));
 }
 
 /// Two numbers a program is handed, and what `bitwise-input` says of them.
@@ -613,7 +613,10 @@ fn bitwise_and_powers_of_numbers_read_at_run_time() {
         let said: String = said.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(
             support::run_file(&package.entry(), input.as_bytes()),
-            (0, format!("{said}\n")),
+            Exited {
+                status: 0,
+                written: format!("{said}\n")
+            },
             "{input}"
         );
     }
@@ -641,7 +644,10 @@ fn a_float_is_read_from_standard_input() {
     for (input, said) in [("1.25", "2.5\n"), ("x", "err\n")] {
         assert_eq!(
             support::run_file(&package.entry(), input.as_bytes()),
-            (0, said.to_owned()),
+            Exited {
+                status: 0,
+                written: said.to_owned()
+            },
             "{input}"
         );
     }
@@ -672,7 +678,10 @@ fn floats_keep_the_ieee_contract() {
         // definitions must answer the same, where no instruction does.
         assert_eq!(
             support::test_file_by_definitions(&floats.join(entry)),
-            (Vec::new(), count),
+            Checked {
+                failed: Vec::new(),
+                count
+            },
             "{entry} by its definitions"
         );
     }

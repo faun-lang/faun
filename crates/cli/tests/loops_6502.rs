@@ -10,13 +10,17 @@
 mod support;
 
 use std::fmt::Write as _;
-use support::{Package, faun};
+use support::{Package, Ran, faun};
 
 /// What `source` prints handed `argument`, on WebAssembly and on the 6502,
 /// which must be the same thing.
 fn run_alike(package: &Package, argument: &str) -> String {
     let run = |target: &str| {
-        let (status, printed, said) = faun(
+        let Ran {
+            status,
+            stdout: printed,
+            stderr: said,
+        } = faun(
             &["run", "--target", target],
             &package.entry(),
             &[argument],

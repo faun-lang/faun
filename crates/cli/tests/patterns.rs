@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use faun_x86_64_linux::X86_64Linux;
-use support::{Package, run_file};
+use support::{Exited, Package, run_file};
 
 /// How many functions are written, unless `FAUN_PATTERN_CASES` says.
 const CASES: usize = 120;
@@ -81,7 +81,11 @@ enum Guard {
     /// `if n > k`, of a bound `Nat`.
     Above(String, u32),
     /// `if o is Some(m) & m > k`, of a bound `Opt`.
-    IsSomeAbove(String, String, u32),
+    IsSomeAbove {
+        name: String,
+        inner: String,
+        bound: u32,
+    },
 }
 
 struct Clause {
@@ -139,13 +143,23 @@ impl Draw {
 /// What a clause's patterns bind, by name and type, as they are drawn.
 struct Binding<'a> {
     draw: &'a mut Draw,
-    bound: Vec<(String, Ty)>,
+    bound: Vec<Bound>,
+}
+
+/// A name a pattern binds, and its type.
+#[derive(Clone)]
+struct Bound {
+    name: String,
+    ty: Ty,
 }
 
 impl Binding<'_> {
     fn name(&mut self, ty: Ty) -> String {
         let name = format!("v{}", self.bound.len());
-        self.bound.push((name.clone(), ty));
+        self.bound.push(Bound {
+            name: name.clone(),
+            ty,
+        });
         name
     }
 
@@ -208,21 +222,25 @@ impl Binding<'_> {
     /// A guard on something the clause bound, where it bound something a
     /// guard can ask of.
     fn guard(&mut self) -> Option<Guard> {
-        let guardable: Vec<(String, Ty)> = self
+        let guardable: Vec<Bound> = self
             .bound
             .iter()
-            .filter(|(_, ty)| *ty != Ty::List)
+            .filter(|bound| bound.ty != Ty::List)
             .cloned()
             .collect();
         if guardable.is_empty() {
             return None;
         }
-        let (name, ty) = guardable[self.draw.below(guardable.len())].clone();
+        let Bound { name, ty } = guardable[self.draw.below(guardable.len())].clone();
         let bound = [0, 1, 3, 70][self.draw.below(4)];
         Some(match ty {
             Ty::Bool => Guard::IsTrue(name),
             Ty::Nat => Guard::Above(name, bound),
-            Ty::Opt => Guard::IsSomeAbove(name, format!("m{}", self.bound.len()), bound),
+            Ty::Opt => Guard::IsSomeAbove {
+                name,
+                inner: format!("m{}", self.bound.len()),
+                bound,
+            },
             Ty::List => unreachable!("lists are not asked of"),
         })
     }
@@ -343,7 +361,7 @@ fn spell_guard(guard: &Guard) -> String {
     match guard {
         Guard::IsTrue(name) => name.clone(),
         Guard::Above(name, bound) => format!("{name} > {bound}"),
-        Guard::IsSomeAbove(name, inner, bound) => {
+        Guard::IsSomeAbove { name, inner, bound } => {
             format!("{name} is Some({inner}) & {inner} > {bound}")
         }
     }
@@ -520,7 +538,11 @@ fn is_guard_satisfied(guard: &Guard, bound: &HashMap<String, Value>) -> bool {
         Guard::Above(name, expected) => {
             matches!(bound[name], Value::Nat(found) if found > *expected)
         }
-        Guard::IsSomeAbove(name, _, expected) => {
+        Guard::IsSomeAbove {
+            name,
+            bound: expected,
+            ..
+        } => {
             matches!(bound[name], Value::Opt(Some(found)) if found > *expected)
         }
     }
@@ -544,9 +566,17 @@ fn is_covering(pattern: &Pattern) -> bool {
     }
 }
 
-/// The clause answering `values`, and whether one with no guard matches
-/// them, counted as covering them, which is what covering them is.
-fn evaluate_model(function: &Function, values: &[Value]) -> (Option<usize>, bool) {
+/// What a function's clauses make of some values.
+struct Modelled {
+    /// The clause answering them.
+    answering: Option<usize>,
+    /// Whether one with no guard matches them, counted as covering them,
+    /// which is what covering them is.
+    covered: bool,
+}
+
+/// How the clauses of `function` answer `values`.
+fn evaluate_model(function: &Function, values: &[Value]) -> Modelled {
     let mut result = None;
     let mut covered = false;
     for (at, clause) in function.clauses.iter().enumerate() {
@@ -568,7 +598,10 @@ fn evaluate_model(function: &Function, values: &[Value]) -> (Option<usize>, bool
             result = Some(at);
         }
     }
-    (result, covered)
+    Modelled {
+        answering: result,
+        covered,
+    }
 }
 
 fn write_program(functions: &[&Function], spell_calls: impl Fn(&Function) -> String) -> String {
@@ -711,7 +744,8 @@ fn assert_draw_is_complete(functions: &[Function]) {
         })
     });
     assert!(has_numeral_run, "no run of four numerals drawn");
-    let has_is_guard = clauses().any(|clause| matches!(clause.guard, Some(Guard::IsSomeAbove(..))));
+    let has_is_guard =
+        clauses().any(|clause| matches!(clause.guard, Some(Guard::IsSomeAbove { .. })));
     assert!(has_is_guard, "no `is` guard drawn");
 }
 
@@ -755,7 +789,9 @@ fn check_results_as_modelled(batch: usize, functions: &[&Function]) -> Vec<Strin
             error.message()
         )];
     }
-    let Ok((status, written)) = std::panic::catch_unwind(|| run_file(&package.entry(), &[])) else {
+    let Ok(Exited { status, written }) =
+        std::panic::catch_unwind(|| run_file(&package.entry(), &[]))
+    else {
         return vec![format!("{source}broke where it ran")];
     };
     assert_eq!(status, 0, "{source}");
@@ -773,7 +809,7 @@ fn compare_results(function: &Function, line: &str) -> Option<String> {
     let found = parse_clause_numbers(line);
     let expected = values.iter().map(|values| {
         evaluate_model(function, values)
-            .0
+            .answering
             .expect("a covered value is answered")
     });
     let mismatch = values
@@ -818,7 +854,7 @@ fn clauses_cover_and_answer_as_their_patterns_say() {
     for function in &functions {
         let uncovered = sample_arguments(&function.parameters)
             .into_iter()
-            .find(|values| !evaluate_model(function, values).1);
+            .find(|values| !evaluate_model(function, values).covered);
         match uncovered {
             None => covering.push(function),
             Some(values) => wrong.extend(check_rejected_as_uncovering(function, &values)),

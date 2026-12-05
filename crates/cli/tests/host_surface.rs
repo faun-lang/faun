@@ -12,7 +12,7 @@
 mod support;
 
 use std::path::Path;
-use support::faun;
+use support::{Ran, faun};
 
 const TARGETS: [&str; 5] = [
     "x86_64-linux",
@@ -46,7 +46,11 @@ fn every_host_in_a_tier_answers_for_it_alike() {
             .join("tests/host-surface")
             .join(format!("{tier}.fn"));
         for target in TARGETS {
-            let (status, _, said) = faun(&["check", "--target", target], &path, &[], b"");
+            let Ran {
+                status,
+                stderr: said,
+                ..
+            } = faun(&["check", "--target", target], &path, &[], b"");
             if supporting.contains(&target) {
                 assert_eq!(status, Some(0), "{target} should answer for {tier}: {said}");
             } else {

@@ -9,27 +9,52 @@ use faun_core::targets::Target;
 use faun_mos6502_sim65::Mos6502Sim65;
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
-use support::{Package, run_counting_fuel};
+use support::{Counted, Package, run_counting_fuel};
+
+/// What a program printed, and the fuel it spent.
+struct Measured {
+    printed: String,
+    fuel: u64,
+}
 
 /// The fuel a program spends on `steps` bytes of input, which it takes as
 /// how many steps to make, and what it prints.
-fn measure_fuel(package: &Package, steps: usize) -> (String, u64) {
-    let (status, written, fuel) = run_counting_fuel(&package.entry(), &vec![0; steps]);
+fn measure_fuel(package: &Package, steps: usize) -> Measured {
+    let Counted {
+        status,
+        written,
+        fuel,
+    } = run_counting_fuel(&package.entry(), &vec![0; steps]);
     assert_eq!(status, 0);
-    (written.trim().to_owned(), fuel)
+    Measured {
+        printed: written.trim().to_owned(),
+        fuel,
+    }
+}
+
+/// What a program printed after few steps and after many.
+struct Stepped {
+    few: String,
+    many: String,
 }
 
 /// Whether 100 steps more cost far less, a step, than the `len` elements of
 /// the list a copy would move.
-fn measure_step_cost(package: &Package, len: u64) -> (String, String, u64) {
-    let (few, first) = measure_fuel(package, 100);
-    let (many, second) = measure_fuel(package, 200);
+fn measure_step_cost(package: &Package, len: u64) -> Stepped {
+    let Measured {
+        printed: few,
+        fuel: first,
+    } = measure_fuel(package, 100);
+    let Measured {
+        printed: many,
+        fuel: second,
+    } = measure_fuel(package, 200);
     let step = (second - first) / 100;
     assert!(
         step * 4 < len,
         "a step cost {step} fuel, as if the {len} elements were copied"
     );
-    (few, many, step)
+    Stepped { few, many }
 }
 
 #[test]
@@ -66,7 +91,7 @@ fn a_list_joined_to_a_run_of_itself_grows_where_it_lies() {
         let last: Vec<String> = out[out.len() - 6..].iter().map(u8::to_string).collect();
         format!("{} {sum} [{}]", out.len(), last.join(", "))
     };
-    let (few, many, _) = measure_step_cost(&package, 2000);
+    let Stepped { few, many } = measure_step_cost(&package, 2000);
     assert_eq!(few, expected(100));
     assert_eq!(many, expected(200));
 }
@@ -95,7 +120,9 @@ fn a_run_of_words_joined_to_its_list_keeps_every_claim() {
         main!(host) -> host.run_stdin!(app)
     "#,
     );
-    let (written, _) = measure_fuel(&package, 3);
+    let Measured {
+        printed: written, ..
+    } = measure_fuel(&package, 3);
     assert_eq!(
         written,
         "a!,bb!,ccc!,a!,bb!,ccc! bb!,ccc!,a!,bb! a!,bb!,ccc!,ccc!,bb!,ccc!,a!,bb!"
@@ -142,7 +169,7 @@ fn a_read_beside_a_write_of_the_same_list_is_made_before_it() {
             prev.iter().sum::<usize>()
         )
     };
-    let (few, many, _) = measure_step_cost(&package, 1024);
+    let Stepped { few, many } = measure_step_cost(&package, 1024);
     assert_eq!(few, expected(100));
     assert_eq!(many, expected(200));
 }
@@ -193,7 +220,7 @@ fn an_element_read_out_and_written_back_grows_where_it_lies() {
         let sums: Vec<usize> = buckets.iter().map(|b| b.iter().sum()).collect();
         format!("[8000, 8000, 8000, 8000] {lens:?} {sums:?}")
     };
-    let (few, many, _) = measure_step_cost(&package, 8000);
+    let Stepped { few, many } = measure_step_cost(&package, 8000);
     assert_eq!(few, expected(100));
     assert_eq!(many, expected(200));
 }
@@ -228,7 +255,9 @@ fn an_element_written_back_leaves_every_kept_list_as_it_was() {
         main!(host) -> host.run_stdin!(app)
     "#,
     );
-    let (written, _) = measure_fuel(&package, 7);
+    let Measured {
+        printed: written, ..
+    } = measure_fuel(&package, 7);
     assert_eq!(
         written,
         "[[0], [0, 1], [0, 1, 2]] [0, 1] [[0], [0, 1, 9], [0, 1, 2]] [[0], [0, 1, 9], [0, 1, 2]] \
@@ -280,7 +309,7 @@ fn a_front_built_again_from_its_own_pieces_is_written_where_it_lies() {
         let first: Vec<String> = out[..6].iter().map(u64::to_string).collect();
         format!("{} {sum} [{}]", out.len(), first.join(", "))
     };
-    let (few, many, _) = measure_step_cost(&package, 4000);
+    let Stepped { few, many } = measure_step_cost(&package, 4000);
     assert_eq!(few, expected(100));
     assert_eq!(many, expected(200));
 }
@@ -364,7 +393,7 @@ fn a_front_counted_out_over_a_list_is_written_where_it_lies() {
             format_list(&over)
         );
         assert_eq!(
-            measure_fuel(&package, usize::try_from(steps).unwrap()).0,
+            measure_fuel(&package, usize::try_from(steps).unwrap()).printed,
             expected
         );
     }

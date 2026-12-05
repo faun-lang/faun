@@ -13,13 +13,22 @@ use std::process::{Command, Stdio};
 
 use support::{BuiltExamples, exit_code, file_name as name, library, pipe};
 
-/// The status the example `name` exits with on `input`, and what it wrote.
-fn run(examples: &BuiltExamples, name: &str, args: &[&str], input: &[u8]) -> (i32, Vec<u8>) {
+/// The status an example exited with, and what it wrote.
+struct Finished {
+    status: i32,
+    output: Vec<u8>,
+}
+
+/// The example `name` run on `input`.
+fn run(examples: &BuiltExamples, name: &str, args: &[&str], input: &[u8]) -> Finished {
     let output = pipe(
         examples.command(name).args(args).stderr(Stdio::null()),
         input,
     );
-    (exit_code(&output), output.stdout)
+    Finished {
+        status: exit_code(&output),
+        output: output.stdout,
+    }
 }
 
 /// A PNG reader for what the encoder writes, 8-bit samples without
@@ -94,12 +103,21 @@ fn every_image_encoded_reads_back_through_both_readers() {
     let mut files = Vec::new();
     let mut expected = Vec::new();
     for path in collect_suite() {
-        let (status, pam) = run(&examples, "topam", &[], &std::fs::read(&path).unwrap());
+        let Finished {
+            status,
+            output: pam,
+        } = run(&examples, "topam", &[], &std::fs::read(&path).unwrap());
         assert_eq!(status, 0, "{} decodes", name(&path));
         for flags in [&[][..], &["-0"], &["-1", "--unfiltered"], &["-9"]] {
-            let (status, png) = run(&examples, "topng", flags, &pam);
+            let Finished {
+                status,
+                output: png,
+            } = run(&examples, "topng", flags, &pam);
             assert_eq!(status, 0, "{} {flags:?} encodes", name(&path));
-            let (status, back) = run(&examples, "topam", &[], &png);
+            let Finished {
+                status,
+                output: back,
+            } = run(&examples, "topam", &[], &png);
             assert_eq!(status, 0, "{} {flags:?} reads back", name(&path));
             assert_eq!(back, pam, "{} {flags:?} reads back the same", name(&path));
             let file = written.join(format!("{}{}", files.len(), name(&path)));
@@ -130,7 +148,7 @@ fn a_file_not_understood_is_refused() {
         b"P7\nWIDTH 2\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nENDHDR\n\0\0\0\0",
         b"P7\nWIDTH 1\nHEIGHT 1\nDEPTH 4\nMAXVAL 65535\nENDHDR\n\0\0\0\0\0\0\0\0",
     ] {
-        assert_eq!(run(&examples, "topng", &[], input).0, 1, "{input:?}");
+        assert_eq!(run(&examples, "topng", &[], input).status, 1, "{input:?}");
     }
-    assert_eq!(run(&examples, "topng", &["-x"], b"").0, 2);
+    assert_eq!(run(&examples, "topng", &["-x"], b"").status, 2);
 }

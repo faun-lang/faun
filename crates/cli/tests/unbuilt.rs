@@ -5,21 +5,40 @@
 //! where the caller made it.
 mod support;
 
-use support::{Package, run_counting_fuel};
+use support::{Counted, Package, run_counting_fuel};
+
+/// What a program printed, and the fuel it spent.
+struct Measured {
+    printed: String,
+    fuel: u64,
+}
 
 /// The fuel a program spends on `steps` bytes of input, which it takes as
 /// how many steps to make, and what it prints.
-fn measure_fuel(package: &Package, steps: usize) -> (String, u64) {
-    let (status, written, fuel) = run_counting_fuel(&package.entry(), &vec![0; steps]);
+fn measure_fuel(package: &Package, steps: usize) -> Measured {
+    let Counted {
+        status,
+        written,
+        fuel,
+    } = run_counting_fuel(&package.entry(), &vec![0; steps]);
     assert_eq!(status, 0);
-    (written.trim().to_owned(), fuel)
+    Measured {
+        printed: written.trim().to_owned(),
+        fuel,
+    }
 }
 
 /// What 100 steps more cost, a step.
-fn measure_step_cost(package: &Package) -> (String, u64) {
-    let (_, first) = measure_fuel(package, 100);
-    let (printed, second) = measure_fuel(package, 200);
-    (printed, (second - first) / 100)
+fn measure_step_cost(package: &Package) -> Measured {
+    let Measured { fuel: first, .. } = measure_fuel(package, 100);
+    let Measured {
+        printed,
+        fuel: second,
+    } = measure_fuel(package, 200);
+    Measured {
+        printed,
+        fuel: (second - first) / 100,
+    }
 }
 
 /// A program making `steps` steps, each of them `step(at, total)`, which
@@ -49,8 +68,14 @@ fn build_stepping_program(name: &str, source: &str) -> Package {
 fn assert_as_cheap(name: &str, slack: u64, natural: &str, by_hand: &str) {
     let natural = build_stepping_program(name, natural);
     let by_hand = build_stepping_program(&format!("{name}-by-hand"), by_hand);
-    let (natural_printed, natural_step) = measure_step_cost(&natural);
-    let (hand_printed, hand_step) = measure_step_cost(&by_hand);
+    let Measured {
+        printed: natural_printed,
+        fuel: natural_step,
+    } = measure_step_cost(&natural);
+    let Measured {
+        printed: hand_printed,
+        fuel: hand_step,
+    } = measure_step_cost(&by_hand);
     assert_eq!(natural_printed, hand_printed);
     assert!(
         natural_step * 100 <= hand_step * (100 + slack),
@@ -144,8 +169,14 @@ fn a_count_taken_one_from_costs_what_times_costs() {
         )
         ",
     );
-    let (natural_printed, natural_step) = measure_step_cost(&natural);
-    let (times_printed, times_step) = measure_step_cost(&times);
+    let Measured {
+        printed: natural_printed,
+        fuel: natural_step,
+    } = measure_step_cost(&natural);
+    let Measured {
+        printed: times_printed,
+        fuel: times_step,
+    } = measure_step_cost(&times);
     assert_eq!(natural_printed, times_printed);
     assert!(
         natural_step <= times_step,

@@ -9,11 +9,18 @@ mod support;
 
 use support::Package;
 
+/// A program, and the status it exits with.
+struct Program {
+    name: &'static str,
+    source: &'static str,
+    expected: u32,
+}
+
 /// Programs and the status each exits with.
-const RUNNING: &[(&str, &str, u32)] = &[
-    (
-        "failures from two producers join in one row",
-        "cat : Nat -> Result(Nat, [NotFound, SomethingElse])
+const RUNNING: &[Program] = &[
+    Program {
+        name: "failures from two producers join in one row",
+        source: "cat : Nat -> Result(Nat, [NotFound, SomethingElse])
          cat(0) -> Err(NotFound)
          cat(1) -> Err(SomethingElse)
          cat(n) -> Ok(n)
@@ -35,21 +42,21 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(pick(False, 1)) + code(pick(True, 0)) - 200))",
-        2,
-    ),
-    (
-        "an unsigned match with a catch-all takes tags it does not name",
-        "f(A) -> 1
+        expected: 2,
+    },
+    Program {
+        name: "an unsigned match with a catch-all takes tags it does not name",
+        source: "f(A) -> 1
          f(B(n)) -> n
          f(_) -> 7
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(f(C) + f(B(3)) + f(A)))",
-        11,
-    ),
-    (
-        "unsigned arms with no catch-all close their row as clauses do, and a test does not",
-        "describe(r) -> r is (
+        expected: 11,
+    },
+    Program {
+        name: "unsigned arms with no catch-all close their row as clauses do, and a test does not",
+        source: "describe(r) -> r is (
            Ok(n) then n
            Err(Empty) then 10
            Err(Zero) then 20
@@ -59,11 +66,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(describe(Ok(3)) + describe(Err(Empty)) + describe(Err(Zero)) + tested(Err(Other))))",
-        35,
-    ),
-    (
-        "a closed row answered where a caller widens it is widened",
-        "same : [A, B] -> [A, B]
+        expected: 35,
+    },
+    Program {
+        name: "a closed row answered where a caller widens it is widened",
+        source: "same : [A, B] -> [A, B]
          same(x) -> x
 
          code : [A, B, C] -> Nat
@@ -83,11 +90,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            listed = kept([A, B]).map(|x| code(x)).fold(0, |s, x| s + x)
            host.exit!(U8.of_nat(code(pick(True)) * 10 + code(pick(False)) + listed * 50))
          )",
-        173,
-    ),
-    (
-        "a closed row read out of a call, a constructor or a field is widened too, and through `?`",
-        "Box : {held: [Gone, Here]}
+        expected: 173,
+    },
+    Program {
+        name: "a closed row read out of a call, a constructor or a field is widened too, and through `?`",
+        source: "Box : {held: [Gone, Here]}
          Wrapped : [Wrapped([Gone, Here])]
 
          opened : Box -> [Gone, Here]
@@ -127,11 +134,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
            tabled = status(doubled(Table({rows: [Ok(3)], size: 1})))
            host.exit!(U8.of_nat(kinds + found + tabled))
          )",
-        183,
-    ),
-    (
-        "a row inside a tag is widened with it",
-        "wrap : Result(Nat, [Empty]) -> Result(Nat, [Outer([Empty])])
+        expected: 183,
+    },
+    Program {
+        name: "a row inside a tag is widened with it",
+        source: "wrap : Result(Nat, [Empty]) -> Result(Nat, [Outer([Empty])])
          wrap(Ok(n)) -> Ok(n)
          wrap(Err(e)) -> Err(Outer(e))
 
@@ -140,17 +147,17 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(unwrap(wrap([7].take(0).first())) + unwrap(wrap([7].first()))))",
-        12,
-    ),
-    (
-        "a lambda matches the tag a library answers",
-        "main! : Host -> []
+        expected: 12,
+    },
+    Program {
+        name: "a lambda matches the tag a library answers",
+        source: "main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat([1, 2].get(5).map_err(|OutOfBounds| 9).err_or(0)))",
-        9,
-    ),
-    (
-        "one word is a tag or a constructor as its position decides",
-        "Light : [Low, High].(
+        expected: 9,
+    },
+    Program {
+        name: "one word is a tag or a constructor as its position decides",
+        source: "Light : [Low, High].(
            brightness : Light -> Nat
            brightness(Low) -> 1
            brightness(High) -> 10
@@ -162,11 +169,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(lift(Low).brightness() + lift(Found(3)).brightness() * 2))",
-        21,
-    ),
-    (
-        "two types may each declare a word",
-        "Match : [Failed(Nat), Matched]
+        expected: 21,
+    },
+    Program {
+        name: "two types may each declare a word",
+        source: "Match : [Failed(Nat), Matched]
          Parse : [Failed(Nat), Parsed]
 
          blame : Match -> Parse
@@ -179,11 +186,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(blame(Failed(4)))))",
-        5,
-    ),
-    (
-        "a qualified constructor names its type outright",
-        "Match : [Failed(Nat), Matched]
+        expected: 5,
+    },
+    Program {
+        name: "a qualified constructor names its type outright",
+        source: "Match : [Failed(Nat), Matched]
          Parse : [Failed(Nat), Parsed]
 
          pick(n) -> Parse.Failed(n)
@@ -193,11 +200,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(pick(9))))",
-        9,
-    ),
-    (
-        "a word a module keeps private is free for others to write as a tag",
-        "import sealed {Failure}
+        expected: 9,
+    },
+    Program {
+        name: "a word a module keeps private is free for others to write as a tag",
+        source: "import sealed {Failure}
 
          code : [NotFound, Other] -> Nat
          code(NotFound) -> 3
@@ -205,11 +212,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(NotFound)))",
-        3,
-    ),
-    (
-        "a tag where a function is wanted builds the tag from its fields",
-        "cat : Nat -> Result(Nat, [NotFound])
+        expected: 3,
+    },
+    Program {
+        name: "a tag where a function is wanted builds the tag from its fields",
+        source: "cat : Nat -> Result(Nat, [NotFound])
          cat(0) -> Err(NotFound)
          cat(n) -> Ok(n)
 
@@ -219,11 +226,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(cat(0).map_err(CatFailure)) + code(cat(3).map_err(CatFailure)) + [1, 2].map(Boxed).len()))",
-        12,
-    ),
-    (
-        "a result bound before `?` answers its error at the wider row",
-        "narrow : Nat -> Result(Nat, [A])
+        expected: 12,
+    },
+    Program {
+        name: "a result bound before `?` answers its error at the wider row",
+        source: "narrow : Nat -> Result(Nat, [A])
          narrow(0) -> Err(A)
          narrow(n) -> Ok(n)
 
@@ -241,11 +248,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(wide(host.args.len() - 1)) + code(wide(7))))",
-        57,
-    ),
-    (
-        "a signature's `_` is the row its clauses fail with",
-        "half : Nat -> Result(Nat, [Odd])
+        expected: 57,
+    },
+    Program {
+        name: "a signature's `_` is the row its clauses fail with",
+        source: "half : Nat -> Result(Nat, [Odd])
          half(n) if n % 2 == 0 -> Ok(n / 2)
          half(_) -> Err(Odd)
 
@@ -263,11 +270,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(both(8)) + code(both(3)) + code(both(40))))",
-        34,
-    ),
-    (
-        "a parameter's row with `*` takes tags a caller adds, which its catch-all handles",
-        "describe : [NotFound, Denied(Nat), *] -> Nat
+        expected: 34,
+    },
+    Program {
+        name: "a parameter's row with `*` takes tags a caller adds, which its catch-all handles",
+        source: "describe : [NotFound, Denied(Nat), *] -> Nat
          describe(NotFound) -> 1
          describe(Denied(n)) -> n
          describe(_) -> 50
@@ -284,11 +291,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(describe(Denied(3)) + describe(Gone) + failure(0) * 100 + failure(1)))",
-        203,
-    ),
-    (
-        "a result's row with `*` is the row without it, closed for the body and joined by callers",
-        "starred : Nat -> [Small, Big(Nat), *]
+        expected: 203,
+    },
+    Program {
+        name: "a result's row with `*` is the row without it, closed for the body and joined by callers",
+        source: "starred : Nat -> [Small, Big(Nat), *]
          starred(n) -> if n < 10 then Small else Big(n)
 
          plain : Nat -> [Small, Big(Nat)]
@@ -306,11 +313,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(code(pick(True, 3)) + code(pick(True, 20)) + code(pick(False, 0)) * 10 + code(pick(False, 30))))",
-        121,
-    ),
-    (
-        "a row with `*` inside other types, through an alias, and in a callback's answer, is each use's own",
-        "Failure = [NotFound, *]
+        expected: 121,
+    },
+    Program {
+        name: "a row with `*` inside other types, through an alias, and in a callback's answer, is each use's own",
+        source: "Failure = [NotFound, *]
 
          first_code : (List(Result(Nat, Failure)), Nat -> [Stop, *]) -> Nat
          first_code([], _) -> 0
@@ -325,11 +332,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(first_code([Err(Odd), Ok(1), Err(NotFound), Ok(0), Ok(9), Ok(20)], judge)))",
-        119,
-    ),
-    (
-        "a row with `*` is passed on where one is wanted, and a callback is given rows as a result is",
-        "inner : [A, *] -> Nat
+        expected: 119,
+    },
+    Program {
+        name: "a row with `*` is passed on where one is wanted, and a callback is given rows as a result is",
+        source: "inner : [A, *] -> Nat
          inner(A) -> 1
          inner(_) -> 4
 
@@ -345,11 +352,11 @@ const RUNNING: &[(&str, &str, u32)] = &[
 
          main! : Host -> []
          main!(host) -> host.exit!(U8.of_nat(outer(A) + outer(B) + apply(outer)))",
-        224,
-    ),
-    (
-        "the rows a message prints of a failure and of a lone tag are written in signatures",
-        "say! : Host -> Result({}, [BrokenPipe, NoSpace, Other(Nat), *])
+        expected: 224,
+    },
+    Program {
+        name: "the rows a message prints of a failure and of a lone tag are written in signatures",
+        source: "say! : Host -> Result({}, [BrokenPipe, NoSpace, Other(Nat), *])
          say!(host) -> host.print!(\"\")
 
          found : [NotFound, *] -> Nat
@@ -364,13 +371,18 @@ const RUNNING: &[(&str, &str, u32)] = &[
            )
            host.exit!(U8.of_nat(said + found(NotFound) + found(Other)))
          )",
-        4,
-    ),
+        expected: 4,
+    },
 ];
 
 #[test]
 fn tag_programs_answer_what_they_say() {
-    for (name, source, expected) in RUNNING {
+    for Program {
+        name,
+        source,
+        expected,
+    } in RUNNING
+    {
         let package = Package::new(name, source);
         assert_eq!(package.run(), *expected, "{name}");
     }

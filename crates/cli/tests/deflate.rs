@@ -49,10 +49,16 @@ fn run_python(script: &str, args: &[&str], input: &[u8]) -> Vec<u8> {
     output.stdout
 }
 
+/// An input to compress, and its name.
+struct Input {
+    name: String,
+    bytes: Vec<u8>,
+}
+
 /// The inflate fixtures' inputs, and inputs made to reach the window's
 /// edges: a run longer than any match, every byte value, and random blocks
 /// repeated exactly a window apart and just past one.
-fn collect_inputs() -> Vec<(String, Vec<u8>)> {
+fn collect_inputs() -> Vec<Input> {
     let dir = library("flate").join("fixtures/input");
     let mut found: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -61,7 +67,10 @@ fn collect_inputs() -> Vec<(String, Vec<u8>)> {
     found.sort();
     let mut all: Vec<_> = found
         .iter()
-        .map(|path| (name(path).to_owned(), std::fs::read(path).unwrap()))
+        .map(|path| Input {
+            name: name(path).to_owned(),
+            bytes: std::fs::read(path).unwrap(),
+        })
         .collect();
     let mut seed: u64 = 1951;
     let mut random = |size: usize| -> Vec<u8> {
@@ -74,11 +83,20 @@ fn collect_inputs() -> Vec<(String, Vec<u8>)> {
             })
             .collect()
     };
-    all.push(("run".to_owned(), vec![b'z'; 1000]));
-    all.push(("bytes".to_owned(), (0..=255).cycle().take(3000).collect()));
+    all.push(Input {
+        name: "run".to_owned(),
+        bytes: vec![b'z'; 1000],
+    });
+    all.push(Input {
+        name: "bytes".to_owned(),
+        bytes: (0..=255).cycle().take(3000).collect(),
+    });
     for size in [32767, 32768, 32769] {
         let block = random(size);
-        all.push((format!("window-{size}"), [block.clone(), block].concat()));
+        all.push(Input {
+            name: format!("window-{size}"),
+            bytes: [block.clone(), block].concat(),
+        });
     }
     all
 }
@@ -86,7 +104,7 @@ fn collect_inputs() -> Vec<(String, Vec<u8>)> {
 #[test]
 fn every_level_reads_back_through_every_reader() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
-    for (name, input) in collect_inputs() {
+    for Input { name, bytes: input } in collect_inputs() {
         for level in 0..=9 {
             let flag = format!("-{level}");
             for format in ["gzip", "zlib", "raw"] {
@@ -118,7 +136,7 @@ fn every_level_reads_back_through_every_reader() {
 #[test]
 fn sizes_stay_near_zlib() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
-    for (name, input) in collect_inputs() {
+    for Input { name, bytes: input } in collect_inputs() {
         for level in [1, 6, 9] {
             let ours = run(&gzip, &[&format!("-{level}"), "--raw"], &input).len();
             let theirs: usize = String::from_utf8(run_python(

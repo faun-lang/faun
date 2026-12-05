@@ -6,33 +6,41 @@ mod support;
 use std::path::Path;
 use std::process::Command;
 
-use support::Package;
+use support::{Package, Ran};
 
 /// What `faun` with `args`, run in `directory`, exits with and writes to
 /// standard output and to standard error.
-fn faun_in(directory: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+fn faun_in(directory: &Path, args: &[&str]) -> Ran {
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(args)
         .current_dir(directory)
         .output()
         .unwrap();
-    (
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+    Ran {
+        status: output.status.code(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
 }
 
-fn faun(args: &[&str]) -> (Option<i32>, String, String) {
+fn faun(args: &[&str]) -> Ran {
     faun_in(&std::env::temp_dir(), args)
 }
 
 #[test]
 fn bare_faun_prints_the_help_as_a_misuse() {
-    let (status, out, help) = faun(&["--help"]);
+    let Ran {
+        status,
+        stdout: out,
+        stderr: help,
+    } = faun(&["--help"]);
     assert_eq!(status, Some(0));
     assert!(help.is_empty(), "{help}");
-    let (status, nothing, said) = faun(&[]);
+    let Ran {
+        status,
+        stdout: nothing,
+        stderr: said,
+    } = faun(&[]);
     assert_eq!(status, Some(2));
     assert!(nothing.is_empty(), "{nothing}");
     assert_eq!(said, out);
@@ -58,7 +66,7 @@ fn every_example_in_the_help_works() {
         directory.join("hello.fn"),
     )
     .unwrap();
-    let (_, help, _) = faun(&["--help"]);
+    let Ran { stdout: help, .. } = faun(&["--help"]);
     let (_, examples) = help.split_once("\nExamples:\n").expect("help has examples");
     let invocations = examples
         .lines()
@@ -73,14 +81,22 @@ fn every_example_in_the_help_works() {
     for invocation in invocations {
         let args = invocation.strip_prefix("faun ").unwrap();
         let args = args.split(' ').collect::<Vec<_>>();
-        let (status, out, said) = faun_in(&directory, &args);
+        let Ran {
+            status,
+            stdout: out,
+            stderr: said,
+        } = faun_in(&directory, &args);
         assert_eq!(status, Some(0), "{invocation}: {out}{said}");
     }
 }
 
 #[test]
 fn a_source_file_given_as_a_command_is_shown_how_to_run_it() {
-    let (status, out, said) = faun(&["hello.fn"]);
+    let Ran {
+        status,
+        stdout: out,
+        stderr: said,
+    } = faun(&["hello.fn"]);
     assert_eq!(status, Some(2));
     assert!(out.is_empty(), "{out}");
     assert_eq!(
@@ -89,7 +105,7 @@ fn a_source_file_given_as_a_command_is_shown_how_to_run_it() {
          help: did you mean `faun run hello.fn`?\n"
     );
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
-    let (_, _, said) = faun(&[manifest]);
+    let Ran { stderr: said, .. } = faun(&[manifest]);
     assert!(
         said.contains(&format!("did you mean `faun run {manifest}`?")),
         "{said}"
@@ -98,7 +114,11 @@ fn a_source_file_given_as_a_command_is_shown_how_to_run_it() {
 
 #[test]
 fn a_misspelt_command_is_told_the_nearest_without_a_file_hint() {
-    let (status, _, said) = faun(&["rnu"]);
+    let Ran {
+        status,
+        stderr: said,
+        ..
+    } = faun(&["rnu"]);
     assert_eq!(status, Some(2));
     assert_eq!(
         said,
@@ -108,7 +128,11 @@ fn a_misspelt_command_is_told_the_nearest_without_a_file_hint() {
 
 #[test]
 fn a_command_missing_its_argument_says_what_and_its_usage() {
-    let (status, out, said) = faun(&["run"]);
+    let Ran {
+        status,
+        stdout: out,
+        stderr: said,
+    } = faun(&["run"]);
     assert_eq!(status, Some(2));
     assert!(out.is_empty(), "{out}");
     assert_eq!(
@@ -128,7 +152,11 @@ fn a_command_missing_its_argument_says_what_and_its_usage() {
         (&["emit", "barb"], "faun emit needs a source file"),
         (&["fetch"], "faun fetch needs a package's root module"),
     ] {
-        let (status, _, said) = faun(args);
+        let Ran {
+            status,
+            stderr: said,
+            ..
+        } = faun(args);
         assert_eq!(status, Some(2), "{args:?}");
         assert!(
             said.starts_with(&format!("Error: {needs}\n\nUsage: faun ")),
@@ -139,7 +167,11 @@ fn a_command_missing_its_argument_says_what_and_its_usage() {
 
 #[test]
 fn the_version_is_one_line() {
-    let (status, out, said) = faun(&["--version"]);
+    let Ran {
+        status,
+        stdout: out,
+        stderr: said,
+    } = faun(&["--version"]);
     assert_eq!(status, Some(0));
     assert!(said.is_empty(), "{said}");
     assert_eq!(out, concat!("faun ", env!("CARGO_PKG_VERSION"), "\n"));

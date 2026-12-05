@@ -9,7 +9,7 @@ mod support;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
-use support::{Package, faun, run_file};
+use support::{Exited, Package, Ran, faun, run_file};
 
 /// Symbols gathered by appending and pushing, then read every way a
 /// program reads a list: matched in a fold, compared, joined, replaced,
@@ -43,25 +43,38 @@ const SYMBOLS: &str = r#"
 #[test]
 fn a_list_of_small_tags_reads_back_what_was_written_on_every_target() {
     let package = Package::new("element-layout-symbols", SYMBOLS);
-    let (status, expected) = run_file(&package.entry(), &[]);
+    let Exited {
+        status,
+        written: expected,
+    } = run_file(&package.entry(), &[]);
     assert_eq!(status, 0);
     for target in ["x86_64-linux", "wasm32-wasi"] {
-        let (status, written, said) =
-            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stdout: written,
+            stderr: said,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {said}");
         assert_eq!(written, expected, "{target}");
     }
 }
 
-/// A million symbols gathered, then counted, the program waiting on its
-/// input before it ends, so its peak memory can be read while it lives.
-fn write_gathering_program(symbol: &str, appended: (&str, &str), weighed: &str) -> String {
+/// A million symbols gathered, `every_third` where the walk's number is a
+/// multiple of three and `otherwise` elsewhere, then counted, the program
+/// waiting on its input before it ends, so its peak memory can be read
+/// while it lives.
+fn write_gathering_program(
+    symbol: &str,
+    every_third: &str,
+    otherwise: &str,
+    weighed: &str,
+) -> String {
     format!(
         r#"
     gather : (Nat, Nat, List({symbol})) -> List({symbol})
     gather(0, _, symbols) -> symbols
-    gather(Succ(left), x, symbols) if x % 3 == 0 -> gather(left, (x * 5 + 1) % 65536, symbols.append({}))
-    gather(Succ(left), x, symbols) -> gather(left, (x * 5 + 1) % 65536, symbols.append({}))
+    gather(Succ(left), x, symbols) if x % 3 == 0 -> gather(left, (x * 5 + 1) % 65536, symbols.append({every_third}))
+    gather(Succ(left), x, symbols) -> gather(left, (x * 5 + 1) % 65536, symbols.append({otherwise}))
 
     main!(host) -> (
       symbols = gather(1000000, 1, [])
@@ -69,14 +82,19 @@ fn write_gathering_program(symbol: &str, appended: (&str, &str), weighed: &str) 
       waited = host.stdin.read!(1)
       host.exit!(if symbols.len() == 1000000 then 0 else 1)
     )
-"#,
-        appended.0, appended.1
+"#
     )
 }
 
-/// The most memory the program at `entry`, built for x86-64, held, in
-/// kilobytes, and what it printed.
-fn measure_peak(entry: &std::path::Path) -> (u64, String) {
+/// The most memory a program held, and what it printed.
+struct Peak {
+    kilobytes: u64,
+    printed: String,
+}
+
+/// The most memory the program at `entry`, built for x86-64, held, and
+/// what it printed.
+fn measure_peak(entry: &std::path::Path) -> Peak {
     let image = entry.with_file_name("image");
     let built = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["build", "-o"])
@@ -106,7 +124,10 @@ fn measure_peak(entry: &std::path::Path) -> (u64, String) {
         .expect("a peak resident size");
     child.stdin.take().unwrap().write_all(b"x").unwrap();
     assert!(child.wait().unwrap().success());
-    (peak_kilobytes, line.trim().to_owned())
+    Peak {
+        kilobytes: peak_kilobytes,
+        printed: line.trim().to_owned(),
+    }
 }
 
 #[test]
@@ -122,7 +143,8 @@ fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
 {}",
             write_gathering_program(
                 "Symbol",
-                ("Match(x % 256 + 3, x % 32768 + 1)", "Literal(U8.of_nat(x))"),
+                "Match(x % 256 + 3, x % 32768 + 1)",
+                "Literal(U8.of_nat(x))",
                 "weigh(total, symbol)",
             )
         ),
@@ -131,15 +153,19 @@ fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
         "element-layout-words",
         &write_gathering_program(
             "U32",
-            (
-                "U32.of_nat((x % 256 + 3) * 65536 + x % 32768 + 1)",
-                "U32.of_nat(x % 256)",
-            ),
+            "U32.of_nat((x % 256 + 3) * 65536 + x % 32768 + 1)",
+            "U32.of_nat(x % 256)",
             "if symbol < 65536 then total + symbol.to_nat() else total + symbol.shift_right(16).to_nat() + (symbol & 0xffff).to_nat()",
         ),
     );
-    let (tags, said) = measure_peak(&natural.entry());
-    let (words, packed_output) = measure_peak(&packed.entry());
+    let Peak {
+        kilobytes: tags,
+        printed: said,
+    } = measure_peak(&natural.entry());
+    let Peak {
+        kilobytes: words,
+        printed: packed_output,
+    } = measure_peak(&packed.entry());
     assert_eq!(said, packed_output);
     // Six bytes a symbol, each number in bytes of its own, would hold half
     // as much again.
@@ -192,16 +218,26 @@ const PAIRS_APART: &str = r#"
 #[test]
 fn pairs_that_never_meet_are_held_as_their_own_numbers_say() {
     let package = Package::new("pair-layout-apart", PAIRS_APART);
-    let (status, expected) = run_file(&package.entry(), &[]);
+    let Exited {
+        status,
+        written: expected,
+    } = run_file(&package.entry(), &[]);
     assert_eq!(status, 0);
     assert_eq!(expected, "7 13 727 62 276 41 81\n");
     for target in ["x86_64-linux", "wasm32-wasi"] {
-        let (status, written, said) =
-            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stdout: written,
+            stderr: said,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {said}");
         assert_eq!(written, expected, "{target}");
     }
-    let (status, machine, said) = faun(&["emit", "machine"], &package.entry(), &[], b"");
+    let Ran {
+        status,
+        stdout: machine,
+        stderr: said,
+    } = faun(&["emit", "machine"], &package.entry(), &[], b"");
     assert_eq!(status, Some(0), "{said}");
     let folds: Vec<&str> = machine
         .lines()
@@ -248,12 +284,18 @@ const PAIR_AFTER_NEVER: &str = r#"
 #[test]
 fn a_pair_answered_beside_an_arm_that_never_comes_back_is_the_match_s() {
     let package = Package::new("pair-after-never", PAIR_AFTER_NEVER);
-    let (status, expected) = run_file(&package.entry(), &[]);
+    let Exited {
+        status,
+        written: expected,
+    } = run_file(&package.entry(), &[]);
     assert_eq!(status, 0);
     assert_eq!(expected, "8 8000 41 81\n");
     for target in ["x86_64-linux", "wasm32-wasi"] {
-        let (status, written, said) =
-            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stdout: written,
+            stderr: said,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {said}");
         assert_eq!(written, expected, "{target}");
     }
@@ -265,15 +307,25 @@ fn a_pair_answered_beside_an_arm_that_never_comes_back_is_the_match_s() {
 #[test]
 fn lists_that_never_meet_are_held_as_their_own_elements_say() {
     let package = Package::new("element-layout-apart", APART);
-    let (status, expected) = run_file(&package.entry(), &[]);
+    let Exited {
+        status,
+        written: expected,
+    } = run_file(&package.entry(), &[]);
     assert_eq!(status, 0);
     for target in ["x86_64-linux", "wasm32-wasi"] {
-        let (status, written, said) =
-            faun(&["run", "--target", target], &package.entry(), &[], b"");
+        let Ran {
+            status,
+            stdout: written,
+            stderr: said,
+        } = faun(&["run", "--target", target], &package.entry(), &[], b"");
         assert_eq!(status, Some(0), "{target}: {said}");
         assert_eq!(written, expected, "{target}");
     }
-    let (status, machine, said) = faun(&["emit", "machine"], &package.entry(), &[], b"");
+    let Ran {
+        status,
+        stdout: machine,
+        stderr: said,
+    } = faun(&["emit", "machine"], &package.entry(), &[], b"");
     assert_eq!(status, Some(0), "{said}");
     let layouts: Vec<&str> = machine
         .lines()

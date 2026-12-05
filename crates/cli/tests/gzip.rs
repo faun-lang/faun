@@ -17,14 +17,29 @@ fn build_gzip() -> BuiltExamples {
     BuiltExamples::new("gzip", &["gzip", "gunzip"])
 }
 
-/// The status a command leaves with on `input`, and what it wrote.
-fn run(command: &mut Command, input: &[u8]) -> (i32, Vec<u8>) {
+/// The status a command left with, and what it wrote.
+struct Finished {
+    status: i32,
+    output: Vec<u8>,
+}
+
+/// `command` run on `input`.
+fn run(command: &mut Command, input: &[u8]) -> Finished {
     let output = pipe(command.stderr(Stdio::null()), input);
-    (exit_code(&output), output.stdout)
+    Finished {
+        status: exit_code(&output),
+        output: output.stdout,
+    }
+}
+
+/// An input to compress, and its name.
+struct Input {
+    name: String,
+    bytes: Vec<u8>,
 }
 
 /// The flate fixtures' inputs, a run, and bytes from a fixed xorshift.
-fn collect_inputs() -> Vec<(String, Vec<u8>)> {
+fn collect_inputs() -> Vec<Input> {
     let dir = library("flate").join("fixtures/input");
     let mut found: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -35,7 +50,10 @@ fn collect_inputs() -> Vec<(String, Vec<u8>)> {
         .iter()
         .map(|path| {
             let name = support::file_name(path).to_owned();
-            (name, std::fs::read(path).unwrap())
+            Input {
+                name,
+                bytes: std::fs::read(path).unwrap(),
+            }
         })
         .collect();
     let mut seed: u64 = 1952;
@@ -47,15 +65,21 @@ fn collect_inputs() -> Vec<(String, Vec<u8>)> {
             seed.to_le_bytes()[0]
         })
         .collect();
-    all.push(("noise".to_owned(), noise));
-    all.push(("run".to_owned(), vec![b'z'; 100_000]));
+    all.push(Input {
+        name: "noise".to_owned(),
+        bytes: noise,
+    });
+    all.push(Input {
+        name: "run".to_owned(),
+        bytes: vec![b'z'; 100_000],
+    });
     all
 }
 
 #[test]
 fn gzip_reads_what_the_library_writes() {
     let built = build_gzip();
-    for (name, input) in collect_inputs() {
+    for Input { name, bytes: input } in collect_inputs() {
         for level in [0, 1, 6, 9] {
             let flag = format!("-{level}");
             let header = ["--name", "notes.txt", "--comment", "a comment"];
@@ -64,12 +88,21 @@ fn gzip_reads_what_the_library_writes() {
                 [&[flag.as_str()][..], &header].concat(),
             ] {
                 let what = format!("{name} with {args:?}");
-                let (status, file) = run(built.command("gzip").args(&args), &input);
+                let Finished {
+                    status,
+                    output: file,
+                } = run(built.command("gzip").args(&args), &input);
                 assert_eq!(status, 0, "{what}");
-                let (status, back) = run(Command::new("gzip").arg("-dc"), &file);
+                let Finished {
+                    status,
+                    output: back,
+                } = run(Command::new("gzip").arg("-dc"), &file);
                 assert_eq!(status, 0, "{what}: gzip -d");
                 assert!(back == input, "{what}: gzip -d reads back the input");
-                let (status, back) = run(&mut built.command("gunzip"), &file);
+                let Finished {
+                    status,
+                    output: back,
+                } = run(&mut built.command("gunzip"), &file);
                 assert_eq!(status, 0, "{what}: gunzip");
                 assert!(back == input, "{what}: the library reads back the input");
             }
@@ -81,7 +114,8 @@ fn gzip_reads_what_the_library_writes() {
 #[test]
 fn gzip_finds_the_name_the_library_wrote() {
     let built = build_gzip();
-    let (_, file) = run(built.command("gzip").args(["--name", "kept.txt"]), b"hello");
+    let Finished { output: file, .. } =
+        run(built.command("gzip").args(["--name", "kept.txt"]), b"hello");
     let directory = std::env::temp_dir().join(format!("faun-gzip-name-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("renamed.gz");
@@ -97,10 +131,14 @@ fn gzip_finds_the_name_the_library_wrote() {
 fn the_library_reads_what_gzip_writes() {
     let built = build_gzip();
     let all = collect_inputs();
-    for (name, input) in &all {
+    for Input { name, bytes: input } in &all {
         for level in ["-1", "-6", "-9"] {
-            let (_, file) = run(Command::new("gzip").args(["-c", level]), input);
-            let (status, back) = run(&mut built.command("gunzip"), &file);
+            let Finished { output: file, .. } =
+                run(Command::new("gzip").args(["-c", level]), input);
+            let Finished {
+                status,
+                output: back,
+            } = run(&mut built.command("gunzip"), &file);
             assert_eq!(status, 0, "{name} at {level}");
             assert!(back == *input, "{name} at {level} reads back");
         }
@@ -109,19 +147,25 @@ fn the_library_reads_what_gzip_writes() {
     // joins them, and padded with zeros as a tape pads them.
     let mut joined = Vec::new();
     let mut file = Vec::new();
-    for (_, input) in &all {
-        file.extend(run(Command::new("gzip").arg("-c"), input).1);
+    for Input { bytes: input, .. } in &all {
+        file.extend(run(Command::new("gzip").arg("-c"), input).output);
         joined.extend(input);
     }
-    let (status, back) = run(&mut built.command("gunzip"), &file);
+    let Finished {
+        status,
+        output: back,
+    } = run(&mut built.command("gunzip"), &file);
     assert_eq!(status, 0, "the joined members");
     assert!(back == joined, "the joined members read back");
     file.extend([0; 7]);
-    let (status, back) = run(&mut built.command("gunzip"), &file);
+    let Finished {
+        status,
+        output: back,
+    } = run(&mut built.command("gunzip"), &file);
     assert!(status == 0 && back == joined, "zeros after the members");
     file.push(1);
     assert_eq!(
-        run(&mut built.command("gunzip"), &file).0,
+        run(&mut built.command("gunzip"), &file).status,
         1,
         "a byte after them"
     );
@@ -148,14 +192,20 @@ fn the_library_reads_the_header_gzip_wrote() {
     assert!(status.success());
     let file = std::fs::read(directory.join("story.txt.gz")).unwrap();
     std::fs::remove_dir_all(&directory).unwrap();
-    let (status, listed) = run(built.command("gunzip").arg("--list"), &file);
+    let Finished {
+        status,
+        output: listed,
+    } = run(built.command("gunzip").arg("--list"), &file);
     assert_eq!(status, 0);
     assert_eq!(
         String::from_utf8(listed).unwrap(),
         "17 1700000000 Unix story.txt -\n"
     );
     let fixture = library("flate").join("fixtures/deflate/text.header.gz");
-    let (status, listed) = run(
+    let Finished {
+        status,
+        output: listed,
+    } = run(
         built.command("gunzip").arg("--list"),
         &std::fs::read(fixture).unwrap(),
     );
@@ -178,17 +228,18 @@ fn a_damaged_file_is_refused() {
         seed ^= seed << 17;
         seed
     };
-    for (name, input) in collect_inputs() {
-        let (_, file) = run(
+    for Input { name, bytes: input } in collect_inputs() {
+        let file = run(
             built
                 .command("gzip")
                 .args(["--name", "n", "--comment", "c"]),
             &input,
-        );
+        )
+        .output;
         let len = file.len();
         let cuts = (0..len).step_by((len / 12).max(1)).chain(len - 4..len);
         for cut in cuts {
-            let (status, _) = run(&mut built.command("gunzip"), &file[..cut]);
+            let Finished { status, .. } = run(&mut built.command("gunzip"), &file[..cut]);
             assert_eq!(status, 1, "{name} cut to {cut} of {len}");
         }
         for _ in 0..8 {
@@ -203,8 +254,8 @@ fn a_damaged_file_is_refused() {
                 }
             };
             flipped[at] ^= 1 << (next() % 8);
-            let (status, back) = run(&mut built.command("gunzip"), &flipped);
-            let read_alike = status == 0 && back == input;
+            let Finished { status, output } = run(&mut built.command("gunzip"), &flipped);
+            let read_alike = status == 0 && output == input;
             assert!(
                 status == 1 || read_alike,
                 "{name} flipped at {at}: {status}"
