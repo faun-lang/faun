@@ -60,8 +60,16 @@ const I32_STORE16: u8 = 0x3B;
 /// The loads and the stores, a byte, two, and a word wide.
 /// Eight bytes, the second operand to where the first says.
 const I64_STORE: u8 = 0x37;
-const LOADS: [u8; 3] = [I32_LOAD8_U, I32_LOAD16_U, I32_LOAD];
-const STORES: [u8; 3] = [I32_STORE8, I32_STORE16, I32_STORE];
+const LOADS: WidthOpcodes = WidthOpcodes {
+    byte: I32_LOAD8_U,
+    half: I32_LOAD16_U,
+    word: I32_LOAD,
+};
+const STORES: WidthOpcodes = WidthOpcodes {
+    byte: I32_STORE8,
+    half: I32_STORE16,
+    word: I32_STORE,
+};
 const I32_CLZ: u8 = 0x67;
 const I32_CTZ: u8 = 0x68;
 const I32_POPCNT: u8 = 0x69;
@@ -93,6 +101,14 @@ const EMPTY: u8 = 0x40;
 /// How wide a class is held, which for anything unfixed is a word.
 fn bits(class: Class) -> u16 {
     class.bits(WORD_BITS)
+}
+
+/// One memory instruction's opcode at each width it comes in.
+#[derive(Clone, Copy, Debug)]
+struct WidthOpcodes {
+    byte: u8,
+    half: u8,
+    word: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -138,7 +154,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         body: Bytes::default(),
         next_iovec: 0,
         depth: 0,
-        ifs: Vec::new(),
+        open_ifs: Vec::new(),
         loops: Vec::new(),
         imports: Vec::new(),
         is_bounded: faun_core::ir::conversions_taking_nothing(program),
@@ -244,7 +260,9 @@ fn low_bits_read(program: &Program) -> Vec<u16> {
         let result_bits_read = results
             .first()
             .map_or(WORD_BITS, |result| low[result.index()]);
-        for (value, bits) in low_bits_of_operands(program, op, results, result_bits_read) {
+        for OperandRead { value, bits } in
+            low_bits_of_operands(program, op, results, result_bits_read)
+        {
             let read = &mut low[value.index()];
             *read = (*read).max(bits);
         }
@@ -259,26 +277,37 @@ fn low_bits_of_operands(
     op: &Op,
     results: &[ValueId],
     result_bits_read: u16,
-) -> Vec<(ValueId, u16)> {
+) -> Vec<OperandRead> {
+    let read = |value, bits| OperandRead { value, bits };
     match *op {
         Op::Convert { value } => {
-            vec![(value, result_bits_read.min(bits(program.class(results[0]))))]
+            vec![read(
+                value,
+                result_bits_read.min(bits(program.class(results[0]))),
+            )]
         }
         Op::Binary {
             op: Binary::Add | Binary::Sub | Binary::Mul | Binary::And | Binary::Or | Binary::Xor,
             left,
             right,
-        } => vec![(left, result_bits_read), (right, result_bits_read)],
+        } => vec![read(left, result_bits_read), read(right, result_bits_read)],
         Op::Shift {
             direction: Direction::Up,
             value,
             ..
-        } => vec![(value, result_bits_read)],
+        } => vec![read(value, result_bits_read)],
         _ => program
             .operands(op)
-            .map(|value| (value, WORD_BITS))
+            .map(|value| read(value, WORD_BITS))
             .collect(),
     }
+}
+
+/// How many of an operand's low bits an instruction reads.
+#[derive(Clone, Copy, Debug)]
+struct OperandRead {
+    value: ValueId,
+    bits: u16,
 }
 
 /// Whether any instruction or transfer reads each value.
@@ -476,6 +505,32 @@ enum Position {
     EntryEnd,
 }
 
+#[derive(Debug)]
+struct OpenIf {
+    results: Vec<ValueId>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Iovec {
+    base: u32,
+    length: u32,
+}
+
+/// The span of a `local.set` in the body, and the local it sets.
+#[derive(Clone, Copy, Debug)]
+struct LocalSet {
+    start: usize,
+    end: usize,
+    local: u32,
+}
+
+/// A body's code, and how many locals it names, counting from the first.
+#[derive(Debug)]
+struct FinishedBody {
+    code: Vec<u8>,
+    named: u32,
+}
+
 #[derive(Clone, Copy)]
 struct ReadScratch {
     iovec: u32,
@@ -490,7 +545,7 @@ struct Lowering<'a> {
     plan: Plan,
     body: Bytes,
     /// Each call's vector, where its contents were known.
-    iovecs: Vec<Option<(u32, u32)>>,
+    iovecs: Vec<Option<Iovec>>,
     read_scratch: Option<ReadScratch>,
     /// Where a sleep's subscription, event and count of events lie, where
     /// the program sleeps.
@@ -498,16 +553,16 @@ struct Lowering<'a> {
     next_iovec: usize,
     /// How many labels enclose the instruction being emitted.
     depth: usize,
-    ifs: Vec<Vec<ValueId>>,
+    open_ifs: Vec<OpenIf>,
     loops: Vec<LoopFrame>,
     imports: Vec<&'static str>,
     /// Conversions an enclosing comparison has already bounded.
     is_bounded: Vec<bool>,
     /// Where the body's last instruction set a local, and which: the span
     /// of the instruction, so a read straight after it can keep what it set.
-    last_set: Option<(usize, usize, u32)>,
+    last_set: Option<LocalSet>,
     /// Each set read straight after it, which keeps its value on the stack.
-    kept: Vec<(usize, usize, u32)>,
+    kept: Vec<LocalSet>,
     /// How many times the body reads, and sets, each local.
     reads: Vec<u32>,
     sets: Vec<u32>,
@@ -623,7 +678,7 @@ impl Lowering<'_> {
                 let params = len32(function.params.len());
                 (params, len32(function.returns.classes().len()))
             };
-            let (code, named) = self.finish_body();
+            let FinishedBody { code, named } = self.finish_body();
             bodies.push(Body {
                 params,
                 locals: named.max(params) - params,
@@ -638,7 +693,7 @@ impl Lowering<'_> {
         let mut vectors = Vec::new();
         for iovec in &self.iovecs {
             // A call whose arguments were not constant fills its own vector.
-            let (base, length) = iovec.unwrap_or((0, 0));
+            let Iovec { base, length } = iovec.unwrap_or_default();
             vectors.extend_from_slice(&base.to_le_bytes());
             vectors.extend_from_slice(&length.to_le_bytes());
         }
@@ -926,11 +981,13 @@ impl Lowering<'_> {
         self.body.byte(EMPTY);
         self.open();
 
-        self.ifs.push(results.to_vec());
+        self.open_ifs.push(OpenIf {
+            results: results.to_vec(),
+        });
         self.region(then_region);
         self.body.byte(ELSE);
         self.region(else_region);
-        self.ifs.pop();
+        self.open_ifs.pop();
 
         self.close();
     }
@@ -967,7 +1024,8 @@ impl Lowering<'_> {
         match terminator.exit {
             // The `end` that closes the if is the branch.
             Exit::Yield => {
-                let results = self.ifs.last().expect("a yield inside an if").clone();
+                let open_if = self.open_ifs.last().expect("a yield inside an if");
+                let results = open_if.results.clone();
                 self.transfer(values, &results);
             }
             Exit::Continue => {
@@ -1088,15 +1146,15 @@ impl Lowering<'_> {
     }
 
     /// A load or store, as `[byte, half, word]` names each width's opcode.
-    fn access(&mut self, width: Width, offset: Offset, [byte, half, word]: [u8; 3]) {
+    fn access(&mut self, width: Width, offset: Offset, opcodes: WidthOpcodes) {
         let bytes = match offset {
             Offset::Bytes(bytes) => bytes,
             Offset::Words(words) => words * WORD,
         };
         let (opcode, align) = match width {
-            Width::Byte => (byte, 0),
-            Width::Bits16 => (half, 1),
-            Width::Bits32 | Width::Word => (word, 2),
+            Width::Byte => (opcodes.byte, 0),
+            Width::Bits16 => (opcodes.half, 1),
+            Width::Bits32 | Width::Word => (opcodes.word, 2),
         };
         self.body.byte(opcode);
         self.body.uleb(align);
@@ -1149,7 +1207,7 @@ impl Lowering<'_> {
         // Both known, so the vector ships as initialised data; if
         // not, the call fills it in for itself.
         if let (Some(base), Some(length)) = (self.constant(args[0]), self.constant(args[1])) {
-            self.iovecs[index] = Some((base, length));
+            self.iovecs[index] = Some(Iovec { base, length });
         } else {
             self.store(iovec, args[0]);
             self.store(iovec + 4, args[1]);
@@ -1172,7 +1230,7 @@ impl Lowering<'_> {
         self.next_iovec += 1;
         let iovec = IOVECS + IOVEC_LEN * len32(index);
         if let (Some(base), Some(length)) = (self.constant(args[1]), self.constant(args[2])) {
-            self.iovecs[index] = Some((base, length));
+            self.iovecs[index] = Some(Iovec { base, length });
         } else {
             self.store(iovec, args[1]);
             self.store(iovec + 4, args[2]);
@@ -1417,9 +1475,9 @@ impl Lowering<'_> {
             Source::Local(index) => {
                 // What was set by the instruction just written is still on
                 // the stack, had the set left it there.
-                if let Some(set @ (_, end, local)) = self.last_set
-                    && end == self.body.len()
-                    && local == index
+                if let Some(set) = self.last_set
+                    && set.end == self.body.len()
+                    && set.local == index
                 {
                     self.last_set = None;
                     self.kept.push(set);
@@ -1440,7 +1498,11 @@ impl Lowering<'_> {
         tally(&mut self.sets, index);
         self.body.byte(LOCAL_SET);
         self.body.uleb(index);
-        self.last_set = Some((start, self.body.len(), index));
+        self.last_set = Some(LocalSet {
+            start,
+            end: self.body.len(),
+            local: index,
+        });
     }
 
     fn ret(&mut self) {
@@ -1457,9 +1519,9 @@ impl Lowering<'_> {
     /// Also how many locals the code still names, counting from the first:
     /// one set and never read is still named, and one only ever kept on
     /// the stack is not.
-    fn finish_body(&mut self) -> (Vec<u8>, u32) {
+    fn finish_body(&mut self) -> FinishedBody {
         let mut code = std::mem::take(&mut self.body).finish();
-        for (start, end, local) in self.kept.drain(..).rev() {
+        for LocalSet { start, end, local } in self.kept.drain(..).rev() {
             let at = usize::try_from(local).expect("a local index fits");
             if self.reads.get(at).copied().unwrap_or(0) == 0 {
                 code.drain(start..end);
@@ -1479,7 +1541,7 @@ impl Lowering<'_> {
         self.sets.clear();
         self.last_set = None;
         self.returned = None;
-        (code, named)
+        FinishedBody { code, named }
     }
 
     fn store(&mut self, address: u32, value: ValueId) {
