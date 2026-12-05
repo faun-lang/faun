@@ -44,7 +44,7 @@ fn copy_short_runs(code: &mut Code<Inst>, kept: &[Label]) -> bool {
                 return None;
             };
             let start = code.position(target)?;
-            if reached[start] != 1 || start == 0 || !code.insts()[start - 1].ends_flow() {
+            if reached[start] != 1 || start == 0 || !code.insts()[start - 1].has_no_fallthrough() {
                 return None;
             }
             short_run(code, start, &reached).map(|run| (at, run))
@@ -176,7 +176,7 @@ fn drop_redundant(code: &mut Code<Inst>, kept: &[Label]) -> bool {
             continue;
         }
         // A conditional jump over one unconditional jump.
-        if inst.branches()
+        if inst.is_conditional_jump()
             && let Some(Inst::Jump { target: other }) = code.insts().get(at + 1).copied()
             && code.position(inst.target().expect("a branch")) == Some(at + 2)
             && !labelled_at(&labels, at + 1)
@@ -188,7 +188,8 @@ fn drop_redundant(code: &mut Code<Inst>, kept: &[Label]) -> bool {
             continue;
         }
         // What follows a jump or a return, up to a label, is never reached.
-        if inst.ends_flow() && at + 1 < code.insts().len() && !labelled_at(&labels, at + 1) {
+        if inst.has_no_fallthrough() && at + 1 < code.insts().len() && !labelled_at(&labels, at + 1)
+        {
             remove(code, &mut labels, at + 1);
             changed = true;
             continue;

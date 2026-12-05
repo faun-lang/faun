@@ -88,10 +88,10 @@ impl Target for Aarch64Macos {
     }
 
     fn emit_with(&self, program: &Program, favour: Favour, symbols: SymbolTable) -> Vec<u8> {
-        let held = arguments_slot(program);
-        let (program, arguments) = held
+        let extended = arguments_slot(program);
+        let (program, arguments) = extended
             .as_ref()
-            .map_or((program, None), |(held, slot)| (held, Some(*slot)));
+            .map_or((program, None), |(extended, slot)| (extended, Some(*slot)));
         let allocated = select::select_and_allocate(program, favour, arguments)
             .expect("accepted machine IR has an aarch64 allocation");
         let code = encode::encode(&allocated);
@@ -108,10 +108,10 @@ impl Target for Aarch64Macos {
 /// hands them in registers.
 fn arguments_slot(program: &Program) -> Option<(Program, DataId)> {
     let entry = program.entry();
-    let asks = program.parameter_names(entry).next().is_some();
-    asks.then(|| {
-        let mut held = program.clone();
-        let slot = held.global(&[0; 16]);
-        (held, slot)
+    let takes_arguments = program.parameter_names(entry).next().is_some();
+    takes_arguments.then(|| {
+        let mut extended = program.clone();
+        let slot = extended.global(&[0; 16]);
+        (extended, slot)
     })
 }

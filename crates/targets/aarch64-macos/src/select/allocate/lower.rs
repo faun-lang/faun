@@ -24,7 +24,7 @@ use faun_regalloc::parallel_copy::{
 use faun_regalloc::registers::SpillSlot;
 
 type CopyPlace = Place<Reg>;
-type Plan = CopyMove<Reg>;
+type PlannedMove = CopyMove<Reg>;
 
 const SYS_EXIT: u64 = 1;
 const SYS_READ: u64 = 3;
@@ -50,7 +50,7 @@ const SIG_IGN: u64 = 1;
 /// Darwin names the directory a program runs in by this descriptor.
 const AT_FDCWD: u64 = (-2i64).cast_unsigned();
 /// The most bytes `getentropy` hands over at once.
-const ENTROPY_MOST: u64 = 256;
+const ENTROPY_MAX_BYTES: u64 = 256;
 const STACK_OVERFLOW_MESSAGE: &[u8] = b"stack overflow\n";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const SIGNAL_STACK_BYTES: u64 = 32 * 1024;
@@ -164,16 +164,16 @@ struct Lowering<'a> {
     folded: Vec<bool>,
     /// The comparison a branch reads from the flags, where the comparison
     /// was the last thing its block did.
-    pending: Option<(VReg, Cond)>,
+    pending_comparison: Option<(VReg, Cond)>,
     /// The last instruction written, where it took one bit of a register
     /// out: how much code there was after it, the value it made, the
     /// register and the bit.
-    bit: Option<(usize, VReg, Reg, u8)>,
+    extracted_bit: Option<(usize, VReg, Reg, u8)>,
     saved: Vec<Vec<Reg>>,
     frames: Vec<Frame>,
     opened: Vec<bool>,
     /// Whether each block ends calling what answers for it.
-    tail: Vec<bool>,
+    tail_calls: Vec<bool>,
     /// Whether each function calls anything, so must keep the link
     /// register.
     calls: Vec<bool>,
@@ -203,12 +203,12 @@ impl<'a> Lowering<'a> {
             function_labels,
             folded: Vec::new(),
             uses,
-            pending: None,
-            bit: None,
+            pending_comparison: None,
+            extracted_bit: None,
             saved: Vec::new(),
             frames: Vec::new(),
             opened: Vec::new(),
-            tail: Vec::new(),
+            tail_calls: Vec::new(),
             calls: Vec::new(),
         }
     }
@@ -223,7 +223,7 @@ impl<'a> Lowering<'a> {
         favour: Favour,
     ) -> Result<crate::machine::Allocated, String> {
         self.folded = self.foldable_constants();
-        self.tail = self.tail_blocks();
+        self.tail_calls = self.tail_blocks();
         self.calls = self.calling_functions();
         self.saved = self.kept_for_callers(entry);
         self.frames = self.layout_frames()?;
@@ -247,7 +247,7 @@ impl<'a> Lowering<'a> {
             let block = self.selected.blocks[layout.block];
             let next = self.liveness.blocks.get(at + 1).map(|layout| layout.block);
             self.asm.bind(self.block_labels[layout.block.index()]);
-            self.pending = None;
+            self.pending_comparison = None;
             if let Some(function) = starts[layout.block.index()] {
                 let label = self.block_labels[layout.block.index()];
                 self.asm
@@ -271,7 +271,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Whether some function can call itself, directly or through others.
-    fn recurses(&self) -> bool {
+    fn can_recurse(&self) -> bool {
         let count = self.function_labels.len();
         let mut calls = vec![0usize; count];
         let mut callers = vec![Vec::new(); count];
@@ -298,7 +298,7 @@ impl<'a> Lowering<'a> {
         taken < count
     }
 
-    fn uses_any(&self, opcodes: &[Opcode]) -> bool {
+    fn has_any_opcode(&self, opcodes: &[Opcode]) -> bool {
         self.selected
             .instructions
             .iter()
@@ -309,7 +309,7 @@ impl<'a> Lowering<'a> {
     /// `SIGPIPE`, so a write to a pipe nobody reads answers `EPIPE`.
     /// Darwin's `sigaction` reads a handler, a trampoline, a mask and flags.
     fn ignore_broken_pipes(&mut self) {
-        if !self.uses_any(&[Opcode::Write, Opcode::WriteFd]) {
+        if !self.has_any_opcode(&[Opcode::Write, Opcode::WriteFd]) {
             return;
         }
         self.asm.add_imm(Reg::SP, Reg::SP, -32, true);
@@ -320,7 +320,7 @@ impl<'a> Lowering<'a> {
         self.asm.mov_imm(Reg::x(0), SIGPIPE);
         self.asm.mov(Reg::x(1), Reg::SP);
         self.asm.mov_imm(Reg::x(2), 0);
-        self.kernel(SYS_SIGACTION);
+        self.syscall(SYS_SIGACTION);
         self.asm.add_imm(Reg::SP, Reg::SP, 32, true);
     }
 
@@ -336,7 +336,7 @@ impl<'a> Lowering<'a> {
         reason = "the handler's stack, its action, then the handler"
     )]
     fn report_stack_overflow(&mut self) {
-        if !self.recurses() {
+        if !self.can_recurse() {
             return;
         }
         let handler = self.asm.label();
@@ -352,7 +352,7 @@ impl<'a> Lowering<'a> {
         self.asm.store(MemWidth::B64, Reg::ZR, Reg::SP, 16);
         self.asm.mov(Reg::x(0), Reg::SP);
         self.asm.mov_imm(Reg::x(1), 0);
-        self.kernel(SYS_SIGALTSTACK);
+        self.syscall(SYS_SIGALTSTACK);
         // `struct __sigaction`: the handler, the trampoline, the mask and
         // the flags, laid over the `stack_t`, which the kernel has read.
         self.asm.push(Inst::Adr {
@@ -367,7 +367,7 @@ impl<'a> Lowering<'a> {
             self.asm.mov_imm(Reg::x(0), signal);
             self.asm.mov(Reg::x(1), Reg::SP);
             self.asm.mov_imm(Reg::x(2), 0);
-            self.kernel(SYS_SIGACTION);
+            self.syscall(SYS_SIGACTION);
         }
         self.asm.jump(start);
         // The trampoline is handed the handler, the style, the signal, the
@@ -416,9 +416,9 @@ impl<'a> Lowering<'a> {
         self.asm.mov(Reg::x(1), Reg::SP);
         self.asm
             .mov_imm(Reg::x(2), u64::try_from(message.len()).expect("short"));
-        self.kernel(SYS_WRITE);
+        self.syscall(SYS_WRITE);
         self.asm.mov_imm(Reg::x(0), STACK_OVERFLOW_STATUS);
-        self.kernel(SYS_EXIT);
+        self.syscall(SYS_EXIT);
         // Anything else faulting ends the program as it would have: the
         // signal's own action put back, and the signal raised again, which
         // the action asked for, not deferring it, lets through at once.
@@ -432,23 +432,23 @@ impl<'a> Lowering<'a> {
             self.asm.mov_imm(Reg::x(0), signal);
             self.asm.mov(Reg::x(1), Reg::SP);
             self.asm.mov_imm(Reg::x(2), 0);
-            self.kernel(SYS_SIGACTION);
+            self.syscall(SYS_SIGACTION);
         }
-        self.kernel(SYS_GETPID);
+        self.syscall(SYS_GETPID);
         self.asm.mov(Reg::x(1), Reg::x(19));
-        self.kernel(SYS_KILL);
+        self.syscall(SYS_KILL);
         self.asm.bind(start);
     }
 
     /// `svc` with the call's number in x16.
-    fn kernel(&mut self, number: u64) {
+    fn syscall(&mut self, number: u64) {
         self.asm.mov_imm(COPY, number);
         self.asm.svc();
     }
 
     /// `svc`, then `-errno` where the carry says the call failed.
-    fn kernel_answering(&mut self, number: u64) {
-        self.kernel(number);
+    fn syscall_with_errno(&mut self, number: u64) {
+        self.syscall(number);
         // csneg x0, x0, x0, cc
         self.asm.push(Inst::Raw(0xDA80_3400));
     }
@@ -567,15 +567,15 @@ impl<'a> Lowering<'a> {
                 if incoming[callee.index()] {
                     return false;
                 }
-                let mut answers: Vec<VReg> = call.result.into_iter().collect();
+                let mut call_results: Vec<VReg> = call.result.into_iter().collect();
                 for &id in &order[call_at + 1..] {
                     let inst = self.selected.instructions[id];
                     if inst.opcode != Opcode::CallResult {
                         return false;
                     }
-                    answers.extend(inst.result);
+                    call_results.extend(inst.result);
                 }
-                self.selected.operands[values.range()] == answers[..]
+                self.selected.operands[values.range()] == call_results[..]
             })
             .collect()
     }
@@ -588,7 +588,7 @@ impl<'a> Lowering<'a> {
                 .iter()
                 .filter(|&&inst| self.selected.instructions[inst].opcode == Opcode::Call)
                 .count();
-            if self.tail[id.index()] {
+            if self.tail_calls[id.index()] {
                 count -= 1;
             }
             if count > 0 {
@@ -628,7 +628,7 @@ impl<'a> Lowering<'a> {
         }
         let copies: Vec<_> = transitions
             .iter()
-            .filter(|transition| transition_before_instruction(**transition) == before)
+            .filter(|transition| is_transition_before_instruction(**transition) == before)
             .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
             .collect();
         let owner = self.owner_at(points.late);
@@ -662,11 +662,11 @@ impl<'a> Lowering<'a> {
 
     /// How many bits `value` can take: what its class says, or fewer
     /// where what made it says so.
-    fn held_width(&self, value: VReg) -> u16 {
-        self.held_within(value, 8)
+    fn significant_bits(&self, value: VReg) -> u16 {
+        self.significant_bits_within(value, 8)
     }
 
-    fn held_within(&self, value: VReg, depth: u8) -> u16 {
+    fn significant_bits_within(&self, value: VReg, depth: u8) -> u16 {
         let width = self.selected.widths[value.index()];
         let Some(definition) = self.uses.definitions[value.index()] else {
             return width;
@@ -676,7 +676,7 @@ impl<'a> Lowering<'a> {
         }
         let inst = self.selected.instructions[definition];
         let operands = &self.selected.operands[inst.operands.range()];
-        let held = |at: usize| self.held_within(operands[at], depth - 1);
+        let operand_bits = |at: usize| self.significant_bits_within(operands[at], depth - 1);
         let found = match (inst.opcode, inst.immediate) {
             (Opcode::Constant, Immediate::Integer(number)) => {
                 u16::try_from(64 - number.leading_zeros()).expect("a few bits")
@@ -687,15 +687,17 @@ impl<'a> Lowering<'a> {
                 Width::Bits32 => 32,
                 Width::Word => 64,
             },
-            (Opcode::And | Opcode::Modulo, _) => held(0).min(held(1)),
-            (Opcode::Or | Opcode::Xor, _) => held(0).max(held(1)),
-            (Opcode::Convert, Immediate::Bits(bits)) => held(0).min(bits),
-            (Opcode::Convert, Immediate::None) | (Opcode::Monus | Opcode::Divide, _) => held(0),
+            (Opcode::And | Opcode::Modulo, _) => operand_bits(0).min(operand_bits(1)),
+            (Opcode::Or | Opcode::Xor, _) => operand_bits(0).max(operand_bits(1)),
+            (Opcode::Convert, Immediate::Bits(bits)) => operand_bits(0).min(bits),
+            (Opcode::Convert, Immediate::None) | (Opcode::Monus | Opcode::Divide, _) => {
+                operand_bits(0)
+            }
             (Opcode::Shift, Immediate::Shift { up: false, by, .. }) => {
-                held(0).saturating_sub(u16::from(by))
+                operand_bits(0).saturating_sub(u16::from(by))
             }
             (Opcode::Shift, Immediate::Shift { up: true, by, .. }) => {
-                held(0).saturating_add(u16::from(by))
+                operand_bits(0).saturating_add(u16::from(by))
             }
             (_, Immediate::Rotate { bits, .. }) => bits,
             (Opcode::Equal | Opcode::Below, _) => 1,
@@ -754,7 +756,7 @@ impl<'a> Lowering<'a> {
         self.frames[owner.index()].bytes
     }
 
-    fn callable_in_tail(&self, label: Label) -> bool {
+    fn can_tail_call(&self, label: Label) -> bool {
         self.function_labels
             .iter()
             .position(|&start| start == Some(label))
@@ -897,18 +899,18 @@ impl<'a> Lowering<'a> {
                 .iter()
                 .filter(|&&id| self.selected.instructions[id].opcode == Opcode::Call)
                 .count()
-                > usize::from(self.tail[layout.block.index()]);
+                > usize::from(self.tail_calls[layout.block.index()]);
             needs[layout.block.index()] = block.owner == entry
                 || self.frame_bytes(block.owner) == 0
                 || calls
                 || touching[last + 1] > touching[first]
                 || order
                     .iter()
-                    .any(|&id| self.selected.instructions[id].opcode.reaches_the_stack())
+                    .any(|&id| self.selected.instructions[id].opcode.is_call_area_access())
                 || successors(block.terminator)
                     .into_iter()
                     .flatten()
-                    .any(|target| self.edge_touches_frame(layout.block, target));
+                    .any(|target| self.has_frame_moves(layout.block, target));
         }
         needs
     }
@@ -931,7 +933,7 @@ impl<'a> Lowering<'a> {
         before
     }
 
-    fn edge_touches_frame(&self, from: BlockId, target: BlockId) -> bool {
+    fn has_frame_moves(&self, from: BlockId, target: BlockId) -> bool {
         self.edge_moves(from, target).is_ok_and(|moves| {
             moves.iter().any(|movement| {
                 let CopySource::Place(source) = movement.source();
@@ -968,7 +970,7 @@ impl<'a> Lowering<'a> {
         self.slot_offset(owner, slot.number())
     }
 
-    fn emit_moves(&mut self, moves: &[Plan], owner: FunctionId) {
+    fn emit_moves(&mut self, moves: &[PlannedMove], owner: FunctionId) {
         for movement in moves {
             let CopySource::Place(source) = movement.source();
             match (source, movement.destination()) {
@@ -1126,8 +1128,8 @@ impl<'a> Lowering<'a> {
             }),
             (Opcode::Divide | Opcode::Modulo, _) => {
                 let wide = self
-                    .held_width(operands[0])
-                    .max(self.held_width(operands[1]))
+                    .significant_bits(operands[0])
+                    .max(self.significant_bits(operands[1]))
                     > 32;
                 let (dividend, divisor) = (reg(0)?, reg(1)?);
                 if inst.opcode == Opcode::Divide {
@@ -1238,7 +1240,7 @@ impl<'a> Lowering<'a> {
                 };
                 let value = inst.result.expect("a compared result");
                 if self.is_branch_only_result(points, value) {
-                    self.pending = Some((value, cond));
+                    self.pending_comparison = Some((value, cond));
                 } else {
                     self.asm.set_if(cond, result()?);
                 }
@@ -1309,7 +1311,8 @@ impl<'a> Lowering<'a> {
             (Opcode::Convert, Immediate::None) => self.asm.mov(result()?, reg(0)?),
             (Opcode::Convert, Immediate::Bits(bits)) => {
                 let (dst, src) = (result()?, reg(0)?);
-                if bits < self.held_width(operands[0]) && !dst.is_vector() && !src.is_vector() {
+                if bits < self.significant_bits(operands[0]) && !dst.is_vector() && !src.is_vector()
+                {
                     self.asm.narrow(dst, src, bits);
                 } else {
                     self.asm.mov(dst, src);
@@ -1317,7 +1320,7 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Shift, Immediate::Shift { up, by, bits }) => {
                 let (dst, src) = (result()?, reg(0)?);
-                let wide = bits.max(self.held_width(operands[0])) > 32;
+                let wide = bits.max(self.significant_bits(operands[0])) > 32;
                 if by == 0 {
                     self.asm.mov(dst, src);
                 } else if by >= 64 {
@@ -1365,7 +1368,7 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Write, _) => {
                 self.asm.mov_imm(Reg::x(0), 1);
-                self.kernel(SYS_WRITE);
+                self.syscall(SYS_WRITE);
             }
             (Opcode::WriteFd | Opcode::ReadFd | Opcode::CloseFd, _) => {
                 let number = match inst.opcode {
@@ -1373,13 +1376,13 @@ impl<'a> Lowering<'a> {
                     Opcode::ReadFd => SYS_READ,
                     _ => SYS_CLOSE,
                 };
-                self.kernel_answering(number);
+                self.syscall_with_errno(number);
             }
             (Opcode::Random, _) => {
                 // `getentropy` fills at most 256 bytes and answers nought:
                 // as many as asked, up to that, are answered as filled.
-                self.asm.compare_imm(Reg::x(1), ENTROPY_MOST, true);
-                self.asm.mov_imm(Reg::x(2), ENTROPY_MOST);
+                self.asm.compare_imm(Reg::x(1), ENTROPY_MAX_BYTES, true);
+                self.asm.mov_imm(Reg::x(2), ENTROPY_MAX_BYTES);
                 self.asm.push(Inst::Select {
                     dst: Reg::x(1),
                     left: Reg::x(1),
@@ -1389,7 +1392,7 @@ impl<'a> Lowering<'a> {
                     wide: true,
                 });
                 self.asm.mov(Reg::x(3), Reg::x(1));
-                self.kernel_answering(SYS_GETENTROPY);
+                self.syscall_with_errno(SYS_GETENTROPY);
                 self.asm.compare_imm(Reg::x(0), 0, true);
                 // Nought, or `-errno`: the count where it is nought.
                 self.asm.push(Inst::Select {
@@ -1406,10 +1409,10 @@ impl<'a> Lowering<'a> {
                 // or write what it makes.
                 self.asm.mov(Reg::x(1), Reg::x(0));
                 self.asm.mov_imm(Reg::x(0), AT_FDCWD);
-                self.kernel_answering(SYS_OPENAT);
+                self.syscall_with_errno(SYS_OPENAT);
             }
             (Opcode::Digits, Immediate::Run(run)) => crate::runs::emit(&mut self.asm, run),
-            (Opcode::Syscall, Immediate::Integer(number)) => self.kernel_answering(number),
+            (Opcode::Syscall, Immediate::Integer(number)) => self.syscall_with_errno(number),
             (Opcode::PollerChange, _) => {
                 // The poller, an operation and a descriptor Linux's call
                 // reads, which the changes say here, and the changes:
@@ -1420,10 +1423,10 @@ impl<'a> Lowering<'a> {
                 for n in 3..6 {
                     self.asm.mov_imm(Reg::x(n), 0);
                 }
-                self.kernel_answering(SYS_KEVENT);
+                self.syscall_with_errno(SYS_KEVENT);
             }
             (Opcode::PollerWait, _) => self.poller_wait(),
-            (Opcode::Exit, _) => self.kernel(SYS_EXIT),
+            (Opcode::Exit, _) => self.syscall(SYS_EXIT),
             (Opcode::Clock, _) => self.clock_named(),
             (Opcode::Sleep, _) => self.sleep(),
             (Opcode::Grow, _) => {
@@ -1432,7 +1435,7 @@ impl<'a> Lowering<'a> {
                 self.asm.mov_imm(Reg::x(3), MAP_PRIVATE_ANONYMOUS);
                 self.asm.mov_imm(Reg::x(4), u64::MAX);
                 self.asm.mov_imm(Reg::x(5), 0);
-                self.kernel_answering(SYS_MMAP);
+                self.syscall_with_errno(SYS_MMAP);
             }
             (Opcode::ArgumentCount | Opcode::ArgumentVector, Immediate::Data(slot)) => {
                 let dst = result()?;
@@ -1450,7 +1453,7 @@ impl<'a> Lowering<'a> {
                 self.asm.mov_imm(Reg::x(0), 0);
                 self.asm.mov(Reg::x(1), Reg::SP);
                 self.asm.mov_imm(Reg::x(2), 1);
-                self.kernel_answering(SYS_READ);
+                self.syscall_with_errno(SYS_READ);
                 self.asm.load(MemWidth::B8, Reg::x(1), Reg::SP, 0);
                 self.asm.add_imm(Reg::x(1), Reg::x(1), 1, false);
                 self.asm.compare_imm(Reg::x(0), 1, true);
@@ -1472,7 +1475,7 @@ impl<'a> Lowering<'a> {
         }
         // A single bit taken out of a register, which a branch may test
         // where it is instead: see [`Lowering::emit_terminator`].
-        self.bit = inst.result.zip(result_reg).and_then(|(value, dst)| {
+        self.extracted_bit = inst.result.zip(result_reg).and_then(|(value, dst)| {
             let bit = match self.asm.last()? {
                 Inst::LogicImm {
                     op: Alu::And,
@@ -1576,7 +1579,7 @@ impl<'a> Lowering<'a> {
         self.asm.mov_imm(Reg::x(1), 0);
         self.asm.mov_imm(Reg::x(2), 0);
         self.asm.mov(Reg::x(5), Reg::SP);
-        self.kernel_answering(SYS_KEVENT);
+        self.syscall_with_errno(SYS_KEVENT);
         self.asm.add_imm(Reg::SP, Reg::SP, 16, true);
         // A count of events, as the bytes they fill; `-errno` stays.
         let done = self.asm.label();
@@ -1662,7 +1665,7 @@ impl<'a> Lowering<'a> {
         self.asm.mov(Reg::x(0), Reg::SP);
         self.asm.mov_imm(Reg::x(1), 0);
         self.asm.mov_imm(Reg::x(2), 0);
-        self.kernel(SYS_GETTIMEOFDAY);
+        self.syscall(SYS_GETTIMEOFDAY);
         self.asm.load(MemWidth::B64, Reg::x(0), Reg::SP, 0);
         self.asm.load(MemWidth::B32, Reg::x(1), Reg::SP, 8);
         self.asm.add_imm(Reg::SP, Reg::SP, 16, true);
@@ -1730,7 +1733,7 @@ impl<'a> Lowering<'a> {
             self.asm.mov_imm(Reg::x(n), 0);
         }
         self.asm.mov(Reg::x(4), Reg::SP);
-        self.kernel(SYS_SELECT);
+        self.syscall(SYS_SELECT);
         self.asm.add_imm(Reg::SP, Reg::SP, 16, true);
         self.asm.jump(again);
         self.asm.bind(done);
@@ -1755,7 +1758,7 @@ impl<'a> Lowering<'a> {
             Offset::Words(words) => i64::from(words) * 8,
         };
         let Some(index) = index else {
-            if crate::machine::offset_fits(width, offset) {
+            if crate::machine::is_offset_reachable(width, offset) {
                 return Address::Offset(base, offset);
             }
             self.asm.mov_imm(ADDRESS_SCRATCH, offset.cast_unsigned());
@@ -1783,7 +1786,7 @@ impl<'a> Lowering<'a> {
             by: scale,
             wide: true,
         });
-        if crate::machine::offset_fits(width, offset) {
+        if crate::machine::is_offset_reachable(width, offset) {
             return Address::Offset(ADDRESS_SCRATCH, offset);
         }
         self.asm
@@ -1937,7 +1940,10 @@ impl<'a> Lowering<'a> {
                 else_target,
                 ..
             } => {
-                let pending = self.pending.take().filter(|&(value, _)| value == condition);
+                let pending = self
+                    .pending_comparison
+                    .take()
+                    .filter(|&(value, _)| value == condition);
                 let register = match self.allocation.conditions[layout.block.index()] {
                     Some(Location::Register(reg)) => reg,
                     Some(Location::Spill(_)) => {
@@ -1962,15 +1968,15 @@ impl<'a> Lowering<'a> {
                         let at = self.asm.code.insts().len() - 1;
                         self.asm.code.remove(at);
                         let _ = value;
-                        Zero::Test(left, wide, cond == Cond::Ne)
+                        BranchTest::Zero(left, wide, cond == Cond::Ne)
                     }
-                    (Some((_, cond)), _) => Zero::Flags(cond),
-                    (None, _) => Zero::Test(register, true, true),
+                    (Some((_, cond)), _) => BranchTest::Flags(cond),
+                    (None, _) => BranchTest::Zero(register, true, true),
                 };
                 // Whether one bit of a register is nought, where the bit was
                 // just taken out for this alone, is `tbz` or `tbnz` on it.
-                let pending = match (pending, self.bit) {
-                    (Zero::Test(reg, _, nonzero), Some((length, value, source, bit)))
+                let pending = match (pending, self.extracted_bit) {
+                    (BranchTest::Zero(reg, _, nonzero), Some((length, value, source, bit)))
                         if length == self.asm.code.insts().len()
                             && self.uses.operands[value.index()] == 1
                             && matches!(
@@ -1981,24 +1987,24 @@ impl<'a> Lowering<'a> {
                     {
                         let at = self.asm.code.insts().len() - 1;
                         self.asm.code.remove(at);
-                        Zero::Bit(source, bit, nonzero)
+                        BranchTest::Bit(source, bit, nonzero)
                     }
                     (pending, _) => pending,
                 };
                 let jump = |cond_true: bool, target: Label| match pending {
-                    Zero::Bit(reg, bit, set) => Inst::TestBit {
+                    BranchTest::Bit(reg, bit, set) => Inst::TestBit {
                         reg,
                         bit,
                         set: set == cond_true,
                         target,
                     },
-                    Zero::Test(reg, wide, nonzero) => Inst::JumpZero {
+                    BranchTest::Zero(reg, wide, nonzero) => Inst::JumpZero {
                         reg,
                         nonzero: nonzero == cond_true,
                         wide,
                         target,
                     },
-                    Zero::Flags(cond) => Inst::JumpIf {
+                    BranchTest::Flags(cond) => Inst::JumpIf {
                         cond: if cond_true { cond } else { cond.invert() },
                         target,
                     },
@@ -2036,11 +2042,11 @@ impl<'a> Lowering<'a> {
                     if values.is_empty() {
                         self.asm.mov_imm(Reg::x(0), 0);
                     }
-                    self.kernel(SYS_EXIT);
+                    self.syscall(SYS_EXIT);
                 } else {
-                    let tail = if self.tail[layout.block.index()] {
+                    let tail = if self.tail_calls[layout.block.index()] {
                         match self.asm.last() {
-                            Some(Inst::Call { target }) if self.callable_in_tail(target) => {
+                            Some(Inst::Call { target }) if self.can_tail_call(target) => {
                                 let at = self.asm.code.insts().len() - 1;
                                 self.asm.code.remove(at);
                                 Some(target)
@@ -2068,7 +2074,7 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
-    fn edge_moves(&self, from: BlockId, target: BlockId) -> Result<&[Plan], String> {
+    fn edge_moves(&self, from: BlockId, target: BlockId) -> Result<&[PlannedMove], String> {
         let edges = &self.allocation.edge_moves;
         edges[edges.partition_point(|edge| edge.from < from)..]
             .iter()
@@ -2140,9 +2146,9 @@ fn multiplier(number: u64) -> Option<Multiplier> {
 /// How a branch decides: on flags a comparison set, or on whether a
 /// register is nought, where `nonzero` is what takes the true way.
 #[derive(Clone, Copy)]
-enum Zero {
+enum BranchTest {
     Flags(Cond),
-    Test(Reg, bool, bool),
+    Zero(Reg, bool, bool),
     /// One bit of a register, where `set` is what takes the true way.
     Bit(Reg, u8, bool),
 }
@@ -2161,7 +2167,7 @@ const fn successors(terminator: Terminator) -> [Option<BlockId>; 2] {
 
 /// A value leaves a register before the instruction may write it; one
 /// comes back from memory only after.
-const fn transition_before_instruction(transition: Transition) -> bool {
+const fn is_transition_before_instruction(transition: Transition) -> bool {
     matches!(transition.from, Location::Register(_))
 }
 

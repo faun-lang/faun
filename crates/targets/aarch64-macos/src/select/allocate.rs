@@ -21,7 +21,7 @@ type Transition = registers::Transition<Reg>;
 /// and x17, which moves and far addresses pass through, x18, which the
 /// platform keeps, the frame pointer and the link register; and every
 /// vector register.
-fn registers() -> Vec<Reg> {
+fn allocatable_registers() -> Vec<Reg> {
     (0..16)
         .chain(19..29)
         .map(Reg::x)
@@ -47,7 +47,7 @@ impl Selected {
         let instructions = self
             .instructions
             .iter()
-            .map(|inst| allocated(inst, &mut specs))
+            .map(|inst| allocator_inst(inst, &mut specs))
             .collect();
         let functions = self
             .functions
@@ -67,7 +67,7 @@ impl Selected {
             block_param_specs: self.block_param_specs.clone(),
             blocks: self.blocks.clone(),
             functions,
-            registers: registers(),
+            registers: allocatable_registers(),
             copy_scratch: Some(COPY),
             rare: self.rare_blocks(),
         }
@@ -76,7 +76,7 @@ impl Selected {
 
 /// One instruction as the allocator sees it, its constraints appended to
 /// `specs`: its result's first, then each operand's.
-fn allocated(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
+fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
     let count = usize::from(inst.result.is_some()) + inst.operands.len();
     let start = specs.len();
     specs.extend((0..count).map(|at| {
@@ -87,14 +87,14 @@ fn allocated(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
         operands: inst.operands,
         result: inst.result,
         specs: Range::of(start, count),
-        scratch: answers_from(inst),
+        scratch: call_result_scratch(inst),
         clobbers: inst.clobbers(),
     }
 }
 
-/// The registers a call's answer and those after it are in, from just
-/// after the call to where that answer is named.
-fn answers_from(inst: &Inst) -> codegen::RegSet {
+/// The registers a call's result and those after it are in, from just
+/// after the call to where that result is named.
+fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
     match (inst.opcode, inst.immediate) {
         (super::Opcode::CallResult, Immediate::Integer(place)) => {
             let place = usize::try_from(place).unwrap_or(usize::MAX);

@@ -27,7 +27,7 @@ type Written = HashMap<VReg, (BlockId, u64)>;
 /// What one reader writes of others' constants: the value it writes for
 /// each, and the instructions writing them.
 #[derive(Default)]
-struct Own {
+struct LocalCopies {
     values: HashMap<VReg, VReg>,
     writes: Vec<InstId>,
 }
@@ -55,19 +55,19 @@ impl Selector<'_> {
             // takes a constant into the instruction reading it.
             let mut instructions = Vec::new();
             for inst in self.blocks[block].instructions.clone() {
-                let mut own = Own::default();
+                let mut copies = LocalCopies::default();
                 let operands = self.instructions[inst].operands;
-                if let Some(operands) = self.rewritten(block, operands, &written, &mut own) {
+                if let Some(operands) = self.rewritten(block, operands, &written, &mut copies) {
                     self.instructions[inst].operands = operands;
                 }
-                self.place(&mut instructions, own.writes);
+                self.place(&mut instructions, copies.writes);
                 instructions.push(inst);
             }
             if let Some(terminator) = self.blocks[block].terminator {
-                let mut own = Own::default();
-                let terminator = self.terminator(block, terminator, &written, &mut own);
+                let mut copies = LocalCopies::default();
+                let terminator = self.terminator(block, terminator, &written, &mut copies);
                 self.blocks[block].terminator = Some(terminator);
-                self.place(&mut instructions, own.writes);
+                self.place(&mut instructions, copies.writes);
             }
             self.blocks[block].instructions = instructions;
         }
@@ -97,7 +97,7 @@ impl Selector<'_> {
             if let Some(Terminator::Branch { condition, .. }) = block.terminator {
                 reads[condition.index()] += 1;
             }
-            for range in reads_of(block.terminator) {
+            for range in passed_ranges(block.terminator) {
                 for &value in &self.operands[range.range()] {
                     reads[value.index()] += 1;
                 }
@@ -109,8 +109,8 @@ impl Selector<'_> {
     /// [`Self::sink_lone`] in `block`. Only a constant a reader in the
     /// block reads moves: one read by the block's way out stays.
     fn sink_in(&mut self, block: BlockId, reads: &[usize]) {
-        let held = self.blocks[block].instructions.clone();
-        let read_here: HashMap<VReg, InstId> = held
+        let original = self.blocks[block].instructions.clone();
+        let read_here: HashMap<VReg, InstId> = original
             .iter()
             .filter_map(|&inst| {
                 let written = self.instructions[inst];
@@ -121,7 +121,7 @@ impl Selector<'_> {
                     .then_some((result, inst))
             })
             .filter(|(value, _)| {
-                held.iter().any(|&inst| {
+                original.iter().any(|&inst| {
                     self.operands[self.instructions[inst].operands.range()].contains(value)
                 })
             })
@@ -130,8 +130,8 @@ impl Selector<'_> {
             return;
         }
         let moved: Vec<InstId> = read_here.values().copied().collect();
-        let mut instructions = Vec::with_capacity(held.len());
-        for inst in held {
+        let mut instructions = Vec::with_capacity(original.len());
+        for inst in original {
             if moved.contains(&inst) {
                 continue;
             }
@@ -167,11 +167,11 @@ impl Selector<'_> {
         block: BlockId,
         terminator: Terminator,
         written: &Written,
-        own: &mut Own,
+        copies: &mut LocalCopies,
     ) -> Terminator {
         let mut edge = |selector: &mut Self, range: Range| {
             selector
-                .rewritten(block, range, written, own)
+                .rewritten(block, range, written, copies)
                 .unwrap_or(range)
         };
         match terminator {
@@ -213,7 +213,7 @@ impl Selector<'_> {
         block: BlockId,
         range: Range,
         written: &Written,
-        own: &mut Own,
+        copies: &mut LocalCopies,
     ) -> Option<Range> {
         let elsewhere = |value: &VReg| written.get(value).filter(|&&(home, _)| home != block);
         let values = self.operands[range.range()].to_vec();
@@ -226,19 +226,19 @@ impl Selector<'_> {
                 read.push(value);
                 continue;
             };
-            if let Some(&mine) = own.values.get(&value) {
+            if let Some(&mine) = copies.values.get(&value) {
                 read.push(mine);
                 continue;
             }
             let mine = VReg::at(self.widths.len());
             self.widths.push(self.widths[value.index()]);
-            own.writes.push(self.instructions.push(Inst {
+            copies.writes.push(self.instructions.push(Inst {
                 opcode: Opcode::Constant,
                 result: Some(mine),
                 operands: Range::EMPTY,
                 immediate: Immediate::Integer(number),
             }));
-            own.values.insert(value, mine);
+            copies.values.insert(value, mine);
             read.push(mine);
         }
         Some(append(&mut self.operands, &read))
@@ -256,7 +256,7 @@ impl Selector<'_> {
             if let Some(Terminator::Branch { condition, .. }) = block.terminator {
                 read[condition.index()] = true;
             }
-            for range in reads_of(block.terminator) {
+            for range in passed_ranges(block.terminator) {
                 for &value in &self.operands[range.range()] {
                     read[value.index()] = true;
                 }
@@ -283,7 +283,7 @@ impl Selector<'_> {
 }
 
 /// The ranges of values `terminator` hands on or returns.
-fn reads_of(terminator: Option<Terminator>) -> Vec<Range> {
+fn passed_ranges(terminator: Option<Terminator>) -> Vec<Range> {
     match terminator {
         Some(Terminator::Jump { args, .. }) => vec![args],
         Some(Terminator::Branch {
