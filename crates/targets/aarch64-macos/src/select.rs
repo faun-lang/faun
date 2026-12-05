@@ -325,7 +325,7 @@ impl Inst {
                 role: Role::Def,
                 timing: Timing::Late,
                 constraint,
-                allowed: self.allowed(true, 0),
+                allowed: self.allowed(Role::Def, 0),
             });
         }
         let use_at = at.checked_sub(def)?;
@@ -341,18 +341,18 @@ impl Inst {
             role: Role::Use,
             timing: Timing::Early,
             constraint,
-            allowed: self.allowed(false, use_at),
+            allowed: self.allowed(Role::Use, use_at),
         })
     }
 
-    fn allowed(self, result: bool, use_at: usize) -> faun_regalloc::RegSet {
+    fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet {
         match self.opcode {
-            Opcode::FloatNotAbove if !result => VECTORS,
+            Opcode::FloatNotAbove if role == Role::Use => VECTORS,
             Opcode::Float | Opcode::FloatConstant => VECTORS,
             Opcode::Convert if self.immediate == Immediate::Bits(64) => SCALARS,
             Opcode::Convert if self.immediate == Immediate::None => SCALARS,
             Opcode::Load
-                if result
+                if role == Role::Def
                     && matches!(
                         self.immediate,
                         Immediate::Memory {
@@ -364,7 +364,7 @@ impl Inst {
                 SCALARS
             }
             Opcode::Store
-                if !result
+                if role == Role::Use
                     && use_at == 1
                     && matches!(
                         self.immediate,
@@ -505,10 +505,35 @@ struct Flow {
 struct Indexed {
     /// Each such address, the two it is the sum of, and how far the second
     /// is shifted up first.
-    addresses: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId, u8)>,
+    addresses: rustc_hash::FxHashMap<ValueId, ScaledSum>,
     /// The sums, shifts and conversions the loads and stores take in, never
     /// selected.
     absorbed: rustc_hash::FxHashSet<ValueId>,
+}
+
+/// An address that is `base` plus `index` shifted up by `scale`.
+#[derive(Clone, Copy, Debug)]
+struct ScaledSum {
+    base: ValueId,
+    index: ValueId,
+    scale: u8,
+}
+
+/// What a load or store reads its address from: `base`, plus `index`
+/// shifted up by `scale` where there is one.
+#[derive(Clone, Copy, Debug)]
+struct AddressParts {
+    base: ValueId,
+    index: Option<ValueId>,
+    scale: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SummedAddress {
+    address: ValueId,
+    sum: ValueId,
+    left: ValueId,
+    right: ValueId,
 }
 
 /// What [`Indexed::read`] finds in one walk of a program.
@@ -538,43 +563,59 @@ impl Indexed {
         // an address, the sums adding the same index to different bases
         // among them; otherwise it is worked out anyway, and the address
         // adds it as it is.
-        let shift = |(left, right): (ValueId, ValueId)| {
-            [right, left]
-                .into_iter()
-                .find(|value| read.shifted.contains_key(value))
-        };
-        let mut scaled = rustc_hash::FxHashMap::<ValueId, usize>::default();
-        for &(_, _, added) in &sums {
-            if let Some(value) = shift(added) {
-                *scaled.entry(value).or_default() += 1;
-            }
-        }
+        let scaled = Self::scaled(&read, &sums);
         let folded = |value: ValueId| scaled.get(&value) == Some(&uses[value.index()]);
-        for (address, sum, (left, right)) in sums {
+        for SummedAddress {
+            address,
+            sum,
+            left,
+            right,
+        } in sums
+        {
             let (base, shift) = match (folded(left), folded(right)) {
                 (_, true) => (left, right),
                 (true, false) => (right, left),
                 (false, false) => {
-                    found.addresses.insert(address, (left, right, 0));
+                    found.addresses.insert(
+                        address,
+                        ScaledSum {
+                            base: left,
+                            index: right,
+                            scale: 0,
+                        },
+                    );
                     found.absorbed.extend([sum, address]);
                     continue;
                 }
             };
             let (index, scale) = read.shifted[&shift];
-            found.addresses.insert(address, (base, index, scale));
+            found
+                .addresses
+                .insert(address, ScaledSum { base, index, scale });
             found.absorbed.extend([sum, address, shift]);
         }
         found
     }
 
+    /// How many of `sums` scale each shift in an address.
+    fn scaled(read: &Reads, sums: &[SummedAddress]) -> rustc_hash::FxHashMap<ValueId, usize> {
+        let shift = |left: ValueId, right: ValueId| {
+            [right, left]
+                .into_iter()
+                .find(|value| read.shifted.contains_key(value))
+        };
+        let mut scaled = rustc_hash::FxHashMap::<ValueId, usize>::default();
+        for summed in sums {
+            if let Some(value) = shift(summed.left, summed.right) {
+                *scaled.entry(value).or_default() += 1;
+            }
+        }
+        scaled
+    }
+
     /// Each address a sum of two values that only loads and stores read,
     /// the sum, and the two, each without a conversion that takes nothing.
-    fn sums(
-        &mut self,
-        source: &Program,
-        read: &Reads,
-        uses: &[usize],
-    ) -> Vec<(ValueId, ValueId, (ValueId, ValueId))> {
+    fn sums(&mut self, source: &Program, read: &Reads, uses: &[usize]) -> Vec<SummedAddress> {
         let once = |value: ValueId| uses[value.index()] == 1;
         // An address read by several loads and stores is worked out by each
         // of them, so long as nothing else reads it.
@@ -602,16 +643,29 @@ impl Indexed {
                 }
                 _ => value,
             };
-            sums.push((address, sum, (unconvert(left), unconvert(right))));
+            sums.push(SummedAddress {
+                address,
+                sum,
+                left: unconvert(left),
+                right: unconvert(right),
+            });
         }
         sums
     }
 
     /// The base, index and scale a load or store at `address` reads.
-    fn address(&self, address: ValueId) -> (ValueId, Option<ValueId>, u8) {
+    fn address(&self, address: ValueId) -> AddressParts {
         match self.addresses.get(&address) {
-            Some(&(base, index, scale)) => (base, Some(index), scale),
-            None => (address, None, 0),
+            Some(&ScaledSum { base, index, scale }) => AddressParts {
+                base,
+                index: Some(index),
+                scale,
+            },
+            None => AddressParts {
+                base: address,
+                index: None,
+                scale: 0,
+            },
         }
     }
 
@@ -668,6 +722,14 @@ impl Indexed {
     }
 }
 
+/// An instruction to put in `block` just past `after`, or at its start.
+#[derive(Clone, Copy, Debug)]
+struct Insertion {
+    block: BlockId,
+    after: Option<InstId>,
+    inst: InstId,
+}
+
 struct Selector<'a> {
     source: &'a Program,
     arguments: Option<DataId>,
@@ -693,7 +755,7 @@ struct Selector<'a> {
     /// their sum: see [`Selector::offset_base`].
     offset_bases: rustc_hash::FxHashMap<(VReg, i32), VReg>,
     /// Instructions to put in after where something is made, at the end.
-    insertions: Vec<(BlockId, Option<InstId>, InstId)>,
+    insertions: Vec<Insertion>,
     /// The block before the outermost loop each block is in, by block.
     preheaders: Vec<Option<BlockId>>,
 }
@@ -751,7 +813,11 @@ pub(crate) fn select(source: &Program, arguments: Option<DataId>) -> Result<Sele
             continue;
         };
         let params = source.values(source.region(body).params);
-        let first = selector.function_entry(owner_of(source_id), source_id == entry, params)?;
+        let first = if source_id == entry {
+            selector.program_entry(owner_of(source_id), params)?
+        } else {
+            selector.function_entry(owner_of(source_id), params)?
+        };
         selector.functions.push(Function {
             source: owner_of(source_id),
             entry: first,
@@ -783,26 +849,22 @@ pub(crate) fn select(source: &Program, arguments: Option<DataId>) -> Result<Sele
 }
 
 impl Selector<'_> {
-    fn function_entry(
-        &mut self,
-        owner: Owner,
-        program_entry: bool,
-        params: &[ValueId],
-    ) -> Result<BlockId, String> {
-        if program_entry {
-            let block = self.block(owner, &[]);
-            // The count, then where the arguments' addresses lie.
-            for (&value, opcode) in params
-                .iter()
-                .zip([Opcode::ArgumentCount, Opcode::ArgumentVector])
-            {
-                let slot = self
-                    .arguments
-                    .ok_or_else(|| "aarch64 entry reads arguments nothing kept".to_owned())?;
-                self.emit(block, opcode, Some(value), &[], Immediate::Data(slot));
-            }
-            return Ok(block);
+    fn program_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
+        let block = self.block(owner, &[]);
+        // The count, then where the arguments' addresses lie.
+        for (&value, opcode) in params
+            .iter()
+            .zip([Opcode::ArgumentCount, Opcode::ArgumentVector])
+        {
+            let slot = self
+                .arguments
+                .ok_or_else(|| "aarch64 entry reads arguments nothing kept".to_owned())?;
+            self.emit(block, opcode, Some(value), &[], Immediate::Data(slot));
         }
+        Ok(block)
+    }
+
+    fn function_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
         let registers = params.len().min(ARG_COUNT);
         let block = self.block(owner, &params[..registers]);
         for (at, spec) in self.blocks[block].param_specs.iter_mut().enumerate() {
@@ -878,7 +940,7 @@ impl Selector<'_> {
     /// is made: past the instruction making it, or at the start of the block
     /// whose parameter it is.
     fn insert_offset_bases(&mut self) {
-        for (block, after, inst) in std::mem::take(&mut self.insertions) {
+        for Insertion { block, after, inst } in std::mem::take(&mut self.insertions) {
             let instructions = &mut self.blocks[block].instructions;
             // Past the anchor and any answers of a call naming its
             // registers, which must follow the call before anything else.
@@ -1124,7 +1186,11 @@ impl Selector<'_> {
             operands,
             immediate: Immediate::Integer(u64::from(bytes.cast_unsigned())),
         });
-        self.insertions.push((block, after, id));
+        self.insertions.push(Insertion {
+            block,
+            after,
+            inst: id,
+        });
         self.definitions.insert(sum, (block, Some(id)));
         self.offset_bases.insert((base, bytes), sum);
         (sum, Offset::Bytes(0))
@@ -1316,7 +1382,7 @@ impl Selector<'_> {
                     address,
                     offset,
                 } => {
-                    let (base, index, scale) = self.indexed.address(address);
+                    let AddressParts { base, index, scale } = self.indexed.address(address);
                     let (base, offset) = match index {
                         Some(_) => self.offset_base(base, offset),
                         None => (self.vreg(base), offset),
@@ -1344,7 +1410,7 @@ impl Selector<'_> {
                 } => {
                     // The value stays second, where a store's operand may be
                     // a float register, and an index goes after it.
-                    let (base, index, scale) = self.indexed.address(address);
+                    let AddressParts { base, index, scale } = self.indexed.address(address);
                     let (base, offset) = match index {
                         Some(_) => self.offset_base(base, offset),
                         None => (self.vreg(base), offset),

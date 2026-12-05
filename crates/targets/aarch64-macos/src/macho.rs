@@ -123,7 +123,7 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
     let layout = Layout::new(code, program, &table);
     let signature_size = signature_size(layout.signature);
     let mut out = Bytes::default();
-    load_commands(&mut out, &layout, (code, program, &table), signature_size);
+    load_commands(&mut out, &layout, code, program, &table, signature_size);
 
     let mut words = code.words.clone();
     for &(at, data) in &code.relocs {
@@ -162,7 +162,9 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
 fn load_commands(
     out: &mut Bytes,
     layout: &Layout,
-    (code, program, table): (&Code, &Program, &Symbols),
+    code: &Code,
+    program: &Program,
+    table: &Symbols,
     signature_size: usize,
 ) {
     let size = |n: usize| u64::try_from(n).expect("small");

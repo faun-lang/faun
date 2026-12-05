@@ -555,7 +555,7 @@ impl Builder {
         }
         let sub = value < 0;
         let magnitude = value.unsigned_abs();
-        if let Some((imm, high)) = add_immediate(magnitude) {
+        if let Some(AddImmediate { imm, high }) = add_immediate(magnitude) {
             self.push(Inst::AddImm {
                 dst,
                 left,
@@ -603,7 +603,7 @@ impl Builder {
     }
 
     pub(crate) fn compare_imm(&mut self, left: Reg, value: u64, wide: bool) {
-        if let Some((imm, high)) = add_immediate(value) {
+        if let Some(AddImmediate { imm, high }) = add_immediate(value) {
             self.push(Inst::AddImm {
                 dst: Reg::ZR,
                 left,
@@ -613,7 +613,9 @@ impl Builder {
                 flags: true,
                 wide,
             });
-        } else if let Some((imm, high)) = add_immediate(value.wrapping_neg() & mask(wide)) {
+        } else if let Some(AddImmediate { imm, high }) =
+            add_immediate(value.wrapping_neg() & mask(wide))
+        {
             self.push(Inst::AddImm {
                 dst: Reg::ZR,
                 left,
@@ -805,12 +807,25 @@ pub(crate) const fn mask(wide: bool) -> u64 {
     if wide { u64::MAX } else { 0xFFFF_FFFF }
 }
 
+/// The fields of [`Inst::AddImm`] that hold its number.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AddImmediate {
+    pub(crate) imm: u16,
+    pub(crate) high: bool,
+}
+
 /// A number an `add` or `sub` takes: twelve bits, shifted up by twelve or not.
-pub(crate) fn add_immediate(value: u64) -> Option<(u16, bool)> {
+pub(crate) fn add_immediate(value: u64) -> Option<AddImmediate> {
     if value < 1 << 12 {
-        Some((u16::try_from(value).ok()?, false))
+        Some(AddImmediate {
+            imm: u16::try_from(value).ok()?,
+            high: false,
+        })
     } else if value.trailing_zeros() >= 12 && value < 1 << 24 {
-        Some((u16::try_from(value >> 12).ok()?, true))
+        Some(AddImmediate {
+            imm: u16::try_from(value >> 12).ok()?,
+            high: true,
+        })
     } else {
         None
     }
@@ -824,9 +839,16 @@ pub(crate) fn is_offset_reachable(width: MemWidth, offset: i64) -> bool {
     (offset >= 0 && offset % size == 0 && offset / size < 4096) || (-256..256).contains(&offset)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BitmaskImmediate {
+    pub(crate) n: u32,
+    pub(crate) immr: u32,
+    pub(crate) imms: u32,
+}
+
 /// The `N:immr:imms` fields encoding `value` as a bitmask immediate, where
 /// it is one: a run of ones rotated, repeated across the register.
-pub(crate) fn logical_immediate(value: u64, wide: bool) -> Option<(u32, u32, u32)> {
+pub(crate) fn logical_immediate(value: u64, wide: bool) -> Option<BitmaskImmediate> {
     let value = if wide {
         value
     } else {
@@ -837,15 +859,7 @@ pub(crate) fn logical_immediate(value: u64, wide: bool) -> Option<(u32, u32, u32
         return None;
     }
     // The smallest element size that repeats.
-    let mut size = 64u32;
-    while size > 2 {
-        let half = size / 2;
-        let mask = (1u64 << half) - 1;
-        if (value & mask) != ((value >> half) & mask) {
-            break;
-        }
-        size = half;
-    }
+    let size = element_size(value);
     let element_mask = if size == 64 {
         u64::MAX
     } else {
@@ -866,10 +880,27 @@ pub(crate) fn logical_immediate(value: u64, wide: bool) -> Option<(u32, u32, u32
             let immr = (size - rotation) % size;
             let n = u32::from(size == 64);
             let length = ((!(size * 2 - 1)) & 0x3F) | (ones - 1);
-            return Some((n, immr, length & 0x3F));
+            return Some(BitmaskImmediate {
+                n,
+                immr,
+                imms: length & 0x3F,
+            });
         }
     }
     None
+}
+
+const fn element_size(value: u64) -> u32 {
+    let mut size = 64u32;
+    while size > 2 {
+        let half = size / 2;
+        let mask = (1u64 << half) - 1;
+        if (value & mask) != ((value >> half) & mask) {
+            break;
+        }
+        size = half;
+    }
+    size
 }
 
 #[cfg(test)]
@@ -891,15 +922,37 @@ mod tests {
 
     #[test]
     fn bitmask_immediates() {
-        assert_eq!(logical_immediate(0xFF, true), Some((1, 0, 7)));
-        assert_eq!(logical_immediate(0xFF, false), Some((0, 0, 7)));
+        assert_eq!(
+            logical_immediate(0xFF, true),
+            Some(BitmaskImmediate {
+                n: 1,
+                immr: 0,
+                imms: 7
+            })
+        );
+        assert_eq!(
+            logical_immediate(0xFF, false),
+            Some(BitmaskImmediate {
+                n: 0,
+                immr: 0,
+                imms: 7
+            })
+        );
         assert_eq!(
             logical_immediate(0x5555_5555_5555_5555, true),
-            Some((0, 0, 0x3C))
+            Some(BitmaskImmediate {
+                n: 0,
+                immr: 0,
+                imms: 0x3C
+            })
         );
         assert_eq!(
             logical_immediate(0x8000_0000_0000_0000, true),
-            Some((1, 1, 0))
+            Some(BitmaskImmediate {
+                n: 1,
+                immr: 1,
+                imms: 0
+            })
         );
         assert_eq!(logical_immediate(0x1234, true), None);
     }
