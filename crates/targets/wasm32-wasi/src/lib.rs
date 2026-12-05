@@ -57,7 +57,7 @@ impl Target for Wasm32Wasi {
     }
 
     fn emit(&self, program: &Program) -> Vec<u8> {
-        module::module(&lower::lower(program))
+        module::encode(&lower::lower(program))
     }
 
     /// A module named `output.wasm`, for a WASI runtime to run.
@@ -73,7 +73,7 @@ struct Code {
     /// The WASI functions this module calls, in index order. A module that
     /// calls none imports none, and declares no memory for them to read.
     imports: Vec<&'static str>,
-    memory: bool,
+    has_memory: bool,
 }
 
 struct Segment {

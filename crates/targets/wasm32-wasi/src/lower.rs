@@ -109,52 +109,52 @@ enum Source {
 pub(crate) fn lower(program: &Program) -> Code {
     let plan = Plan::new(program);
 
-    let after_writes = IOVECS + IOVEC_LEN * len32(plan.writes);
-    let read = plan.reads.then_some(ReadScratch {
+    let after_writes = IOVECS + IOVEC_LEN * len32(plan.iovec_count);
+    let read_scratch = plan.has_byte_read.then_some(ReadScratch {
         iovec: after_writes,
         byte: after_writes + IOVEC_LEN,
     });
     // Keep following words aligned, so an object in the data has an even
     // address, as a natural's must; the read buffer itself is one byte.
-    let mut data_start = after_writes + read.map_or(0, |_| IOVEC_LEN + 4);
+    let mut data_start = after_writes + read_scratch.map_or(0, |_| IOVEC_LEN + 4);
     // A sleep's subscription, event and count of events, eight-byte
     // aligned, as WASI reads and writes them.
-    let sleep = plan.wanted.contains(&"poll_oneoff").then(|| {
+    let sleep_scratch = plan.required_imports.contains(&"poll_oneoff").then(|| {
         let at = data_start.next_multiple_of(8);
         data_start = at + SLEEP_SCRATCH;
         at
     });
 
-    let wanted = plan.wanted.clone();
+    let required_imports = plan.required_imports.clone();
     let mut state = Lowering {
         program,
         entry: program.entry(),
         role: FunctionRole::Entry,
-        iovecs: vec![None; plan.writes],
-        read,
-        sleep,
+        iovecs: vec![None; plan.iovec_count],
+        read_scratch,
+        sleep_scratch,
         plan,
         data_start,
         body: Bytes::default(),
-        written: 0,
+        next_iovec: 0,
         depth: 0,
         ifs: Vec::new(),
         loops: Vec::new(),
         imports: Vec::new(),
-        whole: faun_core::ir::conversions_taking_nothing(program),
+        is_bounded: faun_core::ir::conversions_taking_nothing(program),
         last_set: None,
         kept: Vec::new(),
         reads: Vec::new(),
         sets: Vec::new(),
         returned: None,
-        asked: read_anywhere(program),
-        low: low_bits_read(program),
-        held: held_bits(program),
+        is_read: read_anywhere(program),
+        bits_read: low_bits_read(program),
+        stored_bits: stored_bits(program),
     };
 
     // Which imports exist decides their indices, so it has to be settled
     // before anything calls one.
-    let reads = state.read.is_some();
+    let has_byte_read = state.read_scratch.is_some();
     for import in [
         "fd_write",
         "fd_read",
@@ -164,7 +164,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         "clock_time_get",
         "poll_oneoff",
     ] {
-        if wanted.contains(&import) || (reads && import == "fd_read") {
+        if required_imports.contains(&import) || (has_byte_read && import == "fd_read") {
             state.imports.push(import);
         }
     }
@@ -184,7 +184,7 @@ pub(crate) fn lower(program: &Program) -> Code {
         data: state.segments(data_start),
         // WASI refuses to run a module that imports anything and exports no
         // memory, even when nothing it imports reads one.
-        memory: !state.imports.is_empty(),
+        has_memory: !state.imports.is_empty(),
         entry: state.entry.index(),
         imports: state.imports,
         bodies,
@@ -200,9 +200,9 @@ fn tally(counts: &mut Vec<u32>, local: u32) {
     counts[at] += 1;
 }
 
-/// How many low bits each value's class holds it in.
-fn held_bits(program: &Program) -> Vec<u16> {
-    let mut held = Vec::with_capacity(program.values_count());
+/// How many low bits each value's class stores it in.
+fn stored_bits(program: &Program) -> Vec<u16> {
+    let mut stored = Vec::with_capacity(program.values_count());
     for at in 0..program.values_count() {
         let class = program.class(ValueId::at(at));
         let bits = if class == Class::Natural {
@@ -210,9 +210,9 @@ fn held_bits(program: &Program) -> Vec<u16> {
         } else {
             bits(class)
         };
-        held.push(bits);
+        stored.push(bits);
     }
-    held
+    stored
 }
 
 /// How many of each value's low bits anything reads.
@@ -241,37 +241,39 @@ fn low_bits_read(program: &Program) -> Vec<u16> {
         ops.extend(program.walk_within(body));
     }
     for (op, results) in ops.into_iter().rev() {
-        let wanted = results
+        let result_bits_read = results
             .first()
             .map_or(WORD_BITS, |result| low[result.index()]);
-        for (value, bits) in low_bits_of_operands(program, op, results, wanted) {
-            let held = &mut low[value.index()];
-            *held = (*held).max(bits);
+        for (value, bits) in low_bits_of_operands(program, op, results, result_bits_read) {
+            let read = &mut low[value.index()];
+            *read = (*read).max(bits);
         }
     }
     low
 }
 
-/// How many low bits of each operand an instruction reads, where `wanted`
+/// How many low bits of each operand an instruction reads, where `result_bits_read`
 /// of what it writes are read.
 fn low_bits_of_operands(
     program: &Program,
     op: &Op,
     results: &[ValueId],
-    wanted: u16,
+    result_bits_read: u16,
 ) -> Vec<(ValueId, u16)> {
     match *op {
-        Op::Convert { value } => vec![(value, wanted.min(bits(program.class(results[0]))))],
+        Op::Convert { value } => {
+            vec![(value, result_bits_read.min(bits(program.class(results[0]))))]
+        }
         Op::Binary {
             op: Binary::Add | Binary::Sub | Binary::Mul | Binary::And | Binary::Or | Binary::Xor,
             left,
             right,
-        } => vec![(left, wanted), (right, wanted)],
+        } => vec![(left, result_bits_read), (right, result_bits_read)],
         Op::Shift {
             direction: Direction::Up,
             value,
             ..
-        } => vec![(value, wanted)],
+        } => vec![(value, result_bits_read)],
         _ => program
             .operands(op)
             .map(|value| (value, WORD_BITS))
@@ -333,11 +335,11 @@ struct Plan {
     source: Vec<Source>,
     locals: u32,
     /// How many vectors writes and takes read through, one each.
-    writes: usize,
-    reads: bool,
+    iovec_count: usize,
+    has_byte_read: bool,
     /// The imports writing a run, taking one, opening a name and closing a
     /// descriptor are asked through, each once something asks.
-    wanted: Vec<&'static str>,
+    required_imports: Vec<&'static str>,
     functions: Vec<Option<Frame>>,
 }
 
@@ -348,16 +350,16 @@ impl Plan {
         let mut plan = Self {
             source: vec![Source::Local(0); program.values_count()],
             locals: 0,
-            writes: 0,
-            reads: false,
-            wanted: Vec::new(),
+            iovec_count: 0,
+            has_byte_read: false,
+            required_imports: Vec::new(),
             functions: Vec::new(),
         };
         let mut index = 0;
         for function in program.functions() {
             let frame = function.body().map(|body| {
                 plan.locals = 0;
-                plan.walk(program, body);
+                plan.plan_region(program, body);
                 let frame = Frame { index };
                 index += 1;
                 frame
@@ -371,7 +373,7 @@ impl Plan {
         clippy::too_many_lines,
         reason = "one exhaustive walk assigns value storage and counts platform calls"
     )]
-    fn walk(&mut self, program: &Program, region: RegionId) {
+    fn plan_region(&mut self, program: &Program, region: RegionId) {
         for &param in program.values(program.region(region).params) {
             self.give_local(param);
         }
@@ -394,19 +396,19 @@ impl Plan {
                     .map(|symbol| program.name(symbol)),
                 _ => None,
             };
-            let wanted = match called {
+            let required_import = match called {
                 // A take reads through a vector of its own, so it counts as
                 // one, as a write does.
                 Some("write!" | "write_fd!") => {
-                    self.writes += 1;
+                    self.iovec_count += 1;
                     Some("fd_write")
                 }
                 Some("read_fd!") => {
-                    self.writes += 1;
+                    self.iovec_count += 1;
                     Some("fd_read")
                 }
                 Some("read_byte!") => {
-                    self.reads = true;
+                    self.has_byte_read = true;
                     None
                 }
                 Some("open_at!") => Some("path_open"),
@@ -416,10 +418,10 @@ impl Plan {
                 Some("clock_sleep!") => Some("poll_oneoff"),
                 _ => None,
             };
-            if let Some(import) = wanted
-                && !self.wanted.contains(&import)
+            if let Some(import) = required_import
+                && !self.required_imports.contains(&import)
             {
-                self.wanted.push(import);
+                self.required_imports.push(import);
             }
             match *op {
                 Op::If {
@@ -427,10 +429,10 @@ impl Plan {
                     else_region,
                     ..
                 } => {
-                    self.walk(program, then_region);
-                    self.walk(program, else_region);
+                    self.plan_region(program, then_region);
+                    self.plan_region(program, else_region);
                 }
-                Op::Loop { body, .. } => self.walk(program, body),
+                Op::Loop { body, .. } => self.plan_region(program, body),
                 _ => {}
             }
         }
@@ -442,13 +444,13 @@ impl Plan {
     }
 }
 
-/// The two labels a terminator can branch to: the `loop` to go round
-/// again, the `block` around it to leave.
+/// The two labels a terminator can branch to: the `loop` to continue,
+/// the `block` around it to break out of.
 struct LoopFrame {
     params: Vec<ValueId>,
-    again: usize,
+    continue_label: usize,
     results: Vec<ValueId>,
-    exit: usize,
+    break_label: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -489,18 +491,18 @@ struct Lowering<'a> {
     body: Bytes,
     /// Each call's vector, where its contents were known.
     iovecs: Vec<Option<(u32, u32)>>,
-    read: Option<ReadScratch>,
+    read_scratch: Option<ReadScratch>,
     /// Where a sleep's subscription, event and count of events lie, where
     /// the program sleeps.
-    sleep: Option<u32>,
-    written: usize,
+    sleep_scratch: Option<u32>,
+    next_iovec: usize,
     /// How many labels enclose the instruction being emitted.
     depth: usize,
     ifs: Vec<Vec<ValueId>>,
     loops: Vec<LoopFrame>,
     imports: Vec<&'static str>,
     /// Conversions an enclosing comparison has already bounded.
-    whole: Vec<bool>,
+    is_bounded: Vec<bool>,
     /// Where the body's last instruction set a local, and which: the span
     /// of the instruction, so a read straight after it can keep what it set.
     last_set: Option<(usize, usize, u32)>,
@@ -513,12 +515,12 @@ struct Lowering<'a> {
     /// reached.
     returned: Option<usize>,
     /// Whether anything reads each value.
-    asked: Vec<bool>,
+    is_read: Vec<bool>,
     /// How many of each value's low bits anything reads.
-    low: Vec<u16>,
-    /// How many low bits each value is held in, past which it is nought:
+    bits_read: Vec<u16>,
+    /// How many low bits each value is stored in, past which it is nought:
     /// its class's, unless it was loaded narrower.
-    held: Vec<u16>,
+    stored_bits: Vec<u16>,
 }
 
 impl Lowering<'_> {
@@ -535,9 +537,9 @@ impl Lowering<'_> {
             .iter()
             .enumerate()
             .any(|(id, function)| {
-                function
-                    .body()
-                    .is_some_and(|body| self.exits(body, FunctionRole::at(id, self.entry)))
+                function.body().is_some_and(|body| {
+                    self.region_needs_proc_exit(body, FunctionRole::at(id, self.entry))
+                })
             })
     }
 
@@ -545,8 +547,8 @@ impl Lowering<'_> {
     /// Leaving `_start` with nought is a `return`, which is the same thing
     /// and costs a byte; leaving anywhere else, or with anything else, is
     /// the routine.
-    fn exits(&self, region: RegionId, role: FunctionRole) -> bool {
-        let status = role == FunctionRole::Entry
+    fn region_needs_proc_exit(&self, region: RegionId, role: FunctionRole) -> bool {
+        let returns_nonzero_status = role == FunctionRole::Entry
             && self
                 .program
                 .region(region)
@@ -557,26 +559,29 @@ impl Lowering<'_> {
                 .outgoing(region)
                 .first()
                 .is_some_and(|&value| self.constant(value) != Some(0));
-        status
+        returns_nonzero_status
             || self.program.ops(region).iter().any(|op| match *op {
                 Op::Call { function, args } => {
                     self.program
                         .function(function)
                         .external()
                         .is_some_and(|symbol| self.program.name(symbol) == "exit!")
-                        && !(role == FunctionRole::Entry && self.leaves_with_nought(args))
+                        && !(role == FunctionRole::Entry && self.is_zero_status(args))
                 }
                 Op::If {
                     then_region,
                     else_region,
                     ..
-                } => self.exits(then_region, role) || self.exits(else_region, role),
-                Op::Loop { body, .. } => self.exits(body, role),
+                } => {
+                    self.region_needs_proc_exit(then_region, role)
+                        || self.region_needs_proc_exit(else_region, role)
+                }
+                Op::Loop { body, .. } => self.region_needs_proc_exit(body, role),
                 _ => false,
             })
     }
 
-    fn leaves_with_nought(&self, args: Range) -> bool {
+    fn is_zero_status(&self, args: Range) -> bool {
         self.program
             .values(args)
             .first()
@@ -596,9 +601,9 @@ impl Lowering<'_> {
             if self.role == FunctionRole::Entry
                 && let Some(argc) = self.program.entry_parameter(0, "argc")
             {
-                self.count(argc);
+                self.load_argc(argc);
                 if let Some(argv) = self.program.entry_parameter(1, "argv") {
-                    self.vector(argc, argv);
+                    self.load_argv(argc, argv);
                 }
             }
             self.region(body);
@@ -645,7 +650,7 @@ impl Lowering<'_> {
                 bytes: vectors,
             });
         }
-        if let Some(read) = self.read {
+        if let Some(read) = self.read_scratch {
             let mut iovec = Vec::with_capacity(8);
             iovec.extend_from_slice(&read.byte.to_le_bytes());
             iovec.extend_from_slice(&1u32.to_le_bytes());
@@ -798,9 +803,9 @@ impl Lowering<'_> {
                 let kept = bits(self.program.class(results[0]));
                 // Nothing above what it keeps is taken off where nothing
                 // reads above it either.
-                if kept < self.held[value.index()]
-                    && !self.whole[results[0].index()]
-                    && self.low[results[0].index()] > kept
+                if kept < self.stored_bits[value.index()]
+                    && !self.is_bounded[results[0].index()]
+                    && self.bits_read[results[0].index()] > kept
                 {
                     self.narrow(kept);
                 }
@@ -937,17 +942,17 @@ impl Lowering<'_> {
         self.body.byte(BLOCK);
         self.body.byte(EMPTY);
         self.open();
-        let exit = self.depth - 1;
+        let break_label = self.depth - 1;
         self.body.byte(LOOP);
         self.body.byte(EMPTY);
         self.open();
-        let again = self.depth - 1;
+        let continue_label = self.depth - 1;
 
         self.loops.push(LoopFrame {
             params: params.to_vec(),
-            again,
+            continue_label,
             results: results.to_vec(),
-            exit,
+            break_label,
         });
         self.region(body);
         self.loops.pop();
@@ -967,15 +972,15 @@ impl Lowering<'_> {
             }
             Exit::Continue => {
                 let frame = self.loops.last().expect("a continue inside a loop");
-                let (params, again) = (frame.params.clone(), frame.again);
+                let (params, continue_label) = (frame.params.clone(), frame.continue_label);
                 self.transfer(values, &params);
-                self.branch(again);
+                self.branch(continue_label);
             }
             Exit::Break => {
                 let frame = self.loops.last().expect("a break inside a loop");
-                let (results, exit) = (frame.results.clone(), frame.exit);
+                let (results, break_label) = (frame.results.clone(), frame.break_label);
                 self.transfer(values, &results);
-                self.branch(exit);
+                self.branch(break_label);
             }
             Exit::Return => {
                 if self.role == FunctionRole::Entry {
@@ -1002,7 +1007,7 @@ impl Lowering<'_> {
     /// Leaving `_start` with nought is returning from it, and a return at
     /// the end of a body is the `end` that body ends with anyway. Every
     /// other way out is the routine, which is why it is imported.
-    fn leave(&mut self, status: ValueId, position: Position) {
+    fn exit(&mut self, status: ValueId, position: Position) {
         if self.role == FunctionRole::Entry && self.constant(status) == Some(0) {
             if position != Position::EntryEnd {
                 self.ret();
@@ -1020,7 +1025,7 @@ impl Lowering<'_> {
     /// Two cells are written and one is wanted: the count comes back
     /// through memory, and what the call answers is an errno there is
     /// nobody to tell.
-    fn count(&mut self, result: ValueId) {
+    fn load_argc(&mut self, result: ValueId) {
         self.constant_i32(ARGC);
         self.constant_i32(NWRITTEN);
         let sizes = self
@@ -1034,7 +1039,7 @@ impl Lowering<'_> {
         let read = if self.program.entry_parameter(1, "argv").is_some() {
             WORD_BITS
         } else {
-            self.low[result.index()]
+            self.bits_read[result.index()]
         };
         let width = match read {
             0..=8 => Width::Byte,
@@ -1042,7 +1047,7 @@ impl Lowering<'_> {
             _ => Width::Word,
         };
         self.access(width, Offset::Bytes(0), LOADS);
-        self.held[result.index()] = match width {
+        self.stored_bits[result.index()] = match width {
             Width::Byte => 8,
             Width::Bits16 => 16,
             Width::Bits32 | Width::Word => WORD_BITS,
@@ -1053,7 +1058,7 @@ impl Lowering<'_> {
     /// The arguments, in fresh pages: their addresses, then their text.
     /// `args_sizes_get` left how long the text is in the cell beside the
     /// count, and the addresses take a word each.
-    fn vector(&mut self, count: ValueId, addresses: ValueId) {
+    fn load_argv(&mut self, count: ValueId, addresses: ValueId) {
         self.push(count);
         self.constant_i32(WORD);
         self.body.byte(I32_MUL);
@@ -1114,7 +1119,7 @@ impl Lowering<'_> {
             "clock_now!" => self.clock(args[0], results),
             "clock_sleep!" => self.sleep(args, results[0]),
             "write!" => self.write_stdout(args),
-            "exit!" => self.leave(args[0], position),
+            "exit!" => self.exit(args[0], position),
             "read_byte!" => self.read_byte(results[0]),
             // Handed straight back: nothing is asked of the outside, and
             // all this says is that nothing worked the value out.
@@ -1137,8 +1142,8 @@ impl Lowering<'_> {
     /// A run of bytes to standard output, through a vector of this call's
     /// own, dropping the errno it answers.
     fn write_stdout(&mut self, args: &[ValueId]) {
-        let index = self.written;
-        self.written += 1;
+        let index = self.next_iovec;
+        self.next_iovec += 1;
         let iovec = IOVECS + IOVEC_LEN * len32(index);
 
         // Both known, so the vector ships as initialised data; if
@@ -1163,8 +1168,8 @@ impl Lowering<'_> {
     /// vector of this call's own: how many moved, or `-errno`, as a kernel
     /// would answer.
     fn stream(&mut self, name: &str, args: &[ValueId], result: ValueId) {
-        let index = self.written;
-        self.written += 1;
+        let index = self.next_iovec;
+        self.next_iovec += 1;
         let iovec = IOVECS + IOVEC_LEN * len32(index);
         if let (Some(base), Some(length)) = (self.constant(args[1]), self.constant(args[2])) {
             self.iovecs[index] = Some((base, length));
@@ -1183,8 +1188,8 @@ impl Lowering<'_> {
         self.constant_i32(NWRITTEN);
         let call = self.import(import).expect("a transfer imports its call");
         self.call(call);
-        if self.asked[result.index()] {
-            self.answered(result);
+        if self.is_read[result.index()] {
+            self.set_result_from_errno(result);
         } else {
             self.body.byte(DROP); // The errno, which nobody asks after.
         }
@@ -1212,7 +1217,7 @@ impl Lowering<'_> {
         self.constant_i32(NWRITTEN);
         let path_open = self.import("path_open").expect("an open imports path_open");
         self.call(path_open);
-        self.answered(result);
+        self.set_result_from_errno(result);
     }
 
     /// Give up a descriptor: nought, or `-errno`. WASI answers nought for
@@ -1295,7 +1300,7 @@ impl Lowering<'_> {
     /// saying the time is absolute, and nothing to read of the one event
     /// it answers but that it came.
     fn sleep(&mut self, args: &[ValueId], result: ValueId) {
-        let at = self.sleep.expect("a sleep reserves its scratch");
+        let at = self.sleep_scratch.expect("a sleep reserves its scratch");
         // The subscription: no user data, the clock's tag and its id, the
         // deadline, a precision of nought, and the absolute flag.
         for (offset, word) in [(0, 0), (4, 0), (8, 0), (12, 0), (20, 0), (32, 0), (36, 0)] {
@@ -1331,7 +1336,7 @@ impl Lowering<'_> {
     /// What a call reporting through [`NWRITTEN`] answered, from the errno
     /// it left: what it reported where it left nought, and `-errno`
     /// otherwise.
-    fn answered(&mut self, result: ValueId) {
+    fn set_result_from_errno(&mut self, result: ValueId) {
         // The errno, held while it decides which answer this is.
         self.set(result);
         self.push(result);
@@ -1353,7 +1358,7 @@ impl Lowering<'_> {
     /// Return zero at EOF or on a host error, and otherwise the byte plus
     /// one. The offset preserves all 256 byte values in one scalar result.
     fn read_byte(&mut self, result: ValueId) {
-        let read = self.read.expect("a byte read reserves its scratch");
+        let read = self.read_scratch.expect("a byte read reserves its scratch");
         self.constant_i32(STDIN);
         self.constant_i32(read.iovec.cast_signed());
         self.constant_i32(1);
