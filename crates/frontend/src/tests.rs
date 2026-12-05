@@ -1051,7 +1051,7 @@ fn an_arm_answers_after_then_or_leaves() {
     let alone = "f(x) -> (\n  x is (\n    0 return 1\n    _ then {}\n  )\n  0\n)\n";
     let (tree, written) = body(alone);
     assert!(
-        matches!(lines(&tree, written)[0], Statement::Value(arms) if tree.goes_on(arms)),
+        matches!(lines(&tree, written)[0], Statement::Value(arms) if tree.is_unit_valued(arms)),
         "arms on a line of their own go on with nothing"
     );
     let error = parse("f(r) -> g(r is (\n  Ok(v) then v\n  Err(_) return 0\n))\n").unwrap_err();

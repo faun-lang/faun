@@ -15,7 +15,7 @@ use super::ast::Item;
 use super::ast::{
     Align, Arm, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export, ExportsDecl,
     Exposure, Expr, ExprId, ExprKind, Field, HeaderDecl, HeaderField, HeaderKind, HeaderValue,
-    Held, ImportDecl, Name, Numeral, NumeralKind, Run, Span, StringPart, Tree, Type, TypeField,
+    ImportDecl, Name, Numeral, NumeralKind, Pooled, Run, Span, StringPart, Tree, Type, TypeField,
     TypeId, UnaryOp, Width,
 };
 use super::error::{Advised, SyntaxError};
@@ -44,12 +44,12 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> File {
     // item where it is written.
     let mut grouping = Grouping::new(source, None);
     parser.lines(false, |parser, line, span| {
-        grouping.take(&mut parser.tree, line, span);
+        grouping.add_line(&mut parser.tree, line, span);
     });
-    let (items, refused) = grouping.finish();
+    let (items, first_error) = grouping.finish();
     File {
         items,
-        refused,
+        first_error,
         tree: parser.tree,
         errors: parser.errors,
     }
@@ -61,7 +61,7 @@ pub(crate) fn file(tokens: &[Token], source: &str) -> File {
 /// is said.
 pub(crate) struct File {
     pub(crate) items: Vec<Item>,
-    pub(crate) refused: Option<SyntaxError>,
+    pub(crate) first_error: Option<SyntaxError>,
     pub(crate) tree: Tree,
     pub(crate) errors: Vec<SyntaxError>,
 }
@@ -124,7 +124,7 @@ const SHIFT: u8 = 6;
 const IS: u8 = 4;
 
 /// Whether an expression can begin with `kind`.
-const fn begins_expr(kind: Kind) -> bool {
+const fn can_begin_expr(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Minus
@@ -151,7 +151,7 @@ struct Row {
     /// What the row is called.
     what: &'static str,
     /// What it holds besides its `*`.
-    holds: &'static str,
+    contents: &'static str,
     /// What begins a member, and what is looked for there.
     begins: fn(Kind) -> bool,
     member: &'static str,
@@ -164,7 +164,7 @@ struct Row {
 
 const TAGS: Row = Row {
     what: "tag row",
-    holds: "tags",
+    contents: "tags",
     begins: |kind| kind == Kind::TypeIdent,
     member: "a type name",
     named: false,
@@ -175,7 +175,7 @@ const TAGS: Row = Row {
 
 const FIELDS: Row = Row {
     what: "record type",
-    holds: "fields",
+    contents: "fields",
     begins: |kind| kind == Kind::Ident,
     member: "a name",
     named: true,
@@ -184,7 +184,7 @@ const FIELDS: Row = Row {
     closing: "`}`",
 };
 
-const fn begins_type(kind: Kind) -> bool {
+const fn can_begin_type(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::TypeIdent | Kind::Ident | Kind::Wild | Kind::LParen | Kind::LBracket | Kind::LBrace
@@ -307,7 +307,7 @@ impl Parser<'_> {
     fn fail(&self) -> SyntaxError {
         let token = self.current;
         let text = token.text(self.source);
-        if token.kind == Kind::Apart && text == "==" && self.begins_line(token) {
+        if token.kind == Kind::Apart && text == "==" && self.is_first_on_line(token) {
             return SyntaxError::new(
                 token.span(),
                 "`==name` compares a part of a pattern, so no line begins with one",
@@ -343,7 +343,7 @@ impl Parser<'_> {
         let operand_before = self
             .at
             .checked_sub(1)
-            .is_some_and(|before| self.tokens[before].kind.ends_line());
+            .is_some_and(|before| self.tokens[before].kind.can_end_line());
         if token.kind == Kind::Detached
             && text == "."
             && !operand_before
@@ -379,7 +379,7 @@ impl Parser<'_> {
     fn unexpected(&self, kind: Kind, text: &str) -> String {
         let mut expected = self.expected.clone();
         expected.sort_unstable();
-        let wanted = match expected.as_slice() {
+        let expectation = match expected.as_slice() {
             [] => "something else".to_owned(),
             [one] => (*one).to_owned(),
             many => format!("one of {}", many.join(", ")),
@@ -390,20 +390,20 @@ impl Parser<'_> {
                 (Some(Kind::CallParen | Kind::Comma), Some(Kind::Bar)) => {
                     "a lambda takes one parameter or more: `|_| 3`".to_owned()
                 }
-                (_, Some(Kind::Bar)) => format!("expected {wanted}, found `{text}`"),
+                (_, Some(Kind::Bar)) => format!("expected {expectation}, found `{text}`"),
                 _ => "a lambda stands only as a call's argument, as functions are passed and not kept: `xs.map(|x| x + 1)`".to_owned(),
             },
-            Kind::Star if self.second_rest() => {
+            Kind::Star if self.is_second_rest() => {
                 "a list holds one rest; to join lists, `front.concat(back)`".to_owned()
             }
-            Kind::Eof => format!("expected {wanted} before the end of the file"),
-            Kind::Newline => format!("expected {wanted} before the end of the line"),
-            _ => format!("expected {wanted}, found `{text}`"),
+            Kind::Eof => format!("expected {expectation} before the end of the file"),
+            Kind::Newline => format!("expected {expectation} before the end of the line"),
+            _ => format!("expected {expectation}, found `{text}`"),
         }
     }
 
     /// Whether the current token is a second rest in the list it stands in.
-    fn second_rest(&self) -> bool {
+    fn is_second_rest(&self) -> bool {
         let mut depth = 0_u32;
         for token in self.tokens[..self.at].iter().rev() {
             match token.kind {
@@ -423,7 +423,7 @@ impl Parser<'_> {
     }
 
     /// Whether only space stands between the line's start and `token`.
-    fn begins_line(&self, token: Token) -> bool {
+    fn is_first_on_line(&self, token: Token) -> bool {
         let start = usize::try_from(token.start).expect("spans fit in usize");
         self.source[..start]
             .chars()
@@ -597,7 +597,7 @@ impl Parser<'_> {
     /// keyword, a type's name, or the name of what it defines.
     fn no_head(&self) -> SyntaxError {
         let token = self.current;
-        if !begins_expr(token.kind) {
+        if !can_begin_expr(token.kind) {
             return self.fail();
         }
         SyntaxError::new(
@@ -678,17 +678,17 @@ impl Parser<'_> {
             self.after_ternary()?;
             return Ok(Written::Value(ternary));
         }
-        let out = self.leaving()?;
+        let early_return = self.return_expr()?;
         Ok(Written::If(
-            keyword.span().through(self.tree[out].span),
+            keyword.span().through(self.tree[early_return].span),
             condition,
-            out,
+            early_return,
         ))
     }
 
     /// What a leaving line leaves by: `return value`, its value any
     /// expression, a block among them.
-    fn leaving(&mut self) -> Parsed<ExprId> {
+    fn return_expr(&mut self) -> Parsed<ExprId> {
         let keyword = self.expect(Kind::KwReturn, "`return`")?;
         let value = self.expr()?;
         let span = keyword.span().through(self.tree[value].span);
@@ -761,7 +761,7 @@ impl Parser<'_> {
             return Ok(Written::Binding(value, bound));
         }
         if self.eat(Kind::KwElse).is_some() {
-            let otherwise = self.leaving()?;
+            let otherwise = self.return_expr()?;
             return Ok(Written::Else(
                 self.tree[value].span.through(self.tree[otherwise].span),
                 value,
@@ -932,7 +932,7 @@ impl Parser<'_> {
     /// comma follows the last.
     fn listed_types(&mut self) -> Parsed<(Run<TypeId>, bool)> {
         let mark = self.stacks.types.len();
-        let (_, trailing) = self.listed(true, begins_type, "a type", |parser| {
+        let (_, trailing) = self.listed(true, can_begin_type, "a type", |parser| {
             let ty = parser.ty()?;
             parser.stacks.types.push(ty);
             Ok(())
@@ -1152,7 +1152,7 @@ impl Parser<'_> {
             None
         };
         let mut after = false;
-        if star.is_some() && self.eat(Kind::Comma).is_some() && self.begins_member(row) {
+        if star.is_some() && self.eat(Kind::Comma).is_some() && self.is_member_start(row) {
             after = true;
             self.separated(false, row.begins, row.member, &mut each)?;
         }
@@ -1165,7 +1165,7 @@ impl Parser<'_> {
 
     /// Whether a member of `row` begins here, after its `*`: a field's name
     /// only with its `:`, as `{x: A, *r}` is a rest named where none is.
-    fn begins_member(&self, row: &Row) -> bool {
+    fn is_member_start(&self, row: &Row) -> bool {
         (row.begins)(self.peek()) && (!row.named || self.tokens[self.at + 1].kind == Kind::Colon)
     }
 
@@ -1185,22 +1185,25 @@ impl Parser<'_> {
             Kind::Apart => here.text(self.source) == "*",
             _ => false,
         };
-        let (Row { what, holds, .. }, [open, close]) = (row, row.brackets);
+        let (Row { what, contents, .. }, [open, close]) = (row, row.brackets);
         let (place, message) = match star {
-            Some(star) if after => (star, format!("a {what}'s `*` comes after all its {holds}")),
+            Some(star) if after => (
+                star,
+                format!("a {what}'s `*` comes after all its {contents}"),
+            ),
             Some(_) if at_star => (here, format!("a {what} holds one `*`, written last")),
             None if at_star => (
                 here,
-                format!("a {what}'s `*` follows its {holds} after a comma"),
+                format!("a {what}'s `*` follows its {contents} after a comma"),
             ),
             _ => return None,
         };
         let help = if written.is_empty() {
-            format!("for any {holds}, write `{open}*{close}`")
+            format!("for any {contents}, write `{open}*{close}`")
         } else {
             let members: Vec<_> = written.iter().map(|span| span.text(self.source)).collect();
             format!(
-                "for these {holds} or any others, write `{open}{}, *{close}`",
+                "for these {contents} or any others, write `{open}{}, *{close}`",
                 members.join(", ")
             )
         };
@@ -1223,19 +1226,19 @@ impl Parser<'_> {
     fn expr(&mut self) -> Parsed<ExprId> {
         match self.peek() {
             Kind::KwIf => self.if_(),
-            Kind::KwReturn => Err(self.not_leaving("return x")),
+            Kind::KwReturn => Err(self.misplaced_return("return x")),
             _ => self.binary(0),
         }
     }
 
-    /// Why `leave` stands where only a value may: it leaves by a line of
+    /// Why `return_text` stands where only a value may: it leaves by a line of
     /// its own, after its condition.
-    fn not_leaving(&self, leave: &str) -> SyntaxError {
+    fn misplaced_return(&self, return_text: &str) -> SyntaxError {
         SyntaxError::new(
             self.current.span(),
             format!(
-                "a body leaves only by a leaving line, `if c {leave}` or `c else {leave}`, \
-                 or by an arm, `P {leave}`"
+                "a body leaves only by a leaving line, `if c {return_text}` or `c else {return_text}`, \
+                 or by an arm, `P {return_text}`"
             ),
         )
     }
@@ -1429,7 +1432,7 @@ impl Parser<'_> {
         self.bump();
         let (arguments, _) = self.exprs(
             false,
-            |kind| matches!(kind, Kind::Bar | Kind::Dot) || begins_expr(kind),
+            |kind| matches!(kind, Kind::Bar | Kind::Dot) || can_begin_expr(kind),
             "an expression",
             |parser| match parser.peek() {
                 Kind::Bar => parser.lambda(),
@@ -1523,7 +1526,7 @@ impl Parser<'_> {
     /// each the pattern it spells.
     fn lambda(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
-        let (parameters, _) = self.exprs(true, begins_expr, "a pattern", Self::operand)?;
+        let (parameters, _) = self.exprs(true, can_begin_expr, "a pattern", Self::operand)?;
         self.expect(Kind::Bar, "`|`")?;
         let body = self.expr()?;
         let patterns = lines::patterns(&mut self.tree, parameters, self.source)?;
@@ -1684,7 +1687,7 @@ impl Parser<'_> {
             None => None,
         };
         let body = match self.peek() {
-            Kind::KwReturn => self.leaving()?,
+            Kind::KwReturn => self.return_expr()?,
             Kind::Arrow => {
                 return Err(SyntaxError::new(
                     self.current.span(),
@@ -1712,7 +1715,7 @@ impl Parser<'_> {
         let mark = self.stacks.exprs.len();
         self.stacks.exprs.push(first);
         while self.eat(Kind::Comma).is_some() {
-            if !begins_expr(self.peek()) {
+            if !can_begin_expr(self.peek()) {
                 self.note("an expression");
                 break;
             }
@@ -1804,7 +1807,8 @@ impl Parser<'_> {
 
     fn list(&mut self) -> Parsed<ExprId> {
         let open = self.bump();
-        let (elements, trailing) = self.exprs(false, begins_expr, "an expression", Self::expr)?;
+        let (elements, trailing) =
+            self.exprs(false, can_begin_expr, "an expression", Self::expr)?;
         let rest = match self.rest(elements.is_empty() || trailing)? {
             Some(rest) if self.eat(Kind::Comma).is_some() => Some(self.ending(rest)?),
             rest => rest,
@@ -1872,7 +1876,7 @@ impl Parser<'_> {
         let Some(star) = self.eat(Kind::Star) else {
             return Ok(None);
         };
-        let rest = if begins_expr(self.peek()) {
+        let rest = if can_begin_expr(self.peek()) {
             self.expr()?
         } else {
             self.atom(star, ExprKind::Wild)
@@ -1883,7 +1887,7 @@ impl Parser<'_> {
     /// A list's rest and the elements after its comma, if any: `*front, a,
     /// b` is a list ending in `a` and `b`.
     fn ending(&mut self, front: ExprId) -> Parsed<ExprId> {
-        let (last, _) = self.exprs(false, begins_expr, "an expression", Self::expr)?;
+        let (last, _) = self.exprs(false, can_begin_expr, "an expression", Self::expr)?;
         if last.is_empty() {
             return Ok(front);
         }
@@ -1980,7 +1984,7 @@ impl Stacks {
 }
 
 /// Hold what `stack` holds above `mark` as one run, and take it off.
-fn finish<T: Held>(tree: &mut Tree, stack: &mut Vec<T>, mark: usize) -> Run<T> {
+fn finish<T: Pooled>(tree: &mut Tree, stack: &mut Vec<T>, mark: usize) -> Run<T> {
     let run = tree.run(&stack[mark..]);
     stack.truncate(mark);
     run
@@ -2054,7 +2058,7 @@ fn nearest_unordered(
         return None;
     }
     nearest_unordered(tree, right, op)
-        .or_else(|| unordered(before, op).then_some((before, left, right)))
+        .or_else(|| is_unordered(before, op).then_some((before, left, right)))
 }
 
 /// The shift `expression` is, without parentheses, where it has no order
@@ -2069,7 +2073,7 @@ fn leading_unordered(
     let ExprKind::Binary(after, left, right) = tree[expression].kind else {
         return None;
     };
-    unordered(op, after).then_some((after, left, right))
+    is_unordered(op, after).then_some((after, left, right))
 }
 
 /// Whether an operator works its operands into a value of their kind:
@@ -2086,22 +2090,22 @@ const fn combines_values(op: BinaryOp) -> bool {
     )
 }
 
-const fn bitwise(op: BinaryOp) -> bool {
+const fn is_bitwise(op: BinaryOp) -> bool {
     matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Xor)
 }
 
-const fn shifts(op: BinaryOp) -> bool {
+const fn is_shift(op: BinaryOp) -> bool {
     matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight)
 }
 
 /// Whether `before` and `after` have no order, and take parentheses
 /// together: `^` beside `&` or `|`, and a shift beside arithmetic, `&`,
 /// `|`, `^` or a shift.
-const fn unordered(before: BinaryOp, after: BinaryOp) -> bool {
-    if bitwise(before) && bitwise(after) {
+const fn is_unordered(before: BinaryOp, after: BinaryOp) -> bool {
+    if is_bitwise(before) && is_bitwise(after) {
         return matches!(before, BinaryOp::Xor) != matches!(after, BinaryOp::Xor);
     }
-    (shifts(before) || shifts(after)) && combines_values(before) && combines_values(after)
+    (is_shift(before) || is_shift(after)) && combines_values(before) && combines_values(after)
 }
 
 /// How an operator is written.

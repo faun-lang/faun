@@ -1782,7 +1782,7 @@ impl ClauseResolver<'_> {
         nothing: Option<s::Span>,
     ) -> Result<h::Body, Refusal> {
         let tree = self.tree;
-        let leaving = lines.iter().position(|line| line.leaves());
+        let leaving = lines.iter().position(|line| line.is_early_return());
         let (bound, answer) = match (leaving, lines.split_last()) {
             (Some(leaving), _) => (&lines[..leaving], None),
             (None, Some((&s::Statement::Value(answer), before))) => (before, Some(answer)),
@@ -1802,7 +1802,7 @@ impl ClauseResolver<'_> {
             self.binding = true;
             let pattern = match pattern {
                 Some(pattern) => self.total_pattern(pattern),
-                None if tree.goes_on(value) => self.pattern_written(&s::Pattern::Record {
+                None if tree.is_unit_valued(value) => self.pattern_written(&s::Pattern::Record {
                     span: tree[value].span,
                     fields: s::Run::empty(),
                     open: false,
@@ -1848,12 +1848,12 @@ impl ClauseResolver<'_> {
         let (s::Statement::Else {
             span,
             condition,
-            leave,
+            early_return,
         }
         | s::Statement::If {
             span,
             condition,
-            leave,
+            early_return,
         }) = line
         else {
             unreachable!("a leaving line")
@@ -1870,11 +1870,11 @@ impl ClauseResolver<'_> {
             self.hide(&before);
             self.locals.clone_from(&before);
             let (condition, yes, whole) = yes?;
-            let otherwise = self.expr(leave)?;
+            let otherwise = self.expr(early_return)?;
             let kind = h::ExprKind::If(Box::new(condition), Box::new(yes), Box::new(otherwise));
             (kind, whole)
         } else {
-            let leaving = condition.and_then(|condition| Ok((condition, self.expr(leave)?)));
+            let leaving = condition.and_then(|condition| Ok((condition, self.expr(early_return)?)));
             self.hide(&before);
             self.locals.clone_from(&before);
             let (condition, leaving) = leaving?;

@@ -127,7 +127,7 @@ pub enum Kind {
 impl Kind {
     /// Whether a line can end with this token: it ends a name, a literal, a
     /// bracket, a `?`, or a leave that takes no value.
-    pub(crate) const fn ends_line(self) -> bool {
+    pub(crate) const fn can_end_line(self) -> bool {
         matches!(
             self,
             Self::Ident
@@ -152,7 +152,7 @@ impl Kind {
     /// before, as nothing a line holds begins with it. A `-` goes on only
     /// where space follows it; held to what follows, it negates. A closing
     /// bracket ends the line inside it, so a block's `)` may stand alone.
-    const fn continues_line(self) -> bool {
+    const fn can_continue_line(self) -> bool {
         matches!(
             self,
             Self::RParen
@@ -389,7 +389,7 @@ impl Lexer<'_> {
     /// End the line before `kind`, just lexed, where a line break before it
     /// does.
     fn break_line(&mut self, kind: Kind) {
-        if self.newline_before && self.ends_line_before(kind) {
+        if self.newline_before && self.is_line_end_before(kind) {
             let at = self.out.last().expect("a token before a line break").end;
             self.out.push(Token {
                 kind: Kind::Newline,
@@ -416,7 +416,7 @@ impl Lexer<'_> {
     /// operand opens a call, and `.`, `..`, `.*` and `?` must be against what
     /// they join.
     fn classify(&self, kind: Kind) -> Kind {
-        let operand = self.last.is_some_and(Kind::ends_line);
+        let operand = self.last.is_some_and(Kind::can_end_line);
         let (before, after) = (self.space_before, self.space_after());
         match kind {
             Kind::LParen if operand && !before => Kind::CallParen,
@@ -448,16 +448,16 @@ impl Lexer<'_> {
     ///
     /// Where items are written, a line beginning `if` is a guard of the
     /// clause above; a block holds no clauses, so there it begins an `if`.
-    fn ends_line_before(&self, kind: Kind) -> bool {
+    fn is_line_end_before(&self, kind: Kind) -> bool {
         let bracket = self.brackets.last().copied();
         let items = bracket.is_none_or(|bracket| bracket == Bracket::Items);
         let lines = self.modes.is_empty() && (items || bracket == Some(Bracket::Lines));
-        let held_minus = kind == Kind::Minus && !self.space_after();
+        let touching_minus = kind == Kind::Minus && !self.space_after();
         let guard = kind == Kind::KwIf && items;
         lines
             && kind != Kind::Eof
-            && self.last.is_some_and(Kind::ends_line)
-            && (!kind.continues_line() && !guard && (kind != Kind::Minus || held_minus))
+            && self.last.is_some_and(Kind::can_end_line)
+            && (!kind.can_continue_line() && !guard && (kind != Kind::Minus || touching_minus))
     }
 
     fn skip_space(&mut self) {

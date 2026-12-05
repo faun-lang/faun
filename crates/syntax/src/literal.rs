@@ -126,21 +126,21 @@ pub fn scalar(numeral: Numeral, source: &str) -> Result<char, LiteralError> {
 
 /// The scalar value a character literal, `text`, holds.
 fn character(span: Span, text: &str) -> Result<char, LiteralError> {
-    let refused = |message: &str| LiteralError {
+    let error = |message: &str| LiteralError {
         span,
         message: message.to_owned(),
     };
     let inner = text
         .strip_prefix('\'')
         .and_then(|text| text.strip_suffix('\''))
-        .ok_or_else(|| refused("invalid character literal"))?;
+        .ok_or_else(|| error("invalid character literal"))?;
     let decoded = decode_text(inner).map_err(|message| LiteralError { span, message })?;
     let mut characters = decoded.chars();
     let character = characters
         .next()
-        .ok_or_else(|| refused("an empty character literal has no value"))?;
+        .ok_or_else(|| error("an empty character literal has no value"))?;
     if characters.next().is_some() {
-        return Err(refused("a character literal contains more than one scalar"));
+        return Err(error("a character literal contains more than one scalar"));
     }
     Ok(character)
 }
@@ -187,7 +187,7 @@ const EXPONENT_LIMIT: u32 = 10_000;
 /// Refuses an exponent beyond ten thousand either way.
 pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), LiteralError> {
     let text = numeral.text(source);
-    let refused = |message: String| LiteralError {
+    let error = |message: String| LiteralError {
         span: numeral.span,
         message,
     };
@@ -199,7 +199,7 @@ pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), Literal
     let (whole, fraction) = significand.split_once('.').unwrap_or((significand, ""));
     let digits: String = whole.chars().chain(fraction.chars()).collect();
     let digits = BigUint::parse_bytes(digits.as_bytes(), 10)
-        .ok_or_else(|| refused(format!("invalid decimal numeral `{text}`")))?;
+        .ok_or_else(|| error(format!("invalid decimal numeral `{text}`")))?;
     let (negative, magnitude) = exponent.strip_prefix('-').map_or_else(
         || (false, exponent.trim_start_matches('+')),
         |rest| (true, rest),
@@ -209,11 +209,11 @@ pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), Literal
         .ok()
         .filter(|magnitude| *magnitude <= EXPONENT_LIMIT)
         .ok_or_else(|| {
-            refused(format!(
+            error(format!(
                 "the exponent of `{text}` reaches past {EXPONENT_LIMIT}, where every float is nought or infinite"
             ))
         })?;
-    let places = u32::try_from(fraction.len()).map_err(|_| refused("too many digits".into()))?;
+    let places = u32::try_from(fraction.len()).map_err(|_| error("too many digits".into()))?;
     if negative {
         return Ok((digits, places + magnitude));
     }
