@@ -1,22 +1,13 @@
-//! Faun's syntax: source text read into a tree of what is written.
+//! Parses Faun source text into a tree of what is written.
 //!
-//! [`lex`] splits a source into tokens, and [`parse`] reads them into a
-//! [`Module`]: its items, and a [`Tree`](ast::Tree) holding every
-//! expression and pattern they are written with. Names and literals are
-//! byte ranges into the source; nothing is resolved or typed here.
-//!
-//! The tree is the source as written, for a formatter or a linter to read
-//! as much as for the compiler: a block holds its lines in order, leaving
-//! lines among them; parentheses and sections are nodes of their own; a
-//! type's examples stay in its method block; and every node has the span
-//! it is written at. Comments are space, and stand in the gaps between
-//! tokens, where [`lex::comments`] finds them. Nothing is desugared: the
-//! frontend does that as it resolves names.
-//!
-//! [`parse_lenient`] reads a source however much of it reads, each line
-//! that does not an error item, for tools that read a file as it is being
-//! written. [`visit`] walks what a module holds, and [`literal`] decodes
-//! what a literal's text says, where a reader asks.
+//! [`lex`] splits a source into tokens, and [`parse`] builds a [`Module`] of
+//! items and a [`Tree`](ast::Tree) of their expressions and patterns. Names
+//! and literals are byte ranges into the source; nothing is resolved or
+//! typed here. The tree keeps the source as written, for a formatter or a
+//! linter as much as for the compiler. Nothing is desugared: the frontend
+//! does that as it resolves names. Comments are whitespace between tokens,
+//! where [`lex::comments`] finds them. [`parse_lenient`] serves tools that
+//! read a file while it is being written.
 
 pub mod ast;
 mod error;
@@ -35,15 +26,14 @@ mod ebnf;
 pub use ast::{Module, Span};
 pub use error::{Advice, Advised, ErrorDetails, SyntaxError};
 
-/// How many syntax errors a file is read for: the rest of it is passed over
-/// once there are this many.
+/// Parsing skips the rest of a file once it has this many syntax errors.
 pub const ERRORS_SHOWN: usize = grammar::ERRORS_SHOWN;
 
-/// Read `source` into a module.
+/// Parse `source` into a module.
 ///
 /// # Errors
 ///
-/// What [`parse_lenient`] finds, where it finds anything.
+/// Returns the errors [`parse_lenient`] finds, if it finds any.
 pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
     let (module, errors) = parse_lenient(source);
     if errors.is_empty() {
@@ -53,14 +43,9 @@ pub fn parse(source: &str) -> Result<Module, Vec<SyntaxError>> {
     }
 }
 
-/// Read `source` into a module however much of it reads, with what is
-/// wrong.
+/// Parse `source`, making each line that fails an [`ast::Item::Error`].
 ///
-/// Each line that does not read is an [`Item::Error`](ast::Item::Error).
-/// What is wrong is every line that could not be read, up to
-/// [`ERRORS_SHOWN`], each with what it advises; or, where every line reads,
-/// the first that makes no item, the first expression no expression may be,
-/// or the first literal that does not decode.
+/// It reports up to [`ERRORS_SHOWN`] failed lines, else the first later error.
 #[must_use]
 pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
     let tokens = match lex::lex(source) {

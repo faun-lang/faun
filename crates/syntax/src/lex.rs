@@ -1,59 +1,41 @@
 //! The lexer: source text to tokens.
 //!
-//! Elements are separated by commas, so space means almost nothing: it only
-//! parts words, and says what binds by adjacency. The grammar itself never
-//! sees a space. Comments run from `#` to the end of the line and are space. A string is a run of pieces: text, and `${…}` splices whose contents
-//! are ordinary tokens, so the lexer keeps a stack of where it is.
-//!
-//! A line of items or of a block ends with a [`Kind::Newline`]: where a line
-//! break comes after a token a line can end with, and before one a line can
-//! begin with, outside every bracket but a method block's `.(` and a plain
-//! `(`, which may hold a block's lines. So a line runs on after `->`, `=`, a
-//! comma or an operator, and into a next line beginning `.`, an infix
-//! operator, `where`, `then`, `else` or a closing bracket, or `if` where
-//! items are written, as a guard; a block's line beginning `if` begins an
-//! `if`. A list, a record or a call spans lines freely.
-//!
-//! Whether `-`, `*` or `|` is a prefix or infix is the grammar's to say, by
-//! where it stands, as in any expression grammar. What joins by adjacency is
-//! read here, so the grammar reads kinds alone: a `(` against an operand is a
-//! call's, [`Kind::CallParen`]; `.`, `..`, `.*` and `?` go against what they
-//! join, or they are [`Kind::Detached`]; and a prefix `-` or `!`, a rest's
-//! `*`, or a pattern's `==`, touches what it takes, or it is
-//! [`Kind::Apart`]. Space never chooses between two
-//! readings: each spelling has one, or none.
+//! Elements are separated by commas, so space only separates words and
+//! decides what binds by adjacency. The grammar never sees a space, and a
+//! comment, from `#` to the end of the line, counts as space. A line of
+//! items or of a block ends with a [`Kind::Newline`] where a line break
+//! falls between a token that can end a line and one that can begin a line,
+//! outside every bracket but a method block's `.(` and a plain `(`.
+//! Adjacency is decided here, so the grammar reads kinds alone, and space
+//! never chooses between two readings: each spelling has one, or none.
 
-// Token recognition is clearer as one exhaustive byte match than as forwarding
-// helpers cut to satisfy a line-count heuristic.
+// Token recognition is clearer as one exhaustive byte match than as
+// forwarding helpers cut to satisfy a line-count heuristic.
 #![allow(clippy::too_many_lines)]
 
 use super::ast::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A lowercase or `_`-led word: a term, a type variable, a field.
+    /// A word that begins with a lowercase letter or `_`.
     Ident,
-    /// A term name with its `!`: an effectful definition.
+    /// A term name with its `!`.
     EffectIdent,
-    /// A capitalised word: a type or a constructor.
+    /// A capitalised word.
     TypeIdent,
     /// The wildcard `_` alone.
     Wild,
     /// `12`, `0xff`, `0b101`.
     Number,
-    /// `1.5`, `2.0e3`: digits either side of a point.
+    /// `1.5`, `2.0e3`: digits on both sides of a point.
     Decimal,
-    /// `'c'`.
     Char,
-    /// The opening quote of a string.
     StrStart,
-    /// A run of text inside a string, escapes still written.
+    /// A run of text inside a string, with its escapes still written.
     StrText,
     /// `${` inside a string; ordinary tokens follow up to the matching `}`.
     SpliceStart,
-    /// The `}` that closes a splice.
     SpliceEnd,
-    /// The closing quote of a string.
     StrEnd,
     LParen,
     /// `(` straight after an operand: a call's arguments, or a type's.
@@ -67,7 +49,6 @@ pub enum Kind {
     DotParen,
     /// `.*`, every constructor of a type.
     DotStar,
-    /// `..`, a range.
     DotDot,
     Dot,
     Colon,
@@ -79,9 +60,7 @@ pub enum Kind {
     Le,
     Gt,
     Ge,
-    /// `<<`, a shift left.
     Shl,
-    /// `>>`, a shift right.
     Shr,
     Plus,
     /// `-`: a subtraction, or a negation.
@@ -107,26 +86,23 @@ pub enum Kind {
     KwExport,
     KwWhere,
     KwExpect,
-    /// A character no token starts with, or a literal left unfinished. The
-    /// parser reports it where it meets it.
+    /// A character no token starts with, or a literal left unfinished.
     Error,
     /// A decimal's exponent marker and optional sign without digits.
     MissingExponentDigits,
     /// `.`, `..`, `.*` or `?` with space where it joins: an error.
     Detached,
-    /// A prefix `-`, `!` or rest's `*` apart from what it takes, or a `-` or
-    /// `*` touching what follows it but apart from the value before it: an
-    /// error.
+    /// A prefix `-`, `!` or rest's `*` apart from its operand, or a `-` or
+    /// `*` that touches what follows it but is apart from the value before
+    /// it: an error.
     Apart,
-    /// The end of a line of items or of a body; see the module notes.
+    /// The end of a line of items or of a body; see the module header.
     Newline,
-    /// The end of the text: every token stream ends with one.
+    /// The end of the text; every token stream ends with one.
     Eof,
 }
 
 impl Kind {
-    /// Whether a line can end with this token: it ends a name, a literal, a
-    /// bracket, a `?`, or a leave that takes no value.
     pub(crate) const fn can_end_line(self) -> bool {
         matches!(
             self,
@@ -148,10 +124,9 @@ impl Kind {
         )
     }
 
-    /// Whether a line beginning with this token goes on with the line
-    /// before, as nothing a line holds begins with it. A `-` goes on only
-    /// where space follows it; held to what follows, it negates. A closing
-    /// bracket ends the line inside it, so a block's `)` may stand alone.
+    /// A line beginning with one of these continues the one before, because
+    /// no line begins with it, and a closing bracket ends the line inside it,
+    /// so a block's `)` may sit on its own line.
     const fn can_continue_line(self) -> bool {
         matches!(
             self,
@@ -196,7 +171,7 @@ pub struct Token {
 }
 
 impl Token {
-    /// Return this token's byte range.
+    /// Returns this token's byte range.
     ///
     /// # Panics
     ///
@@ -214,16 +189,15 @@ impl Token {
     }
 }
 
-/// Where the lexer is: in ordinary text, or inside a splice `${…}` of a
-/// string, counting the braces opened since, so the one that closes the
-/// splice is told from a record's.
+/// `depth` counts the braces opened inside a splice, so the `}` that closes
+/// the splice is distinguished from a record's.
 enum Mode {
     Splice { depth: u32 },
 }
 
-/// A bracket the lexer is inside: lines end within a method block, which
-/// holds items as the top level does, and within a plain `(`, which may
-/// hold a block's lines, and not within any other.
+/// Lines end inside a method block, which contains items as the top level
+/// does, and inside a plain `(`, which may contain a block's lines, but not
+/// inside any other bracket.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Bracket {
     Items,
@@ -242,12 +216,11 @@ impl std::fmt::Display for SourceTooLarge {
 
 impl std::error::Error for SourceTooLarge {}
 
-/// Split source text into compact tokens, retaining only source ranges and layout.
+/// Splits source text into tokens, an invalid character into [`Kind::Error`].
 ///
 /// # Errors
 ///
-/// Refuses a source whose byte offsets cannot fit in a token. Invalid source
-/// characters are represented by [`Kind::Error`] for the parser to diagnose.
+/// Rejects a source whose byte offsets cannot fit in a token.
 pub fn lex(src: &str) -> Result<Vec<Token>, SourceTooLarge> {
     if u32::try_from(src.len()).is_err() {
         return Err(SourceTooLarge);
@@ -276,7 +249,7 @@ struct Lexer<'a> {
     brackets: Vec<Bracket>,
     space_before: bool,
     newline_before: bool,
-    /// The kind of the last token pushed, a line's end among them.
+    /// This includes a pushed `Newline`.
     last: Option<Kind>,
 }
 
@@ -339,17 +312,15 @@ impl Lexer<'_> {
         }
     }
 
-    /// Push a token that is no bracket and is read the same whatever it is
-    /// against: a word, a numeral, or an error.
+    /// Only for a token that is no bracket and whose kind does not depend on
+    /// what it touches.
     fn plain(&mut self, kind: Kind, start: usize) {
         self.break_line(kind);
         self.put(kind, start);
     }
 
-    /// Push the token `kind`, lexed from `start`: after the line's end
-    /// before it, if one ends there, read by what it is against, and
-    /// opening or closing the bracket it is. Each caller names its kind, so
-    /// that, inlined, what does not concern that kind falls away.
+    /// Each caller names its kind, so inlining drops the work that does not
+    /// concern that kind.
     #[expect(
         clippy::inline_always,
         reason = "inlined where its kind is known, it is only that kind's work"
@@ -357,7 +328,6 @@ impl Lexer<'_> {
     #[inline(always)]
     fn push(&mut self, kind: Kind, start: usize) {
         self.break_line(kind);
-        // Only these are read by what they are against.
         let kind = match kind {
             Kind::LParen
             | Kind::Dot
@@ -371,8 +341,7 @@ impl Lexer<'_> {
             kind => kind,
         };
         match kind {
-            // A method block's lines, or a block's: a plain `(` may hold
-            // one, where a call's cannot.
+            // A plain `(` may contain a block's lines, where a call's cannot.
             Kind::DotParen => self.brackets.push(Bracket::Items),
             Kind::LParen => self.brackets.push(Bracket::Lines),
             Kind::CallParen | Kind::LBracket | Kind::LBrace => {
@@ -386,8 +355,6 @@ impl Lexer<'_> {
         self.put(kind, start);
     }
 
-    /// End the line before `kind`, just lexed, where a line break before it
-    /// does.
     fn break_line(&mut self, kind: Kind) {
         if self.newline_before && self.is_line_end_before(kind) {
             let at = self.out.last().expect("a token before a line break").end;
@@ -400,7 +367,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// Append the token `kind`, from `start` to here.
     fn put(&mut self, kind: Kind, start: usize) {
         self.out.push(Token {
             kind,
@@ -412,42 +378,35 @@ impl Lexer<'_> {
         self.newline_before = false;
     }
 
-    /// A token just lexed, read by what it is against: a `(` against an
-    /// operand opens a call, and `.`, `..`, `.*` and `?` must be against what
-    /// they join.
     fn classify(&self, kind: Kind) -> Kind {
         let operand = self.last.is_some_and(Kind::can_end_line);
         let (before, after) = (self.space_before, self.space_after());
         match kind {
             Kind::LParen if operand && !before => Kind::CallParen,
-            // A section's dot begins an argument, after the call's `(` or a
-            // `,`, touching the member it reads from the argument.
+            // A section's dot begins an argument, after a call's `(` or a
+            // `,`, and touches the member it reads from the argument.
             Kind::Dot if !after && matches!(self.last, Some(Kind::CallParen | Kind::Comma)) => {
                 Kind::Dot
             }
             Kind::Dot if before && !self.newline_before || after => Kind::Detached,
             Kind::DotDot if before || after => Kind::Detached,
             Kind::DotStar | Kind::Question if before => Kind::Detached,
-            // A prefix touches its operand; an infix `-` has an operand
-            // before it, spaced or touching on both sides alike.
+            // A prefix touches its operand. An infix `-` has an operand
+            // before it, and the same spacing on both sides.
             Kind::Minus | Kind::Star | Kind::EqEq if operand && before && !after => Kind::Apart,
             Kind::Minus | Kind::Bang | Kind::Star | Kind::EqEq if !operand && after => Kind::Apart,
             kind => kind,
         }
     }
 
-    /// Whether space, a comment or the end of the text follows what was just
-    /// lexed.
     fn space_after(&self) -> bool {
         self.bytes
             .get(self.at)
             .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'#'))
     }
 
-    /// Whether the line break before `kind`, just lexed, ends a line.
-    ///
-    /// Where items are written, a line beginning `if` is a guard of the
-    /// clause above; a block holds no clauses, so there it begins an `if`.
+    /// A line beginning `if` is a guard where items are written, but begins
+    /// an `if` in a block, because a block contains no clauses.
     fn is_line_end_before(&self, kind: Kind) -> bool {
         let bracket = self.brackets.last().copied();
         let items = bracket.is_none_or(|bracket| bracket == Bracket::Items);
@@ -482,8 +441,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// The pieces of a string after its opening quote or a splice's end, up
-    /// to and including the closing quote or the next splice's start.
     fn string(&mut self) {
         let start = self.at;
         while let Some(&byte) = self.bytes.get(self.at) {
@@ -514,8 +471,7 @@ impl Lexer<'_> {
                 self.modes.push(Mode::Splice { depth: 0 });
             }
             _ => {
-                // Unterminated: what is left is an error token, and the
-                // parser says where the string began.
+                // The parser reports where the unterminated string began.
                 self.push(Kind::Error, start);
             }
         }
@@ -527,8 +483,8 @@ impl Lexer<'_> {
         match self.bytes.get(self.at) {
             Some(b'\\') => {
                 self.at += 1;
-                // `\u{...}` names a scalar by its hexadecimal digits; any
-                // other escape is one character, which decoding checks.
+                // Any escape other than `\u{...}` is one character, which
+                // decoding checks.
                 if let Some(end) = self.unicode_escape_end() {
                     self.at = end;
                 } else {
@@ -555,8 +511,7 @@ impl Lexer<'_> {
         }
     }
 
-    /// Where a `u{...}` escape at the cursor ends: `u`, `{`, one or more
-    /// hexadecimal digits and `}`, as the tree-sitter grammar reads one.
+    /// Reads a `u{...}` escape as the tree-sitter grammar does.
     fn unicode_escape_end(&self) -> Option<usize> {
         let rest = self.bytes.get(self.at..)?;
         let digits = rest.strip_prefix(b"u{")?;
@@ -592,8 +547,8 @@ impl Lexer<'_> {
             }
         } else {
             self.eat_digits();
-            // A point with digits after it makes a decimal; `2.pow(k)`
-            // and `1..3` keep their points for the grammar.
+            // Only a point with digits after it belongs to a decimal, so
+            // `2.pow(k)` and `1..3` keep their points for the grammar.
             if self.bytes.get(self.at) == Some(&b'.')
                 && self.bytes.get(self.at + 1).is_some_and(u8::is_ascii_digit)
             {
@@ -720,15 +675,13 @@ impl Lexer<'_> {
     }
 }
 
-/// The comments in `source`, each from its `#` to the end of its line.
+/// Returns the comments in `source`, each from its `#` to the end of its line.
 ///
-/// A comment is space to the parser, so none is a token; each stands in a
-/// gap between two of `tokens`, which [`lex`] made of `source`, where only
-/// space and comments do.
+/// A comment is space to the parser, so it is never a token.
 ///
 /// # Panics
 ///
-/// Panics where `tokens` were not made of `source`.
+/// Panics if [`lex`] did not build `tokens` from `source`.
 pub fn comments<'a>(source: &'a str, tokens: &'a [Token]) -> impl Iterator<Item = Span> + 'a {
     let ends = std::iter::once(0).chain(tokens.iter().map(|token| token.end));
     let gaps = ends.zip(tokens.iter().map(|token| token.start));
@@ -753,8 +706,7 @@ pub fn comments<'a>(source: &'a str, tokens: &'a [Token]) -> impl Iterator<Item 
     })
 }
 
-/// A byte offset in a source, which [`lex`] has checked is smaller than
-/// 4 GiB before lexing it.
+/// [`lex`] has checked that the source is smaller than 4 GiB.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -768,7 +720,6 @@ fn is_word_char(byte: u8) -> bool {
     WORD[usize::from(byte)]
 }
 
-/// Which bytes a word is made of: letters, digits and `_`.
 static WORD: [bool; 256] = {
     let mut word = [false; 256];
     let mut byte = 0;
@@ -878,14 +829,10 @@ mod tests {
         };
         assert_eq!(kinds("a\nb"), [Ident, Newline, Ident, Kind::Eof]);
         assert_eq!(kinds("a # note\n\n\nb")[..3], [Ident, Newline, Ident]);
-        // After what cannot end a line, and before what cannot begin one,
-        // the line goes on.
         assert_eq!(kinds("a ->\nb"), [Ident, Arrow, Ident, Kind::Eof]);
         assert_eq!(kinds("a\n  .b"), [Ident, Dot, Ident, Kind::Eof]);
         assert_eq!(kinds("a\n- b"), [Ident, Minus, Ident, Kind::Eof]);
         assert_eq!(kinds("a\n-b"), [Ident, Newline, Minus, Ident, Kind::Eof]);
-        // A call's, a list's and a record's brackets join their lines; a
-        // method block holds lines of items, and a plain `(` a block's.
         assert_eq!(
             kinds("f(a,\nb)"),
             [
@@ -977,9 +924,6 @@ mod tests {
         assert_eq!(kinds("if")[0], Kind::KwIf);
     }
 
-    /// `<<` and `>>` are one token where the two angles touch, and leave
-    /// every other `<` and `>` as it was: the comparisons, `->`, and a
-    /// splice's alignment.
     #[test]
     fn shifts_are_two_angles_touching() {
         use Kind::{Arrow, Ge, Gt, Ident, Le, Lt, Minus, Number, Shl, Shr};

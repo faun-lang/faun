@@ -65,8 +65,8 @@ pub fn decode_text(text: &str) -> Result<Cow<'_, str>, String> {
     Ok(Cow::Owned(out))
 }
 
-/// The scalar a `\u{...}` escape names, read from just after the `u`: one
-/// to six hexadecimal digits in braces, as Rust writes one.
+/// `chars` must start just after the `u`. The escape is written as in Rust:
+/// one to six hexadecimal digits in braces.
 fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char, String> {
     let malformed =
         || "a `\\u` escape is one to six hexadecimal digits in braces, as `\\u{e9}`".to_owned();
@@ -89,12 +89,11 @@ fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char, String> {
     char::from_u32(value).ok_or_else(|| format!("`\\u{{{value:x}}}` is not a Unicode scalar value"))
 }
 
-/// Decode a numeral or character literal to its nonnegative magnitude.
+/// Decode a numeral or character literal to its magnitude.
 ///
 /// # Errors
 ///
-/// Rejects a malformed source range. The lexer normally establishes this
-/// invariant, but the operation remains total for hand-built syntax.
+/// Rejects a malformed source range, which the lexer normally prevents.
 pub fn magnitude(numeral: Numeral, source: &str) -> Result<BigUint, LiteralError> {
     let text = numeral.text(source);
     match numeral.kind {
@@ -115,16 +114,15 @@ pub fn magnitude(numeral: Numeral, source: &str) -> Result<BigUint, LiteralError
     }
 }
 
-/// Decode a character literal to the scalar it holds.
+/// Decode a character literal to its scalar.
 ///
 /// # Errors
 ///
-/// Rejects a malformed literal, as [`magnitude`] does.
+/// Rejects a malformed literal.
 pub fn scalar(numeral: Numeral, source: &str) -> Result<char, LiteralError> {
     character(numeral.span, numeral.text(source))
 }
 
-/// The scalar value a character literal, `text`, holds.
 fn character(span: Span, text: &str) -> Result<char, LiteralError> {
     let error = |message: &str| LiteralError {
         span,
@@ -145,9 +143,7 @@ fn character(span: Span, text: &str) -> Result<char, LiteralError> {
     Ok(character)
 }
 
-/// Validate literal tokens in source order, including package paths and
-/// literals nested in patterns or interpolations. Integers need no decoding:
-/// their digits have already been checked by the lexer.
+/// Integers need no check here: the lexer has already checked their digits.
 pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), LiteralError> {
     for token in tokens {
         let span = token.span();
@@ -174,17 +170,16 @@ pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), LiteralErro
     Ok(())
 }
 
-/// The furthest a decimal's exponent may reach, either way: well past
-/// where every float is zero or infinite, and short of numbers too long to
-/// hold.
+/// The limit applies to both signs. It lies well past where every float is
+/// zero or infinite, and short of numbers too long to store.
 const EXPONENT_LIMIT: u32 = 10_000;
 
-/// A decimal numeral as `digits / 10^scale`: `1.25` is `125` over `10^2`,
-/// and `2.5e3` is `2500` over `10^0`.
+/// Returns `(digits, scale)` for `digits / 10^scale`, so `1.25` gives
+/// `(125, 2)`.
 ///
 /// # Errors
 ///
-/// Refuses an exponent beyond ten thousand either way.
+/// Rejects an exponent beyond ten thousand either way.
 pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), LiteralError> {
     let text = numeral.text(source);
     let error = |message: String| LiteralError {
@@ -238,7 +233,6 @@ mod tests {
         assert!(decode_text("\\q").unwrap_err().contains("unknown escape"));
     }
 
-    /// A nought byte, and any scalar by its number, as Rust writes them.
     #[test]
     fn nought_and_any_scalar_have_escapes() {
         assert_eq!(decode_text("a\\0b").unwrap(), "a\0b");
