@@ -9,7 +9,7 @@
 //! one only what the machine tier tells it of values from outside the
 //! program, and the machine tier and the targets never see source. What
 //! joins them is here. [`platform`] says what the frontend reads of a
-//! target, [`optimize`] optimizes Barb for one, [`machine_ir`] lowers it
+//! target, [`optimize`] optimizes Barb for one, [`lower_to_machine_ir`] lowers it
 //! there, and [`compile_barb`] takes an application's Barb all the way to
 //! its image.
 //!
@@ -56,7 +56,10 @@ pub fn optimize(barb: barb::Program, target: &dyn Target) -> barb::Optimized {
 ///
 /// # Errors
 /// Names what the machine tier cannot represent.
-pub fn machine_ir(barb: &barb::Optimized, target: &dyn Target) -> Result<ir::Program, String> {
+pub fn lower_to_machine_ir(
+    barb: &barb::Optimized,
+    target: &dyn Target,
+) -> Result<ir::Program, String> {
     faun_core::lower_to_machine_ir(barb, &target.routines())
 }
 
@@ -75,7 +78,7 @@ pub fn compile_barb(
     favour: Favour,
     symbols: SymbolTable,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let machine = machine_ir(&optimize(barb, target), target).map_err(Diagnostic::new)?;
+    let machine = lower_to_machine_ir(&optimize(barb, target), target).map_err(Diagnostic::new)?;
     target
         .compile_machine_ir_with(&machine, favour, symbols)
         .map_err(Diagnostic::new)
