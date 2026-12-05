@@ -1481,7 +1481,7 @@ mod tests {
     }
 
     #[test]
-    fn x_comparison_preserves_the_accumulator_and_makes_register_spills_dead() {
+    fn cpx_preserves_known_accumulator() {
         let mut asm = Assembler::new(0x200);
         asm.lda_imm(7);
         asm.sta_zp(0x20);
@@ -1500,7 +1500,7 @@ mod tests {
     }
 
     #[test]
-    fn a_byte_stepped_where_it_lives_leaves_the_zero_flag_saying_so() {
+    fn stepped_byte_reflected_in_zero_flag() {
         let mut asm = Assembler::new(0x200);
         asm.lda_imm(1);
         asm.inc_zp(0x20);
@@ -1518,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_nothing_read_is_taken_back_once_its_place_is_dead_or_written_again() {
+    fn drops_unread_store_when_dead_or_overwritten() {
         // Marked dead, with its value read from the register instead.
         let mut asm = Assembler::new(0x200);
         asm.lda_zp(0x30);
@@ -1547,7 +1547,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_of_what_a_byte_already_holds_is_not_written() {
+    fn skips_store_of_unchanged_byte() {
         let mut asm = Assembler::new(0x200);
         asm.lda_zp(0x20);
         // Loaded from there, so storing it back changes nothing.
@@ -1566,7 +1566,7 @@ mod tests {
     }
 
     #[test]
-    fn y_is_followed_down_as_well_as_up() {
+    fn tracks_y_across_iny_and_dey() {
         let mut asm = Assembler::new(0x200);
         asm.ldy_zp(0x20);
         asm.record_y(7, 0);
@@ -1582,7 +1582,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_something_may_have_read_stays() {
+    fn keeps_store_that_may_be_read() {
         // Read since, as a byte and as half of a pointer.
         let mut asm = Assembler::new(0x200);
         asm.lda_zp(0x30);
@@ -1615,7 +1615,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_flag_follows_the_register_last_written_until_a_compare() {
+    fn zero_flag_tracks_last_written_register() {
         let mut asm = Assembler::new(0x200);
         asm.lda_zp(0x20);
         asm.clc();
@@ -1632,7 +1632,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_to_a_jump_goes_to_the_second_target() {
+    fn threads_jump_to_jump() {
         let mut asm = Assembler::new(0x200);
         let over = asm.label();
         let tail = asm.label();
@@ -1651,7 +1651,7 @@ mod tests {
     }
 
     #[test]
-    fn what_nothing_runs_on_to_is_not_written() {
+    fn omits_unreachable_code() {
         // After a jump, until something lands.
         let mut asm = Assembler::new(0x200);
         let landing = asm.label();
@@ -1683,7 +1683,7 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_refines_both_edges_and_a_label_joins_only_agreement() {
+    fn branch_refines_edges_and_labels_join_states() {
         let mut asm = Assembler::new(0x200);
         let target = asm.label();
         asm.branch(Cc::NoCarry, target);
@@ -1701,7 +1701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_the_flags_decide_is_left_out_or_ends_the_run() {
+    fn folds_branch_decided_by_known_flags() {
         let mut asm = Assembler::new(0x200);
         let target = asm.label();
         asm.sec();
@@ -1715,7 +1715,7 @@ mod tests {
     }
 
     #[test]
-    fn a_known_neighbour_in_x_is_stepped_to_rather_than_loaded() {
+    fn steps_x_to_adjacent_value() {
         let mut asm = Assembler::new(0x200);
         asm.ldx_imm(0xFF);
         asm.ldx_imm(0xFE);
@@ -1727,7 +1727,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_carries_what_it_knows_and_nothing_runs_on_after_it() {
+    fn jump_carries_state_to_target() {
         let mut asm = Assembler::new(0x200);
         let end = asm.label();
         let unreached = asm.label();
@@ -1746,7 +1746,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "contradicts what it assumed")]
-    fn an_edge_back_into_a_label_must_agree_with_what_it_assumed() {
+    fn panics_on_back_edge_contradicting_label() {
         let mut asm = Assembler::new(0x200);
         let head = asm.label();
         asm.lda_imm(7);

@@ -5,7 +5,7 @@ use faun_mos6502_sim65::Mos6502Sim65;
 /// Raw acceptance enforces the native convention, but the compilation
 /// wrappers fit a program to it first.
 #[test]
-fn compilation_wrappers_fit_programs_to_native_abi_and_transfer_limits() {
+fn prepare_fits_programs_to_native_convention() {
     use faun_core::programs::abi;
     for p in [
         abi::function(4, 1),
@@ -37,7 +37,7 @@ fn runtime_naturals_compile_below_half_of_memory() {
 /// An object's address is even wherever it is, so data past `$8000`, and a
 /// heap past it, can contain naturals.
 #[test]
-fn naturals_are_held_past_half_of_memory() {
+fn compiles_naturals_past_half_of_memory() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let far = b.data(&vec![1; 0x7000]);
