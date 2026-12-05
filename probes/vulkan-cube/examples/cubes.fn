@@ -1,0 +1,24 @@
+package {
+  uses: {nogfx: "../nogfx"}
+}
+
+import nogfx {Draw, Frame}
+
+scene(t) -> Frame.empty({red: 9, green: 14, blue: 22})
+  .draw(Draw.cube({ yaw: t, pitch: 0.5, x: -0.43, y: 0.0, scale: 0.65}))
+  .draw(Draw.cube({ yaw: -t, pitch: 0.8, x: 0.43, y: 0.0, scale: 0.65}))
+
+animate!(_, 160) -> Ok({})
+animate!(stdout, step) -> (
+  phase = F32.of_nat(step) * 0.037
+  scene(phase).submit!(stdout)?
+  animate!(stdout, step + 1)
+)
+
+main!(host) -> (
+  submitted = animate!(host.stdout, 0)
+  host.exit!(status(submitted))
+)
+
+status(Ok(_)) -> 0
+status(Err(_)) -> 1
