@@ -11,11 +11,11 @@ mod support;
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use support::{Built, crc32, exit_code, file_name as name, library, pipe};
+use support::{BuiltExamples, crc32, exit_code, file_name as name, library, pipe};
 
 /// The status the example exits with on `input`, and the pixels it wrote
 /// after the PAM header.
-fn decode(decoder: &Built, input: &[u8]) -> (i32, Vec<u8>) {
+fn decode(decoder: &BuiltExamples, input: &[u8]) -> (i32, Vec<u8>) {
     let output = pipe(decoder.command("topam").stderr(Stdio::null()), input);
     let end = b"ENDHDR\n";
     let pixels = output
@@ -30,7 +30,7 @@ fn decode(decoder: &Built, input: &[u8]) -> (i32, Vec<u8>) {
 /// where it should be refused.
 type Expected = Option<(usize, u32)>;
 
-fn suite() -> Vec<(PathBuf, Expected)> {
+fn collect_suite() -> Vec<(PathBuf, Expected)> {
     let dir = library("png").join("fixtures");
     std::fs::read_to_string(dir.join("expected.txt"))
         .unwrap()
@@ -59,8 +59,8 @@ fn crc32_is_zlibs() {
 
 #[test]
 fn every_image_decodes_to_the_reference_and_every_corrupt_one_is_refused() {
-    let decoder = Built::new("png", &["topam"]);
-    let all = suite();
+    let decoder = BuiltExamples::new("png", &["topam"]);
+    let all = collect_suite();
     assert!(all.len() >= 170, "{} images", all.len());
     for (path, expected) in all {
         let (status, pixels) = decode(&decoder, &std::fs::read(&path).unwrap());
@@ -86,7 +86,7 @@ fn every_image_decodes_to_the_reference_and_every_corrupt_one_is_refused() {
 /// CRC-32, ancillary chunks' as well.
 #[test]
 fn a_file_cut_short_or_flipped_is_refused() {
-    let decoder = Built::new("png", &["topam"]);
+    let decoder = BuiltExamples::new("png", &["topam"]);
     let mut seed: u64 = 2003;
     let mut next = move || {
         seed ^= seed << 13;
@@ -94,7 +94,7 @@ fn a_file_cut_short_or_flipped_is_refused() {
         seed ^= seed << 17;
         seed
     };
-    for (path, expected) in suite().into_iter().step_by(5) {
+    for (path, expected) in collect_suite().into_iter().step_by(5) {
         if expected.is_none() {
             continue;
         }

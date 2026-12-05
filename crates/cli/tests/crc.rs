@@ -7,7 +7,7 @@
 
 mod support;
 
-use support::{Built, crc32, pipe};
+use support::{BuiltExamples, crc32, pipe};
 
 fn adler32(bytes: &[u8]) -> u32 {
     let (mut low, mut high) = (1u32, 0u32);
@@ -19,7 +19,7 @@ fn adler32(bytes: &[u8]) -> u32 {
 }
 
 /// Bytes from a fixed xorshift, so the input is the same every run.
-fn noise(len: usize) -> Vec<u8> {
+fn generate_noise(len: usize) -> Vec<u8> {
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     (0..len)
         .map(|_| {
@@ -32,7 +32,7 @@ fn noise(len: usize) -> Vec<u8> {
 }
 
 /// What the example prints for `input`.
-fn printed(built: &Built, input: &[u8]) -> String {
+fn run_example(built: &BuiltExamples, input: &[u8]) -> String {
     let output = pipe(&mut built.command("basic"), input);
     assert!(output.status.success());
     String::from_utf8(output.stdout).unwrap()
@@ -40,13 +40,13 @@ fn printed(built: &Built, input: &[u8]) -> String {
 
 #[test]
 fn long_inputs_agree_with_checksums_worked_out_here() {
-    let built = Built::new("crc", &["basic"]);
+    let built = BuiltExamples::new("crc", &["basic"]);
     // 0xff is the largest each sum can grow by, and 17 MB passes four
     // reductions of Adler-32; the lengths leave each tail of eight.
     let inputs = [
         vec![0xff; 17_000_003],
-        noise(9_000_005),
-        noise(7),
+        generate_noise(9_000_005),
+        generate_noise(7),
         Vec::new(),
     ];
     for input in inputs {
@@ -55,6 +55,11 @@ fn long_inputs_agree_with_checksums_worked_out_here() {
             crc32(&input),
             adler32(&input)
         );
-        assert_eq!(printed(&built, &input), expected, "{} bytes", input.len());
+        assert_eq!(
+            run_example(&built, &input),
+            expected,
+            "{} bytes",
+            input.len()
+        );
     }
 }

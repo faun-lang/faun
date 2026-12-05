@@ -51,17 +51,17 @@ fn a_test_build_asks_every_expectation_in_the_package() {
 /// test's thread has, and each is still numbered in its place.
 #[test]
 fn a_package_of_thousands_of_expectations_is_asked() {
-    let asked = 3000;
+    let expectation_count = 3000;
     let failing = 2345;
     let mut source = String::from("main!(host) -> host.exit!(0)\n");
-    for at in 1..=asked {
-        let answer = if at == failing { at + 1 } else { at };
-        write!(source, "\nexpect {at} == {answer}").unwrap();
+    for at in 1..=expectation_count {
+        let right = if at == failing { at + 1 } else { at };
+        write!(source, "\nexpect {at} == {right}").unwrap();
     }
     let package = Package::new("thousands", &source);
 
     let (failed, count) = support::test_file_reporting_failures(&package.entry());
-    assert_eq!(count, asked);
+    assert_eq!(count, expectation_count);
     // The entry's source starts with the host's import and a blank line,
     // then `main!` and a blank line.
     assert_eq!(failed, [format!("main.fn:{}", failing + 4)]);
@@ -106,9 +106,12 @@ fn an_expect_directly_beneath_a_definition_is_its_example() {
     );
     let mut faun = std::process::Command::new(env!("CARGO_BIN_EXE_faun"));
     let output = faun.arg("test").arg(package.entry()).output().unwrap();
-    let told = String::from_utf8(output.stderr).unwrap();
-    assert!(told.contains("= note: an example of `Box.get`"), "{told}");
-    assert_eq!(told.matches("an example of").count(), 1, "{told}");
+    let reported = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        reported.contains("= note: an example of `Box.get`"),
+        "{reported}"
+    );
+    assert_eq!(reported.matches("an example of").count(), 1, "{reported}");
 }
 
 /// A record literal handed alone to a function pairing two values of one
@@ -364,8 +367,8 @@ fn a_failing_expectation_is_told_as_a_diagnostic() {
         .arg(package.entry())
         .output()
         .unwrap();
-    let told = String::from_utf8(output.stderr).unwrap();
-    assert!(!output.status.success(), "{told}");
+    let reported = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success(), "{reported}");
     // The package's source starts after the host import and a blank line.
     let expected = format!(
         "error: this expectation does not hold\n \
@@ -380,7 +383,7 @@ fn a_failing_expectation_is_told_as_a_diagnostic() {
          error: 1 of 2 expectations does not hold\n",
         package.entry().display()
     );
-    assert_eq!(told, expected);
+    assert_eq!(reported, expected);
 }
 
 /// A failed expectation whose last line is a comparison says what each
@@ -414,9 +417,9 @@ fn a_failed_comparison_says_both_sides() {
          expect [Level.of_nat(1)] == []
          expect double(1) == 2 & double(2) == 5",
     );
-    let told = support::test_file_within(&package.entry(), 100_000_000).unwrap();
+    let reported = support::test_file_within(&package.entry(), 100_000_000).unwrap();
     assert_eq!(
-        told,
+        reported,
         (
             vec![
                 "main.fn:14: this expectation does not hold\n  left:  6\n  right: 7".to_owned(),
@@ -448,21 +451,21 @@ fn the_expectation_that_runs_out_of_steps_is_named() {
          expect count(100000000, 0) == 100000000
          expect count(1, 0) == 1",
     );
-    let refused = support::test_file_within(&package.entry(), 1_000_000).unwrap_err();
-    let (named, before) = refused.split_once("; ").expect("what those before it took");
+    let error = support::test_file_within(&package.entry(), 1_000_000).unwrap_err();
+    let (named, before) = error.split_once("; ").expect("what those before it took");
     assert_eq!(
         named,
         "main.fn:9: this expectation ran out of fuel, the 1000000 steps of the reference \
          interpreter a file's expectations share"
     );
-    let took = before
+    let spent = before
         .strip_prefix("the 2 before it took ")
         .expect("how many were asked before it");
-    let (total, most) = took
+    let (total, most) = spent
         .split_once(", the most main.fn:8 with ")
         .expect("the most");
     let (total, most): (u64, u64) = (total.parse().unwrap(), most.parse().unwrap());
-    assert!(most < total && total < 1_000_000, "{refused}");
+    assert!(most < total && total < 1_000_000, "{error}");
 }
 
 /// The standard library is a package like any other, and holds what it

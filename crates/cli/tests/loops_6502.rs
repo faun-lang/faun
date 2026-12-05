@@ -14,7 +14,7 @@ use support::{Package, faun};
 
 /// What `source` prints handed `argument`, on WebAssembly and on the 6502,
 /// which must be the same thing.
-fn printed_alike(package: &Package, argument: &str) -> String {
+fn run_alike(package: &Package, argument: &str) -> String {
     let run = |target: &str| {
         let (status, printed, said) = faun(
             &["run", "--target", target],
@@ -54,7 +54,7 @@ fn a_list_filled_and_summed_counts_alike_at_every_length() {
     );
     let mut seen = Vec::new();
     for length in ["0", "1", "2", "100", "255", "256", "257", "300"] {
-        seen.push(printed_alike(&package, length));
+        seen.push(run_alike(&package, length));
     }
     // 256 bytes of `at * 7 + 0` add up to 32,640, and the last is 249.
     assert_eq!(seen[5], "32640 249\n");
@@ -81,7 +81,7 @@ fn a_count_to_a_limit_sums_alike_at_every_limit() {
         )"#,
     );
     for limit in ["0", "1", "2", "200", "255"] {
-        printed_alike(&package, limit);
+        run_alike(&package, limit);
     }
 }
 
@@ -105,7 +105,7 @@ fn a_byte_times_each_known_number_is_the_same_byte() {
     );
     let package = Package::new("loops-times", &source);
     for byte in ["0", "1", "2", "3", "85", "127", "128", "170", "200", "255"] {
-        printed_alike(&package, byte);
+        run_alike(&package, byte);
     }
 }
 
@@ -138,7 +138,7 @@ fn records_moved_in_place_land_alike_at_every_length() {
         )"#,
     );
     for length in ["0", "1", "16", "63", "64", "65", "90"] {
-        printed_alike(&package, length);
+        run_alike(&package, length);
     }
 }
 
@@ -170,7 +170,7 @@ fn a_count_to_a_known_length_stops_alike_at_every_length() {
             ),
         );
         for seed in ["0", "3", "255"] {
-            printed_alike(&package, seed);
+            run_alike(&package, seed);
         }
     }
 }
@@ -222,7 +222,7 @@ fn several_values_answered_come_back_alike() {
         )"#,
     );
     for count in ["0", "1", "2", "7", "20"] {
-        printed_alike(&package, count);
+        run_alike(&package, count);
     }
 }
 
@@ -262,7 +262,7 @@ fn records_turned_at_both_walls_land_alike() {
         )"#,
     );
     for frames in ["0", "1", "40", "101", "250"] {
-        printed_alike(&package, frames);
+        run_alike(&package, frames);
     }
 }
 
@@ -293,7 +293,7 @@ fn a_pair_moved_any_number_of_places_is_the_same_pair() {
     );
     let package = Package::new("loops-moved", &source);
     for word in ["0", "1", "255", "256", "12345", "32768", "43690", "65535"] {
-        printed_alike(&package, word);
+        run_alike(&package, word);
     }
 }
 
@@ -321,7 +321,7 @@ fn a_search_stops_alike_wherever_what_it_seeks_is() {
         )"#,
     );
     for length in ["0", "1", "2", "36", "37", "255", "256", "257", "300"] {
-        printed_alike(&package, length);
+        run_alike(&package, length);
     }
 }
 
@@ -347,7 +347,7 @@ fn records_of_pairs_step_alike_at_every_length() {
         )"#,
     );
     for length in ["0", "1", "8", "63", "64", "65", "90"] {
-        printed_alike(&package, length);
+        run_alike(&package, length);
     }
 }
 
@@ -374,6 +374,6 @@ fn a_byte_counted_down_steps_alike_from_every_start() {
         )"#,
     );
     for start in ["0", "1", "2", "6", "7", "8", "128", "255"] {
-        printed_alike(&package, start);
+        run_alike(&package, start);
     }
 }

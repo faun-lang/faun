@@ -8,10 +8,10 @@
 
 mod support;
 
-use support::Built;
+use support::BuiltExamples;
 
 /// The last line the example prints for a depth and a FEN.
-fn nodes(built: &Built, depth: u32, fen: &str) -> String {
+fn count_nodes(built: &BuiltExamples, depth: u32, fen: &str) -> String {
     let output = built
         .command("perft")
         .arg(depth.to_string())
@@ -61,10 +61,10 @@ const POSITIONS: [(&str, u32, u64); 7] = [
 
 #[test]
 fn every_wiki_position_gives_the_wikis_counts() {
-    let built = Built::new("chess", &["perft"]);
+    let built = BuiltExamples::new("chess", &["perft"]);
     for (fen, depth, count) in POSITIONS {
         assert_eq!(
-            nodes(&built, depth, fen),
+            count_nodes(&built, depth, fen),
             format!("Nodes searched: {count}"),
             "{fen} at {depth}"
         );
@@ -73,7 +73,7 @@ fn every_wiki_position_gives_the_wikis_counts() {
 
 #[test]
 fn the_start_positions_divide_is_the_one_engines_print() {
-    let built = Built::new("chess", &["perft"]);
+    let built = BuiltExamples::new("chess", &["perft"]);
     let output = built.command("perft").arg("2").output().unwrap();
     assert!(output.status.success());
     let expected = "\
@@ -86,7 +86,7 @@ g2g3: 20\ng2g4: 20\nh2h3: 20\nh2h4: 20\n\nNodes searched: 400\n";
 
 #[test]
 fn a_fen_it_cannot_read_is_refused_with_why() {
-    let built = Built::new("chess", &["perft"]);
+    let built = BuiltExamples::new("chess", &["perft"]);
     let output = built
         .command("perft")
         .args(["1", "8/8/8/8/8/8/8/8", "w", "-", "-", "0", "1"])

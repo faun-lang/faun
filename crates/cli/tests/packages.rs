@@ -40,10 +40,10 @@ fn a_library_is_checked_by_the_frontend_alone_and_has_no_barb() {
             .unwrap(),
         faun_frontend::Package::Library
     ));
-    let refused =
+    let error =
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
             .unwrap_err();
-    assert!(refused.message.contains("no `main!` to build"));
+    assert!(error.message.contains("no `main!` to build"));
     let wrong = Package::new(
         "wrong-library",
         "double : Nat -> Nat\ndouble(n) -> n + True\n",
@@ -198,7 +198,7 @@ fn a_generic_definition_nothing_calls_is_judged_at_the_empty_type() {
 }
 
 /// A package with a library it depends on beside it, under `vendor/`.
-fn with_dependency(name: &str, entry: &str) -> Package {
+fn create_with_dependency(name: &str, entry: &str) -> Package {
     let package = Package::new(name, entry);
     let vendor = package.0.join("vendor/shapes");
     fs::create_dir_all(&vendor).unwrap();
@@ -220,7 +220,7 @@ fn with_dependency(name: &str, entry: &str) -> Package {
 /// package's, not the one depending on it.
 #[test]
 fn a_package_imports_the_root_of_one_it_depends_on() {
-    let package = with_dependency(
+    let package = create_with_dependency(
         "dependency",
         "package {\n  uses: {\n    shapes: \"vendor/shapes/shapes\",\n  },\n}\n\nimport shapes {double_square}\n\neight : Nat\neight = double_square(2)\n\nexpect eight == 8\n",
     );
@@ -235,7 +235,7 @@ fn a_package_imports_the_root_of_one_it_depends_on() {
 /// only they reach, while the package's real code goes without it.
 #[test]
 fn a_test_dependency_is_reached_by_expectations_and_their_helpers() {
-    let package = with_dependency(
+    let package = create_with_dependency(
         "test-dependency",
         "package {\n  faun: \"0.1\",\n  test_uses: {shapes: \"vendor/shapes/shapes\"},\n}\n\n\
          import shapes {double_square}\n\nexport {area}\n\n\

@@ -20,7 +20,7 @@ mod support;
 use std::fmt::Write as _;
 
 use faun_x86_64_linux::X86_64Linux;
-use support::{Package, run_handling};
+use support::{Package, run_tracking_files};
 
 /// How many programs are written, unless `FAUN_RESOURCE_CASES` says.
 const CASES: usize = 80;
@@ -81,7 +81,7 @@ enum Step {
 
 impl Step {
     /// The names this uses up or moves into another.
-    fn takes(&self) -> Vec<String> {
+    fn consumed_names(&self) -> Vec<String> {
         match self {
             Self::Read(_) | Self::Peek(_) => Vec::new(),
             Self::Close(name)
@@ -105,7 +105,7 @@ impl Step {
     }
 
     /// Whether this uses what it takes up, rather than moving it on.
-    const fn ends(&self) -> bool {
+    const fn is_consuming(&self) -> bool {
         matches!(
             self,
             Self::Close(_)
@@ -131,7 +131,7 @@ struct Block {
 #[derive(Clone, Copy, Debug)]
 enum Broken {
     LeftOpen,
-    UsedTwice,
+    ConsumedTwice,
     ReadMoved,
 }
 
@@ -154,14 +154,14 @@ impl Draw {
 
 /// The names a body holds, each with what it holds, and how many it has
 /// named so far, so that each it makes is new.
-struct Held<'a> {
+struct BodyBuilder<'a> {
     draw: &'a mut Draw,
-    named: &'a mut usize,
+    name_count: &'a mut usize,
 }
 
-impl Held<'_> {
-    fn fresh(&mut self, kind: &Kind) -> String {
-        *self.named += 1;
+impl BodyBuilder<'_> {
+    fn create_name(&mut self, kind: &Kind) -> String {
+        *self.name_count += 1;
         let prefix = match kind {
             Kind::File => "f",
             Kind::Tuple(..) => "t",
@@ -170,39 +170,43 @@ impl Held<'_> {
             Kind::Bundle => "u",
             Kind::Wrapper => "w",
         };
-        format!("{prefix}{}", self.named)
+        format!("{prefix}{}", self.name_count)
     }
 
     /// One step on what `open` holds, which it updates.
-    fn step(&mut self, open: &mut Vec<(String, Kind)>) -> Step {
+    fn draw_step(&mut self, open: &mut Vec<(String, Kind)>) -> Step {
         loop {
             // Types reaching each other are drawn twice as often: how one
             // holds a file through the other is the subtlest thing asked.
             let choice = self.draw.below(20);
             let drawn = match choice {
-                0..=5 => self.on_files(choice, open),
-                6..=11 => self.in_containers(choice, open),
-                _ => self.in_bundles(choice % 4, open),
+                0..=5 => self.draw_file_step(choice, open),
+                6..=11 => self.draw_container_step(choice, open),
+                _ => self.draw_bundle_step(choice % 4, open),
             };
             if let Some(step) = drawn {
-                held_after(&step, open);
+                apply_step(&step, open);
                 return step;
             }
         }
     }
 
-    /// One of the names `open` holds that `wanted` says of what they hold.
-    fn one_of(&mut self, open: &[(String, Kind)], wanted: fn(&Kind) -> bool) -> Option<String> {
+    /// One of the names `open` holds that `predicate` says of what they hold.
+    fn pick_name(
+        &mut self,
+        open: &[(String, Kind)],
+        predicate: fn(&Kind) -> bool,
+    ) -> Option<String> {
         let names: Vec<&String> = open
             .iter()
-            .filter(|(_, kind)| wanted(kind))
+            .filter(|(_, kind)| predicate(kind))
             .map(|(name, _)| name)
             .collect();
         (!names.is_empty()).then(|| names[self.draw.below(names.len())].clone())
     }
 
-    fn on_files(&mut self, choice: usize, open: &[(String, Kind)]) -> Option<Step> {
-        let file = self.one_of(open, |kind| *kind == Kind::File)?;
+    fn draw_file_step(&mut self, choice: usize, open: &[(String, Kind)]) -> Option<Step> {
+        let file = self.pick_name(open, |kind| *kind == Kind::File)?;
         Some(match choice {
             0 => Step::Read(file),
             1 => Step::Peek(file),
@@ -224,8 +228,8 @@ impl Held<'_> {
         })
     }
 
-    fn in_containers(&mut self, choice: usize, open: &[(String, Kind)]) -> Option<Step> {
-        let file = |held: &mut Self| held.one_of(open, |kind| *kind == Kind::File);
+    fn draw_container_step(&mut self, choice: usize, open: &[(String, Kind)]) -> Option<Step> {
+        let file = |builder: &mut Self| builder.pick_name(open, |kind| *kind == Kind::File);
         Some(match choice {
             6 if open.len() >= 2 => {
                 let first = self.draw.below(open.len());
@@ -234,48 +238,48 @@ impl Held<'_> {
                     Box::new(open[first].1.clone()),
                     Box::new(open[second].1.clone()),
                 );
-                let name = self.fresh(&kind);
+                let name = self.create_name(&kind);
                 Step::Tuple(name, open[first].0.clone(), open[second].0.clone())
             }
             7 => {
-                let tuple = self.one_of(open, |kind| matches!(kind, Kind::Tuple(..)))?;
+                let tuple = self.pick_name(open, |kind| matches!(kind, Kind::Tuple(..)))?;
                 let Some((_, Kind::Tuple(first, second))) =
                     open.iter().find(|(name, _)| *name == tuple)
                 else {
                     unreachable!("a tuple is held as one")
                 };
                 let (first, second) = (*first.clone(), *second.clone());
-                Step::Split(tuple, self.fresh(&first), self.fresh(&second))
+                Step::Split(tuple, self.create_name(&first), self.create_name(&second))
             }
             8 => {
                 let file = file(self)?;
                 let onto = self
-                    .one_of(open, |kind| *kind == Kind::Chain)
+                    .pick_name(open, |kind| *kind == Kind::Chain)
                     .filter(|_| self.draw.below(2) == 0);
-                Step::Link(self.fresh(&Kind::Chain), file, onto)
+                Step::Link(self.create_name(&Kind::Chain), file, onto)
             }
-            9 => Step::CloseChain(self.one_of(open, |kind| *kind == Kind::Chain)?),
+            9 => Step::CloseChain(self.pick_name(open, |kind| *kind == Kind::Chain)?),
             10 => {
                 let file = file(self)?;
-                Step::Wrap(self.fresh(&Kind::Result), file)
+                Step::Wrap(self.create_name(&Kind::Result), file)
             }
-            11 => Step::Release(self.one_of(open, |kind| *kind == Kind::Result)?),
+            11 => Step::Release(self.pick_name(open, |kind| *kind == Kind::Result)?),
             _ => return None,
         })
     }
 
-    fn in_bundles(&mut self, choice: usize, open: &[(String, Kind)]) -> Option<Step> {
+    fn draw_bundle_step(&mut self, choice: usize, open: &[(String, Kind)]) -> Option<Step> {
         Some(match choice {
             0 => {
-                let file = self.one_of(open, |kind| *kind == Kind::File)?;
-                Step::Bind(self.fresh(&Kind::Bundle), file)
+                let file = self.pick_name(open, |kind| *kind == Kind::File)?;
+                Step::Bind(self.create_name(&Kind::Bundle), file)
             }
             1 => {
-                let bundle = self.one_of(open, |kind| *kind == Kind::Bundle)?;
-                Step::Wrap2(self.fresh(&Kind::Wrapper), bundle)
+                let bundle = self.pick_name(open, |kind| *kind == Kind::Bundle)?;
+                Step::Wrap2(self.create_name(&Kind::Wrapper), bundle)
             }
-            2 => Step::CloseBundle(self.one_of(open, |kind| *kind == Kind::Bundle)?),
-            _ => Step::CloseWrapper(self.one_of(open, |kind| *kind == Kind::Wrapper)?),
+            2 => Step::CloseBundle(self.pick_name(open, |kind| *kind == Kind::Bundle)?),
+            _ => Step::CloseWrapper(self.pick_name(open, |kind| *kind == Kind::Wrapper)?),
         })
     }
 
@@ -291,28 +295,28 @@ impl Held<'_> {
                 Kind::Bundle => Step::CloseBundle(name),
                 Kind::Wrapper => Step::CloseWrapper(name),
                 Kind::Tuple(first, second) => {
-                    Step::Split(name, self.fresh(&first), self.fresh(&second))
+                    Step::Split(name, self.create_name(&first), self.create_name(&second))
                 }
             };
-            held_after(&step, open);
+            apply_step(&step, open);
             steps.push(step);
         }
         steps
     }
 
     /// A block using up each of `open` exactly once on every way through.
-    fn whole(&mut self, mut open: Vec<(String, Kind)>, depth: usize) -> Block {
+    fn draw_block(&mut self, mut open: Vec<(String, Kind)>, depth: usize) -> Block {
         let mut steps = Vec::new();
         for _ in 0..self.draw.below(5) {
             if open.is_empty() {
                 break;
             }
-            steps.push(self.step(&mut open));
+            steps.push(self.draw_step(&mut open));
         }
         if !open.is_empty() && depth > 0 && self.draw.below(2) == 0 {
             let condition = self.draw.below(2);
-            let yes = self.whole(open.clone(), depth - 1);
-            let no = self.whole(open, depth - 1);
+            let yes = self.draw_block(open.clone(), depth - 1);
+            let no = self.draw_block(open, depth - 1);
             return Block {
                 steps,
                 branch: Some((condition, Box::new(yes), Box::new(no))),
@@ -327,14 +331,14 @@ impl Held<'_> {
 }
 
 /// What `open` holds once `step` has been taken.
-fn held_after(step: &Step, open: &mut Vec<(String, Kind)>) {
+fn apply_step(step: &Step, open: &mut Vec<(String, Kind)>) {
     let kind_of = |open: &[(String, Kind)], name: &str| {
         open.iter()
-            .find(|(held, _)| held == name)
+            .find(|(open_name, _)| open_name == name)
             .map(|(_, kind)| kind.clone())
             .expect("a name held")
     };
-    let made = match step {
+    let created = match step {
         Step::Tuple(name, first, second) => vec![(
             name.clone(),
             Kind::Tuple(
@@ -354,21 +358,25 @@ fn held_after(step: &Step, open: &mut Vec<(String, Kind)>) {
         Step::Wrap2(name, _) => vec![(name.clone(), Kind::Wrapper)],
         _ => Vec::new(),
     };
-    let taken = step.takes();
+    let taken = step.consumed_names();
     open.retain(|(name, _)| !taken.contains(name));
-    open.extend(made);
+    open.extend(created);
 }
 
 /// What uses up a name holding `kind` again, where a step after it would.
-fn again(name: &str, kind: &Kind, named: &mut usize) -> Step {
-    *named += 1;
+fn consume_again(name: &str, kind: &Kind, name_count: &mut usize) -> Step {
+    *name_count += 1;
     match kind {
         Kind::File => Step::Close(name.to_owned()),
         Kind::Chain => Step::CloseChain(name.to_owned()),
         Kind::Result => Step::Release(name.to_owned()),
         Kind::Bundle => Step::CloseBundle(name.to_owned()),
         Kind::Wrapper => Step::CloseWrapper(name.to_owned()),
-        Kind::Tuple(..) => Step::Split(name.to_owned(), format!("x{named}"), format!("y{named}")),
+        Kind::Tuple(..) => Step::Split(
+            name.to_owned(),
+            format!("x{name_count}"),
+            format!("y{name_count}"),
+        ),
     }
 }
 
@@ -379,13 +387,13 @@ fn break_one(
     block: &mut Block,
     mut open: Vec<(String, Kind)>,
     broken: Broken,
-    named: &mut usize,
+    name_count: &mut usize,
 ) -> bool {
     // What is held before each step, so that what a step takes is known.
     let mut before = Vec::with_capacity(block.steps.len());
     for step in &block.steps {
         before.push(open.clone());
-        held_after(step, &mut open);
+        apply_step(step, &mut open);
     }
     if let Some((_, yes, no)) = &mut block.branch
         && draw.below(2) == 0
@@ -395,28 +403,29 @@ fn break_one(
         } else {
             (no, yes)
         };
-        if break_one(draw, first, open.clone(), broken, named)
-            || break_one(draw, second, open, broken, named)
+        if break_one(draw, first, open.clone(), broken, name_count)
+            || break_one(draw, second, open, broken, name_count)
         {
             return true;
         }
     }
-    let fits = |step: &Step, held: &[(String, Kind)]| match broken {
-        Broken::LeftOpen => step.ends() && !step.takes().is_empty(),
-        Broken::UsedTwice => !step.takes().is_empty(),
-        Broken::ReadMoved => step.takes().iter().any(|name| {
-            held.iter()
-                .any(|(held, kind)| held == name && *kind == Kind::File)
+    let is_breakable = |step: &Step, open_before: &[(String, Kind)]| match broken {
+        Broken::LeftOpen => step.is_consuming() && !step.consumed_names().is_empty(),
+        Broken::ConsumedTwice => !step.consumed_names().is_empty(),
+        Broken::ReadMoved => step.consumed_names().iter().any(|name| {
+            open_before
+                .iter()
+                .any(|(open_name, kind)| open_name == name && *kind == Kind::File)
         }),
     };
     let candidates: Vec<usize> = (0..block.steps.len())
-        .filter(|&at| fits(&block.steps[at], &before[at]))
+        .filter(|&at| is_breakable(&block.steps[at], &before[at]))
         .collect();
     if candidates.is_empty() {
         return false;
     }
     let at = candidates[draw.below(candidates.len())];
-    break_at(draw, block, at, &before[at], broken, named);
+    break_at(draw, block, at, &before[at], broken, name_count);
     true
 }
 
@@ -425,27 +434,30 @@ fn break_at(
     draw: &mut Draw,
     block: &mut Block,
     at: usize,
-    held: &[(String, Kind)],
+    open_before: &[(String, Kind)],
     broken: Broken,
-    named: &mut usize,
+    name_count: &mut usize,
 ) {
-    let taken = block.steps[at].takes();
+    let taken = block.steps[at].consumed_names();
     let is_file = |name: &String| {
-        held.iter()
-            .any(|(held, kind)| held == name && *kind == Kind::File)
+        open_before
+            .iter()
+            .any(|(open_name, kind)| open_name == name && *kind == Kind::File)
     };
     match broken {
         Broken::LeftOpen => {
             block.steps.remove(at);
         }
-        Broken::UsedTwice => {
+        Broken::ConsumedTwice => {
             let name = &taken[draw.below(taken.len())];
-            let kind = held
+            let kind = open_before
                 .iter()
-                .find(|(held, _)| held == name)
+                .find(|(open_name, _)| open_name == name)
                 .map(|(_, kind)| kind.clone())
                 .expect("what a step takes is held");
-            block.steps.insert(at + 1, again(name, &kind, named));
+            block
+                .steps
+                .insert(at + 1, consume_again(name, &kind, name_count));
         }
         Broken::ReadMoved => {
             let file = taken
@@ -457,7 +469,7 @@ fn break_at(
     }
 }
 
-fn spelled_step(step: &Step, at: usize) -> String {
+fn spell_step(step: &Step, at: usize) -> String {
     match step {
         Step::Read(file) => format!("seen{at} = {file}.read!(1)"),
         Step::Peek(file) => format!("seen{at} = peek!({file})"),
@@ -485,18 +497,18 @@ fn spelled_step(step: &Step, at: usize) -> String {
 
 /// `block` as the lines of a body indented by `indent`, its last line its
 /// answer; `next` numbers what each line binds.
-fn spelled_block(block: &Block, indent: usize, next: &mut usize) -> String {
+fn spell_block(block: &Block, indent: usize, next: &mut usize) -> String {
     let pad = " ".repeat(indent);
     let mut written = String::new();
     for step in &block.steps {
         *next += 1;
-        writeln!(written, "{pad}{}", spelled_step(step, *next)).expect("writing to a string");
+        writeln!(written, "{pad}{}", spell_step(step, *next)).expect("writing to a string");
     }
     match &block.branch {
         None => writeln!(written, "{pad}0").expect("writing to a string"),
         Some((condition, yes, no)) => {
-            let yes = spelled_block(yes, indent + 2, next);
-            let no = spelled_block(no, indent + 2, next);
+            let yes = spell_block(yes, indent + 2, next);
+            let no = spell_block(no, indent + 2, next);
             writeln!(
                 written,
                 "{pad}if c{condition} then (\n{yes}{pad}) else (\n{no}{pad})"
@@ -571,14 +583,14 @@ release!(Err(_)) -> 0
 ";
 
 /// Several as one: one alone, or a tuple of them.
-fn tupled(parts: &[String]) -> String {
+fn join_as_tuple(parts: &[String]) -> String {
     match parts {
         [one] => one.clone(),
         many => format!("({})", many.join(", ")),
     }
 }
 
-fn program(files: usize, conditions: [bool; 2], body: &Block) -> String {
+fn write_program(files: usize, conditions: [bool; 2], body: &Block) -> String {
     let names =
         |prefix: &str| -> Vec<String> { (0..files).map(|at| format!("{prefix}{at}")).collect() };
     let mut written = format!(
@@ -586,16 +598,16 @@ fn program(files: usize, conditions: [bool; 2], body: &Block) -> String {
         vec!["File"; files].join(", ")
     );
     let mut next = 0;
-    let body = spelled_block(body, 2, &mut next);
+    let body = spell_block(body, 2, &mut next);
     let parameters = names("f0_").join(", ");
     write!(written, "run!({parameters}, c0, c1) -> (\n{body})\n\n").expect("writing");
-    written.push_str(&start(files, conditions));
+    written.push_str(&write_start(files, conditions));
     written
 }
 
 /// `start!`, handing what `main!` opened to `run!` where all of it opened,
 /// and `main!`.
-fn start(files: usize, conditions: [bool; 2]) -> String {
+fn write_start(files: usize, conditions: [bool; 2]) -> String {
     let names =
         |prefix: &str| -> Vec<String> { (0..files).map(|at| format!("{prefix}{at}")).collect() };
     let mut written = String::new();
@@ -604,7 +616,7 @@ fn start(files: usize, conditions: [bool; 2]) -> String {
     let results = if files == 1 {
         results[0].clone()
     } else {
-        format!("({})", tupled(&results))
+        format!("({})", join_as_tuple(&results))
     };
     writeln!(written, "start! : {results} -> U8").expect("writing");
     let [first, second] = conditions.map(|value| if value { "True" } else { "False" });
@@ -615,21 +627,21 @@ fn start(files: usize, conditions: [bool; 2]) -> String {
     write!(
         written,
         "start!({}) -> (\n  n = run!({}, {first}, {second})\n  U8.of_nat(n)\n)\n",
-        tupled(&oks),
+        join_as_tuple(&oks),
         names("f").join(", ")
     )
     .expect("writing");
-    writeln!(written, "start!({}) -> (", tupled(&names("r"))).expect("writing");
+    writeln!(written, "start!({}) -> (", join_as_tuple(&names("r"))).expect("writing");
     for at in 0..files {
         writeln!(written, "  released{at} = release!(r{at})").expect("writing");
     }
     written.push_str("  1\n)\n\n");
-    written.push_str(&opening(files));
+    written.push_str(&write_main(files));
     written
 }
 
 /// `main!`, opening `files` files and handing them to `start!`.
-fn opening(files: usize) -> String {
+fn write_main(files: usize) -> String {
     let mut written = "main! : Host -> []\nmain!(host) -> (\n".to_owned();
     for at in 0..files {
         writeln!(
@@ -639,7 +651,7 @@ fn opening(files: usize) -> String {
         .expect("writing");
     }
     let opened: Vec<String> = (0..files).map(|at| format!("o{at}")).collect();
-    let opened = tupled(&opened);
+    let opened = join_as_tuple(&opened);
     write!(
         written,
         "  status = start!({opened})\n  host.exit!(status)\n)\n"
@@ -651,7 +663,7 @@ fn opening(files: usize) -> String {
 /// What is wrong of one program: refused where it is whole, accepted where
 /// it is broken, or, accepted and run, a file left open or asked of after
 /// it was closed.
-fn judged(at: usize, source: &str, broken: Option<Broken>) -> Option<String> {
+fn judge(at: usize, source: &str, broken: Option<Broken>) -> Option<String> {
     let package = Package::new(&format!("resources-{at}"), source);
     let lowered = std::panic::catch_unwind(|| {
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(&X86_64Linux))
@@ -667,11 +679,11 @@ fn judged(at: usize, source: &str, broken: Option<Broken>) -> Option<String> {
             Some(format!("{source}accepted, where it is broken: {broken:?}"))
         }
         (Ok(Ok(mut program)), None) => {
-            let (status, handled) = run_handling(&mut program);
-            (status != 0 || handled.left_open != 0 || handled.misused != 0).then(|| {
+            let (status, usage) = run_tracking_files(&mut program);
+            (status != 0 || usage.left_open != 0 || usage.misused != 0).then(|| {
                 format!(
                     "{source}ran to {status}, leaving {} open and misusing {}",
-                    handled.left_open, handled.misused
+                    usage.left_open, usage.misused
                 )
             })
         }
@@ -688,13 +700,13 @@ fn every_way_through_uses_up_each_file_once() {
     let mut wrong = Vec::new();
     let (mut whole_seen, mut broken_seen) = (0, 0);
     for at in 0..cases {
-        let (broken, source) = drawn_program(&mut draw);
+        let (broken, source) = draw_program(&mut draw);
         if broken.is_some() {
             broken_seen += 1;
         } else {
             whole_seen += 1;
         }
-        wrong.extend(judged(at, &source, broken));
+        wrong.extend(judge(at, &source, broken));
     }
     assert!(whole_seen > 0 && broken_seen > 0, "both kinds are drawn");
     assert!(
@@ -706,24 +718,24 @@ fn every_way_through_uses_up_each_file_once() {
 }
 
 /// A program drawn whole, and broken where `broken` says how.
-fn drawn_program(draw: &mut Draw) -> (Option<Broken>, String) {
+fn draw_program(draw: &mut Draw) -> (Option<Broken>, String) {
     let files = 1 + draw.below(3);
     let open: Vec<(String, Kind)> = (0..files)
         .map(|file| (format!("f0_{file}"), Kind::File))
         .collect();
-    let mut named = 0;
-    let mut body = Held {
+    let mut name_count = 0;
+    let mut body = BodyBuilder {
         draw,
-        named: &mut named,
+        name_count: &mut name_count,
     }
-    .whole(open.clone(), 2);
+    .draw_block(open.clone(), 2);
     let broken = match draw.below(4) {
         0 => Some(Broken::LeftOpen),
-        1 => Some(Broken::UsedTwice),
+        1 => Some(Broken::ConsumedTwice),
         2 => Some(Broken::ReadMoved),
         _ => None,
     }
-    .filter(|&broken| break_one(draw, &mut body, open, broken, &mut named));
+    .filter(|&broken| break_one(draw, &mut body, open, broken, &mut name_count));
     let conditions = [draw.below(2) == 0, draw.below(2) == 0];
-    (broken, program(files, conditions, &body))
+    (broken, write_program(files, conditions, &body))
 }

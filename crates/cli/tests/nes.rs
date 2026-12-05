@@ -23,7 +23,7 @@ fn example(name: &str) -> PathBuf {
 }
 
 /// The cartridge `faun build` makes of `source`, written beside `package`.
-fn cartridge(package: &Package, source: &Path) -> PathBuf {
+fn build_cartridge(package: &Package, source: &Path) -> PathBuf {
     let output = package.entry().with_file_name("cartridge");
     let built = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["build", "--target", "mos6502-nes", "-o"])
@@ -44,7 +44,7 @@ fn cartridge(package: &Package, source: &Path) -> PathBuf {
 ///
 /// Mesen opens a window to be set up in the first time it runs, wherever
 /// it finds no settings, so it is given a home of its own that has some.
-fn played(package: &Package, cartridge: &Path, name: &str) -> (Option<i32>, String) {
+fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> (Option<i32>, String) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/nes")
         .join(name);
@@ -81,7 +81,7 @@ fn played(package: &Package, cartridge: &Path, name: &str) -> (Option<i32>, Stri
 #[test]
 fn a_cartridge_is_a_header_and_what_the_console_reads() {
     let package = Package::new("nes-cartridge", "main!(host) -> host.exit!(0)");
-    let image = std::fs::read(cartridge(&package, &example("ball.fn"))).unwrap();
+    let image = std::fs::read(build_cartridge(&package, &example("ball.fn"))).unwrap();
     assert_eq!(image.len(), 16 + 0x8000);
     assert_eq!(&image[..8], b"NES\x1A\x02\x00\x00\x00");
     let vector = |at: usize| u16::from_le_bytes([image[16 + at - 0x8000], image[17 + at - 0x8000]]);
@@ -126,15 +126,15 @@ fn brick_breaker_holds_its_rules_and_fits_a_cartridge() {
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 16);
     let package = Package::new("nes-bricks", "main!(host) -> host.exit!(0)");
-    cartridge(&package, &example("bricks/main.fn"));
+    build_cartridge(&package, &example("bricks/main.fn"));
 }
 
 #[test]
 #[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
 fn the_ball_follows_the_controller() {
     let package = Package::new("nes-ball", "main!(host) -> host.exit!(0)");
-    let cartridge = cartridge(&package, &example("ball.fn"));
-    let (status, said) = played(&package, &cartridge, "ball.lua");
+    let cartridge = build_cartridge(&package, &example("ball.fn"));
+    let (status, said) = play_cartridge(&package, &cartridge, "ball.lua");
     assert_eq!(status, Some(0), "{said}");
 }
 
@@ -155,8 +155,8 @@ fn a_program_ends_with_the_status_it_worked_out() {
           host.exit!(U8.wrap(squares.reverse().sum()))
         )",
     );
-    let cartridge = cartridge(&package, &package.entry());
-    let (status, said) = played(&package, &cartridge, "status.lua");
+    let cartridge = build_cartridge(&package, &package.entry());
+    let (status, said) = play_cartridge(&package, &cartridge, "status.lua");
     // The squares below ten sum to 285, which is 29 in a byte.
     assert_eq!(status, Some(29), "{said}");
 }
@@ -165,8 +165,8 @@ fn a_program_ends_with_the_status_it_worked_out() {
 #[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
 fn brick_breaker_breaks_bricks_at_full_speed() {
     let package = Package::new("nes-bricks-played", "main!(host) -> host.exit!(0)");
-    let cartridge = cartridge(&package, &example("bricks/main.fn"));
-    let (status, said) = played(&package, &cartridge, "bricks.lua");
+    let cartridge = build_cartridge(&package, &example("bricks/main.fn"));
+    let (status, said) = play_cartridge(&package, &cartridge, "bricks.lua");
     assert_eq!(status, Some(0), "{said}");
 }
 
@@ -192,24 +192,28 @@ const KERNELS: [(&str, u8, u64); 8] = [
 fn the_kernels_take_the_cycles_recorded() {
     let package = Package::new("nes-kernels", "main!(host) -> host.exit!(0)");
     let run = |name: &str| -> (u8, u64) {
-        let cartridge = cartridge(&package, &example(&format!("kernels/{name}.fn")));
-        let (status, said) = played(&package, &cartridge, "cycles.lua");
+        let cartridge = build_cartridge(&package, &example(&format!("kernels/{name}.fn")));
+        let (status, said) = play_cartridge(&package, &cartridge, "cycles.lua");
         assert_eq!(status, Some(0), "{name}: {said}");
-        let mut told = said
+        let mut fields = said
             .lines()
             .find_map(|line| line.strip_prefix("cycles "))
             .unwrap_or_else(|| panic!("{name} said {said}"))
             .split(" answer ");
-        let mut number = || told.next().and_then(|text| text.trim().parse::<u64>().ok());
-        let (cycles, answer) = (number().unwrap(), number().unwrap());
-        (u8::try_from(answer).unwrap(), cycles)
+        let mut number = || {
+            fields
+                .next()
+                .and_then(|text| text.trim().parse::<u64>().ok())
+        };
+        let (cycles, result) = (number().unwrap(), number().unwrap());
+        (u8::try_from(result).unwrap(), cycles)
     };
     let (_, start) = run("base");
     let measured: Vec<(&str, u8, u64)> = KERNELS
         .iter()
         .map(|&(name, ..)| {
-            let (answer, cycles) = run(name);
-            (name, answer, cycles - start)
+            let (result, cycles) = run(name);
+            (name, result, cycles - start)
         })
         .collect();
     assert_eq!(measured, KERNELS, "(kernel, answer, cycles)");

@@ -9,10 +9,10 @@ mod support;
 
 use std::process::Command;
 
-use support::{Built, file_name as name, library, pipe};
+use support::{BuiltExamples, file_name as name, library, pipe};
 
 /// What `gzip` writes, given `args`, with `input` on its standard input.
-fn run(gzip: &Built, args: &[&str], input: &[u8]) -> Vec<u8> {
+fn run(gzip: &BuiltExamples, args: &[&str], input: &[u8]) -> Vec<u8> {
     let output = pipe(gzip.command("gzip").args(args), input);
     assert!(
         output.status.success(),
@@ -36,7 +36,7 @@ bits = {'gzip': 31, 'zlib': 15, 'raw': -15}[sys.argv[1]]
 c = zlib.compressobj(int(sys.argv[2]), zlib.DEFLATED, bits)
 print(len(c.compress(sys.stdin.buffer.read()) + c.flush()))";
 
-fn python(script: &str, args: &[&str], input: &[u8]) -> Vec<u8> {
+fn run_python(script: &str, args: &[&str], input: &[u8]) -> Vec<u8> {
     let output = pipe(
         Command::new("python3")
             .arg("-I")
@@ -52,7 +52,7 @@ fn python(script: &str, args: &[&str], input: &[u8]) -> Vec<u8> {
 /// The inflate fixtures' inputs, and inputs made to reach the window's
 /// edges: a run longer than any match, every byte value, and random blocks
 /// repeated exactly a window apart and just past one.
-fn inputs() -> Vec<(String, Vec<u8>)> {
+fn collect_inputs() -> Vec<(String, Vec<u8>)> {
     let dir = library("flate").join("fixtures/input");
     let mut found: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -85,8 +85,8 @@ fn inputs() -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn every_level_reads_back_through_every_reader() {
-    let gzip = Built::new("flate", &["gzip"]);
-    for (name, input) in inputs() {
+    let gzip = BuiltExamples::new("flate", &["gzip"]);
+    for (name, input) in collect_inputs() {
         for level in 0..=9 {
             let flag = format!("-{level}");
             for format in ["gzip", "zlib", "raw"] {
@@ -100,7 +100,7 @@ fn every_level_reads_back_through_every_reader() {
                 let what = format!("{name} at {flag} as {format}");
                 assert!(run(&gzip, &back, &stream) == input, "{what}: our inflate");
                 assert!(
-                    python(PYTHON_READ, &[format], &stream) == input,
+                    run_python(PYTHON_READ, &[format], &stream) == input,
                     "{what}: Python's zlib"
                 );
                 if format == "gzip" {
@@ -117,16 +117,19 @@ fn every_level_reads_back_through_every_reader() {
 /// search and the codes are zlib's, so falling further behind is a fault.
 #[test]
 fn sizes_stay_near_zlib() {
-    let gzip = Built::new("flate", &["gzip"]);
-    for (name, input) in inputs() {
+    let gzip = BuiltExamples::new("flate", &["gzip"]);
+    for (name, input) in collect_inputs() {
         for level in [1, 6, 9] {
             let ours = run(&gzip, &[&format!("-{level}"), "--raw"], &input).len();
-            let theirs: usize =
-                String::from_utf8(python(PYTHON_SIZE, &["raw", &level.to_string()], &input))
-                    .unwrap()
-                    .trim()
-                    .parse()
-                    .unwrap();
+            let theirs: usize = String::from_utf8(run_python(
+                PYTHON_SIZE,
+                &["raw", &level.to_string()],
+                &input,
+            ))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
             assert!(
                 ours <= theirs + theirs / 50 + 16,
                 "{name} at -{level}: {ours} bytes against zlib's {theirs}"

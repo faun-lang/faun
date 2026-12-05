@@ -11,11 +11,11 @@ use support::Package;
 /// `package` optimized for x86-64, whose facts name the float operations
 /// Barb recognized, as they would whether or not the target had
 /// instructions for them.
-fn optimized(package: &Package) -> barb::Optimized {
-    optimized_for(package, &X86_64Linux)
+fn optimize_package(package: &Package) -> barb::Optimized {
+    optimize_for(package, &X86_64Linux)
 }
 
-fn optimized_for(package: &Package, target: &dyn Target) -> barb::Optimized {
+fn optimize_for(package: &Package, target: &dyn Target) -> barb::Optimized {
     let program =
         faun_frontend::lower_to_barb(&package.entry(), &faun_driver::platform(target)).unwrap();
     faun_driver::optimize(program, target)
@@ -37,7 +37,7 @@ fn rotations_are_recognized_by_equations_with_a_checked_input_range() {
         "
             ),
         );
-        let optimized = optimized(&package);
+        let optimized = optimize_package(&package);
         let (program, facts) = (optimized.program(), optimized.facts());
         assert_eq!(
             program
@@ -51,7 +51,7 @@ fn rotations_are_recognized_by_equations_with_a_checked_input_range() {
 /// What each definition `program` keeps is recognized as counting, by name,
 /// built for `target` and optimized.
 fn bit_counts(package: &Package, target: &dyn Target) -> BTreeMap<String, barb::BitCount> {
-    let optimized = optimized_for(package, target);
+    let optimized = optimize_for(package, target);
     let (program, facts) = (optimized.program(), optimized.facts());
     program
         .function_ids()
@@ -62,7 +62,7 @@ fn bit_counts(package: &Package, target: &dyn Target) -> BTreeMap<String, barb::
         .collect()
 }
 
-const fn counting(count: barb::Count, bits: u16) -> barb::BitCount {
+const fn bit_count(count: barb::Count, bits: u16) -> barb::BitCount {
     barb::BitCount { count, bits }
 }
 
@@ -99,7 +99,7 @@ fn the_words_counts_of_their_bits_are_recognized_at_their_widths() {
             ("trailing_zeros", TrailingZeros),
             ("leading_zeros", LeadingZeros),
         ] {
-            expected.insert(format!("U{bits}.{method}"), counting(count, bits));
+            expected.insert(format!("U{bits}.{method}"), bit_count(count, bits));
         }
     }
     // The complements' counts are each a count of the complement, and so a
@@ -161,9 +161,9 @@ fn bit_counts_written_in_a_program_are_recognized_by_shape() {
     ",
     );
     let found = bit_counts(&package, &faun_wasm32_wasi::Wasm32Wasi);
-    assert_eq!(found.get("weight"), Some(&counting(Ones, 32)));
-    assert_eq!(found.get("lowest"), Some(&counting(TrailingZeros, 32)));
-    assert_eq!(found.get("clear_above"), Some(&counting(LeadingZeros, 16)));
+    assert_eq!(found.get("weight"), Some(&bit_count(Ones, 32)));
+    assert_eq!(found.get("lowest"), Some(&bit_count(TrailingZeros, 32)));
+    assert_eq!(found.get("clear_above"), Some(&bit_count(LeadingZeros, 16)));
 }
 
 /// A definition one step from a count is not one, and runs its body: a
@@ -272,7 +272,7 @@ fn floating_sign_recognition_preserves_the_signed_zero_exception() {
         "
             ),
         );
-        let optimized = optimized(&package);
+        let optimized = optimize_package(&package);
         let (program, facts) = (optimized.program(), optimized.facts());
         let recognized = (0..program.exprs_count())
             .any(|at| facts.float_comparison(barb::ExprId::at(at)).is_some());
@@ -310,7 +310,7 @@ fn float_doubling_is_rewritten_before_machine_lowering() {
         )
     ",
     );
-    let optimized = optimized(&package);
+    let optimized = optimize_package(&package);
     let (program, facts) = (optimized.program(), optimized.facts());
     let function = program
         .functions()
@@ -318,7 +318,7 @@ fn float_doubling_is_rewritten_before_machine_lowering() {
         .find(|f| program.name(f.name) == "twice")
         .unwrap();
     let mut adds = 0;
-    for expr in expressions(program, function.body().unwrap()) {
+    for expr in collect_expressions(program, function.body().unwrap()) {
         if let barb::Expr::Call(id, _) = expr
             && let Some(float) = facts.float(id)
         {
@@ -329,7 +329,7 @@ fn float_doubling_is_rewritten_before_machine_lowering() {
     assert!(adds >= 2);
 }
 
-fn expressions(program: &barb::Program, body: barb::Body) -> Vec<barb::Expr> {
+fn collect_expressions(program: &barb::Program, body: barb::Body) -> Vec<barb::Expr> {
     let mut result = Vec::new();
     for id in program
         .bindings(body.bindings)
@@ -341,7 +341,7 @@ fn expressions(program: &barb::Program, body: barb::Body) -> Vec<barb::Expr> {
         result.push(expr);
         if let barb::Expr::Match(_, arms) = expr {
             for arm in program.arms(arms) {
-                result.extend(expressions(program, arm.body));
+                result.extend(collect_expressions(program, arm.body));
             }
         }
     }
@@ -455,8 +455,8 @@ const STALE: &str = "Barb's table of the standard's float code (crates/barb/src/
      the_reference_float_table) and read the diff";
 
 /// A program asking `float`'s `method` and no other float operation.
-fn asking(float: &str, method: &str) -> Package {
-    let asked = if method == "sqrt" {
+fn program_calling(float: &str, method: &str) -> Package {
+    let expression = if method == "sqrt" {
         "x.sqrt()".to_owned()
     } else {
         let symbol = match method {
@@ -473,7 +473,7 @@ fn asking(float: &str, method: &str) -> Package {
             r"
         main!(host) -> (
           x = {float}.of_nat(host.args.len())
-          host.print!(({asked}).to_str())
+          host.print!(({expression}).to_str())
           host.exit!(0)
         )
     "
@@ -491,7 +491,7 @@ fn every_float_operation_is_recognized_by_its_code() {
     for (float, format) in FLOATS {
         for (method, operation) in OPERATIONS {
             let name = format!("{float}.{method}");
-            let optimized = optimized(&asking(float, method));
+            let optimized = optimize_package(&program_calling(float, method));
             let (program, facts) = (optimized.program(), optimized.facts());
             // A recognized definition is never inlined, so one swept from a
             // program asking it was not recognized either.

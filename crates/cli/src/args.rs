@@ -80,13 +80,13 @@ pub(crate) enum Stage {
 /// and exiting where they ask for no command.
 pub(crate) fn parse() -> (Command, Color) {
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match answer(&given) {
-        Answer::Command(command) => command,
-        Answer::Out(text) => {
+    match parse_arguments(&given) {
+        ParseOutcome::Command(command) => command,
+        ParseOutcome::Out(text) => {
             println!("{text}");
             std::process::exit(0)
         }
-        Answer::Misused(text) => {
+        ParseOutcome::Misused(text) => {
             eprintln!("{text}");
             std::process::exit(MISUSED)
         }
@@ -99,7 +99,7 @@ pub(crate) fn parse() -> (Command, Color) {
 const MISUSED: i32 = 2;
 
 /// What arguments ask for.
-enum Answer {
+enum ParseOutcome {
     Command((Command, Color)),
     /// Help or the version, asked for: written to standard output.
     Out(String),
@@ -108,28 +108,28 @@ enum Answer {
 }
 
 /// What `given`, the arguments after the program's name, ask for.
-fn answer(given: &[OsString]) -> Answer {
+fn parse_arguments(given: &[OsString]) -> ParseOutcome {
     let parser = parser();
     if given.is_empty() {
-        return Answer::Misused(help(&parser, &["--help"]));
+        return ParseOutcome::Misused(help(&parser, &["--help"]));
     }
     match parser.run_inner(Args::from(given).set_name("faun")) {
-        Ok(command) => Answer::Command(command),
+        Ok(command) => ParseOutcome::Command(command),
         Err(ParseFailure::Stdout(doc, full)) => {
             let text = doc.monochrome(full);
             let text = text.trim_end();
             if text == concat!("Version: ", env!("CARGO_PKG_VERSION")) {
-                return Answer::Out(concat!("faun ", env!("CARGO_PKG_VERSION")).to_owned());
+                return ParseOutcome::Out(concat!("faun ", env!("CARGO_PKG_VERSION")).to_owned());
             }
-            Answer::Out(text.to_owned())
+            ParseOutcome::Out(text.to_owned())
         }
-        Err(ParseFailure::Completion(text)) => Answer::Out(text),
+        Err(ParseFailure::Completion(text)) => ParseOutcome::Out(text),
         Err(ParseFailure::Stderr(doc)) => {
             let message = doc.monochrome(true);
             let message = message.trim_end();
             let first = given[0].to_string_lossy();
-            Answer::Misused(
-                missing(&parser, &first, message)
+            ParseOutcome::Misused(
+                describe_missing_argument(&parser, &first, message)
                     .unwrap_or_else(|| format!("Error: {message}{}", file_hint(&given[0]))),
             )
         }
@@ -202,7 +202,7 @@ fn help(parser: &OptionParser<(Command, Color)>, args: &[&str]) -> String {
 
 /// Where `message` says `command`, the first argument, was given without an argument it needs,
 /// that said in words, with the command's usage.
-fn missing(
+fn describe_missing_argument(
     parser: &OptionParser<(Command, Color)>,
     command: &str,
     message: &str,
@@ -210,7 +210,7 @@ fn missing(
     let metavar = message
         .strip_prefix("expected `")?
         .strip_suffix("`, pass `--help` for usage information")?;
-    let needed = needed(command, metavar)?;
+    let needed = describe_positional(command, metavar)?;
     let usage = help(parser, &[command, "--help"])
         .lines()
         .find(|line| line.starts_with("Usage:"))?
@@ -221,7 +221,7 @@ fn missing(
 }
 
 /// What each command's positional argument is, in words.
-fn needed(command: &str, metavar: &str) -> Option<&'static str> {
+fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
         ("check" | "build" | "run" | "test" | "emit", "PATH") => Some("a source file"),
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
@@ -245,7 +245,7 @@ fn file_hint(first: &OsStr) -> String {
 fn check() -> impl Parser<(Command, Color)> {
     let target = target();
     let source = positional::<PathBuf>("PATH").help("The source file to check");
-    colored(construct!(Command::Check { target, source }))
+    with_color(construct!(Command::Check { target, source }))
         .to_options()
         .descr("Check a program for errors without building it")
         .command("check")
@@ -275,7 +275,7 @@ fn build() -> impl Parser<(Command, Color)> {
             }
         });
     let debug = debug();
-    colored(construct!(Command::Build {
+    with_color(construct!(Command::Build {
         output,
         symbols,
         debug,
@@ -295,7 +295,7 @@ fn run() -> impl Parser<(Command, Color)> {
     let args = positional::<String>("ARGS")
         .help("What the program is run with; after `--`, even what looks like an option")
         .many();
-    colored(construct!(Command::Run {
+    with_color(construct!(Command::Run {
         target,
         debug,
         source,
@@ -310,7 +310,7 @@ fn test() -> impl Parser<(Command, Color)> {
     let target = target();
     let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file whose package to test");
-    colored(construct!(Command::Test {
+    with_color(construct!(Command::Test {
         target,
         debug,
         source
@@ -332,7 +332,7 @@ fn emit() -> impl Parser<(Command, Color)> {
             _ => Err("expected barb, machine, claims or target"),
         });
     let source = positional::<PathBuf>("PATH").help("The source file to compile");
-    colored(construct!(Command::Emit {
+    with_color(construct!(Command::Emit {
         target,
         stage,
         source,
@@ -351,7 +351,7 @@ fn bundle() -> impl Parser<(Command, Color)> {
         .fallback(PathBuf::from("."))
         .debug_fallback();
     let source = positional::<PathBuf>("PATH").help("The root module of the package to bundle");
-    colored(construct!(Command::Bundle {
+    with_color(construct!(Command::Bundle {
         target,
         output,
         source,
@@ -363,7 +363,7 @@ fn bundle() -> impl Parser<(Command, Color)> {
 
 fn fetch() -> impl Parser<(Command, Color)> {
     let source = positional::<PathBuf>("PATH").help("The root module of the package");
-    colored(construct!(Command::Fetch { source }))
+    with_color(construct!(Command::Fetch { source }))
         .to_options()
         .descr("Download a package's URL dependencies for offline builds")
         .command("fetch")
@@ -371,7 +371,7 @@ fn fetch() -> impl Parser<(Command, Color)> {
 
 fn uses() -> impl Parser<(Command, Color)> {
     let source = positional::<PathBuf>("PATH").help("The root module of the package");
-    colored(construct!(Command::Uses { source }))
+    with_color(construct!(Command::Uses { source }))
         .to_options()
         .descr("Print the tree of packages a package uses")
         .command("uses")
@@ -386,7 +386,7 @@ fn debug() -> impl Parser<bool> {
 }
 
 /// A subcommand's own arguments, with `--color`.
-fn colored(command: impl Parser<Command>) -> impl Parser<(Command, Color)> {
+fn with_color(command: impl Parser<Command>) -> impl Parser<(Command, Color)> {
     let color = long("color")
         .help("When to colour diagnostics: auto, always or never")
         .argument::<String>("WHEN")

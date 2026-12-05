@@ -9,11 +9,11 @@ mod support;
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use support::{Built, exit_code, file_name as name, library, pipe};
+use support::{BuiltExamples, exit_code, file_name as name, library, pipe};
 
 /// The status `gzip -d` exits with on `input`, read as `format`, and what
 /// it wrote to standard output.
-fn decompress(gzip: &Built, format: Option<&str>, input: &[u8]) -> (i32, Vec<u8>) {
+fn decompress(gzip: &BuiltExamples, format: Option<&str>, input: &[u8]) -> (i32, Vec<u8>) {
     let output = pipe(
         gzip.command("gzip")
             .arg("-d")
@@ -26,7 +26,7 @@ fn decompress(gzip: &Built, format: Option<&str>, input: &[u8]) -> (i32, Vec<u8>
 
 /// The fixtures, each with the format flag it is read with and the input
 /// it was made from.
-fn fixtures() -> Vec<(PathBuf, Option<&'static str>, Vec<u8>)> {
+fn collect_fixtures() -> Vec<(PathBuf, Option<&'static str>, Vec<u8>)> {
     let dir = library("flate").join("fixtures");
     let mut found: Vec<_> = std::fs::read_dir(dir.join("deflate"))
         .unwrap()
@@ -51,8 +51,8 @@ fn fixtures() -> Vec<(PathBuf, Option<&'static str>, Vec<u8>)> {
 
 #[test]
 fn every_fixture_inflates_to_its_input() {
-    let gzip = Built::new("flate", &["gzip"]);
-    let all = fixtures();
+    let gzip = BuiltExamples::new("flate", &["gzip"]);
+    let all = collect_fixtures();
     assert!(all.len() >= 70, "{} fixtures", all.len());
     for (path, format, expected) in all {
         let (status, written) = decompress(&gzip, format, &std::fs::read(&path).unwrap());
@@ -65,8 +65,8 @@ fn every_fixture_inflates_to_its_input() {
 /// bytes, is refused with status one.
 #[test]
 fn a_stream_cut_short_is_refused() {
-    let gzip = Built::new("flate", &["gzip"]);
-    for (path, format, _) in fixtures() {
+    let gzip = BuiltExamples::new("flate", &["gzip"]);
+    for (path, format, _) in collect_fixtures() {
         let stream = std::fs::read(&path).unwrap();
         let len = stream.len();
         let step = (len / 12).max(1);
@@ -84,7 +84,7 @@ fn a_stream_cut_short_is_refused() {
 /// stream, end with an answer or a refusal, never a crash.
 #[test]
 fn a_corrupted_stream_is_refused_or_read_never_a_crash() {
-    let gzip = Built::new("flate", &["gzip"]);
+    let gzip = BuiltExamples::new("flate", &["gzip"]);
     let mut seed: u64 = 1952;
     let mut next = move || {
         seed ^= seed << 13;
@@ -92,7 +92,7 @@ fn a_corrupted_stream_is_refused_or_read_never_a_crash() {
         seed ^= seed << 17;
         seed
     };
-    for (path, format, expected) in fixtures() {
+    for (path, format, expected) in collect_fixtures() {
         let stream = std::fs::read(&path).unwrap();
         if stream.len() < 24 {
             continue;

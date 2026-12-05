@@ -7,27 +7,27 @@
 mod support;
 
 use std::process::Command;
-use support::{MACHINES, Package, faun, run_counted};
+use support::{MACHINES, Package, faun, run_counting_fuel};
 
 /// The fuel a program spends on `steps` bytes of input, and what it prints.
-fn spent(package: &Package, steps: usize) -> (String, u64) {
+fn measure_fuel(package: &Package, steps: usize) -> (String, u64) {
     let input: Vec<u8> = (0..steps)
         .map(|at| u8::try_from(at * 7 % 13).unwrap())
         .collect();
-    let (status, written, fuel) = run_counted(&package.entry(), &input);
+    let (status, written, fuel) = run_counting_fuel(&package.entry(), &input);
     assert_eq!(status, 0);
     (written.trim().to_owned(), fuel)
 }
 
 /// What 100 bytes of input more cost, a byte.
-fn per_byte(package: &Package) -> (String, u64) {
-    let (_, first) = spent(package, 200);
-    let (printed, second) = spent(package, 300);
+fn measure_byte_cost(package: &Package) -> (String, u64) {
+    let (_, first) = measure_fuel(package, 200);
+    let (printed, second) = measure_fuel(package, 300);
     (printed, (second - first) / 100)
 }
 
 /// A program printing `walk(input.stdin)`, which `source` defines.
-fn walking(name: &str, source: &str) -> Package {
+fn build_walking_program(name: &str, source: &str) -> Package {
     Package::new(
         name,
         &format!(
@@ -45,13 +45,14 @@ fn walking(name: &str, source: &str) -> Package {
 
 /// That the natural spelling prints what the workaround over `U64` prints,
 /// and costs no more than `slack` percent more a byte.
-fn as_cheap(name: &str, slack: u64, natural: &str, workaround: &str) {
-    let (natural_printed, natural_byte) = per_byte(&walking(name, natural));
-    let (hand_printed, hand_byte) = per_byte(&walking(&format!("{name}-u64"), workaround));
-    assert_eq!(natural_printed, hand_printed);
+fn assert_as_cheap(name: &str, slack: u64, natural: &str, workaround: &str) {
+    let (natural_printed, natural_byte) = measure_byte_cost(&build_walking_program(name, natural));
+    let (workaround_printed, workaround_byte) =
+        measure_byte_cost(&build_walking_program(&format!("{name}-u64"), workaround));
+    assert_eq!(natural_printed, workaround_printed);
     assert!(
-        natural_byte * 100 <= hand_byte * (100 + slack),
-        "a byte cost {natural_byte} fuel written naturally and {hand_byte} over U64"
+        natural_byte * 100 <= workaround_byte * (100 + slack),
+        "a byte cost {natural_byte} fuel written naturally and {workaround_byte} over U64"
     );
 }
 
@@ -59,7 +60,7 @@ fn as_cheap(name: &str, slack: u64, natural: &str, workaround: &str) {
 fn a_position_below_a_length_is_a_word() {
     // `at + 2 < input.len()` bounds `at` itself, and the walk hands `at + 1`
     // on only there, so every position is below the length.
-    as_cheap(
+    assert_as_cheap(
         "guarded-position",
         3,
         r"
@@ -91,7 +92,7 @@ fn a_count_up_to_the_number_that_stops_it_is_a_word() {
     // reaches. Being 48 or less and found not to be 48, it is 47 or less,
     // so one more is 48 or less again: stepping by one from nought, it
     // never passes. Only a bound that stops at 48 on its way up shows it.
-    as_cheap(
+    assert_as_cheap(
         "counted-up-to",
         3,
         r"
@@ -131,7 +132,7 @@ fn a_symbol_found_in_a_table_is_a_word() {
     // the get found an element: had it found none, the default would be
     // more than `value`. So the symbol handed on is below the table's
     // length.
-    as_cheap(
+    assert_as_cheap(
         "table-symbol",
         3,
         r"
@@ -176,7 +177,7 @@ fn two_lookups_compared_build_nothing_to_compare() {
     // `input.get(a) == input.get(b)` answers two `Result`s and compares
     // them; worked out where each is taken apart, nothing is built, and it
     // costs what comparing the two bytes found costs.
-    as_cheap(
+    assert_as_cheap(
         "lookups-compared",
         3,
         r"
@@ -217,7 +218,7 @@ fn a_record_answered_whole_past_a_guard_keeps_what_the_guard_said() {
     // `flush(writer) -> writer` is reached only where `count >= 8` failed,
     // so the writer it answers has a count below 8, as one rebuilt from
     // its fields does, and what is shifted by it is a word.
-    as_cheap(
+    assert_as_cheap(
         "record-past-a-guard",
         3,
         r"
@@ -265,7 +266,7 @@ fn a_record_answered_whole_past_a_guard_keeps_what_the_guard_said() {
 fn a_count_below_a_constant_joined_by_and_is_a_word() {
     // `count < 16 & ...` is a `Bool` worked out by a match: its `True` says
     // the first comparison held, so the count handed on is below 17.
-    as_cheap(
+    assert_as_cheap(
         "guarded-count",
         3,
         r"
@@ -306,7 +307,7 @@ fn a_words_difference_from_nought_is_worked_out_in_the_word() {
     // `0 - w` on a `U64` is `(0 + 2^64) - w` modulo 2^64, whose sum is a
     // number known before the program runs: it is the word's own negation,
     // as `!w + 1` is, never a natural as wide as 2^64.
-    as_cheap(
+    assert_as_cheap(
         "word-negated",
         3,
         r"
@@ -335,7 +336,7 @@ fn a_words_difference_from_nought_is_worked_out_in_the_word() {
 }
 
 /// That `package` prints `expected` built for every target.
-fn prints_everywhere(package: &Package, expected: &str) {
+fn assert_prints_everywhere(package: &Package, expected: &str) {
     for target in MACHINES {
         let (status, written, said) =
             faun(&["run", "--target", target], &package.entry(), &[], b"");
@@ -349,7 +350,7 @@ fn prints_everywhere(package: &Package, expected: &str) {
 
 /// The sum `walk` prints from `start` stepping by `step` while below
 /// `limit`, and its last position, worked out as the program should.
-fn stepped(start: u128, step: u128, limit: u128) -> String {
+fn compute_stepped_sum(start: u128, step: u128, limit: u128) -> String {
     let (mut at, mut sum, mut last) = (start, 0u128, start);
     while at + step <= limit {
         sum += at;
@@ -383,9 +384,9 @@ fn a_natural_guarded_by_no_length_crosses_every_word_exactly() {
     );
     let expected: Vec<String> = [16u32, 32, 64]
         .iter()
-        .map(|&bits| stepped((1u128 << bits) - 7 + 1, 3, (1u128 << bits) + 8))
+        .map(|&bits| compute_stepped_sum((1u128 << bits) - 7 + 1, 3, (1u128 << bits) + 8))
         .collect();
-    prints_everywhere(&package, &expected.join(" | "));
+    assert_prints_everywhere(&package, &expected.join(" | "));
 }
 
 #[test]
@@ -409,7 +410,7 @@ fn a_natural_a_branch_bounds_is_narrowed_where_it_is_operated_on() {
         )
         "#,
     );
-    prints_everywhere(&package, "16");
+    assert_prints_everywhere(&package, "16");
     for target in MACHINES {
         let result = Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["emit", "--target", target, "machine"])
@@ -456,7 +457,7 @@ fn a_quotient_or_remainder_by_a_power_of_two_is_a_shift_or_a_mask() {
             format!("{quotient} {remainder}")
         })
         .collect();
-    prints_everywhere(&package, &expected.join(" | "));
+    assert_prints_everywhere(&package, &expected.join(" | "));
 }
 
 #[test]
@@ -480,7 +481,7 @@ fn a_power_of_two_divided_by_is_never_built() {
         )
         "#,
     );
-    prints_everywhere(&package, "35");
+    assert_prints_everywhere(&package, "35");
     for target in MACHINES {
         let result = Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["emit", "--target", target, "machine"])
@@ -511,8 +512,8 @@ fn a_natural_moves_by_whole_digits_and_the_bits_between() {
         )
         "#,
     );
-    let expected = moved_lines();
-    prints_everywhere(&package, &expected.join(" | "));
+    let expected = compute_moved_lines();
+    assert_prints_everywhere(&package, &expected.join(" | "));
 }
 
 /// The distances `a_natural_moves_by_whole_digits_and_the_bits_between`
@@ -539,7 +540,7 @@ const DISTANCES: [u32; 16] = [
 /// What `a_natural_moves_by_whole_digits_and_the_bits_between` prints: each
 /// number moved down each distance, and that each moved up and back is
 /// itself, a line a number.
-fn moved_lines() -> Vec<String> {
+fn compute_moved_lines() -> Vec<String> {
     use num_bigint::BigUint;
     let xs = [
         BigUint::from(5u8),

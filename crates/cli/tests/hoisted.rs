@@ -7,7 +7,7 @@ mod support;
 use support::{MACHINES, Package, faun};
 
 /// That `package` prints `expected` built for every target.
-fn prints_everywhere(package: &Package, expected: &str) {
+fn assert_prints_everywhere(package: &Package, expected: &str) {
     for target in MACHINES {
         let (status, written, said) =
             faun(&["run", "--target", target], &package.entry(), &[], b"");
@@ -50,7 +50,7 @@ fn a_list_of_strings_read_every_round_is_the_same_every_round() {
         out.push(' ');
     }
     let expected = format!("{} {} {}", out.len(), 10 * 5, &out[..24]);
-    prints_everywhere(&package, &expected);
+    assert_prints_everywhere(&package, &expected);
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn a_constant_list_of_small_naturals_is_laid_out_in_the_image() {
         )
         "#,
     );
-    prints_everywhere(&package, "1 6 80");
+    assert_prints_everywhere(&package, "1 6 80");
     for target in MACHINES {
         let result = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(["emit", "--target", target, "machine"])
@@ -95,8 +95,8 @@ fn a_constant_table_of_records_is_laid_out_in_the_image() {
     // the tier above works out as one value, and every part of it known.
     // It is laid out in the image whole, read where it lies, and a record
     // grown from it grows a copy, on every target.
-    let package = Package::new("laid-out-records", &records_source());
-    prints_everywhere(&package, "row150 t3,u0 3 7 300");
+    let package = Package::new("laid-out-records", &write_records_source());
+    assert_prints_everywhere(&package, "row150 t3,u0 3 7 300");
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["emit", "machine"])
         .arg(package.entry())
@@ -109,7 +109,7 @@ fn a_constant_table_of_records_is_laid_out_in_the_image() {
 
 /// Three hundred records, each with a name, two tags, and a size, small or
 /// too wide for any word, and a program reading one.
-fn records_source() -> String {
+fn write_records_source() -> String {
     let rows: Vec<String> = (0..300)
         .map(|at| {
             let size = if at % 3 == 0 {

@@ -98,7 +98,7 @@ fn streams_answer_what_they_moved_or_what_they_met() {
     // Linux's EPIPE and ENOSPC, as the host module reads them.
     for (errno, status) in [(32, 101), (28, 102), (5, 103)] {
         assert_eq!(
-            support::run_failing(&package.entry(), b"x", Some(errno)).0,
+            support::run_with_failing_writes(&package.entry(), b"x", Some(errno)).0,
             status
         );
     }
@@ -148,7 +148,7 @@ fn a_helper_takes_a_host_stream_or_a_fake_with_its_method() {
 /// app reads the fields it declares, and the rest are handed all the same.
 #[test]
 fn runners_print_what_a_program_answers() {
-    let answering = support::Package::new(
+    let constant_app = support::Package::new(
         "run",
         "import std.host {Host}
 
@@ -159,7 +159,7 @@ fn runners_print_what_a_program_answers() {
          main!(host) -> host.run!(answer)",
     );
     assert_eq!(
-        support::run_file(&answering.entry(), b""),
+        support::run_file(&constant_app.entry(), b""),
         (0, "42\n".to_owned())
     );
 
@@ -391,7 +391,8 @@ fn shift_operators_are_the_shift_methods_everywhere() {
         ("U32", 32, "0 0 2 1 0 0\n"),
         ("U64", 64, "0 0 2 1 0 0\n"),
     ] {
-        let package = support::Package::new(&format!("shift-{name}"), &shifts(name, width));
+        let package =
+            support::Package::new(&format!("shift-{name}"), &write_shift_program(name, width));
         for target in support::MACHINES {
             let (status, written, said) = run_on(target, &package.entry(), b"");
             assert_eq!(
@@ -406,7 +407,7 @@ fn shift_operators_are_the_shift_methods_everywhere() {
 /// A program that counts the counts from 0 to 70 at which `<<` and `>>`
 /// differ from `shift_left` and `shift_right` on `name`, and says what one
 /// shifted to its top bit and past it is.
-fn shifts(name: &str, width: u32) -> String {
+fn write_shift_program(name: &str, width: u32) -> String {
     let of = |nat: &str| match name {
         "Nat" => nat.to_owned(),
         _ => format!("{name}.of_nat({nat} % {})", 1_u128 << width),
@@ -546,8 +547,8 @@ fn a_program_a_signal_stops_is_said_to_be() {
         .unwrap();
     let deadline = Instant::now() + Duration::from_mins(1);
     // Until the program runs, or `faun` ends without running it.
-    let started = within(deadline, || {
-        running_program(faun.id()).map_or_else(
+    let started = poll_until(deadline, || {
+        find_running_program(faun.id()).map_or_else(
             || faun.try_wait().unwrap().map(Err),
             |program| Some(Ok(program)),
         )
@@ -561,7 +562,7 @@ fn a_program_a_signal_stops_is_said_to_be() {
         .args(["-c", "kill -KILL \"$0\"", &program.to_string()])
         .status();
     assert!(killed.unwrap().success());
-    let Some(status) = within(deadline, || faun.try_wait().unwrap()) else {
+    let Some(status) = poll_until(deadline, || faun.try_wait().unwrap()) else {
         faun.kill().ok();
         panic!("`faun run` went on after its program was killed");
     };
@@ -576,10 +577,10 @@ fn a_program_a_signal_stops_is_said_to_be() {
 /// What `poll` first answers, asked every ten milliseconds until
 /// `deadline`, past which it is `None`.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn within<T>(deadline: std::time::Instant, mut poll: impl FnMut() -> Option<T>) -> Option<T> {
+fn poll_until<T>(deadline: std::time::Instant, mut poll: impl FnMut() -> Option<T>) -> Option<T> {
     while std::time::Instant::now() < deadline {
-        if let Some(answer) = poll() {
-            return Some(answer);
+        if let Some(value) = poll() {
+            return Some(value);
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -590,7 +591,7 @@ fn within<T>(deadline: std::time::Instant, mut poll: impl FnMut() -> Option<T>) 
 /// program rather than `faun` about to become it: a child whose first
 /// argument is the image `faun` wrote.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn running_program(faun: u32) -> Option<u32> {
+fn find_running_program(faun: u32) -> Option<u32> {
     let image = format!("faun-run-{faun}/program");
     for entry in std::fs::read_dir("/proc").ok()? {
         let Ok(entry) = entry else {
@@ -1037,7 +1038,7 @@ fn files_answer_what_opening_one_met() {
          close_any!(Err(_)) -> 0",
     );
     let files = [("here.txt".to_owned(), b"there".to_vec())].into();
-    let (status, _, left) = support::run_among(&package.entry(), files);
+    let (status, _, left) = support::run_with_files(&package.entry(), files);
     assert_eq!(status, 0);
     assert_eq!(left["here.txt"], b"there!");
 }

@@ -89,8 +89,8 @@ impl Fetcher {
                     .get("location")
                     .and_then(|value| value.to_str().ok())
                     .ok_or_else(|| failed(&"a redirect with no location"))?;
-                let next = joined(&at, location);
-                if !allowed(&next) {
+                let next = resolve_redirect(&at, location);
+                if !is_allowed_redirect(&next) {
                     return Err(failed(&format!(
                         "it redirects to `{next}`, which is not `https`"
                     )));
@@ -122,18 +122,18 @@ impl Fetcher {
     fn unpack(&mut self, bundle: &[u8], into: &Path, url: &str) -> Result<(), Diagnostic> {
         let staging_root = self.root.join("staging");
         clear_stale(&staging_root);
-        let nanos = SystemTime::now()
+        let nanoseconds = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
-        let staging = staging_root.join(format!("{}-{nanos}", std::process::id()));
-        let refused = |message: String| Diagnostic::new(format!("the bundle `{url}` {message}"));
+        let staging = staging_root.join(format!("{}-{nanoseconds}", std::process::id()));
+        let reject = |message: String| Diagnostic::new(format!("the bundle `{url}` {message}"));
         fs::create_dir_all(&staging)
-            .map_err(|error| refused(format!("cannot be unpacked: {error}")))?;
+            .map_err(|error| reject(format!("cannot be unpacked: {error}")))?;
         let total = match extract(bundle, &staging) {
             Ok(total) => total,
             Err(message) => {
                 let _ = fs::remove_dir_all(&staging);
-                return Err(refused(message));
+                return Err(reject(message));
             }
         };
         self.unpacked += total;
@@ -143,16 +143,16 @@ impl Fetcher {
                 "the packages fetched unpack to more than 100 megabytes together",
             ));
         }
-        read_only(&staging);
+        set_read_only(&staging);
         if let Some(parent) = into.parent() {
             fs::create_dir_all(parent)
-                .map_err(|error| refused(format!("cannot be unpacked: {error}")))?;
+                .map_err(|error| reject(format!("cannot be unpacked: {error}")))?;
         }
         if fs::rename(&staging, into).is_err() {
             // Another process put the same package in place first.
             let _ = fs::remove_dir_all(&staging);
             if !into.join("main.fn").is_file() {
-                return Err(refused("cannot be moved into the cache".to_owned()));
+                return Err(reject("cannot be moved into the cache".to_owned()));
             }
         }
         Ok(())
@@ -232,7 +232,7 @@ impl Fetch for Fetcher {
 
 /// Whether a redirect may lead to `url`: by the rule a dependency's URL
 /// keeps, `https`, or plain `http` only to this computer.
-fn allowed(url: &str) -> bool {
+fn is_allowed_redirect(url: &str) -> bool {
     url.strip_prefix("http://").map_or_else(
         || url.starts_with("https://"),
         |rest| {
@@ -243,7 +243,7 @@ fn allowed(url: &str) -> bool {
 }
 
 /// Where `location`, a redirect from `from`, leads.
-fn joined(from: &str, location: &str) -> String {
+fn resolve_redirect(from: &str, location: &str) -> String {
     if location.contains("://") {
         return location.to_owned();
     }
@@ -263,14 +263,14 @@ fn joined(from: &str, location: &str) -> String {
 }
 
 /// Make the files under `directory` read-only, as a cached package is.
-fn read_only(directory: &Path) {
+fn set_read_only(directory: &Path) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            read_only(&path);
+            set_read_only(&path);
         } else if let Ok(metadata) = fs::metadata(&path) {
             let mut permissions = metadata.permissions();
             permissions.set_readonly(true);
@@ -285,13 +285,13 @@ fn clear_stale(staging: &Path) {
         return;
     };
     for entry in entries.flatten() {
-        let old = entry
+        let is_stale = entry
             .metadata()
             .and_then(|metadata| metadata.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age > STALE);
-        if old {
+        if is_stale {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
@@ -305,13 +305,13 @@ mod tests {
     fn a_redirect_is_read_from_where_it_was_given() {
         let from = "https://example.com/a/b/x.tar.zst";
         assert_eq!(
-            joined(from, "https://cdn.example.com/y"),
+            resolve_redirect(from, "https://cdn.example.com/y"),
             "https://cdn.example.com/y"
         );
-        assert_eq!(joined(from, "/y"), "https://example.com/y");
-        assert_eq!(joined(from, "y"), "https://example.com/a/b/y");
-        assert!(allowed("http://localhost:8000/y"));
-        assert!(!allowed("http://example.com/y"));
-        assert!(allowed("https://example.com/y"));
+        assert_eq!(resolve_redirect(from, "/y"), "https://example.com/y");
+        assert_eq!(resolve_redirect(from, "y"), "https://example.com/a/b/y");
+        assert!(is_allowed_redirect("http://localhost:8000/y"));
+        assert!(!is_allowed_redirect("http://example.com/y"));
+        assert!(is_allowed_redirect("https://example.com/y"));
     }
 }
