@@ -476,9 +476,16 @@ struct RuntimeAssembler {
     bytes: Vec<u8>,
     places: HashMap<&'static str, u16>,
     /// Where a step to a place is still to be written, and to which.
-    steps: Vec<(usize, &'static str)>,
+    steps: Vec<Hole>,
     /// Where an address of a place is still to be written, and of which.
-    addresses: Vec<(usize, &'static str)>,
+    addresses: Vec<Hole>,
+}
+
+/// Where something naming a place is still to be written, and which place.
+#[derive(Clone, Copy, Debug)]
+struct Hole {
+    at: usize,
+    name: &'static str,
 }
 
 impl RuntimeAssembler {
@@ -520,23 +527,29 @@ impl RuntimeAssembler {
 
     /// One naming a place here by its address.
     fn abs_label(&mut self, instruction: u8, name: &'static str) {
-        self.addresses.push((self.bytes.len() + 1, name));
+        self.addresses.push(Hole {
+            at: self.bytes.len() + 1,
+            name,
+        });
         self.bytes.extend_from_slice(&[instruction, 0, 0]);
     }
 
     /// One stepping to a place here, or running on.
     fn branch(&mut self, instruction: u8, name: &'static str) {
-        self.steps.push((self.bytes.len() + 1, name));
+        self.steps.push(Hole {
+            at: self.bytes.len() + 1,
+            name,
+        });
         self.bytes.extend_from_slice(&[instruction, 0]);
     }
 
     /// The bytes, every place now known.
     fn finish(mut self) -> Vec<u8> {
-        for &(at, name) in &self.addresses {
+        for &Hole { at, name } in &self.addresses {
             let to = self.places[name];
             self.bytes[at..at + 2].copy_from_slice(&to.to_le_bytes());
         }
-        for &(at, name) in &self.steps {
+        for &Hole { at, name } in &self.steps {
             let to = i32::from(self.places[name]);
             let from = i32::from(PRG) + i32::try_from(at + 1).expect("a few routines");
             let step = i8::try_from(to - from).expect("a step that reaches");
