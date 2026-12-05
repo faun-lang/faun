@@ -1,11 +1,11 @@
 //! Lowering an allocation to `AArch64` instructions.
 //!
-//! Each function's frame holds its outgoing call area, the allocator's
-//! slots, and the registers it keeps for its caller, the link register
-//! among them where it calls; it is opened only on the ways through the
-//! function that need it, as on x86-64. The kernel is asked with `svc`,
-//! which answers an error by setting the carry and leaving the error's
-//! number, which is made `-errno` as Linux answers.
+//! A function's frame holds its outgoing call area, the allocator's slots
+//! and its callee-saved registers. The link register is among them when the
+//! function makes calls. As on x86-64, a function opens its frame only on
+//! the paths that need it. The kernel reports a failed `svc` by setting the
+//! carry flag and returning the error number. This module turns that into
+//! `-errno`, as Linux returns it.
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point, Transition, place};
 use crate::machine::{
@@ -36,7 +36,7 @@ const SYS_MMAP: u64 = 197;
 const SYS_OPENAT: u64 = 463;
 const SYS_SELECT: u64 = 93;
 const SYS_KEVENT: u64 = 363;
-/// A `struct kevent` is 32 bytes, two to the fifth.
+/// A `struct kevent` is 32 bytes.
 const KEVENT_SHIFT: u8 = 5;
 const SYS_GETTIMEOFDAY: u64 = 116;
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
@@ -47,28 +47,27 @@ const SIGPIPE: u64 = 13;
 const SIGSEGV: u64 = 11;
 const SIGBUS: u64 = 10;
 const SIG_IGN: u64 = 1;
-/// Darwin names the directory a program runs in by this descriptor.
+/// Darwin uses this descriptor for the current working directory.
 const AT_FDCWD: u64 = (-2i64).cast_unsigned();
-/// The most bytes `getentropy` hands over at once.
+/// `getentropy` returns at most this many bytes in one call.
 const ENTROPY_MAX_BYTES: u64 = 256;
 const STACK_OVERFLOW_MESSAGE: &[u8] = b"stack overflow\n";
 const STACK_OVERFLOW_STATUS: u64 = 3;
 const SIGNAL_STACK_BYTES: u64 = 32 * 1024;
-/// `sa_flags`: run the handler on the stack `sigaltstack` names, let the
-/// signal through while it runs, and hand it where the fault was.
+/// These `sa_flags` run the handler on the `sigaltstack` stack, do not
+/// block the signal while it runs, and pass the handler the fault address.
 const SA_ONSTACK_SIGINFO: u64 = 0x1 | 0x10 | 0x40;
-/// Where `siginfo_t` holds the address that faulted, where `ucontext_t`
-/// points at its machine context, and where that holds the stack pointer.
+/// These are the offsets of the fault address in `siginfo_t`, of the machine
+/// context pointer in `ucontext_t`, and of the stack pointer in that context.
 const SIGINFO_ADDRESS: i64 = 24;
 const UCONTEXT_MCONTEXT: i64 = 48;
 const MCONTEXT_SP: i64 = 16 + 31 * 8;
-/// How far above the stack pointer a fault may lie and still be the stack
-/// running out, as a power of two.
+/// A fault less than two to this power above the stack pointer counts as
+/// the stack running out.
 const STACK_FAULT_REACH_BITS: u8 = 16;
 const SYS_GETPID: u64 = 20;
 const SYS_KILL: u64 = 37;
 
-/// What a function keeps for whatever called it.
 const CALLEE_SAVED: [Reg; 10] = [
     Reg::x(19),
     Reg::x(20),
@@ -92,15 +91,12 @@ pub(super) fn lower(
     Lowering::new(selected, liveness, allocation).run(entry, favour)
 }
 
-/// Which side of an instruction a transition is emitted on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
     Before,
     After,
 }
 
-/// Whether [`Lowering::keep_for_caller`] puts the registers in the frame or
-/// takes them back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keeping {
     Save,
@@ -109,15 +105,14 @@ enum Keeping {
 
 #[derive(Clone, Copy, Default)]
 struct Frame {
-    /// Words of the outgoing call area, at the bottom.
+    /// This counts words and lies at the bottom of the frame.
     outgoing: u32,
-    /// Bytes the whole frame takes, a multiple of sixteen.
+    /// This is a multiple of sixteen.
     bytes: u32,
-    /// Words of arguments it reads from its caller's frame.
+    /// This counts words of arguments in the caller's frame.
     incoming: u32,
 }
 
-/// Where each value is defined and how often it is read.
 struct Uses {
     definitions: Vec<Option<InstId>>,
     operands: Vec<u32>,
@@ -183,23 +178,20 @@ struct Lowering<'a> {
     block_labels: Vec<Label>,
     function_labels: Vec<Option<Label>>,
     uses: Uses,
-    /// Constants their one reader takes into its instruction, so none is
-    /// written: by value.
+    /// This is indexed by value. A folded constant is never written, because
+    /// its only reader takes it into its own instruction.
     folded: Vec<bool>,
-    /// The comparison a branch reads from the flags, where the comparison
-    /// was the last thing its block did.
+    /// This is set only when the comparison was the last instruction of its
+    /// block.
     pending_comparison: Option<(VReg, Cond)>,
-    /// The last instruction written, where it took one bit of a register
-    /// out: how much code there was after it, the value it made, the
-    /// register and the bit.
+    /// This is set only when the last instruction written extracted one bit
+    /// of a register.
     extracted_bit: Option<ExtractedBit>,
     saved: Vec<Vec<Reg>>,
     frames: Vec<Frame>,
     opened: Vec<bool>,
-    /// Whether each block ends calling what answers for it.
     tail_calls: Vec<bool>,
-    /// Whether each function calls anything, so must keep the link
-    /// register.
+    /// A function that calls anything must keep the link register.
     calls: Vec<bool>,
 }
 
@@ -256,7 +248,6 @@ impl<'a> Lowering<'a> {
             Favour::Size => vec![true; self.selected.blocks.len()],
         };
         if let Some(slot) = self.selected.arguments {
-            // What the program is handed, for whatever asks.
             self.asm.data_address(ADDRESS_SCRATCH, slot);
             self.asm.store(MemWidth::B64, Reg::x(0), ADDRESS_SCRATCH, 0);
             self.asm.store(MemWidth::B64, Reg::x(1), ADDRESS_SCRATCH, 8);
@@ -294,7 +285,6 @@ impl<'a> Lowering<'a> {
         self.asm.finish()
     }
 
-    /// Whether some function can call itself, directly or through others.
     fn can_recurse(&self) -> bool {
         let count = self.function_labels.len();
         let mut calls = vec![0usize; count];
@@ -329,8 +319,8 @@ impl<'a> Lowering<'a> {
             .any(|inst| opcodes.contains(&inst.opcode))
     }
 
-    /// Before anything else runs in a program that writes, ignore
-    /// `SIGPIPE`, so a write to a pipe nobody reads answers `EPIPE`.
+    /// Ignoring `SIGPIPE` makes a write to a reader-less pipe return `EPIPE`.
+    ///
     /// Darwin's `sigaction` reads a handler, a trampoline, a mask and flags.
     fn ignore_broken_pipes(&mut self) {
         if !self.has_any_opcode(&[Opcode::Write, Opcode::WriteFd]) {
@@ -348,13 +338,8 @@ impl<'a> Lowering<'a> {
         self.asm.add_imm(Reg::SP, Reg::SP, 32, true);
     }
 
-    /// Before anything else runs in a program whose calls can go round,
-    /// have a fault at the end of the stack say `stack overflow` on
-    /// standard error and end the program with status 3. The fault is
-    /// handled on a stack of its own, at the top of the program's, which
-    /// calls going deep reach last; Darwin reports it as `SIGSEGV` or
-    /// `SIGBUS`. The kernel enters the handler through the trampoline
-    /// `sigaction` names, which here is the handler itself, never returning.
+    /// The handler runs on its own stack at the top of the program's stack,
+    /// because deep calls reach that part last.
     #[expect(
         clippy::too_many_lines,
         reason = "the handler's stack, its action, then the handler"
@@ -365,8 +350,7 @@ impl<'a> Lowering<'a> {
         }
         let handler = self.asm.label();
         let start = self.asm.label();
-        // The handler's stack, then the `stack_t` naming it: where it
-        // starts, its size, and flags.
+        // A `stack_t` holds the stack's start, its size and flags.
         let stack = i64::try_from(SIGNAL_STACK_BYTES).expect("small");
         self.asm.add_imm(Reg::SP, Reg::SP, -stack, true);
         self.asm.add_imm(Reg::x(0), Reg::SP, 32, true);
@@ -377,8 +361,9 @@ impl<'a> Lowering<'a> {
         self.asm.mov(Reg::x(0), Reg::SP);
         self.asm.mov_imm(Reg::x(1), 0);
         self.syscall(SYS_SIGALTSTACK);
-        // `struct __sigaction`: the handler, the trampoline, the mask and
-        // the flags, laid over the `stack_t`, which the kernel has read.
+        // A `struct __sigaction` holds the handler, trampoline, mask and flags.
+        // It reuses the memory of the `stack_t`, which the kernel has read.
+        // The handler is also the trampoline, so it never returns.
         self.asm.push(Inst::Adr {
             dst: Reg::x(0),
             target: handler,
@@ -394,13 +379,11 @@ impl<'a> Lowering<'a> {
             self.syscall(SYS_SIGACTION);
         }
         self.asm.jump(start);
-        // The trampoline is handed the handler, the style, the signal, the
-        // `siginfo` and the context: whatever faulted ends the program,
-        // saying so where it was the stack.
+        // The trampoline receives the handler, the style, the signal, the
+        // `siginfo` and the context.
         self.asm.bind(handler);
-        // The address that faulted, in the `siginfo`, less the stack
-        // pointer it faulted at, in the context's thread state: a fault
-        // within reach above the stack pointer is the stack running out.
+        // A fault within reach above the stack pointer is the stack running
+        // out.
         let other = self.asm.label();
         self.asm
             .load(MemWidth::B64, Reg::x(5), Reg::x(3), SIGINFO_ADDRESS);
@@ -443,9 +426,9 @@ impl<'a> Lowering<'a> {
         self.syscall(SYS_WRITE);
         self.asm.mov_imm(Reg::x(0), STACK_OVERFLOW_STATUS);
         self.syscall(SYS_EXIT);
-        // Anything else faulting ends the program as it would have: the
-        // signal's own action put back, and the signal raised again, which
-        // the action asked for, not deferring it, lets through at once.
+        // Restoring the signal's own action and raising it again ends the
+        // program as the fault would have. The flags ask not to defer the
+        // signal, so it arrives at once.
         self.asm.bind(other);
         self.asm.mov(Reg::x(19), Reg::x(2));
         self.asm.add_imm(Reg::SP, Reg::SP, -32, true);
@@ -464,21 +447,18 @@ impl<'a> Lowering<'a> {
         self.asm.bind(start);
     }
 
-    /// `svc` with the call's number in x16.
+    /// Darwin takes the system call number in x16.
     fn syscall(&mut self, number: u64) {
         self.asm.mov_imm(COPY, number);
         self.asm.svc();
     }
 
-    /// `svc`, then `-errno` where the carry says the call failed.
     fn syscall_with_errno(&mut self, number: u64) {
         self.syscall(number);
         // csneg x0, x0, x0, cc
         self.asm.push(Inst::Raw(0xDA80_3400));
     }
 
-    /// Constants read only by an instruction that takes them in as a
-    /// number of its own.
     #[expect(
         clippy::too_many_lines,
         reason = "one test per instruction taking a number"
@@ -540,7 +520,6 @@ impl<'a> Lowering<'a> {
         folded
     }
 
-    /// The number a value is, where a constant defines it.
     fn constant(&self, value: VReg) -> Option<u64> {
         let definition = self.uses.definitions[value.index()]?;
         let inst = self.selected.instructions[definition];
@@ -550,9 +529,7 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Which blocks end with a call whose answers are the function's, to a
-    /// function reading nothing from its caller's frame: the call is a
-    /// jump, and needs no link register kept.
+    /// A tail call becomes a jump, so it needs no saved link register.
     #[expect(clippy::too_many_lines, reason = "each condition a tail call keeps")]
     fn tail_blocks(&self) -> Vec<bool> {
         let mut incoming = vec![false; self.function_labels.len()];
@@ -574,7 +551,7 @@ impl<'a> Lowering<'a> {
                     return false;
                 };
                 if registers.len() == 1 || results[block.owner.index()] {
-                    // The entry's return leaves the program.
+                    // The entry's return exits the program.
                     return false;
                 }
                 let order = &self.selected.order[block.instructions.range()];
@@ -686,8 +663,6 @@ impl<'a> Lowering<'a> {
         self.selected.blocks[self.block_at(point)].owner
     }
 
-    /// How many bits `value` can take: what its class says, or fewer
-    /// where what made it says so.
     fn significant_bits(&self, value: VReg) -> u16 {
         self.significant_bits_within(value, 8)
     }
@@ -789,7 +764,6 @@ impl<'a> Lowering<'a> {
             .is_some_and(|function| self.frames[function].incoming == 0)
     }
 
-    /// Where slot `slot` of `owner`'s own lies from the stack pointer.
     fn slot_offset(&self, owner: FunctionId, slot: u32) -> i64 {
         i64::from(self.frames[owner.index()].outgoing + slot) * 8
     }
@@ -810,8 +784,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Put what `owner` keeps for its caller in its frame, two at a time
-    /// where they can be, or back.
     fn keep_for_caller(&mut self, owner: FunctionId, keeping: Keeping) {
         let first = self.spill_slots(owner);
         let saved = self.saved.get(owner.index()).cloned().unwrap_or_default();
@@ -844,8 +816,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// For each function but the entry, the registers a call leaves alone
-    /// that it puts anything in, and the link register where it calls.
     fn kept_for_callers(&self, entry: FunctionId) -> Vec<Vec<Reg>> {
         let functions = self.allocation.spill_slots.len();
         let mut used = vec![faun_regalloc::RegSet::EMPTY; functions];
@@ -873,9 +843,8 @@ impl<'a> Lowering<'a> {
             .collect()
     }
 
-    /// Which blocks run with their function's frame open; see the x86-64
-    /// backend, whose rule this is, with a call also needing the frame,
-    /// where the link register is kept.
+    /// This follows the x86-64 backend's rule, except that a call also needs
+    /// the frame, because the frame keeps the link register.
     fn open_blocks(&self, entry: FunctionId) -> Vec<bool> {
         let blocks = &self.liveness.blocks;
         let needs = self.needing_frame(entry);
@@ -1034,7 +1003,6 @@ impl<'a> Lowering<'a> {
             })
             .transpose()?;
         let result = || result_reg.ok_or_else(|| "aarch64 instruction has no result".to_owned());
-        // A number its reader takes in as its own, or as the zero register.
         let right = |at: usize| -> Result<Result<Reg, u64>, String> {
             let value = operands[at];
             if self.folded[value.index()] {
@@ -1119,7 +1087,8 @@ impl<'a> Lowering<'a> {
                         });
                     }
                 }
-                // Nothing borrowed, carry set, means the difference stands.
+                // Carry set means nothing was borrowed, so the difference is
+                // kept.
                 self.asm.push(Inst::Select {
                     dst,
                     left: dst,
@@ -1165,8 +1134,8 @@ impl<'a> Lowering<'a> {
                         wide,
                     });
                 } else {
-                    // A remainder by nought is the dividend, as `udiv`
-                    // answers nought.
+                    // A remainder by zero is the dividend, because `udiv`
+                    // returns zero.
                     self.asm.push(Inst::UDiv {
                         dst: ADDRESS_SCRATCH,
                         left: dividend,
@@ -1237,8 +1206,8 @@ impl<'a> Lowering<'a> {
                                 && number.is_power_of_two()
                                 && number > 1 =>
                         {
-                            // Below a power of two is no bit set from its
-                            // own up: one `tst`.
+                            // A value is below a power of two when no bit
+                            // from that power up is set, so one `tst` decides.
                             let mask = !(number - 1) & crate::machine::mask(wide);
                             self.asm.push(Inst::LogicImm {
                                 op: Alu::Ands,
@@ -1404,8 +1373,8 @@ impl<'a> Lowering<'a> {
                 self.syscall_with_errno(number);
             }
             (Opcode::Random, _) => {
-                // `getentropy` fills at most 256 bytes and answers nought:
-                // as many as asked, up to that, are answered as filled.
+                // `getentropy` fills at most 256 bytes and returns zero, so
+                // the result is the count asked for, capped at 256.
                 self.asm.compare_imm(Reg::x(1), ENTROPY_MAX_BYTES, true);
                 self.asm.mov_imm(Reg::x(2), ENTROPY_MAX_BYTES);
                 self.asm.push(Inst::Select {
@@ -1419,7 +1388,6 @@ impl<'a> Lowering<'a> {
                 self.asm.mov(Reg::x(3), Reg::x(1));
                 self.syscall_with_errno(SYS_GETENTROPY);
                 self.asm.compare_imm(Reg::x(0), 0, true);
-                // Nought, or `-errno`: the count where it is nought.
                 self.asm.push(Inst::Select {
                     dst: Reg::x(0),
                     left: Reg::x(3),
@@ -1430,8 +1398,6 @@ impl<'a> Lowering<'a> {
                 });
             }
             (Opcode::OpenAt, _) => {
-                // The name, its length, how it is opened, and who may read
-                // or write what it makes.
                 self.asm.mov(Reg::x(1), Reg::x(0));
                 self.asm.mov_imm(Reg::x(0), AT_FDCWD);
                 self.syscall_with_errno(SYS_OPENAT);
@@ -1439,9 +1405,9 @@ impl<'a> Lowering<'a> {
             (Opcode::Digits, Immediate::Run(run)) => crate::runs::emit(&mut self.asm, run),
             (Opcode::Syscall, Immediate::Integer(number)) => self.syscall_with_errno(number),
             (Opcode::PollerChange, _) => {
-                // The poller, an operation and a descriptor Linux's call
-                // reads, which the changes say here, and the changes:
-                // kevent(kq, changes, changes / 32, NULL, 0, NULL).
+                // Linux's call reads an operation and a descriptor, which the
+                // changes carry here: kevent(kq, changes, changes / 32, NULL,
+                // 0, NULL).
                 self.asm.mov(Reg::x(1), Reg::x(3));
                 self.asm
                     .shift(ShiftKind::Lsr, Reg::x(2), Reg::x(4), KEVENT_SHIFT, true);
@@ -1498,8 +1464,8 @@ impl<'a> Lowering<'a> {
                 ));
             }
         }
-        // A single bit taken out of a register, which a branch may test
-        // where it is instead: see [`Lowering::emit_terminator`].
+        // A branch may test an extracted bit in its source register
+        // instead: see [`Lowering::emit_terminator`].
         self.extracted_bit = inst.result.zip(result_reg).and_then(|(value, dst)| {
             let (source, bit) = match self.asm.last()? {
                 Inst::LogicImm {
@@ -1529,7 +1495,6 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
-    /// `src` times a number of [`Multiplier`]'s shape, by shifts and sums.
     fn multiply_by(&mut self, dst: Reg, src: Reg, shape: Multiplier, wide: bool) {
         let sum = |asm: &mut Builder, op, left, by| {
             asm.push(Inst::Alu {
@@ -1553,7 +1518,7 @@ impl<'a> Lowering<'a> {
                 }
             }
             Multiplier::PowerLessOne { by, then } => {
-                // x * (2^k - 1) is x less x shifted up, negated.
+                // x * (2^k - 1) is the negation of x minus x shifted up.
                 sum(&mut self.asm, Alu::Sub, src, by);
                 self.asm.alu(Alu::Sub, dst, Reg::ZR, dst, wide);
                 if then > 0 {
@@ -1563,10 +1528,9 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// `kevent` waiting on the poller in x0 for no longer than the
-    /// milliseconds in x1, writing as many events as the buffer at x2 of
-    /// x3 bytes holds: how many bytes they fill, or `-errno`. The timeout
-    /// is a `timespec` on the stack.
+    /// Needs the poller in x0, a timeout in milliseconds in x1, and a buffer
+    /// at x2 of x3 bytes, and returns in x0 the bytes the events fill, or
+    /// `-errno`.
     #[expect(clippy::too_many_lines, reason = "one step per instruction")]
     fn poller_wait(&mut self) {
         let (timeout, seconds, rest) = (Reg::x(1), Reg::x(6), Reg::x(7));
@@ -1606,7 +1570,6 @@ impl<'a> Lowering<'a> {
         self.asm.mov(Reg::x(5), Reg::SP);
         self.syscall_with_errno(SYS_KEVENT);
         self.asm.add_imm(Reg::SP, Reg::SP, 16, true);
-        // A count of events, as the bytes they fill; `-errno` stays.
         let done = self.asm.label();
         self.asm.push(Inst::TestBit {
             reg: Reg::x(0),
@@ -1619,9 +1582,10 @@ impl<'a> Lowering<'a> {
         self.asm.bind(done);
     }
 
-    /// The monotonic clock in x0, in nanoseconds: the system counter over
-    /// its frequency, whole seconds and the rest apart so that nothing
-    /// overflows. Writes x1 to x4.
+    /// Returns the monotonic clock in nanoseconds in x0 and writes x1 to x4.
+    ///
+    /// Whole seconds and the rest are computed apart so that nothing
+    /// overflows.
     #[expect(clippy::too_many_lines, reason = "one step per instruction")]
     fn clock(&mut self) {
         self.asm.push(Inst::Raw(0xD53B_E040)); // mrs x0, cntvct_el0
@@ -1667,8 +1631,8 @@ impl<'a> Lowering<'a> {
         });
     }
 
-    /// The clock x0 names, in x0, in nanoseconds: 0 is the wall clock,
-    /// nanoseconds after the Unix epoch, and any other the monotonic one.
+    /// Returns in x0 the clock x0 names, in nanoseconds: 0 is the wall clock,
+    /// counted from the Unix epoch, and any other value the monotonic one.
     fn clock_named(&mut self) {
         let monotonic = self.asm.label();
         let done = self.asm.label();
@@ -1681,10 +1645,10 @@ impl<'a> Lowering<'a> {
         self.asm.bind(done);
     }
 
-    /// The wall clock in x0, in nanoseconds after the Unix epoch:
-    /// `gettimeofday` writing a `timeval` on the stack, its seconds and
-    /// microseconds, which is all the precision Darwin's realtime clock
-    /// has. Writes x1 to x2.
+    /// Returns nanoseconds after the Unix epoch in x0 and writes x1 to x2.
+    ///
+    /// `gettimeofday` gives microseconds, which is all the precision
+    /// Darwin's realtime clock has.
     fn wall_clock(&mut self) {
         self.asm.add_imm(Reg::SP, Reg::SP, -16, true);
         self.asm.mov(Reg::x(0), Reg::SP);
@@ -1714,9 +1678,10 @@ impl<'a> Lowering<'a> {
         });
     }
 
-    /// Sleep until the monotonic clock reads the deadline in x1: `select`
-    /// waiting on nothing for what is left, a microsecond more so as never
-    /// to wake early, until it is past.
+    /// Sleeps until the monotonic clock reads the deadline in x1.
+    ///
+    /// Each `select` waits a microsecond more than what is left, so that it
+    /// never wakes early.
     #[expect(clippy::too_many_lines, reason = "one step per instruction")]
     fn sleep(&mut self) {
         let deadline = Reg::x(5);
@@ -1765,10 +1730,8 @@ impl<'a> Lowering<'a> {
         self.asm.mov_imm(Reg::x(0), 0);
     }
 
-    /// The address a load or store of `width` reads: a base, an index
-    /// scaled up by `scale`, and an offset. One instruction reaches a base
-    /// and an offset, or a base and an index scaled by the access's size or
-    /// not at all; anything else is worked out in x17 first.
+    /// One instruction reaches a base and an offset, or a base and an index
+    /// scaled by the access's size or not at all.
     fn address(
         &mut self,
         width: Width,
@@ -1801,7 +1764,6 @@ impl<'a> Lowering<'a> {
                 scaled: scale != 0,
             };
         }
-        // x17 = base + index << scale, then the offset from there.
         self.asm.push(Inst::Alu {
             op: Alu::Add,
             dst: ADDRESS_SCRATCH,
@@ -1819,8 +1781,7 @@ impl<'a> Lowering<'a> {
         Address::Offset(ADDRESS_SCRATCH, 0)
     }
 
-    /// `src` rotated left within `bits` by a number of places, or by what
-    /// a register holds, below `bits`.
+    /// A count in a register must be below `bits`.
     #[expect(clippy::too_many_lines, reason = "one sequence per width and count")]
     fn rotate(&mut self, dst: Reg, src: Reg, bits: u16, by: Result<u8, Reg>) {
         let wide = bits > 32;
@@ -1831,8 +1792,8 @@ impl<'a> Lowering<'a> {
                     .shift(ShiftKind::Ror, dst, src, (size - by % size) % size, wide);
             }
             (32 | 64, Err(count)) => {
-                // Left by n is right by the width less n, which `rorv`
-                // takes modulo the width.
+                // Left by n is right by the width minus n, and `rorv`
+                // reduces its count modulo the width.
                 self.asm
                     .alu(Alu::Sub, ADDRESS_SCRATCH, Reg::ZR, count, wide);
                 self.asm.push(Inst::ShiftReg {
@@ -1844,8 +1805,6 @@ impl<'a> Lowering<'a> {
                 });
             }
             (_, Ok(by)) => {
-                // Within a byte or a half: repeated beside itself, the
-                // width taken from where the rotation puts its start.
                 let size = u8::try_from(bits).expect("a width");
                 let by = by % size;
                 self.asm.push(Inst::Alu {
@@ -1867,8 +1826,6 @@ impl<'a> Lowering<'a> {
                 });
             }
             (_, Err(count)) => {
-                // Repeated across a word, rotated right by the width less
-                // the count, then the low bits taken.
                 let size = u8::try_from(bits).expect("a width");
                 self.asm.push(Inst::Alu {
                     op: Alu::Orr,
@@ -1903,7 +1860,7 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// `count` of the bits of `src`, nought above its width, in `dst`.
+    /// The bits of `src` above its width must be zero.
     fn count_bits(&mut self, count: barb::BitCount, dst: Reg, src: Reg) {
         let bits = count.bits;
         let wide = bits > 32;
@@ -1916,7 +1873,8 @@ impl<'a> Lowering<'a> {
                 wide,
             }),
             barb::Count::TrailingZeros => {
-                // A bit just past the width stops a count of nought there.
+                // A bit set just past the width stops the count there when
+                // the value is zero.
                 let from = if bits == size {
                     src
                 } else {
@@ -1976,8 +1934,8 @@ impl<'a> Lowering<'a> {
                     }
                     None => return Err("aarch64 branch has no condition".to_owned()),
                 };
-                // A comparison with nought only a branch reads is `cbz` or
-                // `cbnz` on what was compared.
+                // A comparison with zero that only a branch reads becomes
+                // `cbz` or `cbnz` on the compared register.
                 let pending = match (pending, self.asm.last()) {
                     (
                         Some((value, cond @ (Cond::Eq | Cond::Ne))),
@@ -2006,8 +1964,8 @@ impl<'a> Lowering<'a> {
                         nonzero: true,
                     },
                 };
-                // Whether one bit of a register is nought, where the bit was
-                // just taken out for this alone, is `tbz` or `tbnz` on it.
+                // A test of one bit extracted only for this branch becomes
+                // `tbz` or `tbnz` on the source register.
                 let pending = match (pending, self.extracted_bit) {
                     (
                         BranchTest::Zero { reg, nonzero, .. },
@@ -2156,8 +2114,6 @@ impl<'a> Lowering<'a> {
     }
 }
 
-/// A number a multiplication by is shifts and sums: nought, a power of
-/// two, or a power of two times one more or one less than another.
 #[derive(Clone, Copy)]
 enum Multiplier {
     Zero,
@@ -2187,7 +2143,7 @@ fn multiplier(number: u64) -> Option<Multiplier> {
         let by = u8::try_from((odd - 1).trailing_zeros()).ok()?;
         return Some(Multiplier::PowerPlusOne { by, then });
     }
-    // Three instructions would be one more than writing the number and
+    // Three instructions would cost one more than writing the number and
     // multiplying by it.
     if then == 0 && odd.checked_add(1).is_some_and(u64::is_power_of_two) {
         let by = u8::try_from((odd + 1).trailing_zeros()).ok()?;
@@ -2196,8 +2152,7 @@ fn multiplier(number: u64) -> Option<Multiplier> {
     None
 }
 
-/// How a branch decides: on flags a comparison set, or on whether a
-/// register is nought, where `nonzero` is what takes the true way.
+/// In `Zero`, `nonzero` says whether a nonzero register takes the true path.
 #[derive(Clone, Copy)]
 enum BranchTest {
     Flags(Cond),
@@ -2206,7 +2161,7 @@ enum BranchTest {
         wide: bool,
         nonzero: bool,
     },
-    /// One bit of a register, where `set` is what takes the true way.
+    /// `set` says whether a set bit takes the true path.
     Bit {
         reg: Reg,
         bit: u8,
@@ -2214,7 +2169,6 @@ enum BranchTest {
     },
 }
 
-/// Which way of a branch a jump takes: where its test holds, or where not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
     True,
@@ -2233,7 +2187,7 @@ const fn successors(terminator: Terminator) -> [Option<BlockId>; 2] {
     }
 }
 
-/// A value leaves a register before the instruction may write it; one
+/// A value leaves a register before the instruction may write it, and
 /// comes back from memory only after.
 const fn is_transition_before_instruction(transition: Transition) -> bool {
     matches!(transition.from, Location::Register(_))

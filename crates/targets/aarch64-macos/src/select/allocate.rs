@@ -1,6 +1,5 @@
-//! Register allocation for selected `AArch64` code: the shared allocator of
-//! [`faun_regalloc::registers`], over this target's registers, then
-//! lowering what it says to machine instructions.
+//! Register allocation for selected `AArch64` code, using the shared
+//! allocator of [`faun_regalloc::registers`].
 
 mod lower;
 
@@ -17,10 +16,8 @@ type Allocation = registers::Allocation<Reg>;
 type Location = registers::Location<Reg>;
 type Transition = registers::Transition<Reg>;
 
-/// Every register a value may be held in: the general registers but x16
-/// and x17, which moves and far addresses pass through, x18, which the
-/// platform keeps, the frame pointer and the link register; and every
-/// vector register.
+/// This excludes x16 and x17, which moves and far addresses pass through,
+/// x18, which the platform reserves, and the frame pointer and link register.
 fn allocatable_registers() -> Vec<Reg> {
     (0..16)
         .chain(19..29)
@@ -40,8 +37,6 @@ pub(super) fn allocate(
 }
 
 impl Selected {
-    /// What the allocator is handed: the same pools, with each instruction's
-    /// constraints read off its opcode.
     fn code(&self) -> Code<Reg> {
         let mut specs = Vec::new();
         let instructions = self
@@ -74,8 +69,6 @@ impl Selected {
     }
 }
 
-/// One instruction as the allocator sees it, its constraints appended to
-/// `specs`: its result's first, then each operand's.
 fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst {
     let count = usize::from(inst.result.is_some()) + inst.operands.len();
     let start = specs.len();
@@ -92,8 +85,8 @@ fn allocator_inst(inst: &Inst, specs: &mut Vec<OperandSpec>) -> registers::Inst 
     }
 }
 
-/// The registers a call's result and those after it are in, from just
-/// after the call to where that result is named.
+/// This result and the later ones of its call stay in these registers from
+/// just after the call until this result is named.
 fn call_result_scratch(inst: &Inst) -> codegen::RegSet {
     match (inst.opcode, inst.immediate) {
         (super::Opcode::CallResult, Immediate::Integer(place)) => {

@@ -1,14 +1,13 @@
-//! Selected `AArch64` SSA instructions and control flow.
+//! Selection of `AArch64` SSA instructions and control flow.
 //!
-//! Structured machine-IR regions become ordinary blocks and edges, each
-//! instruction saying which registers its operands must or may be in, for
-//! the shared allocator. Source value identity stays virtual-register
-//! identity until allocation lowers the blocks to [`crate::machine`].
+//! Structured machine-IR regions become ordinary blocks and edges for the
+//! shared allocator. Each instruction states which registers its operands
+//! must or may be in. Source value identity stays virtual-register identity
+//! until allocation lowers the blocks to [`crate::machine`].
 //!
-//! The flattening is the x86-64 backend's: what differs is the machine.
-//! Every instruction here reads its operands where they are and writes its
-//! result anywhere, so nothing is tied; only calls, the kernel's calls and
-//! returns name registers.
+//! The flattening is the same as in the x86-64 backend. Every instruction
+//! here reads its operands in place and writes its result anywhere, so no
+//! operand is tied. Only calls, kernel calls and returns name registers.
 
 mod allocate;
 mod constants;
@@ -28,17 +27,14 @@ use faun_regalloc::FunctionId as Owner;
 use faun_regalloc::registers;
 pub(crate) use faun_regalloc::registers::{BlockId, InstId, Role, Timing, VReg};
 
-/// Where an operand of one of these instructions must be.
 pub(crate) type Constraint = registers::Constraint<Reg>;
 pub(crate) type OperandSpec = registers::OperandSpec<Reg>;
 
-/// The width a comparison or a monus of `left` and `right` works at: the
-/// wider of the two, each held with nought above its width.
+/// Each operand must contain zeros above its width.
 fn compared_bits(widths: &[u16], left: ValueId, right: ValueId) -> u16 {
     widths[left.index()].max(widths[right.index()])
 }
 
-/// Each constant as wide as its value, however wide its class.
 fn narrow_constants(source: &Program, widths: &mut [u16]) {
     for function in source.functions() {
         let Some(body) = function.body() else {
@@ -54,8 +50,6 @@ fn narrow_constants(source: &Program, widths: &mut [u16]) {
     }
 }
 
-/// Which values are passed to a block's parameters, by a loop starting or
-/// by a region it leaves.
 fn passed_to_blocks(source: &Program) -> Vec<bool> {
     let mut passed = vec![false; source.values_count()];
     let mut mark_passed = |values: &[ValueId]| {
@@ -94,7 +88,6 @@ fn passed_to_blocks(source: &Program) -> Vec<bool> {
     passed
 }
 
-/// A value's virtual register is its number.
 fn vreg(value: ValueId) -> VReg {
     VReg::at(value.index())
 }
@@ -102,24 +95,23 @@ fn vreg(value: ValueId) -> VReg {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Opcode {
     Constant,
-    /// Its operand and the number its immediate is.
+    /// The sum of its operand and its immediate.
     AddOffset,
-    /// A constant only float arithmetic reads, in a vector register.
+    /// A constant that only float arithmetic reads, in a vector register.
     FloatConstant,
     DataAddress,
     Add,
     Subtract,
-    /// Saturating subtraction at its operands' width.
+    /// Saturating subtraction at the width of its operands.
     Monus,
     Multiply,
-    /// The high word of a product of two words.
     MultiplyHigh,
     Divide,
     Modulo,
     And,
     Or,
     Xor,
-    /// Moved up or down by a distance below the word.
+    /// This and `ShiftDown` shift by a distance smaller than the word.
     ShiftUp,
     ShiftDown,
     RotateLeft,
@@ -131,16 +123,16 @@ pub(crate) enum Opcode {
     Convert,
     Shift,
     Call,
-    /// Read a stack argument from the caller's outgoing area.
+    /// Reads a stack argument from the caller's outgoing area.
     LoadIncoming,
-    /// Write a stack result to the caller's outgoing area.
+    /// Writes a stack result to the caller's outgoing area.
     StoreIncoming,
-    /// Read a stack result after a call.
+    /// Reads a stack result after a call.
     LoadOutgoing,
-    /// The answer past a call's first that it left in a register of
-    /// [`RESULT_REGISTERS`], the place its immediate names.
+    /// A call result after the first, in the register of
+    /// [`RESULT_REGISTERS`] at the index its immediate gives.
     CallResult,
-    /// Write a stack argument before a call.
+    /// Writes a stack argument before a call.
     StoreOutgoing,
     Write,
     WriteFd,
@@ -155,25 +147,24 @@ pub(crate) enum Opcode {
     ArgumentCount,
     ArgumentVector,
     ReadByte,
-    /// A system call whose number is its immediate, handed up to six
-    /// words in x0 to x5: what the kernel answers, or `-errno`.
+    /// Passes up to six words in x0 to x5 to the system call its immediate
+    /// numbers, and returns the kernel's result or `-errno`.
     Syscall,
-    /// `kevent` applying the changes in the bytes it is handed, the
-    /// poller's descriptor first: nought, or `-errno`.
+    /// Calls `kevent` to apply the changes in the bytes it is passed, with
+    /// the poller's descriptor first, and returns zero or `-errno`.
     PollerChange,
-    /// `kevent` filling a buffer with events, waiting so many milliseconds
-    /// at most: the poller, the timeout, the buffer and its bytes; how many
-    /// bytes the events it wrote fill, or `-errno`.
+    /// Calls `kevent` with the poller, a timeout in milliseconds, a buffer
+    /// and its bytes, and returns the bytes the written events fill, or
+    /// `-errno`.
     PollerWait,
     Float,
     FloatNotAbove,
-    /// A loop over runs of digits, the natural runtime's: its four values
-    /// where a call hands them on, what carries out in x0.
+    /// The natural runtime's loop over runs of digits, with its four values
+    /// in a call's argument registers and the carry out in x0.
     Digits,
 }
 
 impl Opcode {
-    /// Whether it reads or writes the stack around a call.
     pub(crate) const fn is_call_area_access(self) -> bool {
         matches!(
             self,
@@ -181,8 +172,6 @@ impl Opcode {
         )
     }
 
-    /// Whether it asks the kernel, or calls, and so overwrites what a call
-    /// overwrites.
     const fn is_call(self) -> bool {
         matches!(
             self,
@@ -204,10 +193,10 @@ impl Opcode {
         )
     }
 
-    /// Which register each operand of a kernel call is handed in.
     fn kernel_operand(self, at: usize) -> Option<Reg> {
         match (self, at) {
-            // `write!` writes to standard output: its bytes and count.
+            // `write!` writes to standard output, so its operands are only
+            // its bytes and count.
             (Self::Write | Self::Grow, 0) | (Self::Sleep, 1) => Some(Reg::x(1)),
             (Self::Write, 1) => Some(Reg::x(2)),
             (Self::Exit | Self::CloseFd | Self::Clock | Self::Sleep, 0) => Some(Reg::x(0)),
@@ -221,7 +210,6 @@ impl Opcode {
         }
     }
 
-    /// Where its result is left.
     const fn result_constraint(self) -> Constraint {
         match self {
             Self::Call
@@ -249,8 +237,8 @@ enum Immediate {
     Integer(u64),
     Data(DataId),
     Bits(u16),
-    /// A load or store's register operand past its base and value, where
-    /// there is one, is an index shifted up by `scale`.
+    /// A load or store's register operand after its base and value, if
+    /// present, is an index shifted up by `scale`.
     Memory {
         width: Width,
         offset: Offset,
@@ -268,9 +256,9 @@ enum Immediate {
     Function(FunctionId),
     Float(barb::float::Float),
     Count(barb::BitCount),
-    /// Which digit run.
     Run(Run),
-    /// A word slot in a call's area: overflow arguments, then overflow results.
+    /// A word slot in a call's area, where overflow arguments come before
+    /// overflow results.
     Slot(u32),
 }
 
@@ -282,14 +270,12 @@ struct Inst {
     immediate: Immediate,
 }
 
-/// The general registers, by number: x0 to x30.
 const GPRS: faun_regalloc::RegSet = faun_regalloc::RegSet(0x7FFF_FFFF);
-/// The vector registers, which hold floats.
 const VECTORS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF_0000_0000);
 const SCALARS: faun_regalloc::RegSet = faun_regalloc::RegSet(0xFFFF_FFFF_7FFF_FFFF);
 
-/// What a call overwrites: every register the allocator hands out but
-/// those a function keeps for its caller.
+/// Every register the allocator assigns except those a function preserves
+/// for its caller.
 pub(crate) fn call_clobbers() -> faun_regalloc::RegSet {
     let mut set = VECTORS.0;
     for n in 0..=17 {
@@ -298,8 +284,8 @@ pub(crate) fn call_clobbers() -> faun_regalloc::RegSet {
     faun_regalloc::RegSet(set)
 }
 
-/// What asking the kernel overwrites: what it answers in, the number it is
-/// asked by, and, conservatively, the registers it is handed words in.
+/// The registers a kernel call is passed words in are included
+/// conservatively.
 fn kernel_clobbers() -> faun_regalloc::RegSet {
     faun_regalloc::RegSet::of(&[
         Reg::x(0),
@@ -334,9 +320,8 @@ impl Inst {
             op if let Some(reg) = op.kernel_operand(use_at) => Constraint::Fixed(reg),
             _ => Constraint::Any,
         };
-        // A result written before every operand is read would overwrite
-        // one: those reading operands after writing need them early, which
-        // every use is.
+        // Every use is early because a result written before every operand
+        // is read would overwrite one.
         Some(OperandSpec {
             role: Role::Use,
             timing: Timing::Early,
@@ -401,7 +386,8 @@ fn abi_register(at: usize) -> Option<Reg> {
 type Terminator = registers::Terminator<Reg>;
 type Block = registers::Block<Reg>;
 
-/// The registers a function answers in; any past these go on the stack.
+/// A function returns results in these registers and any further results
+/// on the stack.
 const RESULT_REGISTERS: [Reg; 8] = [
     Reg::x(0),
     Reg::x(1),
@@ -413,15 +399,12 @@ const RESULT_REGISTERS: [Reg; 8] = [
     Reg::x(7),
 ];
 
-/// Where the program's entry answers: the status it leaves with.
 const EXIT_REGISTER: [Reg; 1] = [Reg::x(0)];
 
-/// The allocator's name for the source's function `id`: the same number.
 fn owner_of(id: FunctionId) -> Owner {
     Owner::at(id.index())
 }
 
-/// The source's function the allocator's `owner` names.
 fn source_function(owner: Owner) -> FunctionId {
     FunctionId::at(owner.index())
 }
@@ -432,7 +415,6 @@ struct Function {
     entry: BlockId,
     stack_params: usize,
     stack_results: usize,
-    /// Whether a program reaches it only on a way taken rarely.
     cold: bool,
 }
 
@@ -446,14 +428,14 @@ pub(crate) struct Selected {
     block_param_specs: Vec<OperandSpec>,
     blocks: Pool<BlockId, Block>,
     functions: Vec<Function>,
-    /// The global the start keeps the count of arguments and where they
-    /// lie in, where the program asks for either.
+    /// The global where the start stores the argument count and vector,
+    /// present only if the program reads either.
     arguments: Option<DataId>,
 }
 
 impl Selected {
-    /// Whether each block, by block, calls what a program reaches only on a
-    /// way taken rarely.
+    /// Whether each block calls a function that the program reaches only on
+    /// a rarely taken path, indexed by block.
     pub(crate) fn rare_blocks(&self) -> Vec<bool> {
         let cold: Vec<Owner> = self
             .functions
@@ -490,28 +472,20 @@ struct Flow {
     join: Option<BlockId>,
     repeat: Option<BlockId>,
     exit: Option<BlockId>,
-    /// The block before the outermost loop this region is in, if any:
-    /// what is the same every way round any of them is worked out there.
+    /// Values that are the same on every iteration of every enclosing loop
+    /// are computed in this block.
     preheader: Option<BlockId>,
 }
 
-/// Loads and stores whose address is a sum of two values and nothing else
-/// reads that sum: the load or store is given the two, and adds them
-/// itself, so the sum is never held anywhere. An address is a word
-/// converted to one, which takes nothing, so a conversion only that load or
-/// store reads goes the same way. So does a shift up by no more than three
-/// that only the sum reads: the address multiplies the index by one, two,
-/// four or eight as it adds it, and the shift is never worked out.
+/// A load or store adds the two values of a sum only it reads, scaling the
+/// index by 1, 2, 4 or 8, so that sum, a free conversion only it reads and a
+/// shift up by at most three only the sum reads need no register.
 struct Indexed {
-    /// Each such address, the two it is the sum of, and how far the second
-    /// is shifted up first.
     addresses: rustc_hash::FxHashMap<ValueId, ScaledSum>,
-    /// The sums, shifts and conversions the loads and stores take in, never
-    /// selected.
+    /// These values are never selected.
     absorbed: rustc_hash::FxHashSet<ValueId>,
 }
 
-/// An address that is `base` plus `index` shifted up by `scale`.
 #[derive(Clone, Copy, Debug)]
 struct ScaledSum {
     base: ValueId,
@@ -519,8 +493,6 @@ struct ScaledSum {
     scale: u8,
 }
 
-/// What a load or store reads its address from: `base`, plus `index`
-/// shifted up by `scale` where there is one.
 #[derive(Clone, Copy, Debug)]
 struct AddressParts {
     base: ValueId,
@@ -536,17 +508,12 @@ struct SummedAddress {
     right: ValueId,
 }
 
-/// What [`Indexed::read`] finds in one walk of a program.
 #[derive(Default)]
 struct Reads {
-    /// Every sum of two values.
     sums: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId)>,
-    /// Every conversion, and the value converted.
     converted: rustc_hash::FxHashMap<ValueId, ValueId>,
-    /// Every shift up by no more than an address can scale by, the value
-    /// shifted and how far.
+    /// Contains only shifts up by no more than an address can scale by.
     shifted: rustc_hash::FxHashMap<ValueId, (ValueId, u8)>,
-    /// Every address a load or store reads.
     addresses: Vec<ValueId>,
 }
 
@@ -559,10 +526,9 @@ impl Indexed {
             absorbed: rustc_hash::FxHashSet::default(),
         };
         let sums = found.sums(source, &read, &uses);
-        // A shift is left out only where every sum reading it scales it in
-        // an address, the sums adding the same index to different bases
-        // among them; otherwise it is worked out anyway, and the address
-        // adds it as it is.
+        // A shift is folded only if every sum that reads it scales it in an
+        // address, even sums with different bases. Otherwise it is computed
+        // anyway, and the address adds it unscaled.
         let scaled = Self::scaled(&read, &sums);
         let folded = |value: ValueId| scaled.get(&value) == Some(&uses[value.index()]);
         for SummedAddress {
@@ -597,7 +563,6 @@ impl Indexed {
         found
     }
 
-    /// How many of `sums` scale each shift in an address.
     fn scaled(read: &Reads, sums: &[SummedAddress]) -> rustc_hash::FxHashMap<ValueId, usize> {
         let shift = |left: ValueId, right: ValueId| {
             [right, left]
@@ -613,12 +578,10 @@ impl Indexed {
         scaled
     }
 
-    /// Each address a sum of two values that only loads and stores read,
-    /// the sum, and the two, each without a conversion that takes nothing.
     fn sums(&mut self, source: &Program, read: &Reads, uses: &[usize]) -> Vec<SummedAddress> {
         let once = |value: ValueId| uses[value.index()] == 1;
-        // An address read by several loads and stores is worked out by each
-        // of them, so long as nothing else reads it.
+        // Each of several loads and stores that read one address computes
+        // it, provided nothing else reads it.
         let mut times = rustc_hash::FxHashMap::<ValueId, usize>::default();
         for &address in &read.addresses {
             *times.entry(address).or_default() += 1;
@@ -653,7 +616,6 @@ impl Indexed {
         sums
     }
 
-    /// The base, index and scale a load or store at `address` reads.
     fn address(&self, address: ValueId) -> AddressParts {
         match self.addresses.get(&address) {
             Some(&ScaledSum { base, index, scale }) => AddressParts {
@@ -669,16 +631,12 @@ impl Indexed {
         }
     }
 
-    /// Whether `value` is an address `inner` made a word, which takes
-    /// nothing: added to, the address itself can be read in its place,
-    /// where a conversion of its own would be held in its own register,
-    /// copied out of the address's wherever that lives on.
+    /// A sum can read the address in place of the conversion, which would
+    /// otherwise need its own register and a copy of the address.
     fn is_free_conversion(source: &Program, value: ValueId, inner: ValueId) -> bool {
         source.class(value) == Class::Word && source.class(inner) == Class::Address
     }
 
-    /// Every sum of two values, every conversion, every shift up an
-    /// address can scale by, and every address a load or store reads.
     fn read(source: &Program) -> Reads {
         let mut read = Reads::default();
         for function in source.functions() {
@@ -722,7 +680,7 @@ impl Indexed {
     }
 }
 
-/// An instruction to put in `block` just past `after`, or at its start.
+/// Without `after`, the instruction goes at the start of `block`.
 #[derive(Clone, Copy, Debug)]
 struct Insertion {
     block: BlockId,
@@ -733,35 +691,26 @@ struct Insertion {
 struct Selector<'a> {
     source: &'a Program,
     arguments: Option<DataId>,
-    /// Sums only a load or store reads, as its address: see [`Indexed`].
     indexed: Indexed,
     widths: Vec<u16>,
     rotates: rotates::Plan,
-    /// Conversions an enclosing comparison has already bounded.
+    /// Conversions that an enclosing comparison has already bounded.
     whole: Vec<bool>,
-    /// What each conversion that changes no bit is read as: the value it
-    /// converts, so nothing is emitted for it.
+    /// A conversion that changes no bit reads as the value it converts, so
+    /// nothing is emitted for it.
     forwarded: Vec<Option<ValueId>>,
-    /// Values passed to a block's parameters: see [`passed_to_blocks`].
     passed_to_blocks: Vec<bool>,
     operands: Vec<VReg>,
     instructions: Pool<InstId, Inst>,
     blocks: Pool<BlockId, BlockDraft>,
     functions: Vec<Function>,
-    /// Where each value is defined: its block, and the instruction defining it,
-    /// or none for a block's parameter.
+    /// A block's parameter has no defining instruction.
     definitions: rustc_hash::FxHashMap<VReg, (BlockId, Option<InstId>)>,
-    /// Each base and offset an indexed access reads, and the value holding
-    /// their sum: see [`Selector::offset_base`].
     offset_bases: rustc_hash::FxHashMap<(VReg, i32), VReg>,
-    /// Instructions to put in after where something is made, at the end.
     insertions: Vec<Insertion>,
-    /// The block before the outermost loop each block is in, by block.
     preheaders: Vec<Option<BlockId>>,
 }
 
-/// Select, allocate and lower `source`, favouring speed or size where they
-/// pull apart.
 pub(crate) fn select_and_allocate(
     source: &Program,
     favour: faun_core::targets::Favour,
@@ -851,7 +800,6 @@ pub(crate) fn select(source: &Program, arguments: Option<DataId>) -> Result<Sele
 impl Selector<'_> {
     fn program_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
         let block = self.block(owner, &[]);
-        // The count, then where the arguments' addresses lie.
         for (&value, opcode) in params
             .iter()
             .zip([Opcode::ArgumentCount, Opcode::ArgumentVector])
@@ -886,9 +834,8 @@ impl Selector<'_> {
 
     fn finish(mut self) -> Result<Selected, String> {
         self.insert_offset_bases();
-        // Before threading, which numbers the blocks again, and before
-        // constants are written again where they are read, which leaves
-        // float constants where they are.
+        // This runs before threading, which renumbers the blocks, and before
+        // rematerialization, which leaves float constants in place.
         self.float_constants();
         self.thread();
         self.rematerialize();
@@ -936,14 +883,10 @@ impl Selector<'_> {
         self.preheaders[block.index()] = preheader;
     }
 
-    /// Put each sum [`Selector::offset_base`] made just after where its base
-    /// is made: past the instruction making it, or at the start of the block
-    /// whose parameter it is.
     fn insert_offset_bases(&mut self) {
         for Insertion { block, after, inst } in std::mem::take(&mut self.insertions) {
             let instructions = &mut self.blocks[block].instructions;
-            // Past the anchor and any answers of a call naming its
-            // registers, which must follow the call before anything else.
+            // The results of a call must follow the call before anything else.
             let mut at = after.map_or(0, |after| {
                 instructions
                     .iter()
@@ -960,8 +903,8 @@ impl Selector<'_> {
         }
     }
 
-    /// Constants only float arithmetic reads are written straight into a
-    /// vector register, where `fmov` writes many in one instruction.
+    /// Constants that only float arithmetic reads go directly into a vector
+    /// register, because `fmov` writes many of them in one instruction.
     #[expect(
         clippy::too_many_lines,
         reason = "every read counted, then one rewrite"
@@ -1012,10 +955,8 @@ impl Selector<'_> {
         self.hoist_float_constants();
     }
 
-    /// Each float constant in a loop is written once, before the outermost
-    /// loop it is in, and each number once there: a vector register held
-    /// round the loops, of which there are many, for an instruction each
-    /// way round.
+    /// Keeping one of the many vector registers live across the loops saves
+    /// an instruction on each iteration.
     fn hoist_float_constants(&mut self) {
         let mut kept = rustc_hash::FxHashMap::<(BlockId, u64), VReg>::default();
         let mut renamed = rustc_hash::FxHashMap::<VReg, VReg>::default();
@@ -1052,8 +993,6 @@ impl Selector<'_> {
         self.renumber();
     }
 
-    /// Every instruction belongs to a block: those kept are numbered again,
-    /// in the order the blocks hold them.
     fn renumber(&mut self) {
         let old = std::mem::take(&mut self.instructions);
         let mut instructions: Pool<InstId, Inst> = Pool::default();
@@ -1093,27 +1032,20 @@ impl Selector<'_> {
         self.block(owner, results)
     }
 
-    /// The register a value is read from: its own, or, where it is a
-    /// conversion changing no bit, that of the value it converts.
     fn vreg(&self, value: ValueId) -> VReg {
         vreg(self.read_as(value))
     }
 
-    /// The value read in `value`'s place: see [`Self::vreg`].
     fn read_as(&self, value: ValueId) -> ValueId {
         self.forwarded[value.index()].unwrap_or(value)
     }
 
-    /// [`compared_bits`] of what is read for `left` and `right`.
     fn compared_bits(&self, left: ValueId, right: ValueId) -> u16 {
         compared_bits(&self.widths, self.read_as(left), self.read_as(right))
     }
 
-    /// Whether the conversion of `value` to `result` changes no bit, so
-    /// `result` can be read from wherever `value` is: the value converted
-    /// already fits what the conversion keeps, or an enclosing comparison
-    /// has said it does. Then nothing is emitted, and no register is
-    /// copied for it where the value converted lives on past it.
+    /// Forwarding a conversion that changes no bit avoids copying a register
+    /// where the converted value stays live past it.
     fn forward(&mut self, result: ValueId, value: ValueId) -> bool {
         let value = self.read_as(value);
         let fits = self.widths[value.index()] <= self.widths[result.index()]
@@ -1157,11 +1089,9 @@ impl Selector<'_> {
         }
     }
 
-    /// The base and offset an access with an index reads. One instruction
-    /// reaches a base and an index but no offset besides, so the sum of the
-    /// base and the offset is worked out once, where the base is made, and
-    /// read by every such access at that offset: in a loop over a list, the
-    /// base is made before the loop, and the sum with it.
+    /// One instruction addresses a base and an index but no further offset,
+    /// so the base plus the offset is computed once, where the base is
+    /// defined. In a loop over a list, that puts the sum before the loop.
     fn offset_base(&mut self, base: ValueId, offset: Offset) -> (VReg, Offset) {
         let base = self.vreg(base);
         let bytes = match offset {
@@ -1222,9 +1152,8 @@ impl Selector<'_> {
         *slot = Some(terminator);
     }
 
-    /// What a return passes back in registers, each its own: a value
-    /// returned twice is copied for its second register, as one value is in
-    /// one register at a time.
+    /// A value returned twice is copied for its second register, because a
+    /// value is in one register at a time.
     fn return_values(&mut self, block: BlockId, values: &[ValueId]) -> Range {
         let mut returned: Vec<VReg> = Vec::with_capacity(values.len());
         for &value in values {
@@ -1316,8 +1245,8 @@ impl Selector<'_> {
                     Immediate::Data(data),
                 ),
                 SourceOp::Binary { op, left, right } => {
-                    // A monus of what can be no less than what it takes
-                    // away never borrows, so it is the difference.
+                    // A monus whose left operand is never less than its
+                    // right never borrows, so it equals the difference.
                     let borrows = || {
                         let least = source.class(left).facts().map_or(0, |facts| facts.low);
                         source
@@ -1341,11 +1270,9 @@ impl Selector<'_> {
                         Binary::ShiftUp => Opcode::ShiftUp,
                         Binary::ShiftDown => Opcode::ShiftDown,
                     };
-                    // A monus answers no more than its left operand, but
-                    // borrows where its right is the greater, so it is
-                    // worked out as wide as the wider of the two: at the
-                    // left's width alone it would take away only the low
-                    // bits of a wider right.
+                    // A monus is computed at the wider operand's width. At
+                    // the left operand's width alone, it would subtract only
+                    // the low bits of a wider right operand.
                     let bits = if opcode == Opcode::Monus {
                         self.compared_bits(left, right)
                     } else {
@@ -1408,8 +1335,8 @@ impl Selector<'_> {
                     offset,
                     value,
                 } => {
-                    // The value stays second, where a store's operand may be
-                    // a float register, and an index goes after it.
+                    // The value stays second, where a store operand may be a
+                    // float register. An index goes after it.
                     let AddressParts { base, index, scale } = self.indexed.address(address);
                     let (base, offset) = match index {
                         Some(_) => self.offset_base(base, offset),
@@ -1433,9 +1360,9 @@ impl Selector<'_> {
                 }
                 SourceOp::Convert { value } if self.forward(results[0], value) => {}
                 SourceOp::Convert { value } => {
-                    // A value an enclosing comparison has already put below
-                    // what the conversion keeps loses nothing to it, so the
-                    // conversion says no width to take it to.
+                    // An enclosing comparison has already bounded the value
+                    // below what the conversion keeps, so the conversion
+                    // loses nothing and needs no width.
                     let kept = if self.whole[results[0].index()] {
                         Immediate::None
                     } else {
@@ -1498,8 +1425,8 @@ impl Selector<'_> {
                             "read_byte!" => Opcode::ReadByte,
                             "epoll_ctl!" => Opcode::PollerChange,
                             "epoll_wait!" => Opcode::PollerWait,
-                            // Into a poller's custody: the descriptor, as
-                            // it was.
+                            // Passing a descriptor to a poller returns it
+                            // unchanged.
                             "stream_held!" | "listener_held!" => Opcode::Convert,
                             other if let Some(number) = syscall_number(other) => {
                                 self.emit(
@@ -1727,8 +1654,10 @@ impl Selector<'_> {
     }
 }
 
-/// Keep call areas within a signed aarch64 stack displacement. Frame layout
-/// checks the combined outgoing area, spills and saved registers later.
+/// Call areas must fit a signed `AArch64` stack displacement.
+///
+/// Frame layout later checks the outgoing area, spills and saved registers
+/// combined.
 fn stack_slot(slot: usize) -> Result<Immediate, String> {
     let slot = u32::try_from(slot).map_err(|_| "aarch64 call area is too large")?;
     if slot >= i32::MAX.cast_unsigned() / 8 {
@@ -1743,10 +1672,11 @@ fn append<T: Clone>(pool: &mut Vec<T>, values: &[T]) -> Range {
     range
 }
 
-/// The Darwin system call a routine is, where it is one handed its words
-/// as the kernel reads them and answering what the kernel answers: sockets,
-/// descriptor flags and the poller. The poller is `kqueue`, which takes
-/// nothing; what it is handed, the flags Linux's takes, is not read.
+/// Darwin system call numbers, for routines whose arguments and results
+/// match the kernel's.
+///
+/// The poller is `kqueue`, which takes no arguments, so the flags that
+/// Linux's poller takes are not read.
 fn syscall_number(name: &str) -> Option<u64> {
     Some(match name {
         "socket_open!" => 97,

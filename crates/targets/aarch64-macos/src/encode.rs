@@ -1,8 +1,8 @@
-//! `AArch64` instruction words, and where each label and datum lands.
+//! `AArch64` instruction encoding, and the placement of labels and data.
 //!
-//! Every instruction is one word or a few, a number of them its own
-//! fields decide, so the words before each label are counted first and the
-//! branches then written knowing where everything is.
+//! An instruction's own fields decide how many words it takes, so the words
+//! before each label are counted first and branches are written afterwards,
+//! when every position is known.
 
 use faun_core::ir::{DataId, FunctionId};
 
@@ -14,9 +14,9 @@ use crate::machine::{
 /// Machine code whose data addresses are not resolved yet.
 pub(crate) struct Code {
     pub(crate) words: Vec<u32>,
-    /// `adrp`, then `add`, to where a datum lies: the word of the `adrp`.
+    /// Each index is the `adrp` word of an `adrp` and `add` pair.
     pub(crate) relocs: Vec<(usize, DataId)>,
-    /// Each function and the word its code starts at, in order.
+    /// Each function with its start word, in order.
     pub(crate) functions: Vec<(FunctionId, usize)>,
 }
 
@@ -38,7 +38,7 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
         }
     }
     starts.push(at);
-    // The pool starts on eight bytes, after the code.
+    // The literal pool follows the code and is aligned to eight bytes.
     let pool = at.next_multiple_of(2);
     let label_word = |label: Label| starts[allocated.label_position(label)];
     let mut words_out = Vec::with_capacity(at);
@@ -121,7 +121,6 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
     }
 }
 
-/// `value`, a signed count of words, as a field `bits` wide at `shift`.
 fn field(value: i64, bits: u32, shift: u32) -> u32 {
     let limit = 1i64 << (bits - 1);
     assert!(
@@ -132,9 +131,10 @@ fn field(value: i64, bits: u32, shift: u32) -> u32 {
     (u32::try_from(value & i64::from(mask)).expect("masked")) << shift
 }
 
-/// `adrp` and `add` putting the address `distance` bytes from the `adrp`'s
-/// page, as the page of the target less the page of the instruction, in
-/// `reg`: `from` and `to` are addresses.
+/// Returns the `adrp` and `add` that put address `to` in `reg`.
+///
+/// The `adrp` encodes the page of `to` less the page of `from`, its own
+/// address.
 pub(crate) fn address_pair(reg: u32, from: u64, to: u64) -> [u32; 2] {
     let pages = (to >> 12).cast_signed() - (from >> 12).cast_signed();
     let low = u32::try_from(pages & 3).expect("two bits");
@@ -161,8 +161,8 @@ fn rm(reg: Reg) -> u32 {
     reg.code() << 16
 }
 
-/// The words of every instruction but a branch, whose words wait for
-/// where its label lands; for those, one placeholder word.
+/// Returns one placeholder word for a branch, whose encoding depends on
+/// where its label lands.
 #[expect(clippy::too_many_lines, reason = "one encoding per instruction")]
 pub(crate) fn words(inst: Inst) -> Vec<u32> {
     match inst {
@@ -405,13 +405,10 @@ fn move_word(dst: Reg, src: Reg) -> u32 {
     }
 }
 
-/// How many words [`move_immediate`] writes `value` in.
 pub(crate) fn immediate_words(value: u64, wide: bool) -> usize {
     move_immediate(Reg::x(0), value, wide).len()
 }
 
-/// A number in `dst` in the fewest words: one `orr` where it is a bitmask,
-/// or `movz` or `movn` then a `movk` for each sixteen bits left.
 fn move_immediate(dst: Reg, value: u64, wide: bool) -> Vec<u32> {
     let halves: usize = if wide { 4 } else { 2 };
     let value = if wide { value } else { value & 0xFFFF_FFFF };
@@ -447,7 +444,7 @@ fn move_immediate(dst: Reg, value: u64, wide: bool) -> Vec<u32> {
         }
     }
     if out.is_empty() {
-        // Every half is the one skipped: nought, or every bit set.
+        // Every half was skipped, so the value is zero or has every bit set.
         let base = if inverted { 0x1280_0000 } else { 0x5280_0000 };
         out.push(base | sf(wide) | rd(dst));
     }
@@ -460,12 +457,11 @@ enum Transfer {
     Store,
 }
 
-/// One load or store.
 fn memory(transfer: Transfer, width: MemWidth, reg: Reg, address: Address) -> u32 {
     let size = u32::from(width.log2());
     let vector = reg.is_vector();
-    // A vector register is read or written whole at its width: `s` for 32
-    // bits, `d` for 64.
+    // A vector register is read or written whole: `s` for 32 bits, `d` for
+    // 64.
     let (size_bits, v) = if vector {
         assert!(matches!(width, MemWidth::B32 | MemWidth::B64));
         (size << 30, 1 << 26)

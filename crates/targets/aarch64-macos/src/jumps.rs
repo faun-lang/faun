@@ -1,16 +1,17 @@
-//! Jumps the way lowering writes them, taken the way a reader would: a
-//! jump to a jump is a jump to where the second goes, a jump to the next
-//! instruction is nothing, a conditional jump over one other jump is that
-//! jump taken the other way, and a jump to a return is the return.
+//! Jump threading over the jumps that lowering writes.
+//!
+//! A jump to a jump becomes a jump to the second jump's target. A jump to
+//! the next instruction is removed. A conditional jump over one other jump
+//! becomes that jump with the condition inverted. A jump to a return becomes
+//! the return.
 
 use crate::machine::{Inst, Label};
 use faun_core::targets::code::Code;
 
-/// Rewrite `code` until none of those shapes is left, keeping whatever
-/// `kept` names, such as where each function starts.
+/// Keeps every label in `kept`, such as where each function starts.
 pub(crate) fn thread(code: &mut Code<Inst>, kept: &[Label]) {
-    // Each round drops an instruction or stops: a run taking a jump's place
-    // leaves the run it was copied from reached by nothing.
+    // Each round drops an instruction or stops. A run that replaces a jump
+    // leaves the original run unreachable.
     loop {
         while retarget(code) | drop_redundant(code, kept) {}
         if !copy_short_runs(code, kept) {
@@ -19,13 +20,11 @@ pub(crate) fn thread(code: &mut Code<Inst>, kept: &[Label]) {
     }
 }
 
-/// The most instructions a jump is replaced by, beside the jump or return
-/// ending them.
+/// The limit does not count the jump or return that ends the run.
 const COPIED: usize = 8;
 
-/// Where one jump alone reaches a short run ending in a jump or a return,
-/// and nothing falls into it, the run takes that jump's place: one jump
-/// fewer on the way, and the run left behind is reached by nothing.
+/// Copying a run over the only jump that reaches it removes one jump from
+/// the path.
 fn copy_short_runs(code: &mut Code<Inst>, kept: &[Label]) -> bool {
     let mut reached = vec![0u32; code.insts().len() + 1];
     let targets = code
@@ -55,8 +54,6 @@ fn copy_short_runs(code: &mut Code<Inst>, kept: &[Label]) -> bool {
     copied
 }
 
-/// The instructions from `start` to the jump or return ending them, where
-/// nothing lands among them and the jump leads elsewhere.
 fn short_run(code: &Code<Inst>, start: usize, reached: &[u32]) -> Option<Vec<Inst>> {
     let mut run = Vec::new();
     for (at, inst) in code
@@ -81,9 +78,8 @@ fn short_run(code: &Code<Inst>, start: usize, reached: &[u32]) -> Option<Vec<Ins
                 run.push(*inst);
                 return (run.len() > 1).then_some(run);
             }
-            // A literal or an address worked out from where it stands
-            // moves with it, which the encoding allows for; a call keeps
-            // its own place.
+            // A PC-relative literal or address moves with the run, which the
+            // encoding allows for. A call stays in its own place.
             Inst::Call { .. } => return None,
             _ => run.push(*inst),
         }
@@ -91,7 +87,6 @@ fn short_run(code: &Code<Inst>, start: usize, reached: &[u32]) -> Option<Vec<Ins
     None
 }
 
-/// Where a jump to `label` ends up, following unconditional jumps.
 fn destination(code: &Code<Inst>, label: Label) -> Label {
     let mut current = label;
     for _ in 0..16 {
@@ -121,7 +116,6 @@ fn retarget(code: &mut Code<Inst>) -> bool {
             code.insts_mut()[at].retarget(to);
             changed = true;
         }
-        // A jump to a return returns.
         if let Inst::Jump { target } = code.insts()[at]
             && let Some(position) = code.position(target)
             && code.insts().get(position) == Some(&Inst::Return)
@@ -133,9 +127,6 @@ fn retarget(code: &mut Code<Inst>) -> bool {
     changed
 }
 
-/// Whether a label something reaches stands at each position, and one
-/// past the last: a label nothing jumps to, calls or names a function by
-/// stands for nothing.
 fn labelled(code: &Code<Inst>, kept: &[Label]) -> Vec<bool> {
     let mut labelled = vec![false; code.insts().len() + 1];
     let reached = code
@@ -151,8 +142,6 @@ fn labelled(code: &Code<Inst>, kept: &[Label]) -> Vec<bool> {
     labelled
 }
 
-/// Drop the instruction at `at`, keeping `labelled` beside the code: the
-/// labels after it move back by one.
 fn remove(code: &mut Code<Inst>, labelled: &mut Vec<bool>, at: usize) {
     code.remove(at);
     let moved = labelled.remove(at + 1);
@@ -166,7 +155,6 @@ fn drop_redundant(code: &mut Code<Inst>, kept: &[Label]) -> bool {
     let labelled_at = |labels: &Vec<bool>, at: usize| labels[at];
     while at < code.insts().len() {
         let inst = code.insts()[at];
-        // A jump to the next instruction.
         if let Some(target) = inst.target()
             && !matches!(inst, Inst::Call { .. } | Inst::Adr { .. })
             && code.position(target) == Some(at + 1)
@@ -175,7 +163,6 @@ fn drop_redundant(code: &mut Code<Inst>, kept: &[Label]) -> bool {
             changed = true;
             continue;
         }
-        // A conditional jump over one unconditional jump.
         if inst.is_conditional_jump()
             && let Some(Inst::Jump { target: other }) = code.insts().get(at + 1).copied()
             && code.position(inst.target().expect("a branch")) == Some(at + 2)
@@ -187,7 +174,7 @@ fn drop_redundant(code: &mut Code<Inst>, kept: &[Label]) -> bool {
             changed = true;
             continue;
         }
-        // What follows a jump or a return, up to a label, is never reached.
+        // Code after a jump or a return, up to a label, is unreachable.
         if inst.has_no_fallthrough() && at + 1 < code.insts().len() && !labelled_at(&labels, at + 1)
         {
             remove(code, &mut labels, at + 1);

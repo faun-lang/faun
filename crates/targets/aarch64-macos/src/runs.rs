@@ -1,17 +1,16 @@
-//! The natural runtime's digit runs, as this machine runs them: one loop
-//! each, the carry kept in the flags from one digit to the next by `adcs`
-//! and `sbcs`, or a product's high word added in by `adc`, where the
-//! machine IR would work each carry out again from comparisons.
+//! The natural runtime's digit runs, each as one `AArch64` loop.
 //!
-//! Each takes its four values where a call hands them on, x0 to x3, and
-//! answers in x0, overwriting x0 to x7, as selection declares. Each walks
-//! its runs from their starts with post-indexed loads and stores, and
-//! counts down with `sub` and `cbnz`, which leave the carry alone.
+//! Each loop keeps the carry in the flags from one digit to the next with
+//! `adcs` and `sbcs`, or adds a product's high word with `adc`. The machine
+//! IR would compute each carry again from comparisons.
+//!
+//! Each loop takes its four arguments in x0 to x3 and returns in x0. It
+//! overwrites x0 to x7, as selection declares. It counts down with `sub` and
+//! `cbnz`, which leave the carry unchanged.
 
 use crate::machine::{Builder, Inst, Reg};
 use faun_core::ir::natural::Run;
 
-/// The loop `run` is.
 pub(crate) fn emit(asm: &mut Builder, run: Run) {
     match run {
         Run::Add => pairs(asm, Sign::Add),
@@ -69,9 +68,9 @@ fn count_down(asm: &mut Builder, reg: Reg, again: crate::machine::Label) {
     });
 }
 
-/// `out = a ± c` over `n` digits, `(x0, x1, x2, x3)`, answering what carries
-/// out, or the borrow. A subtraction's carry is set where nothing is
-/// borrowed, so it starts set.
+/// Computes `out = a ± c` over `n` digits, `(x0, x1, x2, x3)`.
+///
+/// A subtraction's carry is set when nothing is borrowed, so it starts set.
 fn pairs(asm: &mut Builder, sign: Sign) {
     let (out, a, c, n) = (Reg::x(0), Reg::x(1), Reg::x(2), Reg::x(3));
     let (left, right) = (Reg::x(4), Reg::x(5));
@@ -100,9 +99,8 @@ fn pairs(asm: &mut Builder, sign: Sign) {
     asm.bind(done);
 }
 
-/// `out = a * x`, `out += a * x` or `out -= a * x` over `n` digits,
-/// `(x0, x1, x2, x3)`, answering the word that carries out, or is
-/// borrowed: what carries from one digit to the next is in x6.
+/// Computes `out = a * x`, `out += a * x` or `out -= a * x` over `n` digits,
+/// `(x0, x1, x2, x3)`.
 #[expect(
     clippy::too_many_lines,
     reason = "one step per instruction of the loop"
@@ -146,7 +144,7 @@ fn products(asm: &mut Builder, run: Run) {
         Run::MulSub => {
             asm.load(crate::machine::MemWidth::B64, old, out, 0);
             asm.push(flagged(Sign::Subtract, old, old, low));
-            // cinc carry, carry, lo: one more where it borrowed.
+            // cinc carry, carry, lo: adds one on a borrow.
             asm.push(Inst::Raw(
                 0x9A80_2400 | (code(carry) << 16) | (code(carry) << 5) | code(carry),
             ));
