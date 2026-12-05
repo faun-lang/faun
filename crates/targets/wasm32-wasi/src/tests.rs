@@ -1,4 +1,5 @@
-//! Target-specific limits; conformance cases and size baselines are shared.
+//! Tests of the limits specific to this target. The conformance cases and
+//! size baselines are shared.
 use faun_core::programs;
 use faun_core::targets::Target;
 
@@ -48,8 +49,8 @@ fn multivalue_function_and_region_abis_are_supported() {
     }
 }
 
-/// Each count of a word's bits is one instruction at a width up to the
-/// word's, and a word of 64 bits is counted a half at a time.
+/// Each bit count is one instruction at any width up to the word's width.
+/// A 64-bit word is counted one half at a time.
 #[test]
 fn a_count_of_bits_is_counted_a_word_at_a_time() {
     use faun_core::ir::{Function, Op};

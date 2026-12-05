@@ -1,10 +1,10 @@
-//! Only the sections this compiler needs are written, and any that would
-//! come out empty are left out entirely.
+//! Only the sections this compiler needs are written. A section that would
+//! be empty is left out entirely.
 
 use super::{Code, END, FUNC_TYPE, I32, I32_CONST, I64};
 use faun_core::targets::bytes::{Bytes, len32};
 
-/// Section ids, in the order a module must list them.
+/// Section ids. A module must list its sections in this order.
 const TYPE: u8 = 1;
 const IMPORT: u8 = 2;
 const FUNCTION: u8 = 3;
@@ -28,8 +28,8 @@ pub(crate) fn encode(code: &Code) -> Vec<u8> {
     out.bytes(&[1, 0, 0, 0]);
 
     types(&mut out, code);
-    // A count of none is still a section saying nothing, so it is the count
-    // that has to be guarded rather than the bytes it writes.
+    // A section with a count of zero is still a section, though it says
+    // nothing. So the guard is on the count, not on the bytes it writes.
     if !code.imports.is_empty() {
         out.section(IMPORT, |s| {
             s.uleb(imports);
@@ -61,20 +61,21 @@ pub(crate) fn encode(code: &Code) -> Vec<u8> {
     out.finish()
 }
 
-/// One signature per import, then one per function. Types are not shared
-/// between functions of the same shape; nothing yet has enough of them for
-/// the table to be worth deduplicating.
+/// The table has one signature per import, then one per function. Functions
+/// of the same shape do not share a type. Nothing yet has enough of them for
+/// deduplicating the table to be worth it.
 fn types(out: &mut Bytes, code: &Code) {
     out.section(TYPE, |s| {
         s.uleb(len32(code.imports.len() + code.bodies.len()));
         for name in &code.imports {
             let (params, returns): (&[u8], u32) = match *name {
-                // (fd, iovs, iovs_len, transferred)
-                // (subscriptions, events, how many, how many happened)
+                // fd_write and fd_read: (fd, iovs, iovs_len, transferred)
+                // poll_oneoff: (subscriptions, events, count, count happened)
                 "fd_write" | "fd_read" | "poll_oneoff" => (&[I32; 4], 1),
                 "proc_exit" => (&[I32], 0), // (status)
-                // (argc_out, argv_size_out), (argv, argv_buf), and (buf,
-                // buf_len)
+                // args_sizes_get: (argc_out, argv_size_out)
+                // args_get: (argv, argv_buf)
+                // random_get: (buf, buf_len)
                 "args_sizes_get" | "args_get" | "random_get" => (&[I32; 2], 1),
                 // (dir, lookup flags, path, path_len, open flags, rights,
                 // rights inherited, descriptor flags, opened)
@@ -92,8 +93,7 @@ fn types(out: &mut Bytes, code: &Code) {
     });
 }
 
-/// WASI finds these by name. Memory is only exported when something reads
-/// it, which for a program that prints nothing is never.
+/// WASI finds these exports by name.
 fn exports(out: &mut Bytes, code: &Code, imports: u32) {
     out.section(EXPORT, |s| {
         s.uleb(1 + u32::from(code.has_memory));
@@ -108,7 +108,6 @@ fn exports(out: &mut Bytes, code: &Code, imports: u32) {
     });
 }
 
-/// Each function: its locals, its instructions, and the terminating `end`.
 fn bodies(out: &mut Bytes, code: &Code) {
     out.section(CODE, |s| {
         s.uleb(len32(code.bodies.len()));
@@ -126,7 +125,6 @@ fn bodies(out: &mut Bytes, code: &Code) {
     });
 }
 
-/// Each region of memory and the constant offset it loads at.
 fn data(out: &mut Bytes, code: &Code) {
     out.section(DATA, |s| {
         if code.data.is_empty() {
@@ -134,7 +132,7 @@ fn data(out: &mut Bytes, code: &Code) {
         }
         s.uleb(len32(code.data.len()));
         for segment in &code.data {
-            s.uleb(0); // Active, in memory 0.
+            s.uleb(0); // 0 marks an active segment in memory 0.
             s.byte(I32_CONST);
             s.sleb(segment.offset.cast_signed());
             s.byte(END);
