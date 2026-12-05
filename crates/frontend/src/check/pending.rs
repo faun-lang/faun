@@ -1267,6 +1267,12 @@ impl Checker<'_> {
                 });
                 if final_pass && let Some(&index) = waiting {
                     let pending = self.pending_methods[index].clone();
+                    if self.is_only_consumed(pending.receiver, &next) {
+                        let empty = Ty::variants(Vec::new(), None);
+                        self.unify_at(pending.module, pending.span, &pending.receiver, &empty)?;
+                        unresolved = next;
+                        continue;
+                    }
                     let Some(root) = pending.shown else {
                         return Err(self.undecided(&pending));
                     };
@@ -1539,6 +1545,23 @@ impl Checker<'_> {
             "write `cmp`'s clauses in `{name}`'s block{}",
             example.unwrap_or_default()
         )
+    }
+
+    /// Whether every member still waiting on `receiver`, a type nothing
+    /// decides, only reads a value of it: `equals` or `to_str`. Such a type
+    /// defaults to `[]`, which has both. Nothing builds its values, so no
+    /// call of them runs and the choice cannot change what the program does.
+    fn is_only_consumed(&self, receiver: Ty, waiting: &[usize]) -> bool {
+        let receiver = self.infer.resolve(receiver);
+        if !matches!(receiver.view(), View::Var(_)) {
+            return false;
+        }
+        let consumers = [self.prelude.equals, self.prelude.to_str];
+        waiting
+            .iter()
+            .map(|&index| &self.pending_methods[index])
+            .filter(|pending| self.infer.resolve(pending.receiver) == receiver)
+            .all(|pending| pending.numeral.is_none() && consumers.contains(&Some(pending.name)))
     }
 
     /// A member asked of a value whose type nothing decides, where more
