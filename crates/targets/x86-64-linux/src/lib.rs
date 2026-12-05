@@ -119,7 +119,11 @@ impl Target for X86_64Linux {
     fn emit_with(&self, program: &Program, favour: Favour, symbols: SymbolTable) -> Vec<u8> {
         // A program written with its symbols is one to profile, so each
         // function keeps a frame pointer a profiler can walk the stack by.
-        let frame_pointers = symbols == SymbolTable::Written;
+        let frame_pointers = if symbols == SymbolTable::Written {
+            selected::FramePointers::Kept
+        } else {
+            selected::FramePointers::Omitted
+        };
         let with_slot = vdso_slot(program);
         let (program, vdso) = with_slot
             .as_ref()

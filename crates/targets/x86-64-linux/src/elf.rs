@@ -70,7 +70,7 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
     let end = layout.globals + layout.initialized;
     let sections = match symbols {
         SymbolTable::Omitted => None,
-        SymbolTable::Written => Some(Sections::new(code, program, (layout.text, end))),
+        SymbolTable::Written => Some(Sections::new(code, program, layout.text, end)),
     };
     let mut out = Bytes::default();
 
@@ -99,7 +99,7 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
 struct Sections {
     /// Each function's name and where its code starts and ends in the text,
     /// in order.
-    functions: Vec<(String, usize, usize)>,
+    functions: Vec<Symbol>,
     /// File offsets of the text, of the end of what is loaded, and of the
     /// symbol table, its names, the section names and the section headers.
     text: usize,
@@ -111,6 +111,21 @@ struct Sections {
     names: Vec<u8>,
 }
 
+#[derive(Clone, Debug)]
+struct Symbol {
+    name: String,
+    from: usize,
+    to: usize,
+}
+
+/// `e_shoff`, `e_shnum` and `e_shstrndx`.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeaderFields {
+    shoff: u64,
+    shnum: u16,
+    shstrndx: u16,
+}
+
 /// The section names, each after a nought, and where each starts in them:
 /// the text, the symbols, their names, and these names.
 const SECTION_NAMES: &[u8] = b"\0.text\0.symtab\0.strtab\0.shstrtab\0";
@@ -120,30 +135,10 @@ const STRTAB_NAME: u32 = 15;
 const SHSTRTAB_NAME: u32 = 23;
 
 impl Sections {
-    fn new(code: &Code, program: &Program, (text, end): (usize, usize)) -> Self {
-        // Code before the first function sets the program up; it is named
-        // for where it starts the program.
-        let mut starts: Vec<(String, usize)> = Vec::with_capacity(code.functions.len() + 1);
-        if code.functions.first().is_none_or(|&(_, at)| at > 0) {
-            starts.push(("_start".to_owned(), 0));
-        }
-        starts.extend(
-            code.functions.iter().map(|&(function, at)| {
-                (program.name(program.function(function).name).to_owned(), at)
-            }),
-        );
-        let functions: Vec<_> = starts
-            .iter()
-            .enumerate()
-            .map(|(at, (name, start))| {
-                let next = starts
-                    .get(at + 1)
-                    .map_or(code.bytes.len(), |&(_, next)| next);
-                (name.clone(), *start, next)
-            })
-            .collect();
+    fn new(code: &Code, program: &Program, text: usize, end: usize) -> Self {
+        let functions = Self::symbols(code, program);
         let mut names = vec![0];
-        for (name, _, _) in &functions {
+        for Symbol { name, .. } in &functions {
             names.extend_from_slice(name.as_bytes());
             names.push(0);
         }
@@ -165,10 +160,42 @@ impl Sections {
         }
     }
 
+    fn symbols(code: &Code, program: &Program) -> Vec<Symbol> {
+        // Code before the first function sets the program up; it is named
+        // for where it starts the program.
+        let mut starts: Vec<(String, usize)> = Vec::with_capacity(code.functions.len() + 1);
+        if code.functions.first().is_none_or(|&(_, at)| at > 0) {
+            starts.push(("_start".to_owned(), 0));
+        }
+        starts.extend(
+            code.functions.iter().map(|&(function, at)| {
+                (program.name(program.function(function).name).to_owned(), at)
+            }),
+        );
+        starts
+            .iter()
+            .enumerate()
+            .map(|(at, (name, start))| {
+                let next = starts
+                    .get(at + 1)
+                    .map_or(code.bytes.len(), |&(_, next)| next);
+                Symbol {
+                    name: name.clone(),
+                    from: *start,
+                    to: next,
+                }
+            })
+            .collect()
+    }
+
     /// Where the section headers start, how many there are, and which holds
     /// the section names.
-    fn header_fields(&self) -> (u64, u16, u16) {
-        (as64(self.headers), 5, 4)
+    fn header_fields(&self) -> HeaderFields {
+        HeaderFields {
+            shoff: as64(self.headers),
+            shnum: 5,
+            shstrndx: 4,
+        }
     }
 
     /// Everything after what is loaded: the tables, then the headers.
@@ -178,7 +205,12 @@ impl Sections {
         // links against the file.
         out.bytes(&[0; 24]);
         let mut name = 1;
-        for (function, from, to) in &self.functions {
+        for Symbol {
+            name: function,
+            from,
+            to,
+        } in &self.functions
+        {
             out.le32(name);
             out.byte(2); // st_info: STB_LOCAL, STT_FUNC
             out.byte(0); // st_other
@@ -190,27 +222,47 @@ impl Sections {
         out.bytes(&self.names);
         out.bytes(SECTION_NAMES);
         out.bytes(&vec![0; self.headers - self.shstrtab - SECTION_NAMES.len()]);
+        self.write_headers(out, text_len);
+    }
 
+    fn write_headers(&self, out: &mut Bytes, text_len: usize) {
         let count = as64(self.functions.len() + 1);
         out.bytes(&[0; 64]);
-        section(out, (TEXT_NAME, 1, 6), (self.text, text_len), (0, 0, 1, 0));
         section(
             out,
-            (SYMTAB_NAME, 2, 0),
-            (self.symtab, self.strtab - self.symtab),
-            (3, count, 8, SYM_LEN),
+            SectionHeader {
+                name: TEXT_NAME,
+                kind: 1,
+                flags: 6,
+                offset: self.text,
+                len: text_len,
+                link: 0,
+                info: 0,
+                align: 1,
+                entry: 0,
+            },
         );
         section(
             out,
-            (STRTAB_NAME, 3, 0),
-            (self.strtab, self.names.len()),
-            (0, 0, 1, 0),
+            SectionHeader {
+                name: SYMTAB_NAME,
+                kind: 2,
+                flags: 0,
+                offset: self.symtab,
+                len: self.strtab - self.symtab,
+                link: 3,
+                info: count,
+                align: 8,
+                entry: SYM_LEN,
+            },
         );
         section(
             out,
-            (SHSTRTAB_NAME, 3, 0),
-            (self.shstrtab, SECTION_NAMES.len()),
-            (0, 0, 1, 0),
+            string_table(STRTAB_NAME, self.strtab, self.names.len()),
+        );
+        section(
+            out,
+            string_table(SHSTRTAB_NAME, self.shstrtab, SECTION_NAMES.len()),
         );
     }
 }
@@ -218,12 +270,46 @@ impl Sections {
 /// One section header: its name, type and flags; where it lies; and its
 /// link, info, alignment and entry size. Only `.text` is loaded, at the
 /// address its offset is.
-fn section(
-    out: &mut Bytes,
-    (name, kind, flags): (u32, u32, u64),
-    (offset, len): (usize, usize),
-    (link, info, align, entry): (u32, u64, u64, u64),
-) {
+#[derive(Clone, Copy, Debug)]
+struct SectionHeader {
+    name: u32,
+    kind: u32,
+    flags: u64,
+    offset: usize,
+    len: usize,
+    link: u32,
+    info: u64,
+    align: u64,
+    entry: u64,
+}
+
+/// The header of a table of names, which nothing loads or links.
+const fn string_table(name: u32, offset: usize, len: usize) -> SectionHeader {
+    SectionHeader {
+        name,
+        kind: 3,
+        flags: 0,
+        offset,
+        len,
+        link: 0,
+        info: 0,
+        align: 1,
+        entry: 0,
+    }
+}
+
+fn section(out: &mut Bytes, header: SectionHeader) {
+    let SectionHeader {
+        name,
+        kind,
+        flags,
+        offset,
+        len,
+        link,
+        info,
+        align,
+        entry,
+    } = header;
     out.le32(name);
     out.le32(kind);
     out.le64(flags);
@@ -342,7 +428,11 @@ fn relocated(code: &Code, layout: &Layout, program: &Program) -> Vec<u8> {
 }
 
 fn header(out: &mut Bytes, layout: &Layout, sections: Option<&Sections>) {
-    let (shoff, shnum, shstrndx) = sections.map_or((0, 0, 0), Sections::header_fields);
+    let HeaderFields {
+        shoff,
+        shnum,
+        shstrndx,
+    } = sections.map_or_else(HeaderFields::default, Sections::header_fields);
     out.bytes(b"\x7FELF"); // e_ident: magic
     out.byte(2); //             ELFCLASS64
     out.byte(1); //             ELFDATA2LSB

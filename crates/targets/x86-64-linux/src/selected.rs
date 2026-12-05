@@ -611,7 +611,7 @@ impl Inst {
                 role: Role::Def,
                 timing: Timing::Late,
                 constraint,
-                allowed: self.allowed(true, 0),
+                allowed: self.allowed(Role::Def, 0),
             });
         }
         let use_at = at.checked_sub(def)?;
@@ -636,20 +636,20 @@ impl Inst {
             role: Role::Use,
             timing: Timing::Early,
             constraint,
-            allowed: self.allowed(false, use_at),
+            allowed: self.allowed(Role::Use, use_at),
         })
     }
 
-    fn allowed(self, result: bool, use_at: usize) -> faun_regalloc::RegSet {
+    fn allowed(self, role: Role, use_at: usize) -> faun_regalloc::RegSet {
         match self.opcode {
-            Opcode::FloatNotAbove if !result => XMMS,
+            Opcode::FloatNotAbove if role == Role::Use => XMMS,
             Opcode::Float => XMMS,
             // Every scalar already fits a word: this conversion emits no
             // instruction and must not force an otherwise floating chain
             // through the integer bank.
             Opcode::Convert if self.immediate == Immediate::Bits(64) => SCALARS,
             Opcode::Load
-                if result
+                if role == Role::Def
                     && matches!(
                         self.immediate,
                         Immediate::Memory {
@@ -661,7 +661,7 @@ impl Inst {
                 SCALARS
             }
             Opcode::Store
-                if !result
+                if role == Role::Use
                     && use_at == 1
                     && matches!(
                         self.immediate,
@@ -750,6 +750,13 @@ struct Definition {
     block: BlockId,
     position: Option<usize>,
     description: String,
+}
+
+/// A function's blocks in reverse postorder, walked from each of `roots`.
+#[derive(Debug)]
+struct ReversePostorder {
+    blocks: Vec<BlockId>,
+    roots: Vec<BlockId>,
 }
 
 #[derive(Debug)]
@@ -1267,7 +1274,7 @@ impl Selected {
         let predecessors = self.predecessors();
         let mut immediate = vec![None; self.blocks.len()];
         for function in &self.functions {
-            let (rpo, roots) = self.reverse_postorder(*function);
+            let ReversePostorder { blocks: rpo, roots } = self.reverse_postorder(*function);
             let mut order = vec![None; self.blocks.len()];
             for (at, &block) in rpo.iter().enumerate() {
                 order[block.index()] = Some(at);
@@ -1314,7 +1321,7 @@ impl Selected {
         predecessors
     }
 
-    fn reverse_postorder(&self, function: Function) -> (Vec<BlockId>, Vec<BlockId>) {
+    fn reverse_postorder(&self, function: Function) -> ReversePostorder {
         let mut seen = vec![false; self.blocks.len()];
         let mut roots = Vec::new();
         let mut rpo = Vec::new();
@@ -1353,7 +1360,7 @@ impl Selected {
             postorder.reverse();
             rpo.extend(postorder);
         }
-        (rpo, roots)
+        ReversePostorder { blocks: rpo, roots }
     }
 
     fn width(&self, value: VReg) -> Result<u16, String> {
@@ -1684,10 +1691,35 @@ struct Flow {
 struct Indexed {
     /// Each such address, the two it is the sum of, and how far the second
     /// is shifted up first.
-    addresses: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId, u8)>,
+    addresses: rustc_hash::FxHashMap<ValueId, ScaledSum>,
     /// The sums, shifts and conversions the loads and stores take in, never
     /// selected.
     absorbed: rustc_hash::FxHashSet<ValueId>,
+}
+
+/// An address that is `base` plus `index` shifted up by `scale`.
+#[derive(Clone, Copy, Debug)]
+struct ScaledSum {
+    base: ValueId,
+    index: ValueId,
+    scale: u8,
+}
+
+/// What a load or store reads its address from: `base`, plus `index`
+/// shifted up by `scale` where there is one.
+#[derive(Clone, Copy, Debug)]
+struct AddressParts {
+    base: ValueId,
+    index: Option<ValueId>,
+    scale: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SummedAddress {
+    address: ValueId,
+    sum: ValueId,
+    left: ValueId,
+    right: ValueId,
 }
 
 /// What [`Indexed::read`] finds in one walk of a program.
@@ -1717,43 +1749,59 @@ impl Indexed {
         // an address, the sums adding the same index to different bases
         // among them; otherwise it is worked out anyway, and the address
         // adds it as it is.
-        let shift = |(left, right): (ValueId, ValueId)| {
-            [right, left]
-                .into_iter()
-                .find(|value| read.shifted.contains_key(value))
-        };
-        let mut scaled = rustc_hash::FxHashMap::<ValueId, usize>::default();
-        for &(_, _, added) in &sums {
-            if let Some(value) = shift(added) {
-                *scaled.entry(value).or_default() += 1;
-            }
-        }
+        let scaled = Self::scaled(&read, &sums);
         let folded = |value: ValueId| scaled.get(&value) == Some(&uses[value.index()]);
-        for (address, sum, (left, right)) in sums {
+        for SummedAddress {
+            address,
+            sum,
+            left,
+            right,
+        } in sums
+        {
             let (base, shift) = match (folded(left), folded(right)) {
                 (_, true) => (left, right),
                 (true, false) => (right, left),
                 (false, false) => {
-                    found.addresses.insert(address, (left, right, 0));
+                    found.addresses.insert(
+                        address,
+                        ScaledSum {
+                            base: left,
+                            index: right,
+                            scale: 0,
+                        },
+                    );
                     found.absorbed.extend([sum, address]);
                     continue;
                 }
             };
             let (index, scale) = read.shifted[&shift];
-            found.addresses.insert(address, (base, index, scale));
+            found
+                .addresses
+                .insert(address, ScaledSum { base, index, scale });
             found.absorbed.extend([sum, address, shift]);
         }
         found
     }
 
+    /// How many of `sums` scale each shift in an address.
+    fn scaled(read: &Reads, sums: &[SummedAddress]) -> rustc_hash::FxHashMap<ValueId, usize> {
+        let shift = |left: ValueId, right: ValueId| {
+            [right, left]
+                .into_iter()
+                .find(|value| read.shifted.contains_key(value))
+        };
+        let mut scaled = rustc_hash::FxHashMap::<ValueId, usize>::default();
+        for summed in sums {
+            if let Some(value) = shift(summed.left, summed.right) {
+                *scaled.entry(value).or_default() += 1;
+            }
+        }
+        scaled
+    }
+
     /// Each address a sum of two values that only loads and stores read,
     /// the sum, and the two, each without a conversion that takes nothing.
-    fn sums(
-        &mut self,
-        source: &Program,
-        read: &Reads,
-        uses: &[usize],
-    ) -> Vec<(ValueId, ValueId, (ValueId, ValueId))> {
+    fn sums(&mut self, source: &Program, read: &Reads, uses: &[usize]) -> Vec<SummedAddress> {
         let once = |value: ValueId| uses[value.index()] == 1;
         // An address read by several loads and stores is worked out by each
         // of them, so long as nothing else reads it.
@@ -1781,16 +1829,29 @@ impl Indexed {
                 }
                 _ => value,
             };
-            sums.push((address, sum, (unconvert(left), unconvert(right))));
+            sums.push(SummedAddress {
+                address,
+                sum,
+                left: unconvert(left),
+                right: unconvert(right),
+            });
         }
         sums
     }
 
     /// The base, index and scale a load or store at `address` reads.
-    fn address(&self, address: ValueId) -> (ValueId, Option<ValueId>, u8) {
+    fn address(&self, address: ValueId) -> AddressParts {
         match self.addresses.get(&address) {
-            Some(&(base, index, scale)) => (base, Some(index), scale),
-            None => (address, None, 0),
+            Some(&ScaledSum { base, index, scale }) => AddressParts {
+                base,
+                index: Some(index),
+                scale,
+            },
+            None => AddressParts {
+                base: address,
+                index: None,
+                scale: 0,
+            },
         }
     }
 
@@ -1868,7 +1929,11 @@ struct Selector<'a> {
 
 #[cfg(test)]
 pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Allocated, String> {
-    select_and_allocate_favouring(source, faun_core::targets::Favour::Speed, false)
+    select_and_allocate_favouring(
+        source,
+        faun_core::targets::Favour::Speed,
+        FramePointers::Omitted,
+    )
 }
 
 /// [`select_and_allocate`], favouring speed or size where they pull apart.
@@ -1876,9 +1941,16 @@ pub(crate) fn select_and_allocate(source: &Program) -> Result<crate::machine::Al
 pub(crate) fn select_and_allocate_favouring(
     source: &Program,
     favour: faun_core::targets::Favour,
-    frame_pointers: bool,
+    frame_pointers: FramePointers,
 ) -> Result<crate::machine::Allocated, String> {
     select_and_allocate_with(source, favour, frame_pointers, None)
+}
+
+/// Whether each function but the entry keeps a frame pointer in `rbp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FramePointers {
+    Kept,
+    Omitted,
 }
 
 /// [`select_and_allocate_favouring`], with the global a clock read finds
@@ -1887,7 +1959,7 @@ pub(crate) fn select_and_allocate_favouring(
 pub(crate) fn select_and_allocate_with(
     source: &Program,
     favour: faun_core::targets::Favour,
-    frame_pointers: bool,
+    frame_pointers: FramePointers,
     vdso: Option<DataId>,
 ) -> Result<crate::machine::Allocated, String> {
     let selected = select(source)?;
@@ -1895,7 +1967,8 @@ pub(crate) fn select_and_allocate_with(
         &selected,
         owner_of(source.entry()),
         favour,
-        (frame_pointers, vdso),
+        frame_pointers,
+        vdso,
     )
 }
 
@@ -1936,7 +2009,11 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
             continue;
         };
         let params = source.values(source.region(body).params);
-        let first = selector.function_entry(owner_of(source_id), source_id == entry, params)?;
+        let first = if source_id == entry {
+            selector.program_entry(owner_of(source_id), params)
+        } else {
+            selector.function_entry(owner_of(source_id), params)?
+        };
         selector.functions.push(Function {
             source: owner_of(source_id),
             entry: first,
@@ -1967,23 +2044,19 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
 }
 
 impl Selector<'_> {
-    fn function_entry(
-        &mut self,
-        owner: Owner,
-        program_entry: bool,
-        params: &[ValueId],
-    ) -> Result<BlockId, String> {
-        if program_entry {
-            let block = self.block(owner, &[]);
-            // The count, then where the arguments' addresses lie.
-            for (&value, opcode) in params
-                .iter()
-                .zip([Opcode::ArgumentCount, Opcode::ArgumentVector])
-            {
-                self.emit(block, opcode, Some(value), &[], Immediate::None);
-            }
-            return Ok(block);
+    fn program_entry(&mut self, owner: Owner, params: &[ValueId]) -> BlockId {
+        let block = self.block(owner, &[]);
+        // The count, then where the arguments' addresses lie.
+        for (&value, opcode) in params
+            .iter()
+            .zip([Opcode::ArgumentCount, Opcode::ArgumentVector])
+        {
+            self.emit(block, opcode, Some(value), &[], Immediate::None);
         }
+        block
+    }
+
+    fn function_entry(&mut self, owner: Owner, params: &[ValueId]) -> Result<BlockId, String> {
         let registers = params.len().min(ARG_COUNT);
         let block = self.block(owner, &params[..registers]);
         for (at, spec) in self.blocks[block].param_specs.iter_mut().enumerate() {
@@ -2299,7 +2372,7 @@ impl Selector<'_> {
                     address,
                     offset,
                 } => {
-                    let (base, index, scale) = self.indexed.address(address);
+                    let AddressParts { base, index, scale } = self.indexed.address(address);
                     let operands: Vec<ValueId> = std::iter::once(base).chain(index).collect();
                     self.emit(
                         block,
@@ -2321,7 +2394,7 @@ impl Selector<'_> {
                 } => {
                     // The value stays second, where a store's operand may be
                     // a float register, and an index goes after it.
-                    let (base, index, scale) = self.indexed.address(address);
+                    let AddressParts { base, index, scale } = self.indexed.address(address);
                     let operands: Vec<ValueId> = [base, value].into_iter().chain(index).collect();
                     self.emit(
                         block,

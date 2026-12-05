@@ -5,11 +5,13 @@
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point, Transition, place};
 use crate::machine::{
-    Allocated, AllocatedBuilder, Alu, Condition, FrameSlot, Label, MemoryWidth, Reg, RegisterWidth,
-    ShiftDirection,
+    Address, Allocated, AllocatedBuilder, Alu, Condition, FrameSlot, IndexedAddress, Label,
+    MemoryWidth, Reg, RegisterWidth, ScanDirection, ShiftDirection,
 };
 use crate::parallel_copy::{self, Copy as ParallelCopy, CopySource, Move as CopyMove, Place};
-use crate::selected::{BlockId, Immediate, InstId, Opcode, Selected, Terminator, VReg};
+use crate::selected::{
+    BlockId, FramePointers, Immediate, InstId, Opcode, Selected, Terminator, VReg,
+};
 use barb::index::Range;
 use faun_core::ir::{DataId, Offset, Width};
 use faun_core::targets::Favour;
@@ -146,14 +148,46 @@ enum Known {
     Data(DataId),
 }
 
+/// Which side of an instruction a transition is emitted on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Before,
+    After,
+}
+
+/// Whether [`Lowering::keep_for_caller`] puts the registers in the frame or
+/// takes them back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeping {
+    Save,
+    Restore,
+}
+
+/// Which half of a division's answer [`Lowering::emit_division`] keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Division {
+    Quotient,
+    Remainder,
+}
+
+/// A value and the register it is in.
+#[derive(Clone, Copy, Debug)]
+struct Operand {
+    value: VReg,
+    reg: Reg,
+}
+
 pub(super) fn lower(
     selected: &Selected,
     liveness: &Liveness,
     allocation: &Allocation,
-    (entry, favour, frame_pointers, vdso): (FunctionId, Favour, bool, Option<DataId>),
+    entry: FunctionId,
+    favour: Favour,
+    frame_pointers: FramePointers,
+    vdso: Option<DataId>,
 ) -> Result<Allocated, String> {
     let mut lowering = Lowering::new(selected, liveness, allocation);
-    lowering.frame_pointers = frame_pointers;
+    lowering.frame_pointers = frame_pointers == FramePointers::Kept;
     lowering.vdso = vdso;
     lowering.run(entry, favour)
 }
@@ -344,9 +378,9 @@ impl<'a> Lowering<'a> {
             self.emit_stores(layout.entry);
             for points in &layout.instructions {
                 self.emit_instruction_setup(points)?;
-                self.emit_late_transitions(points, true)?;
+                self.emit_late_transitions(points, Side::Before)?;
                 self.emit_instruction(points)?;
-                self.emit_late_transitions(points, false)?;
+                self.emit_late_transitions(points, Side::After)?;
                 self.emit_stores(points.late);
             }
             self.emit_transitions(layout.terminator)?;
@@ -818,14 +852,16 @@ impl<'a> Lowering<'a> {
         Ok(())
     }
 
-    fn emit_late_transitions(&mut self, points: &InstPoints, before: bool) -> Result<(), String> {
+    fn emit_late_transitions(&mut self, points: &InstPoints, side: Side) -> Result<(), String> {
         let transitions = self.allocation.transitions_at(points.late);
         if transitions.is_empty() {
             return Ok(());
         }
         let copies: Vec<_> = transitions
             .iter()
-            .filter(|transition| is_transition_before_instruction(**transition) == before)
+            .filter(|transition| {
+                is_transition_before_instruction(**transition) == (side == Side::Before)
+            })
             .map(|transition| ParallelCopy::between(place(transition.from), place(transition.to)))
             .collect();
         let owner = self.owner_at(points.late);
@@ -920,14 +956,15 @@ impl<'a> Lowering<'a> {
         same_constants <= most
     }
 
-    fn compare(
-        &mut self,
-        op: Opcode,
-        (left_value, left): (VReg, Reg),
-        right: VReg,
-        right_reg: Reg,
-        bits: u16,
-    ) -> Condition {
+    fn compare(&mut self, op: Opcode, left: Operand, right: Operand, bits: u16) -> Condition {
+        let Operand {
+            value: left_value,
+            reg: left,
+        } = left;
+        let Operand {
+            value: right,
+            reg: right_reg,
+        } = right;
         if op == Opcode::Below
             && self.is_only_zero(left_value)
             && self.asm.fold_zero_below(left, right_reg, bits)
@@ -1035,7 +1072,7 @@ impl<'a> Lowering<'a> {
 
     /// Put back what `owner` keeps for its caller, and give up its frame.
     fn close_frame(&mut self, owner: FunctionId) {
-        self.keep_for_caller(owner, false);
+        self.keep_for_caller(owner, Keeping::Restore);
         let frame = self.frame(owner);
         if frame > 0 {
             self.asm.close_frame(frame);
@@ -1049,7 +1086,7 @@ impl<'a> Lowering<'a> {
         if frame > 0 {
             self.asm.open_frame(frame);
         }
-        self.keep_for_caller(owner, true);
+        self.keep_for_caller(owner, Keeping::Save);
     }
 
     /// Which blocks run with their function's frame open.
@@ -1164,17 +1201,20 @@ impl<'a> Lowering<'a> {
 
     /// Put what `owner` keeps for its caller in its frame, on entering, or
     /// back, on leaving.
-    fn keep_for_caller(&mut self, owner: FunctionId, entering: bool) {
+    fn keep_for_caller(&mut self, owner: FunctionId, keeping: Keeping) {
         let first = self.spill_slots(owner);
         let saved = self.saved.get(owner.index()).cloned().unwrap_or_default();
         for (at, reg) in (first..).zip(saved) {
-            if entering {
-                self.asm
-                    .store_slot(reg, self.local_slot(owner, FrameSlot::at(at)));
-            } else {
-                self.asm
-                    .load_slot(reg, self.local_slot(owner, FrameSlot::at(at)));
-                self.forget(reg);
+            match keeping {
+                Keeping::Save => {
+                    self.asm
+                        .store_slot(reg, self.local_slot(owner, FrameSlot::at(at)));
+                }
+                Keeping::Restore => {
+                    self.asm
+                        .load_slot(reg, self.local_slot(owner, FrameSlot::at(at)));
+                    self.forget(reg);
+                }
             }
         }
     }
@@ -1424,7 +1464,12 @@ impl<'a> Lowering<'a> {
             }
             (Opcode::Divide | Opcode::Modulo, Immediate::Bits(_)) => {
                 let operands = &self.selected.operands[inst.operands.range()];
-                self.emit_division(inst.opcode == Opcode::Modulo, operands[0], operands[1]);
+                let division = if inst.opcode == Opcode::Modulo {
+                    Division::Remainder
+                } else {
+                    Division::Quotient
+                };
+                self.emit_division(division, operands[0], operands[1]);
             }
             (Opcode::Equal | Opcode::Below | Opcode::FloatNotAbove, Immediate::Bits(bits)) => {
                 let condition = if inst.opcode == Opcode::FloatNotAbove {
@@ -1432,8 +1477,15 @@ impl<'a> Lowering<'a> {
                     Condition::NotAbove
                 } else {
                     let operands = &self.selected.operands[inst.operands.range()];
-                    let (compared, source) = (operands[0], operands[1]);
-                    self.compare(inst.opcode, (compared, reg(0)?), source, reg(1)?, bits)
+                    let compared = Operand {
+                        value: operands[0],
+                        reg: reg(0)?,
+                    };
+                    let source = Operand {
+                        value: operands[1],
+                        reg: reg(1)?,
+                    };
+                    self.compare(inst.opcode, compared, source, bits)
                 };
                 let result = result()?;
                 if self.is_branch_only_result(points, inst.result.expect("a compared result")) {
@@ -1455,7 +1507,11 @@ impl<'a> Lowering<'a> {
                 self.asm.load_indexed(
                     memory_width(width),
                     result()?,
-                    (reg(0)?, reg(1)?, scale),
+                    IndexedAddress {
+                        base: reg(0)?,
+                        index: reg(1)?,
+                        scale,
+                    },
                     displacement(offset)?,
                 );
             }
@@ -1482,8 +1538,15 @@ impl<'a> Lowering<'a> {
                 };
                 self.emit_store(
                     memory_width(width),
-                    (operands[1], reg(1)?),
-                    (reg(0)?, index, scale),
+                    Operand {
+                        value: operands[1],
+                        reg: reg(1)?,
+                    },
+                    Address {
+                        base: reg(0)?,
+                        index,
+                        scale,
+                    },
                     displacement(offset)?,
                 );
             }
@@ -1828,7 +1891,7 @@ impl<'a> Lowering<'a> {
         match count.count {
             barb::Count::Ones => self.asm.pop_count(dst, src, width),
             barb::Count::TrailingZeros => {
-                self.asm.bit_scan(true, dst, src, width);
+                self.asm.bit_scan(ScanDirection::Forward, dst, src, width);
                 let found = self.asm.label();
                 self.asm.jump_if(Condition::NotEqual, found);
                 self.asm.mov_imm32(dst, bits);
@@ -1838,7 +1901,7 @@ impl<'a> Lowering<'a> {
             // from one less than the width flips its bits; nought answers
             // what the same flip takes to the width.
             barb::Count::LeadingZeros => {
-                self.asm.bit_scan(false, dst, src, width);
+                self.asm.bit_scan(ScanDirection::Reverse, dst, src, width);
                 let found = self.asm.label();
                 self.asm.jump_if(Condition::NotEqual, found);
                 self.asm.mov_imm32(dst, 2 * bits - 1);
@@ -1858,22 +1921,27 @@ impl<'a> Lowering<'a> {
     fn emit_store(
         &mut self,
         width: MemoryWidth,
-        (value, src): (VReg, Reg),
-        (base, index, scale): (Reg, Option<Reg>, u8),
+        value: Operand,
+        address: Address,
         displacement: i32,
     ) {
+        let Operand { value, reg: src } = value;
         if self.is_unique_constant(value)
             && self
                 .asm
-                .fold_store_immediate(width, src, (base, index, scale), displacement)
+                .fold_store_immediate(width, src, address, displacement)
         {
             self.forget(src);
             return;
         }
+        let Address { base, index, scale } = address;
         match index {
-            Some(index) => self
-                .asm
-                .store_indexed(width, src, (base, index, scale), displacement),
+            Some(index) => self.asm.store_indexed(
+                width,
+                src,
+                IndexedAddress { base, index, scale },
+                displacement,
+            ),
             None => self.asm.store(width, src, base, displacement),
         }
     }
@@ -1886,7 +1954,7 @@ impl<'a> Lowering<'a> {
         self.known.fill(None);
     }
 
-    fn emit_division(&mut self, modulo: bool, dividend: VReg, divisor: VReg) {
+    fn emit_division(&mut self, division: Division, dividend: VReg, divisor: VReg) {
         // DIV must see the full operands even if only a narrow result is used.
         let bits = self
             .significant_bits(dividend)
@@ -1910,13 +1978,13 @@ impl<'a> Lowering<'a> {
         };
         self.asm.xor_self(Reg::Rdx);
         self.asm.divide(width);
-        if modulo {
+        if division == Division::Remainder {
             self.asm.mov_reg(Reg::Rax, Reg::Rdx, width);
         }
         if let Some((zero, end)) = guard {
             self.asm.jump(end);
             self.asm.bind(zero);
-            if !modulo {
+            if division == Division::Quotient {
                 self.asm.xor_self(Reg::Rax);
             }
             self.asm.bind(end);

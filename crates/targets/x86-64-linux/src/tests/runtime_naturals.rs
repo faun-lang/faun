@@ -115,11 +115,11 @@ fn source_rotates_select_native_widths_and_wrap_the_count() {
 /// as rustc does, and writes no `popcnt`.
 #[test]
 fn counts_of_zeros_scan_and_a_count_of_ones_is_its_arithmetic() {
-    use crate::machine::Inst;
+    use crate::machine::{Inst, ScanDirection};
     let target = crate::X86_64Linux;
     for (method, scan) in [
-        ("trailing_zeros", Some(true)),
-        ("leading_zeros", Some(false)),
+        ("trailing_zeros", Some(ScanDirection::Forward)),
+        ("leading_zeros", Some(ScanDirection::Reverse)),
         ("count_ones", None),
     ] {
         let source = format!(
@@ -136,7 +136,7 @@ fn counts_of_zeros_scan_and_a_count_of_ones_is_its_arithmetic() {
         let scans = code
             .iter()
             .filter_map(|inst| match inst {
-                Inst::BitScan { forward, .. } => Some(*forward),
+                Inst::BitScan { direction, .. } => Some(*direction),
                 _ => None,
             })
             .collect::<Vec<_>>();
