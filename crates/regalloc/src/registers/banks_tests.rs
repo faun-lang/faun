@@ -237,9 +237,6 @@ fn fixed_duplicate_copies_are_not_shared() {
     assert!(allocate(&code).unwrap_err().contains("more registers"));
 }
 
-/// Returns the register that each write to memory comes from.
-///
-/// A write happens where a value is created or where it goes into memory.
 fn written_from(allocation: &Allocation<Reg>) -> Vec<Reg> {
     allocation
         .stores
@@ -278,7 +275,6 @@ fn call_clobber_spills_and_reloads_floats() {
     }
     halt(&mut code);
     let (live, allocation, states) = allocate_recording(&code).unwrap();
-    // Each value is written to memory once, from a float register.
     let written = written_from(&allocation);
     assert_eq!(written.len(), 5);
     assert!(written.iter().all(|&reg| FP.contains(reg)));
@@ -428,12 +424,9 @@ fn tied_chain_takes_consumer_bank() {
     }
 }
 
-/// A value read only after a loop is kept in memory from the loop's head.
-///
-/// The value is created before the loop, and either bank could hold it. The
-/// loop needs both general registers. The floating-point registers give no
-/// room for what the loop creates. Otherwise the value would be moved out of
-/// the way inside the loop and brought back each time the loop repeats.
+/// The loop needs both general registers, and the floating-point registers
+/// give no room for what it creates. A value not in memory from the head is
+/// moved out of the way and brought back each time the loop repeats.
 #[test]
 #[expect(clippy::too_many_lines, reason = "one loop and its banks")]
 fn loop_head_spills_unread_mixed_bank_value() {
