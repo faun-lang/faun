@@ -720,6 +720,17 @@ impl Compiler<'_> {
             return self.plan(&peeled, subjects, next);
         }
         let Some(first) = rows.first() else {
+            // A function taking `[]`, such as its structural `to_str`, has
+            // no clauses because it can never be called.
+            let uninhabited = subjects.iter().find(
+                |subject| matches!(subject.ty.kind(), TypeKind::Variants(tags) if tags.is_empty()),
+            );
+            if let Some(subject) = uninhabited {
+                return Ok(Decision::Unreachable {
+                    subject: subject.value,
+                    ty: subject.ty,
+                });
+            }
             return match &self.run_out {
                 RunOut::Refused => Err(error("function clauses are not exhaustive")),
                 RunOut::Unreachable(subject) => Ok(Decision::Unreachable {
