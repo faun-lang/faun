@@ -54,13 +54,13 @@ fn narrow_constants(source: &Program, widths: &mut [u16]) {
     }
 }
 
-/// Which values are handed to a block's parameters, by a loop starting or
+/// Which values are passed to a block's parameters, by a loop starting or
 /// by a region it leaves.
-fn handed_on(source: &Program) -> Vec<bool> {
-    let mut handed = vec![false; source.values_count()];
-    let mut hand = |values: &[ValueId]| {
+fn passed_to_blocks(source: &Program) -> Vec<bool> {
+    let mut passed = vec![false; source.values_count()];
+    let mut mark_passed = |values: &[ValueId]| {
         for value in values {
-            handed[value.index()] = true;
+            passed[value.index()] = true;
         }
     };
     let mut regions = Vec::new();
@@ -77,7 +77,7 @@ fn handed_on(source: &Program) -> Vec<bool> {
                     ..
                 } => regions.extend([then_region, else_region]),
                 SourceOp::Loop { initial, body } => {
-                    hand(source.values(initial));
+                    mark_passed(source.values(initial));
                     regions.push(body);
                 }
                 _ => {}
@@ -88,10 +88,10 @@ fn handed_on(source: &Program) -> Vec<bool> {
         if let Some(terminator) = source.region(region).terminator
             && terminator.exit != Exit::Return
         {
-            hand(source.values(terminator.values));
+            mark_passed(source.values(terminator.values));
         }
     }
-    handed
+    passed
 }
 
 /// A value's virtual register is its number.
@@ -174,7 +174,7 @@ pub(crate) enum Opcode {
 
 impl Opcode {
     /// Whether it reads or writes the stack around a call.
-    pub(crate) const fn reaches_the_stack(self) -> bool {
+    pub(crate) const fn is_call_area_access(self) -> bool {
         matches!(
             self,
             Self::LoadOutgoing | Self::StoreOutgoing | Self::LoadIncoming | Self::StoreIncoming
@@ -183,7 +183,7 @@ impl Opcode {
 
     /// Whether it asks the kernel, or calls, and so overwrites what a call
     /// overwrites.
-    const fn calls(self) -> bool {
+    const fn is_call(self) -> bool {
         matches!(
             self,
             Self::Call
@@ -221,8 +221,8 @@ impl Opcode {
         }
     }
 
-    /// Where what it answers is left.
-    const fn answered_in(self) -> Constraint {
+    /// Where its result is left.
+    const fn result_constraint(self) -> Constraint {
         match self {
             Self::Call
             | Self::WriteFd
@@ -319,7 +319,7 @@ impl Inst {
                 (Opcode::CallResult, Immediate::Integer(place)) => {
                     Constraint::Fixed(*RESULT_REGISTERS.get(usize::try_from(place).ok()?)?)
                 }
-                _ => self.opcode.answered_in(),
+                _ => self.opcode.result_constraint(),
             };
             return Some(OperandSpec {
                 role: Role::Def,
@@ -388,7 +388,7 @@ impl Inst {
         match self.opcode {
             Opcode::Call => call_clobbers(),
             Opcode::Digits => faun_regalloc::RegSet::of(&(0..8).map(Reg::x).collect::<Vec<_>>()),
-            op if op.calls() => kernel_clobbers(),
+            op if op.is_call() => kernel_clobbers(),
             _ => faun_regalloc::RegSet::EMPTY,
         }
     }
@@ -417,7 +417,7 @@ const RESULT_REGISTERS: [Reg; 8] = [
 const EXIT_REGISTER: [Reg; 1] = [Reg::x(0)];
 
 /// The allocator's name for the source's function `id`: the same number.
-fn allocated(id: FunctionId) -> Owner {
+fn owner_of(id: FunctionId) -> Owner {
     Owner::at(id.index())
 }
 
@@ -468,7 +468,7 @@ impl Selected {
                     let inst = self.instructions[id];
                     matches!(
                         (inst.opcode, inst.immediate),
-                        (Opcode::Call, Immediate::Function(callee)) if cold.contains(&allocated(callee))
+                        (Opcode::Call, Immediate::Function(callee)) if cold.contains(&owner_of(callee))
                     )
                 })
             })
@@ -489,7 +489,7 @@ struct BlockDraft {
 struct Flow {
     join: Option<BlockId>,
     repeat: Option<BlockId>,
-    leave: Option<BlockId>,
+    exit: Option<BlockId>,
     /// The block before the outermost loop this region is in, if any:
     /// what is the same every way round any of them is worked out there.
     preheader: Option<BlockId>,
@@ -508,7 +508,7 @@ struct Indexed {
     addresses: rustc_hash::FxHashMap<ValueId, (ValueId, ValueId, u8)>,
     /// The sums, shifts and conversions the loads and stores take in, never
     /// selected.
-    taken: rustc_hash::FxHashSet<ValueId>,
+    absorbed: rustc_hash::FxHashSet<ValueId>,
 }
 
 /// What [`Indexed::read`] finds in one walk of a program.
@@ -531,7 +531,7 @@ impl Indexed {
         let read = Self::read(source);
         let mut found = Self {
             addresses: rustc_hash::FxHashMap::default(),
-            taken: rustc_hash::FxHashSet::default(),
+            absorbed: rustc_hash::FxHashSet::default(),
         };
         let sums = found.sums(source, &read, &uses);
         // A shift is left out only where every sum reading it scales it in
@@ -556,13 +556,13 @@ impl Indexed {
                 (true, false) => (right, left),
                 (false, false) => {
                     found.addresses.insert(address, (left, right, 0));
-                    found.taken.extend([sum, address]);
+                    found.absorbed.extend([sum, address]);
                     continue;
                 }
             };
             let (index, scale) = read.shifted[&shift];
             found.addresses.insert(address, (base, index, scale));
-            found.taken.extend([sum, address, shift]);
+            found.absorbed.extend([sum, address, shift]);
         }
         found
     }
@@ -594,9 +594,9 @@ impl Indexed {
                 continue;
             };
             let mut unconvert = |value: ValueId| match read.converted.get(&value) {
-                Some(&inner) if Self::takes_nothing(source, value, inner) => {
+                Some(&inner) if Self::is_free_conversion(source, value, inner) => {
                     if once(value) {
-                        self.taken.insert(value);
+                        self.absorbed.insert(value);
                     }
                     inner
                 }
@@ -619,7 +619,7 @@ impl Indexed {
     /// nothing: added to, the address itself can be read in its place,
     /// where a conversion of its own would be held in its own register,
     /// copied out of the address's wherever that lives on.
-    fn takes_nothing(source: &Program, value: ValueId, inner: ValueId) -> bool {
+    fn is_free_conversion(source: &Program, value: ValueId, inner: ValueId) -> bool {
         source.class(value) == Class::Word && source.class(inner) == Class::Address
     }
 
@@ -680,22 +680,22 @@ struct Selector<'a> {
     /// What each conversion that changes no bit is read as: the value it
     /// converts, so nothing is emitted for it.
     forwarded: Vec<Option<ValueId>>,
-    /// Values handed to a block's parameters: see [`handed_on`].
-    handed_on: Vec<bool>,
+    /// Values passed to a block's parameters: see [`passed_to_blocks`].
+    passed_to_blocks: Vec<bool>,
     operands: Vec<VReg>,
     instructions: Pool<InstId, Inst>,
     blocks: Pool<BlockId, BlockDraft>,
     functions: Vec<Function>,
-    /// Where each value is made: its block, and the instruction making it,
+    /// Where each value is defined: its block, and the instruction defining it,
     /// or none for a block's parameter.
-    made: rustc_hash::FxHashMap<VReg, (BlockId, Option<InstId>)>,
+    definitions: rustc_hash::FxHashMap<VReg, (BlockId, Option<InstId>)>,
     /// Each base and offset an indexed access reads, and the value holding
     /// their sum: see [`Selector::offset_base`].
     offset_bases: rustc_hash::FxHashMap<(VReg, i32), VReg>,
     /// Instructions to put in after where something is made, at the end.
     insertions: Vec<(BlockId, Option<InstId>, InstId)>,
     /// The block before the outermost loop each block is in, by block.
-    hoisted: Vec<Option<BlockId>>,
+    preheaders: Vec<Option<BlockId>>,
 }
 
 /// Select, allocate and lower `source`, favouring speed or size where they
@@ -706,7 +706,7 @@ pub(crate) fn select_and_allocate(
     arguments: Option<DataId>,
 ) -> Result<crate::machine::Allocated, String> {
     let selected = select(source, arguments)?;
-    allocate::allocate(&selected, allocated(source.entry()), favour)
+    allocate::allocate(&selected, owner_of(source.entry()), favour)
 }
 
 #[expect(
@@ -730,16 +730,16 @@ pub(crate) fn select(source: &Program, arguments: Option<DataId>) -> Result<Sele
         widths,
         whole: faun_core::ir::conversions_taking_nothing(source),
         forwarded: vec![None; source.values_count()],
-        handed_on: handed_on(source),
+        passed_to_blocks: passed_to_blocks(source),
         rotates: rotates::Plan::new(source),
         operands: Vec::new(),
         instructions: Pool::default(),
         blocks: Pool::default(),
         functions: Vec::new(),
-        made: rustc_hash::FxHashMap::default(),
+        definitions: rustc_hash::FxHashMap::default(),
         offset_bases: rustc_hash::FxHashMap::default(),
         insertions: Vec::new(),
-        hoisted: Vec::new(),
+        preheaders: Vec::new(),
     };
     let entry = source.entry();
     let rest = (0..source.functions().len())
@@ -751,9 +751,9 @@ pub(crate) fn select(source: &Program, arguments: Option<DataId>) -> Result<Sele
             continue;
         };
         let params = source.values(source.region(body).params);
-        let first = selector.function_entry(allocated(source_id), source_id == entry, params)?;
+        let first = selector.function_entry(owner_of(source_id), source_id == entry, params)?;
         selector.functions.push(Function {
-            source: allocated(source_id),
+            source: owner_of(source_id),
             entry: first,
             stack_params: params.len().saturating_sub(ARG_COUNT),
             stack_results: function
@@ -768,13 +768,13 @@ pub(crate) fn select(source: &Program, arguments: Option<DataId>) -> Result<Sele
             cold: function.cold,
         });
         selector.region(
-            allocated(source_id),
+            owner_of(source_id),
             body,
             first,
             Flow {
                 join: None,
                 repeat: None,
-                leave: None,
+                exit: None,
                 preheader: None,
             },
         )?;
@@ -867,11 +867,11 @@ impl Selector<'_> {
         Ok(selected)
     }
 
-    fn hoist_to(&mut self, block: BlockId, preheader: Option<BlockId>) {
-        if self.hoisted.len() <= block.index() {
-            self.hoisted.resize(block.index() + 1, None);
+    fn set_preheader(&mut self, block: BlockId, preheader: Option<BlockId>) {
+        if self.preheaders.len() <= block.index() {
+            self.preheaders.resize(block.index() + 1, None);
         }
-        self.hoisted[block.index()] = preheader;
+        self.preheaders[block.index()] = preheader;
     }
 
     /// Put each sum [`Selector::offset_base`] made just after where its base
@@ -907,8 +907,8 @@ impl Selector<'_> {
     fn float_constants(&mut self) {
         let mut floats = vec![None::<bool>; self.widths.len()];
         let mut read = |value: VReg, float: bool| {
-            let held = &mut floats[value.index()];
-            *held = Some(held.unwrap_or(true) && float);
+            let seen = &mut floats[value.index()];
+            *seen = Some(seen.unwrap_or(true) && float);
         };
         for block in &self.blocks {
             for &id in &block.instructions {
@@ -959,7 +959,7 @@ impl Selector<'_> {
         let mut renamed = rustc_hash::FxHashMap::<VReg, VReg>::default();
         for at in 0..self.blocks.len() {
             let block = BlockId::at(at);
-            let Some(preheader) = self.hoisted.get(at).copied().flatten() else {
+            let Some(preheader) = self.preheaders.get(at).copied().flatten() else {
                 continue;
             };
             let mut stays = Vec::with_capacity(self.blocks[block].instructions.len());
@@ -967,8 +967,8 @@ impl Selector<'_> {
                 let inst = self.instructions[id];
                 match (inst.opcode, inst.immediate, inst.result) {
                     (Opcode::FloatConstant, Immediate::Integer(number), Some(result)) => {
-                        if let Some(&held) = kept.get(&(preheader, number)) {
-                            renamed.insert(result, held);
+                        if let Some(&hoisted) = kept.get(&(preheader, number)) {
+                            renamed.insert(result, hoisted);
                         } else {
                             kept.insert((preheader, number), result);
                             self.blocks[preheader].instructions.insert(0, id);
@@ -983,8 +983,8 @@ impl Selector<'_> {
             return;
         }
         for operand in &mut self.operands {
-            if let Some(&held) = renamed.get(operand) {
-                *operand = held;
+            if let Some(&hoisted) = renamed.get(operand) {
+                *operand = hoisted;
             }
         }
         self.renumber();
@@ -1008,7 +1008,7 @@ impl Selector<'_> {
     fn block(&mut self, owner: Owner, params: &[ValueId]) -> BlockId {
         let block = BlockId::at(self.blocks.len());
         for &param in params {
-            self.made.insert(vreg(param), (block, None));
+            self.definitions.insert(vreg(param), (block, None));
         }
         self.blocks.push(BlockDraft {
             owner,
@@ -1055,7 +1055,7 @@ impl Selector<'_> {
     fn forward(&mut self, result: ValueId, value: ValueId) -> bool {
         let value = self.read_as(value);
         let fits = self.widths[value.index()] <= self.widths[result.index()]
-            || (self.whole[result.index()] && !self.handed_on[result.index()]);
+            || (self.whole[result.index()] && !self.passed_to_blocks[result.index()]);
         if fits {
             self.forwarded[result.index()] = Some(value);
         }
@@ -1091,7 +1091,7 @@ impl Selector<'_> {
         });
         self.blocks[block].instructions.push(id);
         if let Some(result) = result {
-            self.made.insert(result, (block, Some(id)));
+            self.definitions.insert(result, (block, Some(id)));
         }
     }
 
@@ -1112,7 +1112,7 @@ impl Selector<'_> {
         if let Some(&sum) = self.offset_bases.get(&(base, bytes)) {
             return (sum, Offset::Bytes(0));
         }
-        let Some(&(block, after)) = self.made.get(&base) else {
+        let Some(&(block, after)) = self.definitions.get(&base) else {
             return (base, offset);
         };
         let sum = VReg::at(self.widths.len());
@@ -1125,7 +1125,7 @@ impl Selector<'_> {
             immediate: Immediate::Integer(u64::from(bytes.cast_unsigned())),
         });
         self.insertions.push((block, after, id));
-        self.made.insert(sum, (block, Some(id)));
+        self.definitions.insert(sum, (block, Some(id)));
         self.offset_bases.insert((base, bytes), sum);
         (sum, Offset::Bytes(0))
     }
@@ -1151,19 +1151,19 @@ impl Selector<'_> {
     }
 
     fn terminate(&mut self, block: BlockId, terminator: Terminator) {
-        let held = &mut self.blocks[block].terminator;
-        assert!(held.is_none(), "an x86 block is terminated once");
-        *held = Some(terminator);
+        let slot = &mut self.blocks[block].terminator;
+        assert!(slot.is_none(), "an x86 block is terminated once");
+        *slot = Some(terminator);
     }
 
-    /// What a return hands back in registers, each its own: a value
-    /// answered twice is copied for its second register, as one value is in
+    /// What a return passes back in registers, each its own: a value
+    /// returned twice is copied for its second register, as one value is in
     /// one register at a time.
-    fn answers(&mut self, block: BlockId, values: &[ValueId]) -> Range {
-        let mut answered: Vec<VReg> = Vec::with_capacity(values.len());
+    fn return_values(&mut self, block: BlockId, values: &[ValueId]) -> Range {
+        let mut returned: Vec<VReg> = Vec::with_capacity(values.len());
         for &value in values {
             let mut read = self.vreg(value);
-            if answered.contains(&read) {
+            if returned.contains(&read) {
                 let copy = VReg::at(self.widths.len());
                 self.widths.push(self.widths[read.index()]);
                 let operands = append(&mut self.operands, &[read]);
@@ -1176,9 +1176,9 @@ impl Selector<'_> {
                 self.blocks[block].instructions.push(id);
                 read = copy;
             }
-            answered.push(read);
+            returned.push(read);
         }
-        append(&mut self.operands, &answered)
+        append(&mut self.operands, &returned)
     }
 
     fn edge_args(&mut self, values: &[ValueId]) -> Range {
@@ -1198,10 +1198,11 @@ impl Selector<'_> {
         flow: Flow,
     ) -> Result<(), String> {
         let source = self.source;
-        self.hoist_to(block, flow.preheader);
+        self.set_preheader(block, flow.preheader);
         for (op, results) in source.walk(region) {
             if let [result] = *results {
-                if self.rotates.omitted.contains(&result) || self.indexed.taken.contains(&result) {
+                if self.rotates.omitted.contains(&result) || self.indexed.absorbed.contains(&result)
+                {
                     continue;
                 }
                 if let Some(&rotate) = self.rotates.roots.get(&result) {
@@ -1484,8 +1485,10 @@ impl Selector<'_> {
                             &args[..registers],
                             Immediate::Function(function),
                         );
-                        let answered = results.len().min(RESULT_REGISTERS.len());
-                        for (at, &value) in results.iter().enumerate().take(answered).skip(1) {
+                        let register_results = results.len().min(RESULT_REGISTERS.len());
+                        for (at, &value) in
+                            results.iter().enumerate().take(register_results).skip(1)
+                        {
                             self.emit(
                                 block,
                                 Opcode::CallResult,
@@ -1494,7 +1497,7 @@ impl Selector<'_> {
                                 Immediate::Integer(u64::try_from(at).expect("a few results")),
                             );
                         }
-                        for (at, &value) in results.iter().skip(answered).enumerate() {
+                        for (at, &value) in results.iter().skip(register_results).enumerate() {
                             let slot = args.len() - registers + at;
                             self.emit(
                                 block,
@@ -1556,7 +1559,7 @@ impl Selector<'_> {
                             ..flow
                         },
                     )?;
-                    self.hoist_to(join, flow.preheader);
+                    self.set_preheader(join, flow.preheader);
                     block = join;
                 }
                 SourceOp::Loop { initial, body } => {
@@ -1571,11 +1574,11 @@ impl Selector<'_> {
                         Flow {
                             join: None,
                             repeat: Some(head),
-                            leave: Some(exit),
+                            exit: Some(exit),
                             preheader: flow.preheader.or(Some(block)),
                         },
                     )?;
-                    self.hoist_to(exit, flow.preheader);
+                    self.set_preheader(exit, flow.preheader);
                     block = exit;
                 }
             }
@@ -1616,7 +1619,7 @@ impl Selector<'_> {
             }
             Exit::Break => {
                 let target = flow
-                    .leave
+                    .exit
                     .ok_or_else(|| "aarch64 break has no selected loop".to_owned())?;
                 let args = self.edge_args(values);
                 self.terminate(block, Terminator::Jump { target, args });
@@ -1634,9 +1637,9 @@ impl Selector<'_> {
                 } else {
                     &RESULT_REGISTERS
                 };
-                let answered = values.len().min(registers.len());
-                let in_registers = self.answers(block, &values[..answered]);
-                for (at, &value) in values.iter().skip(answered).enumerate() {
+                let register_results = values.len().min(registers.len());
+                let in_registers = self.return_values(block, &values[..register_results]);
+                for (at, &value) in values.iter().skip(register_results).enumerate() {
                     self.emit(
                         block,
                         Opcode::StoreIncoming,

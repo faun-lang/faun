@@ -367,7 +367,7 @@ pub(crate) enum Inst {
 
 impl Inst {
     /// Whether control does not go on to the next instruction.
-    pub(crate) const fn ends_flow(self) -> bool {
+    pub(crate) const fn has_no_fallthrough(self) -> bool {
         matches!(self, Self::Return | Self::Jump { .. })
     }
 
@@ -396,7 +396,7 @@ impl Inst {
     }
 
     /// Whether it is a conditional jump.
-    pub(crate) const fn branches(self) -> bool {
+    pub(crate) const fn is_conditional_jump(self) -> bool {
         matches!(
             self,
             Self::JumpIf { .. } | Self::JumpZero { .. } | Self::TestBit { .. }
@@ -721,7 +721,7 @@ impl Builder {
     /// An address one load or store reaches: the offset itself where it
     /// fits, and otherwise the sum worked out in [`ADDRESS_SCRATCH`].
     fn reachable(&mut self, width: MemWidth, base: Reg, offset: i64) -> Address {
-        if offset_fits(width, offset) {
+        if is_offset_reachable(width, offset) {
             return Address::Offset(base, offset);
         }
         self.mov_imm(ADDRESS_SCRATCH, offset.cast_unsigned());
@@ -819,7 +819,7 @@ pub(crate) fn add_immediate(value: u64) -> Option<(u16, bool)> {
 /// Whether a load or store of `width` reaches `offset` from its base in
 /// one instruction: scaled and unsigned below 4096 of its size, or any
 /// byte within nine signed bits.
-pub(crate) fn offset_fits(width: MemWidth, offset: i64) -> bool {
+pub(crate) fn is_offset_reachable(width: MemWidth, offset: i64) -> bool {
     let size = width.bytes();
     (offset >= 0 && offset % size == 0 && offset / size < 4096) || (-256..256).contains(&offset)
 }
