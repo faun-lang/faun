@@ -308,6 +308,20 @@ fn a_result_that_cannot_fail_is_shown_and_compared() {
     assert_eq!(support::test_file(&package.entry()), (Vec::new(), 2));
 }
 
+/// A type nothing decides, whose values are only shown or compared, is `[]`.
+#[test]
+fn an_undecided_type_only_read_defaults_to_the_empty_row() {
+    let package = Package::new(
+        "undecided-row",
+        "stub(_) -> Ok(\"\")
+
+         expect [] == []
+         expect \"finished: ${Ok(\"done\")}\" == \"finished: Ok(\\\"done\\\")\"
+         expect stub(1).to_str() == \"Ok(\\\"\\\")\"",
+    );
+    assert_eq!(support::test_file(&package.entry()), (Vec::new(), 3));
+}
+
 /// A constructor its module exports with its type's `.*` may be imported
 /// by itself, as Ori imports `Read` from the host. One exported only with
 /// its type, without `.*`, may not: see `refused/`.

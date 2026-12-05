@@ -1,0 +1,8 @@
+error: `cmp` is asked where nothing decides a type it needs
+ --> empty_lists_sorted_need_their_element_type_decided.fn:4:15
+  |
+4 | nothing(_) -> [].sort().len() == 0
+  |               ^^^^^^^^^
+  |
+  = note: `List(_)`'s `sort` asks the `cmp` of its `_`, and nothing here says what that is
+  = help: let a signature decide it

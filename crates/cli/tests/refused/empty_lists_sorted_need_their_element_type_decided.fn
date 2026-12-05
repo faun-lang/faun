@@ -1,4 +1,4 @@
 import std.host {Host}
 
 nothing : Nat -> Bool
-nothing(_) -> [] == []
+nothing(_) -> [].sort().len() == 0
