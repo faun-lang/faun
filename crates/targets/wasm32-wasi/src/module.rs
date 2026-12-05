@@ -19,7 +19,7 @@ const KIND_MEMORY: u8 = 0x02;
 const WASI: &str = "wasi_snapshot_preview1";
 const PAGE_SIZE: u32 = 65536;
 
-pub(crate) fn module(code: &Code) -> Vec<u8> {
+pub(crate) fn encode(code: &Code) -> Vec<u8> {
     // Imports come first in the function index space, so every body is
     // numbered after them.
     let imports = len32(code.imports.len());
@@ -47,7 +47,7 @@ pub(crate) fn module(code: &Code) -> Vec<u8> {
             s.uleb(imports + len32(index));
         }
     });
-    if code.memory {
+    if code.has_memory {
         out.section(MEMORY, |s| {
             s.uleb(1);
             s.byte(0x00);
@@ -96,8 +96,8 @@ fn types(out: &mut Bytes, code: &Code) {
 /// it, which for a program that prints nothing is never.
 fn exports(out: &mut Bytes, code: &Code, imports: u32) {
     out.section(EXPORT, |s| {
-        s.uleb(1 + u32::from(code.memory));
-        if code.memory {
+        s.uleb(1 + u32::from(code.has_memory));
+        if code.has_memory {
             s.name("memory");
             s.byte(KIND_MEMORY);
             s.uleb(0);
