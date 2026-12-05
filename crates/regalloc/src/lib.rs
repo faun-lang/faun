@@ -1,33 +1,36 @@
-//! Pieces of code generation a target with a file of registers takes up.
+//! Parts of code generation that a target with a register file uses.
 //!
-//! What a machine with a file of registers shares with others like it is
-//! kept here, so a new target of that kind brings a description of itself
-//! rather than an allocator.
+//! This crate holds what a machine with a register file shares with other
+//! machines like it. A new target of that kind therefore provides a
+//! description of itself rather than an allocator.
 //!
-//! - [`registers`]: register allocation over a target's instructions, each
-//!   saying which registers its operands must or may be in.
-//! - [`parallel_copy`]: moving several values between places at once, as
-//!   the edges and operands an allocation leaves need.
+//! - [`registers`] does register allocation over a target's instructions.
+//!   Each instruction specifies which registers its operands must or may be
+//!   in.
+//! - [`parallel_copy`] moves several values between places at once. The
+//!   edges and operands that an allocation leaves need these moves.
 //!
-//! A target reached through something else -- a stack machine, or one whose
-//! values live in memory -- takes none of this.
+//! A target reached through something other than a register file, such as a
+//! stack machine or a machine whose values live in memory, uses none of this.
 
 pub mod parallel_copy;
 pub mod registers;
 
 use barb::index::index;
 
-// A function the code holds: which blocks belong together, and so share
-// a frame. A target numbers its functions as it likes.
+// A function in the code. It determines which blocks belong together and
+// so share a frame. A target numbers its functions as it likes.
 index!(pub FunctionId);
 
-/// A register of a target's file, which it names as it likes and numbers
-/// below 64 for sets of them.
+/// A register in a target's register file.
+///
+/// The target names its registers as it likes. It numbers them below 64 so
+/// that they can be put in sets.
 pub trait Register: Copy + Eq + core::fmt::Debug + 'static {
     fn number(self) -> u8;
 }
 
-/// A set of registers, by number.
+/// A set of registers, identified by number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RegSet(pub u64);
 
@@ -50,8 +53,9 @@ impl RegSet {
     }
 }
 
-/// A slot of a function's frame, numbered from nought; a target says how
-/// far from where the frame is kept each lies.
+/// A slot in a function's frame, numbered from zero.
+///
+/// A target determines how far each slot lies from where the frame is kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameSlot(u32);
 
