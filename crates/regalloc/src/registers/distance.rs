@@ -20,7 +20,7 @@ pub(super) const NEVER: u32 = u32::MAX;
 pub(super) struct Distances {
     /// For each block, each value read in it and the point where it is
     /// read, in order.
-    reads: Vec<Vec<(VReg, u32)>>,
+    reads: Vec<Vec<Read>>,
     /// For each block, how far from its end each value live at its end is
     /// next read.
     ///
@@ -30,6 +30,15 @@ pub(super) struct Distances {
     ends: Vec<Point>,
     /// For each block, whether it is in a loop.
     in_loop: Vec<bool>,
+}
+
+/// A read of a value, at a point's number.
+///
+/// Reads sort by value first, then by point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Read {
+    value: VReg,
+    at: u32,
 }
 
 impl Distances {
@@ -50,11 +59,17 @@ impl Distances {
             for points in &layout.instructions {
                 let inst = code.instructions[points.instruction];
                 for &operand in &code.operands[inst.operands.range()] {
-                    read.push((operand, points.early.0));
+                    read.push(Read {
+                        value: operand,
+                        at: points.early.0,
+                    });
                 }
             }
             visit_terminator_values(code, block.terminator, |value| {
-                read.push((value, layout.terminator.0));
+                read.push(Read {
+                    value,
+                    at: layout.terminator.0,
+                });
             });
             read.sort_unstable();
             read.dedup();
@@ -62,14 +77,14 @@ impl Distances {
             ends[at] = layout.terminator;
         }
         let traversal = depth_first(code);
-        let (exit_costs, in_loop) = exit_costs(code, &traversal.back);
+        let exits = exit_costs(code, &traversal.back);
         let mut distances = Self {
             reads,
             out,
             ends,
-            in_loop,
+            in_loop: exits.in_loop,
         };
-        distances.solve(code, liveness, &exit_costs, &traversal.finished);
+        distances.solve(code, liveness, &exits.costs, &traversal.finished);
         distances
     }
 
@@ -169,8 +184,11 @@ impl Distances {
     ) -> u32 {
         let at = block.index();
         let reads = &self.reads[at];
-        let ahead = reads.partition_point(|&read| read < (value, point.0));
-        if let Some(&(read, read_at)) = reads.get(ahead)
+        let ahead = reads.partition_point(|&read| read < Read { value, at: point.0 });
+        if let Some(&Read {
+            value: read,
+            at: read_at,
+        }) = reads.get(ahead)
             && read == value
         {
             return read_at - point.0;
@@ -268,28 +286,40 @@ fn depth_first_from<R: Register>(
 ) {
     seen[root.index()] = Seen::Within;
     // Each block being traversed, and which of its edges is next.
-    let mut stack = vec![(root, 0)];
+    let mut stack = vec![Visit {
+        block: root,
+        edge: 0,
+    }];
     while let Some(top) = stack.last_mut() {
-        let (at, edge) = *top;
+        let Visit { block: at, edge } = *top;
         if edge == 2 {
             seen[at.index()] = Seen::Finished;
             traversal.finished.push(at);
             stack.pop();
             continue;
         }
-        top.1 += 1;
+        top.edge += 1;
         let Some(target) = successors(code.blocks[at].terminator)[edge] else {
             continue;
         };
         match seen[target.index()] {
             Seen::Not => {
                 seen[target.index()] = Seen::Within;
-                stack.push((target, 0));
+                stack.push(Visit {
+                    block: target,
+                    edge: 0,
+                });
             }
             Seen::Within => traversal.back[at.index()][edge] = true,
             Seen::Finished => {}
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Visit {
+    block: BlockId,
+    edge: usize,
 }
 
 /// Returns the loops each block is in, numbered in the order they were
@@ -330,7 +360,7 @@ fn enclosing_loops<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> Vec<Vec<u
 
 /// Returns, for each block, the cost of taking each of its edges for the
 /// loops the edge leaves, and whether the block is in a loop.
-fn exit_costs<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> (Vec<Vec<u32>>, Vec<bool>) {
+fn exit_costs<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> LoopExits {
     let enclosing = enclosing_loops(code, back);
     let exit_costs = code
         .blocks
@@ -350,8 +380,16 @@ fn exit_costs<R: Register>(code: &Code<R>, back: &[[bool; 2]]) -> (Vec<Vec<u32>>
                 .collect()
         })
         .collect();
-    (
-        exit_costs,
-        enclosing.iter().map(|loops| !loops.is_empty()).collect(),
-    )
+    LoopExits {
+        costs: exit_costs,
+        in_loop: enclosing.iter().map(|loops| !loops.is_empty()).collect(),
+    }
+}
+
+/// For each block, the cost of taking each of its edges, and whether the
+/// block is in a loop.
+#[derive(Debug)]
+struct LoopExits {
+    costs: Vec<Vec<u32>>,
+    in_loop: Vec<bool>,
 }

@@ -245,7 +245,7 @@ fn written_from(allocation: &Allocation<Reg>) -> Vec<Reg> {
     allocation
         .stores
         .iter()
-        .map(|&(_, reg, _)| reg)
+        .map(|store| store.register)
         .chain(allocation.transitions.iter().filter_map(|transition| {
             match (transition.from, transition.to) {
                 (Location::Register(reg), Location::Spill(_)) => Some(reg),
