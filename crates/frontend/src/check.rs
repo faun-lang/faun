@@ -132,14 +132,14 @@ mod equations;
 mod joins;
 mod pending;
 mod precedence;
+mod render;
 mod ty;
 mod unify;
 
 use components::{binary_member, components, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
-use unify::{
-    Infer, Mismatch, Scheme, format_type_pair, free_scheme, free_variables, show, substitute,
-};
+use render::{format_type_pair, show};
+use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
 
 /// Checks a program and elaborates it into typed HIR.
 ///
