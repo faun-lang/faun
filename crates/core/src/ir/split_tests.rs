@@ -1,6 +1,7 @@
 //! Splitting keeps what a program answers: each instruction on numbers wider
 //! than the word answers the same run a word at a time as it does whole.
 
+use super::BufferSlice;
 use num_bigint::BigUint;
 
 use super::evaluate::{self, RejectHost};
@@ -279,12 +280,12 @@ fn crossing(wide: Class) -> (Program, FunctionId) {
         let shape = b.shape(&[Class::Word, wide]);
         let seven = b.constant(Class::Word, 7);
         let cell = b.cell(1, shape, &[seven, looped]);
-        let value = b.cell_field((wide, shape), cell, 1);
+        let value = b.cell_field(wide, shape, cell, 1);
         let elements = b.shape(&[wide]);
         let empty = b.buffer_empty(elements);
         let none = b.constant(Class::Word, 0);
-        let pushed = b.buffer_push((empty, none, none), elements, &[value]);
-        let read = b.buffer_field((wide, elements), pushed.into(), 0);
+        let pushed = b.buffer_push(BufferSlice::new(empty, none, none), elements, &[value]);
+        let read = b.buffer_field(wide, elements, pushed.into(), 0);
         let constant = b.constant(wide, 0x1234_5678_9abc);
         b.ret(&[read, constant]);
     });

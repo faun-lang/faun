@@ -273,6 +273,12 @@ struct Frame {
     base: usize,
 }
 
+#[derive(Clone, Copy)]
+struct FrameSlot {
+    function: FunctionId,
+    offset: u32,
+}
+
 struct Machine<'a, H> {
     program: &'a Program,
     config: Config,
@@ -283,7 +289,7 @@ struct Machine<'a, H> {
     frames: Vec<Frame>,
     /// Each value's function and place in that function's frame, once the
     /// function has been called.
-    places: Vec<Option<(FunctionId, u32)>>,
+    places: Vec<Option<FrameSlot>>,
     /// Each function's frame size, once it has been called.
     sizes: Vec<Option<u32>>,
     /// The function each region belongs to, once numbered.
@@ -384,17 +390,20 @@ const fn invalid(what: &'static str) -> Error {
 /// Give each of `ids` the next place in `function`'s frame, which has
 /// `size` so far; a value already placed there keeps its place.
 fn place(
-    places: &mut [Option<(FunctionId, u32)>],
+    places: &mut [Option<FrameSlot>],
     function: FunctionId,
     size: &mut u32,
     ids: &[ValueId],
 ) -> Result<(), Error> {
     for &id in ids {
         match places.get_mut(id.index()) {
-            Some(Some((owner, _))) if *owner == function => {}
+            Some(Some(slot)) if slot.function == function => {}
             Some(Some(_)) => return Err(invalid("value defined in two functions")),
             Some(slot @ None) => {
-                *slot = Some((function, *size));
+                *slot = Some(FrameSlot {
+                    function,
+                    offset: *size,
+                });
                 *size += 1;
             }
             None => return Err(invalid("value id")),
@@ -454,8 +463,8 @@ impl<H: Host> Machine<'_, H> {
     fn slot(&self, id: ValueId) -> Option<usize> {
         let frame = self.frames.last()?;
         match *self.places.get(id.index())? {
-            Some((function, at)) if function == frame.function => {
-                Some(frame.base + usize::try_from(at).ok()?)
+            Some(FrameSlot { function, offset }) if function == frame.function => {
+                Some(frame.base + usize::try_from(offset).ok()?)
             }
             _ => None,
         }

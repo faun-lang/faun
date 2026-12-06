@@ -17,6 +17,7 @@
 //! and [`Pass::exit`], and hands [`rebuild_declared`] the declarations it
 //! rewrote.
 
+use super::{BufferMove, BufferPosition, BufferSlice};
 use std::cell::Cell;
 
 use barb::index::Pool;
@@ -308,20 +309,28 @@ impl<'a> Rebuild<'a> {
             Op::BufferPush { operands, shape } => {
                 let operands = self.args(operands);
                 let (sequence, fields) = operands.split_at(3);
-                b.buffer_push((sequence[0], sequence[1], sequence[2]), shape, fields)
-                    .to_vec()
+                b.buffer_push(
+                    BufferSlice::new(sequence[0], sequence[1], sequence[2]),
+                    shape,
+                    fields,
+                )
+                .to_vec()
             }
             Op::BufferAppend { operands, shape } => {
                 let operands = self.args(operands);
                 let (sequence, fields) = operands.split_at(3);
-                b.buffer_append((sequence[0], sequence[1], sequence[2]), shape, fields)
-                    .to_vec()
+                b.buffer_append(
+                    BufferSlice::new(sequence[0], sequence[1], sequence[2]),
+                    shape,
+                    fields,
+                )
+                .to_vec()
             }
             Op::BufferMove { operands, shape } => {
                 let operands = self.args(operands);
                 b.buffer_move(
-                    (operands[0], operands[1], operands[2]),
-                    (operands[3], operands[4], operands[5]),
+                    BufferSlice::new(operands[0], operands[1], operands[2]),
+                    BufferMove::new(operands[3], operands[4], operands[5]),
                     shape,
                 )
                 .to_vec()
@@ -330,7 +339,7 @@ impl<'a> Rebuild<'a> {
                 let operands = self.args(operands);
                 let (sequence, fields) = operands.split_at(4);
                 b.buffer_replace(
-                    (sequence[0], sequence[1], sequence[2]),
+                    BufferSlice::new(sequence[0], sequence[1], sequence[2]),
                     sequence[3],
                     shape,
                     fields,
@@ -340,8 +349,8 @@ impl<'a> Rebuild<'a> {
             Op::BufferPrepend { operands, shape } => {
                 let operands = self.args(operands);
                 b.buffer_prepend(
-                    (operands[0], operands[1], operands[2]),
-                    (operands[3], operands[4], operands[5]),
+                    BufferSlice::new(operands[0], operands[1], operands[2]),
+                    BufferSlice::new(operands[3], operands[4], operands[5]),
                     shape,
                 )
                 .to_vec()
@@ -349,8 +358,8 @@ impl<'a> Rebuild<'a> {
             Op::BufferExtend { operands, shape } => {
                 let operands = self.args(operands);
                 b.buffer_extend(
-                    (operands[0], operands[1], operands[2]),
-                    (operands[3], operands[4], operands[5]),
+                    BufferSlice::new(operands[0], operands[1], operands[2]),
+                    BufferSlice::new(operands[3], operands[4], operands[5]),
                     shape,
                 )
                 .to_vec()
@@ -360,7 +369,10 @@ impl<'a> Rebuild<'a> {
                 buffer,
                 start,
                 shape,
-            } => vec![b.buffer_at((self.value(buffer), self.value(start)), shape)],
+            } => vec![b.buffer_at(
+                BufferPosition::new(self.value(buffer), self.value(start)),
+                shape,
+            )],
             Op::Keep { value } => {
                 b.keep(self.value(value));
                 Vec::new()
@@ -379,12 +391,14 @@ impl<'a> Rebuild<'a> {
                 index,
                 shape,
             } => vec![b.buffer_field(
-                (self.source.class(results[0]), shape),
-                (self.value(buffer), self.value(start)),
+                self.source.class(results[0]),
+                shape,
+                BufferPosition::new(self.value(buffer), self.value(start)),
                 index,
             )],
             Op::CellField { cell, index, shape } => vec![b.cell_field(
-                (self.source.class(results[0]), shape),
+                self.source.class(results[0]),
+                shape,
                 self.value(cell),
                 index,
             )],

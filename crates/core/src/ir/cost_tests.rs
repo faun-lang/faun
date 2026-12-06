@@ -42,9 +42,9 @@ fn cost(source: &barb::Program) -> Cost {
     let config = natural::Config {
         word_bits: 64,
         heap_bytes: HEAP_BYTES,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -241,9 +241,9 @@ fn a_claim_read_last_by_a_branch_is_released_in_each_arm() {
     let config = natural::Config {
         word_bits: 64,
         heap_bytes: 256,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -333,7 +333,8 @@ fn pushes(n: u64) -> Program {
             );
             let word = b.shape(&[Class::Word]);
             let boxed = b.cell(0, word, &[len]);
-            let [grown, earlier] = b.buffer_push((buffer, start, len), pairs, &[len, boxed]);
+            let [grown, earlier] =
+                b.buffer_push(BufferSlice::new(buffer, start, len), pairs, &[len, boxed]);
             let one = b.constant(Class::Word, 1);
             let longer = b.binary(Binary::Add, len, one);
             b.continue_(&[grown, earlier, longer]);
@@ -342,15 +343,16 @@ fn pushes(n: u64) -> Program {
         let seven = b.constant(Class::Word, 7);
         let (none, word) = (b.shape(&[]), b.shape(&[Class::Word]));
         let mark = b.cell(1, none, &[]);
-        let [left, left_start] = b.buffer_push((buffer, start, len), pairs, &[seven, mark]);
+        let [left, left_start] =
+            b.buffer_push(BufferSlice::new(buffer, start, len), pairs, &[seven, mark]);
         let mark = b.cell(1, none, &[]);
-        let right = b.buffer_push((buffer, start, len), pairs, &[seven, mark]);
-        let a = b.buffer_field((Class::Word, pairs), (left, left_start), 0);
-        let c = b.buffer_field((Class::Word, pairs), right.into(), 0);
+        let right = b.buffer_push(BufferSlice::new(buffer, start, len), pairs, &[seven, mark]);
+        let a = b.buffer_field(Class::Word, pairs, BufferPosition::new(left, left_start), 0);
+        let c = b.buffer_field(Class::Word, pairs, right.into(), 0);
         let past = b.binary(Binary::Add, left_start, len);
-        let last = b.buffer_field((Class::Cell, pairs), (left, past), 1);
-        let last = b.cell_field((Class::Word, word), last, 0);
-        let first = b.buffer_field((Class::Word, pairs), (buffer, start), 0);
+        let last = b.buffer_field(Class::Cell, pairs, BufferPosition::new(left, past), 1);
+        let last = b.cell_field(Class::Word, word, last, 0);
+        let first = b.buffer_field(Class::Word, pairs, BufferPosition::new(buffer, start), 0);
         let sum = b.binary(Binary::Add, a, c);
         let sum = b.binary(Binary::Add, sum, last);
         let sum = b.binary(Binary::Add, sum, first);
@@ -361,12 +363,15 @@ fn pushes(n: u64) -> Program {
 
 /// Legalize and run a machine program's entry at 64 bits.
 fn run_machine(machine: &Program) -> (Vec<BigUint>, Cost) {
-    run_machine_counting(machine, false)
+    run_machine_counting(machine, natural::ReferenceCounts::Calls)
 }
 
 /// [`run_machine`], counting claims where they are taken and given up, or
 /// by calls.
-fn run_machine_counting(machine: &Program, inline_counts: bool) -> (Vec<BigUint>, Cost) {
+fn run_machine_counting(
+    machine: &Program,
+    reference_counts: natural::ReferenceCounts,
+) -> (Vec<BigUint>, Cost) {
     validate(machine).unwrap();
     let expected = evaluate::evaluate(
         machine,
@@ -385,9 +390,9 @@ fn run_machine_counting(machine: &Program, inline_counts: bool) -> (Vec<BigUint>
     let config = natural::Config {
         word_bits: 64,
         heap_bytes: HEAP_BYTES,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts,
+        reference_counts,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -416,7 +421,8 @@ fn run_machine_counting(machine: &Program, inline_counts: bool) -> (Vec<BigUint>
 fn claims_counted_in_place_call_out_only_to_free() {
     let program = pushes(100);
     let (result, called) = run_machine(&program);
-    let (evaluated_result, counted) = run_machine_counting(&program, true);
+    let (evaluated_result, counted) =
+        run_machine_counting(&program, natural::ReferenceCounts::Inline);
     assert_eq!(evaluated_result, result);
     assert!(called.retains > 0, "{called:?}");
     assert_eq!(counted.retains, 0, "{counted:?} {called:?}");
@@ -447,15 +453,15 @@ fn destructured() -> Program {
             b.cell(0, pair, &[y, z, three])
         };
         let once = built(b, three);
-        let first = b.cell_field((Class::Cell, pair), once, 0);
-        let a = b.cell_field((Class::Word, word), first, 0);
+        let first = b.cell_field(Class::Cell, pair, once, 0);
+        let a = b.cell_field(Class::Word, word, first, 0);
         let twice = built(b, a);
         let wrapped = b.call_one(wrap, &[twice]);
-        let second = b.cell_field((Class::Cell, pair), twice, 1);
-        let c = b.cell_field((Class::Word, word), second, 0);
+        let second = b.cell_field(Class::Cell, pair, twice, 1);
+        let c = b.cell_field(Class::Word, word, second, 0);
         let boxed = b.shape(&[Class::Cell]);
-        let inner = b.cell_field((Class::Cell, boxed), wrapped, 0);
-        let d = b.cell_field((Class::Word, pair), inner, 2);
+        let inner = b.cell_field(Class::Cell, boxed, wrapped, 0);
+        let d = b.cell_field(Class::Word, pair, inner, 2);
         let sum = b.binary(Binary::Add, a, c);
         let sum = b.binary(Binary::Add, sum, d);
         b.ret(&[sum]);
@@ -471,7 +477,8 @@ fn destructured() -> Program {
 fn a_cell_taken_apart_passes_its_claims_where_it_is_held_once() {
     let program = destructured();
     let (result, called) = run_machine(&program);
-    let (evaluated_result, counted) = run_machine_counting(&program, true);
+    let (evaluated_result, counted) =
+        run_machine_counting(&program, natural::ReferenceCounts::Inline);
     assert_eq!(result, [BigUint::from(10u8)]);
     assert_eq!(evaluated_result, result);
     assert_eq!(counted.allocations, called.allocations);

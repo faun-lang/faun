@@ -4,7 +4,7 @@ use barb::parameter;
 use num_bigint::BigUint;
 
 use super::evaluate::{self, Evaluation, Host, HostResult, Memory};
-use super::natural::Config;
+use super::natural::{Config, HeapGrowth, ReferenceCounts};
 use super::test_support::{live_objects, no_live_objects, word};
 use super::*;
 
@@ -34,20 +34,25 @@ fn a_cell_with_no_fields_is_never_allocated() {
         let sum = b.binary(Binary::Add, sum, tags[2]);
         b.ret(&[sum]);
     });
-    for inline_counts in [false, true] {
+    for reference_counts in [ReferenceCounts::Calls, ReferenceCounts::Inline] {
         let config = Config {
             word_bits: 64,
             heap_bytes: 512,
-            grows: false,
+            growth: HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts,
+            reference_counts,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
         };
         let legalized = legalize(&source, config).unwrap();
         let allocations = allocations_in(&legalized, &[main, identity]);
-        assert_eq!(allocations, 0, "inline counts: {inline_counts}");
+        assert_eq!(
+            allocations,
+            0,
+            "inline counts: {}",
+            reference_counts == ReferenceCounts::Inline
+        );
         let evaluation = run(&legalized, main, &[], 64);
         assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(4u8)]);
         no_live_objects(&legalized, &evaluation, config);
@@ -82,21 +87,16 @@ fn rows_of_an_immortal_buffer_count_no_claims_to_it() {
             let value = b.constant(Class::Word, u64::try_from(at).unwrap());
             let first = b.constant(Class::Word, first);
             let len = b.constant(Class::Word, len);
-            [outer, start] = b.buffer_push((outer, start, value), rows, &[table, first, len]);
+            [outer, start] = b.buffer_push(
+                BufferSlice::new(outer, start, value),
+                rows,
+                &[table, first, len],
+            );
         }
-        let len = b.buffer_field((Class::Word, rows), (outer, start), 2);
+        let len = b.buffer_field(Class::Word, rows, BufferPosition::new(outer, start), 2);
         b.ret(&[len]);
     });
-    let config = Config {
-        word_bits: 64,
-        heap_bytes: 512,
-        grows: false,
-        inline_small: true,
-        inline_counts: false,
-        join_routines: false,
-        digit_runs: false,
-        size_classes: false,
-    };
+    let config = fixed_heap(64, 512);
     let legalized = legalize(&source, config).unwrap();
     let evaluation = run(&legalized, main, &[], 64);
     assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(3u8)]);
@@ -241,9 +241,9 @@ fn arithmetic_across_the_immediate_boundary_matches_the_reference() {
             let config = Config {
                 word_bits: bits,
                 heap_bytes: 2048,
-                grows: false,
+                growth: HeapGrowth::Fixed,
                 inline_small: true,
-                inline_counts: false,
+                reference_counts: ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,
@@ -332,7 +332,7 @@ fn nothing_is_released_after_a_call_that_does_not_come_back() {
     let leave = p.declare_never("leave", &[Class::Cell]);
     let word = p.shape(&[Class::Word]);
     p.define(leave, |b, params| {
-        let status = b.cell_field((Class::Word, word), params[0], 0);
+        let status = b.cell_field(Class::Word, word, params[0], 0);
         b.call(exit, &[status]);
     });
     p.define(main, |b, _| {
@@ -359,9 +359,9 @@ const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
     Config {
         word_bits,
         heap_bytes,
-        grows: false,
+        growth: HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -424,9 +424,9 @@ fn natural_host_signatures_do_not_become_address_signatures() {
         Config {
             word_bits: 64,
             heap_bytes: 256,
-            grows: false,
+            growth: HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
@@ -472,9 +472,9 @@ fn exhaustion_preserves_effect_order_and_exits_instead_of_returning_zero() {
             Config {
                 word_bits: bits,
                 heap_bytes: usize::from(bits / 8) * 4,
-                grows: false,
+                growth: HeapGrowth::Fixed,
                 inline_small: true,
-                inline_counts: false,
+                reference_counts: ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,
@@ -557,9 +557,9 @@ fn scalar_fast_path_has_no_runtime_code_data_or_globals() {
         Config {
             word_bits: 64,
             heap_bytes: 0,
-            grows: false,
+            growth: HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
@@ -582,11 +582,17 @@ fn a_natural_written_over_in_place_is_given_up_where_it_is_written() {
         let large = b.binary(Binary::Add, max, max);
         let empty = b.buffer_empty(naturals);
         let zero = b.constant(Class::Word, 0);
-        let [buffer, start] = b.buffer_push((empty, zero, zero), naturals, &[large]);
+        let [buffer, start] =
+            b.buffer_push(BufferSlice::new(empty, zero, zero), naturals, &[large]);
         let one = b.constant(Class::Word, 1);
         let seven = b.constant(Class::Natural, 7);
-        let [buffer, start] = b.buffer_replace((buffer, start, one), zero, naturals, &[seven]);
-        let read = b.buffer_field((Class::Natural, naturals), [buffer, start].into(), 0);
+        let [buffer, start] = b.buffer_replace(
+            BufferSlice::new(buffer, start, one),
+            zero,
+            naturals,
+            &[seven],
+        );
+        let read = b.buffer_field(Class::Natural, naturals, [buffer, start].into(), 0);
         let value = b.convert(Class::fixed(8), read);
         b.ret(&[value]);
     });
@@ -613,20 +619,24 @@ fn a_front_of_words_turned_round_before_its_rest_is_turned_where_it_lies() {
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
         let empty = b.buffer_empty(word);
-        let mut list = (empty, zero, zero);
+        let mut list = BufferSlice::new(empty, zero, zero);
         for (value, len) in [(3, 1), (2, 2), (1, 3)] {
             let value = b.constant(Class::Word, value);
             let [buffer, start] = b.buffer_push(list, word, &[value]);
-            list = (buffer, start, b.constant(Class::Word, len));
+            list = BufferSlice::new(buffer, start, b.constant(Class::Word, len));
         }
-        let (buffer, start, _) = list;
+        let BufferSlice { buffer, start, .. } = list;
         let two = b.constant(Class::Word, 2);
         let one = b.constant(Class::Word, 1);
         let rest = b.binary(Binary::Add, start, two);
-        let turned = b.buffer_prepend((buffer, rest, one), (buffer, start, two), word);
-        let first = b.buffer_field((Class::Word, word), turned.into(), 0);
+        let turned = b.buffer_prepend(
+            BufferSlice::new(buffer, rest, one),
+            BufferSlice::new(buffer, start, two),
+            word,
+        );
+        let first = b.buffer_field(Class::Word, word, turned.into(), 0);
         let next = b.binary(Binary::Add, turned[1], one);
-        let second = b.buffer_field((Class::Word, word), [turned[0], next].into(), 0);
+        let second = b.buffer_field(Class::Word, word, [turned[0], next].into(), 0);
         let both = b.binary(Binary::Mul, first, two);
         let both = b.binary(Binary::Add, both, second);
         b.ret(&[both]);
@@ -636,13 +646,7 @@ fn a_front_of_words_turned_round_before_its_rest_is_turned_where_it_lies() {
     let evaluation = run(&legalized, main, &[], 64);
     assert_eq!(evaluation.returned().unwrap(), &[BigUint::from(5u8)]);
     for name in ["seq.reverse", "seq.copy_reversed", "seq.room"] {
-        let called: u64 = legalized
-            .functions()
-            .iter()
-            .enumerate()
-            .filter(|(_, function)| legalized.name(function.name).starts_with(name))
-            .map(|(at, _)| evaluation.counts.calls[at])
-            .sum();
+        let called = calls_to(&legalized, &evaluation, name);
         assert_eq!(called, 0, "{name}");
     }
     no_live_objects(&legalized, &evaluation, config);
@@ -671,22 +675,26 @@ fn a_front_of_words_turned_round_before_its_rest_held_twice_is_copied_where_it_i
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
         let empty = b.buffer_empty(word);
-        let mut list = (empty, zero, zero);
+        let mut list = BufferSlice::new(empty, zero, zero);
         for (value, len) in [(3, 1), (2, 2), (1, 3)] {
             let value = b.constant(Class::Word, value);
             let [buffer, start] = b.buffer_push(list, word, &[value]);
-            list = (buffer, start, b.constant(Class::Word, len));
+            list = BufferSlice::new(buffer, start, b.constant(Class::Word, len));
         }
-        let (buffer, start, _) = list;
+        let BufferSlice { buffer, start, .. } = list;
         let two = b.constant(Class::Word, 2);
         let one = b.constant(Class::Word, 1);
         let rest = b.binary(Binary::Add, start, two);
-        let turned = b.buffer_prepend((buffer, rest, one), (buffer, start, two), word);
-        let mut result = b.buffer_field((Class::Word, word), [buffer, start].into(), 0);
+        let turned = b.buffer_prepend(
+            BufferSlice::new(buffer, rest, one),
+            BufferSlice::new(buffer, start, two),
+            word,
+        );
+        let mut result = b.buffer_field(Class::Word, word, [buffer, start].into(), 0);
         for at in 0..3 {
             let at = b.constant(Class::Word, at);
             let at = b.binary(Binary::Add, turned[1], at);
-            let element = b.buffer_field((Class::Word, word), [turned[0], at].into(), 0);
+            let element = b.buffer_field(Class::Word, word, [turned[0], at].into(), 0);
             let ten = b.constant(Class::Word, 10);
             result = b.binary(Binary::Mul, result, ten);
             result = b.binary(Binary::Add, result, element);
@@ -714,19 +722,19 @@ fn words_moved_within_a_list_are_copied_where_they_are_moved() {
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
         let empty = b.buffer_empty(word);
-        let mut list = (empty, zero, zero);
+        let mut list = BufferSlice::new(empty, zero, zero);
         for (value, len) in [(4, 1), (3, 2), (2, 3), (1, 4)] {
             let value = b.constant(Class::Word, value);
             let [buffer, start] = b.buffer_push(list, word, &[value]);
-            list = (buffer, start, b.constant(Class::Word, len));
+            list = BufferSlice::new(buffer, start, b.constant(Class::Word, len));
         }
         let (one, three) = (b.constant(Class::Word, 1), b.constant(Class::Word, 3));
-        let moved = b.buffer_move(list, (one, three, zero), word);
+        let moved = b.buffer_move(list, BufferMove::new(one, three, zero), word);
         let mut result = zero;
         for at in 0..4 {
             let at = b.constant(Class::Word, at);
             let at = b.binary(Binary::Add, moved[1], at);
-            let element = b.buffer_field((Class::Word, word), [moved[0], at].into(), 0);
+            let element = b.buffer_field(Class::Word, word, [moved[0], at].into(), 0);
             let ten = b.constant(Class::Word, 10);
             result = b.binary(Binary::Mul, result, ten);
             result = b.binary(Binary::Add, result, element);
@@ -761,15 +769,15 @@ fn two_byte_elements_put_last_first_are_copied_where_they_are_put() {
         let zero = b.constant(Class::Word, 0);
         let mut lists = Vec::new();
         for values in [&[3u64][..], &[2, 1], &[5, 4]] {
-            let mut list = (b.buffer_empty(short), zero, zero);
+            let mut list = BufferSlice::new(b.buffer_empty(short), zero, zero);
             for (len, &value) in (1..).zip(values.iter().rev()) {
                 let value = b.constant(Class::fixed(16), value);
                 let [buffer, start] = b.buffer_push(list, short, &[value]);
-                list = (buffer, start, b.constant(Class::Word, len));
+                list = BufferSlice::new(buffer, start, b.constant(Class::Word, len));
             }
             lists.push(list);
         }
-        let empty = (b.buffer_empty(short), zero, zero);
+        let empty = BufferSlice::new(b.buffer_empty(short), zero, zero);
         let turned = b.buffer_prepend(empty, lists[2], short);
         let joined = b.buffer_prepend(lists[0], lists[1], short);
         let mut result = zero;
@@ -778,7 +786,7 @@ fn two_byte_elements_put_last_first_are_copied_where_they_are_put() {
             for at in 0..len {
                 let at = b.constant(Class::Word, at);
                 let at = b.binary(Binary::Add, list[1], at);
-                let element = b.buffer_field((Class::fixed(16), short), [list[0], at].into(), 0);
+                let element = b.buffer_field(Class::fixed(16), short, [list[0], at].into(), 0);
                 let element = b.convert(Class::Word, element);
                 result = b.binary(Binary::Mul, result, ten);
                 result = b.binary(Binary::Add, result, element);
@@ -841,14 +849,14 @@ fn define_sum(source: &mut Program, sum: FunctionId) {
             &[Class::Word],
             |b| {
                 let shape = b.shape(&[Class::fixed(8)]);
-                let n = b.cell_field((Class::fixed(8), shape), args[0], 0);
+                let n = b.cell_field(Class::fixed(8), shape, args[0], 0);
                 let n = b.convert(Class::Word, n);
                 b.yield_(&[n]);
             },
             |b| {
                 let node = b.shape(&[Class::Cell, Class::Cell]);
-                let left = b.cell_field((Class::Cell, node), args[0], 0);
-                let right = b.cell_field((Class::Cell, node), args[0], 1);
+                let left = b.cell_field(Class::Cell, node, args[0], 0);
+                let right = b.cell_field(Class::Cell, node, args[0], 1);
                 let left = b.call_one(sum, &[left]);
                 let right = b.call_one(sum, &[right]);
                 let total = b.binary(Binary::Add, left, right);
@@ -878,9 +886,9 @@ fn a_region_constructor_holds_objects_laid_out_before_the_program_runs() {
     let config = Config {
         word_bits: 64,
         heap_bytes: 4096,
-        grows: true,
+        growth: HeapGrowth::Dynamic,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,

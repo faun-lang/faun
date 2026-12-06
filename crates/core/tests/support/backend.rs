@@ -408,7 +408,7 @@ fn target_runs_managed_products_across_calls_and_matches() {
             &[Class::Word],
             |b| {
                 let word = b.shape(&[Class::Word]);
-                let field = b.cell_field((Class::Word, word), params[0], 0);
+                let field = b.cell_field(Class::Word, word, params[0], 0);
                 b.yield_(&[field]);
             },
             |b| {
@@ -459,7 +459,7 @@ fn forwarded_managed_fields_survive_both_calls() {
     let read = machine.declare("read", &[Class::Cell], &[Class::Word]);
     machine.define(read, |b, args| {
         let shape = b.shape(&[Class::Word]);
-        let value = b.cell_field((Class::Word, shape), args[0], 0);
+        let value = b.cell_field(Class::Word, shape, args[0], 0);
         b.ret(&[value]);
     });
     machine.define(main, |b, args| {
@@ -467,8 +467,8 @@ fn forwarded_managed_fields_survive_both_calls() {
         let cells = b.shape(&[Class::Cell; 2]);
         let inner = b.cell(7, word, &[args[0]]);
         let outer = b.cell(0, cells, &[inner, inner]);
-        let left = b.cell_field((Class::Cell, cells), outer, 0);
-        let right = b.cell_field((Class::Cell, cells), outer, 1);
+        let left = b.cell_field(Class::Cell, cells, outer, 0);
+        let right = b.cell_field(Class::Cell, cells, outer, 1);
         let first = b.call_one(read, &[left]);
         let second = b.call_one(read, &[right]);
         let sum = b.binary(Binary::Add, first, second);
@@ -802,8 +802,8 @@ fn managed_aliases_survive_wide_calls_and_multiple_results() {
         let cell = b.cell(0, word, &[value]);
         let first = b.call(wide, &[cell; 8]);
         let second = b.call(wide, &[first[3]; 8]);
-        let left = b.cell_field((Class::Word, word), first[0], 0);
-        let right = b.cell_field((Class::Word, word), second[3], 0);
+        let left = b.cell_field(Class::Word, word, first[0], 0);
+        let right = b.cell_field(Class::Word, word, second[3], 0);
         let sum = b.binary(Binary::Add, left, right);
         b.ret(&[sum]);
     });

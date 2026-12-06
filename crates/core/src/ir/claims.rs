@@ -30,12 +30,12 @@ use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
 
 /// `source` with every claim it takes and gives up written where it is,
-/// for a target of `word_bits` whose heap grows where `grows` says: what
+/// for a target of `word_bits` with the specified heap `growth` policy: what
 /// legalization reads, which `faun emit claims` prints.
 #[must_use]
-pub fn place(source: &Program, word_bits: u16, grows: bool) -> Program {
+pub fn place(source: &Program, word_bits: u16, growth: super::natural::HeapGrowth) -> Program {
     let packed = packed(source, word_bits);
-    let plan = if grows && word_bits == 64 {
+    let plan = if growth == super::natural::HeapGrowth::Dynamic && word_bits == 64 {
         Plan::of(source, &packed)
     } else {
         Plan::default()

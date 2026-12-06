@@ -1,6 +1,7 @@
 //! Preserve sequence order and live snapshots when fusing short prepends.
 
 use super::{BigUint, Binary, Class, Op, Program, count, returns, settled};
+use crate::ir::{BufferPosition, BufferSlice};
 
 #[test]
 fn reversing_a_fresh_group_onto_a_sequence_writes_each_element_directly() {
@@ -39,12 +40,12 @@ fn reversed_group(size: u64, skip: u64, len: u64, shared: bool) -> Program {
         let one = b.constant(Class::Word, 1);
         let empty = b.buffer_empty(shape);
         let nine = b.constant(Class::Word, 9);
-        let [dest, start] = b.buffer_push((empty, zero, zero), shape, &[nine]);
+        let [dest, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), shape, &[nine]);
         let (mut group, mut first) = (empty, zero);
         for digit in (1..=size).rev() {
             let used = b.constant(Class::Word, size - digit);
             let digit = b.constant(Class::Word, digit);
-            [group, first] = b.buffer_push((group, first, used), shape, &[digit]);
+            [group, first] = b.buffer_push(BufferSlice::new(group, first, used), shape, &[digit]);
         }
         let view = if skip == 0 {
             first
@@ -52,17 +53,21 @@ fn reversed_group(size: u64, skip: u64, len: u64, shared: bool) -> Program {
             b.binary(Binary::Add, first, one)
         };
         let length = b.constant(Class::Word, len);
-        let [out, mut at] = b.buffer_prepend((dest, start, one), (group, view, length), shape);
+        let [out, mut at] = b.buffer_prepend(
+            BufferSlice::new(dest, start, one),
+            BufferSlice::new(group, view, length),
+            shape,
+        );
         let ten = b.constant(Class::Word, 10);
         let mut answer = zero;
         for _ in 0..=len {
             answer = b.binary(Binary::Mul, answer, ten);
-            let digit = b.buffer_field((Class::Word, shape), (out, at), 0);
+            let digit = b.buffer_field(Class::Word, shape, BufferPosition::new(out, at), 0);
             answer = b.binary(Binary::Add, answer, digit);
             at = b.binary(Binary::Add, at, one);
         }
         if shared {
-            let original = b.buffer_field((Class::Word, shape), (group, first), 0);
+            let original = b.buffer_field(Class::Word, shape, BufferPosition::new(group, first), 0);
             answer = b.binary(Binary::Add, answer, original);
         }
         b.ret(&[answer]);

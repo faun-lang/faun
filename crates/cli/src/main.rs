@@ -399,7 +399,11 @@ fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnost
         Stage::Barb => barb.render(),
         Stage::Machine => machine()?.render(),
         Stage::Claims => faun_core::ir::elide_claims(
-            &faun_core::ir::place_claims(&machine()?, target.word(), true),
+            &faun_core::ir::place_claims(
+                &machine()?,
+                target.word(),
+                faun_core::ir::natural::HeapGrowth::Dynamic,
+            ),
             target.word(),
         )
         .render(),

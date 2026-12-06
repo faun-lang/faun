@@ -19,7 +19,7 @@
 //! b` failing, or `b < a` holding, or `a < c` failing for a number `c` at
 //! least what is taken off -- it never stops, and is a plain difference.
 
-use super::super::{Binary, Exit, Op, Program, RegionId, Relation, ValueId};
+use super::super::{Binary, Exit, Op, Program, RegionId, Relation, ValueId, model::Comparison};
 
 /// What one branch found: that `relation` of `left` and `right` holds, or
 /// fails.
@@ -72,7 +72,7 @@ struct Walk<'a> {
     /// What each value is known to be the same as: a branch's answer where
     /// the arm it takes only hands on what was there before it.
     same: Vec<ValueId>,
-    comparisons: Vec<Option<(Relation, ValueId, ValueId)>>,
+    comparisons: Vec<Option<Comparison>>,
     /// What the branches enclosing the walk found.
     found: Vec<Found>,
 }
@@ -88,7 +88,11 @@ impl Walk<'_> {
                     right,
                 } => {
                     let (left, right) = (self.same[left.index()], self.same[right.index()]);
-                    self.comparisons[results[0].index()] = Some((relation, left, right));
+                    self.comparisons[results[0].index()] = Some(Comparison {
+                        relation,
+                        left,
+                        right,
+                    });
                     self.branch_returns[results[0].index()] = self.answer(relation, left, right);
                 }
                 Op::Constant { value } => self.constants[results[0].index()] = Some(value),
@@ -121,7 +125,12 @@ impl Walk<'_> {
         let compared = self.comparisons[condition.index()];
         for (arm, holds) in arms.into_iter().zip([true, false]) {
             let depth = self.found.len();
-            if let Some((relation, left, right)) = compared {
+            if let Some(Comparison {
+                relation,
+                left,
+                right,
+            }) = compared
+            {
                 self.found.push(Found {
                     relation,
                     left,

@@ -34,10 +34,38 @@ pub(super) struct Statics {
     arena: Option<DataId>,
     /// Where each object lies: the datum, the arena or the data's, and how
     /// many bytes into it.
-    places: HashMap<KnownId, (DataId, u64)>,
+    places: HashMap<KnownId, StaticLocation>,
     /// The table of places holding an address, each `entry` wide, and how
     /// many there are.
-    table: Option<(DataId, Width, u64)>,
+    table: Option<RelocationTable>,
+}
+
+#[derive(Clone, Copy)]
+struct StaticLocation {
+    datum: DataId,
+    offset: u64,
+}
+
+#[derive(Clone, Copy)]
+struct RelocationTable {
+    datum: DataId,
+    entry: Width,
+    count: u64,
+}
+
+struct ObjectLayout {
+    bytes: Vec<u8>,
+    offsets: HashMap<KnownId, u64>,
+    addresses: Vec<u64>,
+}
+
+fn locations(
+    datum: DataId,
+    offsets: HashMap<KnownId, u64>,
+) -> impl Iterator<Item = (KnownId, StaticLocation)> {
+    offsets
+        .into_iter()
+        .map(move |(id, offset)| (id, StaticLocation { datum, offset }))
 }
 
 impl Statics {
@@ -60,10 +88,10 @@ impl Statics {
             .collect();
         let mut places = HashMap::new();
         if !plain.is_empty() {
-            let (bytes, offsets, _) = lay(source, packed, word_bits, &plain);
+            let ObjectLayout { bytes, offsets, .. } = lay(source, packed, word_bits, &plain);
             pad(output, Origin::Data, word_bits);
             let datum = output.intern(&bytes);
-            places.extend(offsets.into_iter().map(|(id, at)| (id, (datum, at))));
+            places.extend(locations(datum, offsets));
         }
         if arena_order.is_empty() {
             return Ok(Self {
@@ -71,15 +99,16 @@ impl Statics {
                 ..Self::default()
             });
         }
-        let (bytes, offsets, addresses) = lay(source, packed, word_bits, &arena_order);
-        if u32::try_from(bytes.len()).is_err() {
+        let layout = lay(source, packed, word_bits, &arena_order);
+        if u32::try_from(layout.bytes.len()).is_err() {
             return Err("the known objects do not fit the target".into());
         }
         // The arena starts on a word, as every object in it does.
         pad(output, Origin::Globals, word_bits);
-        let arena = output.global(&bytes);
-        places.extend(offsets.into_iter().map(|(id, at)| (id, (arena, at))));
-        let table = (!addresses.is_empty()).then(|| table(output, &addresses, word_bits));
+        let arena = output.global(&layout.bytes);
+        places.extend(locations(arena, layout.offsets));
+        let table =
+            (!layout.addresses.is_empty()).then(|| table(output, &layout.addresses, word_bits));
         Ok(Self {
             arena: Some(arena),
             places,
@@ -89,7 +118,7 @@ impl Statics {
 
     /// Where the known object `id` lies.
     pub(super) fn address(&self, b: &mut Builder, id: KnownId) -> ValueId {
-        let (datum, offset) = self.places[&id];
+        let StaticLocation { datum, offset } = self.places[&id];
         let datum = b.address_of(datum);
         if offset == 0 {
             return datum;
@@ -103,7 +132,15 @@ impl Statics {
     /// Add the arena's address to every address an object holds, before
     /// anything reads one: once, as the program starts.
     pub(super) fn relocate(&self, b: &mut Builder) {
-        let (Some(arena), Some((table, entry, count))) = (self.arena, self.table) else {
+        let (
+            Some(arena),
+            Some(RelocationTable {
+                datum: table,
+                entry,
+                count,
+            }),
+        ) = (self.arena, self.table)
+        else {
             return;
         };
         let arena = b.address_of(arena);
@@ -201,12 +238,7 @@ fn pad(output: &mut Program, origin: Origin, word_bits: u16) {
 
 /// The objects of `order` laid out end to end: their bytes, where each
 /// lies in them, and where each address one holds lies.
-fn lay(
-    source: &Program,
-    packed: &[Packed],
-    word_bits: u16,
-    order: &[KnownId],
-) -> (Vec<u8>, HashMap<KnownId, u64>, Vec<u64>) {
+fn lay(source: &Program, packed: &[Packed], word_bits: u16, order: &[KnownId]) -> ObjectLayout {
     let word = u64::from(word_bits / 8);
     let mut laying = Laying {
         source,
@@ -229,13 +261,17 @@ fn lay(
         let at = offsets[&id];
         laying.object(source.known(id), at, &offsets);
     }
-    (laying.bytes, offsets, laying.places)
+    ObjectLayout {
+        bytes: laying.bytes,
+        offsets,
+        addresses: laying.places,
+    }
 }
 
 /// The table of places in the arena holding an address, in the data, each
 /// entry as narrow as an arena can be long: its datum, how wide each entry
 /// is, and how many there are.
-fn table(output: &mut Program, places: &[u64], word_bits: u16) -> (DataId, Width, u64) {
+fn table(output: &mut Program, places: &[u64], word_bits: u16) -> RelocationTable {
     let entry = if word_bits == 16 {
         Width::Bits16
     } else {
@@ -246,11 +282,11 @@ fn table(output: &mut Program, places: &[u64], word_bits: u16) -> (DataId, Width
         .iter()
         .flat_map(|place| place.to_le_bytes()[..size].to_vec())
         .collect();
-    (
-        output.intern(&laid),
+    RelocationTable {
+        datum: output.intern(&laid),
         entry,
-        u64::try_from(places.len()).expect("a count fits"),
-    )
+        count: u64::try_from(places.len()).expect("a count fits"),
+    }
 }
 
 /// `id` and everything it names, each once, in the order first reached.

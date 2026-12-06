@@ -67,6 +67,20 @@ use super::{
 use runs::Runs;
 pub use runs::{DIGIT_RUNS, Run};
 
+/// How the runtime allocates heap space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeapGrowth {
+    Fixed,
+    Dynamic,
+}
+
+/// How reference count changes are emitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceCounts {
+    Calls,
+    Inline,
+}
+
 #[derive(Clone, Copy, Debug)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -81,7 +95,7 @@ pub struct Config {
     pub heap_bytes: usize,
     /// Whether the heap asks the target for more when it is full, rather
     /// than exiting. A target whose `grow` has nothing to bound it says no.
-    pub grows: bool,
+    pub growth: HeapGrowth,
     /// Whether the case of two immediates is written where a sum, a monus
     /// or an order is asked, rather than left to the call it saves: faster
     /// wherever a count goes round a loop, and larger at every site.
@@ -90,7 +104,7 @@ pub struct Config {
     /// leaving to the call only a count that fails, an immortal's, and the
     /// last claim, which frees: faster wherever a value is shared or let
     /// go, and larger at every site.
-    pub inline_counts: bool,
+    pub reference_counts: ReferenceCounts,
     /// Whether each layout two sequences are joined in has a routine the
     /// joins call, which also grows the second at its front where the first
     /// has no room after it: a sequence built by joining pieces before it,
@@ -220,7 +234,7 @@ pub(super) enum Inline {
 }
 
 /// Claims counted where they are taken and given up, as
-/// [`Config::inline_counts`] says: the count is moved here where it stays
+/// [`Config::reference_counts`] says: the count is moved here where it stays
 /// between one and the most, which is where it neither fails, nor is an
 /// immortal's, nor frees what it counts, and any other is left to a call.
 #[derive(Clone, Copy, Debug)]
@@ -828,8 +842,8 @@ pub(super) fn append(
     // What a request for no bytes is answered with. No natural is held as
     // it: nought is an immediate like every other small number.
     let empty = constant(program, config, &BigUint::default())?;
-    let classes =
-        (config.grows && config.size_classes).then(|| SizeClasses::append(program, word, max));
+    let classes = (config.growth == HeapGrowth::Dynamic && config.size_classes)
+        .then(|| SizeClasses::append(program, word, max));
     let (retain, release, fail) = claims(program, max, classes);
     let mut library = Library {
         retain,
@@ -837,7 +851,8 @@ pub(super) fn append(
         keep: unless_small(program, "nat.keep", retain),
         drop: unless_small(program, "nat.drop", release),
         inline_small: config.inline_small,
-        counting: config.inline_counts.then_some(Counting { immortal: max }),
+        counting: (config.reference_counts == ReferenceCounts::Inline)
+            .then_some(Counting { immortal: max }),
         half,
         helpers: [None; Helper::ALL.len()],
     };
@@ -867,7 +882,7 @@ pub(super) fn append(
         }
         // What the allocator would take, in digits: the heap less a header,
         // or, where the heap grows, a quarter of the address space.
-        let most = if config.grows {
+        let most = if config.growth == HeapGrowth::Dynamic {
             max / 4
         } else {
             size64(config.heap_bytes - 3 * word)
@@ -1825,7 +1840,7 @@ fn allocation(
     (zero, fail): (DataId, FunctionId),
     classes: Option<SizeClasses>,
 ) -> Result<FunctionId, String> {
-    if config.grows {
+    if config.growth == HeapGrowth::Dynamic {
         Ok(growing(program, config, (word, max), (zero, fail), classes))
     } else {
         allocator(program, config, word, zero, fail)

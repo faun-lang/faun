@@ -21,6 +21,7 @@
 //! target reads. The logical entry is handed what fits its word, so what a
 //! target hands it is never split.
 
+use super::{BufferMove, BufferPosition, BufferSlice};
 use num_bigint::BigUint;
 
 use barb::index::append_range;
@@ -567,14 +568,15 @@ impl Split {
     /// leaf of its split shape: one value, or a wide one's words.
     fn field(
         &self,
-        (class, index): (Class, u32),
-        (shape, starts): (ShapeId, &[u32]),
-        read: &mut dyn FnMut((Class, ShapeId), u32) -> ValueId,
+        class: Class,
+        index: u32,
+        starts: &[u32],
+        mut read: impl FnMut(Class, u32) -> ValueId,
     ) -> Vec<ValueId> {
         let start = starts[usize::try_from(index).expect("an index fits")];
         match self.widths.words(class) {
-            1 => vec![read((class, shape), start)],
-            n => (start..).take(n).map(|at| read((W, shape), at)).collect(),
+            1 => vec![read(class, start)],
+            n => (start..).take(n).map(|at| read(W, at)).collect(),
         }
     }
 
@@ -655,8 +657,8 @@ impl Split {
                 let (split, starts) = split(b, shape)?;
                 let cell = v(cell);
                 let class = source.shaped(shape)[usize::try_from(index).expect("fits")];
-                self.field((class, index), (split, &starts), &mut |bounded, at| {
-                    b.cell_field(bounded, cell, at)
+                self.field(class, index, &starts, |bounded, at| {
+                    b.cell_field(bounded, split, cell, at)
                 })
             }
             Op::BufferField {
@@ -666,10 +668,10 @@ impl Split {
                 shape,
             } => {
                 let (split, starts) = split(b, shape)?;
-                let at_buffer = (v(buffer), v(start));
+                let at_buffer = BufferPosition::new(v(buffer), v(start));
                 let class = source.shaped(shape)[usize::try_from(index).expect("fits")];
-                self.field((class, index), (split, &starts), &mut |bounded, at| {
-                    b.buffer_field(bounded, at_buffer, at)
+                self.field(class, index, &starts, |bounded, at| {
+                    b.buffer_field(bounded, split, at_buffer, at)
                 })
             }
             Op::BufferPush { operands, shape } => {
@@ -678,7 +680,7 @@ impl Split {
                 let (sequence, fields) = operands.split_at(3);
                 let fields = self.fields(rebuild, b, fields, shape);
                 b.buffer_push(
-                    (v(sequence[0]), v(sequence[1]), v(sequence[2])),
+                    BufferSlice::new(v(sequence[0]), v(sequence[1]), v(sequence[2])),
                     split,
                     &fields,
                 )
@@ -690,7 +692,7 @@ impl Split {
                 let (sequence, fields) = operands.split_at(3);
                 let fields = self.fields(rebuild, b, fields, shape);
                 b.buffer_append(
-                    (v(sequence[0]), v(sequence[1]), v(sequence[2])),
+                    BufferSlice::new(v(sequence[0]), v(sequence[1]), v(sequence[2])),
                     split,
                     &fields,
                 )
@@ -702,7 +704,7 @@ impl Split {
                 let (sequence, fields) = operands.split_at(4);
                 let fields = self.fields(rebuild, b, fields, shape);
                 b.buffer_replace(
-                    (v(sequence[0]), v(sequence[1]), v(sequence[2])),
+                    BufferSlice::new(v(sequence[0]), v(sequence[1]), v(sequence[2])),
                     v(sequence[3]),
                     split,
                     &fields,
@@ -712,8 +714,12 @@ impl Split {
             Op::BufferMove { operands, shape } => {
                 let (split, _) = split(b, shape)?;
                 let o = rebuild.args(operands);
-                b.buffer_move((o[0], o[1], o[2]), (o[3], o[4], o[5]), split)
-                    .to_vec()
+                b.buffer_move(
+                    BufferSlice::new(o[0], o[1], o[2]),
+                    BufferMove::new(o[3], o[4], o[5]),
+                    split,
+                )
+                .to_vec()
             }
             Op::BufferEmpty { shape } => {
                 let (split, _) = split(b, shape)?;
@@ -731,7 +737,8 @@ impl Split {
             Op::BufferPrepend { operands, shape } | Op::BufferExtend { operands, shape } => {
                 let (split, _) = split(b, shape)?;
                 let o = rebuild.args(operands);
-                let (first, then) = ((o[0], o[1], o[2]), (o[3], o[4], o[5]));
+                let first = BufferSlice::new(o[0], o[1], o[2]);
+                let then = BufferSlice::new(o[3], o[4], o[5]);
                 let returned = if matches!(op, Op::BufferPrepend { .. }) {
                     b.buffer_prepend(first, then, split)
                 } else {
@@ -749,7 +756,7 @@ impl Split {
                 shape,
             } => {
                 let (split, _) = split(b, shape)?;
-                vec![b.buffer_at((v(buffer), v(start)), split)]
+                vec![b.buffer_at(BufferPosition::new(v(buffer), v(start)), split)]
             }
             _ => return None,
         })

@@ -82,9 +82,9 @@ fn config(bits: u16) -> Config {
     Config {
         word_bits: bits,
         heap_bytes: 4096,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: true,
+        reference_counts: natural::ReferenceCounts::Inline,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -217,9 +217,9 @@ fn invalid_configurations_are_rejected() {
     let bad = |word_bits, heap_bytes| Config {
         word_bits,
         heap_bytes,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -425,9 +425,9 @@ fn a_narrow_heap_takes_about_what_it_holds() {
         let conf = Config {
             word_bits: bits,
             heap_bytes: if bits == 16 { 64 } else { 1024 },
-            grows: true,
+            growth: natural::HeapGrowth::Dynamic,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
@@ -557,9 +557,9 @@ fn exhaustion_halts_without_corrupting_the_heap() {
         let conf = Config {
             word_bits: bits,
             heap_bytes: 4 * word,
-            grows: false,
+            growth: natural::HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
@@ -600,9 +600,9 @@ fn oversized_results_halt_before_allocation() {
         let conf = Config {
             word_bits: bits,
             heap_bytes: 4 * word,
-            grows: false,
+            growth: natural::HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
@@ -697,9 +697,9 @@ fn preexisting_and_unaligned_pools_keep_their_sentinels() {
         let conf = Config {
             word_bits: bits,
             heap_bytes: 128,
-            grows: false,
+            growth: natural::HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts: false,
+            reference_counts: natural::ReferenceCounts::Calls,
             join_routines: false,
             digit_runs: false,
             size_classes: false,
@@ -738,9 +738,9 @@ fn isolated_family(bits: u16, op: Option<Binary>) {
     let conf = Config {
         word_bits: bits,
         heap_bytes: 128,
-        grows: false,
+        growth: natural::HeapGrowth::Fixed,
         inline_small: true,
-        inline_counts: false,
+        reference_counts: natural::ReferenceCounts::Calls,
         join_routines: false,
         digit_runs: false,
         size_classes: false,
@@ -825,7 +825,7 @@ fn listed_blocks_are_reused_and_joined_before_the_heap_grows() {
         let word = u64::from(bits / 8);
         let conf = Config {
             heap_bytes: 1024,
-            grows: true,
+            growth: natural::HeapGrowth::Dynamic,
             size_classes: true,
             ..config(bits)
         };
@@ -936,7 +936,7 @@ fn a_search_after_the_lists_are_given_back_begins_at_a_block() {
     for bits in [32, 64] {
         let conf = Config {
             heap_bytes: 4096,
-            grows: true,
+            growth: natural::HeapGrowth::Dynamic,
             size_classes: true,
             ..config(bits)
         };

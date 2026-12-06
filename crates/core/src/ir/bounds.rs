@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Class, Op, Program, RegionId, Relation, ValueId, Width};
+use super::{Class, Op, Program, RegionId, Relation, ValueId, Width, model::Comparison};
 
 /// Which conversions take nothing off, indexed by what each writes.
 ///
@@ -36,7 +36,7 @@ pub fn conversions_taking_nothing(program: &Program) -> Vec<bool> {
 
 struct Guards {
     constants: Vec<Option<u64>>,
-    comparisons: Vec<Option<(Relation, ValueId, ValueId)>>,
+    comparisons: Vec<Option<Comparison>>,
     /// The greatest a value a load narrower than a word read can be.
     loaded: Vec<Option<u64>>,
 }
@@ -60,7 +60,10 @@ impl Guards {
                         relation,
                         left,
                         right,
-                    } => comparisons[results[0].index()] = Some((relation, left, right)),
+                    } => {
+                        comparisons[results[0].index()] =
+                            Some(Comparison::new(relation, left, right));
+                    }
                     Op::Load { width, .. } => {
                         loaded[results[0].index()] = match width {
                             Width::Byte => Some(0xff),
@@ -81,11 +84,17 @@ impl Guards {
     }
 }
 
+#[derive(Clone, Copy)]
+struct UpperBound {
+    value: ValueId,
+    high: u64,
+}
+
 struct Walk<'a> {
     program: &'a Program,
     guards: Guards,
     /// The greatest each value can be, along the path being walked.
-    bounds: Vec<(ValueId, u64)>,
+    bounds: Vec<UpperBound>,
     whole: Vec<bool>,
 }
 
@@ -112,7 +121,7 @@ impl Walk<'_> {
         }
     }
 
-    fn region_under(&mut self, region: RegionId, bound: Option<(ValueId, u64)>) {
+    fn region_under(&mut self, region: RegionId, bound: Option<UpperBound>) {
         let depth = self.bounds.len();
         self.bounds.extend(bound);
         self.region(region);
@@ -122,14 +131,20 @@ impl Walk<'_> {
     /// What each arm of an `if` on `condition` knows about a value: under
     /// `v < c`, `v` is at most one below `c` where it holds, and under
     /// `c < v`, at most `c` where it does not.
-    fn arm_bounds(&self, condition: ValueId) -> [Option<(ValueId, u64)>; 2] {
-        let Some((Relation::Less, left, right)) = self.guards.comparisons[condition.index()] else {
+    fn arm_bounds(&self, condition: ValueId) -> [Option<UpperBound>; 2] {
+        let Some(Comparison {
+            relation: Relation::Less,
+            left,
+            right,
+        }) = self.guards.comparisons[condition.index()]
+        else {
             return [None, None];
         };
         let under = self.guards.constants[right.index()]
             .and_then(|limit| limit.checked_sub(1))
-            .map(|high| (left, high));
-        let over = self.guards.constants[left.index()].map(|limit| (right, limit));
+            .map(|high| UpperBound { value: left, high });
+        let over =
+            self.guards.constants[left.index()].map(|high| UpperBound { value: right, high });
         [under, over]
     }
 
@@ -146,8 +161,8 @@ impl Walk<'_> {
         let high = self
             .bounds
             .iter()
-            .filter(|&&(bounded, _)| bounded == value)
-            .map(|&(_, high)| high)
+            .filter(|bound| bound.value == value)
+            .map(|bound| bound.high)
             .chain(declared)
             .chain(self.guards.loaded[value.index()])
             .min();
@@ -176,7 +191,11 @@ impl CheckedWords {
             else {
                 continue;
             };
-            let Some((Relation::Less, source, bound)) = guards.comparisons[condition.index()]
+            let Some(Comparison {
+                relation: Relation::Less,
+                left: source,
+                right: bound,
+            }) = guards.comparisons[condition.index()]
             else {
                 continue;
             };
