@@ -1,0 +1,7 @@
+error: `fits` needs a signature
+ --> numeral_defaults_contradict_a_bound.fn:6:24
+  |
+6 | fits(pair) -> pair.fit(1.5, 2)
+  |                        ^^^ the compiler cannot infer a type here
+  |
+  = help: write one above the definition: `fits : … -> …`

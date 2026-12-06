@@ -1,0 +1,6 @@
+weigh(items) -> items.map(|_| 300).sum()
+
+total : List(Str) -> U8
+total(items) -> weigh(items)
+
+expect total(["a", "b"]) == 88

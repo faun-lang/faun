@@ -15,15 +15,34 @@ pub(crate) struct Equations {
     variables: HashMap<TypeVariable, Ty>,
 }
 
+/// One use of another definition, whose variables are new each time.
+#[derive(Default)]
+pub(crate) struct Instance(HashMap<TypeVariable, Ty>);
+
 impl Equations {
     /// Read a type of the definition, whose variables mean the same each time.
     pub(crate) fn own(&mut self, ty: Ty) -> Ty {
         open(&mut self.infer, &mut self.variables, ty)
     }
 
-    /// Read another definition's type, whose variables are new each time.
-    pub(crate) fn instantiate(&mut self, ty: Ty) -> Ty {
-        open(&mut self.infer, &mut HashMap::default(), ty)
+    /// Read a type of the definition that `instance` uses.
+    pub(crate) fn instantiate(&mut self, instance: &mut Instance, ty: Ty) -> Ty {
+        open(&mut self.infer, &mut instance.0, ty)
+    }
+
+    /// Run a trial and undo its equations.
+    pub(crate) fn probe<T>(&mut self, trial: impl FnOnce(&mut Self) -> T) -> T {
+        let variables = self.variables.clone();
+        let mut infer = std::mem::take(&mut self.infer);
+        let result = infer.probe(|probed| {
+            std::mem::swap(probed, &mut self.infer);
+            let result = trial(self);
+            std::mem::swap(probed, &mut self.infer);
+            result
+        });
+        self.infer = infer;
+        self.variables = variables;
+        result
     }
 
     /// Equate two types, or the parts of them that agree. A bound's row may be
