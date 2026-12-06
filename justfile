@@ -99,7 +99,7 @@ standings:
 # Write every refused program's .err, and Barb's table of the standard's float code, from what the compiler says now; read the diff
 bless:
     FAUN_BLESS=1 cargo nextest run -p faun --test refused
-    FAUN_BLESS=1 cargo nextest run -p faun --test barb_recognition the_reference_float_table
+    FAUN_BLESS=1 cargo nextest run -p faun --test barb_recognition float_table_matches_standard
 
 # Run the standard library's expectations, read from its source so an edit needs no rebuild
 test-std:
