@@ -6,23 +6,40 @@
 use super::ty::{Ty, View};
 use super::unify::{IMPLIED, Tag, entries, tags};
 use crate::{Symbol, Symbols};
+use rustc_hash::FxHashMap as HashMap;
 
 /// Types up to this many characters are easier to read whole.
 const SMALL: usize = 30;
 
 const ELIDED: &str = "…";
 
+pub(super) struct TypeNames<'a> {
+    pub(super) symbols: &'a Symbols,
+    /// The type variables of the signature that is being checked.
+    pub(super) variables: HashMap<Symbol, Ty>,
+}
+
+impl<'a> TypeNames<'a> {
+    pub(super) fn new(symbols: &'a Symbols) -> Self {
+        Self {
+            symbols,
+            variables: HashMap::default(),
+        }
+    }
+
+    pub(super) fn variable(&self, variable: Ty) -> Option<&'a str> {
+        let named = self.variables.iter().find(|(_, ty)| **ty == variable);
+        named.map(|(name, _)| self.symbols.text(*name))
+    }
+}
+
 pub(super) struct TypePair {
     pub(super) expected: String,
     pub(super) found: String,
 }
 
-pub(super) fn show(ty: impl Into<Ty>, symbols: &Symbols) -> String {
-    Printer {
-        symbols,
-        rests: None,
-    }
-    .whole(ty.into())
+pub(super) fn show(ty: impl Into<Ty>, names: &TypeNames<'_>) -> String {
+    Printer { names, rests: None }.whole(ty.into())
 }
 
 pub(super) fn is_small(shown: &str) -> bool {
@@ -32,14 +49,14 @@ pub(super) fn is_small(shown: &str) -> bool {
 pub(super) fn show_pair(
     expected: impl Into<Ty>,
     found: impl Into<Ty>,
-    symbols: &Symbols,
+    names: &TypeNames<'_>,
 ) -> TypePair {
     let (expected, found) = (expected.into(), found.into());
-    let whole = numbered_if_alike(expected, found, symbols, |printer, ty, _| printer.whole(ty));
+    let whole = numbered_if_alike(expected, found, names, |printer, ty, _| printer.whole(ty));
     if (is_small(&whole.expected) && is_small(&whole.found)) || !differ(expected, found) {
         return whole;
     }
-    numbered_if_alike(expected, found, symbols, |printer, ty, other| {
+    numbered_if_alike(expected, found, names, |printer, ty, other| {
         printer.against(ty, Some(other))
     })
 }
@@ -49,11 +66,11 @@ pub(super) fn show_pair(
 fn numbered_if_alike(
     expected: Ty,
     found: Ty,
-    symbols: &Symbols,
+    names: &TypeNames<'_>,
     print: impl Fn(&Printer<'_>, Ty, Ty) -> String,
 ) -> TypePair {
     let pair = |rests: Option<&[u32]>| {
-        let printer = Printer { symbols, rests };
+        let printer = Printer { names, rests };
         TypePair {
             expected: print(&printer, expected, found),
             found: print(&printer, found, expected),
@@ -155,7 +172,7 @@ fn rows_differ(a: &Row, b: &Row) -> bool {
 }
 
 struct Printer<'a> {
-    symbols: &'a Symbols,
+    names: &'a TypeNames<'a>,
     /// The rigid tails to number. Without them, an implicit tail is left out.
     rests: Option<&'a [u32]>,
 }
@@ -188,15 +205,15 @@ impl Printer<'_> {
         match ty.view() {
             // A flexible variable has no source-level identity.
             View::Var(_) => "_".to_owned(),
-            View::Rigid(variable) => format!("'a{variable}"),
-            View::Named(name, []) => self.symbols.spelling(name).to_owned(),
+            View::Rigid(_) => self.names.variable(ty).unwrap_or("_").to_owned(),
+            View::Named(name, []) => self.names.symbols.spelling(name).to_owned(),
             View::Named(name, arguments) => {
                 let others = match other {
                     Some(View::Named(other, others)) if other == name => Some(others),
                     _ => None,
                 };
                 let arguments = self.parts(arguments, others);
-                format!("{}({arguments})", self.symbols.spelling(name))
+                format!("{}({arguments})", self.names.symbols.spelling(name))
             }
             View::Function(parameters, result) => {
                 let (others, other_result) = match other {
@@ -220,7 +237,7 @@ impl Printer<'_> {
                     _ => None,
                 };
                 let row = self.row(Row::new(tags(row), tail), other.as_ref(), |name, fields| {
-                    let name = self.symbols.spelling(name);
+                    let name = self.names.symbols.spelling(name);
                     fields.map_or_else(|| name.to_owned(), |fields| format!("{name}({fields})"))
                 });
                 format!("[{row}]")
@@ -233,7 +250,7 @@ impl Printer<'_> {
                 let row = Row::new(entries(row), tail);
                 let row = self.row(row, other.as_ref(), |name, field| {
                     let field = field.expect("a record's field has a type");
-                    format!("{}: {field}", self.symbols.text(name))
+                    format!("{}: {field}", self.names.symbols.text(name))
                 });
                 format!("{{{row}}}")
             }
@@ -253,7 +270,7 @@ impl Printer<'_> {
         other: Option<&Row>,
         entry: impl Fn(Symbol, Option<String>) -> String,
     ) -> String {
-        self.symbols.sort_named(&mut row.entries);
+        self.names.symbols.sort_named(&mut row.entries);
         let is_shown = |shown: &&Tag| other.is_none_or(|other| other.lacks(**shown));
         let mut shown: Vec<_> = row
             .entries

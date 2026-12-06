@@ -144,7 +144,7 @@ use cause::{Callee, Cause, Collection, TypedSpan};
 use component_bounds::{ComponentUse, RequiredBound};
 use components::{binary_member, components, names_used, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
-use render::{TypePair, show, show_pair};
+use render::{TypeNames, TypePair, show, show_pair};
 use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
 
 /// Checks a program and elaborates it into typed HIR.
@@ -770,7 +770,7 @@ struct Checker<'a> {
     /// A partial signature constrains inference while leaving its holes open.
     partial: HashMap<Symbol, h::SignatureDecl>,
     current: Vec<Bound>,
-    current_names: HashMap<Symbol, Ty>,
+    names: TypeNames<'a>,
     bound_sites: Vec<BoundSite>,
     /// The innermost result join comes last, and a guard has none.
     return_joins: Vec<Option<usize>>,
@@ -801,7 +801,7 @@ fn apply_signature(
     infer: &mut Infer,
     pending: &PendingMethod,
     scheme: &Scheme,
-    symbols: &Symbols,
+    names: &TypeNames<'_>,
 ) -> Result<HashMap<u32, Ty>, CallMismatch> {
     let unify::Instantiation {
         ty: instantiated,
@@ -833,13 +833,13 @@ fn apply_signature(
             parameters
                 .iter()
                 .skip(argument_types.len())
-                .map(|parameter| show(trial.resolve(parameter), symbols))
+                .map(|parameter| show(trial.resolve(parameter), names))
                 .collect()
         });
         let extra = argument_types
             .iter()
             .skip(parameters.len())
-            .map(|argument| show(infer.resolve(*argument), symbols))
+            .map(|argument| show(infer.resolve(*argument), names))
             .collect();
         return Err(CallMismatch::Count {
             parameter_count: parameters.len() - receiver,

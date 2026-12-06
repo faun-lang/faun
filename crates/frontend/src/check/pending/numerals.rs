@@ -82,7 +82,7 @@ impl Checker<'_> {
                     numeral.span,
                     format!(
                         "a decimal numeral cannot be a `{}`: it is a float, an `F32` or an `F64`",
-                        show(ty, self.symbols)
+                        show(ty, &self.names)
                     ),
                 );
                 return Err(self.explain_recorded(error, at, Some(ty)));
@@ -121,7 +121,7 @@ impl Checker<'_> {
             // Only prelude integers accept numeral syntax here. Mention a
             // conversion only if the type provides it.
             _ => {
-                let shown = show(ty, self.symbols);
+                let shown = show(ty, &self.names);
                 let message = format!("a numeral cannot be a `{shown}`");
                 let error = failure(numeral.module, numeral.span, message)
                     .label(format!("expected `{shown}`, found a numeral"))

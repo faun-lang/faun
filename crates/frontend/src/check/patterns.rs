@@ -224,8 +224,8 @@ impl Checker<'_> {
                 if let Some(bound) = &locals[local.index()] {
                     let bound = bound.ty;
                     return self.infer.unify(expected, bound).map_err(|_| {
-                        let first = show(self.infer.resolve(bound), self.symbols);
-                        let other = show(self.infer.resolve(expected), self.symbols);
+                        let first = show(self.infer.resolve(bound), &self.names);
+                        let other = show(self.infer.resolve(expected), &self.names);
                         let message = "the alternatives of this `|` bind a name at different types";
                         failure(module, span, message).label(format!(
                             "bound as `{first}` by one alternative and as `{other}` by another"

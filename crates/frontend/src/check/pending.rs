@@ -363,7 +363,7 @@ impl Checker<'_> {
             if !has_function_input {
                 continue;
             }
-            let message = format!("`{}` contains a function", show(resolved, self.symbols));
+            let message = format!("`{}` contains a function", show(resolved, &self.names));
             return Err(PassError::at(inputs.module, inputs.span, message)
                 .note("data may not store functions; a function is passed into a call"));
         }

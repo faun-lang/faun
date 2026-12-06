@@ -1,0 +1,8 @@
+pick : (a, b) -> a
+pick(x, y) -> y
+
+constant : a -> a
+constant(_) -> "a"
+
+firsts : List((key, Str)) -> List(key)
+firsts(pairs) -> pairs.map(|(_, name)| name)

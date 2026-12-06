@@ -229,7 +229,7 @@ impl<'a> Checker<'a> {
                         .collect()
                 })
                 .unwrap_or_default();
-            self.current_names = self
+            self.names.variables = self
                 .variable_names
                 .get(name)
                 .map(|names| {
@@ -247,7 +247,7 @@ impl<'a> Checker<'a> {
             checked?;
             self.finish_pending(marks, Finish::Signed)?;
             self.current.clear();
-            self.current_names.clear();
+            self.names.variables.clear();
             self.causes.clear();
         }
         Ok(())

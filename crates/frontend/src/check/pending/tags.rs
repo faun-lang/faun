@@ -238,7 +238,7 @@ impl Checker<'_> {
             let expected_type = checker.infer.resolve(pending.result);
             checker.infer.unify(pending.result, built).map_err(|_| {
                 let TypePair { expected, found } =
-                    show_pair(expected_type, checker.infer.resolve(built), checker.symbols);
+                    show_pair(expected_type, checker.infer.resolve(built), &checker.names);
                 let error = failure(pending.module, pending.span, "mismatched types")
                     .expected_found(expected, found.clone())
                     .note(format!(
