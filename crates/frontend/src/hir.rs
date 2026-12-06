@@ -492,8 +492,8 @@ impl Expr {
             | ExprKind::Member(inner, _)
             | ExprKind::Unary(_, inner)
             | ExprKind::Try(inner)
-            | ExprKind::Return(inner)
-            | ExprKind::Is(inner, _) => visit(inner),
+            | ExprKind::Return(inner) => visit(inner),
+            ExprKind::Is(test) => visit(&test.value),
             ExprKind::Call(head, arguments) | ExprKind::Method(head, _, _, arguments) => {
                 visit(head)?;
                 arguments.iter().try_for_each(visit)
@@ -562,8 +562,8 @@ impl Expr {
             | ExprKind::Member(inner, _)
             | ExprKind::Unary(_, inner)
             | ExprKind::Try(inner)
-            | ExprKind::Return(inner)
-            | ExprKind::Is(inner, _) => visit(inner),
+            | ExprKind::Return(inner) => visit(inner),
+            ExprKind::Is(test) => visit(&mut test.value),
             ExprKind::Call(head, arguments) | ExprKind::Method(head, _, _, arguments) => {
                 visit(head);
                 arguments.iter_mut().for_each(visit);
@@ -589,6 +589,14 @@ impl Expr {
             ExprKind::Block(body) => body.exprs_mut().for_each(visit),
         }
     }
+}
+
+/// `value is pattern`, a test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Test {
+    pub value: Expr,
+    pub pattern: Pattern,
+    pub pattern_span: Span,
 }
 
 /// A `where` member reached through its type variable, as `a.zero` is.
@@ -631,7 +639,7 @@ pub enum ExprKind {
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     /// Bindings are visible along an `&` chain and in the condition's `then`
     /// branch.
-    Is(Box<Expr>, Pattern),
+    Is(Box<Test>),
     /// The arm's bindings are visible in the guard and body.
     Match(Box<Expr>, Vec<Arm>),
     /// Block locals use the enclosing clause's numbering.

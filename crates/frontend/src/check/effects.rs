@@ -179,9 +179,8 @@ fn expr(
         )),
         // What `?` propagates, or `return` answers, stands where it does;
         // what `is` tests is evaluated first, once, so it stands there too.
-        h::ExprKind::Try(value) | h::ExprKind::Return(value) | h::ExprKind::Is(value, _) => {
-            within(value, standing)
-        }
+        h::ExprKind::Try(value) | h::ExprKind::Return(value) => within(value, standing),
+        h::ExprKind::Is(test) => within(&test.value, standing),
         // A block's lines stand on their own where the block does, and its
         // answer where the block does. A block inside an expression is
         // evaluated where, and only if, the expression works it out: on

@@ -293,8 +293,10 @@ const RUNNING: &[Program] = &[
         expected: 203,
     },
     Program {
-        name: "a result's row with `*` is the row without it, closed for the body and joined by callers",
-        source: "starred : Nat -> [Small, Big(Nat), *]
+        name: "a result's alias with `*` is the row without it, closed for the body and joined by callers",
+        source: "Size = [Small, Big(Nat), *]
+
+         starred : Nat -> Size
          starred(n) -> if n < 10 then Small else Big(n)
 
          plain : Nat -> [Small, Big(Nat)]
@@ -346,7 +348,7 @@ const RUNNING: &[Program] = &[
          loose(A) -> 100
          loose(_) -> 200
 
-         apply : ([A, *] -> Nat) -> Nat
+         apply : ([A] -> Nat) -> Nat
          apply(f) -> f(A)
 
          main! : Host -> []
@@ -354,8 +356,37 @@ const RUNNING: &[Program] = &[
         expected: 224,
     },
     Program {
+        name: "a test names a tag that a branch, another clause or the caller gives its value",
+        source: "status : Nat -> [Done, Failed]
+         status(n) -> if n == 0 then Done else Failed
+
+         branched(n) -> (
+           s = if n == 9 then Other else status(n)
+           s is Other
+         )
+
+         climbed(0) -> status(0)
+         climbed(n) -> if climbed(n - 1) is Stopped then Stopped else if n > 2 then Stopped else status(n)
+
+         even(0) -> status(0)
+         even(n) -> if odd(n - 1) is Odd then Even else status(n)
+
+         odd(0) -> status(1)
+         odd(n) -> if even(n - 1) is Even then status(0) else Odd
+
+         same(x) -> x
+
+         passed(x) -> same(x) is Whatever
+
+         one(b) -> if b then 1 else 0
+
+         main! : Host -> []
+         main!(host) -> host.exit!(U8.of_nat(one(branched(9)) + one(climbed(4) is Stopped) + one(even(2) is Even) + one(passed(Whatever)) + one(passed(status(1)))))",
+        expected: 4,
+    },
+    Program {
         name: "the rows a message prints of a failure and of a lone tag are written in signatures",
-        source: "say! : Host -> Result({}, [BrokenPipe, NoSpace, Other(Nat), *])
+        source: "say! : Host -> Result({}, [BrokenPipe, NoSpace, Other(Nat)])
          say!(host) -> host.print!(\"\")
 
          found : [NotFound, *] -> Nat

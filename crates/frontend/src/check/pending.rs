@@ -11,8 +11,8 @@ use super::joins::is_never;
 use super::unify::{Scheme, format_type_pair, free_variables, replaced, show, ty_embeds};
 use super::{
     Bound, CallMismatch, Checker, Finish, Marks, MethodImpl, MethodSource, NumeralOperation,
-    PendingMethod, PendingNumeral, PendingTag, Places, Reach, Reading, apply_signature,
-    extra_arguments, failure, missing_arguments,
+    PendingMethod, PendingNumeral, PendingTag, Places, Reach, Reading, TagPosition,
+    apply_signature, extra_arguments, failure, missing_arguments,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
@@ -68,6 +68,7 @@ impl Checker<'_> {
             dual: dual.clone(),
             fields,
             field_sites,
+            position: TagPosition::Expression,
             result,
             resolved: false,
         });
@@ -103,7 +104,7 @@ impl Checker<'_> {
     /// A value of any row holding `label` with these fields: open, so it
     /// flows to whatever handles more.
     pub(super) fn tag(&mut self, label: Symbol, fields: Vec<Ty>) -> Ty {
-        Ty::variants(vec![(label, fields)], Some(self.infer.fresh()))
+        Ty::variants(vec![(label, fields)], Some(self.infer.fresh_produced()))
     }
 
     /// A call of `name` on `receiver`, a method's where the member is

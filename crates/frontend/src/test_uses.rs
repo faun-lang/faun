@@ -380,7 +380,7 @@ fn expr_names(expression: &h::Expr, names: &mut Vec<Named>) {
                 pattern_names(pattern, span, names);
             }
         }
-        h::ExprKind::Is(_, pattern) => pattern_names(pattern, span, names),
+        h::ExprKind::Is(test) => pattern_names(&test.pattern, span, names),
         h::ExprKind::Match(_, arms) => {
             for arm in arms {
                 pattern_names(&arm.pattern, span, names);

@@ -40,11 +40,16 @@ impl ClauseResolver<'_> {
                 let outer = std::mem::replace(&mut self.pattern_context, PatternContext::Match);
                 let comparing = self.compared.replace(Vec::new());
                 self.shadowing = Some(HashSet::default());
+                let pattern_span = tree[pattern].span();
                 let pattern = self.pattern(pattern);
                 self.shadowing = None;
                 self.pattern_context = outer;
                 let compared = std::mem::replace(&mut self.compared, comparing);
-                let tested = h::ExprKind::Is(Box::new(value), pattern?);
+                let tested = h::ExprKind::Is(Box::new(h::Test {
+                    value,
+                    pattern: pattern?,
+                    pattern_span,
+                }));
                 let tested = self.sites.expr(expression.span, tested);
                 let compared = compared.unwrap_or_default();
                 let Some(comparisons) = equalities(compared, self.sites) else {
