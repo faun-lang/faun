@@ -1,0 +1,5 @@
+error: mismatched types
+ --> a_binding_s_value_fits_its_pattern.fn:3:12
+  |
+3 |   (a, _) = n
+  |            ^ expected `(_, _)`, found `Nat`
