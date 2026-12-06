@@ -9,7 +9,7 @@ use num_bigint::BigUint;
 const ZERO: Class = Class::fixed(0);
 const BIT: Class = Class::fixed(1);
 
-/// The arithmetic library with the authority an entry is handed and the two
+/// The arithmetic library with the authority an entry is passed and the two
 /// routines these programs call: `read_byte!`, bounded as its routine says, and
 /// `exit!`, which does not come back.
 struct Hosted {

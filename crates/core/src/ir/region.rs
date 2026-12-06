@@ -1,6 +1,6 @@
 //! A region for a closed recursive constructor. Every non-static cell in
 //! the result is made by this invocation or one of its recursive calls.
-//! Outside the constructor the root may only be handed to readers that
+//! Outside the constructor the root may only be passed to readers that
 //! neither publish it nor return any descendant. Its last use can therefore
 //! release all the storage without walking the nodes.
 
@@ -128,7 +128,7 @@ fn connected(p: &Program, region: RegionId, exit: super::Exit) -> bool {
     }
     let mut live = HashSet::default();
     for (op, results) in p.walk(region) {
-        // Counting a claim neither builds nor hands on a cell.
+        // Counting a claim neither builds nor forwards a cell.
         if counts(op) {
             continue;
         }

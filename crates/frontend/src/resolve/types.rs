@@ -90,7 +90,7 @@ pub(super) fn resolve_data(
                 )?;
                 methods.extend(clauses.into_iter().map(h::MethodItem::Clause));
             }
-            // An example is resolved after the type, as the module's.
+            // Resolve examples after the type together with module examples.
             s::MethodItem::Expect(_) => {}
             s::MethodItem::Error(_) => unreachable!("a module that did not parse is not loaded"),
         }
@@ -204,9 +204,7 @@ pub(super) fn resolve_constraint(
     })
 }
 
-/// A type written anywhere but a function's own signature, which says
-/// what it is in full: `_` leaves a signature's rest to its clauses, and
-/// nothing else has clauses to leave it to.
+/// Only a function signature may contain a hole for its clauses to infer.
 pub(super) fn written_type(
     module: ModuleId,
     ty: s::TypeId,
@@ -224,7 +222,6 @@ pub(super) fn written_type(
     resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
 }
 
-/// Where `ty` writes `_`, if it does.
 fn hole(tree: &s::Tree, ty: s::TypeId) -> Option<crate::ast::Span> {
     let each = |types: s::Run<s::TypeId>| tree[types].iter().find_map(|&ty| hole(tree, ty));
     match tree[ty] {

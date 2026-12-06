@@ -3,7 +3,7 @@
 //! A cell shares the natural runtime's allocation header and heap: total
 //! bytes and reference count, then its constructor tag where a natural keeps
 //! its digit count. The next word is the address of its fields' descriptor,
-//! or nought where no field holds a claim, and the fields follow, laid out
+//! or zero where no field holds a claim, and the fields follow, laid out
 //! as [`super::packing`] says. The generic release reads the descriptor, so
 //! it walks only the fields holding a claim and needs no code per shape.
 //! Scalars need no action; naturals, cells and sequence buffers release
@@ -210,7 +210,7 @@ pub(super) fn number(b: &mut Builder<'_>, value: u64) -> ValueId {
     b.constant(W, value)
 }
 
-/// The address `words` words past `object`, the count worked out while the
+/// The address `words` words past `object`, the count evaluated while the
 /// program runs.
 pub(super) fn offset(b: &mut Builder<'_>, object: ValueId, words: ValueId, bytes: u64) -> ValueId {
     let bytes = number(b, bytes);

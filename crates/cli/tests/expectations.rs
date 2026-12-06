@@ -10,7 +10,6 @@ use std::fs;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Checked, Exited, Package};
 
-/// Expectations are numbered in the order their modules were loaded.
 #[test]
 fn runs_every_expectation() {
     let package = Package::new(
@@ -435,7 +434,6 @@ fn standard_library_passes() {
     assert_eq!(failed, Vec::<String>::new());
 }
 
-/// The CLI checks the source standard library, not its built-in snapshot.
 #[cfg(any(
     all(target_arch = "x86_64", target_os = "linux"),
     all(target_arch = "aarch64", target_os = "macos")

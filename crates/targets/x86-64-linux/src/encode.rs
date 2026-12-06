@@ -1094,7 +1094,6 @@ mod tests {
         encode(&instructions.finish().unwrap()).bytes
     }
 
-    /// `xchg` is one byte shorter where one side is `rax`.
     #[test]
     fn encodes_register_swap_as_xchg() {
         let swap = |left, right| encoded(|a| a.exchange(left, right));

@@ -1,26 +1,11 @@
-//! Specialize each definition for the callbacks it is handed, as Ori does.
+//! Specialize definitions for each set of callbacks they receive.
 //!
-//! Functions are second class, so every function value is known where it
-//! is passed: a global, a constructor, a lambda written there, or a callback
-//! the caller was itself handed. A definition taking a function is made
-//! once for each set of callbacks it is called with, and calling its
-//! function parameter becomes a direct call of the callback. A lambda
-//! becomes a definition of its own, taking what it reads from where it was
-//! written ahead of its parameters; what a callback reads travels as
-//! arguments in place of the function parameter, so no function value is
-//! left for the program to hold.
-//!
-//! The call graph that remains says exactly which definition calls which:
-//! in `bytes.count(|b| vowels.contains(b))` the lambda's body is called
-//! directly, rather than through one `apply` shared by every function of a
-//! type, so inlining and range analysis read the callback's own code.
-//!
-//! What cannot be made finitely is refused: a recursive call that wraps the
-//! callback it was handed in a lambda of its own and hands that on, so each
-//! round asks for one more definition.
+//! A lambda becomes a direct callee with captures before its own parameters.
+//! Calls pass those captures in place of function values, so inlining and range
+//! analysis can inspect the actual callee. Reject recursive calls that keep
+//! wrapping a callback in a new lambda.
 
-// The passes over expressions are cohesive exhaustive matches, kept whole
-// so a new kind of expression shows where it is missed.
+// Keeping matches exhaustive exposes omitted expression variants.
 #![allow(clippy::too_many_lines)]
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -36,12 +21,10 @@ use crate::specialize::{
     Signature, Type, TypeKind,
 };
 
-/// Replace every function value in `program` with the callbacks it stands
-/// for, specializing each definition taking one for each set it is handed.
+/// Lower second-class callbacks to first-order IR.
 ///
-/// Return first-order IR directly. The input must have passed
-/// [`crate::second_class::check`]; source sites identify lambdas even when
-/// generated lambdas share a diagnostic span. Failure exposes no partial output.
+/// The input must pass [`crate::second_class::check`]. Site identity
+/// distinguishes lambdas that share a diagnostic span.
 pub(crate) fn lower(program: Program, cx: &Context) -> Result<d::Program, Diagnostic> {
     first_order(program).map_err(|error| cx.to_diagnostic(error))
 }
@@ -66,17 +49,15 @@ fn first_order(program: Program) -> Result<d::Program, PassError> {
     })
 }
 
-/// What a function value is, where it is known.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Callback {
     Function(FunctionKey),
-    /// A constructor, and the function type it is used at.
+    /// Include the constructor's instantiated function type.
     Constructor(Symbol, Type),
     Lambda(Box<LambdaCallback>),
 }
 
-/// A lambda written in `owner` at `site`, for the callbacks its function
-/// captures are.
+/// Identify a lambda instance by its definition, site, and captured callbacks.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct LambdaCallback {
     owner: FunctionKey,
@@ -85,9 +66,8 @@ struct LambdaCallback {
 }
 
 impl Callback {
-    /// Whether the lambda written at `site` in `owner` is this callback or
-    /// among the callbacks it holds, as a callback wrapping one it was
-    /// handed is.
+    /// Search captured callbacks too, because a new lambda may wrap a
+    /// previously passed callback.
     fn contains_lambda(&self, owner: &FunctionKey, site: SiteId) -> bool {
         let Self::Lambda(lambda) = self else {
             return false;
@@ -100,23 +80,18 @@ impl Callback {
     }
 }
 
-/// What a definition is made from: one written, or a lambda written in one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Source {
     Written(FunctionKey),
     Lambda(FunctionKey, SiteId),
 }
 
-/// A lambda as written: its parameters, its body and its function type.
 struct LambdaSite<'a> {
     patterns: &'a [Pattern],
     body: &'a Expr,
     ty: &'a Type,
 }
 
-/// A definition being made: the definition its body was written in, the
-/// callback and carried locals of each of its function locals, and the
-/// next local no one has.
 struct Frame {
     owner: FunctionKey,
     functions: HashMap<LocalId, CallbackValue<LocalCapture>>,
@@ -148,7 +123,6 @@ impl Frame {
         }
     }
 
-    /// A frame for another clause of the same definition.
     fn again(&self) -> Self {
         Self {
             owner: self.owner.clone(),
@@ -157,7 +131,6 @@ impl Frame {
         }
     }
 
-    /// Fresh locals for what `callback` carries.
     fn carry(&mut self, callback: &Callback, lambdas: &Lambdas) -> Vec<LocalCapture> {
         carried(callback, lambdas)
             .into_iter()
@@ -169,8 +142,7 @@ impl Frame {
             .collect()
     }
 
-    /// The parameters taking what `callback` carries in place of the
-    /// function `pattern` took, which names it here, if it names it.
+    /// Replace a function parameter with the locals captured by its callback.
     fn bind(
         &mut self,
         pattern: &Pattern,
@@ -194,8 +166,7 @@ impl Frame {
     }
 }
 
-/// What a call hands on: the callbacks among its arguments, in order, and
-/// the arguments with what each carries in its place.
+/// Keep callbacks in argument order and pass their captures in their place.
 struct CallArguments {
     callbacks: Vec<Callback>,
     arguments: Vec<d::Expr>,
@@ -254,7 +225,6 @@ impl<'a> Callbacks<'a> {
         }
     }
 
-    /// The definition `source` makes for `callbacks`, asked for once.
     fn request(
         &mut self,
         source: Source,
@@ -280,7 +250,6 @@ impl<'a> Callbacks<'a> {
         key
     }
 
-    /// Make the definition `key` from `source` for `callbacks`.
     fn instance(
         &mut self,
         source: &Source,
@@ -297,8 +266,6 @@ impl<'a> Callbacks<'a> {
         }
     }
 
-    /// `function`'s clauses as `key`, each function parameter replaced by
-    /// what the next of `callbacks` carries.
     fn function(
         &mut self,
         key: FunctionKey,
@@ -333,7 +300,7 @@ impl<'a> Callbacks<'a> {
             }
             clauses.push(d::Clause {
                 patterns,
-                // Each callback is now a direct call of the definition it was.
+                // Direct calls no longer need effect parameters for callbacks.
                 effects: Vec::new(),
                 guard: clause
                     .guard
@@ -349,9 +316,8 @@ impl<'a> Callbacks<'a> {
         })
     }
 
-    /// The lambda written at `site` in `owner` as `key`: what it reads from
-    /// where it was written first, then its parameters, a function among
-    /// either replaced by what the next of `callbacks` carries.
+    /// Pass captures before lambda parameters. Replace function values in
+    /// either with the captures of their callbacks.
     fn lambda(
         &mut self,
         key: FunctionKey,
@@ -545,8 +511,6 @@ impl<'a> Callbacks<'a> {
         })
     }
 
-    /// A call of `key`, made for the callbacks among `arguments` where it
-    /// takes a function.
     fn call(
         &mut self,
         frame: &mut Frame,
@@ -568,7 +532,6 @@ impl<'a> Callbacks<'a> {
         Ok(d::ExprKind::DirectCall(instance, lowered.arguments))
     }
 
-    /// Call `callback`, carrying `carried`, with `arguments`.
     fn invoke(
         &mut self,
         frame: &mut Frame,
@@ -605,8 +568,6 @@ impl<'a> Callbacks<'a> {
         }
     }
 
-    /// `arguments` as a call hands them: each function among them as its
-    /// callback, and what it carries in its place.
     fn lower_arguments(
         &mut self,
         frame: &mut Frame,
@@ -629,7 +590,6 @@ impl<'a> Callbacks<'a> {
     }
 }
 
-/// The callback a function value is, and what it carries.
 fn callback(frame: &Frame, expression: &Expr) -> Result<CallbackValue<d::Expr>, PassError> {
     let local = |LocalCapture { local, ty }: &LocalCapture| d::Expr {
         module: expression.module,
@@ -698,9 +658,7 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<CallbackValue<d::Expr>, 
     }
 }
 
-/// The types of the values `callback` carries in place of a function: what
-/// a lambda reads from where it was written, in order, a function among it
-/// as what its own callback carries.
+/// A captured callback contributes the types of its own captured values.
 fn carried(callback: &Callback, lambdas: &Lambdas) -> Vec<Type> {
     let Callback::Lambda(lambda) = callback else {
         return Vec::new();
@@ -727,7 +685,6 @@ fn takes_function(key: &FunctionKey) -> bool {
         .any(|parameter| matches!(parameter.kind(), TypeKind::Function(_)))
 }
 
-/// The highest local `clause` names anywhere, reading or binding it.
 fn clause_highest(clause: &Clause) -> u32 {
     let mut highest = 0;
     let lines = clause.body.bindings.iter().map(|binding| &binding.pattern);
@@ -737,7 +694,6 @@ fn clause_highest(clause: &Clause) -> u32 {
     clause.exprs().map(expr_highest).fold(highest, u32::max)
 }
 
-/// The highest local `expression` names anywhere, reading or binding it.
 fn expr_highest(expression: &Expr) -> u32 {
     let mut highest = 0;
     expression.for_each_within(&mut |inner| {
@@ -757,9 +713,8 @@ fn internal(what: &str) -> PassError {
     PassError::from(format!("callback specialization expected {what}"))
 }
 
-/// The locals a lambda's body reads that it does not bind, each at its
-/// type, in order. Locals are numbered apart across a clause, so one bound
-/// anywhere in the lambda is never the one of the same number outside.
+/// Clause-wide distinct local IDs let us exclude bindings anywhere in the
+/// lambda.
 fn captures(patterns: &[Pattern], body: &Expr) -> Vec<LocalCapture> {
     let mut bound = HashSet::default();
     for pattern in patterns {
@@ -800,8 +755,7 @@ mod tests {
         };
         let external = key(symbols.intern("external"));
         let defined = key(symbols.intern("defined"));
-        // No clause is needed for an uninhabited parameter. This is a body,
-        // not a declaration that asks a provider to supply one.
+        // An uninhabited parameter allows an empty body.
         let program = first_order(Program {
             entry: None,
             functions: vec![

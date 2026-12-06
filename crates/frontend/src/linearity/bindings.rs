@@ -41,8 +41,8 @@ impl<'f, 'a> Walk<'f, 'a> {
         self.body(&clause.body);
     }
 
-    /// A guard, which may look and take apart and nothing more, worked out:
-    /// what follows it goes on where it holds.
+    /// A guard, which may look and take apart and nothing more, evaluated:
+    /// what follows it continues where it holds.
     pub(super) fn guarded(&mut self, guard: &d::Expr) {
         self.context = WalkContext::Guard;
         let outcome = self.condition(guard);
@@ -197,8 +197,8 @@ impl<'f, 'a> Walk<'f, 'a> {
     }
 
     /// What `expr` is worth, taken: the resources the value holds, which
-    /// whoever receives it now holds. A local handed over whole is taken
-    /// once everything written beside it has been worked out, so what
+    /// whoever receives it now holds. A local passed over whole is taken
+    /// once everything written beside it has been evaluated, so what
     /// looks at it first still sees it.
     #[expect(
         clippy::too_many_lines,
@@ -246,7 +246,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             }
             ExprKind::Widen(receiver) => self.value(receiver),
             ExprKind::DirectCall(callee, arguments) => self.call(expr, callee, arguments),
-            // Worked out for its value, what a test in it binds is seen by
+            // Evaluated for its value, what a test in it binds is seen by
             // nothing after it: each side only looks.
             ExprKind::Connective(_, left, right) => {
                 self.lend(left);
@@ -254,7 +254,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 Vec::new()
             }
             // A way the function ends: what is held there is as at any
-            // answer, and nothing goes on from it.
+            // answer, and nothing continues from it.
             ExprKind::Return(returned) => {
                 let origins = self.value(returned);
                 self.end(

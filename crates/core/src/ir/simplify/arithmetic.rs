@@ -16,7 +16,7 @@ impl Simplify {
     ///
     /// A handle is converted to an address and back as legalization takes
     /// a natural apart, so a small natural written as a constant is known
-    /// through both, and asking whether it names an object is answered.
+    /// through both, and asking whether it names an object is returned.
     pub(super) fn converted(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -28,10 +28,7 @@ impl Simplify {
         let Some(number) = self.number(value) else {
             return false;
         };
-        // A number is followed to a word only from an address: the handle
-        // a natural constant is, read back as the word it is to ask what
-        // it holds. Any other number read as a word stays the conversion
-        // it was, as it was before this was written.
+        // Only an address follows a natural handle back to its machine word.
         if class == Class::Word && rebuild.source().class(value) != Class::Address {
             return false;
         }
@@ -72,8 +69,6 @@ impl Simplify {
         let Some(number) = self.number(value) else {
             return false;
         };
-        // At a word, or a class as wide, the bits moved past its top are
-        // gone; anything narrower has to hold what it comes to.
         let moved = match direction {
             Direction::Up => number.checked_shl(u32::from(by)).unwrap_or(0),
             Direction::Down => number.checked_shr(u32::from(by)).unwrap_or(0),
@@ -133,10 +128,10 @@ impl Simplify {
         }
     }
 
-    /// The low bits of a value moved up some places are nought: kept to no
-    /// more bits than it was moved, it is nought, as an immediate natural's
-    /// tag is. Said of the conversion, which is left where it stands, so
-    /// that what asks of it is answered.
+    /// The low bits of a value moved up some places are zero: kept to no
+    /// more bits than it was moved, it is zero, as an immediate natural's
+    /// tag is. Said of the conversion, which is left as is, so
+    /// that what asks of it is returned.
     pub(super) fn cleared(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -190,7 +185,7 @@ impl Simplify {
 
     /// A branch on a condition known before the program runs is the arm it
     /// takes, written where the branch was, where that arm yields: what it
-    /// yields is what the branch answered.
+    /// yields is what the branch returned.
     pub(super) fn taken(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -235,7 +230,7 @@ impl Simplify {
     /// A conversion that takes nothing off, and a constant read at another
     /// width.
     ///
-    /// A value already narrow enough is read where it stands. One that is
+    /// A value already narrow enough is read as is. One that is
     /// not, and is a number known before the program runs, is written at the
     /// width it is read at -- where that width is one this tier knows, which
     /// a machine word's is not.
@@ -247,10 +242,8 @@ impl Simplify {
         value: ValueId,
         result: ValueId,
     ) -> bool {
-        // A value already narrow enough is read as it stands: what it can
-        // be, the wider class admits, so nothing happens in between. What it
-        // is held at is asked of the program being written, since a rule
-        // before this one may have made it narrower than it was.
+        // An earlier rule may have narrowed the value, so check the rebuilt
+        // program.
         let bounded = rebuild.value(value);
         if b.class(bounded).fits(class) {
             rebuild.stands_for(result, bounded);
@@ -300,7 +293,8 @@ impl Simplify {
     /// word, is the difference from their sum: `(c - x) + k` is
     /// `(c + k) - x`, the sum taken in the word. The difference is one that
     /// never borrows: a word's, a monus whose left is at least the most its
-    /// right can be, or every bit flipped, which is every bit less it. So `!x + 1`, every bit less `x` and one more, is
+    /// right can be, or every bit flipped, which is every bit less it. So `!x +
+    /// 1`, every bit less `x` and one more, is
     /// `0 - x`, the negation the word holds, with nothing written for it.
     pub(super) fn folded_past(
         &self,
@@ -320,7 +314,6 @@ impl Simplify {
             return false;
         };
         let (left, right) = match op {
-            // Every bit flipped is every bit less the word.
             Binary::Xor if self.number(right) == Some(u64::MAX) => (right, left),
             _ => (left, right),
         };
@@ -342,10 +335,8 @@ impl Simplify {
         true
     }
 
-    /// `value ∸ bound == 0`, for a bound known before the program runs, as
-    /// `value < bound + 1`: where the value could be that next number, so
-    /// that it is held at least as wide as the number it is compared with.
-    /// For a bound worked out as the program runs, see [`Self::not_below`].
+    /// A constant-bound comparison requires room for the next value in the
+    /// operand's width. For dynamic bounds, see [`Self::not_below`].
     pub(super) fn at_most(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -440,10 +431,8 @@ impl Simplify {
         .then_some((value, bound))
     }
 
-    /// `value ∸ bound == 0` for a bound worked out as the program runs, both
-    /// words: `bound < value` not holding. Only where nothing else reads the
-    /// difference, which then goes, so that one comparison stands for a
-    /// subtraction and a test rather than beside them.
+    /// With no other users of the difference, one comparison replaces both
+    /// the subtraction and the zero test.
     fn not_below(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -465,16 +454,11 @@ impl Simplify {
         true
     }
 
-    /// How many places a value multiplies or divides by, where it is a power
-    /// of two known before the program runs.
     pub(super) fn places(&self, value: ValueId) -> Option<u32> {
         let number = self.number(value)?;
         number.is_power_of_two().then(|| number.trailing_zeros())
     }
 
-    /// The number an old value is, where a constant wrote it, it was
-    /// worked out here from ones, or it is one of those held wider: a
-    /// number is the same number at any class it fits.
     pub(super) fn number(&self, value: ValueId) -> Option<u64> {
         self.wrote
             .number(value)
@@ -498,11 +482,8 @@ impl Simplify {
             })
     }
 
-    /// `value - bound == 0` for a natural and a bound known before the
-    /// program runs: a natural's difference stops at nought too, and a
-    /// natural reaches every number, so it is nought exactly where the value
-    /// is below the bound and one. A pattern `Succ(Succ(_))` asks this of
-    /// what the first `Succ` took apart.
+    /// A natural difference reaches zero exactly when the value is at most
+    /// the bound. A nested `Succ(Succ(_))` pattern can produce this shape.
     pub(super) fn natural_at_most(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -534,8 +515,6 @@ impl Simplify {
         true
     }
 
-    /// The number a natural known before the program runs is: one written
-    /// as a natural, or a word's number made one.
     fn natural_number(&self, value: ValueId) -> Option<u64> {
         match self.wrote.0[value.index()]? {
             (Op::Constant { value }, Class::Natural, _) => Some(value),
@@ -544,13 +523,8 @@ impl Simplify {
         }
     }
 
-    /// An address a known number past another, as that other and an offset
-    /// the number further on: `x + (c + y)` read at `k` is `x + y` read at
-    /// `k + c`, and `c + y` is `y` read there. A machine reads the number
-    /// as part of the address rather than adding it first. Only a sum
-    /// nothing else reads is taken apart, so nothing is worked out twice,
-    /// only once the word's width is known, since an address wraps at it,
-    /// and only for a small number forward.
+    /// Fold only a single-use sum with a small forward offset after the word
+    /// size is known, so address arithmetic wraps at the right width.
     pub(super) fn displaced(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -573,8 +547,7 @@ impl Simplify {
             index,
             offset: by,
         } = self.known_term(sum)?;
-        // A small number forward, so it is the same number on every word
-        // and no target reads an offset back from where it starts.
+        // A small forward offset represents the same number on every target.
         if at < 0 || by >= 1 << 14 {
             return None;
         }
@@ -591,10 +564,6 @@ impl Simplify {
         Some((base, Offset::Bytes(at)))
     }
 
-    /// A word sum as what else it adds, the rest of an inner sum, and the
-    /// known number in that: `c + y` is nothing else, `y` and `c`, and
-    /// `x + (c + y)`, with an inner sum nothing else reads, is `x`, `y`
-    /// and `c`.
     fn known_term(&self, sum: ValueId) -> Option<OffsetTerm> {
         let (left, right) = self.word_sum(sum)?;
         if let Some(by) = self.number(left) {
@@ -630,7 +599,6 @@ impl Simplify {
         }
     }
 
-    /// The operands of a word sum, which wraps at the word.
     fn word_sum(&self, value: ValueId) -> Option<(ValueId, ValueId)> {
         match self.wrote.0[value.index()]? {
             (
@@ -646,7 +614,6 @@ impl Simplify {
         }
     }
 
-    /// Arithmetic whose answer is known, or is one of its operands.
     pub(super) fn folding(
         &mut self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -667,7 +634,6 @@ impl Simplify {
             rebuild.stands_for(result, b.constant(class, value));
             return true;
         }
-        // What was there already, where it fits where it is read.
         let same = match (op, x, y) {
             (Binary::Add | Binary::Sub | Binary::Monus | Binary::Or | Binary::Xor, _, Some(0))
             | (Binary::Mul | Binary::Div, _, Some(1)) => Some(left),
@@ -691,9 +657,7 @@ impl Simplify {
         false
     }
 
-    /// What `op` answers for two known numbers at `class`: modulo a word
-    /// where the class is one and the program says how wide, and exactly
-    /// where the class is a fit requirement the answer meets.
+    /// A word operation wraps when the program specifies the word width.
     fn calculated(&self, op: Binary, x: u64, y: u64, class: Class) -> Option<u64> {
         let result = match class {
             Class::Word => {
@@ -737,9 +701,6 @@ impl Simplify {
         (wrap(class, result) == result).then_some(result)
     }
 
-    /// A product or quotient by one moved up some places, which is its
-    /// value moved that many places: where `power` was written as one
-    /// moved up, `value` moved up or down by as many.
     pub(super) fn moved(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -760,13 +721,12 @@ impl Simplify {
         };
         let class = rebuild.source().class(result);
         let by = rebuild.value(right);
-        // A distance is a count of places, of whatever class: shifting
-        // reads it at a width a target moves by.
+        // The count must fit the width the target shifts by.
         if !self.one(left) {
             return false;
         }
-        // A product at a class that wraps may lose its top bits, which a
-        // shift by a worked-out distance may not.
+        // A wrapping product may discard bits that a computed shift would
+        // retain.
         if op == Binary::ShiftUp && class.wraps() {
             return false;
         }
@@ -785,10 +745,8 @@ impl Simplify {
         true
     }
 
-    /// A natural sum `(x + p) + q` where `p` and `q` are numbers a word
-    /// holds, widened, and nothing else reads `x + p`: `x + (p + q)`, the two
-    /// small ones added in the word and widened once, so one natural sum is
-    /// worked out rather than two, and what is added in is held in its word.
+    /// Combining two widened word terms avoids a second natural addition when
+    /// the inner sum has no other users.
     pub(super) fn regrouped(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -835,8 +793,6 @@ impl Simplify {
         true
     }
 
-    /// Of a natural sum, the natural added and the number a word holds
-    /// that was widened to add to it, where it is one such.
     fn natural_and_small(&self, source: &Program, sum: ValueId) -> Option<(ValueId, ValueId)> {
         let (
             Op::Binary {
@@ -860,7 +816,6 @@ impl Simplify {
         }
     }
 
-    /// The number a natural was widened from, where it is one a word holds.
     fn widened_word(&self, source: &Program, value: ValueId) -> Option<ValueId> {
         let (Op::Convert { value: from }, Class::Natural, _) = self.wrote.0[value.index()]? else {
             return None;
@@ -876,8 +831,6 @@ impl Simplify {
             })
     }
 
-    /// Whether an old value is one, written as a constant or widened from
-    /// one, as a natural one is.
     pub(super) fn one(&self, value: ValueId) -> bool {
         match self.wrote.0[value.index()] {
             Some((
@@ -889,9 +842,9 @@ impl Simplify {
         }
     }
 
-    /// The dividend a quotient or remainder is worked out on, and its class:
-    /// what `value` was before it was only widened, since neither is more
-    /// than the dividend, and a word is cheaper to work on than a natural.
+    /// Neither quotient nor remainder exceeds the dividend, and machine
+    /// arithmetic
+    /// costs less than natural arithmetic.
     fn dividend(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -918,10 +871,8 @@ impl Simplify {
         (rebuild.value(value), work)
     }
 
-    /// A remainder by one moved up some places is what is left of `value`
-    /// once it is moved down and back up as many: `x - ((x >> k) << k)`.
-    /// What goes back up is no more than `value`, so it fits wherever
-    /// `value` does, and once `k` moves every bit out it is nought.
+    /// The shifted value fits wherever the dividend fits, since it cannot
+    /// exceed it.
     pub(super) fn below_moved(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -959,19 +910,9 @@ impl Simplify {
         true
     }
 
-    /// A remainder by a power of two is the bits below it, which is what
-    /// reading a value at that width already means; and so is the value
-    /// masked by one less than the power, `x & 7` being `x % 8`, since a
-    /// value here is never negative.
-    ///
-    /// This is how a language whose only number counts without a last step
-    /// says a machine word. Left as a remainder it is a division: on a
-    /// machine with no divide instruction, a loop over every bit of it.
-    ///
-    /// The power may be a natural, as a narrower word's `of_nat` divides
-    /// by one, so long as it is no more than 2^64: what is kept of a
-    /// natural is then a machine number, read as a natural again for
-    /// whatever reads the remainder as one.
+    /// A remainder by a power of two can be a width change.
+    /// On targets without division, this avoids a loop over the dividend bits.
+    /// Natural divisors up to 2^64 are supported.
     pub(super) fn remainder(
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
@@ -982,8 +923,6 @@ impl Simplify {
         let Some(bits) = u16::try_from(bits).ok().filter(|&bits| bits <= 64) else {
             return false;
         };
-        // Narrower than what the remainder was worked out at, which is what
-        // taking a remainder does and what anything reading it allows.
         let class = Class::fixed(bits);
         let low = b.convert(class, rebuild.value(left));
         let narrowed = if rebuild.source().class(result) == Class::Natural {
@@ -995,24 +934,9 @@ impl Simplify {
         true
     }
 
-    /// A natural sum, difference or product read as a machine number,
-    /// worked out at sixty-four bits instead.
-    ///
-    /// What a conversion to sixty-four bits keeps of a sum is the sum of
-    /// what it keeps of each side, modulo 2^64, and the same for a product,
-    /// and for a difference whose right side is never the larger. So the
-    /// arithmetic under one goes to a class that [wraps](Class::wraps),
-    /// down to what is already held as a machine number, what a natural
-    /// conversion widened, a remainder by a power of two, which keeps the
-    /// bits below it and so every bit read here where it is at least 2^64,
-    /// or a natural known before the program runs. Anything else is read
-    /// at sixty-four bits where it stands, which is what the conversion did
-    /// to all of it.
-    ///
-    /// Read narrower, it is the same at sixty-four bits narrowed after. A
-    /// `U32`'s arithmetic is a machine's already, worked out wide enough and
-    /// narrowed after; it is only that nothing is held wider than sixty-four
-    /// bits that leaves a natural, and only a natural is read this way.
+    /// Reduction modulo 2^64 distributes over addition and multiplication, as
+    /// well
+    /// as a monus whose right operand never exceeds its left.
     pub(super) fn wrapping(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -1027,8 +951,6 @@ impl Simplify {
         let Some(low) = self.low(rebuild, b, value, LOW_DEPTH) else {
             return false;
         };
-        // Narrower, what the conversion keeps of that is what it kept of
-        // the whole.
         let low = if b.class(low).fits(class) {
             low
         } else {
@@ -1038,8 +960,6 @@ impl Simplify {
         true
     }
 
-    /// Whether a natural was worked out by arithmetic this carries to
-    /// sixty-four bits. A natural that was not is read where it stands.
     fn computed(&self, source: &Program, value: ValueId) -> bool {
         let Some((Op::Binary { op, left, right }, Class::Natural, _)) = self.wrote.0[value.index()]
         else {
@@ -1049,9 +969,7 @@ impl Simplify {
             || self.carried(source, op, left, right).is_some()
     }
 
-    /// What a natural `op` of `left` and `right` is at a class that wraps,
-    /// where it is the same there: a sum or a product, and a difference
-    /// that never stops at nought.
+    /// Subtraction may wrap only when the monus would not saturate.
     pub(super) fn carried(
         &self,
         source: &Program,
@@ -1066,9 +984,8 @@ impl Simplify {
         }
     }
 
-    /// What `value` is modulo 2^64, as something written here: see
-    /// [`Self::wrapping`]. Nothing where it is not a number. `depth` bounds
-    /// how far down it looks, past which a value is read where it stands.
+    /// The depth limit bounds how far the modulo rewrite looks below the
+    /// conversion.
     pub(super) fn low(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -1093,7 +1010,6 @@ impl Simplify {
             return stands(b);
         };
         match op {
-            // A machine number widened: what it was is every bit kept here.
             Op::Convert { value: from } if source.class(from) != Class::Natural => {
                 self.low(rebuild, b, from, depth)
             }
@@ -1119,9 +1035,6 @@ impl Simplify {
         }
     }
 
-    /// What a remainder of `value` by 2^`bits` is modulo 2^64: that many
-    /// of the low bits of `value`, or every one of them where the power is
-    /// at least 2^64.
     fn low_kept(
         &self,
         rebuild: &rewrite::Rebuild<'_>,
@@ -1141,12 +1054,9 @@ impl Simplify {
         Some(b.convert(kept, low))
     }
 
-    /// Whether `left` is never less than `right`, so that a monus of them
-    /// never stops at nought: where `left` is a number known before the
-    /// program runs, or was written as something plus one, that is at
-    /// least the most `right` can be. A word's difference from nought is
-    /// the first: `0 - w` is written `(0 + 2^64) - w`, whose sum is
-    /// worked out before this reads it.
+    /// A bound proving the left operand is at least the right enables wrapping
+    /// subtraction. This includes a constant matching the maximum right
+    /// operand.
     fn no_less(&self, source: &Program, left: ValueId, right: ValueId) -> bool {
         let Some(most) = self.most(source, right) else {
             return false;
@@ -1171,8 +1081,6 @@ impl Simplify {
             .any(|added| added >= most)
     }
 
-    /// The most a value can be, where its class or the machine number a
-    /// natural widened says.
     fn most(&self, source: &Program, value: ValueId) -> Option<BigUint> {
         let bounded = match self.wrote.0[value.index()] {
             Some((Op::Convert { value: from }, Class::Natural, _)) => source.class(from),
@@ -1181,8 +1089,6 @@ impl Simplify {
         bounded.facts()?.high.map(BigUint::from)
     }
 
-    /// The number a value is, natural or not, where it is known before the
-    /// program runs.
     pub(super) fn known(&self, source: &Program, value: ValueId) -> Option<BigUint> {
         match self.wrote.0[value.index()]? {
             (Op::NaturalConstant(data), ..) => {
@@ -1196,15 +1102,11 @@ impl Simplify {
         }
     }
 
-    /// How many bits a remainder by `modulus` keeps, where it is a power of
-    /// two known before the program runs: the power.
     pub(super) fn kept(&self, source: &Program, modulus: ValueId) -> Option<u64> {
         let number = self.known(source, modulus)?;
         (number.count_ones() == 1).then(|| number.bits() - 1)
     }
 
-    /// How many bits a mask keeps, where it is one less than a power of
-    /// two known before the program runs, every bit below that power set.
     pub(super) fn masked(&self, source: &Program, mask: ValueId) -> Option<u64> {
         let number = self.known(source, mask)? + 1u32;
         (number.count_ones() == 1).then(|| number.bits() - 1)

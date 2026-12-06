@@ -20,8 +20,6 @@ use super::{
 };
 use super::{PendingCall, RecordedBounds};
 
-/// What one definition answers and hands on, given what `stored` knows.
-/// Nothing, while nothing has handed it anything.
 #[expect(
     clippy::too_many_lines,
     reason = "the cached start and the answers a definition gives without its body, each short"
@@ -95,19 +93,15 @@ pub(super) fn walk<D: Domain>(
     Some(walk.finish(body))
 }
 
-/// How a value was worked out, where a bound on it says something of what
-/// it was worked out from.
 #[derive(Clone, Copy, Debug)]
 enum Defined {
     Copy(Var),
     Operation(Operation, Var, Var),
 }
 
-/// How many times round a narrowed answer narrows its operands, and theirs.
+/// Cap backward propagation at four passes.
 const BACKWARD: usize = 4;
 
-/// Something one term said of the values before it, held to be said again
-/// where the term's answer is matched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Said {
     Holds(Constraint),
@@ -115,10 +109,8 @@ enum Said {
     Differ(usize, usize),
 }
 
-/// What a value being each of some tags says of the values before it.
 type Implications = Vec<(Bounds, Vec<Said>)>;
 
-/// What either of two things said holds: each said by both, the looser.
 fn join_said(first: &[Said], second: &[Said]) -> Vec<Said> {
     first
         .iter()
@@ -145,7 +137,6 @@ fn join_said(first: &[Said], second: &[Said]) -> Vec<Said> {
         .collect()
 }
 
-/// See [`FunctionWalk::backward`] for operand constraints.
 fn defined_by(term: &Term) -> Option<Defined> {
     match &term.kind {
         Kind::Call(Call {
@@ -172,7 +163,6 @@ fn defined_by(term: &Term) -> Option<Defined> {
     }
 }
 
-/// One walk over one definition.
 struct Destructured {
     scrutinee: Var,
     ctor: usize,
@@ -186,39 +176,24 @@ struct FunctionWalk<'a, D> {
     plan: &'a Plan<D>,
     layouts: &'a [Layout],
     counts_down: &'a [Vec<usize>],
-    /// What each definition's entry was handed.
     entries: &'a [Entry],
-    /// The term of the call being walked.
     site: usize,
-    /// What this walk was handed, where it walks its definition apart for
-    /// one call: see [`FunctionWalk::try_specialize_call`].
     context: Option<Vec<Bounds>>,
-    /// How many more walks apart this walk, and every walk apart within
-    /// it, may take.
+    /// Nested specializations share the same budget.
     budget: &'a Cell<usize>,
     results: &'a [Option<Bounds>],
     fields: &'a [Option<Bounds>],
     found: Found<D>,
     state: State<D>,
     phase: Phase,
-    /// What each value being one tag says of the values before it.
     implied: Vec<Option<Rc<Implications>>>,
-    /// What each value in scope was built as, where every way it was made
-    /// is seen: see [`Record`].
+    /// A record is available only when all paths construct it alike.
     records: Vec<Option<Rc<Record>>>,
-    /// The record of what the term last worked out, where it has one.
     result_record: Option<Rc<Record>>,
-    /// Each value an arm in scope took apart: its constructor and the
-    /// values its fields were bound to.
     destructured: Vec<Destructured>,
-    /// What each definition's answer was built as.
     result_bounds: &'a [Shape],
-    /// How each value was worked out, where from operands a narrowed
-    /// answer says something of: see [`crate::backward`].
     defined: Vec<Option<Defined>>,
-    /// What the term last worked out says, where it says anything.
     result_implications: Option<Rc<Implications>>,
-    /// The natural each value is outright, where past what a bound says.
     exact: Vec<Option<u128>>,
     terms: &'a mut [Bounds],
     matched: &'a mut [Bounds],
@@ -276,7 +251,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         stored
     }
 
-    /// Bind the next value to `stored`, related to nothing yet.
     fn push(&mut self, stored: Bounds, place: Place) {
         let level = self.state.values.len();
         self.state.values.push(stored);
@@ -292,8 +266,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    /// Narrow `level` to `bounds`, answering whether it can still be
-    /// anything at all.
     fn narrow(&mut self, level: usize, bounds: Bounds) -> bool {
         let stored = self.state.values[level];
         let narrowed = stored.and(bounds);
@@ -311,10 +283,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.state.pack(pack).narrow(at, narrowed) && self.state.sync(pack)
     }
 
-    /// Say `constraint` of the values it names, answering whether they can
-    /// all still be something.
     fn constrain(&mut self, constraint: Constraint) -> bool {
-        // A value less itself is nought.
         if constraint.from == constraint.to {
             return constraint.bound >= 0;
         }
@@ -338,13 +307,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.narrow(x, first) && self.narrow(y, second)
     }
 
-    /// Say `x - y` lies between `least` and `most`, where each is said.
     fn between(&mut self, x: usize, y: usize, least: Option<Bound>, most: Option<Bound>) {
         if self.state.values[x].is_nothing() || self.state.values[y].is_nothing() {
             return;
         }
-        // Between two values not in one pack, a value just worked out from
-        // another by intervals says nothing of it intervals do not.
         let (Some((pack, at)), Some((with, other))) = (self.state.places[x], self.state.places[y])
         else {
             return;
@@ -352,9 +318,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if pack != with {
             return;
         }
-        // A value just bound and related to nothing yet holds what the
-        // other does, moved: its row is the other's, in time linear in the
-        // pack.
+        // A fresh value has no relations to preserve, so assigning it from an
+        // existing one can use the fast path.
         if self.state.fresh.get(x).copied().unwrap_or(false) {
             self.state.fresh[x] = false;
             if self.state.pack(pack).assign(at, other, least, most) {
@@ -362,7 +327,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
             }
             return;
         }
-        // Both ends at once: they go through the same four nodes.
         self.state.fresh[x] = false;
         self.state.fresh[y] = false;
         let mut said = Vec::with_capacity(2);
@@ -377,8 +341,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    /// What a statement says of how it stands to the values it was worked
-    /// out from.
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each kind of term a statement relates to its operands"
@@ -433,9 +395,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    /// Say everything in `said`, answering whether the values it names can
-    /// all still be something. Constraints within one pack are said
-    /// together, and the pack closed once where they are many.
     fn apply(&mut self, said: &[Said]) -> bool {
         let mut packed: Vec<Vec<Constraint>> = vec![Vec::new(); self.state.packs.len()];
         for &said in said {
@@ -479,9 +438,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         true
     }
 
-    /// What holds now of the first `level` values beyond what held in
-    /// `outer`: each value narrowed, and each constraint between two of
-    /// them tightened.
     fn said_since(&self, outer: &State<D>, level: usize) -> Vec<Said> {
         let mut said: Vec<Said> = (0..level)
             .filter(|&at| self.state.values[at] != outer.values[at])
@@ -516,7 +472,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         said
     }
 
-    /// Hold what a term answers against its Barb term.
     fn record(&mut self, expr: usize, stored: Bounds) {
         self.found.written.push(RecordedBounds::Term {
             expr,
@@ -525,8 +480,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.terms[expr] = self.terms[expr].or(stored);
     }
 
-    /// What a term answers, with what each argument it hands holds where it
-    /// is handed.
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of term")]
     fn term(&mut self, term: &Term) -> Bounds {
         if let Some(arguments) = &mut self.arguments
@@ -582,7 +535,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     Built::Step(rest) => args
                         .get(rest)
                         .map_or(Bounds::ANY, |&arg| self.state.values[arg].up()),
-                    // No sequence is longer than the longest one can be.
                     Built::Push(rest) => args
                         .get(rest)
                         .map_or(Bounds::ANY, |&arg| self.state.values[arg].up())
@@ -628,8 +580,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 _,
             ) => operation(op, tags, stored[0], stored[1]),
             (None, Some(op)) => self.sequence(op, &stored),
-            // A number handed on as a list's length is no more than it was,
-            // nor than the cap.
+            // A list length bound cannot impose a new constraint on the
+            // original number.
             (None, None)
                 if let Evaluation::Capped(cap) = &self.numeric.functions[callee].evaluation =>
             {
@@ -647,15 +599,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     computed
                 };
             }
-            // A call walked apart before and not now: what the definition's
-            // entry was handed does not take it in, so what it answered
-            // says nothing of it.
+            // The callee's entry may exclude calls analyzed separately, so its
+            // result tells us nothing about those calls.
             (None, None) if !self.covered(callee, args, &stored) => {
                 self.result_record = None;
                 Bounds::ANY
             }
             (None, None) => {
-                // An answer not yet seen is nothing yet, as its bound is.
                 self.result_record = match &self.result_bounds[callee] {
                     Shape::Unseen => Some(Rc::new(Record::empty())),
                     shape => shape.record(),
@@ -663,8 +613,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 self.results[callee].unwrap_or(Bounds::NOTHING)
             }
         };
-        // A remainder is below its divisor, even one past what a bound can
-        // say exactly, so `n % 2^64` is a number a word holds.
+        // A remainder is below its divisor, so `n % 2^64` fits in a word.
         if matches!(
             arithmetic,
             Some(ArithmeticRecognition {
@@ -680,8 +629,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 high: Some(greatest),
             });
         }
-        // A machine's float operation may answer any pattern of the format,
-        // built into each wrapper out of sight.
+        // A machine float operation can return any bit pattern of its format.
         if let Some(FloatBounds { pattern, slots }) = float {
             for &slot in slots {
                 self.found.built.push(SlotBounds {
@@ -707,14 +655,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    /// What a call hands `called`: its arguments' bounds, and what holds
-    /// between any two its packs relate. A definition handing itself one
-    /// of its own parameters unchanged hands it nothing it was not already
-    /// handed, and one handing on no more than a parameter hands only how
-    /// low it goes, so a bound widened while callers settled comes back
-    /// down when they do; one handing on no less hands only how high it
-    /// goes, so a low bound comes up to what its callers hand at once
-    /// rather than one step for each time round.
+    /// Propagate only changed extrema on monotone recursive arguments so caller
+    /// bounds settle without one update per iteration.
     fn build_call_inputs(
         &self,
         called: usize,
@@ -724,8 +666,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let unknown: Vec<bool> = values.iter().map(|stored| stored.is_nothing()).collect();
         let relates = D::RELATES && self.layouts[called].relates_parameters(atoms.len());
         let relations = relates.then(|| self.related(atoms, &values));
-        // A walk apart was handed what the definition's entry may not have
-        // been, so it hands its parameters on as they are.
+        // Specialized inputs may be outside the general entry's bounds, so
+        // propagate them unchanged.
         if called == self.id && self.context.is_none() {
             for (at, &atom) in atoms.iter().enumerate() {
                 if atom == at {
@@ -752,34 +694,27 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    /// What a call of `callee` answers, walked apart from every other
-    /// call: where `callee` counts a parameter down and this call hands it
-    /// one small enough, its body is walked for what this call hands
-    /// alone, and each call of itself it makes handing that count smaller
-    /// still is walked apart in turn, as deep as the count goes. What one
-    /// definition answers for every call joined is widened as it goes
-    /// round; this is not, the count only ever going down. `None` where
-    /// the call is to be handed to the definition's entry as any other.
+    /// A decreasing count bounds recursion during specialization, so it does
+    /// not need widening.
     fn try_specialize_call(
         &mut self,
         callee: usize,
         args: &[Var],
         stored: &[Bounds],
     ) -> Option<(Bounds, Option<Rc<Record>>)> {
-        // Only once the walk has settled: going down from a bound that
-        // holds, a call answering less than every call joined only parameter_bounds
-        // away what nothing reaches.
+        // Specialize after the general result has settled so narrowing discards
+        // only unreachable results.
         if self.phase != Phase::Specializing {
             return None;
         }
-        // A call of one whose answer every call joined says is no wider
-        // than a word's half has little to gain.
+        // If the joined result already fits in half a word, specialization has
+        // little to gain.
         let counted = &self.counts_down[callee];
         if counted.is_empty() {
             return None;
         }
-        // A call the definition's entry does not take in is walked apart
-        // however many walks apart there have been.
+        // The budget cannot prevent specialization of a call outside the
+        // general entry's bounds.
         let forced = !self.covered(callee, args, stored);
         if !forced
             && callee != self.id
@@ -808,16 +743,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
             return None;
         }
         self.plan.specialized_sites.borrow_mut()[self.site] = true;
-        // An argument nothing is known of yet is nothing yet, as an
-        // answer not yet seen is.
         if stored.iter().any(|value| value.is_nothing()) {
             return Some((Bounds::NOTHING, Some(Rc::new(Record::empty()))));
         }
         self.evaluate_call_context(callee, args, stored)
     }
 
-    /// What a call of `callee` walked apart answers, as [`Self::try_specialize_call`]
-    /// says.
     #[expect(
         clippy::too_many_lines,
         reason = "a kept walk, or a fresh one built field by field and kept"
@@ -840,14 +771,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 entries: self.entries,
             },
         );
-        // The last walk gathers what each call hands, which only walking
-        // gathers.
+        // The last walk needs fresh call arguments even if the result is
+        // cached.
         if self.arguments.is_none()
             && let Some(kept) = self.plan.kept(callee, &entry, &read)
         {
             return Some(self.record_specialization(&kept));
         }
-        // Only a walk taken counts against the budget: one kept is cheap.
+        // Only a cache miss consumes budget.
         self.budget.set(self.budget.get().saturating_sub(1));
         let layout = &self.layouts[callee];
         let initial = started::<D>(layout, &entry)?;
@@ -900,24 +831,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
         Some(self.record_specialization(&kept))
     }
 
-    /// Take in what a walk apart found, answering what it did.
-    ///
-    /// What it found is kept as it is, not copied in: a walk apart reached
-    /// again and again, as through a definition calling itself twice,
-    /// would otherwise be copied in once for every way it is reached. See
-    /// [`flattened`].
     fn record_specialization(&mut self, kept: &Rc<Kept<D>>) -> (Bounds, Option<Rc<Record>>) {
         self.found.parts.push(Rc::clone(kept));
         (kept.computed, kept.found.result_shape.clone())
     }
 
-    /// Whether what `callee`'s entry was handed takes in what this call
-    /// hands it, so that what it answered holds of this call: always,
-    /// until calls are walked apart, since until then every call hands
-    /// its entry what it hands.
     fn covered(&self, callee: usize, args: &[Var], stored: &[Bounds]) -> bool {
-        // A call never walked apart has handed the entry what it hands
-        // each time round.
         if self.phase != Phase::Specializing
             || self.counts_down[callee].is_empty()
             || !self.plan.specialized_sites.borrow()[self.site]
@@ -929,7 +848,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         !entry.merge_inputs(&inputs, None)
     }
 
-    /// What a call hands `called`, each argument as it is.
     fn unmodified_inputs(
         &self,
         called: usize,
@@ -948,7 +866,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    /// Whether value `first` is known to be no more than value `second`.
     fn no_more(&self, first: usize, second: usize) -> bool {
         match (self.state.places[first], self.state.places[second]) {
             (Some((pack, x)), Some((with, y))) if pack == with => {
@@ -958,9 +875,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    /// What holds between any two of `atoms`, held as `values`, over their
-    /// places: what their pack says where one holds both, and what their
-    /// bounds say in any case.
     fn related(&self, atoms: &[usize], values: &[Bounds]) -> D {
         let most = |stored: Bounds, negated: bool| -> Bound {
             if negated {
@@ -1003,7 +917,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         domain
     }
 
-    /// How many elements a sequence operation answers, from its operands.
     fn sequence(&self, op: SequenceOperation, stored: &[Bounds]) -> Bounds {
         let counted = match op {
             SequenceOperation::Length | SequenceOperation::Replace => stored[0],
@@ -1015,11 +928,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
             SequenceOperation::Take => fewer(stored[0], stored[1]),
         };
         let length = self.length.unwrap_or(Bounds::ANY);
-        // On a way nothing reaches, what any length can be: a definition
-        // handed only that is still handed a length, which a word holds.
-        // Only once the walk has settled: before then, a way not reached
-        // yet may be reached with a shorter one, and what is handed only
-        // ever grows.
+        // An unreached path can receive a shorter sequence later during
+        // widening, so delay the maximum length until widening ends.
         if counted.is_nothing() {
             return if self.phase == Phase::Widening {
                 counted
@@ -1030,9 +940,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         counted.and(length)
     }
 
-    /// Each arm in turn, with what the constructor it matched says of the
-    /// value it took apart. What the match holds is what any arm holds, and
-    /// what holds after it is what held at the end of any arm that answers.
     fn branch(&mut self, on: Var, arms: &[Arm], mode: MatchImplications) -> Bounds {
         let mut computed = None;
         let mut built = Joined::default();
@@ -1041,8 +948,8 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let mut surviving: Option<State<D>> = None;
         let mut implications: Implications = Vec::new();
         for arm in arms {
-            // An arm only adds values to these, and parameter_bounds back what it
-            // borrows, so what it added is all there is to take away.
+            // Restore the enclosing constraints before each arm because sibling
+            // arms can refine them differently.
             self.state.clone_from(&outer);
             self.truncate(level);
             if !self.enter(on, arm) {
@@ -1058,8 +965,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
             built.take(record);
             if matches!(mode, MatchImplications::Track) {
                 self.gather(&mut implications, found, result_shape, &outer, level);
-                // What the arm answers, as the value the match binds at
-                // `level`, beside what it said of the values before.
                 if let Some((_, said)) = implications.last_mut() {
                     said.extend(self.collect_implications(&arm.body.tail, level));
                 }
@@ -1077,11 +982,9 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.truncate(level);
         self.result_implications = (!implications.is_empty()).then(|| Rc::new(implications));
         self.result_record = built.result_shape(computed);
-        // Where no arm is reached, nothing is.
         computed.unwrap_or(Bounds::NOTHING)
     }
 
-    /// Forget what is said of each value from `level` on.
     fn truncate(&mut self, level: usize) {
         self.implied.truncate(level);
         self.records.truncate(level);
@@ -1091,9 +994,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
             .retain(|arm| arm.fields.iter().all(|&field| field < level));
     }
 
-    /// What `value` was built as: where an arm in scope took it apart, its
-    /// constructor with what each field holds now, which narrowing since
-    /// may have learned more of than the record it came with says.
     fn record_of(&self, value: Var) -> Option<Rc<Record>> {
         let Some(Destructured { ctor, fields, .. }) = self
             .destructured
@@ -1110,8 +1010,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         Some(Rc::new(Record::of(*ctor, stored)))
     }
 
-    /// Add what the arm just walked, answering `found`, says of the values
-    /// before the match to what each tag says.
     fn gather(
         &self,
         implications: &mut Implications,
@@ -1144,9 +1042,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    /// How what `tail` answers stands to the values before `level`, as the
-    /// value at `level`: the value it copies, or that and a number known
-    /// outright.
     fn collect_implications(&self, tail: &Term, level: usize) -> Vec<Said> {
         let equal = |of: Var, more: Bound| {
             vec![
@@ -1180,17 +1075,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
     }
 
-    /// Whether an arm can be reached, and if so what it says on entry: the
-    /// value matched narrowed to what the constructor says, the fields
-    /// bound, and what the value being that tag says of others.
     fn enter(&mut self, on: Var, arm: &Arm) -> bool {
         self.state.narrowed.clear();
         self.entered(on, arm) && self.backward()
     }
 
-    /// What a narrowed answer says of its operands, and theirs of theirs:
-    /// each value narrowed on entering an arm that was worked out by an
-    /// operation narrows what it was worked out from, a few times round.
     fn backward(&mut self) -> bool {
         for _ in 0..BACKWARD {
             let mut narrowed = std::mem::take(&mut self.state.narrowed);
@@ -1239,7 +1128,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         match arm.test {
             Test::Wrapper => {
                 self.bind_fields(on, arm, stored, Bounds::NOTHING);
-                // A wrapper is its field.
                 self.between(level, on, Some(0), Some(0));
             }
             Test::Empty => {
@@ -1254,7 +1142,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 }
                 let less = self.state.values[on].down();
                 self.bind_fields(on, arm, Bounds::NOTHING, less);
-                // The rest is one less than what it was taken from.
                 self.between(level + rest, on, Some(-1), Some(-1));
             }
             Test::Tag(tag) => {
@@ -1268,15 +1155,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.records.resize(self.state.values.len(), None);
         self.defined.resize(self.state.values.len(), None);
         self.exact.resize(self.state.values.len(), None);
-        // Only a value whose bound is its tag is told apart by one.
+        // Only a tag-valued bound distinguishes constructors.
         match arm.test {
             Test::Tag(tag) => self.take_implied(on, tag),
             _ => true,
         }
     }
 
-    /// Narrow the values before `on` to what held where it was built as
-    /// `tag`, answering whether that arm can be reached at all.
     fn take_implied(&mut self, on: Var, tag: u64) -> bool {
         let Some(implications) = self.implied[on].clone() else {
             return true;
@@ -1291,8 +1176,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         if !chosen.is_some_and(|said| self.apply(&said)) {
             return false;
         }
-        // What a comparison found says of what it compared: of a value
-        // some arms of a match answered, only the arms it leaves.
         if let Some(Defined::Operation(
             Operation::LessThan { .. } | Operation::Equals { .. },
             a,
@@ -1304,16 +1187,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
         true
     }
 
-    /// Hold of `value` what the arms of the match it was answered by say,
-    /// of only the arms whose saying can hold with what holds now: where
-    /// what one says cannot hold, it was not the arm taken. Answers whether
-    /// any arm can have been.
     fn left_by(&mut self, value: Var) -> bool {
         let Some(arms) = self.implied[value].clone() else {
             return true;
         };
-        // Only arms saying how their answer stands to what came before
-        // tell arms apart by a comparison.
         if !arms
             .iter()
             .any(|(_, said)| said.iter().any(|said| matches!(said, Said::Holds(c) if c.variables().0 == value || c.variables().1 == value)))
@@ -1333,9 +1210,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
         chosen.is_some_and(|said| self.apply(&said))
     }
 
-    /// Bind an arm's fields: a whole field is `whole`, a rest `rest`, and
-    /// any other what was built into its slot, below its tag count where
-    /// its type is a run of bare tags.
     fn bind_fields(&mut self, on: Var, arm: &Arm, whole: Bounds, rest: Bounds) {
         let record = self.record_of(on);
         let first = self.state.values.len();
@@ -1361,8 +1235,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
             let place = self.layout().place(site);
             self.push(stored, place);
         }
-        // A record's fields, taken apart here, say what it is while the arm
-        // is in scope.
+        // The destructured fields refine the record only within this arm.
         let slots = arm
             .fields
             .iter()
@@ -1378,8 +1251,6 @@ impl<D: Domain> FunctionWalk<'_, D> {
     }
 }
 
-/// What a comparison of two values says of them where it answers each of
-/// its tags.
 fn compared(
     operation: Operation,
     ComparisonTags { yes, no }: ComparisonTags,
@@ -1403,8 +1274,6 @@ fn compared(
     vec![(Bounds::at(yes), holds), (Bounds::at(no), fails)]
 }
 
-/// What `constraint` says of the bounds of its two values, by those bounds
-/// alone.
 fn by_bounds(constraint: Constraint, first: Bounds, second: Bounds) -> (Bounds, Bounds) {
     let span = |stored: Bounds, negated: bool| -> (Option<Bound>, Option<Bound>) {
         let (low, high) = (Bound::from(stored.low), stored.high.map(Bound::from));
@@ -1441,7 +1310,6 @@ fn by_bounds(constraint: Constraint, first: Bounds, second: Bounds) -> (Bounds, 
     )
 }
 
-/// The naturals from `least` to `most`, each where said.
 fn bounds_of(least: Option<Bound>, most: Option<Bound>) -> Bounds {
     let low = least.map_or(0, |least| u64::try_from(least.max(0)).unwrap_or(u64::MAX));
     let high = match most {
@@ -1452,7 +1320,6 @@ fn bounds_of(least: Option<Bound>, most: Option<Bound>) -> Bounds {
     Bounds { low, high }
 }
 
-/// The fewer of two counts, each anywhere in its bounds.
 fn fewer(a: Bounds, b: Bounds) -> Bounds {
     if a.is_nothing() || b.is_nothing() {
         return Bounds::NOTHING;
@@ -1468,7 +1335,6 @@ fn fewer(a: Bounds, b: Bounds) -> Bounds {
     }
 }
 
-/// What a recognized operation answers of operands within `a` and `b`.
 fn operation(
     op: Operation,
     ComparisonTags { yes, no }: ComparisonTags,

@@ -46,7 +46,7 @@ impl Host for Observer {
                 assert!((len + 3) * word <= size);
                 let digits =
                     memory.read(address + 3 * word, usize::try_from(len * word).unwrap())?;
-                // Each digit is a word, and the last is not nought.
+                // Each digit is a word, and the last is not zero.
                 assert!(
                     digits.is_empty() || digits[digits.len() - self.word..].iter().any(|&d| d != 0),
                     "normalized result"
@@ -289,7 +289,7 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
         &half * &square + n(1),
     ));
     // A carry and a borrow across whole words of ones, and quotients whose
-    // remainders are nought or one either side of a digit.
+    // remainders are zero or one either side of a digit.
     let high = n(1) << 128usize;
     let middle = n(1) << 64usize;
     pairs.extend([
@@ -391,7 +391,7 @@ fn divides_by_word_without_long_division() {
 }
 
 /// Dividing by a word answers what dividing by that number does, for every
-/// dividend: by nought, across the immediate boundary, and by the largest.
+/// dividend: by zero, across the immediate boundary, and by the largest.
 #[test]
 fn matches_biguint_division_by_word() {
     for bits in [16, 32, 64] {
@@ -875,7 +875,7 @@ fn rejects_retain_and_release_of_dead_objects() {
     }
 }
 
-/// A block whose last claim goes is kept on its size's list and handed out
+/// A block whose last claim goes is kept on its size's list and passed out
 /// again for the next request of that size, and the lists are given back
 /// to the search before the heap grows: three small blocks freed and one
 /// large enough to want them fits the first arena rather than a second.
@@ -984,11 +984,11 @@ fn joined_and_over(
     apart(b, (joined, requested * word), (other, over * word))
 }
 
-/// A search that finds no room goes round every arena, joining free blocks
+/// A search that finds no room iterates every arena, joining free blocks
 /// as it goes, and may join the block it began at into the one before it.
 /// Looking again once the size lists are given back, it begins at the
 /// first block, not inside that joined one: a block met there would be
-/// handed out while the joined one, which still counts it, is handed out
+/// passed out while the joined one, which still counts it, is passed out
 /// again over it.
 #[test]
 fn resumes_free_list_search_after_coalescing() {

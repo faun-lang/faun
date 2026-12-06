@@ -35,7 +35,7 @@ impl Walk<'_, '_> {
             .map(|&at| self.known[at].clone())
             .unwrap_or_default();
         let contract = |at: usize| contracts.get(at).copied().unwrap_or(Contract::Lent);
-        // What each argument works out first, then what looks at a local,
+        // What each argument evaluates first, then what looks at a local,
         // then what takes one: all of it happens before the call does.
         self.evaluate_arguments(arguments, contract);
         for (at, argument) in arguments.iter().enumerate() {
@@ -55,7 +55,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Every argument but a local, worked out and lent or taken.
+    /// Every argument but a local, evaluated and lent or taken.
     pub(super) fn evaluate_arguments(
         &mut self,
         arguments: &[d::Expr],
@@ -67,9 +67,9 @@ impl Walk<'_, '_> {
             }
             match contract(at) {
                 Contract::Lent => self.lend(argument),
-                // A callee that takes it on only some ways is refused where
+                // A callee that takes it on only some ways is rejected where
                 // it is written; here it is taken, so the caller is not
-                // refused for that too.
+                // rejected for that too.
                 Contract::Taken | Contract::Disagrees => {
                     let origins = self.value(argument);
                     self.consume(&origins, place(argument));
@@ -110,7 +110,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Resources `origins` names, used up by what `at` asks: taken from
+    /// Resources `origins` names, consumed by what `at` asks: taken from
     /// whatever held them. A guard may only look.
     pub(super) fn consume(&mut self, origins: &[Origin], at: Place) {
         if origins.is_empty() {
@@ -131,7 +131,7 @@ impl Walk<'_, '_> {
         });
     }
 
-    /// Resources handed to a function nothing is known of yet.
+    /// Resources passed to a function nothing is known of yet.
     pub(super) fn mark_unknown(&mut self, origins: &[Origin]) {
         if !origins.is_empty() {
             self.slots.push(ResourceSlot {
@@ -141,7 +141,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Look at what `expr` is without taking it: what it works out that
+    /// Look at what `expr` is without taking it: what it evaluates that
     /// holds a resource, nobody holds afterwards.
     pub(super) fn lend(&mut self, expr: &d::Expr) {
         if is_local(expr) {
@@ -200,7 +200,7 @@ impl Walk<'_, '_> {
         origins
     }
 
-    /// A resource used again at `expr`, which was used up at `gone`.
+    /// A resource used again at `expr`, which was consumed at `gone`.
     pub(super) fn used_twice(&self, expr: &d::Expr, gone: Place) -> ResourceError {
         let resource = self
             .facts
@@ -227,7 +227,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// What happened where something held went: used up, or taken apart
+    /// What happened where something held went: consumed, or destructured
     /// by a test, its parts held by the names it bound.
     pub(super) fn gone_label(&self, gone: Place) -> String {
         if self.destructured.contains(&gone) {
@@ -256,7 +256,7 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// One way the function goes on ends here, answering `returned`: what
+    /// One way the function continues ends here, answering `returned`: what
     /// is still held is kept where it is a parameter's and dropped where
     /// it was made here.
     pub(super) fn end(&mut self, returned: &[Origin], end: PathEnd) {
@@ -302,7 +302,7 @@ impl Walk<'_, '_> {
     }
 
     /// The parameters a record of which is held in part: a field holding a
-    /// resource used up, and another still held.
+    /// resource consumed, and another still held.
     pub(super) fn partly_consumed(&self) -> Vec<usize> {
         let mut partly = Vec::new();
         for record in self.fields.keys() {
@@ -323,7 +323,7 @@ impl Walk<'_, '_> {
         partly
     }
 
-    /// A resource made at `created` that nothing uses up before `end`.
+    /// A resource made at `created` that nothing consumes before `end`.
     pub(super) fn dropped(
         &self,
         DroppedResource {

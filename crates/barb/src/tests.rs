@@ -185,7 +185,6 @@ fn recognizes_only_valid_addition() {
     assert_eq!(program.analyze().operation(wrong), None);
 }
 
-/// Recognized arithmetic works on the compact magnitude, not the unary tree.
 #[test]
 fn avoids_expanding_large_naturals() {
     let mut program = Program::default();
@@ -221,7 +220,7 @@ fn avoids_expanding_large_naturals() {
         program.render()
     };
 
-    // Small enough to work out: what is left is the answer, and nothing to
+    // Small enough to work out: what is left is the result, and nothing to
     // work it out with.
     let small = value(3);
     assert!(small.contains("\n  6\n"), "{small}");
@@ -232,8 +231,8 @@ fn avoids_expanding_large_naturals() {
     assert!(!large.contains("add(v0, v0)"), "{large}");
 }
 
-/// Nothing asks whether a definition stops: one going round on what it was
-/// handed, which never comes back, is a program all the same.
+/// Nothing asks whether a definition stops: one iterating on what it was
+/// passed, which never comes back, is a program all the same.
 #[test]
 fn accepts_nonterminating_definitions() {
     let (mut program, nat, _, _) = types();
@@ -244,9 +243,9 @@ fn accepts_nonterminating_definitions() {
     validate(&program).expect("validation must accept nonterminating definitions");
 }
 
-/// Names that go round together are one round, however many of them there
+/// Names that iterate together are one round, however many of them there
 /// are and whichever of them is reached first, and each is read after what
-/// it calls but those it goes round with. Of a round of three calling each
+/// it calls but those it iterates with. Of a round of three calling each
 /// other in a ring, one is kept whole so the other two may be copied in.
 #[test]
 fn groups_mutually_recursive_functions() {

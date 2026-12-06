@@ -758,8 +758,8 @@ fn apply_signature(
     let through_type = pending.reach == Reach::Type;
     let receiver = usize::from(!through_type);
     if parameters.len() != pending.arguments.len() + receiver {
-        // What it takes beyond what it is handed is shown as far as what it
-        // is handed says, as its receiver says what `a` is.
+        // What it takes beyond what it is passed is shown as far as what it
+        // is passed says, as its receiver says what `a` is.
         let argument_types: Vec<&Ty> = std::iter::once(&pending.receiver)
             .skip(usize::from(through_type))
             .chain(&pending.arguments)
@@ -853,7 +853,7 @@ fn component_name_set(monotypes: &HashMap<Symbol, Ty>) -> HashSet<Symbol> {
     monotypes.keys().copied().collect()
 }
 
-/// A call of `name` handed `handed` arguments, where those `missing`,
+/// A call of `name` passed `handed` arguments, where those `missing`,
 /// of these types, are wanted too: its argument list, where it is written,
 /// says which, and the help writes the call with them, as rustc does.
 fn missing_arguments(
@@ -893,7 +893,7 @@ fn missing_arguments(
     error.help(format!("provide {them}: `{name}({})`", written.join(", ")))
 }
 
-/// A call handed arguments beyond those it takes, these at their places
+/// A call passed arguments beyond those it takes, these at their places
 /// and of their types: each is pointed at.
 pub(crate) fn extra_arguments(
     error: PassError,

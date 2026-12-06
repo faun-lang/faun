@@ -1,51 +1,8 @@
-//! A list read only for its first element, built only as far as that.
+//! Specialize a list producer when its sole reader needs only the first result.
 //!
-//! A definition building a list by joining what its own calls answer --
-//! every solution of a search, the first branch's before the second's --
-//! makes every element even where its caller asks only for the first:
-//!
-//! ```text
-//! s(..) = ...; a = s(..); b = s(..); join(a, b)
-//! r = s(..); match r { empty => .., push(x, _) => .. x .. }
-//! ```
-//!
-//! Where a call's answer is read once, by a match whose step never reads
-//! the rest, only its first element matters, and the call goes to a copy of
-//! the definition answering a list with that same first element and as
-//! little else as it can. In the copy, a join tries the first list before
-//! anything the second needs is worked out:
-//!
-//! ```text
-//! s.head(..) = ...; a = s.head(..); match a { empty => (b = s.head(..); b), push(_, _) => a }
-//! ```
-//!
-//! so a search asked for its first solution stops at the first it finds.
-//! In the copy, a call of the definition itself goes to the copy, and an
-//! element pushed onto a rest is pushed onto nothing, the rest unread.
-//!
-//! The answer may be read once by a walk over it instead, the copy then
-//! answering for the walk. A fold, appending to an accumulator handed
-//! nothing, `filter` or `map` written front to back, is read for its first
-//! element: walking a join from nothing is walking the second list from
-//! what walking the first left, and that keeps whatever first element it
-//! has, so where the first list's walk answers an element, that is the
-//! answer's. A search, which answers on the empty list a value of one
-//! constructor and on a step either goes on with the rest or answers a
-//! value of another, as `find`, `any` and `all` do, answers a join with
-//! what it answers on the first list, or where that found nothing, what it
-//! answers on the second. The copy, named for both definitions, takes the
-//! walk's other parameters after the definition's own, walks each list it
-//! does not join, and tries the first list's walk before the second's.
-//!
-//! Nothing is recognized by name: a join is the sequence operation putting
-//! one list before another, an append the one putting an element after a
-//! list, and the reading match and the walks are shapes. Only definitions
-//! reaching no bodyless call are copied or walked, since what the copy
-//! skips is work nothing may observe ([`Program::pure`]), and only one
-//! whose answer some join makes in tail position, which is where there is
-//! work to skip.
-//!
-//! [`Program::pure`]: super::calls::pure
+//! The copy can skip the second half of a concatenation once the first produces
+//! a result. Restrict the rewrite to definitions that reach no bodyless calls,
+//! since skipped work must be unobservable.
 
 use super::program::FunctionBody;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -58,8 +15,6 @@ use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId,
 };
 
-/// Give each call read only for its first element, or by a walk that needs
-/// no more, a copy of what it calls that builds no more than that.
 pub(crate) fn heads(program: &mut Program) {
     let recognised = program.recognised().clone();
     let pure = super::calls::pure(program, &recognised);
@@ -101,8 +56,6 @@ pub(crate) fn heads(program: &mut Program) {
     program.replace_bodies(bodies);
 }
 
-/// Each of the first `count` definitions holding a site, copied with each
-/// site calling its copy.
 fn redirected(program: &mut Program, rewrite: &Rewrite<'_>, count: usize) -> Vec<FunctionBody> {
     let mut bodies = Vec::new();
     for id in (0..count).map(FnId::at) {
@@ -120,9 +73,6 @@ fn redirected(program: &mut Program, rewrite: &Rewrite<'_>, count: usize) -> Vec
     bodies
 }
 
-/// A copy of each of `requested`, declared: a copy answering the list itself
-/// named with `.head` after its definition, one answering a walk named for
-/// both, joined by `+`, taking the walk's other parameters after its own.
 fn declared(program: &mut Program, requested: &[(FnId, Reader)]) -> HashMap<(FnId, Reader), FnId> {
     requested
         .iter()
@@ -143,19 +93,12 @@ fn declared(program: &mut Program, requested: &[(FnId, Reader)]) -> HashMap<(FnI
         .collect()
 }
 
-/// What finding the sites found.
 struct Found {
-    /// Each call to send to a copy, by the expression it is.
     sites: HashMap<ExprId, Site>,
-    /// The calls of a definition a site's walk reads, whose arguments the
-    /// copy is handed instead.
     feeding: HashSet<ExprId>,
-    /// Each definition asked about, and its shape where it is a producer.
     producers: HashMap<FnId, Option<Shape>>,
 }
 
-/// Each call read only for its first element, or by a walk needing no
-/// more, with what it calls.
 fn found(program: &Program, recognised: &Recognised, pure: &[bool]) -> Found {
     let mut finder = Finder {
         program,
@@ -182,8 +125,6 @@ fn found(program: &Program, recognised: &Recognised, pure: &[bool]) -> Found {
     }
 }
 
-/// What a list-building definition builds: its empty list, its step, and
-/// which of the step's fields is the rest.
 #[derive(Clone, Copy)]
 struct Shape {
     empty: CtorId,
@@ -191,20 +132,13 @@ struct Shape {
     recursive: usize,
 }
 
-/// How a site reads what a definition answers, which the copy answers for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Reader {
-    /// The list itself, only for its first element.
     Head,
-    /// A fold walking it from an empty accumulator, only for the first
-    /// element the fold answers.
     Fold(Walker),
-    /// A search walking it, answering at the first element it settles on.
     Search(Walker),
 }
 
-/// A walk over a list: the definition, the parameter that is the list,
-/// and the accumulator a fold starts empty, `None` for a search.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Walker {
     walk: FnId,
@@ -220,8 +154,6 @@ impl Reader {
         }
     }
 
-    /// Of a walk taking `arity` parameters, those its copy is handed: all
-    /// but the list and a fold's accumulator, which the copy makes.
     fn kept(self, arity: usize) -> impl Iterator<Item = usize> {
         let walker = self.walker();
         (0..arity).filter(move |&at| {
@@ -229,7 +161,6 @@ impl Reader {
         })
     }
 
-    /// An order among the readers of one definition, to sort them by.
     fn order(self) -> (u8, usize, usize) {
         match self {
             Self::Head => (0, 0, 0),
@@ -239,8 +170,6 @@ impl Reader {
     }
 }
 
-/// A call to send to a copy: what it calls, how its answer is read, and,
-/// where a walk reads it, the call of the definition the walk reads.
 #[derive(Clone, Copy)]
 struct Site {
     producer: FnId,
@@ -248,17 +177,13 @@ struct Site {
     feed: Option<ExprId>,
 }
 
-/// A definition being copied, and the copy it is becoming.
 struct Head {
     producer: FnId,
     copy: FnId,
     shape: Shape,
     reader: Reader,
-    /// What the copy answers, and the constructor of it that says the first
-    /// list gave nothing, so the second is tried.
     result_type: TypeId,
     nothing: CtorId,
-    /// The walk's parameters the copy is handed, after its definition's own.
     kept: Vec<Atom>,
 }
 
@@ -288,23 +213,17 @@ impl Head {
     }
 }
 
-/// Finding the calls read only for their first element.
 struct Finder<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
     pure: &'a [bool],
-    /// Each definition asked about, and its shape where it is a producer.
     producers: HashMap<FnId, Option<Shape>>,
-    /// Each walk asked about, with the parameter it walks, and how it reads
-    /// it where it is a fold or a search.
     walkers: HashMap<(FnId, usize), Option<Reader>>,
     sites: HashMap<ExprId, Site>,
     feeding: HashSet<ExprId>,
 }
 
 impl Finder<'_> {
-    /// Find the sites in `body`, whose first binding takes `base`, and in
-    /// every arm it holds.
     fn find(&mut self, body: Body, base: usize) {
         let mut exprs = self.program.bindings(body.bindings).to_vec();
         exprs.push(body.tail);
@@ -343,9 +262,6 @@ impl Finder<'_> {
         }
     }
 
-    /// Whether `id` builds a list that a join answers somewhere in tail
-    /// position, and may be copied: it reaches no bodyless call and is not
-    /// answered as an operation it was recognized as.
     fn producer(&mut self, id: FnId) -> Option<Shape> {
         if let Some(&known) = self.producers.get(&id) {
             return known;
@@ -372,13 +288,10 @@ impl Finder<'_> {
         })
     }
 
-    /// Whether `id` reaches no bodyless call and is not answered as an
-    /// operation it was recognized as.
     fn takes_part(&self, id: FnId) -> bool {
         self.pure.get(id.index()).copied().unwrap_or(false) && !self.recognised.is_recognised(id)
     }
 
-    /// Whether a join answers `body`, or an arm of a match answering it.
     fn joins_in_tail(&self, body: Body) -> bool {
         match self.program.expr(body.tail) {
             Expr::Call(callee, _) => joins(self.recognised, callee),
@@ -391,10 +304,6 @@ impl Finder<'_> {
         }
     }
 
-    /// Whether the local at `level` is read by `later`, the expressions of
-    /// its body after it, only as what matches of it take apart, and none
-    /// of those reads the rest. Inlining a test and a negation of it leaves
-    /// two such matches, one read by nothing.
     fn read_for_head(&self, later: &[ExprId], level: usize, shape: Shape) -> bool {
         let reads = walk::reads(
             self.program,
@@ -413,8 +322,6 @@ impl Finder<'_> {
             else {
                 return false;
             };
-            // The match binds its fields from its own level, the next after
-            // `level` that it is the `at`th of.
             let rest = level + 1 + at + shape.recursive;
             if walk::reads(self.program, walk::within(self.program, step.body), rest) != 0 {
                 return false;
@@ -424,9 +331,6 @@ impl Finder<'_> {
         matched > 0 && reads == matched
     }
 
-    /// Where the answer `exprs[at]` binds is read once, by a call of a walk
-    /// that needs no more of it than its first element, that call and how
-    /// the walk reads it. Its body's first binding takes `base`.
     fn walked(&mut self, exprs: &[ExprId], base: usize, at: usize) -> Option<(ExprId, Reader)> {
         let level = base + at;
         let later = &exprs[at + 1..];
@@ -452,7 +356,6 @@ impl Finder<'_> {
             Reader::Fold(walker) => {
                 let acc = walker.acc.expect("a fold has an accumulator");
                 let shape = Shape::of(self.program, self.program.function(walk).result)?;
-                // The walk's call is the `by`th expression after `at`.
                 let call_level = level + 1 + by;
                 self.empty_at(exprs, base, args[acc], shape.empty)
                     && self.read_for_head(&exprs[at + 1 + by + 1..], call_level, shape)
@@ -463,8 +366,6 @@ impl Finder<'_> {
         fits.then_some((call, reader))
     }
 
-    /// Whether `atom` is bound among `exprs`, the first at `base`, to the
-    /// empty list.
     fn empty_at(&self, exprs: &[ExprId], base: usize, atom: Atom, empty: CtorId) -> bool {
         let Some(&bound) = atom
             .0
@@ -477,8 +378,6 @@ impl Finder<'_> {
         constructor(self.program, bound) == Some(empty)
     }
 
-    /// How `walk` reads its parameter `list`, where it is a fold or a
-    /// search that may be pushed into what builds the list.
     fn walker(&mut self, walk: FnId, list: usize) -> Option<Reader> {
         if let Some(&known) = self.walkers.get(&(walk, list)) {
             return known;
@@ -524,8 +423,6 @@ impl Shape {
     }
 }
 
-/// The two arms of `walk`'s match on its parameter `list`, which is all its
-/// body is, and the level its step's rest takes.
 struct WalkArms {
     empty: Arm,
     step: Arm,
@@ -550,16 +447,9 @@ fn walk_arms(program: &Program, walk: FnId, list: usize) -> Option<WalkArms> {
     })
 }
 
-/// Where `walk` folds over its parameter `list` from an accumulator, the
-/// accumulator: on the empty list it answers that, and every way its step
-/// goes is a call of itself on the rest, its other parameters as they came
-/// but the accumulator, which it hands on as it came or with an element
-/// appended. The fold is then the same walked over two lists one after the
-/// other as over the second from what walking the first left, and once it
-/// has a first element, keeps it.
 fn folded(program: &Program, recognised: &Recognised, walk: FnId, list: usize) -> Option<usize> {
     let WalkArms { empty, step, rest } = walk_arms(program, walk, list)?;
-    // What the empty arm binds is pure, and only its answer matters.
+    // Only the result of the empty arm matters because its bindings are pure.
     let Expr::Atom(Atom(acc)) = program.expr(empty.body.tail) else {
         return None;
     };
@@ -581,12 +471,6 @@ fn folded(program: &Program, recognised: &Recognised, walk: FnId, list: usize) -
         .then_some(acc)
 }
 
-/// What `walk` answers on the empty list, where it searches its parameter
-/// `list`: on the empty list a value of one constructor, the one this
-/// answers, and on its step either a call of itself on the rest with its
-/// other parameters as they came, or a value of another constructor. It
-/// then answers on two lists one after the other what it answers on the
-/// first, or where that is the empty list's, on the second.
 fn searched_nothing(program: &Program, walk: FnId, list: usize) -> Option<CtorId> {
     let WalkArms { empty, step, rest } = walk_arms(program, walk, list)?;
     let nothing = constructor(program, empty.body.tail)?;
@@ -605,20 +489,16 @@ fn searched_nothing(program: &Program, walk: FnId, list: usize) -> Option<CtorId
         .then_some(nothing)
 }
 
-/// Reading the ways a walk's step goes.
 struct Steps<'a> {
     program: &'a Program,
     recognised: &'a Recognised,
     walk: FnId,
     list: usize,
-    /// The level the step's rest takes.
     rest: usize,
     arity: usize,
 }
 
 impl Steps<'_> {
-    /// Whether `args`, a call's, are the walk's on the rest with every
-    /// parameter but `except` as it came.
     fn goes_on(&self, args: &[Atom], except: Option<usize>) -> bool {
         args.len() == self.arity
             && args.iter().enumerate().all(|(at, atom)| {
@@ -631,10 +511,6 @@ impl Steps<'_> {
             })
     }
 
-    /// Whether every way `body` goes is a call of the walk going on with
-    /// the accumulator `acc` as it came or with an element appended.
-    /// `written` holds what each local bound before it is bound to, and its
-    /// first binding takes `level`.
     fn folds(
         &self,
         body: Body,
@@ -659,8 +535,6 @@ impl Steps<'_> {
         }
     }
 
-    /// Whether `atom` is the accumulator `acc`, or it with an element
-    /// appended.
     fn appended(&self, written: &HashMap<usize, ExprId>, atom: Atom, acc: usize) -> bool {
         let level = atom.0.index();
         if level == acc {
@@ -681,9 +555,6 @@ impl Steps<'_> {
                 == Some(acc)
     }
 
-    /// Whether every way `body` goes is a call of the walk going on with
-    /// its other parameters as they came, or a value of a constructor other
-    /// than `nothing`. Its first binding takes `level`.
     fn searches(
         &self,
         body: Body,
@@ -716,8 +587,6 @@ impl Steps<'_> {
     }
 }
 
-/// The constructor `expr` builds, where it is a constructor applied or a
-/// known value.
 fn constructor(program: &Program, expr: ExprId) -> Option<CtorId> {
     match program.expr(expr) {
         Expr::Con(ctor, _) => Some(ctor),
@@ -726,23 +595,20 @@ fn constructor(program: &Program, expr: ExprId) -> Option<CtorId> {
     }
 }
 
-/// Copying bodies, each site calling its definition's copy.
 struct Rewrite<'a> {
     recognised: &'a Recognised,
     sites: &'a HashMap<ExprId, Site>,
     feeding: &'a HashSet<ExprId>,
     copies: &'a HashMap<(FnId, Reader), FnId>,
-    /// What each call a walk's site reads was last copied as, which that
-    /// site's copy is called with.
+    /// A specialized call must forward the rewritten arguments of the producer
+    /// call it replaces.
     fed: RefCell<HashMap<ExprId, Vec<Atom>>>,
 }
 
-/// What a local a copy has no use for stands for, so that reading one fails
-/// validation rather than reading something else.
+/// An invalid local makes any accidental read fail validation.
 const UNREAD: Atom = Atom(Local(u32::MAX));
 
 impl Rewrite<'_> {
-    /// An edit sending each site to its definition's copy.
     fn redirect(&self) -> impl FnMut(&mut Program, &mut Scope, ExprId, Expr) -> Expr + '_ {
         |program, _, id, expr| {
             if self.feeding.contains(&id) {
@@ -759,8 +625,6 @@ impl Rewrite<'_> {
             let Some(feed) = site.feed else {
                 return Expr::Call(copy, args);
             };
-            // A walk's site: its definition's arguments, as copied, and the
-            // walk's own it hands on.
             let Some(mut forwarded) = self.fed.borrow().get(&feed).cloned() else {
                 return expr;
             };
@@ -770,7 +634,6 @@ impl Rewrite<'_> {
         }
     }
 
-    /// The body of the copy `head` is becoming.
     fn copy_of(&self, program: &mut Program, head: &Head) -> Body {
         let body = program
             .function(head.producer)
@@ -783,8 +646,6 @@ impl Rewrite<'_> {
         copy::close(program, scope, result)
     }
 
-    /// `body` copied into `scope` as the copy `head` answers it, every
-    /// local it reads from before it read through `locals`.
     fn headed(
         &self,
         program: &mut Program,
@@ -833,9 +694,6 @@ impl Rewrite<'_> {
         }
     }
 
-    /// A body answering `join(first, then)`: `first` as the copy answers
-    /// it, and only where that gives nothing, every binding `first` does
-    /// not need, then `then`.
     fn joined(
         &self,
         program: &mut Program,
@@ -845,8 +703,8 @@ impl Rewrite<'_> {
         scope: &mut Scope,
         (first, then): (Atom, Atom),
     ) -> Atom {
-        // The tail reads nothing but the two lists, so a binding the first
-        // does not need is the second's, or read by nothing.
+        // A binding needed by the first list need not be copied again for the
+        // fallback.
         let firsts = needs(program, bindings, base, first.0.index());
         let first_once = read_once(program, (bindings, tail), base, first.0.index());
         let then_once = read_once(program, (bindings, tail), base, then.0.index());
@@ -862,13 +720,11 @@ impl Rewrite<'_> {
             locals.push(value);
         }
         let tried = if first.0.index() < base {
-            // A parameter: the copy answers for it as for any list it holds.
             leaf(program, head, locals[first.0.index()], scope)
         } else {
             locals[first.0.index()]
         };
         let moved = |level: usize| !firsts.contains(&level);
-        // The arm binds what it takes apart before anything it works out.
         let after = scope.level + program.fields(head.nothing).len();
         let otherwise = self.otherwise(
             program,
@@ -882,9 +738,6 @@ impl Rewrite<'_> {
         copy::push(program, scope, Expr::Match(tried, arms))
     }
 
-    /// The body where the first list gave nothing: each binding `moved`
-    /// says only the second list needs, worked out now, then the second
-    /// list as the copy answers it. Its first binding takes `level`.
     fn otherwise(
         &self,
         program: &mut Program,
@@ -900,8 +753,8 @@ impl Rewrite<'_> {
             if !moved(level) {
                 continue;
             }
-            // Only what is bound before it: an arm it holds binds its
-            // fields after the locals it is handed.
+            // An arm can bind levels that belong to later locals in the
+            // enclosing body.
             let before = &locals[..level];
             locals[level] = if level == then.0.index() {
                 self.rewrite_result(program, head, binding, (before, then_once), &mut scope)
@@ -917,8 +770,6 @@ impl Rewrite<'_> {
         copy::close(program, scope, result)
     }
 
-    /// A binding joined, as the copy answers it: through [`Self::headed_expr`]
-    /// where nothing else reads it, and otherwise copied and walked.
     fn rewrite_result(
         &self,
         program: &mut Program,
@@ -935,10 +786,6 @@ impl Rewrite<'_> {
         }
     }
 
-    /// An expression whose answer is read only as the copy answers it: a
-    /// call of the definition as a call of the copy; for its first element
-    /// alone, an element pushed onto a rest as pushed onto nothing; and for
-    /// a walk, any other list walked.
     fn headed_expr(
         &self,
         program: &mut Program,
@@ -972,7 +819,6 @@ impl Rewrite<'_> {
         }
     }
 
-    /// An expression copied as it is, but for the sites in it.
     fn copied(
         &self,
         program: &mut Program,
@@ -985,9 +831,6 @@ impl Rewrite<'_> {
     }
 }
 
-/// A list the definition answers without joining, as the copy answers it:
-/// itself for its first element, and for a walk, walked, a fold from
-/// nothing.
 fn leaf(program: &mut Program, head: &Head, list: Atom, scope: &mut Scope) -> Atom {
     let Some(walker) = head.reader.walker() else {
         return list;
@@ -1012,8 +855,6 @@ fn leaf(program: &mut Program, head: &Head, list: Atom, scope: &mut Scope) -> At
     copy::push(program, scope, Expr::Call(walker.walk, args))
 }
 
-/// `ctor(fields)`, the step putting an element onto a rest, as the copy for
-/// its first element answers it: pushed onto nothing, the rest unread.
 fn pushed_onto_nothing(
     program: &mut Program,
     head: &Head,
@@ -1043,9 +884,6 @@ fn pushed_onto_nothing(
     copy::push(program, scope, Expr::Con(ctor, fields))
 }
 
-/// The arms of a match on `tried`, what the first list gave, at `level`:
-/// where it gave nothing, `otherwise`, and where it gave something, that,
-/// which the whole answers too.
 fn tried_arms(
     program: &mut Program,
     head: &Head,
@@ -1067,8 +905,6 @@ fn tried_arms(
     program.terms.store_arms(&arms)
 }
 
-/// Whether the local at `level` is one of `bindings`, the first of which
-/// takes `base`, read once by those after it and by `tail`.
 fn read_once(
     program: &Program,
     (bindings, tail): (&[ExprId], ExprId),
@@ -1083,15 +919,10 @@ fn read_once(
     walk::reads(program, walk::nested(program, after), level) == 1
 }
 
-/// Whether `id` is recognized as putting one list before another.
 fn joins(recognised: &Recognised, id: FnId) -> bool {
     recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Prepend))
 }
 
-/// The levels of `bindings` that working out `level` needs: itself where it
-/// is one of them, and whatever it reads of them, however indirectly. The
-/// first of `bindings` takes `base`; a binding reads only those before it,
-/// so a level its arms bind for themselves is never one of them.
 fn needs(program: &Program, bindings: &[ExprId], base: usize, level: usize) -> HashSet<usize> {
     let mut needed = HashSet::default();
     let mut waiting = vec![level];

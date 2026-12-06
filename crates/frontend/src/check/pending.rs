@@ -43,7 +43,7 @@ pub(super) enum Pass {
     /// Before a numeral takes its default: it is the one type in scope
     /// whose method fits, unless the receiver is generic.
     Choosing,
-    /// The last: what is left is chosen, a bound, or refused.
+    /// The last: what is left is chosen, a bound, or rejected.
     Final,
 }
 
@@ -245,7 +245,7 @@ impl Checker<'_> {
     /// already, by the pending method whose implementation owes it or one
     /// owing that: then it is met where that one is, as a call of itself
     /// is. One asked again at a larger type would owe another larger still
-    /// each time it is met, and is refused.
+    /// each time it is met, and is rejected.
     fn is_recursive_requirement(
         &self,
         member: Symbol,
@@ -298,7 +298,7 @@ impl Checker<'_> {
     }
 
     /// Settle what the stretch since `marks` left pending, as `finish`
-    /// asks. A value it built that stores a function is refused first,
+    /// asks. A value it built that stores a function is rejected first,
     /// whatever else settling found: a function stored and never called
     /// leaves its own types undecided, which is no fault of its own.
     pub(super) fn finish_pending(
@@ -311,7 +311,7 @@ impl Checker<'_> {
         finished
     }
 
-    /// The first expression since `function_inputs` handed a function that builds
+    /// The first expression since `function_inputs` passed a function that builds
     /// a value holding one: a record, tuple, list or tag written with it,
     /// or what a generic definition answers from it. A function answered
     /// is left to specialization, which also catches one whose type is

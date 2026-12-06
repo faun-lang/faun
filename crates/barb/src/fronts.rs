@@ -125,7 +125,7 @@ fn rewrite(
 }
 
 /// A walk this rewrites: the parameter it counts down and the one it
-/// builds in, its two arms, the appends and the calls going round in its
+/// builds in, its two arms, the appends and the calls iterating in its
 /// step.
 struct Counted {
     count: usize,
@@ -336,7 +336,7 @@ fn constructs(program: &Program, expr: ExprId, ctor: CtorId) -> bool {
 }
 
 /// Whether the count `n` is the number `many` dropped, or that number
-/// handed on as a list's length, which is it where it answers.
+/// forwarded as a list's length, which is it where it answers.
 fn counts(program: &Program, written: &[Option<ExprId>], n: Atom, many: Atom) -> bool {
     n == many
         || written
@@ -422,8 +422,8 @@ fn placed(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) 
 }
 
 /// An expression of the walk's step, copied into `w'`. An append to what
-/// it built is the element alone, which going round writes over the
-/// `whole` `at` its place, going round as `w'` on the place after.
+/// it built is the element alone, which iterating writes over the
+/// `whole` `at` its place, iterating as `w'` on the place after.
 fn written(
     program: &mut Program,
     scope: &mut Scope,

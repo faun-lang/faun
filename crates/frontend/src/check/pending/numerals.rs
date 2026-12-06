@@ -5,12 +5,8 @@ use super::{
 };
 
 impl Checker<'_> {
-    /// Mark every method pending since `start` on a receiver not yet
-    /// known as possibly typed by the default the numeral written at
-    /// `written` is about to take, answering those marked. What the
-    /// default and what it settles decide is its doing, so one the type
-    /// then cannot meet says which numeral chose it; [`Self::unmark`]
-    /// clears the mark on those it left undecided.
+    /// Mark unresolved receivers that this numeral's default may decide. Retain
+    /// the numeral's location for any resulting method error.
     pub(in crate::check) fn mark_defaulted(
         &mut self,
         start: usize,
@@ -34,8 +30,7 @@ impl Checker<'_> {
         marked
     }
 
-    /// Clear the mark [`Self::mark_defaulted`] left on those `marked`
-    /// whose receiver the default did not decide.
+    /// Clear marks on receivers left unresolved after defaulting.
     pub(in crate::check) fn unmark(&mut self, marked: &[usize]) {
         for &index in marked {
             if matches!(
@@ -49,8 +44,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Whether a numeral a definition used here carries in at `receiver`
-    /// is a decimal, owing its `of_decimal`: its default is a float.
+    /// A pending `of_decimal` makes this receiver default to a float.
     pub(in crate::check) fn requires_decimal(&self, start: usize, receiver: &Ty) -> bool {
         let receiver = self.infer.resolve(receiver);
         self.pending_methods[start..].iter().any(|pending| {
@@ -59,9 +53,6 @@ impl Checker<'_> {
         })
     }
 
-    /// A numeral at the type its position gave it: a natural, what an
-    /// integer's or a word's `from_nat` answers for it, or for a decimal a
-    /// call of its float's `of_decimal`.
     pub(in crate::check) fn elaborate(
         &mut self,
         numeral: &PendingNumeral,
@@ -122,10 +113,8 @@ impl Checker<'_> {
                     .expect("guarded");
                 NumeralType::Word(word)
             }
-            // Only the prelude's integers are numerals, and no conversion
-            // is inserted to make one fit anything else.
-            // A type that converts from a `Nat` is told so; one that does
-            // not is told no conversion that is not there.
+            // Only prelude integers accept numeral syntax here. Mention a
+            // conversion only if the type provides it.
             _ => {
                 let shown = show(ty, self.symbols);
                 let message = format!("a numeral cannot be a `{shown}`");
@@ -163,8 +152,8 @@ impl Checker<'_> {
             self.prelude,
         )
         .map_err(elaboration_error)?;
-        // Whether the type takes the number waits on its `from_nat`, which
-        // may be checked with this numeral: asked once all are.
+        // Validate the number after checking all definitions, because
+        // `from_nat` may itself use this numeral.
         let conversion = match &value {
             blessed::LiteralExpr::Call(_, negated) => negated.first(),
             written => Some(written),
@@ -190,8 +179,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// A binding settles what it can and leaves the rest to its definition,
-    /// which may yet decide a numeral's type or a method's receiver.
+    /// Leave pending work that later bindings in the definition can resolve.
     pub(in crate::check) fn finish_binding(&mut self, marks: Marks) -> Result<(), PassError> {
         for index in marks.numerals..self.pending_numerals.len() {
             let numeral = self.pending_numerals[index].clone();
@@ -209,8 +197,7 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// The variables of a component's types that generalizing it will
-    /// quantify: those nothing outside it holds.
+    /// Generalization quantifies only variables local to the component.
     pub(in crate::check) fn generic_variables(
         &self,
         types: &[Ty],
@@ -225,10 +212,9 @@ impl Checker<'_> {
         generic
     }
 
-    /// Where every method a generic receiver could have shares a shape --
-    /// every `mul` is `T T -> T`, every `equals` answers a `Bool` -- that
-    /// shape is context for the call before any default: in
-    /// `double(x) -> x.mul(2)` the `2` is whatever `x` is.
+    /// Use the method shape common to all candidates before defaulting. In
+    /// `double(x) -> x.mul(2)`, that shape makes the numeral share the receiver
+    /// type.
     pub(in crate::check) fn link_shapes(&mut self, start: usize, generic: &HashSet<u32>) {
         for index in start..self.pending_methods.len() {
             let pending = self.pending_methods[index].clone();
@@ -300,11 +286,8 @@ impl Checker<'_> {
         }
     }
 
-    /// A numeral of a generic type is what that type's `from_nat` answers
-    /// for the number written, negated through its `neg` where it is
-    /// written so, at each specialization: the component owes both as
-    /// bounds, and the numeral waits for its type. A decimal is built
-    /// through its type's `of_decimal`.
+    /// Lift a generic numeral's conversions into bounds and evaluate them
+    /// during specialization.
     pub(in crate::check) fn defer_numeral(
         &mut self,
         numeral: &PendingNumeral,
@@ -316,8 +299,7 @@ impl Checker<'_> {
         };
         let builder = self.method_symbol(numeral.module, numeral.span, builder)?;
         let nat = Ty::named(self.prelude.nat, Vec::new());
-        // `from_nat` answers a `Result` of the type, refusing with whatever
-        // the type refuses with.
+        // The conversion's error type is independent of the numeral type.
         let (arguments, result) = if numeral.scale.is_some() {
             (vec![nat, nat], numeral.ty)
         } else {

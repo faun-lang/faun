@@ -279,7 +279,6 @@ fn blocking_server_echoes() {
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
-/// The idle client is closed once its receive's one-second timeout runs out.
 #[test]
 fn poller_drops_idle_client() {
     let package = support::Package::new("echo-many", ECHO_MANY);

@@ -10,21 +10,16 @@ pub(super) struct Signature {
     pub(super) returns: Vec<Class>,
 }
 
-/// Function and representation demand follow the same paths as emission:
-/// recognized definitions become instructions, impossible arms disappear,
-/// and a body stops at its first binding that cannot return.
+/// Demand discovery and emission must follow the same reachable paths.
 pub(super) struct Demand<'a> {
     pub(super) program: &'a barb::Program,
     pub(super) facts: &'a barb::Facts,
     pub(super) routines: &'a Routines,
     pub(super) reached: Vec<bool>,
     waiting: Vec<barb::FnId>,
-    /// Parameters whose values survive into the machine calling convention.
     pub(super) takes: Vec<Vec<bool>>,
-    // Every lowered introduction must demand its type first. Undemanded is
-    // distinct from erased, so a missed visit cannot silently discard a value.
+    // Every lowered introduction must demand its type before use.
     pub(super) carries: Vec<Storage>,
-    /// Every flat product's leaf classes, one run per product type.
     pub(super) leaves: Vec<Class>,
 }
 
@@ -109,10 +104,7 @@ impl<'a> Demand<'a> {
         }
     }
 
-    /// A flat product parameter is one machine parameter per leaf. Each is
-    /// named for the field it is held in where a definition named one, so a
-    /// target can supply the entry's by name, and otherwise for the
-    /// parameter and its place.
+    /// Flattening a product creates one machine slot per leaf.
     pub(super) fn named_params(&self, id: barb::FnId) -> Vec<NamedParameter> {
         let mut named = Vec::new();
         for (((name, ty), bounds), _) in self
@@ -137,16 +129,7 @@ impl<'a> Demand<'a> {
         named
     }
 
-    /// What each argument a call to something outside hands over, after
-    /// erasure.
-    ///
-    /// What a byte string becomes is read off the routine's contract rather
-    /// than off the type, because the same run of bytes is a managed value
-    /// where a program holds one and an address and a length where
-    /// something outside reads one.
-    /// What one carried argument is, for saying so where a routine reads
-    /// something else. A managed value is the only thing a byte string can
-    /// be, so it is named as one here.
+    /// External arguments follow the provider contract.
     fn carried_sentence(&self, carried: &[(&barb::TypeId, &barb::Bounds)]) -> String {
         if carried.is_empty() {
             return "nothing".to_owned();
@@ -172,8 +155,6 @@ impl<'a> Demand<'a> {
             .join(" and ")
     }
 
-    /// The parameters of a declaration a routine reads: past the authority
-    /// it is asked with, and carrying something.
     fn read_by(
         &self,
         id: barb::FnId,
@@ -203,11 +184,7 @@ impl<'a> Demand<'a> {
     ) -> Result<Vec<HostArgument>, String> {
         let name = required.name.as_str();
         let carried = self.read_by(id, required)?;
-        // What is handed over is converted to what the routine reads, so
-        // what has to agree is how many of them: a value of a type carrying
-        // nothing is not handed over at all, and then there is no value
-        // where one is read. An argument is counted once here even where a
-        // machine reads it as two, which a byte string is.
+        // Validate a converted argument against the provider's accepted class.
         if carried.len() != required.parameters.len() {
             return Err(format!(
                 "`{name}` requires {}, but receives {}",
@@ -220,8 +197,7 @@ impl<'a> Demand<'a> {
             .zip(&required.parameters)
             .map(|((ty, bounds), takes)| match takes {
                 Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
-                    // The primitive reads the bytes where they lie, so each
-                    // must be held in one byte.
+                    // The provider reads a contiguous run of bytes.
                     let one_byte = |ty| {
                         byte_element(self.program, self.facts, &self.carries, ty)
                             .width()
@@ -248,7 +224,6 @@ impl<'a> Demand<'a> {
             .collect()
     }
 
-    /// One diagnostic name per handed argument, in the same order.
     pub(super) fn host_parameter_names(&self, id: barb::FnId, required: &Routine) -> Vec<String> {
         self.program
             .parameter_names(id)
@@ -259,8 +234,7 @@ impl<'a> Demand<'a> {
             .collect()
     }
 
-    /// Erased and unused parameters take no machine slot; a flat product
-    /// takes one per leaf.
+    /// Erased and unused parameters take no machine slot.
     pub(super) fn signature(&self, id: barb::FnId) -> Signature {
         let mut params = Vec::new();
         for ((ty, bounds), _) in self
@@ -288,10 +262,8 @@ impl<'a> Demand<'a> {
             return Ok(());
         }
         let storage = represent(self.program, ty)?;
-        // Held as a cell until it is known to be held flat, which is also
-        // what a cycle back to it through a sum reads meanwhile. A sum's
-        // fields are read when it is lowered, not here, so that reading is
-        // never kept.
+        // A representation is assumed boxed until flat storage has been
+        // established.
         self.carries[ty.index()] = storage;
         if storage == Storage::Cell
             && let Some(product) = flattened(self.program, ty)
@@ -313,10 +285,8 @@ impl<'a> Demand<'a> {
         Ok(())
     }
 
-    /// How a product is held once its fields are demanded: flat where its
-    /// leaves fit, erased where there are none, and `None` to keep it a
-    /// cell. A wrapper around a product is held as that product, with the
-    /// same run of leaves, so the two are never told apart.
+    /// Product layout depends on all field representations having been
+    /// demanded.
     pub(super) fn flatten(
         &mut self,
         ty: barb::TypeId,
@@ -350,9 +320,7 @@ impl<'a> Demand<'a> {
         }))
     }
 
-    /// How a sum is held once its fields are demanded: as its tag and slots
-    /// for numbers and up to one buffer per arm, and `None` to keep it a
-    /// cell. A wrapper around a sum is held as that sum.
+    /// Tagged storage needs a safe inactive value for each slot.
     #[expect(
         clippy::too_many_lines,
         reason = "demanding the fields and laying out their slots are one decision"
@@ -425,7 +393,6 @@ impl<'a> Demand<'a> {
         ))))
     }
 
-    /// Demand every field of every constructor, as a cell's.
     fn type_fields(&mut self, ty: barb::TypeId) -> Result<(), String> {
         let fields: Vec<_> = self
             .program
@@ -440,7 +407,7 @@ impl<'a> Demand<'a> {
         Ok(())
     }
 
-    /// Mark parameters read on paths that can actually execute.
+    /// Unreachable reads cannot force a parameter into the signature.
     fn demanded_parameters(
         &self,
         body: barb::Body,
@@ -488,7 +455,7 @@ impl<'a> Demand<'a> {
         true
     }
 
-    /// Whether this body can return, matching `Lowering::body`.
+    /// This reachability decision must match body lowering.
     pub(super) fn body(&mut self, body: barb::Body) -> Result<bool, String> {
         for &expr in self
             .program
@@ -518,7 +485,7 @@ impl<'a> Demand<'a> {
                     for &ty in self.program.fields(arm.ctor) {
                         self.type_(ty)?;
                     }
-                    // Visit every reachable arm, even after one can return.
+                    // Every reachable arm can demand a representation.
                     returns |= self.body(arm.body)?;
                 }
                 return Ok(returns);
@@ -534,8 +501,7 @@ fn mark_parameter(atom: barb::Atom, found: &mut [bool]) {
     }
 }
 
-/// Shared by demand discovery, answer analysis, and emission: types in an
-/// impossible arm do not need storage any more than its calls need code.
+/// Demand, result analysis, and emission must agree about refined types.
 pub(super) fn reachable(
     program: &barb::Program,
     arms: barb::Range,
@@ -543,8 +509,8 @@ pub(super) fn reachable(
 ) -> impl Iterator<Item = barb::Arm> + '_ {
     program.arms(arms).iter().copied().filter(move |arm| {
         match barb::type_shape(program, program.ctor(arm.ctor).owner) {
-            // A number's bounds are what it counts to, and a sequence's how
-            // many elements it holds: nought is the empty arm's alone.
+            // Numeric bounds constrain values. Sequence bounds constrain
+            // length.
             barb::TypeShape::Natural { empty, .. } | barb::TypeShape::Sequence { empty, .. }
                 if arm.ctor == empty =>
             {
@@ -553,10 +519,6 @@ pub(super) fn reachable(
             barb::TypeShape::Natural { .. } | barb::TypeShape::Sequence { .. } => {
                 bounds.high != Some(0)
             }
-            // What the tier above found a value's constructor can be, the
-            // same for a sum whose constructors carry something as for one
-            // whose do not: an arm for one it cannot be is never taken, and
-            // what that arm would work out, nothing there knows.
             barb::TypeShape::Enumeration | barb::TypeShape::Sum => {
                 let tag = u64::from(program.tag(arm.ctor));
                 tag >= bounds.low && bounds.high.is_none_or(|high| tag <= high)
@@ -570,7 +532,6 @@ pub(super) fn reachable(
     })
 }
 
-/// The class a type's values take. Numbers and tags are decided so far.
 fn represent(program: &barb::Program, id: barb::TypeId) -> Result<Storage, String> {
     let name = program.name(program.type_(id).name);
     let mut represented = id;
@@ -582,12 +543,9 @@ fn represent(program: &barb::Program, id: barb::TypeId) -> Result<Storage, Strin
             barb::TypeShape::Enumeration => return Ok(Storage::Scalar),
             barb::TypeShape::Wrapper { field, .. } => represented = field,
             barb::TypeShape::Natural { .. } => {
-                // A number takes a place. How wide is not a question about the
-                // type -- every natural has the same type and they are not all
-                // the same size -- so it is asked of each value.
+                // The value's bounds, not just its type, determine its width.
                 return Ok(Storage::Scalar);
             }
-            // A sequence is a buffer and how many of its elements it holds.
             barb::TypeShape::Sequence { .. } => return Ok(Storage::Seq),
             barb::TypeShape::Spine { .. }
             | barb::TypeShape::Product { .. }
@@ -599,9 +557,7 @@ fn represent(program: &barb::Program, id: barb::TypeId) -> Result<Storage, Strin
     Err(format!("`{name}` has a cyclic transparent representation"))
 }
 
-/// The product a type is held flat as, if it is one: read through wrappers,
-/// and refused where the product reaches itself through products alone,
-/// which no value does in a total program and no finite run could hold.
+/// Wrappers may carry a flat product without using extra slots.
 fn flattened(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
     let product = peeled(program, id)?;
     let barb::TypeShape::Product { constructor } = barb::type_shape(program, product) else {
@@ -624,9 +580,7 @@ fn flattened(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> 
     Some(product)
 }
 
-/// The sum a type is held as a tagged union of, if it may be one: read
-/// through wrappers, and refused where the sum reaches itself through the
-/// types of its fields, which no run of slots bounds.
+/// Wrappers may carry a tagged union without using extra slots.
 fn summed(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
     let sum = peeled(program, id)?;
     if barb::type_shape(program, sum) != barb::TypeShape::Sum {
@@ -657,10 +611,6 @@ fn summed(program: &barb::Program, id: barb::TypeId) -> Option<barb::TypeId> {
     Some(sum)
 }
 
-/// What field `at` of `ctor` is held as, where it carries anything.
-///
-/// A number is as wide as every value built into that field, which is all a
-/// reader of it can know. A tag nothing bounds is a word.
 pub(super) fn field_carried(
     program: &barb::Program,
     facts: &barb::Facts,
@@ -683,10 +633,7 @@ pub(super) fn field_carried(
     }
 }
 
-/// Which parameters are read before any body is walked: every one of a
-/// declaration something outside answers or an equation recognized as an
-/// operation, but for the authority a routine is asked with, which is handed
-/// over and not read.
+/// External signatures must be established before walking internal bodies.
 fn read_before_walking(
     program: &barb::Program,
     facts: &barb::Facts,

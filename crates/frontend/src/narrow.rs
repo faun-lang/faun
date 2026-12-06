@@ -1,12 +1,7 @@
-//! What a type's `from_nat` answers for a number written, worked out where
-//! the numeral is compiled.
+//! Evaluate numeral conversions at compile time.
 //!
-//! A numeral at a type other than `Nat` is that type's `from_nat` of the
-//! number: the value it answers `Ok` with, and refused where it answers
-//! `Err`. Nothing but the definition says which numbers its type takes, so
-//! the definition is run: specialized with what it reaches, lowered to
-//! Barb once, and asked there for each number, by the evaluator Barb folds
-//! constants with.
+//! Specialize each `from_nat` with its dependencies and lower it to Barb once.
+//! Use Barb's constant evaluator for each requested numeral.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,12 +17,11 @@ use crate::diagnostic::PassError;
 use crate::specialize::FunctionKey;
 use crate::typed as t;
 
-/// What each `from_nat` asked so far answered, in one compilation.
 pub(crate) struct Narrowings<'a> {
     program: &'a t::Program,
     cx: &'a Context,
-    /// Each definition made ready to be asked, and nothing while it is
-    /// being made: one that reaches a numeral of its own type asks itself.
+    /// An empty cache entry marks a function being compiled and detects a
+    /// conversion that reaches itself.
     compiled_functions: RefCell<HashMap<FunctionKey, Option<Rc<Narrowing>>>>,
     results: RefCell<HashMap<(FunctionKey, BigUint), Narrowed>>,
 }
@@ -38,12 +32,10 @@ struct Narrowing {
     constructors: HashMap<CtorId, Symbol>,
 }
 
-/// What a `from_nat` answered for a number.
 #[derive(Clone, Debug)]
 pub(crate) enum Narrowed {
-    /// `Ok` with this, written as a literal builds it.
     Value(LiteralExpr),
-    /// `Err`, shown as the source would write the answer.
+    /// Render the conversion's `Err` in source notation.
     Rejected(String),
 }
 
@@ -57,13 +49,11 @@ impl<'a> Narrowings<'a> {
         }
     }
 
-    /// What `key`, the `from_nat` that `shown` names, answers for `written`.
+    /// Evaluate a numeral's conversion.
     ///
     /// # Errors
-    ///
-    /// Where the definition cannot be asked here: it reaches a numeral of
-    /// its own type, calls outside the program, or takes more work than a
-    /// numeral is allowed.
+    /// Reports recursive conversion, calls outside the program, or work beyond
+    /// the numeral evaluation budget.
     pub(crate) fn evaluate(
         self: &Rc<Self>,
         key: &FunctionKey,
@@ -160,8 +150,7 @@ impl<'a> Narrowings<'a> {
 }
 
 impl Narrowing {
-    /// The literal building `value`, where it is naturals and declared
-    /// constructors all the way down.
+    /// Convert only values composed of naturals and declared constructors.
     fn literal(&self, value: Constant<'_>) -> Option<LiteralExpr> {
         match value.view() {
             ConstantView::Natural(natural) => Some(LiteralExpr::Natural(natural.to_biguint())),
@@ -176,8 +165,6 @@ impl Narrowing {
         }
     }
 
-    /// `value` as the source would write it, as far as it is naturals and
-    /// declared constructors.
     fn shown(&self, value: Constant<'_>, cx: &Context) -> String {
         match value.view() {
             ConstantView::Natural(natural) => natural.to_biguint().to_string(),

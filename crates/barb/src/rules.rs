@@ -17,7 +17,7 @@
 //! Fuel bounds the re-firing however the rules are written. The rules that
 //! give another site each make a call reading an older binding than the
 //! call they rewrote, or reorder one operand to a fixed place, so none can
-//! go round, but nothing here relies on that.
+//! iterate, but nothing here relies on that.
 
 /// One rule: whether it applies in this walk at all, and the rewrite.
 pub(super) struct Rule<C, E, S, T> {
@@ -38,7 +38,7 @@ impl<C, E, S, T> Rule<C, E, S, T> {
 
 /// What a rule made of a site.
 pub(super) enum Step<S, T> {
-    /// An answer no rule is asked about again.
+    /// A result no rule is asked about again.
     Done(T),
     /// Another site, which the rules are tried on again.
     Again(S),
@@ -48,7 +48,7 @@ pub(super) enum Step<S, T> {
 pub(super) const FUEL: usize = 8;
 
 /// Try `rules` in order on `site`, then on each site a rewrite gives, until
-/// one gives an answer, none fires, or the fuel is spent. A site no rule
+/// one gives a result, none fires, or the fuel is spent. A site no rule
 /// answered comes back for the caller to write as it stands.
 pub(super) fn rewrite<C, E, S, T>(
     context: &mut C,

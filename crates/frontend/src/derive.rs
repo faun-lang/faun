@@ -1,12 +1,8 @@
-//! Bodies for the members a declared type asks for by signature alone.
+//! Generate structural members requested by bodyless signatures.
 //!
-//! In a type's block, `equals`, `cmp`, `to_str` or `hash_into` written as a
-//! signature with no clauses is the structural member of what the type holds:
-//! its constructors, one after another, or the representation it wraps. A type
-//! with `cmp` has `equals` from it, `Eq` and nothing else, whether it declares
-//! `equals` or not, so the two cannot disagree; it may not write one. The
-//! clauses are written here, before checking, so they are checked against the
-//! signature, its `where` bounds included, as a written body is.
+//! Derive `equals`, `cmp`, `to_str`, and `hash_into` from constructors or a
+//! wrapped representation. A type with `cmp` derives equality from it.
+//! Generated bodies are checked against their written signatures and bounds.
 
 use crate::ast::{BinaryOp, Span};
 use crate::blessed::PreludeIds;
@@ -18,12 +14,11 @@ use rustc_hash::FxHashMap as HashMap;
 
 use crate::{Symbol, Symbols};
 
-/// Write the clauses of every bodyless `equals`, `cmp`, `to_str` and
-/// `hash_into` in a type's block, and each ordered type's `equals`.
+/// Generate requested members and equality for ordered types.
 ///
 /// # Errors
-/// Refuses one whose signature is not the member's over its own type, and an
-/// `equals` written beside a `cmp`.
+/// Rejects signatures that do not match the structural member and explicit
+/// equality on an ordered type.
 pub(crate) fn requested(
     mut program: n::Program,
     cx: &mut Context,
@@ -61,9 +56,7 @@ pub(crate) fn requested(
     Ok(program)
 }
 
-/// Give each type with `cmp` its `equals`, `cmp(a, b).eq()`, under the
-/// canonical name its binding already holds; one the type declares itself
-/// is refused.
+/// Derive equality from `cmp(a, b).eq()` using its canonical binding.
 fn ordered(program: &mut n::Program, cx: &mut Context) -> Result<(), Diagnostic> {
     let (Some(cmp), Some(equals)) = (cx.prelude.cmp, cx.prelude.equals) else {
         return Ok(());
@@ -90,7 +83,6 @@ fn ordered(program: &mut n::Program, cx: &mut Context) -> Result<(), Diagnostic>
     Ok(())
 }
 
-/// Each method a type's block holds, by its owner and spelling.
 fn owned_members(program: &n::Program, symbols: &Symbols) -> HashMap<(Symbol, Symbol), usize> {
     let mut members = HashMap::default();
     for (index, function) in program.functions.iter().enumerate() {
@@ -108,8 +100,7 @@ fn owned_members(program: &n::Program, symbols: &Symbols) -> HashMap<(Symbol, Sy
     members
 }
 
-/// The `equals` of the type whose `cmp` is function `at`: signed as it is,
-/// answering a `Bool`, with its bounds.
+/// Reuse the ordering signature's bounds for derived equality.
 fn equals_of(program: &n::Program, cx: &mut Context, at: usize, equals: Symbol) -> n::Function {
     let order = &program.functions[at];
     let (module, owner, order_name, span) =
@@ -137,7 +128,6 @@ fn equals_of(program: &n::Program, cx: &mut Context, at: usize, equals: Symbol) 
     }
 }
 
-/// Where `function` is declared: its signature, or its first clause.
 fn declared_at(function: &n::Function) -> Span {
     function.signature.as_ref().map_or_else(
         || {
@@ -151,7 +141,6 @@ fn declared_at(function: &n::Function) -> Span {
     )
 }
 
-/// `name(a, b) -> order(a, b).eq()`.
 fn equal_order(
     order: Symbol,
     name: Symbol,
@@ -181,7 +170,6 @@ fn equal_order(
     }
 }
 
-/// The members derivation writes.
 #[derive(Clone, Copy)]
 enum Member {
     Equals,
@@ -206,8 +194,8 @@ impl Member {
         }
     }
 
-    /// Whether `signature` is this member over `data`: `(T, T) -> Bool`,
-    /// `(T, T) -> Order`, `T -> Str` or `(T, h) -> h`.
+    /// A requested signature must use the declared type for the member's
+    /// operands.
     fn fits(self, signature: &h::SignatureDecl, data: &n::Data, prelude: &PreludeIds) -> bool {
         let own = |ty: &h::Type| matches!(ty, h::Type::Named(name, _) if *name == data.name);
         let named = |expected_name: Symbol| matches!(&signature.result, h::Type::Named(name, arguments) if *name == expected_name && arguments.is_empty());
@@ -223,7 +211,6 @@ impl Member {
     }
 }
 
-/// The clauses of `member` over `data`, as `signature` asks for it.
 fn derive(
     data: &n::Data,
     member: Member,
@@ -262,8 +249,7 @@ fn derive(
     Ok(clauses)
 }
 
-/// Each constructor of `data` and how many fields it has; a wrapper is one
-/// constructor of one.
+/// Treat a wrapper as one constructor with one field.
 fn constructors(data: &n::Data) -> Vec<(Symbol, usize)> {
     data.wrapper.as_ref().map_or_else(
         || {
@@ -276,7 +262,6 @@ fn constructors(data: &n::Data) -> Vec<(Symbol, usize)> {
     )
 }
 
-/// Why `signature` cannot be derived: what the member is, over `data`.
 fn misfit(
     data: &n::Data,
     member: Member,
@@ -304,20 +289,18 @@ fn misfit(
     )
 }
 
-/// Writes one member's clauses, each at its signature.
 struct Writer<'a> {
     sites: &'a mut h::Sites,
     prelude: &'a PreludeIds,
     span: Span,
-    /// The member's canonical name, and its spelling, which each field is
-    /// asked for its own of.
+    /// Use the member's spelling to ask each field for its corresponding
+    /// operation.
     name: Symbol,
     spelling: Symbol,
 }
 
 impl Writer<'_> {
-    /// Values of one constructor are equal where their fields are; of two,
-    /// never.
+    /// Equality compares fields only within the same constructor.
     fn equals(&mut self, constructors: &[(Symbol, usize)]) -> Vec<h::Clause> {
         let mut clauses = Vec::with_capacity(constructors.len() + 1);
         for &(constructor, count) in constructors {
@@ -345,8 +328,7 @@ impl Writer<'_> {
         clauses
     }
 
-    /// Values of one constructor are ordered by their fields in turn, and of
-    /// two by which the type declares first.
+    /// Order constructors by declaration and their fields lexicographically.
     fn cmp(&mut self, constructors: &[(Symbol, usize)]) -> Vec<h::Clause> {
         let mut clauses = Vec::with_capacity(constructors.len() * 3);
         for (at, &(constructor, count)) in constructors.iter().enumerate() {
@@ -365,7 +347,6 @@ impl Writer<'_> {
             let result = result
                 .unwrap_or_else(|| self.expr(h::ExprKind::Constructor(self.prelude.order_eq)));
             clauses.push(self.clause(vec![left, right], result, count * 2));
-            // Past the last constructor, both are it.
             if at + 1 < constructors.len() {
                 let any = h::Pattern::Constructor(constructor, vec![h::Pattern::Wild; count]);
                 let before = self.expr(h::ExprKind::Constructor(self.prelude.order_less));
@@ -377,9 +358,8 @@ impl Writer<'_> {
         clauses
     }
 
-    /// Which constructor it is, by its place, where there are several to
-    /// tell apart, then each field fed in turn: a wrapper feeds what it
-    /// wraps.
+    /// Hash the constructor index before its fields when there are several
+    /// constructors.
     fn hash_into(&mut self, constructors: &[(Symbol, usize)]) -> Vec<h::Clause> {
         let write_u64 = self
             .prelude
@@ -415,8 +395,8 @@ impl Writer<'_> {
         clauses
     }
 
-    /// A constructor's name, and after it each field's own text in
-    /// parentheses, `Filled(1, 2)`; a constructor without fields is its name.
+    /// Render constructor fields as in `Filled(1, 2)` and omit parentheses for
+    /// nullary constructors.
     fn constructor_to_str(&mut self, constructor: Symbol, name: &str, count: usize) -> h::Clause {
         let mut parts = Vec::with_capacity(count * 2 + 1);
         if count == 0 {
@@ -438,14 +418,13 @@ impl Writer<'_> {
         self.clause(vec![pattern], text, count)
     }
 
-    /// A wrapper's text is its payload's.
+    /// Use the payload's text for a wrapper.
     fn payload_to_str(&mut self, constructor: Symbol) -> h::Clause {
         let text = self.field_to_str(0);
         let pattern = h::Pattern::Constructor(constructor, binds(0..1));
         self.clause(vec![pattern], text, 1)
     }
 
-    /// The left's field `index` asked the member of the right's.
     fn compare_fields(&mut self, index: usize, count: usize) -> h::Expr {
         let left = self.local(index);
         let right = self.local(count + index);
@@ -457,7 +436,6 @@ impl Writer<'_> {
         ))
     }
 
-    /// Field `index`'s own text.
     fn field_to_str(&mut self, index: usize) -> h::Expr {
         let field = self.local(index);
         self.expr(h::ExprKind::Method(
@@ -476,7 +454,6 @@ impl Writer<'_> {
         self.sites.expr(self.span, kind)
     }
 
-    /// A clause taking `patterns` to `result`, binding `bound` locals.
     fn clause(&mut self, patterns: Vec<h::Pattern>, result: h::Expr, bound: usize) -> h::Clause {
         h::Clause {
             site: self.sites.fresh(),
@@ -495,8 +472,7 @@ impl Writer<'_> {
     }
 }
 
-/// Both sides taken apart by `constructor`: the left's fields bound first,
-/// then the right's.
+/// Bind all left fields before the right fields.
 fn pair(constructor: Symbol, count: usize) -> (h::Pattern, h::Pattern) {
     (
         h::Pattern::Constructor(constructor, binds(0..count)),

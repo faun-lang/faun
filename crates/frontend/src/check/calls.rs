@@ -6,10 +6,8 @@ use super::{
 };
 
 impl Checker<'_> {
-    /// `a.zero`, or `a.parse(text)`: the member a `where` bound of the
-    /// signed body being checked gives type `a`, named by the signature's
-    /// name for it. A member taking no parameters is a value, written with
-    /// no arguments, `None`; any other is called.
+    /// Use the signature's variable name to select a `where` member. A nullary
+    /// member is a value and takes no argument list.
     pub(super) fn associated_call(
         &mut self,
         module: ModuleId,
@@ -103,8 +101,7 @@ impl Checker<'_> {
         Ok(result)
     }
 
-    /// An argument that does not fit `head`'s parameter, pointing as Rust
-    /// does at the function called and where it is defined.
+    /// Point at the mismatched argument and the definition declaring its type.
     pub(super) fn annotate_argument_error(
         &self,
         error: PassError,
@@ -188,9 +185,8 @@ impl Checker<'_> {
         if argument_count == 0 {
             return error;
         }
-        // The arguments left out, `x` alone or `x1, x2, …`. One handed
-        // fewer is not a function of the rest, as there is no partial
-        // application, so the help writes the lambda that would be.
+        // Suggest a lambda supplying the remaining arguments because calls are
+        // fully applied.
         let rest: Vec<String> = if missing.len() == 1 {
             vec!["x".to_owned()]
         } else {
@@ -203,10 +199,8 @@ impl Checker<'_> {
         ))
     }
 
-    /// `value?`: what an `Ok` holds, where the clause or lambda it is written
-    /// in answers a `Result` whose error takes an `Err`'s, answered early.
-    /// That is where failure rows join: each `?` adds its producer's tags to
-    /// the answer's row, and a signature's row admits only its own.
+    /// Unwrap the success of a `Result` and add its failure to the enclosing
+    /// result join. A signed result accepts only its declared tags.
     pub(super) fn try_(
         &mut self,
         module: ModuleId,
@@ -219,8 +213,7 @@ impl Checker<'_> {
         let (ok, error) = (self.infer.fresh(), self.infer.fresh());
         let result = Ty::named(self.prelude.result, vec![ok, error]);
         self.unify_at(module, value.span, &operand_ty, &result)?;
-        // As for a clause's answer: the producer's own row, once what it
-        // waits on is settled, is what joins the answer's.
+        // Settle the operand first so the join sees the producer's own row.
         self.settle(marks)?;
         let Some(Some(join)) = self.return_joins.last().copied() else {
             return Err(failure(
@@ -229,7 +222,7 @@ impl Checker<'_> {
                 "a guard cannot use `?` to return early from a clause or lambda",
             ));
         };
-        // An `Err` answered early is a way of its own into the answer.
+        // An early `Err` counts as a result input.
         self.record_return_input(join);
         let join_ty = self.join_type(join);
         let answered_error = self.infer.fresh();
@@ -277,8 +270,7 @@ impl Checker<'_> {
             .map_err(|reason| self.mismatch(module, span, actual, expected, &reason))
     }
 
-    /// A pattern at `span` whose shape is `pattern` matching a value of
-    /// type `matched`: the value's type is the one expected.
+    /// Report the scrutinee's type as expected and the pattern's type as found.
     pub(super) fn unify_pattern_at(
         &mut self,
         module: ModuleId,
@@ -289,7 +281,6 @@ impl Checker<'_> {
         self.unify_at(module, span, pattern, matched)
     }
 
-    /// Why a value of type `actual` at `span` is not the `expected` one.
     pub(super) fn mismatch(
         &self,
         module: ModuleId,
@@ -298,7 +289,7 @@ impl Checker<'_> {
         expected: &Ty,
         reason: &Mismatch,
     ) -> PassError {
-        // Which tag or field does not fit is the whole of it.
+        // A missing tag or field explains the mismatch directly.
         if let Mismatch::NotAmong { tags, .. } = reason {
             let error = failure(module, span, reason.describe(self.symbols));
             if reason.written_rest() {
@@ -337,7 +328,6 @@ impl Checker<'_> {
         Ty::named(self.prelude.list, vec![element])
     }
 
-    /// `ty`'s scheme, quantifying every variable in it but those `fixed`.
     pub(super) fn generalize(&self, ty: &Ty, fixed: &HashSet<u32>) -> Scheme {
         let ty = self.infer.resolve(ty);
         let mut variables = free_variables(ty);
@@ -345,8 +335,7 @@ impl Checker<'_> {
         Scheme { variables, ty }
     }
 
-    /// Bind `name` to `scheme`, keeping `open` to the names whose schemes
-    /// hold a free variable.
+    /// Track names with free variables so generalization can find them cheaply.
     pub(super) fn set_value(&mut self, name: Symbol, scheme: Scheme) {
         if free_scheme(&scheme).is_empty() {
             self.open.remove(&name);
@@ -356,8 +345,8 @@ impl Checker<'_> {
         self.values.insert(name, scheme);
     }
 
-    /// The variables free in the schemes of names other than `excluded`,
-    /// which generalizing a definition of those names must leave free.
+    /// Leave variables free when definitions outside the current component
+    /// refer to them.
     pub(super) fn fixed(&self, excluded: &HashSet<Symbol>) -> HashSet<u32> {
         self.open
             .iter()

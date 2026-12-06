@@ -178,7 +178,7 @@ fn saturates_monus_at_result_width() {
         &[Class::fixed(9), Class::fixed(9)],
         &[Class::fixed(5)],
     );
-    // What the answer can be is narrower than either operand, as a bound
+    // What the result can be is narrower than either operand, as a bound
     // proved above this tier can say.
     p.define(check, |b, args| {
         let result = b.binary_at(Class::fixed(5), Binary::Monus, args[0], args[1]);

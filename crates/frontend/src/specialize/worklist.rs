@@ -6,13 +6,11 @@ use super::{
 
 impl<'a> Specializer<'a> {
     pub(super) fn new(program: &'a t::Program, cx: &'a Context) -> Self {
-        // A concrete row's tags are in the order of their names, which are
-        // this compilation's: what an earlier one worked out is not.
+        // The canonical tag order depends on this compilation's symbols.
         CONCRETE.with(|cache| cache.borrow_mut().clear());
         Self::within(program, cx, Rc::new(Narrowings::new(program, cx)))
     }
 
-    /// A specializer within the compilation `narrowings` belongs to.
     pub(super) fn within(
         program: &'a t::Program,
         cx: &'a Context,
@@ -58,8 +56,7 @@ impl<'a> Specializer<'a> {
         }
     }
 
-    /// The key `entry` is specialized at, checking it takes what an entry
-    /// may: nothing, or for an application exactly one `Host`.
+    /// An entry takes no arguments, or exactly one `Host` for an application.
     pub(super) fn entry_key(
         &self,
         entry: Symbol,
@@ -91,15 +88,15 @@ impl<'a> Specializer<'a> {
         })
     }
 
-    /// Specialize everything `entry` reaches, then everything each root
-    /// reaches that it did not, so what the entry reaches keeps its order.
+    /// Specialize the entry's reachable definitions first to preserve their
+    /// order.
     pub(super) fn run(
         mut self,
         entry: Option<FunctionKey>,
         roots: Vec<FunctionKey>,
     ) -> Result<Program, PassError> {
         for key in entry.iter().cloned().chain(roots) {
-            // A root is asked for by nothing the last root reached.
+            // A root has no parent request.
             self.current = None;
             self.request(key);
             while let Some(key) = self.queue.pop_front() {
@@ -125,7 +122,6 @@ impl<'a> Specializer<'a> {
         self.enqueue(key);
     }
 
-    /// Ask for `key`, answering where it is held among those asked for.
     pub(super) fn enqueue(&mut self, key: FunctionKey) -> usize {
         if let Some(&index) = self.requested.get(&key) {
             return index;
@@ -145,7 +141,6 @@ impl<'a> Specializer<'a> {
         index
     }
 
-    /// Ask for `key`, which the expression at `at` calls.
     pub(super) fn request_at(&mut self, key: FunctionKey, at: ModuleSite) -> Result<(), PassError> {
         if self.is_structural(key.name, &key.signature.parameters) {
             self.structural.entry(key.clone()).or_insert(at);
@@ -153,11 +148,8 @@ impl<'a> Specializer<'a> {
         self.request_from(key, at)
     }
 
-    /// Ask for `key`, named at `at`, refusing a call that asks for the
-    /// definition it is reached through again at a larger type. Nothing
-    /// in a body depends on a type but its bounds, so a call that grew
-    /// the types once grows them again from the larger ones, and each
-    /// round would ask for another definition.
+    /// Reject a recursive request at a larger type. Repeating a call that grows
+    /// its types would produce infinitely many definitions.
     pub(super) fn request_from(
         &mut self,
         key: FunctionKey,
@@ -166,8 +158,8 @@ impl<'a> Specializer<'a> {
         if self.requested.contains_key(&key) {
             return Ok(());
         }
-        // Only a definition this call made first can be one it makes again
-        // larger, and only where this one is reached through it.
+        // Compare only requests first made at this call site that are ancestors
+        // of the current request.
         let site = CallSite {
             name: key.name,
             location: at,
@@ -196,8 +188,6 @@ impl<'a> Specializer<'a> {
         Ok(())
     }
 
-    /// Whether the definition being specialized is `earlier`, or was asked
-    /// for through it.
     pub(super) fn reached_through(&self, earlier: usize) -> bool {
         let depth = self.origins[earlier].depth;
         let mut at = self.current;

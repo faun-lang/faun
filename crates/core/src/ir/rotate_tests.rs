@@ -2,7 +2,7 @@ use super::test_support::returned;
 use super::{Binary, Builder, Class, Op, Program, Relation, ValueId, rotate, validate};
 
 /// `value` as a word no pass knows before the program runs: what a loop
-/// going round no times leaves with.
+/// iterating no times leaves with.
 fn opaque(b: &mut Builder, value: u64) -> ValueId {
     let value = b.constant(Class::Word, value);
     b.loop_(&[value], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]

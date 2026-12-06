@@ -273,7 +273,7 @@ impl Pass<'_> {
         let leaf = packed.leaves[usize::try_from(index).expect("checked leaf index")];
         let represented = representation(class);
         let Some(width) = leaf.width else {
-            // What takes no room can only be nought.
+            // What takes no room can only be zero.
             return b.constant(represented, 0);
         };
         let offset = i32::try_from(at + leaf.offset).expect("checked object layout");
@@ -815,7 +815,7 @@ impl Pass<'_> {
                     if matches!(op, Binary::Div | Binary::Mod) && self.divisors.contains_key(&right)
                     {
                         // A remainder is below a divisor that is not
-                        // nought: where every divisor is no more than half
+                        // zero: where every divisor is no more than half
                         // a word, it is an immediate.
                         let most = match self.divisors[&right] {
                             Word::Constant(value) => value.checked_sub(1),

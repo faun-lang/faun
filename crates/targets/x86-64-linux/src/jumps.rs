@@ -396,7 +396,6 @@ mod tests {
         Inst::Jump { condition, target }
     }
 
-    /// The second jump, no longer reached, is removed too.
     #[test]
     fn threads_jump_through_jump() {
         let mut code = Code::default();
@@ -548,7 +547,6 @@ mod tests {
         }
     }
 
-    /// Writing the compared register between the comparisons keeps both.
     #[test]
     fn drops_repeated_comparison() {
         for written in [Reg::Rcx, Reg::Rax] {

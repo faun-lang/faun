@@ -1,50 +1,29 @@
-//! Which buffers nothing else holds, known before the program runs.
+//! Prove that sequence buffers have no other owners so legalization can omit
+//! runtime uniqueness checks.
 //!
-//! Replacing an element asks, every time, whether anything else holds the
-//! buffer: if so it is copied first, so that nothing else sees it change.
-//! Where the answer is known, nothing need ask it. A buffer is known to be
-//! held by nothing else where it was answered by a replacement, a push or an
-//! append, each of which writes into a buffer nothing else holds or into a
-//! fresh copy, and has been handed on since only by being moved: given up by
-//! its last use, rather than kept beside whatever took it.
-//!
-//! A loop carrying a buffer it rewrites every time round carries one nothing
-//! else holds after the first time; what it was handed on entry may be held
-//! elsewhere. Made one nothing else holds there, once -- copied if it is
-//! shared, as the first replacement would have -- the loop's every
-//! replacement writes in place without asking. That is only done where the
-//! loop does rewrite it: a loop going round on the buffer it was handed only
-//! reads it, and copying that would be work for nothing.
-//!
-//! Only buffers of elements holding no claims take part. Replacing one of
-//! those gives up nothing the element held, so writing it is all there is.
+//! A loop that rewrites its buffer can establish uniqueness on entry and reuse
+//! it on each iteration. Only plain elements qualify because replacing them
+//! releases no claims.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::ownership;
 use super::{Class, Exit, Op, Program, RegionId, ShapeId, ValueId};
 
-/// What legalization may write without asking.
 #[derive(Default)]
 pub(super) struct Unique {
-    /// Replacements writing a buffer nothing else holds, by the buffer each
-    /// answers.
     pub(super) replaced: HashSet<ValueId>,
-    /// Loops whose buffer is made one nothing else holds on entry: by the
-    /// loop's body, the place of the buffer among what it carries -- its
-    /// start and length the two after -- and its elements' shape.
+    /// The carried start and length occupy the two positions after the buffer.
     pub(super) owned: HashMap<RegionId, Vec<(usize, ShapeId)>>,
 }
 
-/// Work it out for every function of `source`, where `owned` says which
-/// parameters own a claim and `plain` which element shapes hold none.
 pub(super) fn unique(
     source: &Program,
     owned: &[Vec<bool>],
     plain: &dyn Fn(ShapeId) -> bool,
 ) -> Unique {
-    // Making a buffer one nothing else holds copies it as replacing an
-    // element would, with the routine a replacement of that layout has.
+    // Establish uniqueness with the same copy routine as replacement for that
+    // layout.
     let replaced: HashSet<ShapeId> = source
         .functions()
         .iter()
@@ -68,8 +47,6 @@ pub(super) fn unique(
     found
 }
 
-/// Where something is read: its position in the order read, the innermost
-/// loop it is in, by its body, and the arms it is in, as a path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Site {
     position: usize,
@@ -77,55 +54,37 @@ struct Site {
     path: usize,
 }
 
-/// One reading of a value, and whether it takes a claim to it.
 #[derive(Clone, Copy)]
 struct Use {
     site: Site,
     claim: bool,
 }
 
-/// Where a value comes from.
 #[derive(Clone, Copy)]
 enum Def {
-    /// Result `at` of the instruction at a position.
     Result(usize, usize),
-    /// Parameter `at` of a loop's body.
     Carried(RegionId, usize),
 }
 
-/// The loop parameters taken to be buffers nothing else holds, by loop
-/// and place.
 type Carried = HashSet<(RegionId, usize)>;
 
-/// What [`Walk::fresh`] found of each value it was asked about, for one
-/// [`Carried`].
 type Fresh = HashMap<ValueId, bool>;
 
-/// One function's body, read once: each instruction, what it answers and
-/// where it was read; where each value comes from and each reading of it;
-/// and where each `if` and loop is left.
 struct Walk<'a> {
     source: &'a Program,
     owned: &'a [Vec<bool>],
-    /// Which parameters each loop borrows.
     borrows: &'a ownership::Borrows,
     ops: Vec<(Op, Vec<ValueId>, Site)>,
     defs: HashMap<ValueId, Def>,
-    /// The innermost loop each value is made in, by its body: a value made
-    /// outside one is read every time round it, so nothing in it can move
-    /// the value on.
+    /// Uses inside a loop cannot move a value defined outside it because later
+    /// iterations still need it.
     homes: HashMap<ValueId, Option<RegionId>>,
     uses: HashMap<ValueId, Vec<Use>>,
-    /// Each path, as the arms it takes: by each `if`'s instruction, whether
-    /// the first.
     paths: Vec<Vec<(usize, bool)>>,
     position: usize,
-    /// What each `if`, by its instruction, is left with by each arm.
     yields: HashMap<usize, Vec<(Vec<ValueId>, Site)>>,
-    /// What each loop, by its body, goes round with, and leaves with.
     continues: HashMap<RegionId, Vec<(Vec<ValueId>, Site)>>,
     breaks: HashMap<RegionId, Vec<(Vec<ValueId>, Site)>>,
-    /// Each loop's instruction, by its body.
     loops: HashMap<RegionId, usize>,
 }
 
@@ -148,7 +107,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The path `path` goes on to by taking an arm of the `if` at `at`.
     fn arm(&mut self, path: usize, at: usize, first: bool) -> usize {
         let mut arms = self.paths[path].clone();
         arms.push((at, first));
@@ -156,7 +114,7 @@ impl<'a> Walk<'a> {
         self.paths.len() - 1
     }
 
-    /// Whether two paths part at some `if`, so no run takes both.
+    /// Paths on opposite branches of the same conditional cannot both execute.
     fn exclusive(&self, a: usize, b: usize) -> bool {
         for (x, y) in self.paths[a].iter().zip(&self.paths[b]) {
             if x.0 != y.0 {
@@ -176,9 +134,6 @@ impl<'a> Walk<'a> {
             .push(Use { site, claim });
     }
 
-    /// Read `region`, on `path`, left by a yield to the `if` at `within`,
-    /// where it is an arm of one, and by going round or leaving the loop
-    /// whose body `inside` is.
     fn region(
         &mut self,
         region: RegionId,
@@ -204,8 +159,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Read one instruction, inside the loop whose body is `inside` and on
-    /// `path`, and the regions it holds.
     fn instruction(
         &mut self,
         op: Op,
@@ -240,8 +193,6 @@ impl<'a> Walk<'a> {
         self.track_operation(op, at, (inside, path));
     }
 
-    /// Read the regions the instruction at `at` holds: an `if`'s arms, each
-    /// a path of its own, and a loop's body, whose parameters it makes.
     fn track_operation(&mut self, op: Op, at: usize, (inside, path): (Option<RegionId>, usize)) {
         let source = self.source;
         match op {
@@ -268,8 +219,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Read how a region is left, at `site`: each value leaving takes a
-    /// claim, and goes to the `if` or loop it leaves for.
     fn leave(
         &mut self,
         terminator: super::Terminator,
@@ -301,9 +250,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Whether `value` is handed on by its use at `site` alone: read there
-    /// once, in the loop it is made in, and on any run through `site`
-    /// claimed nowhere else and read nowhere after.
+    /// A move must occur in the defining loop, with no other claims or later
+    /// reads on a compatible path.
     fn moved(&self, value: ValueId, site: Site) -> bool {
         let Some(uses) = self.uses.get(&value) else {
             return false;
@@ -321,11 +269,8 @@ impl<'a> Walk<'a> {
             })
     }
 
-    /// Whether `value` is a buffer nothing else holds where it is made,
-    /// where `carried` says which loop parameters are taken to be. What is
-    /// found is kept in `known`, which holds for one `carried`: a value
-    /// several exits hand on is asked about once, not once for each way
-    /// through the branches before it.
+    /// Cache uniqueness only for one set of assumptions about loop parameters,
+    /// so converging paths reuse results safely.
     fn fresh(&self, value: ValueId, carried: &Carried, known: &mut Fresh) -> bool {
         if let Some(&found) = known.get(&value) {
             return found;
@@ -366,8 +311,6 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The position of the loop whose body is `body`, and its initial
-    /// state.
     fn initial(&self, body: RegionId) -> (Site, Vec<ValueId>) {
         let (op, _, site) = &self.ops[self.loops[&body]];
         let Op::Loop { initial, .. } = *op else {
@@ -376,8 +319,6 @@ impl<'a> Walk<'a> {
         (*site, self.source.values(initial).to_vec())
     }
 
-    /// The shape of the elements a carried buffer is read or written at,
-    /// where its loop does either.
     fn shape(&self, buffer: ValueId) -> Option<ShapeId> {
         self.ops.iter().find_map(|(op, _, _)| match *op {
             Op::BufferField {
@@ -392,17 +333,13 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// Settle which loop parameters are buffers nothing else holds, then
-    /// say which replacements write one and which loops make theirs so.
-    /// `plain` says which element shapes hold no claims, and `ownable`
-    /// which of those a buffer can be made one nothing else holds at.
     fn decide(
         &self,
         (plain, ownable): (&dyn Fn(ShapeId) -> bool, &dyn Fn(ShapeId) -> bool),
         found: &mut Unique,
     ) {
-        // Every carried buffer is taken to be one nothing else holds, and
-        // those it cannot be are given up until none is.
+        // Start by assuming carried buffers are unique. Remove invalid
+        // assumptions until the set stabilizes.
         let shapes = self.candidates(ownable);
         let mut carried: Carried = shapes.keys().copied().collect();
         loop {
@@ -442,10 +379,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Every loop parameter that is a sequence's buffer, its start and
-    /// length the two after, whose elements are read or written at a shape
-    /// it can be made one nothing else holds at: by loop and place, that
-    /// shape.
+    /// The buffer parameter must be followed by its start and length.
     fn candidates(&self, ownable: &dyn Fn(ShapeId) -> bool) -> HashMap<(RegionId, usize), ShapeId> {
         let source = self.source;
         let mut shapes = HashMap::default();
@@ -466,8 +400,7 @@ impl<'a> Walk<'a> {
         shapes
     }
 
-    /// Whether the loop parameter goes round as a buffer nothing else
-    /// holds, and is rewritten each time round rather than only read.
+    /// A read-only loop cannot benefit from copying its input on entry.
     fn carries_its_own(
         &self,
         body: RegionId,

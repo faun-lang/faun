@@ -122,10 +122,10 @@ fn folds_constants_in_guarded_runtime_arithmetic() {
 }
 
 /// A `U64`'s sum, difference and product are taken modulo 2^64, and the
-/// exact answer of each can pass sixty-four bits: they are worked out at
+/// exact answer of each can pass sixty-four bits: they are evaluated at
 /// sixty-four bits all the same, wrapping, with no natural anywhere, and
 /// answer what the ring does on every target. One argument and three: a
-/// product past the word, and a difference below nought, each answering
+/// product past the word, and a difference below zero, each answering
 /// its top six bits, which every bit below carries into.
 #[test]
 fn wraps_u64_arithmetic() {
@@ -158,7 +158,7 @@ fn wraps_u64_arithmetic() {
 /// keeping the bits below it is reading the natural's low word: no
 /// remainder is left to work out, and the words answer what the ring does
 /// on every target, for a natural below 2^64 and one past it. The status
-/// is halved, since wasmtime refuses one past 125.
+/// is halved, since wasmtime rejects one past 125.
 #[test]
 fn truncates_nat_conversions_to_low_bits() {
     let program = read(
@@ -223,7 +223,7 @@ fn has_constant_only_multiply(program: &Program, instructions: &[(&Op, &[ValueId
     })
 }
 
-/// A number with no bound, worked out and written in decimal: past what any
+/// A number with no bound, evaluated and written in decimal: past what any
 /// word holds, so every target reaches for its natural runtime.
 #[test]
 fn prints_factorial_beyond_machine_width() {
@@ -404,7 +404,7 @@ fn passes_zero_width_scalars_through_calls_and_joins() {
             (0..program.values_count())
                 .any(|at| { program.class(ValueId::at(at)) == Class::fixed(0) })
         );
-        // Unoptimized, the host is handed on whole, arguments and all.
+        // Unoptimized, the host is forwarded whole, arguments and all.
         let program = TARGET
             .prepare(&program)
             .expect("this target must support the test program");
@@ -461,7 +461,7 @@ fn computes_arithmetic_at_odd_width_boundaries() {
     assert_eq!(status(&programs::arithmetic::preserves_host_count()), 0);
 }
 
-/// Shifts by a distance the program is handed: one instruction where a
+/// Shifts by a distance the program is passed: one instruction where a
 /// target has one and the distance is known to be below its word, and a
 /// loop of one-place shifts otherwise, wider than a word among them.
 #[test]
@@ -602,7 +602,7 @@ fn runs_every_rung_across_argument_counts() {
     // wrong place shows up there and not at three arguments.
     //
     // It is 62 because every answer has to come back as an exit status:
-    // twice the count is the largest of them, and wasmtime refuses to report
+    // twice the count is the largest of them, and wasmtime rejects to report
     // a status of 126 or above.
     const COUNTS: &[u16] = &[1, 3, 4, 5, 62];
     for (name, text) in LADDER {
@@ -630,7 +630,7 @@ fn runs_every_rung_across_argument_counts() {
                 "a constant" | "a shared intermediate" | "a count down" | "a greeting" => 0,
                 // Under the ceiling, the count, and four past it where the
                 // rung asks for that. At or above it neither guarded rung
-                // has the bits to say anything, so both leave with nought.
+                // has the bits to say anything, so both leave with zero.
                 "the count under a guard" if argc < 4 => i32::from(argc),
                 _ if argc < 4 => i32::from(argc) + 4,
                 _ => 0,

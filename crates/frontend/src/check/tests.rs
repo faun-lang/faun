@@ -267,8 +267,8 @@ fn rejects_function_binding() {
     );
 }
 
-/// Data a generic definition builds from a function it is handed holds
-/// that function, though nothing it writes says so: refused at the
+/// Data a generic definition builds from a function it is passed holds
+/// that function, though nothing it writes says so: rejected at the
 /// call, whether a record, a tuple, a list or a tag holds it.
 #[test]
 fn rejects_functions_in_generic_data() {
@@ -440,8 +440,8 @@ fn rejects_effects_in_pure_contexts() {
     assert!(failure.message.contains("must be called on its own line"));
 }
 
-/// The right of `&` or `|` on `Bool` may not be worked out, so an
-/// effect on a line of a block there would be skipped: it is refused,
+/// The right of `&` or `|` on `Bool` may not be evaluated, so an
+/// effect on a line of a block there would be skipped: it is rejected,
 /// as it is in a block in any other operand or argument.
 #[test]
 fn rejects_effect_in_expression_block() {
@@ -489,7 +489,7 @@ fn allows_effect_in_statement_block() {
     }
 }
 
-/// A constructor handed where its position wants another type says what
+/// A constructor passed where its position wants another type says what
 /// it builds and what is wanted, rather than that there is no method.
 #[test]
 fn reports_constructor_type_mismatch() {
@@ -526,7 +526,7 @@ fn suggests_record_sort_key() {
 }
 
 /// A type over a record is not offered a derived `cmp`, which would be
-/// refused: it is told to write one.
+/// rejected: it is told to write one.
 #[test]
 fn suggests_explicit_record_cmp() {
     let fixture = Fixture::new("check");
@@ -547,7 +547,7 @@ fn suggests_explicit_record_cmp() {
 }
 
 /// A bodyless `cmp` over a record, or over a sum with a record in a
-/// constructor, is refused as the type's, not as the record's missing
+/// constructor, is rejected as the type's, not as the record's missing
 /// method; only a wrapper's help shows the clause to write.
 #[test]
 fn rejects_derived_record_cmp() {

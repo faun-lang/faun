@@ -94,7 +94,7 @@ fn execute(
 ///
 /// Tests run beside each other, and a process forked by one of them holds
 /// every file the others had open at that moment. The exec of a file so
-/// held is refused until that process is on its way, which is a race
+/// held is rejected until that process is on its way, which is a race
 /// between tests rather than anything a program did.
 fn output(command: &mut std::process::Command) -> std::process::Output {
     for _ in 0..64 {
@@ -132,7 +132,7 @@ fn check(target: &dyn Target, runner: Option<&str>) {
 }
 
 /// Ordinary repeated squaring builds 2^128, then divides it back out of a
-/// product with the argument count: the answer is 1 exactly when the count is.
+/// product with the argument count: the result is 1 exactly when the count is.
 const SQUARES: &str = "import std.host {Host}
 
                        square : Nat -> Nat

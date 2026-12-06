@@ -5,10 +5,8 @@ use super::{
 };
 
 impl Checker<'_> {
-    /// What stays open on a component's generic variables after it is
-    /// checked: each becomes a bound its definitions carry, and a call
-    /// written through one is recorded as a call through a bound. The same
-    /// member on the same variable twice is one bound, at one type.
+    /// Turn unresolved members on generic variables into bounds. Repeated uses
+    /// of a member on one variable share a type.
     pub(in crate::check) fn inferred_bounds(
         &mut self,
         marks: Marks,
@@ -63,15 +61,12 @@ impl Checker<'_> {
         Ok(bounds)
     }
 
-    /// Settle methods, claimed words and the ways into joins together
-    /// until none moves: a method's answer can decide a word's position or
-    /// a way's type, and a word's reading a method's receiver.
+    /// Iterate methods, ambiguous constructors, and joins together because each
+    /// can constrain the others.
     pub(in crate::check) fn settle(&mut self, marks: Marks) -> Result<(), PassError> {
         self.settle_by(marks, Pass::Waiting, &HashSet::default())
     }
 
-    /// The same, as far as `pass` goes with a receiver not yet known, the
-    /// `generic` variables being those a bound may hold.
     pub(in crate::check) fn settle_by(
         &mut self,
         marks: Marks,
@@ -89,9 +84,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Give every pending word whose position has a type its reading there:
-    /// a tag row takes the tag, anything else a declared constructor.
-    /// Answers whether any did.
+    /// An expected row selects the structural tag; other expected types select
+    /// a declared constructor.
     pub(in crate::check) fn settle_tags(&mut self, start: usize) -> Result<bool, PassError> {
         let mut progress = self.settle_bare(TagResolution::Wait)?;
         for index in start..self.pending_tags.len() {
@@ -103,8 +97,6 @@ impl Checker<'_> {
                 View::Var(_) => continue,
                 View::Variants(tags, _) => {
                     let fields = pending.fields.clone().unwrap_or_default();
-                    // Where the row already holds the tag, each field flows
-                    // into what the row says it holds.
                     let fields = match tags
                         .iter()
                         .find(|(label, _)| *label == pending.dual.spelling)
@@ -133,10 +125,8 @@ impl Checker<'_> {
         Ok(progress)
     }
 
-    /// Give each bare tag whose position has a type its reading there: a
-    /// function's answer is the tag with the function's parameters as its
-    /// fields, anything else the tag with none. Where nothing decided, and
-    /// `default` says so, it is the tag with none.
+    /// At function type, a bare tag takes fields from the parameters. Otherwise
+    /// it has no fields, including when defaulting.
     pub(super) fn settle_bare(&mut self, resolution: TagResolution) -> Result<bool, PassError> {
         let mut progress = false;
         for index in 0..self.pending_bare.len() {
@@ -152,7 +142,6 @@ impl Checker<'_> {
                 }
                 _ => self.tag(pending.label, Vec::new()),
             };
-            // The position wants its type; the tag is what is there.
             self.unify_at(pending.module, pending.span, &expected_type, &pending.ty)?;
             self.pending_bare[index].resolved = true;
             progress = true;
@@ -160,8 +149,8 @@ impl Checker<'_> {
         Ok(progress)
     }
 
-    /// Read a pending word as the declared constructor its position
-    /// demands: its only claimant, or the one whose type the position has.
+    /// Choose the sole constructor candidate or the one matching the expected
+    /// type.
     pub(in crate::check) fn settle_nominal(
         &mut self,
         pending: &PendingTag,
@@ -221,8 +210,8 @@ impl Checker<'_> {
             )
         })?;
         let ty = self.infer.instantiate(&scheme);
-        // Where the position already has a type, that the constructor
-        // builds another is the whole of what is wrong.
+        // Report the type the constructor builds when the expected type
+        // differs.
         let builds = |checker: &mut Self, built: &Ty| {
             let expected_type = checker.infer.resolve(pending.result);
             checker.infer.unify(pending.result, built).map_err(|_| {
@@ -267,7 +256,6 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// The type a declared constructor builds.
     pub(in crate::check) fn constructor_owner(&self, constructor: Symbol) -> Option<Symbol> {
         let scheme = self.constructors.get(&constructor)?;
         let result = match scheme.ty.view() {
@@ -280,8 +268,8 @@ impl Checker<'_> {
         }
     }
 
-    /// The one honest ambiguity: several types claim the word, and nothing
-    /// says which type its position has.
+    /// Report ambiguity only when several types claim the name and the expected
+    /// type cannot distinguish them.
     pub(in crate::check) fn ambiguous(&self, pending: &PendingTag) -> PassError {
         let word = self.symbols.text(pending.dual.spelling);
         let readings: Vec<_> = pending

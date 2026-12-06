@@ -6,10 +6,10 @@
 //! Checked on the specialized program, where every type is concrete: a type
 //! variable a caller fills with a function is caught where the function
 //! would be held. Where that is outside the package, in a definition it
-//! depends on, the package's call that handed the function on is blamed.
+//! depends on, the package's call that passed the function on is blamed.
 //!
 //! An effectful function, a named effect or a callback an effect was
-//! handed, goes only where its callee names the parameter with a `!`, so it
+//! passed, goes only where its callee names the parameter with a `!`, so it
 //! is called as an effect there and never where a pure function is free to
 //! call it once, twice or not at all.
 
@@ -21,15 +21,15 @@ use crate::context::Context;
 use crate::diagnostic::{Advised, Diagnostic, PassError};
 use crate::specialize::{Clause, Definition, Expr, ExprKind, FunctionKey, Program, TypeKind};
 
-/// Refuse the first function value held anywhere but a call's argument,
-/// and the first effectful one handed to a parameter that is no callback.
+/// Reject the first function value held anywhere but a call's argument,
+/// and the first effectful one passed to a parameter that is no callback.
 pub(crate) fn check(program: &Program, cx: &Context) -> Result<(), Diagnostic> {
     check_function_values(program, &cx.package)
         .and_then(|()| first_effect_misplaced(program, &cx.package, &cx.symbols))
         .map_err(|error| cx.to_diagnostic(error))
 }
 
-/// Refuse the first effectful function handed to a parameter its callee
+/// Reject the first effectful function passed to a parameter its callee
 /// does not name with a `!`.
 fn first_effect_misplaced(
     program: &Program,
@@ -70,7 +70,7 @@ fn callback_parameters(program: &Program) -> HashMap<&FunctionKey, HashSet<usize
 
 /// The first effectful function `clause` hands to a parameter its callee
 /// does not take one at: a named effect, or a callback the clause was
-/// itself handed.
+/// itself passed.
 fn misplaced_in(
     clause: &Clause,
     callbacks: &HashMap<&FunctionKey, HashSet<usize>>,
@@ -135,9 +135,9 @@ fn check_function_values(program: &Program, package: &[ModuleId]) -> Result<(), 
     Ok(())
 }
 
-/// A refusal in `callee`, placed at the first call written in `package`
+/// An error in `callee`, placed at the first call written in `package`
 /// on the way to it where it is outside the package, since that call
-/// handed on the function; where it would be held is shown beside it.
+/// forwarded the function; where it would be held is shown beside it.
 fn blamed(
     program: &Program,
     package: &[ModuleId],

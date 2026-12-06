@@ -1,6 +1,6 @@
 //! What a definition answers on naturals known before the program runs,
 //! for a frontend that must know: a numeral is its type's `from_nat` of
-//! the number written, worked out where it is compiled.
+//! the number written, evaluated where it is compiled.
 //!
 //! This is the evaluator the schedule folds with, asked directly. Nothing
 //! is rewritten for it but each body alone, so that arithmetic is
@@ -29,7 +29,7 @@ pub struct EvaluatedConstant {
 /// Why a definition gave no answer before the program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstEvalError {
-    /// The answer turns on something outside the program: a routine of the
+    /// The result turns on something outside the program: a routine of the
     /// host's, or a value only a run supplies.
     NeedsRuntime,
     /// Working it out took more than evaluation is allowed.
@@ -52,7 +52,7 @@ impl ConstEvaluator {
     /// What `function` answers on `arguments`.
     ///
     /// # Errors
-    /// Where the answer is not to be had here; see [`ConstEvalError`].
+    /// Where the result is not to be had here; see [`ConstEvalError`].
     ///
     /// # Panics
     /// Where `function` takes other than these many naturals.

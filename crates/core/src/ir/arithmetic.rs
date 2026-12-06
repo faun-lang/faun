@@ -24,7 +24,7 @@ pub(super) fn widest(a: Class, b: Class) -> Class {
 /// A class with room for every value either of two can be.
 ///
 /// Not a class either of them is: what a sum can be is narrower than what
-/// it is worked out in, and the tier above said which. This answers only
+/// it is evaluated in, and the tier above said which. This answers only
 /// the room.
 fn room(a: Class, b: Class) -> Class {
     match (a, b) {
@@ -72,8 +72,8 @@ pub(super) fn lower(
         return shifted_one(b, result, left, right)
             .unwrap_or_else(|| power(b, result, left, right, None));
     }
-    // Where the answer lives, if there is room there for what either side
-    // brings: then nothing is converted afterwards and the answer says what
+    // Where the result lives, if there is room there for what either side
+    // brings: then nothing is converted afterwards and the result says what
     // the tier above proved it can be, rather than what it needed room for.
     // Otherwise somewhere with the room, and narrowed after.
     let brought = room(b.class(left), b.class(right));
@@ -92,7 +92,7 @@ pub(super) fn lower(
     };
     let left = at(b, left, class);
     let right = at(b, right, class);
-    // An operand may be narrower than the width the answer is worked out
+    // An operand may be narrower than the width the result is evaluated
     // at, so the width is said rather than taken from whichever operand
     // happens to be on the left.
     let computed = match op {
@@ -113,7 +113,7 @@ pub(super) fn lower(
 
 /// A monus reads its operands as a comparison does, and answers at the
 /// class the tier above proved, which may be narrower than either operand:
-/// the answer is never more than `left`. Only a natural's monus answers a
+/// the result is never more than `left`. Only a natural's monus answers a
 /// natural, so a machine answer to one is converted afterwards.
 fn monus(b: &mut Builder, result: Class, left: ValueId, right: ValueId) -> ValueId {
     let class = widest(b.class(left), b.class(right));
@@ -128,7 +128,7 @@ fn monus(b: &mut Builder, result: Class, left: ValueId, right: ValueId) -> Value
 }
 
 /// Two to the power of `exponent`, which is one moved up `exponent` places:
-/// at a natural where nothing bounds it, so the power is never worked out a
+/// at a natural where nothing bounds it, so the power is never evaluated a
 /// multiplication at a time, and whatever divides or multiplies by it can
 /// move by the exponent instead.
 fn shifted_one(
@@ -155,11 +155,11 @@ fn shifted_one(
 /// step, from the bottom, multiplying in the base's power for each bit
 /// that is set.
 ///
-/// Everything is worked out at the answer's class, which the tier above
+/// Everything is evaluated at the result's class, which the tier above
 /// proved it fits. That holds for every step as well: what has been
 /// multiplied in is the base to the power of the exponent's low bits, and
 /// the base is squared only while bits are left above, so neither is ever
-/// more than the answer.
+/// more than the result.
 fn power(
     b: &mut Builder,
     result: Class,
@@ -167,7 +167,7 @@ fn power(
     exponent: ValueId,
     modulus: Option<ValueId>,
 ) -> ValueId {
-    // Loop state is held at one class throughout, which is the answer's
+    // Loop state is held at one class throughout, which is the result's
     // even where the base alone is narrower.
     let base = if b.class(base) == result {
         base

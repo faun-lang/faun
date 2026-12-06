@@ -1,36 +1,11 @@
-//! Backward liveness for inert bindings, followed by capture-free renaming.
-//! A call of a definition reaching an external routine is retained even
-//! when its answer is unused. A call of a pure one -- a recognized
-//! operation, or a definition reaching no external routine -- is inert, and
-//! so is a match whose every arm is: it answers whichever arm it takes.
-//! Dropping a constructor never drops eager calls reaching external
-//! routines that produced its fields.
+//! Remove unused inert bindings and sink them into the branches that read them.
 //!
-//! An inert binding is worked out only on the paths that read it: one read
-//! only inside one arm of a later match moves to the top of that arm, and
-//! what it reads may follow it there. Each run moves work one match down.
-//! A pure binding reading a sequence that an earlier binding writes, by
-//! replacing an element, adding one or joining another, is worked out
-//! before the write where everything it reads is known there, so the write
-//! is the sequence's last use and can be made in place: in
-//! `{head: head.put(key, at), prev: prev.put(at, head.get(key))}` the read of
-//! `head` goes before its `put`.
+//! Keep eager calls that reach external routines even when their values are
+//! unused. Move sequence reads before writes when dependencies permit, so the
+//! write can be the last use and reuse the buffer.
 //!
-//! A write replacing an element read out of the same sequence at the same
-//! place, `xs.put(i, xs.get(i).ok_or([]).append(v))`, first replaces it
-//! with an empty one, once nothing reads the run `xs.drop(i)` any more. The
-//! element read out then has no other holder than what it was read into,
-//! so where nothing else holds `xs` the element grows in place too, and
-//! the empty one put there is replaced in place; where `xs` is shared, the
-//! first replacement copies it and the second writes in the copy, as one
-//! replacement would. Only an element that is a sequence, or wraps one,
-//! written back by a write of it, as appending to it is, is emptied, since
-//! only one of those is written in place, and only where
-//! the write, after the read or first in an arm of a match on what it
-//! read, is the last that reads `xs`.
-//!
-//! Rebuild into fresh term pools, then replace the old pools in one commit.
-//! Declarations and constants stay in place; expression IDs and ranges change.
+//! Clearing a slot before updating its element can also let the element reuse
+//! its buffer. The rewrite requires that no remaining view retain the slot.
 
 use super::program::FunctionBody;
 use super::terms::TermArena;
@@ -54,14 +29,15 @@ pub(super) fn cleanup(program: &mut Program) {
         copied: HashMap::default(),
     };
     let mut bodies = vec![];
-    // Every definition is a root, not just the entry or its reachable callees.
+    // Treat every definition as a root, including those unreachable from entry.
     for at in 0..program.functions().len() {
         let id = FnId::at(at);
         let Some(body) = program.function(id).body() else {
             continue;
         };
         let body = if recognised.is_recognised(id) {
-            // Protected equations need new pool references, but no rewriting.
+            // Protected equations need fresh pool references with their
+            // structure preserved.
             rewrite.copy_body(body)
         } else {
             let count = program.params(id).len();
@@ -74,24 +50,16 @@ pub(super) fn cleanup(program: &mut Program) {
     program.replace_terms(rewrite.terms, bodies);
 }
 
-// Plans belong to occurrences, not ExprIds: an arena expression can be used
-// in different lexical scopes. Only retained matches have child body plans.
+// Plans are per occurrence because the same expression ID can appear in
+// multiple scopes.
 struct PlannedBody {
-    /// Bindings of an enclosing body moved to the top of this one, each
-    /// with the local it bound there, last first.
     sunk: Vec<(usize, PlannedExpr)>,
     bindings: Vec<Option<PlannedExpr>>,
-    /// The order the kept bindings are worked out in, by index.
     order: Vec<usize>,
-    /// Elements emptied before they are written: see [`Order::emptied`].
     emptied: Vec<Emptied>,
     tail: PlannedExpr,
 }
 
-/// An element of a sequence replaced with an empty one after the binding
-/// `after`, or first where there is none, before a later write replaces
-/// it: the sequence's and the place's locals, and the constructors building
-/// the empty element, outermost first.
 struct Emptied {
     after: Option<usize>,
     sequence: Atom,
@@ -105,20 +73,16 @@ struct PlannedExpr {
     arms: Vec<PlannedBody>,
 }
 
-/// The elements a body empties: see [`Order::planned`].
 type Emptying = Vec<(Option<(usize, usize)>, Emptied)>;
 
-/// Where a body's local is read, as far as that body can tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Read {
     Unread,
-    /// Only inside one arm of the match the body binds or answers at `site`:
-    /// a binding's index, or the number of bindings for the tail.
     InArm {
+        /// The tail uses the binding count as its site.
         site: usize,
         arm: usize,
     },
-    /// Anywhere else, or in more than one arm.
     Here,
 }
 
@@ -132,19 +96,13 @@ impl Read {
     }
 }
 
-/// Which expressions may go unevaluated where nothing reads them, found
-/// once for each: an expression is inert wherever it stands.
 struct Inert {
-    /// Indexed by definition: see [`super::calls::pure`].
     pure: Vec<bool>,
-    /// Indexed by definition: the sequence operation it is recognized as.
     sequences: Vec<Option<SequenceOperation>>,
     known: HashMap<ExprId, bool>,
 }
 
 impl Inert {
-    /// Whether `called` writes a sequence it is handed, which lowering does
-    /// in place where nothing else holds it.
     fn writes(&self, called: FnId) -> bool {
         matches!(
             self.sequences[called.index()],
@@ -157,8 +115,6 @@ impl Inert {
         )
     }
 
-    /// Whether `called` answers a run of the sequence it is handed, which
-    /// lowering holds in the same buffer.
     fn views(&self, called: FnId) -> bool {
         matches!(
             self.sequences[called.index()],
@@ -186,8 +142,6 @@ impl Inert {
     }
 }
 
-/// Plan `body`, whose first `base` locals are its enclosing scope's, and
-/// say which of those it reads.
 fn plan_body(
     program: &Program,
     inert: &mut Inert,
@@ -198,8 +152,6 @@ fn plan_body(
     let mut reads = vec![Read::Unread; base + bindings.len()];
     let mut tail = plan_expr(program, inert, body.tail, &mut reads, bindings.len(), None);
     let mut retained: Vec<Option<PlannedExpr>> = (0..bindings.len()).map(|_| None).collect();
-    // Where each binding is worked out: its own index, the site it is
-    // moved into, or nowhere.
     let mut sites = vec![None; bindings.len()];
     for (index, &id) in bindings.iter().enumerate().rev() {
         let read = reads.pop().expect("one local per binding");
@@ -236,8 +188,6 @@ fn plan_body(
 }
 
 impl PlannedBody {
-    /// Each element in `emptying` emptied where it is: in this body, or
-    /// first in an arm of one of its matches.
     fn emptying(mut self, emptying: Emptying) -> Self {
         for (within, empty) in emptying {
             let Some((site, arm)) = within else {
@@ -256,9 +206,6 @@ impl PlannedBody {
     }
 }
 
-/// Plan the expression at `site` of the body `reads` belongs to, which
-/// stands there or, where `within` says, at the top of an arm of a later
-/// match, where every local it reads is read too.
 fn plan_expr(
     program: &Program,
     inert: &mut Inert,
@@ -287,7 +234,8 @@ fn plan_expr(
                 let in_arm = within.map_or(Read::InArm { site, arm: index }, |_| here);
                 let base = reads.len() + program.fields(arm.ctor).len();
                 let (plan, captures) = plan_body(program, inert, arm.body, base);
-                // Fields are local to this arm, not captures of its parent.
+                // Fields are local to the arm, so its parent's captures exclude
+                // them.
                 for (at, captured) in captures.into_iter().enumerate().take(reads.len()) {
                     if captured {
                         reads[at] = reads[at].and(in_arm);
@@ -300,19 +248,12 @@ fn plan_expr(
     PlannedExpr { id, arms: children }
 }
 
-/// Where a body's bindings are worked out and what each reads, for moving
-/// reads of a sequence before a write of it.
 struct Order {
     bindings: Vec<ExprId>,
     tail: ExprId,
     base: usize,
-    /// Where each binding is worked out: see [`plan_body`].
     sites: Vec<Option<usize>>,
-    /// The locals each kept binding reads, with those of what is moved into
-    /// it, by index.
     reads: Vec<Vec<usize>>,
-    /// The locals the body's answer reads, with those of what is moved into
-    /// it.
     tail_reads: Vec<usize>,
 }
 
@@ -341,10 +282,8 @@ impl Order {
         }
     }
 
-    /// The kept bindings' order: as written, but where a binding writes a
-    /// sequence that only later pure bindings read again, and what they read
-    /// besides is known before the write, those bindings, and the ones they
-    /// read in between, are worked out just before it.
+    /// Move dependent reads before a sequence write when possible so the write
+    /// can reuse the buffer.
     fn reads_first(&self, program: &Program, inert: &mut Inert) -> Vec<usize> {
         let retained: Vec<usize> = (0..self.bindings.len())
             .filter(|&index| self.sites[index] == Some(index))
@@ -378,9 +317,6 @@ impl Order {
         order
     }
 
-    /// The bindings after `write` in `order` that read the local `written`
-    /// or a run of it, with the ones after it they read, where every one is
-    /// pure, writes none of those, and none reads `write`'s answer.
     fn moved(
         &self,
         program: &Program,
@@ -389,8 +325,6 @@ impl Order {
         (write, written): (usize, usize),
     ) -> Option<Vec<usize>> {
         let at = order.iter().position(|&index| index == write)?;
-        // The sequence, and the runs of it moved bindings answer, which
-        // hold its buffer too and so must end before the write as well.
         let mut dependent_locals = vec![written];
         let mut moved: Vec<usize> = vec![];
         let mut next = 0;
@@ -429,9 +363,6 @@ impl Order {
         (!moved.is_empty()).then_some(moved)
     }
 
-    /// The kept bindings' order, and the elements emptied in it: each in
-    /// this body, or first in an arm of a match, by the match's binding, or
-    /// the tail as the number of bindings, and the arm.
     fn planned(&self, program: &Program, inert: &mut Inert) -> (Vec<usize>, Emptying) {
         let order = self.reads_first(program, inert);
         let tail = self.bindings.len();
@@ -455,11 +386,8 @@ impl Order {
         (order, emptied)
     }
 
-    /// Where `write`, at `at` in `order`, is `id`, `put(xs, i, e)`, or a
-    /// match one of whose arms, `arm`, holds `id`, and an earlier binding
-    /// `xs.drop(i)` read the element: the element emptied after the last
-    /// binding reading that run, or a run of it, or first in the arm, where
-    /// nothing from there on reads `xs` but `id`.
+    /// Clear the slot only once its view is dead, so the read element's buffer
+    /// can be reused on update.
     fn emptied(
         &self,
         program: &Program,
@@ -492,7 +420,6 @@ impl Order {
         let mut others = later.any(|index| index != write && self.reads(index).contains(&local));
         let reads = self.reads(write);
         others |= reads.iter().any(|r| dependent_locals.contains(r));
-        // In an arm, nothing else in it reads `xs`.
         let mut other_arm_reads = vec![];
         if let Some(Arm { body, .. }) = arm {
             for &other in program.bindings(body.bindings).iter().chain([&body.tail]) {
@@ -510,10 +437,6 @@ impl Order {
         })
     }
 
-    /// Whether the local `value`, bound in this body or in `arm` of the
-    /// match `write`, writes a sequence, as appending to one does: only an
-    /// element written so is worth emptying, since one built anew holds
-    /// nothing of what was read.
     fn written(
         &self,
         program: &Program,
@@ -534,8 +457,6 @@ impl Order {
         )
     }
 
-    /// Where in `order`, before `at`, the run the binding at `read` answers,
-    /// or a run of it, is last read, and the locals holding those runs.
     fn run_read(
         &self,
         program: &Program,
@@ -562,15 +483,10 @@ impl Order {
         (after, dependent_locals)
     }
 
-    /// The locals the binding `index` reads, or the answer where it is the
-    /// number of bindings.
     fn reads(&self, index: usize) -> &[usize] {
         self.reads.get(index).unwrap_or(&self.tail_reads)
     }
 
-    /// Add to `moved` the bindings after the write at `at` in `order` that
-    /// the binding `index` reads, or `None` where it reads the write's
-    /// answer.
     fn needed(
         &self,
         order: &[usize],
@@ -596,8 +512,6 @@ impl Order {
     }
 }
 
-/// The constructors building an empty element of the sequence type `list`,
-/// outermost first, where it is a sequence or wraps one.
 fn empty_element(program: &Program, list: TypeId) -> Option<Vec<CtorId>> {
     let TypeShape::Sequence { mut element, .. } = type_shape(program, list) else {
         return None;
@@ -618,8 +532,6 @@ fn empty_element(program: &Program, list: TypeId) -> Option<Vec<CtorId>> {
     }
 }
 
-/// Add to `out` each local below `limit` that `id` reads, inside the arms
-/// of a match too.
 fn free_reads(program: &Program, id: ExprId, limit: usize, out: &mut Vec<usize>) {
     let mut read = |Atom(local): Atom| {
         if local.index() < limit && !out.contains(&local.index()) {
@@ -644,8 +556,6 @@ fn free_reads(program: &Program, id: ExprId, limit: usize, out: &mut Vec<usize>)
     }
 }
 
-/// Whether `id` writes one of the locals `written` as a sequence, inside the
-/// arms of a match too.
 fn writes(program: &Program, inert: &Inert, id: ExprId, written: &[usize]) -> bool {
     match program.expr(id) {
         Expr::Call(called, args) => {
@@ -671,7 +581,6 @@ struct Rewrite<'a> {
     source: &'a Program,
     terms: TermArena,
     // Copying protected equations is context-free, unlike liveness rewriting.
-    // Preserve expression sharing there, including shared match subtrees.
     copied: HashMap<ExprId, ExprId>,
 }
 
@@ -683,9 +592,7 @@ impl Rewrite<'_> {
         mut level: usize,
     ) -> Body {
         let mut bindings = vec![];
-        // Moved here from an enclosing body, they come first, in the order
-        // they were written, each read in the scope it was written in: the
-        // locals before its own, which a match's fields are numbered after.
+        // Preserve the relative order of bindings sunk from the enclosing body.
         for (local, sunk) in plan.sunk.into_iter().rev() {
             let value = if let Expr::Atom(a) = self.source.expr(sunk.id) {
                 self::local(&locals, a)
@@ -698,8 +605,6 @@ impl Rewrite<'_> {
             locals[local] = Some(value);
         }
         level = self.empty(&plan.emptied, None, &mut locals, (&mut bindings, level));
-        // Each binding reads the locals written before it, which the order
-        // has worked out first, and a match's fields are numbered after them.
         let start = locals.len();
         locals.resize(start + plan.bindings.len(), None);
         for index in plan.order {
@@ -719,7 +624,6 @@ impl Rewrite<'_> {
             level = self.empty(&plan.emptied, after, &mut locals, (&mut bindings, level));
         }
         let expr = self.expr(plan.tail, &locals, level);
-        // A body answering its last binding is that binding's expression.
         let tail = match expr {
             Expr::Atom(result) if result.0.index() + 1 == level && !bindings.is_empty() => {
                 bindings.pop().expect("the last binding")
@@ -729,10 +633,6 @@ impl Rewrite<'_> {
         self.terms.store_body(&bindings, tail)
     }
 
-    /// Bind each element emptied `after` a binding, or first, and the
-    /// sequence with it put in place of the one read out, which the write,
-    /// the only one reading the sequence from here on, then reads in its
-    /// place. The level after them.
     fn empty(
         &mut self,
         emptied: &[Emptied],

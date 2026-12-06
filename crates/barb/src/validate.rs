@@ -1,6 +1,6 @@
 //! What the tiers below are entitled to assume of a program.
 //!
-//! [`parse`](super::parse) refuses what it cannot read; this refuses what it
+//! [`parse`](super::parse) rejects what it cannot read; this rejects what it
 //! read and cannot mean. The two are different jobs and only one of them is
 //! about text: a program built rather than written reaches here too, and
 //! nothing about a builder makes a call give a name what it takes.
@@ -19,14 +19,14 @@
 use super::model::{Atom, Body, Expr, ExprId, FnId, Range};
 use super::program::Program;
 
-/// Why a program was refused, and where in it.
+/// Why a program was rejected, and where in it.
 ///
 /// Barb knows no source, so a place is one of its own ids: a frontend that
 /// kept which source each came from maps them back to what was written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidationError {
     pub message: String,
-    /// The definition refused, when it is one definition's fault.
+    /// The definition rejected, when it is one definition's fault.
     pub function: Option<FnId>,
 }
 
@@ -55,14 +55,14 @@ impl std::fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// A refusal told to someone is its message.
+/// An error told to someone is its message.
 impl From<ValidationError> for String {
     fn from(error: ValidationError) -> Self {
         error.message
     }
 }
 
-/// Refuse a program the tiers below could not read rightly.
+/// Reject a program the tiers below could not read rightly.
 ///
 /// # Errors
 ///

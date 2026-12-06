@@ -3,12 +3,12 @@
 //! Barb works these out, machine IR carries them as the class a value is
 //! held at, and a target reads them to decide how many bytes a value takes
 //! and whether anything has to be taken off it. Said once, here where it is
-//! worked out, and read below in the same words, because a fact said twice
+//! evaluated, and read below in the same words, because a fact said twice
 //! in two vocabularies is two facts that have to agree and nothing checking
 //! that they do.
 //!
 //! Today this is an interval. What else is worth knowing -- which bits are
-//! certainly nought, whether a value is certainly not nought -- belongs
+//! certainly zero, whether a value is certainly not zero -- belongs
 //! beside it rather than instead of it: an interval answers what a
 //! comparison decides, and a bit pattern answers what a mask does, and
 //! neither answers the other.
@@ -81,7 +81,7 @@ impl Bounds {
         }
     }
 
-    /// One less, stopping at nought, which is what taking one apart holds.
+    /// One less, stopping at zero, which is what taking one apart holds.
     #[must_use]
     pub fn down(self) -> Self {
         if self.is_nothing() {
@@ -230,7 +230,7 @@ impl Bounds {
             return Self::NOTHING;
         }
         let high = match self.high {
-            // Nought to the nought is one, and to anything else nought.
+            // Zero to the zero is one, and to anything else zero.
             Some(0 | 1) => Some(1),
             Some(base) => exponent
                 .high

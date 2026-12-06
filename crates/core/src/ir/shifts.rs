@@ -1,9 +1,9 @@
-//! Shifts by a distance worked out while the program runs, written as a
+//! Shifts by a distance evaluated while the program runs, written as a
 //! loop of shifts by one place where a target has no instruction for them,
 //! where the value is wider than its word and splitting will hold it as
 //! several -- a shift by one is what splitting knows how to carry across --
 //! or where a shift down may be by the word or more, which an instruction
-//! takes modulo the word. A target that shifts by a register is handed
+//! takes modulo the word. A target that shifts by a register is passed
 //! only shifts it can do in one instruction.
 
 use super::rewrite::{self, Pass, Rebuild};
@@ -62,7 +62,7 @@ impl Pass for Expand {
             .and_then(|facts| facts.high);
         // An instruction moves by the distance modulo the word, which is the
         // distance itself where it is below the word. Up, a value moved a
-        // word or more fits only where it is nought, which that answers too,
+        // word or more fits only where it is zero, which that answers too,
         // once the distance is read at a word.
         let below = most.is_some_and(|most| most < u64::from(self.word_bits));
         if self.register_shifts == RegisterShifts::Supported
@@ -86,7 +86,7 @@ impl Pass for Expand {
 
 impl Expand {
     /// A natural's shift, which is the natural runtime's and legalization
-    /// writes, handed a distance a word holds or a natural: one wider than
+    /// writes, passed a distance a word holds or a natural: one wider than
     /// the target's word is read as a natural, which it is exactly.
     /// Whether it was rewritten.
     fn natural(
@@ -136,7 +136,7 @@ impl Expand {
     }
 
     /// `value` moved `count` places, which may be its width or more: that
-    /// moves every bit out, down; up, it fits only a nought. Below it, the
+    /// moves every bit out, down; up, it fits only a zero. Below it, the
     /// count is read in as few bits as hold it, so a loop of places goes
     /// round fewer times than the width.
     fn clamped(

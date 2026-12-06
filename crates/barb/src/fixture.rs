@@ -205,8 +205,8 @@ impl Library {
     }
 }
 
-/// A comparison written as its four clauses: both nought, nought against
-/// more, more against nought, and a step down on both sides. `constructors` are
+/// A comparison written as its four clauses: both zero, zero against
+/// more, more against zero, and a step down on both sides. `constructors` are
 /// the tags for the first three.
 fn compare(p: &mut Program, id: FnId, (nat, zero): (TypeId, CtorId), constructors: [CtorId; 3]) {
     let [both, below, above] = constructors;
@@ -227,7 +227,7 @@ fn compare(p: &mut Program, id: FnId, (nat, zero): (TypeId, CtorId), constructor
 
 /// Give `program` an entry reaching every one of `roots`.
 ///
-/// The entry is handed each root's parameters from outside, calls each root
+/// The entry is passed each root's parameters from outside, calls each root
 /// with its own, and answers all their answers together. A test about several definitions is then one
 /// program with one entry, as every program is, and nothing it checks is
 /// unreachable.
@@ -301,7 +301,6 @@ mod tests {
         ));
     }
 
-    /// A program built on the library folds to what its arithmetic says.
     #[test]
     fn evaluates_fixture_arithmetic() {
         let mut library = Library::new();

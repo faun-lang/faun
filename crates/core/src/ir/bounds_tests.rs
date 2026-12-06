@@ -35,7 +35,6 @@ fn bounds_operands_in_true_branch() {
     assert!(!whole[over.unwrap().index()]);
 }
 
-/// `c < v` bounds `v` by `c` where it does not hold.
 #[test]
 fn bounds_operands_in_false_branch() {
     let (mut program, main) = Program::new_with_params("main", &[("count", Class::Word)]);

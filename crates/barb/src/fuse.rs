@@ -1,35 +1,8 @@
-//! Fusing a walk that builds a list with the walk that takes it apart.
+//! Fuse a list producer with its sole consumer to avoid allocating the
+//! intermediate list.
 //!
-//! A producer walks a list and pushes one element onto an accumulator for
-//! each it passes, or none, then answers the accumulator reversed: the
-//! elements in the order it made them. `map` and `trail` are written this
-//! way, `filter` pushing an element only where it keeps it, and so is
-//! `range`, whose walk is down a number rather than a list: a number is a
-//! list of nothing but its length. One pushing the same value every
-//! round, as `repeat` does, may answer the accumulator as it stands, since
-//! from either end it built the same list. A
-//! consumer walks a list from the front, reading each element once and
-//! going on with nothing but the rest, in tail position: `fold`, `trail`,
-//! `find_index`. Where a producer's answer is read once, by a consumer, the
-//! list between them need not exist. One walk over what the producer walks
-//! does both steps, handing the consumer each element as the producer makes
-//! it, and stops where the consumer would have stopped.
-//!
-//! A consumer may hand the rest of its list to another consumer rather than
-//! itself, as `min` takes the first element and folds the rest, and the
-//! fused walk then goes on as the producer fused with that one. A match
-//! taking apart a producer's list where it is built consumes it as a
-//! consumer's call would, and is read as a definition of its own.
-//!
-//! The consumer may itself be a producer, as `trail` is, and then so is the
-//! walk the two become. A chain of them therefore fuses a link at a time,
-//! within one pass over each body.
-//!
-//! Nothing is recognized by name. A producer and a consumer are shapes of
-//! equation, and a list is a type of sequence shape. Only definitions that
-//! reach no bodyless call take part: fusing interleaves the two walks'
-//! work, and skips what the producer would have made past where the
-//! consumer stops, which only work nothing can observe may have done to it.
+//! Fusion can skip part of the producer when the consumer stops early, so both
+//! definitions must reach no bodyless calls.
 
 use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
@@ -41,7 +14,7 @@ use super::{
     Arm, Atom, Body, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeId, TypeShape,
 };
 
-/// Fuse every producer read once by a consumer, in every body.
+/// Fusion requires the producer's result to have exactly one reader.
 pub(crate) fn fuse(program: &mut Program) {
     let recognised = program.recognised().clone();
     let mut fusion = Fusion {
@@ -68,9 +41,8 @@ pub(crate) fn fuse(program: &mut Program) {
         }
     }
     fusion.program.replace_bodies(bodies);
-    // A fused walk is copied from its two, and what they called is what it
-    // calls: a chain written inside a step, as a walk recursing through a
-    // `map` writes it, is fused there too, each made walk read in turn.
+    // Visit newly fused definitions because their steps can contain further
+    // producer and consumer calls.
     let mut read = count;
     while read < fusion.program.functions().len() {
         let id = FnId::at(read);
@@ -84,43 +56,33 @@ pub(crate) fn fuse(program: &mut Program) {
             fusion.consumers.remove(&id);
         }
     }
-    // A match read as a walk of its own is a call where it stood, which
-    // inlining puts back where it can: one taking the first element of what
-    // a walk builds goes round nowhere but in what it calls.
+    // Inlining can restore a match extracted as a temporary consumer.
     fusion.reading.dedup();
     super::normalize::reinline(fusion.program, &fusion.reading);
 }
 
-/// A walk building a list, as [`Fusion::producer`] reads it.
 #[derive(Clone, Copy)]
 struct Producer {
-    /// The parameter it walks, and the one it pushes onto.
     list: usize,
     acc: usize,
 }
 
-/// A walk taking a list apart, as [`Fusion::consumer`] reads it.
 #[derive(Clone, Copy)]
 struct Consumer {
     list: usize,
 }
 
-/// A fused walk, and where its producer's and consumer's parameters are.
 struct Pair {
     id: FnId,
-    /// The list the producer walks, which the fused walk walks.
     list: usize,
-    /// The producer's accumulator and the consumer's list, which the fused
-    /// walk has no parameter for.
+    /// The fused walk omits both parameters because the intermediate list never
+    /// exists.
     acc: usize,
     taken: usize,
     consumer: FnId,
-    /// The fused walk's parameter each of theirs is, by position.
     p_locals: Vec<Atom>,
     c_locals: Vec<Atom>,
     arity: usize,
-    /// Each consumer the consumer's step hands the rest of its list to, the
-    /// parameter it takes it as, and the walk fusing the producer into it.
     onward: Vec<Continuation>,
 }
 
@@ -137,11 +99,9 @@ struct ConsumerStep {
     empty: Arm,
 }
 
-/// A producer's call, held back until its one reader is written.
 #[derive(Clone)]
 struct Deferred {
     callee: FnId,
-    /// Its arguments as the source wrote them, and as rewritten.
     written: Vec<Atom>,
     args: Vec<Atom>,
 }
@@ -149,36 +109,24 @@ struct Deferred {
 struct Fusion<'a> {
     program: &'a mut Program,
     recognised: Recognised,
-    /// Indexed by definition: see [`super::calls::pure`].
     pure: Vec<bool>,
     producers: HashMap<FnId, Option<Producer>>,
     consumers: HashMap<FnId, Option<Consumer>>,
     fused: HashMap<(FnId, FnId), FnId>,
-    /// The definition putting one sequence of each type before another in
-    /// order, found or written the first time it is wanted.
     prepends: HashMap<TypeId, FnId>,
-    /// For each type, the declaration a number a list was as long as is
-    /// handed through: see [`super::split::AS_LENGTH`].
     as_lengths: HashMap<TypeId, FnId>,
-    /// The definition whose body is being rewritten, and each in which a
-    /// match was read as a walk of its own.
     within: FnId,
     reading: Vec<FnId>,
 }
 
-/// A local no fused body may read: what a parameter or field the fused walk
-/// has no use for stands for, so that reading one fails validation rather
-/// than reading something else.
+/// An invalid local makes any accidental read fail validation.
 const UNREAD: Atom = Atom(Local(u32::MAX));
 
-/// What the consumer's step reads as the rest of its list, which it reads
-/// only to go round on, and going round is the fused walk's call instead:
-/// no fused body keeps it.
+/// The consumer can pass the rest only to another consumer call, which fusion
+/// redirects.
 const REST: Atom = Atom(Local(u32::MAX - 1));
 
 impl Fusion<'_> {
-    /// The body of `id` with each producer it calls read once by a
-    /// consumer fused, where it calls one.
     fn rewrite_function(&mut self, id: FnId) -> Option<Body> {
         let body = self.program.function(id).body()?;
         if !self.calls_a_producer(body) {
@@ -190,8 +138,6 @@ impl Fusion<'_> {
         Some(self.rewrite_body(body, locals, types))
     }
 
-    /// Whether anything in a body calls a producer, which is all that makes
-    /// rewriting it worth a copy.
     fn calls_a_producer(&mut self, body: Body) -> bool {
         #[expect(
             clippy::needless_collect,
@@ -208,27 +154,8 @@ impl Fusion<'_> {
             .any(|callee| self.producer(callee).is_some() || self.reversal(callee))
     }
 
-    /// Whether `id` is a producer:
-    ///
-    /// ```text
-    /// p(.. list .. acc ..) = match list
-    ///   empty => ...; reverse(acc, <empty>)
-    ///   push(x, rest) => ...; next = push(e, acc); p(.. next ..)
-    /// ```
-    ///
-    /// where `acc` is read nowhere else, and `reverse` is a reversal; or the
-    /// same building front to back, as [`super::forward`] writes a walk,
-    /// `append(acc, e)` for the push and `prepend(acc, <empty>)`, or `acc`
-    /// itself, at the end. What it goes on walking is its own: the rest, or
-    /// whatever its step worked out. Its call may stand inside matches
-    /// ending the step, each way through them pushing and going on, or
-    /// going on with `acc` as it came, as a filter does, so long as one
-    /// pushes. Built front to back, a way may instead stop, answering `acc`
-    /// as the empty arm does, as `map2` stops where its second list runs
-    /// out. What it walks may be a number, `zero` and
-    /// `succ(rest)` for `empty` and `push(x, rest)`; and where it pushes a
-    /// parameter it hands itself as it came, it may answer `acc` itself
-    /// having pushed in front.
+    /// Each recursive path reads the accumulator at most once and adds at most
+    /// one element. A forward producer can also return early.
     fn producer(&mut self, id: FnId) -> Option<Producer> {
         if let Some(&known) = self.producers.get(&id) {
             return known;
@@ -255,9 +182,6 @@ impl Fusion<'_> {
         let (empty, push, _) = walked(self.program, params[list])?;
         let arity = params.len();
         let [nil_arm, push_arm] = walk::split_arms(self.program, arms, empty, push)?;
-        // The empty arm answers the accumulator reversed or prepended onto
-        // nothing -- or, built front to back, the accumulator itself, which
-        // is what prepending it onto nothing answers.
         let (acc, ended) = match self.program.expr(nil_arm.body.tail) {
             Expr::Atom(Atom(acc)) => (acc.index(), None),
             Expr::Call(reverse, args) => {
@@ -271,7 +195,6 @@ impl Fusion<'_> {
         if acc >= arity || acc == list {
             return None;
         }
-        // What it builds is a list too, but not necessarily of what it walks.
         let crate::sequence::SequenceConstructors {
             empty: built_empty,
             push: built_push,
@@ -286,13 +209,6 @@ impl Fusion<'_> {
                 return None;
             }
         }
-        // Each way through the push arm, down whatever matches it ends
-        // with, either pushes one element onto it and goes on, or goes on
-        // with it as it came, pushing nothing: a filter's step. What it
-        // goes on walking is its own affair: the consumer is handed what
-        // it pushed, wherever that came from. Built front to back, a way
-        // may also stop early, answering the accumulator as the empty arm
-        // does: `map2` running out of its second list.
         let push_body = push_arm.body;
         let fields = self.program.fields(push).len();
         let mut recursive_paths = Vec::new();
@@ -315,10 +231,8 @@ impl Fusion<'_> {
             }
             append_paths += 1;
             let pushed = walk::bound(self.program, inner, base, args[acc].0.index())?;
-            // Answered reversed, it must push in front; answered as it
-            // stands, it must have been built in order -- or pushed the one
-            // value every time, handed on as it came, so that whichever end
-            // it was built from is the same list: a repeat.
+            // An unchanged element can be pushed in either direction without
+            // changing a repeated sequence.
             let element = self.pushed_element(pushed, acc, (built_push, built_recursive))?;
             let same = element.0.index() < arity && args[element.0.index()] == element;
             let in_order = if reversed {
@@ -326,22 +240,15 @@ impl Fusion<'_> {
             } else {
                 self.appends(pushed) || (same && recursive_paths.len() == 1)
             };
-            // Nothing else reads the list it pushed onto.
             if !in_order || self.reads_after(inner, base, args[acc].0.index()) != 1 {
                 return None;
             }
         }
-        // Nothing else reads the accumulator: each way reads it once.
         let reads = self.reads(push_body, acc) + self.reads(nil_arm.body, acc);
         (append_paths > 0 && reads == recursive_paths.len() + stops + 1)
             .then_some(Producer { list, acc })
     }
 
-    /// Each way through a producer's step `body`, whose first binding is at
-    /// `base`, down the matches it ends with to a call of `id` itself: the
-    /// body ending in the call, its first binding's level, and the call's
-    /// arguments. A way answering the parameter `stopping` names, counted
-    /// there, stops early; nothing where a way ends otherwise.
     fn recursive_paths(
         &self,
         id: FnId,
@@ -375,8 +282,6 @@ impl Fusion<'_> {
         }
     }
 
-    /// The element `expr` puts onto the accumulator at level `acc`: a push
-    /// in front of it, or an append after it.
     fn pushed_element(
         &self,
         expr: ExprId,
@@ -400,8 +305,6 @@ impl Fusion<'_> {
         }
     }
 
-    /// Whether `expr` appends to what it builds, rather than pushing in
-    /// front of it.
     fn appends(&self, expr: ExprId) -> bool {
         matches!(
             self.program.expr(expr),
@@ -410,27 +313,14 @@ impl Fusion<'_> {
         )
     }
 
-    /// Whether a definition may be fused at all: it reaches no bodyless
-    /// call, and is not answered as an operation it was recognized as.
-    /// A definition this pass made was neither.
     fn takes_part(&self, id: FnId) -> bool {
         self.pure[id.index()]
             && (id.index() >= self.recognised.operations.len()
                 || !self.recognised.is_recognised(id))
     }
 
-    /// Whether `id` is a consumer:
-    ///
-    /// ```text
-    /// c(.. list ..) = match list
-    ///   empty => ...
-    ///   push(x, rest) => ... c(.. rest ..) ... d(.. rest ..) ...
-    /// ```
-    ///
-    /// where `list` is read only by the match, and `rest` only as the list
-    /// a consumer takes, `c` itself or another, at most once on any way
-    /// through the step: as `min` takes the first element and folds the
-    /// rest. A definition asked again while it is read is taken as none.
+    /// The match must be the list's only reader, and each path may pass the
+    /// rest to a consumer at most once.
     fn consumer(&mut self, id: FnId) -> Option<Consumer> {
         if let Some(&known) = self.consumers.get(&id) {
             return known;
@@ -456,10 +346,6 @@ impl Fusion<'_> {
             .then_some(Consumer { list })
     }
 
-    /// Whether a match taking apart local `list`, a sequence of type `ty`
-    /// whose fields an arm binds from level `at`, consumes it as
-    /// [`Self::consumer`] says. `own`, the definition the match is all of,
-    /// takes `list` as its parameter of that position.
     fn consumes(
         &mut self,
         arms: super::Range,
@@ -487,9 +373,6 @@ impl Fusion<'_> {
             && self.most_reads(push_arm.body, rest) <= 1
     }
 
-    /// Each consumer `body` hands local `rest` to as its list, once a call,
-    /// `own` counting as one taking its list at that position, and no other
-    /// that is a producer too.
     fn consumer_calls(&mut self, body: Body, rest: usize, own: Option<(FnId, usize)>) -> Vec<FnId> {
         let calls: Vec<_> = walk::within(self.program, body)
             .filter_map(|id| match self.program.expr(id) {
@@ -499,8 +382,8 @@ impl Fusion<'_> {
             .collect();
         let mut consumer_calls = Vec::new();
         for (callee, args) in calls {
-            // Another that builds a list in turn is left alone: what it
-            // builds may be read by a walk fused again, and so on forever.
+            // Only accept the current consumer or another nonproducer here so
+            // continued fusion terminates.
             let taken = match own {
                 Some((id, list)) if id == callee => Some(list),
                 _ if self.producer(callee).is_some() => None,
@@ -514,7 +397,6 @@ impl Fusion<'_> {
         consumer_calls
     }
 
-    /// The most times any one way through `body` reads local `level`.
     fn most_reads(&self, body: Body, level: usize) -> usize {
         let exprs = self
             .program
@@ -537,8 +419,6 @@ impl Fusion<'_> {
             .sum()
     }
 
-    /// Whether an expression is the empty list: `empty` applied, or a known
-    /// value built by it, which is what folding makes of the first.
     fn empty_constant(&self, expr: ExprId, empty: super::CtorId) -> bool {
         match self.program.expr(expr) {
             Expr::Con(ctor, _) => ctor == empty,
@@ -547,28 +427,21 @@ impl Fusion<'_> {
         }
     }
 
-    /// How many times `body` reads local `level`, which is bound before any
-    /// of it: in its bindings, its tail, and every arm in them. Arms bind
-    /// only levels past it, so a read of `level` anywhere is this one.
+    /// Every arm binds levels beyond this local, so its reads stay identifiable
+    /// throughout the body.
     fn reads(&self, body: Body, level: usize) -> usize {
         walk::reads(self.program, walk::within(self.program, body), level)
     }
 
-    /// How many times the bindings of `body` after its binding at `level`,
-    /// and its tail, read that binding. Its first binding takes `base`. An
-    /// arm of an earlier binding may bind the same level for itself.
+    /// An earlier arm can use the same level for a different binding.
     fn reads_after(&self, body: Body, base: usize, level: usize) -> usize {
         let later = &self.program.bindings(body.bindings)[level + 1 - base..];
         let exprs = walk::nested(self.program, later.iter().copied().chain([body.tail]));
         walk::reads(self.program, exprs, level)
     }
 
-    /// The function walking what `producer` walks and doing what `consumer`
-    /// does with each element it would have pushed, made the first time it
-    /// is asked for.
-    ///
-    /// Its parameters are the producer's but its accumulator, then the
-    /// consumer's but its list.
+    /// The parameters are the producer's without its accumulator, followed by
+    /// the consumer's without its list.
     fn fused(&mut self, producer: FnId, consumer: FnId) -> FnId {
         if let Some(&id) = self.fused.get(&(producer, consumer)) {
             return id;
@@ -603,7 +476,6 @@ impl Fusion<'_> {
         let mut arms = Vec::new();
         for arm in self.program.arms(p_arms).to_vec() {
             let body = if arm.ctor == empty {
-                // No more elements: the consumer is handed an empty list.
                 let locals = pair.c_locals.clone();
                 copy::body(self.program, c_nil.body, locals, pair.arity, None)
             } else {
@@ -624,8 +496,6 @@ impl Fusion<'_> {
     }
 
     fn add_continuations(&mut self, producer: FnId, pair: &mut Pair, body: Body, rest: usize) {
-        // Each consumer the step hands the rest to goes on as the walk
-        // fusing the producer into it.
         for onward in self.consumer_calls(body, rest, Some((pair.consumer, pair.taken))) {
             let Consumer { list } = self.consumers[&onward].expect("a consumer");
             let fused = self.fused(producer, onward);
@@ -637,8 +507,6 @@ impl Fusion<'_> {
         }
     }
 
-    /// Declare the walk fusing `producer` into `consumer`, and say where each
-    /// of their parameters is in it.
     fn declared(&mut self, producer: FnId, consumer: FnId) -> Pair {
         let Producer { list, acc } = self.producers[&producer].expect("a producer");
         let Consumer { list: taken } = self.consumers[&consumer].expect("a consumer");
@@ -653,7 +521,6 @@ impl Fusion<'_> {
         let result = self.program.function(consumer).result;
         let id = self.program.declare(&name, &params, result);
         self.pure.push(true);
-        // Each is the next of the fused walk's, but the one it has no use for.
         let placed = |count: usize, skip: usize, from: usize| -> Vec<Atom> {
             (0..count)
                 .map(|at| match at.cmp(&skip) {
@@ -680,11 +547,6 @@ impl Fusion<'_> {
         }
     }
 
-    /// The fused walk's step: the producer's step, but for its push and its
-    /// call, then the consumer's step on the element it would have pushed,
-    /// going on with the fused walk wherever the consumer went on with
-    /// itself, and ending as the consumer ends wherever the producer stops
-    /// early.
     fn step(&mut self, pair: &Pair, p_step: Arm, consumer: ConsumerStep) -> Body {
         let arity = pair.arity;
         let fields = self.program.fields(p_step.ctor).len();
@@ -693,13 +555,6 @@ impl Fusion<'_> {
         self.step_body(pair, p_step.body, locals, arity + fields, consumer)
     }
 
-    /// The producer's step `body`, whose locals so far `locals` maps, its
-    /// first binding at `level` in the fused walk: down through each match
-    /// it ends with, to each way that pushes and goes on, which goes on as
-    /// the consumer's step instead, and each that goes on pushing nothing,
-    /// which goes on as the fused walk with the consumer's state as it was,
-    /// and each that stops, answering what it built, which ends as the
-    /// consumer does on the empty list.
     #[expect(
         clippy::too_many_lines,
         reason = "each way a producer's step ends is one arm of the match on its tail"
@@ -760,9 +615,6 @@ impl Fusion<'_> {
         copy::close(self.program, scope, result)
     }
 
-    /// The call going on where the producer pushed nothing, as it called
-    /// itself with `again`: the fused walk, on what the producer goes on
-    /// with and the consumer's state as it was.
     fn skipping(
         &mut self,
         pair: &Pair,
@@ -777,9 +629,6 @@ impl Fusion<'_> {
         copy::push(self.program, scope, Expr::Call(pair.id, args))
     }
 
-    /// The body where the producer pushes and goes on, copied into `scope`
-    /// but for its push and its call, then the consumer's step on the
-    /// element it would have pushed.
     #[expect(
         clippy::too_many_lines,
         reason = "the producer step, the element, and the consumer step are copied into one scope in order"
@@ -799,7 +648,6 @@ impl Fusion<'_> {
             unreachable!("a producer's step calls itself")
         };
         let again = self.program.atoms(again).to_vec();
-        // The producer's own level of this body's first binding.
         let pushed = again[pair.acc].0.index() - locals.len();
         let bindings = self.program.bindings(body.bindings).to_vec();
         for (at, &binding) in bindings.iter().enumerate() {
@@ -810,23 +658,17 @@ impl Fusion<'_> {
             };
             locals.push(value);
         }
-        // What it pushed in front, or appended after.
         let element = match self.program.expr(bindings[pushed]) {
             Expr::Con(_, fields) => self.program.atoms(fields)[1 - recursive],
             Expr::Call(_, args) => self.program.atoms(args)[1],
             _ => unreachable!("a producer pushes or appends"),
         };
         let element = locals[element.0.index()];
-        // What the producer goes on with, but for the list it is building:
-        // that is what the consumer is handed instead.
         let recursive_args: Vec<_> = but(&again, pair.acc)
             .map(|atom| locals[atom.0.index()])
             .collect();
         let mut consumed = pair.c_locals.clone();
         consumed.extend((0..2).map(|at| if at == recursive { rest } else { element }));
-        // A consumer handed the rest of the list, the consumer going round
-        // or another, goes on as the walk fusing the producer into it, on
-        // what the producer goes on with.
         let onward = &pair.onward;
         let mut redirect = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| {
             let Expr::Call(callee, args) = expr else {
@@ -856,8 +698,6 @@ impl Fusion<'_> {
         copy::close(self.program, scope, result)
     }
 
-    /// A sequence reversed onto nothing, `prior`, and reversed again onto
-    /// another by `callee`, is put before that other in order.
     fn prepended(
         &mut self,
         callee: FnId,
@@ -877,11 +717,8 @@ impl Fusion<'_> {
         }
     }
 
-    /// Where `producer` walks a number, from `list`, onto `acc`, the number
-    /// among `mapped`, which the walk fusing it is handed, handed through
-    /// [`super::split::AS_LENGTH`] in `scope`: the producer built a list
-    /// that long, which the program could hold; built no more, the number
-    /// is handed on as a list's length, which a target bounds.
+    /// A numeric producer replaced by fusion still needs the original
+    /// list-length bound; see `AS_LENGTH`.
     fn checked_length(
         &mut self,
         producer: FnId,
@@ -902,8 +739,6 @@ impl Fusion<'_> {
         mapped[at] = copy::push(self.program, scope, Expr::Call(check, args));
     }
 
-    /// The declaration a number of type `ty` a list was as long as is handed
-    /// through, declared the first time it is wanted.
     fn as_length(&mut self, ty: TypeId) -> FnId {
         if let Some(&id) = self.as_lengths.get(&ty) {
             return id;
@@ -914,19 +749,14 @@ impl Fusion<'_> {
         id
     }
 
-    /// Whether `id` is recognized as putting one sequence before another.
     fn prepends(&self, id: FnId) -> bool {
         self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::Prepend))
     }
 
-    /// Whether `id` is recognized as reversing one sequence onto another.
     fn reversal(&self, id: FnId) -> bool {
         self.recognised.sequences.get(id.index()) == Some(&Some(SequenceOperation::ReverseOnto))
     }
 
-    /// Whether a reversal onto nothing is read once, by another reversal
-    /// later in the same body, as what it reverses, or by a sequence put
-    /// before another, as the first.
     fn reversed_twice(&self, call: &Deferred, body: Body, base: usize, level: usize) -> bool {
         let Some(onto) = walk::bound(self.program, body, base, call.written[1].0.index()) else {
             return false;
@@ -950,9 +780,6 @@ impl Fusion<'_> {
         })
     }
 
-    /// The definition recognized as putting one sequence of type `ty` before
-    /// another in order, or one written here as `reverse` reversed onto
-    /// nothing and reversed again, which is recognized as one.
     fn prepending(&mut self, ty: TypeId, reverse: FnId) -> FnId {
         if let Some(&id) = self.prepends.get(&ty) {
             return id;
@@ -969,16 +796,12 @@ impl Fusion<'_> {
         id
     }
 
-    /// Rewrite a body, fusing each producer read once by a consumer.
     fn rewrite_body(&mut self, body: Body, locals: Vec<Atom>, types: Vec<TypeId>) -> Body {
         let mut scope = Scope::at(locals.len());
         let (result, _) = self.rewrite_into(body, (locals, types), &mut scope);
         copy::close(self.program, scope, result)
     }
 
-    /// Rewrite `body` into `scope`, each of its locals so far the atom
-    /// `locals` holds and of the type `types` holds, answering what its
-    /// tail comes to and its type.
     #[expect(
         clippy::too_many_lines,
         reason = "one walk rewrites calls and rebuilds arms, sharing the deferred producers"
@@ -1002,7 +825,6 @@ impl Fusion<'_> {
             let expr = self.program.expr(binding);
             let called = match expr {
                 Expr::Call(callee, args) => Some((callee, self.program.atoms(args).to_vec())),
-                // Read by this match alone, which consumes it.
                 Expr::Match(on, _) if deferred.contains_key(&on.0.index()) => {
                     Some(self.outlined(binding, &types))
                 }
@@ -1054,12 +876,8 @@ impl Fusion<'_> {
         )
     }
 
-    /// The match `id`, taking apart the list a producer's call builds and
-    /// consuming it, as a definition of its own taking the list and what
-    /// its arms read from outside them, so that it is fused as any consumer
-    /// is: `match xs { [] => a; [x, *rest] => rest.fold(x, f) }` walks what
-    /// `xs` was made of. Its locals so far are of `types`. Answers the
-    /// definition and the locals its call reads.
+    /// Extract the match as a function so it can participate in fusion like any
+    /// other consumer.
     fn outlined(&mut self, id: ExprId, types: &[TypeId]) -> (FnId, Vec<Atom>) {
         let Expr::Match(on, arms) = self.program.expr(id) else {
             unreachable!("only a match is outlined")
@@ -1099,7 +917,6 @@ impl Fusion<'_> {
         )
     }
 
-    /// A call as written, or fused with the producer it reads.
     fn fusing(
         &mut self,
         callee: FnId,
@@ -1117,8 +934,6 @@ impl Fusion<'_> {
         {
             return self.prepended(callee, &prior, written, args);
         }
-        // A sequence reversed onto nothing and put before another is the
-        // first reversed onto the other.
         if self.prepends(callee)
             && let Some(prior) = deferred.remove(&written[0].0.index())
         {
@@ -1141,8 +956,6 @@ impl Fusion<'_> {
             .collect();
         let mut mapped: Vec<Atom> = but(&prior.args, acc).chain(but(args, taken)).collect();
         self.checked_length(prior.callee, (list, acc), &mut mapped, scope);
-        // The fused walk may produce in turn, which it does where the
-        // consumer did; it is asked again as it stands.
         self.producers.remove(&fused);
         self.consumers.remove(&fused);
         Deferred {
@@ -1152,8 +965,6 @@ impl Fusion<'_> {
         }
     }
 
-    /// Whether a call is a producer's, building onto nothing, whose answer
-    /// is read once and by a consumer's call later in the same body.
     fn defers(&mut self, call: &Deferred, body: Body, base: usize, level: usize) -> bool {
         if self.reversal(call.callee) {
             return self.reversed_twice(call, body, base, level);
@@ -1172,7 +983,6 @@ impl Fusion<'_> {
         if !self.empty_constant(onto, empty) || self.reads_after(body, base, level) != 1 {
             return false;
         }
-        // A match reading it may consume it, as a consumer's call does.
         let built = self.program.function(call.callee).result;
         let mut rest = self.program.bindings(body.bindings)[level + 1 - base..].to_vec();
         rest.push(body.tail);
@@ -1193,9 +1003,6 @@ impl Fusion<'_> {
     }
 }
 
-/// The constructors of what a producer may walk, its end and its step: a
-/// list, or a number counted down to nought, which is a list of nothing
-/// but its length.
 fn walked(program: &Program, ty: TypeId) -> Option<(super::CtorId, super::CtorId, usize)> {
     match super::type_shape(program, ty) {
         TypeShape::Natural {
@@ -1213,7 +1020,6 @@ fn walked(program: &Program, ty: TypeId) -> Option<(super::CtorId, super::CtorId
     }
 }
 
-/// The type of what `id` comes to, the locals so far of `types`.
 fn typed(program: &Program, id: ExprId, types: &[TypeId]) -> TypeId {
     match program.expr(id) {
         Expr::Atom(atom) => types[atom.0.index()],
@@ -1233,7 +1039,6 @@ fn typed(program: &Program, id: ExprId, types: &[TypeId]) -> TypeId {
     }
 }
 
-/// Each of `args` but the one at `skip`.
 fn but<T: Copy>(items: &[T], skip: usize) -> impl Iterator<Item = T> + '_ {
     items
         .iter()

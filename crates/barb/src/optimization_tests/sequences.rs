@@ -226,7 +226,7 @@ fn below(p: &mut Program, w: &Walks, appended: bool) -> FnId {
     walk
 }
 
-/// A filter's walk, which goes on without pushing where it keeps nothing,
+/// A filter's walk, which continues without pushing where it keeps nothing,
 /// is a producer as a map's is: a list bumped, filtered either way round,
 /// then summed or searched, is one walk; and a walk appending but answering
 /// reversed, which a consumer would read the other way round, is built
@@ -411,7 +411,7 @@ fn fuses_early_ending_ordered_producer() {
 }
 
 /// A producer walking a number built a list that long: fused into what
-/// reads it, the list is built no more, and the number is handed to the
+/// reads it, the list is built no more, and the number is passed to the
 /// fused walk through the declaration saying it was a list's length.
 #[test]
 fn forwards_unbuilt_list_length() {
@@ -520,7 +520,7 @@ fn recognizes_reversals_and_prepends() {
 
 /// A walk rebuilding a list's front with the element a count reaches
 /// replaced is recognized as one element written over. One that writes
-/// anything but the value it was handed is not.
+/// anything but the value it was passed is not.
 #[test]
 fn recognizes_replacements() {
     let (mut p, w) = walks();
@@ -632,7 +632,7 @@ fn combines_reverse_prepend_into_reverse_onto() {
 
 /// `tree(n, k)`: the leaves of a tree of depth `n`, numbered from `k`, the
 /// left half's before the right's: `2^n` of them, built by joining what the
-/// two halves answer. With `effect`, each leaf is handed to it first.
+/// two halves answer. With `effect`, each leaf is passed to it first.
 fn declare_leaf_list(p: &mut Program, w: &Walks, effect: Option<FnId>) -> FnId {
     let join = crate::sequence::write_prepend(p, w.list, w.reverse);
     let tree = p.declare("tree", &[w.nat, w.nat], w.list);
@@ -653,7 +653,7 @@ fn declare_leaf_list(p: &mut Program, w: &Walks, effect: Option<FnId>) -> FnId {
     tree
 }
 
-/// The first of what `tree(n, 0)` answers, or nought where it is empty.
+/// The first of what `tree(n, 0)` answers, or zero where it is empty.
 fn first_leaf(p: &mut Program, w: &Walks, tree: FnId) -> FnId {
     let first = p.declare("first_leaf", &[w.nat], w.nat);
     p.define(first, |b, args| {
@@ -698,7 +698,6 @@ fn builds_only_first_element() {
     assert_eq!(run(&p, first, deep, &mut vec![]), zero);
 }
 
-/// A list whose rest is read is the whole list, and is built whole.
 #[test]
 fn builds_entire_list_when_tail_is_used() {
     let (mut p, w) = walks();
@@ -730,7 +729,7 @@ fn materializes_list_passed_to_external_call() {
     assert!(callees(&p, first).contains(&tree));
 }
 
-/// What a fold's step is handed: the element, the bound, what is built so
+/// What a fold's step is passed: the element, the bound, what is built so
 /// far, the rest, the fold itself, and the append it builds with.
 #[derive(Clone, Copy)]
 struct Step {
@@ -817,7 +816,7 @@ fn upto(p: &mut Program, w: &Walks) -> FnId {
     })
 }
 
-/// The first element `walk(tree(n, 0), bound, [])` answers, or nought.
+/// The first element `walk(tree(n, 0), bound, [])` answers, or zero.
 fn first_walked(p: &mut Program, w: &Walks, tree: FnId, walk: FnId) -> FnId {
     let first = p.declare("first_walked", &[w.nat, w.nat], w.nat);
     p.define(first, |b, args| {

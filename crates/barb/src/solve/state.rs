@@ -23,7 +23,7 @@ pub(super) struct State<D> {
     /// Whether each value is related to nothing yet, but by its bounds.
     pub(super) fresh: Vec<bool>,
     /// The values narrowed since this was last emptied, which what they
-    /// were worked out from may learn from during backward propagation.
+    /// were evaluated from may learn from during backward propagation.
     pub(super) narrowed: Vec<usize>,
 }
 
@@ -105,7 +105,7 @@ impl Shape {
 
 /// What a value was built as, every way it is made: each constructor, with
 /// what each of its fields was built with. A value made some way not seen
-/// -- handed in, answered by a call, read out of a field -- has none, and
+/// -- passed in, answered by a call, read out of a field -- has none, and
 /// its fields are what was built into their slots anywhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Record(Vec<(usize, Vec<Bounds>)>);

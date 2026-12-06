@@ -2,21 +2,10 @@ use super::{
     BTreeMap, Connective, Expr, ExprKind, HashSet, LocalId, Pattern, PreludeIds, Symbols, Type, d,
 };
 
-/// `body` with every `value?` in it bound on its own, in the order it is
-/// evaluated, and read back where it was written: what follows a `?` runs
-/// only on its `Ok`. A block's bindings are taken out the same way, ahead of
-/// the expression it stands in, and its answer read where it was written;
-/// its locals are numbered apart from the clause's others, so none is
-/// captured. Evaluation is pure but for effects, which stand on their own,
-/// so taking either out ahead of the rest of its expression changes nothing
-/// a program can see.
+/// Lift `?` and block bindings in evaluation order.
 ///
-/// An `if` is bound on its own too, its condition taken out ahead of it and
-/// each branch hoisted into a block of its own, since what a branch works
-/// out is worked out only where it is chosen. So is `&` or `|` on `Bool`
-/// whose right side has lines to take out: an `if` on its left, the right
-/// side a branch. `fresh` counts the locals made so far, across every
-/// branch.
+/// Fresh locals avoid capture. Branch bindings remain inside the branch,
+/// including the right side of a short-circuit operator.
 pub(super) fn hoisted(body: d::Body, fresh: &mut u32) -> d::Body {
     let mut bindings = Vec::with_capacity(body.bindings.len());
     for binding in body.bindings {
@@ -30,11 +19,8 @@ pub(super) fn hoisted(body: d::Body, fresh: &mut u32) -> d::Body {
     d::Body { bindings, result }
 }
 
-/// `body` with each `if` or arms in it that no branch leaves handing out,
-/// beside its value, what every branch binds last and the lines after it
-/// read: the names a branch assigned, which resolution bound again at the
-/// end of each branch. Its branches answer a tuple, which its binding takes
-/// apart. Inner ones are made first.
+/// Export branch assignments read by later bindings. An `if` or match that
+/// always continues returns its value and its live assignments together.
 pub(super) fn exported(mut body: d::Body) -> d::Body {
     let mut read = HashSet::default();
     let reads = |expression: &Expr, read: &mut HashSet<LocalId>| {
@@ -59,7 +45,6 @@ pub(super) fn exported(mut body: d::Body) -> d::Body {
     body
 }
 
-/// One binding of [`exported`], its value's branches made first.
 fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
     let inner = |branch: Expr| match branch.kind {
         ExprKind::Block(body) => Expr {
@@ -186,8 +171,6 @@ fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
     }
 }
 
-/// Whether `value` is an `if` or arms with a branch that may leave the
-/// function, by `?` or `return`, anywhere inside it.
 pub(super) fn branches_leave(value: &Expr) -> bool {
     match &value.kind {
         ExprKind::If(_, yes, no) => leaves(yes) || leaves(no),
@@ -196,7 +179,6 @@ pub(super) fn branches_leave(value: &Expr) -> bool {
     }
 }
 
-/// Whether a `?` or a `return` is anywhere in `expression`.
 fn leaves(expression: &Expr) -> bool {
     let mut found = false;
     expression.for_each_within(&mut |inner| {
@@ -205,14 +187,11 @@ fn leaves(expression: &Expr) -> bool {
     found
 }
 
-/// What `rest` reads that it does not bind, but `result_local`, each at its
-/// type, in order: a join point's parameters after the branch's value.
+/// A join takes free locals in addition to the branch result.
 pub(super) fn live_in(rest: &d::Body, result_local: LocalId) -> Vec<(LocalId, Type)> {
     free_in(rest, &std::iter::once(result_local).collect())
 }
 
-/// What `body` reads that neither it binds nor `own` holds, each at its
-/// type, in order.
 fn free_in(body: &d::Body, own: &HashSet<LocalId>) -> Vec<(LocalId, Type)> {
     let mut read = BTreeMap::new();
     let mut bound = own.clone();
@@ -236,11 +215,8 @@ fn free_in(body: &d::Body, own: &HashSet<LocalId>) -> Vec<(LocalId, Type)> {
         .collect()
 }
 
-/// `expression` with every test the condition of an `if` of its own: an
-/// `if` asking a chain of `&` and `|` holding a test asks each part in
-/// turn, as [`branched`] does, so what a test binds is in scope for the
-/// rest of the chain and `then`; a test or such a chain standing as a
-/// value is an `if` answering `True` or `False`.
+/// Give each pattern test its own branch. Place the bindings in scope for
+/// following tests and the successful arm.
 pub(super) fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
     let Expr {
         module,
@@ -310,7 +286,7 @@ pub(super) fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) 
         ExprKind::Widen(value) => ExprKind::Widen(one(value)),
         ExprKind::Try(value) => ExprKind::Try(one(value)),
         ExprKind::Return(value) => ExprKind::Return(one(value)),
-        // A guard is asked a part at a time where its arm is planned.
+        // Plan a guard's tests inside its arm.
         ExprKind::Match(value, arms) => ExprKind::Match(
             one(value),
             arms.into_iter()
@@ -340,15 +316,9 @@ pub(super) fn tested(expression: Expr, prelude: &PreludeIds, symbols: &Symbols) 
     }
 }
 
-/// `if condition then yes else no`, `yes` and `no` already [`tested`]:
-/// where the condition is a chain of `&` and `|` holding a test, an `if`
-/// for each part, so what a test binds is in scope where it held. Past an
-/// `&` the right is asked; past an `|`, `yes` answers where the left held
-/// and the right is asked where it failed. A branch is copied to each
-/// place it is reached from, where it is no more than a value; one that
-/// branches itself is written once, after the condition is worked out
-/// (see [`outcome`]), as copying it would copy what it holds as often as
-/// the chains before it have parts.
+/// Lower short-circuit tests to nested branches with bindings in scope where
+/// established. Use [`outcome`] for a branching destination so multiple routes
+/// do not duplicate its body.
 fn branched(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
     let (module, span, ty) = (yes.module, condition.span, yes.ty);
     let header = |kind| Expr {
@@ -393,11 +363,8 @@ fn branched(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols:
     }
 }
 
-/// `if condition then yes else no`, where the condition is a chain of `&`
-/// and `|` holding a test: the condition worked out first, to one tag
-/// holding what its tests bound that `yes` reads, or another saying it
-/// failed, and that tag taken apart once, `yes` in one arm and `no` in the
-/// other. Only the tags are copied along the chain.
+/// Pass bindings needed by the successful branch through a tag. Only the tags
+/// are duplicated along the condition chain.
 fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
     let (module, span) = (condition.module, condition.span);
     let bound = bound_by(&condition);
@@ -470,8 +437,7 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
     }
 }
 
-/// Whether `expression` branches anywhere in it, so that copying it copies
-/// more than a value.
+/// Copying a branching expression can duplicate its destination bodies.
 fn branches(expression: &Expr) -> bool {
     let mut found = false;
     expression.for_each_within(&mut |part| {
@@ -483,8 +449,7 @@ fn branches(expression: &Expr) -> bool {
     found
 }
 
-/// What a condition's tests bind on every way it holds: past an `&`, what
-/// each part binds; past an `|`, what both sides bind.
+/// An `&` combines both binding sets and an `|` keeps their intersection.
 fn bound_by(condition: &Expr) -> HashSet<LocalId> {
     match &condition.kind {
         ExprKind::Is(_, alternatives) => {
@@ -519,8 +484,8 @@ fn intersection(sets: impl Iterator<Item = HashSet<LocalId>>) -> HashSet<LocalId
         .unwrap_or_default()
 }
 
-/// What a guard asks, in turn: the parts of a chain of `&` holding a test,
-/// each asked where those before it held; anything else, asked whole.
+/// Evaluate a guard's conjuncts in order when they contain a test, keeping
+/// preceding bindings in scope.
 pub(super) fn guard_tests(guard: Expr) -> Vec<Expr> {
     let mut parts = Vec::new();
     if binds(&guard) {
@@ -531,7 +496,6 @@ pub(super) fn guard_tests(guard: Expr) -> Vec<Expr> {
     parts
 }
 
-/// Whether `expression` is a test, or a chain of `&` and `|` holding one.
 pub(super) fn binds(expression: &Expr) -> bool {
     match &expression.kind {
         ExprKind::Is(..) => true,
@@ -539,7 +503,6 @@ pub(super) fn binds(expression: &Expr) -> bool {
     }
 }
 
-/// Whether `kind` is a chain of `&` and `|` holding a test.
 fn binds_within(kind: &ExprKind) -> bool {
     match kind {
         ExprKind::Connective(_, left, right) => binds(left) || binds(right),
@@ -547,7 +510,6 @@ fn binds_within(kind: &ExprKind) -> bool {
     }
 }
 
-/// The parts of a chain of `&`, in order.
 fn conjuncts(expression: Expr, parts: &mut Vec<Expr>) {
     match expression.kind {
         ExprKind::Connective(Connective::And, left, right) => {
@@ -558,7 +520,6 @@ fn conjuncts(expression: Expr, parts: &mut Vec<Expr>) {
     }
 }
 
-/// `True` or `False`, written where `like` is.
 fn boolean(like: &Expr, value: bool, prelude: &PreludeIds) -> Expr {
     let constructor = if value {
         prelude.bool_true
@@ -573,8 +534,6 @@ fn boolean(like: &Expr, value: bool, prelude: &PreludeIds) -> Expr {
     }
 }
 
-/// `expression` with each `?` in it replaced by a local bound before it, and
-/// each block by its answer, its bindings bound before it.
 fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> Expr {
     if let ExprKind::Block(block) = expression.kind {
         for binding in block.bindings {
@@ -620,9 +579,8 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
         ExprKind::DirectCall(key, arguments) => {
             ExprKind::DirectCall(key, arguments.into_iter().map(&mut extract).collect())
         }
-        // The right is worked out only where the left has not decided, so
-        // what it would bind on lines of its own goes into a branch: an
-        // `if` on the left, answering the left where it decides.
+        // Put lifted bindings from the right operand under a branch to preserve
+        // short circuiting.
         ExprKind::Connective(connective, left, rest) => {
             let left = extract(*left);
             let mut within = Vec::new();
@@ -667,12 +625,11 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
             }
         }
         ExprKind::Widen(value) => ExprKind::Widen(Box::new(extract(*value))),
-        // A branch's answer, which stays where it stands.
         ExprKind::Return(value) => ExprKind::Return(Box::new(extract(*value))),
         ExprKind::Is(..) => unreachable!("each test is an `if`'s condition by now"),
         ExprKind::If(condition, yes, no) => {
-            // A test's value is worked out ahead; its pattern is asked by
-            // the decision the `if` becomes.
+            // Lift the scrutinee ahead of the test; the compiled decision
+            // checks its pattern.
             let condition = match *condition {
                 Expr {
                     module,
@@ -714,8 +671,8 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
             });
             ExprKind::Local(local)
         }
-        // As an `if`: the value worked out ahead, each arm's body a block
-        // of its own, worked out only where it is chosen.
+        // Lift the scrutinee ahead of the match and leave each arm's bindings
+        // in its own block.
         ExprKind::Match(value, arms) => {
             let value = extract(*value);
             let arms = arms
@@ -751,7 +708,8 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
         }
         ExprKind::Try(value) => {
             let value = extract(*value);
-            // Past any local a clause can have: they are numbered from nought.
+            // Allocate synthetic locals downward from the end of the index
+            // space.
             let local = LocalId(u32::MAX - *fresh);
             *fresh += 1;
             bindings.push(d::Binding {

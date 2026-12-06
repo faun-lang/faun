@@ -10,7 +10,7 @@ impl Lowering<'_> {
     /// Record the first thing this tier cannot lay out. Emission has no
     /// error channel of its own -- a region is built by callbacks that
     /// answer values -- so the failure is kept here and read back once the
-    /// body is built, which is where lowering can still refuse the program.
+    /// body is built, which is where lowering can still reject the program.
     pub(super) fn record_error(&self, why: String) {
         let mut error = self.error.borrow_mut();
         if error.is_none() {
@@ -209,7 +209,7 @@ impl Lowering<'_> {
             }
             Callee::Inline { params, returns } => {
                 let mut args = self.call_arguments(function, arguments, locals);
-                // A held loop going on to the next round of a held loop
+                // A held loop continuing to the next round of a held loop
                 // holding it leaves for it.
                 if self.onward.borrow().contains(&expr) {
                     for (arg, &required) in args.iter_mut().zip(params) {
@@ -225,7 +225,7 @@ impl Lowering<'_> {
                     b.continue_(&args);
                     return ReturnValue::Never;
                 }
-                // The loop goes round at the classes its parameters are,
+                // The loop iterates at the classes its parameters are,
                 // which is where it starts too, however narrow what starts
                 // it is.
                 for (arg, &required) in args.iter_mut().zip(params) {
@@ -250,7 +250,7 @@ impl Lowering<'_> {
                     b.continue_(&args);
                     return ReturnValue::Never;
                 }
-                // A held loop going on to the next round of the function
+                // A held loop continuing to the next round of the function
                 // holding it leaves for it.
                 if self.onward.borrow().contains(&expr) {
                     b.break_(&args);
@@ -338,7 +338,7 @@ impl Lowering<'_> {
         let (buffer, first, len) = (values[0], values[1], values[2]);
         let count = Self::scalar(locals, count);
         // A count a word holds: what is left is the length less the count,
-        // stopping at nought, and it starts that much further on. Where
+        // stopping at zero, and it starts that much further on. Where
         // nothing is left where it starts says nothing, as nothing is read
         // there, so it needs no holding to the length.
         if !matches!(b.class(count), Class::Natural) {

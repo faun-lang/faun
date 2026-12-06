@@ -12,7 +12,7 @@
 //! This runs once legalization has written every claim out, so a value is
 //! a word or an address and nothing more: reading one from before the loop
 //! rather than through its state changes nothing but where it is held.
-//! Before that, a value holding a claim has to go round in the state, which
+//! Before that, a value holding a claim has to iterate in the state, which
 //! is what holds the claim.
 //!
 //! A parameter goes where every `Continue` of its loop hands it either
@@ -87,7 +87,7 @@ impl Found {
     }
 
     /// Drop every parameter of the loop of `body`, started with `initial`
-    /// and handed `rounds` where it goes round, that each round hands
+    /// and passed `rounds` where it iterates, that each round hands
     /// itself or what started it. Whether any went.
     fn settle(
         &mut self,
@@ -119,7 +119,7 @@ impl Found {
 }
 
 /// What each `Continue` of the loop of `body` hands it: those in its arms,
-/// and not those of a loop within it, which go round that loop.
+/// and not those of a loop within it, which iterate that loop.
 fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
     let mut found = Vec::new();
     let mut regions = vec![body];
@@ -143,7 +143,7 @@ fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
     found
 }
 
-/// The rewrite: each loop started and handed on without what goes, which
+/// The rewrite: each loop started and forwarded without what goes, which
 /// its body reads from before it.
 struct Steady {
     dropped: HashMap<RegionId, Vec<bool>>,

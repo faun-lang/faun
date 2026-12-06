@@ -116,7 +116,6 @@ impl rewrite::Pass for Fronts {
     }
 }
 
-/// A count as a word.
 fn word(b: &mut Builder, value: ValueId) -> ValueId {
     if b.class(value) == Class::Word {
         value

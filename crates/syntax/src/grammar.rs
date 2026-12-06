@@ -102,7 +102,7 @@ const OR: u8 = 1;
 const AND: u8 = 3;
 
 /// A shift binds looser than arithmetic only so that arithmetic on its left
-/// meets it in one loop, which refuses the two together.
+/// meets it in one loop, which rejects the two together.
 const SHIFT: u8 = 6;
 
 const IS: u8 = 4;
@@ -1294,7 +1294,7 @@ impl Parser<'_> {
 
     /// The pattern after `is` is one operand.
     ///
-    /// Another `is` or a tighter operator after it is refused rather than
+    /// Another `is` or a tighter operator after it is rejected rather than
     /// read as a test of a `Bool`.
     fn is(&mut self, value: ExprId) -> Parsed<ExprId> {
         self.bump();

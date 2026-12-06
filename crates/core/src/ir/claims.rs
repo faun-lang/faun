@@ -1,24 +1,5 @@
-//! Where each claim to a managed value is taken and given up, written into
-//! the program as [`Op::Claim`] and [`Op::Release`].
-//!
-//! Every local managed result owns a claim, and so do loop parameters and
-//! the parameters [`super::ownership`] finds owned; the rest borrow. A claim
-//! is given up right after its value's last use in its region. A use that
-//! takes a claim -- an exit, a cell field, a buffer an instruction builds
-//! from, a loop's initial state, a same-class conversion, an owned
-//! parameter -- moves the value's own claim where that use is its last, and
-//! takes a new one otherwise. A value whose last use is an `if` hands its
-//! claim to both arms, and each gives it up at its own last use. An exit
-//! gives up whatever the scopes it leaves still hold.
-//!
-//! A managed value read out of a field takes a claim of its own there. An
-//! immortal buffer, a cell borrowed from a caller-owned root, and a cell a
-//! region constructor builds hold no claim of their own.
-//!
-//! Written here, every claim is an instruction a pass may read, count, and
-//! take out where it can show the claim does nothing; legalization only
-//! writes the counts. Nothing here changes what a program does or how many
-//! claims it takes.
+//! Insert ownership operations for managed machine values.
+//! Each owned value must be transferred or released on every reachable path.
 
 use std::cell::Cell;
 
@@ -29,9 +10,7 @@ use super::region::Plan;
 use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
 
-/// `source` with every claim it takes and gives up written where it is,
-/// for a target of `word_bits` with the specified heap `growth` policy: what
-/// legalization reads, which `faun emit claims` prints.
+/// Make ownership transfers explicit before legalizing managed values.
 #[must_use]
 pub fn place(source: &Program, word_bits: u16, growth: super::natural::HeapGrowth) -> Program {
     let packed = packed(source, word_bits);
@@ -70,17 +49,15 @@ pub fn place(source: &Program, word_bits: u16, growth: super::natural::HeapGrowt
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScopeKind {
     Ordinary,
-    /// Parameters own the claims carried by this iteration.
+    /// Each iteration owns the claims on its carried parameters.
     Loop,
 }
 
-/// The claims a region holds at one point of its walk, by source value.
 #[derive(Clone)]
 struct Scope {
     claim: Vec<ValueId>,
     kind: ScopeKind,
-    /// A loop's parameters it borrows, by place, which go round holding no
-    /// claim.
+    /// Borrowed parameters carry no ownership between iterations.
     borrowed: Vec<(usize, ValueId)>,
 }
 
@@ -90,13 +67,11 @@ const fn top(scopes: &mut [Scope]) -> &mut Scope {
 
 struct Placing<'a> {
     rebuild: Rebuild<'a>,
-    /// Which parameters each loop borrows.
     borrows: ownership::Borrows,
     plan: Plan,
     owned: Vec<Vec<bool>>,
     borrowed_cells: Vec<bool>,
     immortal: Vec<bool>,
-    /// Whether the function being walked builds region cells.
     constructing: Cell<bool>,
 }
 
@@ -105,7 +80,6 @@ impl Placing<'_> {
         self.rebuild.source()
     }
 
-    /// The parameters of a function's body that arrive holding a claim.
     fn owned_parameters(&self, id: FunctionId, body: RegionId) -> Vec<ValueId> {
         self.source()
             .values(self.source().region(body).params)
@@ -120,7 +94,6 @@ impl Placing<'_> {
         self.constructing.get() && self.source().class(old) == Class::Cell
     }
 
-    /// Whether a result holds a claim of its own once written.
     fn contains(&self, old: ValueId) -> bool {
         managed(self.source().class(old))
             && !self.borrowed_cells[old.index()]
@@ -128,7 +101,6 @@ impl Placing<'_> {
             && !self.region_cell(old)
     }
 
-    /// Take a new claim to `old`, where it counts one.
     fn claim(&self, b: &mut Builder, old: ValueId) {
         if managed(self.source().class(old))
             && !self.region_cell(old)
@@ -142,8 +114,7 @@ impl Placing<'_> {
         b.release(self.rebuild.value(old));
     }
 
-    /// Walk one region holding `claim` on entry: claims handed down by an
-    /// enclosing `if`, owned parameters, or a loop's carried state.
+    /// Each arm has its own ownership state for values passed down.
     fn region(
         &self,
         b: &mut Builder,
@@ -184,8 +155,7 @@ impl Placing<'_> {
                     top(scopes).claim.push(result);
                 }
             }
-            // A terminal loop, if or call has no continuation. Returns
-            // from its child scopes have already given up their claims.
+            // A terminal loop, branch, or call has no continuation.
             if old.terminator.is_some() || at + 1 < len {
                 self.release_dead(b, scopes, &live, Some(at));
             }
@@ -196,8 +166,7 @@ impl Placing<'_> {
         scopes.pop();
     }
 
-    /// Give up what the innermost scope holds and nothing reads from `at`
-    /// on.
+    /// Release values with no more uses in the innermost scope.
     fn release_dead(
         &self,
         b: &mut Builder,
@@ -214,9 +183,7 @@ impl Placing<'_> {
         }
     }
 
-    /// A claim to `old` for a use at `at` that takes one: its own, where
-    /// this region holds it and this is its only and last reading, and a
-    /// new one otherwise.
+    /// The last consuming use can transfer the existing claim.
     fn take(
         &self,
         b: &mut Builder,
@@ -228,9 +195,7 @@ impl Placing<'_> {
         self.take_times(b, scopes, live, (at, 1), old);
     }
 
-    /// Claims to each of `olds` for a use at `at` that takes them all: a
-    /// value read nowhere else there and last there gives its own claim to
-    /// its first place and a new one to each other.
+    /// Repeated operands require separate claims even at their last use.
     fn take_all(
         &self,
         b: &mut Builder,
@@ -249,9 +214,7 @@ impl Placing<'_> {
         }
     }
 
-    /// Claims to the two buffers a prepend or a join takes. Runs of one
-    /// buffer value prepended take one claim for both: legalization takes
-    /// the second only where it copies.
+    /// Two slices of the same buffer can share one claim.
     fn take_joined(
         &self,
         b: &mut Builder,
@@ -298,12 +261,12 @@ impl Placing<'_> {
         let leaving = self.source().values(terminator.values);
         let looped = scopes[start].borrowed.clone();
         for (at, &old) in leaving.iter().enumerate() {
-            // A borrowed parameter handed on in its own place holds no claim.
+            // Passing a borrowed parameter back in its own position needs no
+            // retain.
             if terminator.exit == Exit::Continue && looped.contains(&(at, old)) {
                 continue;
             }
-            // Everything the exited scopes hold dies here, so a claim one
-            // of them holds moves out, unless it leaves twice.
+            // Exit releases owned values from the scopes it leaves.
             let once = leaving.iter().filter(|&&value| value == old).count() == 1;
             let claim = scopes[start..].iter_mut().find_map(|scope| {
                 let at = scope.claim.iter().position(|&value| value == old)?;
@@ -330,7 +293,6 @@ impl Placing<'_> {
         }
     }
 
-    /// The claims an instruction takes, then the instruction.
     fn op(
         &self,
         b: &mut Builder,
@@ -358,8 +320,7 @@ impl Placing<'_> {
             _ => {
                 self.takes(b, op, results, scopes, (live, at));
                 let fresh = self.rebuild.plain(b, op, results);
-                // A managed value read out of a field is a holder of its own,
-                // unless it is a cell borrowed from a caller-owned root.
+                // A managed field read can outlive its source object.
                 if matches!(op, Op::BufferField { .. } | Op::CellField { .. })
                     && managed(source.class(results[0]))
                     && !self.borrowed_cells[results[0].index()]
@@ -372,7 +333,6 @@ impl Placing<'_> {
         self.stand(results, &fresh);
     }
 
-    /// The claims an instruction holding no region takes from its operands.
     fn takes(
         &self,
         b: &mut Builder,
@@ -420,8 +380,7 @@ impl Placing<'_> {
         }
     }
 
-    /// An `if`: what this region holds and reads last here is each arm's to
-    /// give up, where that arm last reads it.
+    /// Each arm takes ownership of values whose last use is the branch.
     fn branch(
         &self,
         b: &mut Builder,
@@ -456,7 +415,6 @@ impl Placing<'_> {
         )
     }
 
-    /// A loop: its initial state taken, each round holding what it carries.
     fn looped(
         &self,
         b: &mut Builder,
@@ -502,12 +460,7 @@ impl Placing<'_> {
     }
 }
 
-/// `source` without the claims that count nothing.
-///
-/// Those are claims to a natural held in its word, which no count is kept
-/// for, and to a natural laid out before the program runs, whose count
-/// never changes. Every claim to such a value goes, taken and given up
-/// alike, so what is left balances as what was there did.
+/// Operations on immediate naturals do not need ownership changes.
 #[must_use]
 pub fn elide(source: &Program, word_bits: u16) -> Program {
     let bits = natural_bits(source);
@@ -546,13 +499,11 @@ impl super::rewrite::Pass for Elide {
     }
 }
 
-/// The most bits an operation's answer can have, from its operands'.
 fn binary_bits(op: super::Binary, l: Option<u32>, r: Option<u32>) -> Option<u32> {
     use super::Binary;
     match op {
         Binary::Add => l.zip(r).map(|(l, r)| l.max(r) + 1),
         Binary::Mul => l.zip(r).map(|(l, r)| l + r),
-        // A word's worth at most.
         Binary::MulHigh => l.zip(r).map(|(l, r)| (l + r).min(64)),
         Binary::Sub | Binary::Monus | Binary::Div | Binary::ShiftDown => l,
         Binary::Mod => l.zip(r).map(|(l, r)| l.min(r)).or(l),
@@ -565,8 +516,7 @@ fn binary_bits(op: super::Binary, l: Option<u32>, r: Option<u32>) -> Option<u32>
     }
 }
 
-/// The most bits what an arm answers in place `at` can have, or nought
-/// where it leaves some other way and answers nothing.
+/// Use zero when the width is unknown.
 fn yielded_bits(
     source: &Program,
     region: RegionId,
@@ -584,10 +534,7 @@ fn yielded_bits(
     }
 }
 
-/// The most bits each natural can have, where its instructions say: what
-/// a narrower number converted holds, a constant's own, and what sums,
-/// products, differences, quotients, remainders, bitwise ands and shifts
-/// down of such numbers can come to; a branch answers the more of its arms'.
+/// The inferred widths identify values that always fit as immediates.
 fn natural_bits(source: &Program) -> Vec<Option<u32>> {
     let mut bits: Vec<Option<u32>> = vec![None; source.values_count()];
     for function in source.functions() {

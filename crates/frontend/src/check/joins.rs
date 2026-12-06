@@ -1,16 +1,8 @@
-//! Where ways meet: the branches of an `if`, the arms of an `is`, and what
-//! a clause or lambda answers, by its body and its `return`s. Each way
-//! answers the join's type, except one whose type is `[]`, the empty tag
-//! row: it never answers, so it takes the type the others answer. Where
-//! every way is `[]`, the join is too.
+//! Unify values at branches, match arms, and function returns.
 //!
-//! The rule is one way: a value of another type never flows into `[]`. A
-//! way whose type is not yet known where it stands, a call whose receiver
-//! or callee is still being worked out, waits for it, and is settled with
-//! what else waits. One still unknown when the line holding it, or its
-//! clause or group of definitions, takes its defaults answers the join's
-//! type, as any way does: a call through a generic receiver, whose answer
-//! is `[]` only once a caller says what the receiver is, is one.
+//! Only returning paths constrain a join. If all paths have type `[]`, the join
+//! also has type `[]`. Delay inputs whose types may resolve to `[]`. At
+//! defaulting, constrain remaining unknowns to the join type.
 
 use super::unify::{Mismatch, OTHER_REST, format_type_pair, rests_tags, show};
 use super::{Checker, Marks};
@@ -20,22 +12,17 @@ use crate::ast::Span;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 
-/// A join's ways, as far as they are known.
 #[derive(Clone, Debug)]
 pub(super) struct Join {
     module: ModuleId,
     span: Span,
     kind: JoinKind,
-    /// What the join answers.
     result_ty: Ty,
-    /// Each way that met the answer, and its type, in the order they met.
+    /// Keep input order so mismatches can point to an earlier branch.
     inputs: Vec<JoinInput>,
-    /// Whether a way of a type other than `[]` met the answer, or the
-    /// answer was decided before any way did, as a signature decides it.
+    /// A signature or a returning input can determine the result.
     result: JoinResult,
-    /// How many ways wait for their type.
     waiting: usize,
-    /// Whether every way is in.
     phase: JoinPhase,
 }
 
@@ -57,30 +44,23 @@ struct JoinInput {
     ty: Ty,
 }
 
-/// What a join's ways are, which says why one that does not fit was
-/// wanted to be of the type it was.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum JoinKind {
-    /// The branches of an `if`.
     Branches,
-    /// The arms of an `is`, taking apart the value at this span.
+    /// The span identifies the matched value.
     Arms(Span),
-    /// What a clause or lambda answers, by its body and its `return`s, and
-    /// where its signature writes that type, where one does.
+    /// Include the result type's span for a signed clause.
     Returns(Option<Span>),
 }
 
-/// How a way's value meets its join's answer.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum JoinConstraint {
-    /// Unified.
     Unified,
-    /// Subsumed, as a clause's body meets its signature: a closed row may
-    /// be widened where it is answered, at this site.
+    /// Widen a closed row at its result site when the signature expects a
+    /// larger row.
     Subsumed(h::SiteId),
 }
 
-/// A way whose type was not known where it stood.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PendingJoinInput {
     join: usize,
@@ -90,14 +70,12 @@ pub(super) struct PendingJoinInput {
     constraint: JoinConstraint,
 }
 
-/// Whether `ty`, resolved, is `[]`.
 pub(super) fn is_never(ty: &Ty) -> bool {
     matches!(ty.view(), View::Variants(tags, None) if tags.is_empty())
 }
 
-/// Whether `expression` may turn out never to answer once what it waits
-/// on is settled: a call, or what answers one. A word or tag applied
-/// builds a value, and its position is what decides its reading.
+/// A pending call may diverge. A constructor or tag application constructs a
+/// value.
 pub(super) fn may_diverge(expression: &h::Expr) -> bool {
     match &expression.kind {
         h::ExprKind::Call(head, _) => !matches!(
@@ -122,8 +100,7 @@ pub(super) enum JoinResolution {
 }
 
 impl Checker<'_> {
-    /// A join answering `answer`, at `span`. An answer already decided,
-    /// as a signature's is, counts as a way of its type.
+    /// A result fixed by a signature counts as a returning input.
     pub(super) fn join(
         &mut self,
         module: ModuleId,
@@ -153,15 +130,13 @@ impl Checker<'_> {
         self.joins[join].result_ty
     }
 
-    /// Note that a way of another type than `[]` met `join`'s answer, as a
-    /// `?` does when it answers an `Err` early.
+    /// An early `Err` counts as a returning input even though `?` continues
+    /// with the success value.
     pub(super) fn record_return_input(&mut self, join: usize) {
         self.joins[join].result = JoinResult::Constrained;
     }
 
-    /// The way `expression`, of type `ty`, into `join`: skipped where it
-    /// is `[]`, waiting where it may yet be, and otherwise meeting the
-    /// answer.
+    /// Skip a diverging input and defer one that may still diverge.
     pub(super) fn add_join_input(
         &mut self,
         join: usize,
@@ -188,13 +163,11 @@ impl Checker<'_> {
         self.constrain_input(join, module, expression.span, ty, constraint)
     }
 
-    /// Every way of `join` is in: where none waits, it is decided.
     pub(super) fn close_join(&mut self, join: usize) -> Result<(), PassError> {
         self.joins[join].phase = JoinPhase::Closed;
         self.finalize_join(join)
     }
 
-    /// A way's value meeting its join's answer.
     fn constrain_input(
         &mut self,
         join: usize,
@@ -227,9 +200,8 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Why a way at `span`, of type `ty`, does not meet `join`'s answer,
-    /// pointing as Rust does at what made the answer the type it is: the
-    /// branch before it, the arms before it, or the signature.
+    /// Point to the preceding branch, arms, or signature that fixed the
+    /// expected type.
     fn input_mismatch(
         &self,
         join: usize,
@@ -280,9 +252,7 @@ impl Checker<'_> {
                     written,
                     format!("expected `{expected}` because of return type"),
                 );
-                // Each `*` is a rest of its own, so a body answers the
-                // rest it was given only where the answer's type is
-                // worked out from it.
+                // Independently quantified signature tails cannot unify.
                 let error = if matches!(reason, Mismatch::Reason(OTHER_REST)) {
                     let row = if rests_tags(self.infer.resolve(result_ty)) {
                         "row"
@@ -295,8 +265,6 @@ impl Checker<'_> {
                 } else {
                     error
                 };
-                // Nothing answers `[]`, so a body of that type ends by
-                // leaving, as an exit does.
                 if is_never(&self.infer.resolve(result_ty)) {
                     error.help(
                         "end the body with a call that never returns, such as `host.exit!(0)`",
@@ -309,8 +277,7 @@ impl Checker<'_> {
         }
     }
 
-    /// A join every way of which is in and known: where each was `[]`,
-    /// so is the answer.
+    /// A completed join with no returning inputs has type `[]`.
     fn finalize_join(&mut self, join: usize) -> Result<(), PassError> {
         let Join {
             module,
@@ -329,9 +296,8 @@ impl Checker<'_> {
         self.unify_at(module, span, &never_ty, &result_ty)
     }
 
-    /// Settle each way since `marks` whose type is now known, or with
-    /// `flush`, every one: what is still unknown answers its join's type.
-    /// Answers whether any was settled.
+    /// Settle known inputs. In the final pass, constrain unresolved inputs to
+    /// the join type.
     pub(super) fn resolve_join_inputs(
         &mut self,
         marks: Marks,

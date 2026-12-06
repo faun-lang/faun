@@ -4,10 +4,7 @@ use super::{
     mul_wide, number, promotion, read_digit, set_length, small, sub, write_digit,
 };
 
-/// The quotient of the two digits `high:low` by `divisor`, whose top bit
-/// is set and which is more than `high`, so that the quotient is a digit:
-/// Hacker's Delight's `divlu`, a half digit at a time, so that nothing it
-/// divides or multiplies is wider than a word.
+/// The divisor must be normalized, with its highest bit set.
 fn dividing_word(p: &mut Program, word: usize) -> FunctionId {
     let bits = u16::try_from(word * 4).expect("half a word's bits fit u16");
     let f = declare(p, "nat.divide_word", &[W, W, W], &[W]);
@@ -20,8 +17,7 @@ fn dividing_word(p: &mut Program, word: usize) -> FunctionId {
         let second = b.binary(Binary::Mod, low, base);
         let halves = (upper, lower);
         let q1 = half_quotient(b, (high, first), halves, bits);
-        // What is left is less than the divisor, so the word it wraps to
-        // is exactly it.
+        // The remainder is below the divisor and therefore fits a word.
         let lifted = b.shift(W, Direction::Up, high, bits);
         let lifted = add(b, lifted, first);
         let taken = b.binary(Binary::Mul, q1, divisor);
@@ -34,11 +30,7 @@ fn dividing_word(p: &mut Program, word: usize) -> FunctionId {
     f
 }
 
-/// One half digit of `divlu`'s quotient: `high` and the next half digit
-/// `next`, divided by the divisor's halves. The estimate from the upper
-/// half alone is too big by two at most, and is brought down while it is
-/// at least a half digit's base or its product with the lower half passes
-/// what is left.
+/// Correct the half-digit estimate before multiplying it by the divisor.
 fn half_quotient(
     b: &mut Builder<'_>,
     (high, next): (ValueId, ValueId),
@@ -61,7 +53,6 @@ fn half_quotient(
                 b.yield_(&[yes]);
             },
             |b| {
-                // `r` is below the base here, so this is a word.
                 let product = b.binary(Binary::Mul, q, lower);
                 let lifted = b.shift(W, Direction::Up, r, bits);
                 let lifted = add(b, lifted, next);
@@ -79,8 +70,7 @@ fn half_quotient(
     })[0]
 }
 
-/// The power of two taking `top`, a digit that is not nought, to one whose
-/// top bit is set: what both operands of a division are scaled by.
+/// The top digit must be nonzero.
 fn normalizing(p: &mut Program, half: u64) -> FunctionId {
     let f = declare(p, "nat.normal", &[W], &[W]);
     p.define(f, |b, args| {
@@ -100,14 +90,7 @@ fn normalizing(p: &mut Program, half: u64) -> FunctionId {
     f
 }
 
-/// Knuth's estimate of the quotient digit at `j`: the top two digits there
-/// of the remainder `u`, divided by the divisor `v`'s top digit, then
-/// brought down while its product with `v`'s next digit passes what the
-/// three top digits of `u` leave. It is then at most one too big. Each
-/// digit is read as the digit of the number scaled by `pow`, the power of
-/// two setting `v`'s top bit, which is what makes the estimate close; the
-/// numbers themselves are left as they are, as what is taken from one
-/// scaled is what is taken from it unscaled, scaled.
+/// Knuth's algorithm D estimates from the top two dividend digits.
 fn estimating(p: &mut Program, divide: FunctionId, half: u64, word: usize) -> FunctionId {
     let f = declare(p, "nat.estimate", &[A, A, W, W], &[W]);
     p.define(f, |b, args| {
@@ -123,7 +106,6 @@ fn estimating(p: &mut Program, divide: FunctionId, half: u64, word: usize) -> Fu
         let top = sub(b, n, one);
         let v1 = scaled(b, v, top);
         let [q, r, over] = first_estimate(b, divide, (u2, u1, v1), word);
-        // A remainder past a digit, or no next digit, settles it.
         let two = number(b, 2);
         let short = lt(b, n, two);
         let settled = add(b, over, short);
@@ -140,11 +122,7 @@ fn estimating(p: &mut Program, divide: FunctionId, half: u64, word: usize) -> Fu
     f
 }
 
-/// The estimate from the top two digits `u2:u1` of what is left and the
-/// top digit `v1` of the divisor, the remainder it leaves, and one where
-/// that remainder is past a digit. The top digit of what is left is at most
-/// the divisor's; where it is the divisor's, the quotient digit is the
-/// largest there is.
+/// The estimate depends on the divisor already being normalized.
 fn first_estimate(
     b: &mut Builder<'_>,
     divide: FunctionId,
@@ -152,7 +130,7 @@ fn first_estimate(
     word: usize,
 ) -> [ValueId; 3] {
     let below = lt(b, u2, v1);
-    // Two values cross the edge, which is all the narrowest target carries.
+    // The narrowest target allows only two values across this edge.
     let start = b.if_(
         below,
         &[W, W],
@@ -169,8 +147,7 @@ fn first_estimate(
         },
     );
     let (q, r) = (start[0], start[1]);
-    // Only the largest estimate's remainder can pass a digit: `u1 + v1`
-    // wrapping, which leaves less than `u1`.
+    // Only the largest estimate can leave a remainder wider than a digit.
     let wrapped = lt(b, r, u1);
     let one = number(b, 1);
     let largest = sub(b, one, below);
@@ -178,9 +155,7 @@ fn first_estimate(
     [q, r, over]
 }
 
-/// The estimate, and `r` it leaves, as `start` holds them, brought down while its product with the
-/// divisor's next digit `v2` passes `r` and the next digit `u0` of what is
-/// left, or until `r` passes a digit. Twice at most.
+/// The divisor's next digit is used to correct the estimate.
 fn corrected(
     b: &mut Builder<'_>,
     start: [ValueId; 2],
@@ -209,16 +184,13 @@ fn corrected(
     })[0]
 }
 
-/// The routines one quotient digit of a long division calls.
 #[derive(Clone, Copy)]
 struct Steps {
     estimate: FunctionId,
     runs: Runs,
 }
 
-/// The quotient digit at `j` of dividing `u` by `v`, whose digits are
-/// read scaled by `pow`, taking that many `v` from `u`, as Knuth's
-/// algorithm D does.
+/// The divisor must have normalized digits.
 fn quotient_digit(
     b: &mut Builder<'_>,
     steps: Steps,
@@ -234,8 +206,7 @@ fn quotient_digit(
     let x = read_digit(b, u, top, word);
     let rest = sub(b, x, carry);
     write_digit(b, u, top, rest, word);
-    // Taking too much leaves the top digit short; the estimate was one too
-    // big, and one `v` goes back.
+    // A borrow from the top digit shows that the estimate was one too high.
     let short = lt(b, x, carry);
     b.if_(
         short,
@@ -253,8 +224,6 @@ fn quotient_digit(
     )[0]
 }
 
-/// What every division shares: dividing two digits by one, the power of
-/// two that sets a digit's top bit, and short division by one digit.
 #[derive(Clone, Copy)]
 pub(super) struct Divisions {
     two_by_one: FunctionId,
@@ -274,10 +243,7 @@ impl Divisions {
     }
 }
 
-/// Division by one digit, `d`, a digit of the quotient at a time from the
-/// top: the dividend is scaled as it is read, each digit from itself and
-/// the one below, so nothing but the quotient is allocated, and nothing at
-/// all for a remainder. This is what writing a number in decimal asks.
+/// Short division allocates only a quotient when a quotient is requested.
 fn short_division(
     p: &mut Program,
     storage: Storage,
@@ -310,7 +276,6 @@ fn short_division(
             remainder,
             &[A],
             |b| {
-                // What is left, scaled back: a word, held as a natural.
                 let r = b.binary(Binary::Div, r, pow);
                 let out = b.call_one(from_word, &[r]);
                 b.yield_(&[out]);
@@ -325,8 +290,7 @@ fn short_division(
     f
 }
 
-/// Answer nought where `a` is an object with no digits, which is nought,
-/// and so is all it divides to.
+/// An object with no digits represents zero.
 fn zero_if_empty(b: &mut Builder<'_>, a: ValueId) {
     let len = length(b, a);
     let zero = number(b, 0);
@@ -337,9 +301,7 @@ fn zero_if_empty(b: &mut Builder<'_>, a: ValueId) {
     });
 }
 
-/// Room for the quotient of dividing `a`, as many digits as it has, where
-/// more than the `remainder` is wanted; otherwise an immediate nothing
-/// writes to.
+/// The quotient cannot use more digits than the dividend.
 fn quotient_room(
     b: &mut Builder<'_>,
     alloc: FunctionId,
@@ -360,10 +322,6 @@ fn quotient_room(
     )[0]
 }
 
-/// What a short division's loop reads and writes: the dividend `a`, the quotient
-/// `q` it writes unless it wants only the `remainder`, the power `pow` the
-/// digit was scaled by, what a digit is `worth` in the next one up, and the
-/// scaled `divisor`.
 #[derive(Clone, Copy)]
 struct Shortened {
     a: ValueId,
@@ -374,8 +332,7 @@ struct Shortened {
     divisor: ValueId,
 }
 
-/// A short division's digits, from the top: what is left of the scaled
-/// dividend at the end.
+/// The normalized remainder fits in one word.
 fn short_digits(b: &mut Builder<'_>, short: Shortened, divide: FunctionId, word: usize) -> ValueId {
     let Shortened {
         a,
@@ -407,8 +364,7 @@ fn short_digits(b: &mut Builder<'_>, short: Shortened, divide: FunctionId, word:
     })[0]
 }
 
-/// Digit `i` of `a` scaled by `pow`: its own bits moved up, and the top
-/// bits of the digit below moved in, which dividing that by `worth` gives.
+/// Scaling reads neighboring digits without materializing a scaled copy.
 fn scaled_digit(
     b: &mut Builder<'_>,
     (a, i): (ValueId, ValueId),
@@ -434,10 +390,8 @@ fn scaled_digit(
     add(b, moved, below)
 }
 
-/// What a digit is worth in the one below it once both are scaled by
-/// `pow`, a power of two: the base over `pow`. Where `pow` is one that is
-/// the base, which wraps to nought, and a quotient by nought is nought, so
-/// nothing moves between digits, as nothing should.
+/// The scaled contribution to the lower digit is shifted by the complementary
+/// count.
 fn worth(b: &mut Builder<'_>, half: u64, pow: ValueId) -> ValueId {
     let top = number(b, half);
     let two = number(b, 2);
@@ -445,11 +399,7 @@ fn worth(b: &mut Builder<'_>, half: u64, pow: ValueId) -> ValueId {
     b.binary(Binary::Mul, worth, two)
 }
 
-/// Long division a digit at a time, each quotient digit estimated from the
-/// top digits of both operands as scaled by the power of two setting the
-/// divisor's top bit, and taken from what is left of the dividend as it
-/// is: so the divisor is read where it lies, and what is left at the end
-/// is the remainder.
+/// Long division uses Knuth's algorithm D.
 #[expect(
     clippy::too_many_lines,
     reason = "one generated div/mod routine and its scratch lifetimes"
@@ -489,7 +439,7 @@ pub(super) fn division(
         let empty = eq(b, lc, nil);
         let order = b.call_one(compare, &[a, c]);
         let less = eq(b, order, nil);
-        // Both trivial paths borrow `a` and must create an owned result.
+        // Both trivial paths borrow the input and must produce an owned result.
         for trivial in [empty, less] {
             b.exit_if(trivial, |b| {
                 let result = b.if_(
@@ -516,9 +466,6 @@ pub(super) fn division(
             b.ret(&[out]);
         });
         let pow = b.call_one(normal, &[top]);
-        // What is left of `a`, with a digit past its own, nought, for the
-        // digit scaling moves its top bits into.
-        // `la+1` cannot overflow: a valid object also has its header.
         let cap = add(b, la, one);
         let u = b.call_one(alloc, &[cap]);
         copied(b, storage.runs, (u, a), word);
@@ -556,8 +503,7 @@ pub(super) fn division(
     f
 }
 
-/// The digits of `a` written to `out`: by the run writing a product, times
-/// one, where the target provides it, and a digit a step otherwise.
+/// The extra output digit holds carry from scaling the dividend.
 fn copied(b: &mut Builder<'_>, runs: Runs, (out, a): (ValueId, ValueId), word: usize) {
     let len = length(b, a);
     let nil = number(b, 0);

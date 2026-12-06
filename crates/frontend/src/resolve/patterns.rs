@@ -4,8 +4,8 @@ use super::{
 };
 
 impl ClauseResolver<'_> {
-    /// A pattern that must match whatever it is handed, a binding's or a
-    /// lambda's, which no `|` may choose within.
+    /// Bindings and lambda parameters must always match, so they cannot use
+    /// alternatives.
     pub(super) fn total_pattern(&mut self, pattern: s::PatternId) -> Result<h::Pattern, PassError> {
         if let Some(span) = named_whole(self.tree, pattern) {
             return Err(error(
@@ -32,7 +32,7 @@ impl ClauseResolver<'_> {
         self.pattern_written(&tree[pattern])
     }
 
-    /// [`Self::pattern`], of the pattern itself.
+    /// See [`Self::pattern`].
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each pattern, saying what it binds and matches"
@@ -46,9 +46,7 @@ impl ClauseResolver<'_> {
             s::Pattern::Wild(_) => Ok(h::Pattern::Wild),
             s::Pattern::Bind(name) => {
                 let spelling = self.symbols.intern(name.text(self.source));
-                // A binding's pattern or a test's binds a name already in
-                // scope again, where it matched; a clause's head binding
-                // one twice is looked after below.
+                // A binding or test can shadow a name from the enclosing scope.
                 if let Some(bound) = &self.shadowing
                     && !bound.contains(&spelling)
                     && self.locals.contains_key(&spelling)
@@ -62,7 +60,7 @@ impl ClauseResolver<'_> {
                     }
                     return self.assign(*name, spelling);
                 }
-                // An alternative after the first binds the names the first did.
+                // Reuse the bindings allocated for the first alternative.
                 let alternate = self
                     .alternative
                     .as_ref()
@@ -71,9 +69,8 @@ impl ClauseResolver<'_> {
                     Some(bound) => !bound.insert(spelling) && !alternate,
                     None => self.locals.contains_key(&spelling),
                 };
-                // In a clause's head or a test, a name bound again is a fresh
-                // local asked equal to the first; what reads it reads the
-                // first.
+                // A repeated name gets a fresh local for its equality test.
+                // References still see the first binding.
                 if again_here
                     && (self.pattern_context == PatternContext::Match || self.shadowing.is_none())
                     && self.alternatives == PatternAlternatives::Outside
@@ -150,8 +147,7 @@ impl ClauseResolver<'_> {
                 {
                     return Ok(h::Pattern::Constructor(constructor, fields));
                 }
-                // Anywhere else, a pattern must always match, and a sum's
-                // name matches one constructor at a time.
+                // A sum-name pattern is only expanded in a clause head.
                 if !fields.is_empty() && standing_sum(self.scope, spelling).is_some() {
                     let shown = name.text(self.source);
                     return Err(error(
@@ -163,8 +159,8 @@ impl ClauseResolver<'_> {
                     )
                     .help("take the value apart in a clause of its own"));
                 }
-                // A word no visible declaration claims is a structural tag;
-                // one some declaration claims is its position's to decide.
+                // An undeclared name is structural. A claim by a declaration
+                // makes the choice type-dependent.
                 Ok(match self.scope.constructors.get(&spelling) {
                     Some(candidates) => h::Pattern::Dual(self.dual(spelling, candidates), fields),
                     None if capitalised(name.text(self.source)) => {
@@ -267,8 +263,7 @@ impl ClauseResolver<'_> {
                     )
                     .help("a binding's pattern cannot fail: test the value with `value is pattern else return …`"));
                 }
-                // Within its own pattern, a name asks equality by being
-                // written again.
+                // Repeating a name in one pattern adds an equality test.
                 let spelling = self.symbols.intern(name.text(self.source));
                 let own = self
                     .shadowing

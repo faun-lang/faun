@@ -6,8 +6,6 @@ use super::{
 };
 
 impl Checker<'_> {
-    /// A clause of a definition of type `function`, answering `join`, or
-    /// where none is given, a join of its own.
     pub(super) fn check_clause(
         &mut self,
         module: ModuleId,
@@ -73,8 +71,6 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// A body's bindings, each value checked and its pattern bound before
-    /// the next, and what each waits on settled at its line.
     pub(super) fn bindings(
         &mut self,
         module: ModuleId,
@@ -88,8 +84,8 @@ impl Checker<'_> {
             collect_pattern_locals(&binding.pattern, &mut bound);
             self.pattern(module, &binding.pattern, &value, locals, binding.value.span)
                 .map_err(|mut error| {
-                    // Arms on a line of their own, which the parser binds to
-                    // `{}`: the arms answer otherwise, not a block.
+                    // The parser binds a standalone match to an empty record
+                    // pattern; its arms can still exit the clause.
                     let alone = matches!(&binding.pattern, h::Pattern::Record(fields, false) if fields.is_empty())
                         && matches!(binding.value.kind, h::ExprKind::Match(..));
                     if !alone {
@@ -119,9 +115,8 @@ impl Checker<'_> {
                     .as_ref()
                     .expect("pattern binding installs its local")
                     .ty;
-                // A local holds one value, built once at one type, so it
-                // is not generalized: a use at another type, a wider row
-                // most of all, would read that value as something it is not.
+                // A local value is built once at one type, so its uses cannot
+                // specialize or widen its binding.
                 locals[local.index()] = Some(Scheme {
                     variables: Vec::new(),
                     ty,
@@ -131,8 +126,6 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// A clause's bindings and answer, a way into `join`, which is on top
-    /// of [`Self::return_joins`], and the marks of what the clause left pending.
     pub(super) fn clause_body(
         &mut self,
         module: ModuleId,
@@ -142,10 +135,8 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         self.bindings(module, &clause.body.bindings, locals)?;
         let actual = self.expr(module, &clause.body.result, locals)?;
-        // What the answer's type waits on -- a method's receiver, a
-        // constructor's pattern, a field read -- is settled first, so a
-        // closed row it holds meets the signature's as that row, and is
-        // widened, rather than the signature's row being taken for it.
+        // Settle pending operations first so subsumption can see and widen a
+        // closed result row.
         self.settle(marks)?;
         let body_result = &clause.body.result;
         self.add_join_input(
@@ -157,8 +148,6 @@ impl Checker<'_> {
         )
     }
 
-    /// A test's pattern at the type of what it tests, each name it binds
-    /// at one type, as a binding's names are.
     pub(super) fn tested_pattern(
         &mut self,
         module: ModuleId,
@@ -198,7 +187,7 @@ impl Checker<'_> {
                 let str_ = Ty::named(self.prelude.str_, Vec::new());
                 self.unify_pattern_at(module, span, expected, &str_)
             }
-            // Every alternative of an `|` binds the same local, at one type.
+            // Every alternative binds the same local at the same type.
             h::Pattern::Bind(local) => {
                 if let Some(bound) = &locals[local.index()] {
                     let bound = bound.ty;
@@ -249,7 +238,8 @@ impl Checker<'_> {
                 }
                 Ok(())
             }
-            // A claimed word's reading is the scrutinee's type to decide.
+            // The scrutinee's type distinguishes a declared constructor from a
+            // structural tag.
             h::Pattern::Dual(dual, fields) => {
                 let field_types: Vec<_> = fields.iter().map(|_| self.infer.fresh()).collect();
                 self.pending_tags.push(PendingTag {
@@ -266,7 +256,6 @@ impl Checker<'_> {
                 }
                 Ok(())
             }
-            // A tag pattern says the scrutinee is a row holding this tag.
             h::Pattern::Tag(label, fields) => {
                 let field_types: Vec<_> = fields.iter().map(|_| self.infer.fresh()).collect();
                 let row = Ty::variants(
@@ -333,7 +322,7 @@ impl Checker<'_> {
                 }
                 Ok(())
             }
-            // `{x, *}` names some fields and takes a record with any others.
+            // An open pattern such as `{x, *}` accepts additional fields.
             h::Pattern::Record(fields, open) => {
                 let field_types: Vec<_> = fields
                     .iter()

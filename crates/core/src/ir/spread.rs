@@ -1,4 +1,4 @@
-//! A cell an `if` or a loop answers only to be taken apart, answered as its
+//! A cell an `if` or a loop answers only to be destructured, answered as its
 //! tag and the fields read of it.
 //!
 //! A definition answering a variant of several things, `Ok((perm, count,
@@ -37,7 +37,7 @@ use super::{Builder, Class, Exit, Op, Program, Range, RegionId, ShapeId, Termina
 /// this, a loop carrying them all in registers costs more than the cell.
 const MOST: usize = 8;
 
-/// `source` with each cell that is answered only to be taken apart
+/// `source` with each cell that is answered only to be destructured
 /// answered as its tag and fields.
 #[must_use]
 pub fn spread(source: &Program) -> Program {
@@ -223,7 +223,7 @@ fn read_of(source: &Program, cell: ValueId) -> Option<Vec<Slot>> {
     (stands && slots.len() <= MOST).then_some(slots)
 }
 
-/// What `region` hands on where it leaves by `exit`.
+/// What `region` forwards where it leaves by `exit`.
 pub(super) fn leaving(source: &Program, region: RegionId, exit: Exit) -> Option<Vec<ValueId>> {
     let leaves = source.region(region).terminator?;
     (leaves.exit == exit).then(|| source.values(leaves.values).to_vec())
@@ -457,7 +457,7 @@ impl Spread {
     ) {
         let source = rebuild.source();
         let (groups, classes) = self.classes(source, results);
-        // A loop goes round at the classes it was written with.
+        // A loop iterates at the classes it was written with.
         let params = source.values(source.region(body).params);
         let initial: Vec<ValueId> = rebuild
             .args(initial)

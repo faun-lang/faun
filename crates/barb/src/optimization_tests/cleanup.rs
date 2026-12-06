@@ -180,7 +180,7 @@ fn top_level(program: &Program, test: FnId) -> Vec<Expr> {
 }
 
 /// `sunk(a, b)` builds `b + 2` ahead of a match on `a` and reads it only
-/// where `a` is nought; with `both`, the other arm reads it as well.
+/// where `a` is zero; with `both`, the other arm reads it as well.
 fn built_ahead(both: bool) -> (Program, FnId, TypeId) {
     let (mut program, ty, _, _) = crate::tests::types();
     let zero_ctor = program.ctor_at(ty, 0);
@@ -204,8 +204,8 @@ fn built_ahead(both: bool) -> (Program, FnId, TypeId) {
     (program, test, ty)
 }
 
-/// Inert work read in one arm of a match is worked out only there, the
-/// work it depends on with it, so the other arm works out none of it.
+/// Inert work read in one arm of a match is evaluated only there, the
+/// work it depends on with it, so the other arm evaluates none of it.
 #[test]
 fn sinks_inert_work_into_one_arm() {
     let (original, test, ty) = built_ahead(false);
@@ -322,7 +322,6 @@ fn sinks_pure_calls_without_moving_effects() {
     }
 }
 
-/// Work two arms read stays where it was built, worked out once.
 #[test]
 fn keeps_work_shared_by_arms() {
     let (mut program, test, _) = built_ahead(true);

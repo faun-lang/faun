@@ -69,7 +69,7 @@ const SMALL: usize = 256;
 pub(crate) fn specialize(program: &mut Program) {
     copy_for_values(program);
     // A definition holding a value hands it on, so what it calls may be
-    // handed one value everywhere in turn: hold until nothing more is.
+    // passed one value everywhere in turn: hold until nothing more is.
     let mut bound_parameters: HashSet<(FnId, usize)> = HashSet::default();
     let mut changed = Vec::new();
     loop {

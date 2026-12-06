@@ -1,7 +1,6 @@
 //! Resolve module-local source names into canonical globals and compact locals.
 
-// Resolution is a pair of cohesive exhaustive walks. Keeping each match whole
-// makes omissions visible when surface syntax gains a variant.
+// Keeping each exhaustive match together exposes omitted syntax variants.
 #![allow(clippy::too_many_lines)]
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -14,9 +13,7 @@ use super::literal;
 use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding};
 use super::{Sources, Symbol, Symbols};
 
-/// What resolving some modules leaves for resolving the modules loaded
-/// after them: which globals are values, and every alias, as written and
-/// as expanded.
+/// Incremental resolution reuses globals and aliases from earlier modules.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Resolution {
     #[serde(serialize_with = "crate::sorted::set")]
@@ -72,19 +69,13 @@ struct ExpandedAliases<'a> {
 }
 
 impl Resolution {
-    /// Resolve the modules of `modules` from `from` on, which may name
-    /// what those before them declare, and extend what resolution holds
-    /// with what they declare.
+    /// Resolve new modules in the scope of those already resolved.
     ///
     /// # Errors
-    ///
-    /// Reports an unknown or duplicate local, global, constructor, type, or method,
-    /// at the span it is written.
+    /// Reports unknown or duplicate names at their source spans.
     ///
     /// # Panics
-    ///
-    /// Panics only if a [`LoadedProgram`](super::modules::LoadedProgram) was manually built with a module whose
-    /// source identity is absent from its source collection.
+    /// Panics if a loaded module's source is absent from the source collection.
     pub(crate) fn resolve(
         &mut self,
         ResolutionInput {
@@ -105,8 +96,7 @@ impl Resolution {
             })
         };
         let mut prelude = modules[prelude.index()].public.clone();
-        // `dbg` is seen everywhere, as what the standard package exports
-        // is, and is what the host writes it as: see [`crate::debug`].
+        // The prelude exposes the host's `dbg` in every module.
         if let Some(dbg) = dbg {
             prelude.values.insert(symbols.intern("dbg"), dbg);
         }
@@ -161,11 +151,8 @@ impl Resolution {
     }
 }
 
-/// The definitions written `name = value`, which take no parameters: a
-/// use of one is its value, and calling it is refused.
 type Values = HashSet<Symbol>;
 
-/// Add every value `modules` define, top-level or a type's, to `values`.
 fn values(
     modules: &[LoadedModule],
     scopes: &[Interface],
@@ -206,8 +193,6 @@ fn values(
     }
 }
 
-/// An alias, `Name = type` or `Name(a) = type`: its parameters, and the
-/// type it names, resolved in the module that wrote it.
 #[derive(Debug, Serialize, Deserialize)]
 struct Alias {
     parameters: Vec<Symbol>,
@@ -218,8 +203,6 @@ struct Alias {
 
 type Aliases = HashMap<Symbol, Alias>;
 
-/// A constraint alias, `Name(a) = where ...`: its parameters, and what it
-/// requires of them, applications of other aliases included.
 #[derive(Debug, Serialize, Deserialize)]
 struct ConstraintAlias {
     parameters: Vec<Symbol>,
@@ -230,15 +213,13 @@ struct ConstraintAlias {
 
 type ConstraintAliases = HashMap<Symbol, ConstraintAlias>;
 
-/// An item to resolve, or an example written in a type's method block,
-/// which is resolved after the type, as though written after it.
+/// Examples in a type's method block resolve after the type.
 #[derive(Clone, Copy)]
 enum Step<'a> {
     Item(&'a s::Item),
     Example(&'a s::Expect),
 }
 
-/// `items` in the order they are resolved: each type's examples after it.
 fn in_order<'a>(items: &'a [s::Item], tree: &'a s::Tree) -> impl Iterator<Item = Step<'a>> {
     items.iter().flat_map(move |item| {
         let methods = match item {
@@ -433,9 +414,8 @@ fn resolve_module(
     })
 }
 
-/// An alias's parameters, each once, where its type names each and no
-/// other variable. A transparent alias cannot keep types apart, so one
-/// whose parameter goes unused would make `Id(Str)` and `Id(Bool)` one type.
+/// Every parameter of a transparent alias must occur in its definition. An
+/// unused parameter would identify distinct instantiations.
 fn alias_parameters(
     module: ModuleId,
     alias: &s::AliasDecl,
@@ -478,7 +458,6 @@ fn alias_parameters(
     Ok(parameters)
 }
 
-/// Every type variable `ty` names, into `found`.
 fn variables(ty: &h::Type, found: &mut Vec<Symbol>) {
     if let h::Type::Variable(variable) = ty
         && !found.contains(variable)
@@ -490,7 +469,6 @@ fn variables(ty: &h::Type, found: &mut Vec<Symbol>) {
     }
 }
 
-/// `ty` with each variable `replacements` names replaced.
 fn substituted(ty: &h::Type, replacements: &HashMap<Symbol, h::Type>) -> h::Type {
     match ty {
         h::Type::Variable(variable) => replacements
@@ -502,11 +480,7 @@ fn substituted(ty: &h::Type, replacements: &HashMap<Symbol, h::Type>) -> h::Type
 }
 
 impl Resolution {
-    /// Replace every alias in `modules`' written types by what it names,
-    /// once each of `fresh`, the aliases and constraint aliases they
-    /// declare, is expanded and known to stand. An alias is transparent:
-    /// `Point = {x: Nat, y: Nat}` is the record type, so a bare record
-    /// already has it, and nothing downstream sees the alias.
+    /// Transparent aliases denote the same type as their definitions.
     fn expand_aliases(
         &mut self,
         modules: &mut [h::Module],
@@ -517,10 +491,8 @@ impl Resolution {
         symbols: &mut Symbols,
     ) -> Result<(), PassError> {
         let (aliases, constraint_aliases) = (&self.aliases, &self.constraint_aliases);
-        // Every constraint alias is expanded once over its own parameters, so
-        // one applying itself, or applied wrongly, is refused where it is
-        // declared whether or not anything applies it.
-        // In the order written, so that of several refused, the first is told.
+        // Validate every constraint alias, including unused ones. Source order
+        // makes the first validation error reproducible.
         let mut written: Vec<_> = fresh_constraints
             .iter()
             .map(|name| (name, &constraint_aliases[name]))
@@ -538,8 +510,8 @@ impl Resolution {
             expand_constraints(&[applied], constraint_aliases, symbols)
                 .map_err(|message| error(alias.module, alias.span, message))?;
         }
-        // Each alias is expanded over its own parameters, so one naming
-        // itself is refused where it is declared.
+        // Expand unused aliases too, so a recursive alias fails at its
+        // declaration.
         let mut written: Vec<_> = fresh.iter().map(|name| (name, &aliases[name])).collect();
         written.sort_by_key(|(_, alias)| (alias.module, alias.span));
         for (&name, alias) in written {
@@ -645,8 +617,6 @@ fn expand_signature(
             symbols,
         )?;
     }
-    // `f : Step`, where `Step` is a function type, declares the function
-    // `Step` is, as it would written out: its parameters are the function's.
     if signature.parameters.is_empty()
         && let h::Type::Function(parameters, result) = &signature.result
     {
@@ -657,7 +627,6 @@ fn expand_signature(
     Ok(())
 }
 
-/// `ty`, where it names no constraint alias as a type.
 fn typed(
     ty: h::Type,
     constraint_aliases: &ConstraintAliases,
@@ -680,12 +649,8 @@ fn typed(
     })
 }
 
-/// A `where` clause with each constraint alias it applies replaced by the
-/// members that alias requires. A variable an alias's body names besides
-/// its parameters is the alias's own: renamed apart from the clause's, and
-/// the same in every constraint of one application, so an application
-/// written twice requires the same thing twice. A member required twice
-/// alike is required once; required twice differently, it is refused.
+/// Repeated applications of an alias with the same arguments share the same
+/// fresh variables. Conflicting requirements for one member are rejected.
 fn expand_constraints(
     written: &[h::Constraint],
     aliases: &ConstraintAliases,
@@ -707,18 +672,10 @@ fn expand_constraints(
 
 struct Expansion<'a> {
     aliases: &'a ConstraintAliases,
-    /// Each application met, by alias and arguments: where it stands here
-    /// names the variables of its own.
     applications: Vec<(Symbol, String)>,
-    /// The applications expanded whole: one met again adds nothing it did
-    /// not, its variables named as they were.
     applied: HashSet<usize>,
-    /// The aliases being expanded, innermost last.
     expanding: Vec<Symbol>,
-    /// The outermost application being expanded, where it is of an alias of
-    /// one parameter at a variable: the alias, and the variable.
     through: Option<(Symbol, Symbol)>,
-    /// The members required so far, each once.
     members: Vec<h::Constraint>,
 }
 
@@ -828,8 +785,8 @@ impl Expansion<'_> {
             }
         }
         for variable in own {
-            // A quote is in no identifier, so the renamed variable is no
-            // name a clause could write.
+            // A quote prevents a generated variable name from colliding with a
+            // source name.
             substitution.entry(variable).or_insert_with(|| {
                 let renamed = format!("{}'{index}", symbols.text(variable));
                 h::Type::Variable(symbols.intern(&renamed))
@@ -880,7 +837,6 @@ impl Expansion<'_> {
     }
 }
 
-/// Every type variable `ty` names, in the order written.
 fn type_variables(ty: &h::Type, out: &mut Vec<Symbol>) {
     if let h::Type::Variable(variable) = ty {
         out.push(*variable);
@@ -890,17 +846,14 @@ fn type_variables(ty: &h::Type, out: &mut Vec<Symbol>) {
     }
 }
 
-/// The most an alias may name, in parts of types, and the most aliases one
-/// constraint alias may apply: far past what any is written to, and short
-/// of what one naming another twice over at each step would take to build.
+/// The limit keeps aliases that duplicate their arguments from growing
+/// exponentially.
 const ALIAS_PARTS: usize = 10_000;
 
-/// How many types `ty` is made of, itself among them.
 fn parts(ty: &h::Type) -> usize {
     1 + ty.children().into_iter().map(parts).sum::<usize>()
 }
 
-/// How many times `ty` names the type variable `variable`.
 fn occurrences(ty: &h::Type, variable: Symbol) -> usize {
     match ty {
         h::Type::Variable(name) => usize::from(*name == variable),
@@ -912,8 +865,6 @@ fn occurrences(ty: &h::Type, variable: Symbol) -> usize {
     }
 }
 
-/// `ty` with every alias replaced by its definition, refusing an alias
-/// given arguments or one reached again while it is being expanded.
 fn expand(
     ty: &h::Type,
     aliases: &Aliases,
@@ -948,8 +899,8 @@ fn expand(
             expanding.push(*name);
             let definition = expand(&alias.ty, aliases, symbols, expanding)?;
             expanding.pop();
-            // Said before it is built: a type made of aliases each naming the
-            // last twice is a type twice as large for each.
+            // Check the expanded size before constructing an alias that could
+            // duplicate its arguments.
             let made = alias.parameters.iter().zip(&arguments).fold(
                 parts(&definition),
                 |made, (&parameter, argument)| {
@@ -974,13 +925,8 @@ fn expand(
 mod types;
 use types::{resolve_constraint, resolve_data, resolve_signature, written_type};
 
-/// A clause, or, where its head names a sum by its own name, `Bot(bot)`,
-/// one copy of it for each of that sum's constructors, in the order they are
-/// declared. That name stands for the constructor each copy matches, in its
-/// head and wherever its body or guard applies it, so `Bot(next)` puts back
-/// the constructor that was taken apart. Each copy is resolved, and so
-/// typed, apart: its payload has the one type its constructor carries, and
-/// no type for the union of them is ever needed.
+/// Copy a clause using a sum's name for each constructor. Separate checking
+/// gives each payload its constructor's type without forming a union.
 fn resolve_clauses(
     module: ModuleId,
     clause: &s::Clause,
@@ -1033,10 +979,6 @@ fn resolve_clauses(
         .help("match the constructors instead"));
     }
     let variants = &scope.types[&spelling].variants;
-    // Each copy binds as many fields as the clause names, so every
-    // constructor has to carry that many: one carrying fewer has nothing to
-    // bind somewhere, and one carrying more has a field the clause never
-    // named.
     if let Some(&(constructor, carried)) = variants.iter().find(|(_, carried)| *carried != bound) {
         let constructor = symbols.spelling(constructor).to_owned();
         return Err(error(
@@ -1077,10 +1019,7 @@ fn resolve_clauses(
         .collect()
 }
 
-/// The sum `spelling` names, where that word may stand for its
-/// constructors: a type with visible constructors, which no constructor in
-/// scope is also spelled as. A word naming a constructor means that
-/// constructor, as a wrapper's own name does.
+/// A visible constructor takes precedence over a sum with the same spelling.
 fn standing_sum(scope: &Interface, spelling: Symbol) -> Option<&TypeBinding> {
     if scope.constructors.contains_key(&spelling) {
         return None;
@@ -1097,8 +1036,6 @@ struct SumPattern {
     span: s::Span,
 }
 
-/// Every place in `pattern` a sum's name stands for its constructors, at
-/// any depth, with how many fields it binds there.
 fn standing_in(
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     pattern: s::PatternId,
@@ -1127,7 +1064,6 @@ fn standing_in(
     });
 }
 
-/// The names `pattern` binds, as written.
 fn names_bound(
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     pattern: s::PatternId,
@@ -1143,7 +1079,6 @@ fn names_bound(
     names
 }
 
-/// Where `pattern` names a whole value it also takes apart, if anywhere.
 fn named_whole(tree: &s::Tree, pattern: s::PatternId) -> Option<s::Span> {
     if let s::Pattern::As { span, .. } = tree[pattern] {
         return Some(span);
@@ -1163,8 +1098,6 @@ struct ClauseScope<'a> {
     standing: Option<ConstructorSubstitution>,
 }
 
-/// One clause, where `standing` is the sum's name its head takes apart and
-/// the constructor that name stands for in this copy of it.
 fn resolve_clause(
     module: ModuleId,
     clause: &s::Clause,
@@ -1205,7 +1138,7 @@ fn resolve_clause(
         .map(|&pattern| resolver.pattern(pattern))
         .collect::<Result<_, _>>()?;
     let compared = resolver.compared.take().unwrap_or_default();
-    // What the guard's tests bind is seen by the body.
+    // Bindings from a clause guard are visible in its body.
     let written = clause
         .guard
         .map(|guard| resolver.condition(guard))
@@ -1229,7 +1162,6 @@ fn resolve_clause(
         .collect();
     Ok(h::Clause {
         site: resolver.sites.fresh(),
-        // Up to its answer, as a block's answer is where it ends.
         span: clause.name.0.through(body.result.span),
         name,
         patterns,
@@ -1244,9 +1176,8 @@ fn resolve_clause(
     })
 }
 
-/// A clause's guard with the equalities its head asks first: a name bound
-/// twice there matches only values equal by their type's `equals`, as
-/// `doubled([a, a])` reads, and `==name` only a value equal to the name.
+/// Repeated names and explicit equality tests in a head use the matched type's
+/// `equals`.
 fn prepend_equalities(
     compared: Vec<Compared>,
     written: Option<h::Expr>,
@@ -1262,7 +1193,6 @@ fn prepend_equalities(
     }
 }
 
-/// Each local asked equal to its value, joined by `&`, if any is.
 fn equalities(
     compared: impl IntoIterator<Item = Compared>,
     sites: &mut h::Sites,
@@ -1285,8 +1215,6 @@ fn equalities(
     joined
 }
 
-/// A value a pattern asks equal to what it matched: the name's value, the
-/// local the matched value is bound as, and where.
 struct Compared {
     value: h::Expr,
     local: h::LocalId,
@@ -1332,58 +1260,35 @@ struct Alternatives {
 struct ClauseResolver<'a> {
     module: ModuleId,
     source: &'a str,
-    /// The expressions and patterns of the module the clause is in.
     tree: &'a s::Tree,
     scope: &'a Interface,
     values: &'a Values,
     methods: Option<&'a TypeBinding>,
-    /// In one copy of a clause whose head takes a sum apart by its own name,
-    /// that name, and the constructor it stands for in this copy.
     standing: Option<ConstructorSubstitution>,
     symbols: &'a mut Symbols,
-    /// Identities for every HIR occurrence in the program.
     sites: &'a mut h::Sites,
     locals: HashMap<Symbol, h::LocalId>,
     next_local: u32,
-    /// Inside an alternative of an `|` after its first, the locals the first
-    /// bound, which a name bound again here is, rather than a new one.
+    /// Later pattern alternatives reuse the first alternative's local IDs.
     alternative: Option<HashMap<Symbol, h::LocalId>>,
-    /// While a binding's pattern is resolved, the names it has bound so
-    /// far: a binding may shadow a name already in scope, though not one it
-    /// binds itself.
+    /// A pattern may shadow a local from its outer scope but cannot bind it
+    /// twice in the same binding.
     shadowing: Option<HashSet<Symbol>>,
-    /// Whether a pattern binding where it matched is being resolved, a
-    /// test's, an arm's or a `for`'s element: its names in scope are bound
-    /// again as by `=`, though a lambda's shadow the body's around it, and
-    /// in a test one written twice asks its parts equal.
+    /// Repeated names in a match test compare equal, while lambda parameters
+    /// may shadow outer locals.
     pattern_context: PatternContext,
-    /// Names out of sight here, bound by a test not known to have held:
-    /// what a use of one is told.
     hidden: HashSet<Symbol>,
-    /// Each name a test hid, in the order it was hidden.
     tested: Vec<Symbol>,
-    /// The names a test in an earlier part of a call being read hid, its
-    /// receiver or an argument before: what a use of one is told besides.
+    /// A test in one argument cannot introduce a local into another argument.
     hidden_in_arguments: Vec<Symbol>,
-    /// While a clause's head or a test's pattern is resolved, each
-    /// `==name` in it, and in a head each name bound again, outside any
-    /// `|`. Elsewhere, a pattern compares nothing.
     compared: Option<Vec<Compared>>,
-    /// Whether an alternative of an `|` pattern is being resolved.
     alternatives: PatternAlternatives,
-    /// How deep in what may not be worked out, a condition or the right of
-    /// `&` or `|`, resolution is: where an assignment is refused.
+    /// Assignments are rejected inside conditions and the short-circuit
+    /// operands of `&` and `|`.
     conditional: u32,
-    /// Whether a binding's pattern, `pattern = value`, is being resolved.
     binding_context: BindingContext,
-    /// How many branches, arms, blocks and lambdas around here resolution
-    /// is inside.
     nested: u32,
-    /// Each local a binding bound a name in scope again as, where, the
-    /// name, and whether in a branch: each must be read, or it binds for
-    /// nothing.
     rebound: Vec<Rebinding>,
-    /// Every local some name was read as.
     read: HashSet<h::LocalId>,
 }
 
@@ -1391,7 +1296,6 @@ mod bindings;
 mod expressions;
 mod patterns;
 
-/// Whether a word is spelled as a type, constructor or tag is: capitalised.
 fn capitalised(word: &str) -> bool {
     word.starts_with(|character: char| character.is_ascii_uppercase())
 }
@@ -1430,7 +1334,6 @@ fn method_name(
     })
 }
 
-/// The first of `names` written again after it, read from `source`.
 fn twice(names: impl Iterator<Item = s::Name>, source: &str) -> Option<s::Name> {
     let mut seen = HashSet::default();
     names
@@ -1438,7 +1341,6 @@ fn twice(names: impl Iterator<Item = s::Name>, source: &str) -> Option<s::Name> 
         .find(|name| !seen.insert(name.text(source)))
 }
 
-/// That a record names `field`, written again at `span`, twice.
 fn repeated(module: ModuleId, span: s::Span, field: &str) -> PassError {
     error(module, span, format!("this record names `{field}` twice")).label("named again here")
 }

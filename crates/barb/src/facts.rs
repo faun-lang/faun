@@ -27,7 +27,7 @@ pub enum Operation {
     Or,
     /// A bit wherever exactly one has one.
     Xor,
-    /// The first to the power of the second, where nought to the nought is
+    /// The first to the power of the second, where zero to the zero is
     /// one.
     Pow,
     /// Constructor identity matters: a Bool's declaration order is arbitrary.
@@ -41,7 +41,7 @@ pub enum Operation {
     },
 }
 
-/// The widest power [`Operation::calculate`] works out.
+/// The widest power [`Operation::calculate`] evaluates.
 const MOST_POWER_BITS: u64 = 1 << 20;
 
 impl Operation {
@@ -73,8 +73,8 @@ impl Operation {
             Self::And => a & b,
             Self::Or => a | b,
             Self::Xor => a ^ b,
-            // Too large a power is refused rather than worked out; the
-            // evaluator's budget refuses it before asking.
+            // Too large a power is rejected rather than evaluated; the
+            // evaluator's budget rejects it before asking.
             Self::Pow => {
                 let exponent = u32::try_from(b).ok()?;
                 if a.bits().saturating_mul(u64::from(exponent)) > MOST_POWER_BITS {
@@ -100,7 +100,7 @@ impl Operation {
 /// definition computes, never from its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SequenceOperation {
-    /// How many elements the one parameter holds: nought for the empty
+    /// How many elements the one parameter holds: zero for the empty
     /// sequence and one more than the rest's for a step, whatever the
     /// element.
     Length,
@@ -130,7 +130,7 @@ pub(super) struct Recognised {
     /// routine for.
     pub floats: Vec<Option<Float>>,
     pub rotations: Vec<Option<super::Rotation>>,
-    /// The count of a word's bits a definition works out.
+    /// The count of a word's bits a definition evaluates.
     pub counts: Vec<Option<super::BitCount>>,
 }
 
@@ -236,8 +236,8 @@ impl Facts {
         (rotation.bits == 64 || high < (1u64 << rotation.bits)).then_some(rotation)
     }
 
-    /// The count of a word's bits `id` is recognized as working out, where
-    /// its input range fits the count's width: an answer a target with the
+    /// The count of a word's bits `id` is recognized as evaluating, where
+    /// its input range fits the count's width: a result a target with the
     /// instruction gives in its place. Every count is recognized by its
     /// shape; whether a target writes the instruction or walks the body is
     /// the machine tier's to say.
@@ -248,7 +248,7 @@ impl Facts {
         (count.bits == 64 || high < (1u64 << count.bits)).then_some(count)
     }
 
-    /// The IEEE 754 operation `id`'s code is recognized as: an answer a
+    /// The IEEE 754 operation `id`'s code is recognized as: a result a
     /// target with the instruction gives in its place, and one without it
     /// by walking the body.
     #[must_use]
@@ -325,7 +325,7 @@ impl Facts {
 }
 
 /// Ranges and affine forms over `program`, given which of its functions are
-/// recognised equations. [`Program::analyze`] keeps the answer.
+/// recognised equations. [`Program::analyze`] keeps the result.
 #[must_use]
 pub(super) fn analyze(
     program: &Program,

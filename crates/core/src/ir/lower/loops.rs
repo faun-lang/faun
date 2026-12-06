@@ -181,9 +181,9 @@ pub(super) fn calls_of(
 
 /// The definitions calling `callee` with an argument no bound was found
 /// for, by name and in the order they are declared: where a routine is
-/// refused a number it may not hold, the calls to look at. Each local is
+/// rejected a number it may not hold, the calls to look at. Each local is
 /// bounded as the facts bound it: a parameter by what its definition is
-/// handed, a binding by what it answers, and an arm's field by the field.
+/// passed, a binding by what it answers, and an arm's field by the field.
 pub(super) fn unbounded_callers(
     program: &barb::Program,
     facts: &barb::Facts,

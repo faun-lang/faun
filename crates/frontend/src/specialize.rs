@@ -1,17 +1,8 @@
-//! Specialize checked polymorphic HIR into concrete, still-functional terms.
+//! Specialize polymorphic HIR into concrete terms.
 //!
-//! Barb has no type variables. This pass follows direct calls from one concrete
-//! entry signature and clones each reachable global at every concrete function
-//! type used by the program. Function values remain explicit until
-//! [`crate::callbacks`] makes each into the definition it is handed to.
-//! Every function key carries a signature, not an arbitrary type; an external
-//! names its provider instead of carrying an empty body.
-//!
-//! What cannot be made finitely is refused: a call asking for the
-//! definition it is reached through again, at types the earlier ones are
-//! found within, as `nest(x, n) -> nest([x], n - 1)` does. Nothing in a
-//! body but its bounds depends on a type, so the call grows them again
-//! each round.
+//! Barb requires concrete types, while callbacks remain explicit until
+//! [`crate::callbacks`] lowers them. Reject recursively growing call types
+//! because another call would grow them again.
 
 #![allow(clippy::too_many_lines)]
 
@@ -39,24 +30,23 @@ mod types;
 pub(crate) use types::{Type, TypeKind};
 
 impl Type {
-    /// The empty row, which nothing inhabits.
+    /// The empty row has no inhabitants.
     pub(crate) fn empty() -> Self {
         Self::new(TypeKind::Variants(Vec::new()))
     }
 
-    /// The row holding `tags`, in the order every row keeps them.
+    /// Ordering by name makes equivalent rows share a representation.
     pub(crate) fn row(mut tags: Vec<(Symbol, Vec<Self>)>, symbols: &Symbols) -> Self {
         symbols.sort_named(&mut tags);
         Self::new(TypeKind::Variants(tags))
     }
 
-    /// The record holding `fields`, in the order every record keeps them.
+    /// Ordering by name makes equivalent record types share a representation.
     pub(crate) fn record(mut fields: Vec<(Symbol, Self)>, symbols: &Symbols) -> Self {
         symbols.sort_named(&mut fields);
         Self::new(TypeKind::Record(fields))
     }
 
-    /// Take the signature at a checked function boundary.
     fn into_signature(self) -> Result<Signature, PassError> {
         match self.kind() {
             TypeKind::Function(signature) => Ok(signature.clone()),
@@ -64,7 +54,6 @@ impl Type {
         }
     }
 
-    /// Instantiate each constructor's fields, or return a tag row's tags.
     pub(crate) fn constructors(
         self,
         data: &HashMap<Symbol, crate::declarations::Data>,
@@ -108,8 +97,6 @@ impl Type {
         Ok(constructors)
     }
 
-    /// The types of a record's fields, in their order, or a tuple's members:
-    /// the columns a product is taken apart into.
     pub(crate) fn members(self) -> Option<Vec<Self>> {
         match self.kind() {
             TypeKind::Record(fields) => Some(fields.iter().map(|(_, ty)| *ty).collect()),
@@ -119,7 +106,6 @@ impl Type {
     }
 }
 
-/// A concrete function's parameters and result, including callback signatures.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Signature {
     pub(crate) parameters: Vec<Type>,
@@ -130,47 +116,35 @@ pub(crate) struct Signature {
 pub(crate) struct FunctionKey {
     pub(crate) name: Symbol,
     pub(crate) signature: Signature,
-    /// Which definition made from `name` at this signature this is.
     pub(crate) instance: Instance,
 }
 
-/// A definition as written, or one made from it for the callbacks it is
-/// handed; see [`crate::callbacks`].
+/// Includes definitions created by [`crate::callbacks`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Instance {
     Written,
-    /// The definition for one set of callbacks, numbered.
     Called(u32),
-    /// A lambda written in the definition, for one set of the callbacks it
-    /// reads, numbered.
     Lambda(u32),
-    /// The rest of a body after a branch that may leave, made a function
-    /// each branch going on calls; see [`crate::pattern_compile`].
+    /// Continuing branches share a join function so they do not duplicate the
+    /// rest of the body.
     Join(u32),
 }
 
-/// Which values an expression may hold beside data: [`Callable`] where a
-/// function may be a value, as specialization leaves it, and
-/// [`FirstOrder`] where none may, once [`crate::callbacks`] has made every
-/// callback into the definition it is handed to. A function value's forms
-/// hold the phase, so after callback lowering none can be built.
+/// A phase parameter on function-value forms excludes them from first-order
+/// terms.
 pub(crate) trait Phase: Clone + std::fmt::Debug {}
 
-/// Function values may be held: the program as specialization leaves it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Callable;
 
 impl Phase for Callable {}
 
-/// No function value can be held: the program resource checking and
-/// pattern compiling read, which is data flowing between definitions.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FirstOrder {}
 
 impl Phase for FirstOrder {}
 
 impl FirstOrder {
-    /// What a function value's form, which cannot be built here, answers.
     pub(crate) const fn absurd(self) -> ! {
         match self {}
     }
@@ -178,7 +152,6 @@ impl FirstOrder {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Program<F: Phase = Callable> {
-    /// Where the program starts, when it is an application.
     pub(crate) entry: Option<FunctionKey>,
     pub(crate) functions: Vec<Function<F>>,
     pub(crate) data: HashMap<Symbol, crate::declarations::Data>,
@@ -190,7 +163,7 @@ pub(crate) struct Function<F: Phase = Callable> {
     pub(crate) definition: Definition<F>,
 }
 
-/// Keep a provider declaration separate from a body, even one with no clauses.
+/// An external provider has no body, even if a body could have no clauses.
 #[derive(Clone, Debug)]
 pub(crate) enum Definition<F: Phase = Callable> {
     External(Symbol),
@@ -200,14 +173,12 @@ pub(crate) enum Definition<F: Phase = Callable> {
 #[derive(Clone, Debug)]
 pub(crate) struct Clause<F: Phase = Callable> {
     pub(crate) patterns: Vec<Pattern>,
-    /// Its parameters named with `!`, which it calls as effects.
     pub(crate) effects: Vec<crate::hir::EffectParameter>,
     pub(crate) guard: Option<Expr<F>>,
     pub(crate) body: Body<F>,
 }
 
 impl<F: Phase> Clause<F> {
-    /// Its guard, then its body's expressions.
     pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr<F>> {
         self.guard.iter().chain(self.body.exprs())
     }
@@ -222,25 +193,20 @@ pub(crate) enum Pattern {
         magnitude: BigUint,
         sign: Sign,
     },
-    /// A range, which only a clause's guard can test for; see
-    /// [`Specializer::tested`].
+    /// Ranges survive only as tests in clause guards.
     Range,
     List(Vec<Self>, Option<Box<Self>>),
     Record(Vec<(Symbol, Self)>),
     Product(Vec<Self>),
-    /// A string, which only a clause's guard can test for; see
-    /// [`Specializer::tested`].
+    /// String patterns survive only as tests in clause guards.
     String,
-    /// A list's end, which only a clause takes apart, as a [`Split`]; see
-    /// [`Specializer::tested`].
+    /// Clause lowering replaces list ends with [`Split`].
     Ending,
     Split(Box<Split>),
-    /// `name is pattern`: the whole value bound, and taken apart.
     As(h::LocalId, Box<Self>),
 }
 
 impl Pattern {
-    /// Visit each local the pattern binds.
     pub(crate) fn for_each_bound(&self, visit: &mut impl FnMut(h::LocalId)) {
         match self {
             Self::Bind(local) => visit(*local),
@@ -275,9 +241,7 @@ impl Pattern {
     }
 }
 
-/// A list's end, `[*front, a, b]`, as a clause takes it apart: the list
-/// split before its last `last.len()` elements, through its type's `len`,
-/// `take` and `drop` at this element type, each side matched as written.
+/// A split uses the concrete list type's `len`, `take` and `drop`.
 #[derive(Clone, Debug)]
 pub(crate) struct Split {
     pub(crate) front: Pattern,
@@ -294,7 +258,6 @@ pub(crate) struct Body<F: Phase = Callable> {
 }
 
 impl<F: Phase> Body<F> {
-    /// Each line's value, then the answer.
     pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr<F>> {
         let values = self.bindings.iter().map(|binding| &binding.value);
         values.chain([&self.result])
@@ -309,7 +272,6 @@ pub(crate) struct Binding<F: Phase = Callable> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Expr<F: Phase = Callable> {
-    /// Where it was written, which a diagnostic about it points at.
     pub(crate) module: ModuleId,
     pub(crate) span: crate::ast::Span,
     pub(crate) ty: Type,
@@ -317,9 +279,7 @@ pub(crate) struct Expr<F: Phase = Callable> {
 }
 
 impl<F: Phase> Expr<F> {
-    /// Visit each expression directly inside this one, in the order it is
-    /// worked out. A walk matches the forms it has something to say of and
-    /// leaves the rest to this.
+    /// Visits children in evaluation order.
     pub(crate) fn for_each_child<'a>(&'a self, mut visit: impl FnMut(&'a Self)) {
         let visited: Result<(), std::convert::Infallible> = self.try_for_each_child(|child| {
             visit(child);
@@ -328,7 +288,7 @@ impl<F: Phase> Expr<F> {
         let Ok(()) = visited;
     }
 
-    /// The same, stopping at the first child `visit` refuses.
+    /// Stops at the first visitor error.
     #[expect(
         clippy::too_many_lines,
         reason = "one arm per expression form, so a new form must say what is inside it"
@@ -386,15 +346,13 @@ impl<F: Phase> Expr<F> {
         }
     }
 
-    /// Visit this expression, then every one inside it, lambdas' bodies
-    /// included.
+    /// Includes the bodies of lambdas.
     pub(crate) fn for_each_within<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
         visit(self);
         self.for_each_child(|child| child.for_each_within(visit));
     }
 
-    /// Visit each local this expression binds itself, not those its
-    /// children bind.
+    /// Bindings belonging to child expressions are excluded.
     pub(crate) fn for_each_bound(&self, mut visit: impl FnMut(h::LocalId)) {
         let visit = &mut visit;
         match &self.kind {
@@ -429,55 +387,34 @@ pub(crate) enum ExprKind<F: Phase = Callable> {
     ConstructorFunction(Symbol, F),
     Construct(Symbol, Vec<Expr<F>>),
     Natural(BigUint),
-    /// A `List(U8)` known whole.
     Bytes(Vec<u8>),
     Record(Vec<(Symbol, Expr<F>)>),
-    /// A record with the fields named replaced.
     Update(Box<Expr<F>>, Vec<(Symbol, Expr<F>)>),
     Tuple(Vec<Expr<F>>),
     Project(Box<Expr<F>>, Symbol),
     DirectCall(FunctionKey, Vec<Expr<F>>),
     Invoke(Box<Expr<F>>, Vec<Expr<F>>, F),
-    /// `left & right` or `left | right` on `Bool`: the right worked out
-    /// only where the left has not decided. A call of `Bool.and` or
-    /// `Bool.or` however else it is spelled is a [`ExprKind::DirectCall`],
-    /// both sides worked out first, as for any call.
+    /// The right operand is evaluated only if needed. Direct calls of
+    /// `Bool.and` and `Bool.or` evaluate both arguments.
     Connective(Connective, Box<Expr<F>>, Box<Expr<F>>),
-    /// The source occurrence is stable across specialization and identifies
-    /// this lambda independently of any other lambda at its diagnostic span.
+    /// The source occurrence remains distinct from other lambdas at the same
+    /// diagnostic span.
     Lambda(h::SiteId, Vec<Pattern>, Box<Expr<F>>, F),
-    /// The value as this expression's wider type: the same value, its tag
-    /// rows holding the tags a caller added.
+    /// The value is preserved when its tag row gains additional tags.
     Widen(Box<Expr<F>>),
-    /// `value?`: an `Ok`'s value, or its `Err` answered at once by the
-    /// function or lambda this is in.
     Try(Box<Expr<F>>),
-    /// `return value`; see [`crate::hir::ExprKind::Return`]. Pattern
-    /// compiling makes the branch it ends one answering the function.
+    /// Pattern compilation preserves an early return as the enclosing
+    /// function's result.
     Return(Box<Expr<F>>),
-    /// `if condition then yes else no`; see [`crate::hir::ExprKind::If`].
-    /// Pattern compiling binds it on a line of its own, each branch a body.
     If(Box<Expr<F>>, Box<Expr<F>>, Box<Expr<F>>),
-    /// `value is pattern`; see [`crate::hir::ExprKind::Is`]: a row for
-    /// each choice of the pattern's alternatives, with the tests its
-    /// literals ask. Pattern compiling makes each a match, the names it
-    /// binds in scope where it holds.
     Is(Box<Expr<F>>, Vec<GuardedPattern<F>>),
-    /// `value is ( arms )`; see [`crate::hir::ExprKind::Match`]. Pattern
-    /// compiling binds it on a line of its own, one decision for every arm.
     Match(Box<Expr<F>>, Vec<Arm<F>>),
-    /// Bindings, then the answer; see [`crate::hir::ExprKind::Block`].
-    /// Pattern compiling takes its bindings out ahead of the expression it
-    /// stands in.
     Block(Box<Body<F>>),
 }
 
-/// Which of `Bool`'s connectives an [`ExprKind::Connective`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Connective {
-    /// `&`: `False` where the left is, else the right.
     And,
-    /// `|`: `True` where the left is, else the right.
     Or,
 }
 
@@ -487,16 +424,13 @@ pub(crate) struct GuardedPattern<F: Phase = Callable> {
     pub(crate) guard: Option<Expr<F>>,
 }
 
-/// One arm: a row for each choice of its pattern's alternatives, each
-/// asking the tests its literals do and then the arm's guard, and the
-/// body each answers.
+/// Each alternative's literal tests run before the arm's guard.
 #[derive(Clone, Debug)]
 pub(crate) struct Arm<F: Phase = Callable> {
     pub(crate) rows: Vec<GuardedPattern<F>>,
     pub(crate) body: Expr<F>,
 }
 
-/// Specialize what one parameterless `entry` reaches, and nothing else.
 #[cfg(test)]
 pub(crate) fn monomorphize_from_entry(
     program: &t::Program,
@@ -508,9 +442,7 @@ pub(crate) fn monomorphize_from_entry(
     specializer.run(Some(entry), Vec::new())
 }
 
-/// Specialize what `key` reaches, and nothing else: one definition, to be
-/// asked what it answers where a numeral is compiled, within the
-/// compilation `narrowings` holds the answers of.
+/// Compile-time numeral evaluation shares the compilation's narrowing state.
 pub(crate) fn monomorphize_definition<'a>(
     program: &'a t::Program,
     cx: &'a Context,
@@ -520,16 +452,8 @@ pub(crate) fn monomorphize_definition<'a>(
     Specializer::within(program, cx, narrowings).run(Some(key), Vec::new())
 }
 
-/// Specialize a package: what its `main!` reaches, when it has one, then
-/// every definition of the package that can stand on its own, so that all
-/// the code it writes is checked whether or not anything calls it.
-///
-/// A definition stands on its own when its parameters hold no function,
-/// which only a caller could supply. A generic one is also specialized at
-/// the empty type `[]` for each of its variables: without constraints, what
-/// it does cannot depend on the type, so that one instance is checked for
-/// all of them. Constraints would end that, as a bound's implementation can
-/// decide whether a definition stops.
+/// Specialize independently callable package definitions even if the entry
+/// never calls them.
 pub(crate) fn monomorphize_package(
     program: &t::Program,
     cx: &Context,
@@ -537,8 +461,7 @@ pub(crate) fn monomorphize_package(
 ) -> Result<Program, Diagnostic> {
     let specialized = || {
         let mut specializer = Specializer::new(program, cx);
-        // What the package writes is judged whether or not anything
-        // reaches it, a numeral as much as a definition.
+        // Check numerals in definitions that specialization may never reach.
         for written in &program.narrowed {
             if cx.package.contains(&written.module) {
                 let ty = Type::named(written.ty, Vec::new());
@@ -553,8 +476,6 @@ pub(crate) fn monomorphize_package(
     specialized().map_err(|error| cx.to_diagnostic(error))
 }
 
-/// The package's definitions that stand on their own, in the order written,
-/// each generic one at the empty type.
 fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>, PassError> {
     let mut roots = Vec::new();
     for function in &program.functions {
@@ -564,14 +485,13 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
             continue;
         }
         let scheme = &function.scheme;
-        // A bounded definition is judged where something meets its bounds.
+        // A generic bound is checked when a caller supplies its implementation.
         if !scheme.bounds.is_empty() && !scheme.variables.is_empty() {
             continue;
         }
-        // A generic definition can do nothing with a value of a type variable
-        // but hand it on, having no constraint that would say more, so how it
-        // behaves is the same at every type: judge it once, at the empty type.
-        // A row's rest is left out: it closes to its own empty row.
+        // An unconstrained generic forwards its values, so one specialization
+        // at the empty type suffices. An unconstrained row tail closes to its
+        // empty row.
         let mut ordinary = Vec::new();
         ordinary_variables(&scheme.ty, &mut ordinary);
         let placeholder = scheme
@@ -593,7 +513,6 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
     Ok(roots)
 }
 
-/// Whether a value of `ty` may hold a function, as far as its type says.
 fn has_function(ty: Type) -> bool {
     match ty.kind() {
         TypeKind::Function(_) => true,
@@ -608,12 +527,9 @@ fn has_function(ty: Type) -> bool {
     }
 }
 
-/// What asked for a requested definition: the definition whose body
-/// called it, and the call, where it was one.
 struct Origin {
     key: FunctionKey,
     caller: Option<usize>,
-    /// How many askers it has above it.
     depth: usize,
 }
 
@@ -645,7 +561,6 @@ struct Conversion<'a> {
 }
 
 struct Specializer<'a> {
-    /// The spellings a refusal names.
     symbols: &'a Symbols,
     prelude: &'a PreludeIds,
     members: &'a HashMap<(Symbol, Symbol), Symbol>,
@@ -653,21 +568,15 @@ struct Specializer<'a> {
     data: HashMap<Symbol, crate::declarations::Data>,
     constructors: HashMap<Symbol, (Symbol, &'a [h::Type])>,
     requested: HashMap<FunctionKey, usize>,
-    /// The `equals` and `cmp` of closed records and tuples, which nothing
-    /// declares, each with the first place that asked for it.
     structural: HashMap<FunctionKey, ModuleSite>,
     queue: VecDeque<FunctionKey>,
     functions: Vec<Option<Function>>,
-    /// What asked for each requested definition, by its index.
     origins: Vec<Origin>,
-    /// The definitions each call made first, by what it calls and where.
     instances_by_call_site: HashMap<CallSite, Vec<usize>>,
-    /// The definition being specialized, which asks for what its body calls.
     current: Option<usize>,
-    /// The next local a test's literal is held in, numbered apart from
-    /// every clause's own.
+    /// Generated literal tests use locals numbered separately from clause
+    /// locals.
     test_locals: u32,
-    /// What each `from_nat` a numeral asked has answered.
     narrowings: Rc<Narrowings<'a>>,
 }
 
@@ -676,8 +585,6 @@ mod members;
 mod numerals;
 mod worklist;
 
-/// A checked pattern as specialization reads it, each claimed word as the
-/// reading checking gave it.
 fn convert_pattern(pattern: &t::Pattern) -> Pattern {
     let convert = convert_pattern;
     match pattern {
@@ -702,7 +609,7 @@ fn convert_pattern(pattern: &t::Pattern) -> Pattern {
             elements.iter().map(convert).collect(),
             rest.as_deref().map(convert).map(Box::new),
         ),
-        // A field an open pattern leaves out is taken whatever it is.
+        // An omitted field matches any value.
         t::Pattern::Record(fields, _) => Pattern::Record(
             fields
                 .iter()
@@ -713,7 +620,6 @@ fn convert_pattern(pattern: &t::Pattern) -> Pattern {
     }
 }
 
-/// The type variables of `ty` that stand for types, not for a row's rest.
 fn ordinary_variables(ty: &Ty, output: &mut Vec<TypeVariable>) {
     if !ty.has_variables() {
         return;
@@ -749,21 +655,14 @@ fn concrete_scheme(scheme: &InferredScheme, symbols: &Symbols) -> Result<Type, P
     substitute_type(&scheme.ty, &HashMap::default(), symbols)
 }
 
-/// Meet a bound's shape with its implementation's signature, each side's
-/// variables its own: where one side is known in full, the other is matched
-/// against it; where both are built alike, their parts meet, as they do
-/// where the whole does not match, so a bound whose answer's row a `?`
-/// widened still learns its argument from the implementation. Answers
-/// whether either side learnt anything. A part neither knows yet, or rows
-/// neither side knows in full, wait for a later round.
+/// Unify corresponding parts even when the full types differ, so bounds with
+/// widened result rows can still match implementations.
 fn meet(
     bound: &Ty,
     implementation: &Ty,
     BoundSubstitutions { known, fixed }: BoundSubstitutions<'_>,
     symbols: &Symbols,
 ) -> bool {
-    /// Match `template` against `concrete` where it fits, learning nothing
-    /// where it does not; answers whether it learnt anything.
     fn learn(
         template: &Ty,
         concrete: Type,
@@ -826,9 +725,7 @@ fn meet(
 }
 
 thread_local! {
-    /// The concrete type each type holding no variable stands for in the
-    /// compilation being specialized, which no substitution changes: worked
-    /// out once, however many expressions are of it.
+    /// Cache types with no variables because no substitution can change them.
     static CONCRETE: std::cell::RefCell<HashMap<Ty, Type>> = std::cell::RefCell::default();
 }
 
@@ -869,8 +766,8 @@ fn substituted(
             parameters: all(parameters)?,
             result: substitute_type(&result, substitution, symbols)?,
         })),
-        // A rest nothing pinned holds no tags: no value the program builds
-        // carries one it did not write.
+        // An unconstrained tail has no tags because the program cannot
+        // construct a tag it never writes.
         View::Variants(tags, tail) => {
             let mut row = tags
                 .iter()
@@ -892,7 +789,6 @@ fn substituted(
             row.extend(more.iter().cloned());
             Ok(Type::row(row, symbols))
         }
-        // A record's rest nothing pinned holds no fields.
         View::Record(fields, tail) => {
             let mut record = fields
                 .iter()
@@ -916,7 +812,6 @@ fn substituted(
     }
 }
 
-/// Match a checked signature without wrapping and cloning its concrete type.
 fn match_signature(
     template: &Ty,
     concrete: &Signature,
@@ -1094,17 +989,13 @@ pub(crate) fn surface_type(
     }
 }
 
-/// Whether `small` is `large` with parts left out: each type of `small`
-/// found in `large`, in its place, under whatever `large` wraps it in.
-/// Along any endless run of types some earlier one embeds in a later one,
-/// so a run in which none does ends.
+/// Homeomorphic embedding detects recursive type growth because every infinite
+/// type sequence contains an embedding pair.
 fn embeds_signature(small: &Signature, large: &Signature) -> bool {
     Embedding::default().signature(small, large)
 }
 
-/// What [`embeds_signature`] has found of each part of one type in each of
-/// another, so that a pair is compared once and a comparison costs at most
-/// the product of the two sizes.
+/// Memoization limits comparisons to the product of the two type sizes.
 #[derive(Default)]
 struct Embedding {
     known: HashMap<(*const Type, *const Type), bool>,
@@ -1129,7 +1020,6 @@ impl Embedding {
         found
     }
 
-    /// Whether the two are alike at the top, each part embedding in its own.
     fn couples(&mut self, small: Type, large: Type) -> bool {
         match (small.kind(), large.kind()) {
             (TypeKind::Named(a, xs), TypeKind::Named(b, ys)) => a == b && self.all(xs, ys),
@@ -1153,7 +1043,6 @@ impl Embedding {
         }
     }
 
-    /// Whether `small` embeds in some part of `large`.
     fn within(&mut self, small: Type, large: Type) -> bool {
         match large.kind() {
             TypeKind::Named(_, parts) | TypeKind::Tuple(parts) => {

@@ -1,5 +1,5 @@
 //! A recognized count answers what Rust's integers answer at every width,
-//! nought included, and a target's set of counts holds what it was given.
+//! zero included, and a target's set of counts holds what it was given.
 
 use super::*;
 
@@ -39,7 +39,7 @@ fn bit_counts_match_rust_at_each_width() {
                 "{bits}: {value:#x}"
             );
         }
-        // Nought has no ones and the width of either count of zeros.
+        // Zero has no ones and the width of either count of zeros.
         for count in [Count::TrailingZeros, Count::LeadingZeros] {
             assert_eq!(BitCount { count, bits }.calculate(0), u64::from(bits));
         }

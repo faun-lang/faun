@@ -158,7 +158,7 @@ macro_rules! ordering {
 const ORDER_LT: &str = ordering!("0");
 const ORDER_GT: &str = ordering!("1");
 
-/// Two columns matched at once. Subtraction stops at nought rather than
+/// Two columns matched at once. Subtraction stops at zero rather than
 /// wrapping, which is what the second column buys.
 macro_rules! columns {
     ($expected:literal) => {
@@ -231,7 +231,7 @@ const ARITHMETIC_EQUAL: &str = arithmetic!("a.equals(a).to_nat()");
 const ARITHMETIC_UNEQUAL: &str = arithmetic!("a.equals(b).to_nat()");
 
 /// The standard list's functions over `[0, 1, 2, 3, 4]`, whose last element
-/// is worked out while the program runs so that nothing here is folded
+/// is evaluated while the program runs so that nothing here is folded
 /// before a target sees it.
 macro_rules! listed {
     ($expected:literal) => {
@@ -265,12 +265,12 @@ const LIST_CONCAT: &str =
 const LIST_REVERSE: &str =
     listed!("xs.reverse().get(0).ok_or(9) * 10 + xs.reverse().get(4).ok_or(9)");
 // Elements that are lists themselves, each holding a claim to its buffer.
-// What a list of lists holds is not bounded, so the answer is made to fit.
+// What a list of lists holds is not bounded, so the result is made to fit.
 const LIST_OF_LISTS: &str = listed!(
     "([xs, xs.drop(3)].reverse().get(0).ok_or([]).get(0).ok_or(9) % 10) + ([[xs], [xs.drop(4)]].flatten().get(1).ok_or([]).get(0).ok_or(9) % 10) * 10"
 );
 
-/// Programs written in Faun, each prepared for the target and run handed
+/// Programs written in Faun, each prepared for the target and run passed
 /// each count of arguments, and the status it leaves with for each. A
 /// lookup that can miss answers a `Result`, which a target holds as a cell,
 /// so each is prepared before it runs.
@@ -318,7 +318,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         &[1],
         &[25 + 23 + 64],
     ),
-    // A shift down read as a byte is worked out as wide as the bits it moves
+    // A shift down read as a byte is evaluated as wide as the bits it moves
     // down: 1300 moved down nine places is 2, not what its low byte moved
     // down nine places would be.
     (
@@ -334,9 +334,9 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         &[2],
     ),
     // A match on a mantissa a float routine took apart compares it with
-    // nought, which the tier above holds in no bits, and the mantissa in
+    // zero, which the tier above holds in no bits, and the mantissa in
     // fifty-three: the comparison reads both at the wider width. Read at the
-    // narrower one's, `2^52 + 2^51` was nought, whose low thirty-two bits it
+    // narrower one's, `2^52 + 2^51` was zero, whose low thirty-two bits it
     // shares, and the sum took the arm a zero takes: the x86 backends
     // compiled mandelbrot's software floats wrong this way.
     (
@@ -367,7 +367,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         &[1],
         &[8],
     ),
-    // An `if` works out only the branch it chooses, so the recursion its
+    // An `if` evaluates only the branch it chooses, so the recursion its
     // other branch would start never begins, and a branch may be a block of
     // its own; the count of arguments says which branch runs.
     (
@@ -411,7 +411,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         &[1, 2, 3],
         &[1 + 3 + 2, 20 + 2 + 3, 1 + 3 + 4],
     ),
-    // An `expect` line goes on where its condition holds, with what it bound,
+    // An `expect` line continues where its condition holds, with what it bound,
     // and leaves where it fails, from a clause and from a branch answering it.
     (
         "an expect goes on or leaves",
@@ -433,7 +433,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         &[1, 2],
         &[7, 20],
     ),
-    // A pattern names a whole value and takes it apart, compares with a name
+    // A pattern names a whole value and destructures it, compares with a name
     // by `==name`, and a guard's test, and names both sides of an `|` bind,
     // are seen by what follows.
     (
@@ -468,7 +468,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     ),
     // An arm leaves where `then` would stand: `return` answers the clause,
     // from arms that are a binding's value and from arms on a line of their
-    // own, which go on with `{}`, and a walk goes on by calling itself.
+    // own, which go on with `{}`, and a walk continues by calling itself.
     (
         "an arm may leave",
         "import std.host {Host}
@@ -499,7 +499,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         &[29, 12],
     ),
     // An `is` with arms answers by the first arm whose pattern matches and
-    // whose guard holds, as a value the body goes on from and as a clause's
+    // whose guard holds, as a value the body continues from and as a clause's
     // answer.
     (
         "arms answer by the first that matches",
@@ -533,8 +533,8 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
         &[1, 2],
         &[11, 105],
     ),
-    // A branch whose value goes on into more of the body may leave by `?`
-    // or a line's `else`, the rest of the body going on from each branch that
+    // A branch whose value continues into more of the body may leave by `?`
+    // or a line's `else`, the rest of the body continuing from each branch that
     // does not.
     (
         "a branch whose value goes on may leave",
@@ -568,7 +568,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     ),
     // A branch, an arm or a `return` that never answers takes the type the
     // others answer: where it is taken the program ends with its status, and
-    // where it is not the program goes on with the other's value.
+    // where it is not the program continues with the other's value.
     (
         "a way that never answers meets one that does",
         "import std.host {Host}
@@ -619,7 +619,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
     // A list is written where it lies where nothing else holds it, and copied
     // first where something does, which then reads what it held: numbers and
     // strings, each replaced in a list threaded through a fold and in one held
-    // twice, and a position past the end refused.
+    // twice, and a position past the end rejected.
     (
         "a list set where nothing else holds it is written in place",
         "import std.host {Host}

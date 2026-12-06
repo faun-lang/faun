@@ -1,15 +1,10 @@
-//! Record builders, as Ori has them: a record literal handed alone to a
-//! function whose signature pairs two values of one shape,
-//! `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`, is that function applied a
-//! field at a time. `Result.map2({x: rx, y: ry})` is
-//! `Result.map2(rx, ry, |x, y| {x: x, y: y})`, and each further field folds
-//! in by the same function again, its combiner rebuilding the record with
-//! that field added, so every step answers a record and the last is the one
-//! written.
+//! Expand record builders into pairwise calls.
 //!
-//! The signature's shape is what asks for it, never a name, so any type with
-//! such a pairing has builders and nothing is registered. The fields are
-//! evaluated in the order written, each once.
+//! A function with shape `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)` can build
+//! a record. For example, `Result.map2({x: rx, y: ry})` becomes a call with
+//! `rx`, `ry`, and a lambda building the record from their values. Each
+//! additional field combines with the partial record. Fields evaluate once in
+//! source order.
 
 use rustc_hash::FxHashSet as HashSet;
 
@@ -17,9 +12,8 @@ use crate::Symbol;
 use crate::context::Context;
 use crate::hir as h;
 
-/// `program` with every record builder rewritten, its signatures' aliases
-/// already expanded: `pairings` are the functions asking for them that the
-/// modules before it declare, to which it adds its own.
+/// Recognize pairings from earlier modules and signatures whose aliases are
+/// already expanded.
 pub(crate) fn desugar(
     mut program: h::Program,
     cx: &mut Context,
@@ -48,7 +42,6 @@ pub(crate) fn desugar(
     program
 }
 
-/// The functions whose signatures pair two values of one shape.
 fn pairings(modules: &[h::Module]) -> HashSet<Symbol> {
     let signatures = modules
         .iter()
@@ -72,7 +65,6 @@ fn pairings(modules: &[h::Module]) -> HashSet<Symbol> {
         .collect()
 }
 
-/// Whether `signature` is `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`.
 fn pairs(signature: &h::SignatureDecl) -> bool {
     let [
         h::Type::Named(shape, first),
@@ -124,7 +116,6 @@ fn clause_builders(clause: &mut h::Clause, pairings: &HashSet<Symbol>, sites: &m
 struct Builder<'a> {
     sites: &'a mut h::Sites,
     pairings: &'a HashSet<Symbol>,
-    /// The next local the clause has not used.
     next: u32,
 }
 
@@ -135,7 +126,6 @@ impl Builder<'_> {
         local
     }
 
-    /// Each builder inside `expression` first, then `expression` itself.
     fn expr(&mut self, expression: &mut h::Expr) {
         expression.for_each_child_mut(|inner| self.expr(inner));
         if let h::ExprKind::Call(head, arguments) = &expression.kind
@@ -145,8 +135,7 @@ impl Builder<'_> {
         }
     }
 
-    /// `head(record)` a field at a time, where `head` pairs values and
-    /// `record` is a literal of two fields or more.
+    /// Builder syntax requires a record literal with at least two fields.
     fn built(
         &mut self,
         span: crate::ast::Span,
@@ -174,7 +163,6 @@ impl Builder<'_> {
             Box::new(self.sites.expr(span, head.kind.clone())),
             vec![fields[0].1.clone(), fields[1].1.clone(), first],
         );
-        // Each further one pairs with the record so far, rebuilt with it.
         for count in 2..fields.len() {
             let combine = self.next_pair(span, &names[..count], names[count]);
             let so_far = self.sites.expr(span, built);
@@ -186,7 +174,6 @@ impl Builder<'_> {
         Some(built)
     }
 
-    /// `|a, b| {x: a, y: b}`: the first two fields paired as they are.
     fn first_pair(&mut self, span: crate::ast::Span, names: &[Symbol]) -> h::Expr {
         let (first, second) = (self.fresh(), self.fresh());
         let record = h::ExprKind::Record(vec![
@@ -203,8 +190,7 @@ impl Builder<'_> {
         )
     }
 
-    /// `|r, z| {x: r.x, y: r.y, z: z}`: the record so far, rebuilt with the
-    /// field `added`.
+    /// Keep existing fields by projecting them from the partial record.
     fn next_pair(&mut self, span: crate::ast::Span, earlier: &[Symbol], added: Symbol) -> h::Expr {
         let (so_far, value) = (self.fresh(), self.fresh());
         let mut rebuilt = Vec::with_capacity(earlier.len() + 1);

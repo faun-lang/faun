@@ -5,9 +5,6 @@ use super::{
     small_word, sub, unwrapped, word_bits, write_digit,
 };
 
-/// The entries arithmetic calls: each answers what it can from immediates
-/// alone, and hands anything else to the routine reading digits, with each
-/// immediate in an object of its own for as long as that takes.
 impl Storage {
     pub(super) fn sum(self, p: &mut Program, objects: FunctionId) -> FunctionId {
         let half = self.half;
@@ -15,7 +12,6 @@ impl Storage {
         p.define(f, |b, args| {
             let (a, c) = (args[0], args[1]);
             both_small(b, a, c, |b, x, y| {
-                // Each is below half a word, so their sum is below a word.
                 let sum = add(b, x, y);
                 let top = number(b, half);
                 let fits = lt(b, sum, top);
@@ -31,8 +27,7 @@ impl Storage {
         f
     }
 
-    /// A bitwise operation: of two immediates, the immediate of their
-    /// numbers', which is below half a word as both are.
+    /// Bitwise operations on doubled immediates preserve the tag.
     pub(super) fn bitwise(
         self,
         p: &mut Program,
@@ -53,13 +48,7 @@ impl Storage {
         f
     }
 
-    /// A natural moved up or down by a natural number of places. An
-    /// immediate moved down, or moved up while it stays below half a word,
-    /// is a shift of the word holding it; anything else is a pass over its
-    /// digits, a whole digit of the distance at a time and the rest a part
-    /// of each digit carried into the next. A distance no immediate holds
-    /// moves every bit of any number out, down, and up asks for more
-    /// digits than any request may.
+    /// A shift distance must be interpreted as a natural.
     pub(super) fn shift(
         self,
         p: &mut Program,
@@ -87,9 +76,8 @@ impl Storage {
         f
     }
 
-    /// A natural moved by a distance no immediate holds: down, nought; up,
-    /// nought if it is, and otherwise more digits than any request may ask
-    /// for, which fails.
+    /// A boxed distance exceeds the immediate range. Right shifts then yield
+    /// zero, and left shifts fail for nonzero inputs.
     fn shift_far(self, b: &mut Builder<'_>, direction: Direction, a: ValueId) {
         let zero = small(b, 0);
         if direction == Direction::Up {
@@ -103,9 +91,8 @@ impl Storage {
         }
     }
 
-    /// `a` moved `k` places through its digits, a whole digit of `k` at a
-    /// time and the rest in each digit, boxed for the routine where it is
-    /// an immediate, as `named` says it is not.
+    /// The digit and bit distances are calculated separately to avoid per-bit
+    /// shifts.
     fn shift_digits(
         self,
         b: &mut Builder<'_>,
@@ -138,10 +125,7 @@ impl Storage {
         out
     }
 
-    /// An immediate's number `x` moved `k` places, answered where the
-    /// answer is an immediate too, and left to the digits otherwise: down,
-    /// always; up, while it stays below half a word, which is while `x` is
-    /// no more than the most below it moved back down as far.
+    /// An immediate left-shift result may need an object.
     fn shift_immediate(self, b: &mut Builder<'_>, direction: Direction, x: ValueId, k: ValueId) {
         let bits = word_bits(self.word);
         let narrow = distance_class(bits);
@@ -185,7 +169,6 @@ impl Storage {
                     let encoded = small_word(b, rest);
                     b.ret(&[encoded]);
                 });
-                // An object is more than any immediate.
                 let z = small(b, 0);
                 b.ret(&[z]);
             });
@@ -197,7 +180,7 @@ impl Storage {
 
     pub(super) fn product(self, p: &mut Program, objects: FunctionId) -> FunctionId {
         let half = self.half;
-        // Two numbers each below this multiply to one below half a word.
+        // Two operands below this threshold multiply to an immediate.
         let root = 1u64 << (half.trailing_zeros() / 2);
         let f = declare(p, "nat.mul", &[A, A], &[A]);
         p.define(f, |b, args| {
@@ -213,10 +196,6 @@ impl Storage {
                 });
                 b.yield_(&[]);
             });
-            // A product's rows are the first number's digits, each a call,
-            // and a program writes a large number times a small one more
-            // often than the other way round: the second's digits are the
-            // rows, so that is a call or two of many steps.
             let out = self.through_scratch(b, objects, c, a);
             b.ret(&[out]);
         });
@@ -236,9 +215,7 @@ impl Storage {
         let f = declare(p, name, &[A, A], &[A]);
         p.define(f, |b, args| {
             let (a, c) = (args[0], args[1]);
-            // Where the divisor is more than the dividend, the quotient is
-            // nought and the remainder the dividend: an immediate divided by
-            // an object, or anything by nought.
+            // When the divisor exceeds the dividend, the quotient is zero.
             let whole = |b: &mut Builder<'_>| {
                 let out = match result {
                     DivisionResult::Quotient => small(b, 0),
@@ -269,10 +246,8 @@ impl Storage {
         f
     }
 
-    /// A quotient or remainder by `d`, a word: by nought as every division
-    /// by nought answers, an immediate by the word's own division, and an
-    /// object by short division. No long division is reached, so a program
-    /// dividing only by words carries none.
+    /// Division by zero yields a zero quotient or the original dividend as
+    /// remainder.
     pub(super) fn by_word(
         p: &mut Program,
         short: FunctionId,
@@ -307,10 +282,7 @@ impl Storage {
         f
     }
 
-    /// Call a routine answering a new object with `a` and `c` as objects,
-    /// writing whichever is an immediate into its scratch object, which no
-    /// routine answers or keeps: nothing is allocated for it, and nothing
-    /// given up after.
+    /// A routine producing a new object can borrow an immediate from scratch.
     fn through_scratch(
         self,
         b: &mut Builder<'_>,
@@ -336,7 +308,6 @@ impl Storage {
                     let at = b.address_of(scratch);
                     let zero = number(b, 0);
                     write_digit(b, at, zero, n, word);
-                    // Nought has no digits.
                     let len = lt(b, zero, n);
                     set_length(b, at, len);
                     b.yield_(&[at]);
@@ -346,9 +317,7 @@ impl Storage {
         b.call_one(objects, &encoded)
     }
 
-    /// Call a routine reading digits with `a` and `c` as objects, then
-    /// `rest`, boxing whichever is an immediate and releasing that box
-    /// afterwards.
+    /// Digit routines require objects even when the operands are immediates.
     fn through_digits(
         self,
         b: &mut Builder<'_>,
@@ -431,8 +400,8 @@ pub(super) fn trimming(p: &mut Program, word: usize) -> FunctionId {
     f
 }
 
-/// Trim an object a routine has written, and answer the value it holds:
-/// the object itself, or the immediate its number is where it is small.
+/// Normalize the digit count before deciding whether the result fits an
+/// immediate.
 pub(super) fn finishing(
     p: &mut Program,
     (trim, narrow): (FunctionId, FunctionId),
@@ -444,7 +413,6 @@ pub(super) fn finishing(
         let a = args[0];
         b.call(trim, &[a]);
         let len = length(b, a);
-        // Two digits is more than half a word holds.
         let one = number(b, 1);
         let wide = lt(b, one, len);
         b.exit_if(wide, |b| {
@@ -465,8 +433,7 @@ pub(super) fn finishing(
     f
 }
 
-/// Allocate an object for `count` digits. Its address is even, as every
-/// block's is, so it is never taken for an immediate.
+/// Object addresses are even because allocation is word-aligned.
 pub(super) fn digits_allocation(
     p: &mut Program,
     (alloc, fail): (FunctionId, FunctionId),
@@ -481,15 +448,13 @@ pub(super) fn digits_allocation(
         let bytes = number(b, size64(word));
         let bytes = b.binary(Binary::Mul, count, bytes);
         let out = b.call_one(alloc, &[bytes]);
-        // No request is for none, which would be the shared empty object.
         set_length(b, out, count);
         b.ret(&[out]);
     });
     f
 }
 
-/// An object holding a word, trimmed but never read back as an immediate,
-/// for a routine that reads digits of a number an immediate holds.
+/// Digit routines require this object even when its value fits an immediate.
 pub(super) fn boxing(
     p: &mut Program,
     digits: FunctionId,
@@ -539,7 +504,6 @@ pub(super) fn comparison(p: &mut Program, word: usize) -> FunctionId {
     f
 }
 
-/// The longer of `a` and `c`, then the other.
 fn longer_first(b: &mut Builder<'_>, a: ValueId, c: ValueId) -> [ValueId; 2] {
     let la = length(b, a);
     let lc = length(b, c);
@@ -548,7 +512,6 @@ fn longer_first(b: &mut Builder<'_>, a: ValueId, c: ValueId) -> [ValueId; 2] {
     [pair[0], pair[1]]
 }
 
-/// Where the first digit of the object at `a` lies.
 pub(super) fn first_digit(b: &mut Builder<'_>, a: ValueId, word: usize) -> ValueId {
     let header = number(b, size64(3 * word));
     address(b, a, header)
@@ -575,10 +538,7 @@ pub(super) struct DigitTail {
     pub(super) carry: ValueId,
 }
 
-/// Digits `from` up to `len` of `a` written to `out`, `carry` added to the
-/// first and what that carries to the next, and what carries out of the
-/// last: the rest of a sum past the shorter operand. A borrow taken
-/// propagates through the remaining digits of a difference.
+/// The output must have space for every digit in the source range.
 pub(super) fn carried_on(
     b: &mut Builder<'_>,
     out: ValueId,
@@ -606,11 +566,7 @@ pub(super) fn carried_on(
     })[0]
 }
 
-/// `long ± short` written to `out`, as `run` says, as many digits as
-/// `long` has: what carries out of the last. Where the target provides the
-/// run, it takes the digits both have, and the carry is carried on through
-/// the rest; otherwise one loop reads a digit of `short` or nought past
-/// its last, which is less to write than a loop and another after it.
+/// The longer input must have at least as many digits as the shorter input.
 struct Operands {
     out: ValueId,
     long: ValueId,
@@ -691,10 +647,7 @@ pub(super) fn addition(p: &mut Program, storage: Storage) -> FunctionId {
     f
 }
 
-/// A bitwise operation on two objects, a digit of each at a time: as many
-/// digits as the longer has, since a digit past the shorter's last is
-/// nought, and trimmed after, since an and or an exclusive or may clear the
-/// top ones.
+/// The number of result digits depends on the bitwise operation.
 pub(super) fn bitwise_digits(
     p: &mut Program,
     storage: Storage,
@@ -717,9 +670,7 @@ pub(super) fn bitwise_digits(
         let len = b.if_(less, &[W], |b| b.yield_(&[lc]), |b| b.yield_(&[la]))[0];
         let one = number(b, 1);
         let zero = number(b, 0);
-        // A digit more than the answer needs, nought, as a sum's carry
-        // is: an operand may be a nought with no digits, and no request
-        // is for none.
+        // Keep an extra zero digit in the same position as an addition carry.
         let cap = add(b, len, one);
         let out = b.call_one(alloc, &[cap]);
         b.loop_(&[zero], &[], |b, state| {
@@ -740,8 +691,7 @@ pub(super) fn bitwise_digits(
     f
 }
 
-/// `x` moved down `k` places where `near` says `k` is below the word, read
-/// at `narrow`; nought where it is not.
+/// Only use the shift when its distance is below a word.
 fn shifted_down_within(
     b: &mut Builder<'_>,
     x: ValueId,
@@ -763,7 +713,6 @@ fn shifted_down_within(
     )[0]
 }
 
-/// `count` noughts written from the start of `out`.
 fn write_zeros(b: &mut Builder<'_>, out: ValueId, count: ValueId, word: usize) {
     let (one, zero) = (number(b, 1), number(b, 0));
     b.loop_(&[zero], &[], |b, state| {
@@ -776,18 +725,13 @@ fn write_zeros(b: &mut Builder<'_>, out: ValueId, count: ValueId, word: usize) {
     });
 }
 
-/// The class of a distance below a word of `bits`: as few bits as hold
-/// every one, so that a target shifts by it in one instruction.
+/// Use a class that fits any distance below the word width.
 fn distance_class(bits: u16) -> Class {
     let needed = (u16::BITS - (bits - 1).leading_zeros()).max(1);
     Class::fixed(u16::try_from(needed).expect("a word's bits"))
 }
 
-/// An object's digits moved `whole` digits and `part` bits, up or down:
-/// up, each digit's low bits go up `part` places and its high bits carry
-/// into the next digit; down, each digit is the one `whole` above it moved
-/// down `part` places, with the low bits of the one above that carried in.
-/// No distance is ever the word or more, which a machine takes modulo it.
+/// The partial distance is less than a word.
 pub(super) fn shifting_digits(
     p: &mut Program,
     storage: Storage,
@@ -819,7 +763,6 @@ pub(super) fn shifting_digits(
     f
 }
 
-/// An object's digits being moved, and how far.
 #[derive(Clone, Copy)]
 struct Moved {
     storage: Storage,
@@ -830,9 +773,8 @@ struct Moved {
 }
 
 impl Moved {
-    /// How far the bits carried between digits move: the rest of the word
-    /// less one, after one place moved first, so that no distance is the
-    /// word; and a distance of one.
+    /// Neighboring digits contribute bits shifted by the complementary
+    /// distance.
     pub(super) fn rest(self, b: &mut Builder<'_>) -> (ValueId, ValueId) {
         let narrow = distance_class(word_bits(self.storage.word));
         let top = b.constant(narrow, u64::from(word_bits(self.storage.word) - 1));
@@ -840,8 +782,7 @@ impl Moved {
         (rest, b.constant(narrow, 1))
     }
 
-    /// The digits moved up, `whole` noughts below them, as an object of
-    /// digits not yet trimmed.
+    /// The object size must include the zero digits introduced at the low end.
     pub(super) fn up(self, b: &mut Builder<'_>) -> ValueId {
         let Self {
             storage,
@@ -879,8 +820,7 @@ impl Moved {
         out
     }
 
-    /// The digits moved down, those below `whole` gone, as an object of
-    /// digits not yet trimmed; nought where every digit is gone.
+    /// Digits below the whole-word distance contribute nothing to the result.
     pub(super) fn down(self, b: &mut Builder<'_>) -> ValueId {
         let Self {
             storage,
@@ -925,9 +865,7 @@ impl Moved {
     }
 }
 
-/// `a - c` where `a` is the greater, or nought where it is not: the
-/// shorter run taken from as much of the longer, then the borrow carried
-/// on through the rest.
+/// Subtraction truncates at zero.
 pub(super) fn monus(p: &mut Program, storage: Storage, compare: FunctionId) -> FunctionId {
     let Storage {
         alloc,
@@ -966,10 +904,7 @@ pub(super) fn monus(p: &mut Program, storage: Storage, compare: FunctionId) -> F
     f
 }
 
-/// The product of two objects, a row for each digit of the shorter: the
-/// first row writes the longer times its digit, and each after it adds
-/// the longer times its digit into what the rows before wrote, from one
-/// digit further up.
+/// Use the shorter operand to limit the number of product rows.
 pub(super) fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
     let Storage {
         alloc,
@@ -986,13 +921,13 @@ pub(super) fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
         let ll = length(b, long);
         let ls = length(b, short);
         let nil = number(b, 0);
-        // The shorter is no longer than the longer, so one empty is enough.
+        // Only one empty check is needed when the shorter operand comes first.
         let empty = eq(b, ls, nil);
         b.exit_if(empty, |b| {
             let z = small(b, 0);
             b.ret(&[z]);
         });
-        // Check each component before addition, including large static inputs.
+        // Check each size before adding, including large static operands.
         let limit = number(b, most);
         let huge = lt(b, limit, ll);
         b.fail_if(huge, fail);
@@ -1008,10 +943,7 @@ pub(super) fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
     f
 }
 
-/// Each row of a product into `out`: the longer times each digit of the
-/// shorter, the first written, or added into nought where there is no run
-/// writing it, and each after added in a digit further up, and what
-/// carries out of each the digit past it.
+/// The output must have room for all product rows.
 fn rows(
     b: &mut Builder<'_>,
     runs: Runs,

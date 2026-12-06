@@ -1,6 +1,5 @@
-//! What a program declares, judged before inference: a definition left
-//! without clauses outside the host, a type holding itself at a larger
-//! type, and a type no value can be built of.
+//! Check external declarations, recursive types, and inhabited types before
+//! inference.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -10,7 +9,6 @@ use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
-/// Refuse the first declaration that cannot stand, in that order.
 pub(super) fn check(
     program: &n::Program,
     host: Option<ModuleId>,
@@ -21,10 +19,9 @@ pub(super) fn check(
     check_inhabited(&program.data, symbols)
 }
 
-/// Refuse a definition left without clauses outside the host. A target
-/// answers such a definition by its spelling alone, so one written anywhere
-/// else would reach the target's routine at whatever type it claimed, and
-/// with no capability in hand.
+/// Only the host can declare external routines. A target resolves an external
+/// by name, so accepting a user declaration would let it invent the routine's
+/// type and bypass capability checks.
 fn externals(
     program: &n::Program,
     host: Option<ModuleId>,
@@ -51,11 +48,8 @@ fn externals(
     .help(format!("write the clauses of `{name}`")))
 }
 
-/// Refuse a declared type that holds itself, through whatever types it
-/// holds, at a type larger than its parameters, as
-/// `Nest(a) : [Flat(a), Deeper(Nest((a, a)))]` does. Every size of it
-/// would be a type of its own, and a program holding one would ask for
-/// them without end.
+/// Reject recursive types such as `Nest(a) : [Flat(a), Deeper(Nest((a, a)))]`
+/// whose arguments grow at each expansion.
 fn check_regular_recursion(
     data: &HashMap<Symbol, n::Data>,
     symbols: &Symbols,
@@ -97,11 +91,8 @@ fn check_regular_recursion(
     Ok(())
 }
 
-/// Refuse a declared type no value can be built of: each way of building
-/// one holds another of it, or of another such type, as
-/// `Node : {file: File, next: Node}` does. Built up from the types some way
-/// of building needs nothing of that kind for. A declared type is taken to
-/// be buildable at any arguments where it is at its own.
+/// Find inhabited types starting at constructors with no recursive
+/// requirements. Check the declaration independently of its type arguments.
 fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result<(), PassError> {
     let mut built: HashSet<Symbol> = HashSet::default();
     loop {
@@ -145,9 +136,8 @@ fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result
     .help("add a constructor with no recursive fields, like the empty list"))
 }
 
-/// Whether a value of `ty` can be built, where the declared types in
-/// `built` can. A type variable, a function and the empty row are taken
-/// to be.
+/// Treat type variables, functions, and the empty row as inhabited for this
+/// check.
 fn can_construct(ty: &h::Type, data: &HashMap<Symbol, n::Data>, built: &HashSet<Symbol>) -> bool {
     match ty {
         h::Type::Named(name, _) => !data.contains_key(name) || built.contains(name),
@@ -169,9 +159,8 @@ fn can_construct(ty: &h::Type, data: &HashMap<Symbol, n::Data>, built: &HashSet<
     }
 }
 
-/// Each declared type's parameter, by position, and the parameters of the
-/// declared types it is handed to, with whether it is wrapped in another
-/// type there rather than handed on whole.
+/// Track where each type parameter is passed and whether an enclosing type
+/// wraps it.
 type ParameterEdges = HashMap<Parameter, Vec<ParameterEdge>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -191,7 +180,6 @@ enum ArgumentShape {
     Wrapped,
 }
 
-/// Record what `declared` hands each of its parameters to within `ty`.
 fn collect_parameter_edges(
     ty: &h::Type,
     declared: &n::Data,
@@ -231,7 +219,6 @@ fn collect_parameter_edges(
     }
 }
 
-/// Whether `ty` names the type variable `variable` anywhere in it.
 fn mentions(ty: &h::Type, variable: Symbol) -> bool {
     *ty == h::Type::Variable(variable)
         || ty
@@ -240,8 +227,6 @@ fn mentions(ty: &h::Type, variable: Symbol) -> bool {
             .any(|part| mentions(part, variable))
 }
 
-/// Whether a parameter handed on from `from` arrives, by any number of
-/// steps, at `to`.
 fn reaches(edges: &ParameterEdges, from: Parameter, to: Parameter) -> bool {
     let mut seen = HashSet::default();
     let mut pending = vec![from];

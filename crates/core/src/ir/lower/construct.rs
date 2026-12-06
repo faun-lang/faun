@@ -6,7 +6,7 @@ use crate::ir::Builder;
 
 impl Lowering<'_> {
     /// A tag is which constructor it is. A number's empty constructor is
-    /// nought and its other one counts up -- which is not the same as its
+    /// zero and its other one counts up -- which is not the same as its
     /// tag, since a program may write `Succ` before `Zero`. One that
     /// carries nothing builds nothing, and a product held flat is only its
     /// fields' values, so building one writes nothing either.
@@ -223,7 +223,7 @@ impl Lowering<'_> {
             .collect()
     }
 
-    /// A number built from constructors: nought, or one more than its field.
+    /// A number built from constructors: zero, or one more than its field.
     pub(super) fn count(
         &self,
         b: &mut Builder,
@@ -242,7 +242,7 @@ impl Lowering<'_> {
     /// A constructor's fields, each as the values it is held in, at the
     /// classes its field type says.
     ///
-    /// What a value was worked out as says how wide it needs to be, not
+    /// What a value was evaluated as says how wide it needs to be, not
     /// where it is kept: storing a number where a projection expects an
     /// arbitrary-precision one and reading it back would read a count as
     /// though it were an address.

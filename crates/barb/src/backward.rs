@@ -1,17 +1,17 @@
 //! What a bound on an operation's answer says of its operands.
 //!
 //! A guard narrows what it compares: `n >= 2.pow(high)` holding says the
-//! power is at most `n`. The power is worked out from `high`, so a bound on
+//! power is at most `n`. The power is evaluated from `high`, so a bound on
 //! it is a bound on `high` too, `high <= log2(n)`; and a quotient below `k`
 //! says its dividend is below `k` times the divisor. An octagon relates
 //! sums and differences, but a product, a quotient, a remainder or a power
 //! is opaque to it, so this narrows their operands by intervals alone,
-//! wherever an answer is narrowed (`notes/machine/ranges.md`).
+//! wherever a result is narrowed (`notes/machine/ranges.md`).
 //!
-//! Each rule answers, given the answer `r = a op b` lies within `result_bounds` and
+//! Each rule answers, given the result `r = a op b` lies within `result_bounds` and
 //! its operands within `a` and `b`, intervals each operand must lie within
 //! for that to be so. A rule may give back what it was given; it must
-//! never give less than every operand value for which the answer is in
+//! never give less than every operand value for which the result is in
 //! `result_bounds`, since a bound too narrow compiles a word that can overflow.
 
 use super::facts::Operation;
@@ -139,7 +139,7 @@ pub(super) fn operands(
                 Some((between(0, a_high), between(b_low, None)))
             }
         }
-        // `r = a * b`. Where `r >= 1`, neither is nought. Where the other
+        // `r = a * b`. Where `r >= 1`, neither is zero. Where the other
         // is at least `m`, this one is at most `r / m`; where the other is
         // at most `m`, this one is at least `r / m`, rounded up.
         Operation::Mul => {
@@ -162,7 +162,7 @@ pub(super) fn operands(
             };
             Some((side(b), side(a)))
         }
-        // `r = a / b`, nought where `b` is. Where `r >= 1`, `b >= 1`; then
+        // `r = a / b`, zero where `b` is. Where `r >= 1`, `b >= 1`; then
         // `r * b <= a < (r + 1) * b`, so `a` lies within `r` times `b`'s
         // least and one less than `r + 1` times its most.
         Operation::Div => {
@@ -175,7 +175,7 @@ pub(super) fn operands(
                 .zip(high(b))
                 .and_then(|(rh, bh)| (rh + 1).checked_mul(bh))
                 .map(|most| most - 1);
-            // Where `b` may be nought the quotient is nought, which says
+            // Where `b` may be zero the quotient is zero, which says
             // nothing of `a` but where `r >= 1` rules it out.
             let a_most = if b.low == 0 && rl == 0 { None } else { a_most };
             // `b <= a / r` where `r >= 1`.
@@ -186,7 +186,7 @@ pub(super) fn operands(
             };
             Some((between(a_least, a_most), between(b_least, b_most)))
         }
-        // `r = a % b`, `a` where `b` is nought: `r <= a` always, and where
+        // `r = a % b`, `a` where `b` is zero: `r <= a` always, and where
         // `b >= 1`, `b > r`. Where `b` is a number `m`, `a`'s remainder lies
         // within `r`'s bounds, so `a` lies between the least number from its
         // own least, and the greatest up to its own most, whose remainder by
@@ -202,7 +202,7 @@ pub(super) fn operands(
         // `r = a & b <= each`, and `r = a | b >= each`.
         Operation::And => Some((between(rl, None), between(rl, None))),
         Operation::Or => Some((between(0, rh), between(0, rh))),
-        // `r = a ^ b`, one where `b` is nought. With `a >= 2`, `a^b` grows
+        // `r = a ^ b`, one where `b` is zero. With `a >= 2`, `a^b` grows
         // with `b`, so `b` lies between the logs of `r`'s bounds by `a`'s
         // most and least; with `b >= 1`, `a <= r`.
         Operation::Pow => {
@@ -236,7 +236,7 @@ mod tests {
             && bounds.high.is_none_or(|high| *value <= BigUint::from(high))
     }
 
-    /// Values at the edges: nought, one, powers of two and their
+    /// Values at the edges: zero, one, powers of two and their
     /// neighbours, near the most a `u64` holds, and past it.
     fn edges() -> Vec<BigUint> {
         let mut values: Vec<BigUint> = (0u64..=20).map(BigUint::from).collect();
@@ -290,7 +290,7 @@ mod tests {
     }
 
     /// For every operation, operands drawn from the edges and intervals
-    /// drawn round them: wherever the answer lies in the answer's interval,
+    /// drawn round them: wherever the result lies in the result's interval,
     /// each operand lies in what the rule narrowed it to.
     #[test]
     #[expect(
@@ -329,7 +329,7 @@ mod tests {
             };
             for x in values.iter().filter(|x| contains(a, x)) {
                 for y in values.iter().filter(|y| contains(b, y)) {
-                    // A power past what `calculate` works out is past any
+                    // A power past what `calculate` evaluates is past any
                     // bound too.
                     let calculated;
                     let result = if op == Operation::Pow {
@@ -367,7 +367,7 @@ mod tests {
         };
         let (_, exponent) = operands(Operation::Pow, result_bounds, (two, Bounds::ANY)).unwrap();
         assert_eq!(exponent.high, Some(20));
-        // A base of nought or one says nothing of its exponent.
+        // A base of zero or one says nothing of its exponent.
         let small = Bounds {
             low: 0,
             high: Some(1),
@@ -384,7 +384,7 @@ mod tests {
         };
         let (x, _) = operands(Operation::Mul, result_bounds, (Bounds::ANY, Bounds::at(8))).unwrap();
         assert_eq!(x.high, Some(12));
-        // A factor that may be nought bounds nothing.
+        // A factor that may be zero bounds nothing.
         let (x, _) = operands(
             Operation::Mul,
             result_bounds,

@@ -3,7 +3,7 @@ use barb::constructor;
 use barb::parameter;
 
 /// What a frontend declares for its host: the authority a program is
-/// handed, a type with no values for what never comes back, and the
+/// passed, a type with no values for what never comes back, and the
 /// routines, each bodyless and named for what answers it.
 pub(super) struct World {
     pub host: barb::TypeId,
@@ -31,7 +31,7 @@ pub(super) fn host(program: &mut barb::Program, nat: barb::TypeId) -> World {
 }
 
 /// `bounded!(host, test, n)`: `n` where `test` is true, and leaving with
-/// nought where it is false. A program writes this to prove a count small
+/// zero where it is false. A program writes this to prove a count small
 /// before it does arithmetic on it.
 pub(super) fn bounded(library: &mut barb::fixture::Library, world: &World) -> barb::FnId {
     let (nat, bool_, zero, yes) = (library.nat, library.bool_, library.zero, library.true_);
@@ -72,7 +72,7 @@ pub(super) fn machine(
 
 /// A width is what a value needs, so a value needing fewer bits than what
 /// reads it is already what reads it: what it holds above those bits is
-/// nought. Needing more is the mistake, and `Convert` is what says where a
+/// zero. Needing more is the mistake, and `Convert` is what says where a
 /// value is taken modulo a width rather than assumed to fit one.
 #[test]
 fn rejects_value_wider_than_use() {
@@ -269,11 +269,11 @@ fn resolves_multiple_declarations_to_same_provider() {
     assert_eq!(machine.symbols.len(), 3, "main, hold, and v0 only");
 }
 
-/// A value too wide for what a routine reads is refused, not narrowed.
+/// A value too wide for what a routine reads is rejected, not narrowed.
 ///
-/// Where a width was worked out from the same bounds the value was, holding
+/// Where a width was evaluated from the same bounds the value was, holding
 /// a value in fewer bits takes nothing off it. A routine's width came from
-/// outside and says nothing about what a program worked out, so a value not
+/// outside and says nothing about what a program evaluated, so a value not
 /// fitting one is a program this tier cannot lower rather than a value to
 /// quietly make fit.
 #[test]
@@ -408,7 +408,7 @@ fn rejects_host_call_missing_arguments() {
     );
 }
 
-/// How wide a number is held is what its values can be, worked out by the
+/// How wide a number is held is what its values can be, evaluated by the
 /// tier above from what the program does with them. Nothing says it and
 /// nothing wraps: a value needing three bits is held in three bits, and a
 /// value nothing bounds is held in a machine word.

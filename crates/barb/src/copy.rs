@@ -25,7 +25,7 @@ impl Scope {
     }
 }
 
-/// What a copy writes in place of an expression it copies: handed the
+/// What a copy writes in place of an expression it copies: passed the
 /// scope it is copied into, the expression's id in the body copied from,
 /// and the expression with its locals already read through the map, it
 /// answers what to write, having written any bindings that needs first.
