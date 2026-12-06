@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::blessed::{self, LiteralExpr, PreludeIds};
 use super::context::Context;
-use super::diagnostic::{Advised, Diagnostic, PassError, counted, given};
+use super::diagnostic::{Advised, Diagnostic, PassError, Unplaced, counted, given};
 use super::hir as h;
 use super::pass_errors::PassErrors;
 use super::{ModuleId, Symbol, Symbols};
@@ -44,6 +44,15 @@ pub struct InferredBound {
 }
 
 pub(crate) const FUNCTION_USE_NOTE: &str = "a function can only be called or passed as an argument";
+
+const UNDECLARED_CONSTRUCTOR: &str = "a constructor has no declared type";
+
+pub(crate) const NUMERAL_NOTE: &str = "a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`";
+
+pub(crate) const DECIMAL_NOTE: &str = "a numeral with a decimal point is an `F32` or an `F64`";
+
+const NEVER_RETURNS_HELP: &str =
+    "end the body with a call that never returns, such as `host.exit!(0)`";
 
 const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return line returns `{}`";
 
@@ -510,7 +519,7 @@ struct WrittenCall<'a> {
 }
 
 struct SuppliedArguments<'a> {
-    name: &'a str,
+    name: Option<&'a str>,
     argument_count: usize,
 }
 
@@ -574,19 +583,14 @@ fn miscounted_callback(
     if argument_count == 0 || argument_count > names.len() {
         return error;
     }
-    let section = if parameter_count == 1 {
-        "; a section, `.member`, takes one"
-    } else {
-        ""
-    };
     error.help(format!(
-        "write a lambda of {}, `|{shape}| …`{section}",
+        "write a lambda with {}: `|{shape}| …`",
         counted(argument_count, "parameter")
     ))
 }
 
 enum CallMismatch {
-    Message(String),
+    Defect(&'static str),
     /// Argument positions include the receiver first.
     Argument {
         at: usize,
@@ -783,7 +787,7 @@ struct Checker<'a> {
     /// A definition's site is its signature or first clause.
     defined: HashMap<Symbol, ModuleSite>,
     clause_marks: Option<Marks>,
-    prefix_helps: HashMap<h::SiteId, &'static str>,
+    prefixes: HashMap<h::SiteId, precedence::Prefix>,
     expression_types: Vec<TypedSite>,
     function_inputs: Vec<FunctionInputs>,
     component_uses: Vec<ComponentUse>,
@@ -811,9 +815,7 @@ fn apply_signature(
         replacements,
     } = infer.instantiated(scheme);
     let View::Function(parameters, result) = instantiated.view() else {
-        return Err(CallMismatch::Message(
-            "a method declaration is not a function".to_string(),
-        ));
+        return Err(CallMismatch::Defect("a method's type is not a function"));
     };
     // A member reached through its type takes no receiver; its answer is a
     // value of that type.
@@ -936,6 +938,9 @@ fn missing_arguments(
         Some(span) => error.also(module, span, label),
         None => error.label(label),
     };
+    let Some(name) = name else {
+        return error;
+    };
     let written: Vec<String> = (argument_count > 0)
         .then(|| "…".to_owned())
         .into_iter()
@@ -970,6 +975,27 @@ pub(crate) fn extra_arguments(
     } else {
         "remove the extra arguments"
     })
+}
+
+fn miscounted_fields(
+    constructor: &str,
+    expected: usize,
+    written: usize,
+    position: TagPosition,
+) -> Unplaced {
+    let error = Unplaced::from(format!(
+        "constructor `{constructor}` takes {}, but {} given",
+        counted(expected, "field"),
+        given(written)
+    ));
+    match (position, expected) {
+        (TagPosition::Expression, _) => error,
+        (TagPosition::Pattern, 0) => error.help(format!("remove the parentheses: `{constructor}`")),
+        (TagPosition::Pattern, _) => error.help(format!(
+            "write a pattern for each field: `{constructor}({})`",
+            vec!["_"; expected].join(", ")
+        )),
+    }
 }
 
 pub(crate) fn failure(

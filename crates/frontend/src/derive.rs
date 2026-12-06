@@ -47,9 +47,15 @@ pub(crate) fn requested(
             &mut cx.sites,
         ) {
             Ok(clauses) => function.clauses = clauses,
-            Err(message) => {
-                let at = (function.module, signature.span);
-                return Err(cx.diagnostic(at.0, at.1, message));
+            Err(Underivable { expected }) => {
+                let member = cx.symbols.text(signature.spelling);
+                let message = format!("the compiler cannot derive `{member}` with this type");
+                return Err(cx
+                    .diagnostic(function.module, signature.span, message)
+                    .note("a member without clauses is derived")
+                    .help(format!(
+                        "write its clauses, or change its type: `{expected}`"
+                    )));
             }
         }
     }
@@ -75,7 +81,8 @@ fn ordered(program: &mut n::Program, cx: &mut Context) -> Result<(), Diagnostic>
             let message = format!("`{type_name}` declares both `equals` and `cmp`");
             return Err(cx
                 .diagnostic(declared.module, declared_at(declared), message)
-                .help("leave `equals` out: an ordered type's `equals` is its `cmp`'s `Eq`"));
+                .note("two values are equal when `cmp` returns `Eq`")
+                .help("remove `equals`"));
         }
         let implied = equals_of(program, cx, at, equals);
         program.functions.push(implied);
@@ -211,6 +218,11 @@ impl Member {
     }
 }
 
+struct Underivable {
+    /// The signature that can be derived.
+    expected: String,
+}
+
 fn derive(
     data: &n::Data,
     member: Member,
@@ -218,12 +230,14 @@ fn derive(
     prelude: &PreludeIds,
     symbols: &Symbols,
     sites: &mut h::Sites,
-) -> Result<Vec<h::Clause>, String> {
+) -> Result<Vec<h::Clause>, Underivable> {
     let feeds = matches!(member, Member::HashInto) && prelude.write_u64.is_some();
     let fits =
         member.fits(signature, data, prelude) && (feeds || !matches!(member, Member::HashInto));
     if !fits {
-        return Err(misfit(data, member, signature, symbols));
+        return Err(Underivable {
+            expected: derivable_signature(data, member, signature, symbols),
+        });
     }
     let mut writer = Writer {
         sites,
@@ -275,7 +289,7 @@ fn constructors(data: &n::Data) -> Vec<ConstructorShape> {
     )
 }
 
-fn misfit(
+fn derivable_signature(
     data: &n::Data,
     member: Member,
     signature: &h::SignatureDecl,
@@ -296,10 +310,7 @@ fn misfit(
         Member::ToStr => format!("{own} -> Str"),
         Member::HashInto => format!("({own}, h) -> h"),
     };
-    format!(
-        "`{}` without a body is derived, and is derived only as `{expected}`",
-        symbols.text(signature.spelling)
-    )
+    format!("{} : {expected}", symbols.text(signature.spelling))
 }
 
 struct Writer<'a> {

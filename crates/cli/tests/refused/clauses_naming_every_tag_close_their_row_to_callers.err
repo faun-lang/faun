@@ -1,4 +1,4 @@
-error: `C` is not a tag of `[A, B]`
+error: `[A, B]` has no tag `C`
  --> clauses_naming_every_tag_close_their_row_to_callers.fn:7:39
   |
 3 | f(A) -> 1

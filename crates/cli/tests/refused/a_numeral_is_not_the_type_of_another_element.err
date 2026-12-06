@@ -1,4 +1,4 @@
-error: a numeral cannot be a `Str`
+error: this numeral cannot be a `Str`
  --> a_numeral_is_not_the_type_of_another_element.fn:1:9
   |
 1 | expect [1, "a"].len() == 2

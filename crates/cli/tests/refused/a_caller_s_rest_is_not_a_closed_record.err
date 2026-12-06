@@ -6,4 +6,4 @@ error: mismatched types
 4 | first(items) -> items
   |                 ^^^^^ expected `List({x: Nat})`, found `List({x: Nat, *})`
   |
-  = note: a `*` a signature writes is a rest its caller chooses, so a row with it is not a closed one
+  = note: the caller chooses what `*` stands for, and the other type has none

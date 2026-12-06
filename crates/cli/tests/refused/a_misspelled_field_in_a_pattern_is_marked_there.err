@@ -1,4 +1,4 @@
-error: the record `{age: Nat, name: Str}` has no field `nmae`
+error: `{age: Nat, name: Str}` has no field `nmae`
  --> a_misspelled_field_in_a_pattern_is_marked_there.fn:2:10
   |
 2 | greeting({nmae, *}) -> nmae

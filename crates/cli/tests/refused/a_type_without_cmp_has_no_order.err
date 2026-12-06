@@ -1,7 +1,8 @@
-error: `Size` has no field or method `cmp`
+error: `Size` has no method `cmp`
  --> a_type_without_cmp_has_no_order.fn:6:37
   |
 6 | main!(host) -> host.exit!(U8.of_nat((Small < Large).to_nat()))
   |                                     ^^^^^^^^^^^^^^^
   |
-  = help: declare `cmp : (Size, Size) -> Order` with no body in `Size`'s block to derive it
+  = note: this operator calls `cmp`
+  = help: derive it in the block of `Size`: `cmp : (Size, Size) -> Order`

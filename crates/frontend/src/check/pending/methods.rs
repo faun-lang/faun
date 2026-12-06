@@ -2,11 +2,11 @@ use super::{
     Advised, BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashSet,
     MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError, PendingMethod, Reach,
     Requirement, Scheme, SuppliedArguments, Symbol, Ty, TypePair, View, apply_signature,
-    argument_at, counted, extra_arguments, failure, free_variables, given, missing_arguments, n,
-    show, show_pair,
+    argument_at, counted, defect, extra_arguments, failure, free_variables, given,
+    missing_arguments, n, show, show_pair,
 };
 use crate::check::calls::PassedArguments;
-use crate::check::{Callee, Cause, Mismatch, TypedSpan};
+use crate::check::{Callee, Cause, Mismatch, NUMERAL_NOTE, TypedSpan};
 use crate::spelling::closest;
 
 impl Checker<'_> {
@@ -129,7 +129,7 @@ impl Checker<'_> {
                         let receiver = self.infer.resolve(pending.receiver);
                         let error = match receiver.view() {
                             View::Var(_) => {
-                                let message = format!("no field or method `{name}` is in scope");
+                                let message = format!("unknown field or method `{name}`");
                                 failure(pending.module, pending.span, message)
                             }
                             View::Rigid(_) => self.unbounded(&pending),
@@ -195,12 +195,14 @@ impl Checker<'_> {
             return None;
         }
         let shown = show(receiver, &self.names);
-        let error = failure(
-            pending.module,
-            pending.span,
-            format!("a numeral cannot be a `{shown}`"),
-        )
-        .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`");
+        let message = pending.required_by.map_or_else(
+            || format!("this numeral cannot be a `{shown}`"),
+            |Requirement { definition, .. }| {
+                let definition = self.symbols.spelling(definition);
+                format!("`{definition}` needs a numeral type, not a `{shown}`")
+            },
+        );
+        let error = failure(pending.module, pending.span, message).note(NUMERAL_NOTE);
         let at = ModuleSite {
             module: pending.module,
             span: pending.span,
@@ -219,9 +221,12 @@ impl Checker<'_> {
     /// For a defaulted numeral, point at the member request near the numeral
     /// rather than a later use.
     pub(in crate::check) fn lacking(&self, pending: &PendingMethod, receiver: &Ty) -> PassError {
+        if let Some(error) = self.no_numeral(pending) {
+            return error;
+        }
         let name = self.symbols.text(pending.name);
         let shown = show(receiver, &self.names);
-        let message = format!("`{shown}` has no field or method `{name}`");
+        let message = format!("`{shown}` has no {} `{name}`", member_noun(pending));
         let error = match &pending.defaulted {
             Some(Defaulted {
                 written: ModuleSite { module, span },
@@ -238,13 +243,20 @@ impl Checker<'_> {
                 failure(at_module, at_span, message).also(
                     *module,
                     *span,
-                    format!("the compiler defaults this numeral to `{default}` because it cannot infer its type"),
+                    format!("this numeral defaults to `{default}`"),
                 )
             }
             None => failure(pending.module, pending.span, message),
         };
-        if let Some(help) = pending.site.and_then(|site| self.prefix_helps.get(&site)) {
-            return error.help(*help);
+        if let Some(prefix) = pending.site.and_then(|site| self.prefixes.get(&site)) {
+            return prefix.explain(error);
+        }
+        let error = self.explain_use(error, pending);
+        if let Some(data) = self.record_to_order(pending.name, receiver) {
+            let name = self.symbols.spelling(data.name);
+            return error
+                .note(format!("`{name}` contains a record, which has no order"))
+                .help(self.write_cmp(data));
         }
         if let Some(help) = self.derivable(pending.name, receiver) {
             return error.help(help);
@@ -256,11 +268,13 @@ impl Checker<'_> {
             .is_some_and(|implementations| implementations.iter().any(|it| it.owner == int));
         if *receiver == Ty::named(self.prelude.nat, Vec::new()) && int_has {
             let help = if pending.defaulted.is_some() {
-                "`Nat` has no negative numbers: use `Int` here, for example with a signature, or by writing `Int.of_nat(…)`"
+                "give it the type `Int` in a signature, or convert it: `Int.of_nat(…)`"
             } else {
-                "`Nat` has no negative numbers: use `Int` here, for example by writing `Int.of_nat(…)`"
+                "convert it to an `Int`: `Int.of_nat(…)`"
             };
-            return error.help(help);
+            return error
+                .note(format!("`Int` has a method `{name}`"))
+                .help(help);
         }
         error.did_you_mean(self.similar_member(pending, receiver))
     }
@@ -295,6 +309,42 @@ impl Checker<'_> {
         closest(self.symbols.text(pending.name), members)
     }
 
+    /// Say where a member comes from that the marked code does not write.
+    fn explain_use(&self, error: PassError, pending: &PendingMethod) -> PassError {
+        let at = ModuleSite {
+            module: pending.module,
+            span: pending.span,
+        };
+        let name = self.symbols.text(pending.name);
+        if let Some(Requirement { definition, .. }) = pending.required_by {
+            let definition = match self.symbols.spelling(definition) {
+                // A build replaces `dbg` by one of these.
+                "dbg_shown" | "dbg_hidden" => "dbg",
+                written => written,
+            };
+            if error.at == at {
+                error.note(format!("`{definition}` needs `{name}`"))
+            } else {
+                error
+            }
+        } else if pending.places.is_some() && !names_member(pending) {
+            error.note(format!("this operator calls `{name}`"))
+        } else {
+            error
+        }
+    }
+
+    /// Records lack an intrinsic order, so a declared type supplies its own
+    /// `cmp`.
+    fn record_to_order(&self, member: Symbol, receiver: &Ty) -> Option<&n::Data> {
+        let View::Named(owner, _) = receiver.view() else {
+            return None;
+        };
+        let data = self.declaration(owner)?;
+        let is_wrapper = || self.wrapped_record(data).is_some();
+        (self.prelude.cmp == Some(member) && is_wrapper()).then_some(data)
+    }
+
     pub(in crate::check) fn unshow(&mut self, root: usize, pending: &PendingMethod) {
         let site = self.pending_methods[root]
             .site
@@ -320,14 +370,6 @@ impl Checker<'_> {
             format!("{name}({})", variables.join(", "))
         };
         let is = |derived: Option<Symbol>| derived == Some(member);
-        // Records lack an intrinsic order, so a declared type supplies its own
-        // `cmp`.
-        if is(self.prelude.cmp) && self.wrapped_record(data).is_some() {
-            return Some(format!(
-                "`{name}` contains a record, which has no ordering: {}",
-                self.write_cmp(data)
-            ));
-        }
         let (shape, bound): (String, fn(&str) -> String) = if is(self.prelude.equals) {
             (format!("({ty}, {ty}) -> Bool"), |a| {
                 format!("Equatable({a})")
@@ -356,7 +398,7 @@ impl Checker<'_> {
         };
         let member = self.symbols.text(member);
         Some(format!(
-            "declare `{member} : {shape}{bounds}` with no body in `{name}`'s block to derive it"
+            "derive it in the block of `{name}`: `{member} : {shape}{bounds}`"
         ))
     }
 
@@ -384,21 +426,30 @@ impl Checker<'_> {
             .find(|method| self.defined.get(&method.target) == Some(&at))
             .and_then(|method| self.data.get(&method.owner));
         if let Some(data) = deriving {
-            let message = format!(
-                "`{}` contains the unordered record `{record}`, so the compiler cannot derive its `cmp`",
-                self.symbols.spelling(data.name)
+            let name = self.symbols.spelling(data.name);
+            let message = format!("the compiler cannot derive `cmp` for `{name}`");
+            return Some(
+                failure(pending.module, pending.span, message)
+                    .note(format!(
+                        "`{name}` contains `{record}`, and a record has no order"
+                    ))
+                    .help(self.write_cmp(data)),
             );
-            let help = self.write_cmp(data);
-            return Some(failure(pending.module, pending.span, message).help(help));
         }
-        let message = format!("`{record}` has no field or method `cmp`");
-        let help = self.key(fields).map_or_else(
-            || "a record has no order: wrap it in a type whose block writes `cmp`".to_owned(),
-            |key| format!(
-                "a record has no order: order by a key, as `sort_on(|r| {key})` does, or wrap it in a type whose block writes `cmp`"
-            ),
-        );
-        Some(failure(pending.module, pending.span, message).help(help))
+        let message = format!("`{record}` has no {} `cmp`", member_noun(pending));
+        let error = failure(pending.module, pending.span, message);
+        let error = self.explain_use(error, pending);
+        let error = error.note("a record has no order");
+        let sorts = |Requirement { definition, .. }: Requirement| {
+            self.symbols.spelling(definition) == "List.sort"
+        };
+        Some(error.help(match (self.key(fields), pending.required_by) {
+            (Some(key), Some(requirement)) if sorts(requirement) => {
+                format!("sort by a key: `sort_on(|r| {key})`")
+            }
+            (Some(key), None) => format!("compare a key of each record, such as `{key}`"),
+            _ => "wrap the record in a type with a `cmp` clause".to_owned(),
+        }))
     }
 
     pub(in crate::check) fn named(&self, fields: &[(Symbol, Ty)]) -> Vec<Symbol> {
@@ -443,11 +494,11 @@ impl Checker<'_> {
             let field = self.symbols.spelling(record.first?);
             let constructor = self.symbols.spelling(record.constructor);
             Some(format!(
-                ", as `cmp({constructor}(a), {constructor}(b)) -> a.{field}.cmp(b.{field})`"
+                ": `cmp({constructor}(a), {constructor}(b)) -> a.{field}.cmp(b.{field})`"
             ))
         });
         format!(
-            "write `cmp`'s clauses in `{name}`'s block{}",
+            "write a `cmp` clause in the block of `{name}`{}",
             example.unwrap_or_default()
         )
     }
@@ -469,21 +520,21 @@ impl Checker<'_> {
 
     pub(in crate::check) fn undecided(&self, pending: &PendingMethod) -> PassError {
         let member = self.symbols.text(pending.name);
-        let message = format!("cannot infer a type needed to resolve `{member}`");
+        let message = format!("the compiler cannot infer which `{member}` this calls");
         let mut origin = pending;
         while let Some(index) = origin.parent_requirement {
             origin = &self.pending_methods[index];
         }
         let note = if std::ptr::eq(origin, pending) {
-            format!("more than one type has `{member}`, and nothing here says which this value is")
+            format!("more than one type has a `{member}`")
         } else {
             let receiver = show(self.infer.resolve(origin.receiver), &self.names);
             let owner = self.symbols.text(origin.name);
-            format!("`{receiver}`'s `{owner}` needs `{member}` for an inferred type written as `_`")
+            format!("`{owner}` on a `{receiver}` needs the `{member}` of an unknown type, `_`")
         };
         failure(pending.module, pending.span, message)
             .note(note)
-            .help("let a signature decide it")
+            .help("give the value a type in a signature")
     }
 
     pub(in crate::check) fn unbounded(&self, pending: &PendingMethod) -> PassError {
@@ -502,8 +553,18 @@ impl Checker<'_> {
             return self.type_member(pending, variable);
         }
         let message = variable.map_or_else(
-            || format!("a type variable has no field or method `{member}`"),
-            |variable| format!("the type variable `{variable}` has no field or method `{member}`"),
+            || {
+                format!(
+                    "this type variable has no {} `{member}`",
+                    member_noun(pending)
+                )
+            },
+            |variable| {
+                format!(
+                    "type variable `{variable}` has no {} `{member}`",
+                    member_noun(pending)
+                )
+            },
         );
         // A numeral implicitly requires a member, so the diagnostic names both
         // the numeral and its complete bound.
@@ -527,36 +588,27 @@ impl Checker<'_> {
                 ),
             };
             let message = variable.map_or_else(
-                || format!("this type variable cannot take {what}"),
-                |variable| format!("the type variable `{variable}` cannot take {what}"),
+                || format!("this type variable cannot be {what}"),
+                |variable| format!("type variable `{variable}` cannot be {what}"),
             );
             return failure(pending.module, pending.span, message)
                 .label(format!("{needs} `{named}.{member}`"))
-                .help(format!("add `{bound}` to the signature's `where`"));
+                .help(add_bound(&bound));
         }
         let error = failure(pending.module, pending.span, message);
         let written = variable.and_then(|variable| self.written_bound(pending, variable));
         let help = written.map_or_else(
-            || format!("give it `{member}` with a `where` bound in the signature"),
-            |bound| format!("write `{bound}` in the signature's `where`"),
+            || format!("add a bound for `{member}` to the signature's `where`"),
+            |bound| add_bound(&bound),
         );
-        let Some(Requirement {
-            definition,
-            through,
-            ..
-        }) = pending.required_by
-        else {
-            return error.help(help);
-        };
-        let definition = self.symbols.spelling(definition);
-        let error = error.note(format!("`{definition}` requires `{member}` here"));
-        match (through, variable) {
-            (Some(alias), Some(variable)) => error.help(format!(
-                "write `{}({variable})` in the signature's `where`, as `{definition}` does",
-                self.symbols.spelling(alias)
-            )),
-            _ => error.help(help),
-        }
+        let error = self.explain_use(error, pending);
+        let through = pending.required_by.and_then(|required| required.through);
+        error.help(match (through, variable) {
+            (Some(alias), Some(variable)) => {
+                add_bound(&format!("{}({variable})", self.symbols.spelling(alias)))
+            }
+            _ => help,
+        })
     }
 
     pub(in crate::check) fn written_bound(
@@ -719,9 +771,11 @@ impl Checker<'_> {
                 pending.module,
                 pending.span,
                 format!(
-                    "cannot resolve `{spelled}` on a record with fields the caller chooses via `*`"
+                    "`{}` has no method `{spelled}`",
+                    show(receiver, &self.names)
                 ),
-            ));
+            )
+            .note("the caller chooses the fields that `*` stands for"));
         }
         // Close row tails only after inference has finished filling them.
         if let View::Variants(_, Some(tail)) = receiver.view() {
@@ -733,10 +787,11 @@ impl Checker<'_> {
                         pending.module,
                         pending.span,
                         format!(
-                            "cannot resolve `{spelled}` on `{}` because `*` permits caller-chosen tags",
+                            "`{}` has no method `{spelled}`",
                             show(receiver, &self.names)
                         ),
-                    ));
+                    )
+                    .note("the caller chooses the tags that `*` stands for"));
                 }
             }
         }
@@ -862,7 +917,12 @@ impl Checker<'_> {
     ) -> PassError {
         let module = pending.module;
         let (at, parameter, parameters, reason) = match misfit {
-            CallMismatch::Message(message) => return failure(module, pending.span, message),
+            CallMismatch::Defect(rule) => {
+                return defect(rule).at(ModuleSite {
+                    module,
+                    span: pending.span,
+                });
+            }
             CallMismatch::Argument {
                 at,
                 parameter,
@@ -889,7 +949,7 @@ impl Checker<'_> {
             } => return self.miscounted_method(pending, parameter_count, &missing, &extra),
         };
         let (Some(places), Some(argument)) = (&pending.places, argument_at(pending, at)) else {
-            return self.misfit_bound(pending, at, parameter);
+            return self.misfit_bound(pending, at, parameter, &reason);
         };
         let actual = pending.arguments[at - 1];
         let error = self.mismatch(module, argument, &actual, &parameter, &reason);
@@ -937,23 +997,31 @@ impl Checker<'_> {
     }
 
     /// A bound's member is called where no argument is written.
-    fn misfit_bound(&self, pending: &PendingMethod, at: usize, parameter: Ty) -> PassError {
+    fn misfit_bound(
+        &self,
+        pending: &PendingMethod,
+        at: usize,
+        parameter: Ty,
+        reason: &Mismatch,
+    ) -> PassError {
         let (which, actual) = if at == 0 {
             ("the receiver".to_owned(), pending.receiver)
         } else {
             (format!("argument {at}"), pending.arguments[at - 1])
         };
+        let error = self.mismatch(pending.module, pending.span, &actual, &parameter, reason);
+        if let Mismatch::NotAmong { row, .. } = reason
+            && names_member(pending)
+        {
+            return if matches!(row.view(), View::Record(_, Some(_))) {
+                error.note("the caller chooses the fields that `*` stands for")
+            } else {
+                error
+            };
+        }
         let name = self.symbols.text(pending.name);
-        let TypePair { expected, found } = show_pair(
-            self.infer.resolve(parameter),
-            self.infer.resolve(actual),
-            &self.names,
-        );
-        failure(
-            pending.module,
-            pending.span,
-            format!("{which} of `{name}` should be `{expected}`, but is `{found}`"),
-        )
+        let error = error.note(format!("this is {which} of `{name}`"));
+        self.explain_use(error, pending)
     }
 
     fn wrong_result(&self, pending: &PendingMethod, returned: Ty, reason: &Mismatch) -> PassError {
@@ -1008,7 +1076,7 @@ impl Checker<'_> {
                 });
             }
             let supplied = SuppliedArguments {
-                name,
+                name: Some(name),
                 argument_count: pending.arguments.len(),
             };
             return missing_arguments(error, module, None, supplied, missing);
@@ -1027,7 +1095,7 @@ impl Checker<'_> {
             end: pending.span.end,
         };
         let supplied = SuppliedArguments {
-            name,
+            name: Some(name),
             argument_count: pending.arguments.len(),
         };
         missing_arguments(error, module, Some(parenthesized), supplied, missing)
@@ -1069,6 +1137,18 @@ impl Checker<'_> {
             )?;
         }
         Ok(())
+    }
+}
+
+fn add_bound(bound: &str) -> String {
+    format!("add a bound to the signature's `where`: `{bound}`")
+}
+
+fn member_noun(pending: &PendingMethod) -> &'static str {
+    if names_member(pending) {
+        "field or method"
+    } else {
+        "method"
     }
 }
 

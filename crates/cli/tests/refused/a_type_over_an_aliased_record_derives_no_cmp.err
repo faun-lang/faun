@@ -1,7 +1,8 @@
-error: `Item` contains the unordered record `{id: Nat, score: Nat}`, so the compiler cannot derive its `cmp`
+error: the compiler cannot derive `cmp` for `Item`
  --> a_type_over_an_aliased_record_derives_no_cmp.fn:4:3
   |
 4 |   cmp : (Item, Item) -> Order
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`
+  = note: `Item` contains `{id: Nat, score: Nat}`, and a record has no order
+  = help: write a `cmp` clause in the block of `Item`: `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`

@@ -519,9 +519,7 @@ fn suggests_record_sort_key() {
     );
     assert_eq!(
         failure.help,
-        [
-            "a record has no order: order by a key, as `sort_on(|r| (r.id, r.name))` does, or wrap it in a type whose block writes `cmp`"
-        ]
+        ["compare a key of each record, such as `(r.id, r.name)`"]
     );
 }
 
@@ -540,9 +538,7 @@ fn suggests_explicit_record_cmp() {
     assert_eq!(failure.message, "`Item` has no field or method `cmp`");
     assert_eq!(
         failure.help,
-        [
-            "`Item` contains a record, which has no ordering: write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`"
-        ]
+        ["write a `cmp` clause in the block of `Item`: `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`"]
     );
 }
 
@@ -554,13 +550,13 @@ fn rejects_derived_record_cmp() {
     for (source, message, help) in [
         (
             "Item : {score: Nat, id: Nat}.(\n  cmp : (Item, Item) -> Order\n)\n",
-            "`Item` contains the unordered record `{id: Nat, score: Nat}`, so the compiler cannot derive its `cmp`",
-            "write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`",
+            "the compiler cannot derive `cmp` for `Item`",
+            "write a `cmp` clause in the block of `Item`: `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`",
         ),
         (
             "Shape : [Dot, Box({w: Nat})].(\n  cmp : (Shape, Shape) -> Order\n)\n",
-            "`Shape` contains the unordered record `{w: Nat}`, so the compiler cannot derive its `cmp`",
-            "write `cmp`'s clauses in `Shape`'s block",
+            "the compiler cannot derive `cmp` for `Shape`",
+            "write a `cmp` clause in the block of `Shape`",
         ),
     ] {
         let fixture = Fixture::new("check");

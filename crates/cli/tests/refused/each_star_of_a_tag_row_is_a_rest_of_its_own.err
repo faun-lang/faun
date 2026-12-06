@@ -6,5 +6,5 @@ error: mismatched types
 6 | kept(x) -> x
   |            ^ expected `[A, B]`, found `[A, B, *]`
   |
-  = note: each `*` a signature writes is a rest of its own, which its caller chooses, so a row with one `*` is not a row with another
+  = note: each `*` in a signature stands for a different rest, which the caller chooses
   = help: write `_` as the return type to let the compiler infer the row's rest

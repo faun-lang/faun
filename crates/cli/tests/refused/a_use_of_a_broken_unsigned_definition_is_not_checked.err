@@ -1,8 +1,10 @@
-error: `Str` has no field or method `add`
+error: `Str` has no method `add`
  --> a_use_of_a_broken_unsigned_definition_is_not_checked.fn:1:12
   |
 1 | base(n) -> "${n}" + 1
   |            ^^^^^^^^^^
+  |
+  = note: this operator calls `add`
 
 error: mismatched types
   --> a_use_of_a_broken_unsigned_definition_is_not_checked.fn:11:13

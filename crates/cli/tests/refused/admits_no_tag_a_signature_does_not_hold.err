@@ -1,4 +1,4 @@
-error: `Blah` is not a tag of `[NotFound]`
+error: `[NotFound]` has no tag `Blah`
  --> admits_no_tag_a_signature_does_not_hold.fn:8:14
   |
 7 | bar : Nat -> Result(Nat, [NotFound])

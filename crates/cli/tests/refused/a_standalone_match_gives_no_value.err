@@ -1,4 +1,4 @@
-error: a numeral cannot be a `{}`
+error: this numeral cannot be a `{}`
  --> a_standalone_match_gives_no_value.fn:4:12
   |
 4 |     0 then 5

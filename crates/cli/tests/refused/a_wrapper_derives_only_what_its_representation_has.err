@@ -1,7 +1,8 @@
-error: `Point` contains the unordered record `{x: Nat, y: Nat}`, so the compiler cannot derive its `cmp`
+error: the compiler cannot derive `cmp` for `Point`
  --> a_wrapper_derives_only_what_its_representation_has.fn:2:3
   |
 2 |   cmp : (Point, Point) -> Order
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: write `cmp`'s clauses in `Point`'s block, as `cmp(Point(a), Point(b)) -> a.x.cmp(b.x)`
+  = note: `Point` contains `{x: Nat, y: Nat}`, and a record has no order
+  = help: write a `cmp` clause in the block of `Point`: `cmp(Point(a), Point(b)) -> a.x.cmp(b.x)`

@@ -6,4 +6,5 @@ error: mismatched types
   |                    |
   |                    expected because this is `Nat`
   |
-  = help: `&` binds looser than `==`: write `(flags & (bit << 2)) == 4`
+  = note: `&` binds looser than `==`
+  = help: group the `&`: `(flags & (bit << 2)) == 4`

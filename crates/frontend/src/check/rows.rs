@@ -50,7 +50,8 @@ impl Checker<'_> {
     ///
     /// Without closure, clauses for only `A` and `B` would still let callers
     /// pass a `C`. A guard may fail, so its pattern cannot cover remaining
-    /// tags. A rigid tail belongs to the caller and requires a catch-all.
+    /// tags. A rigid tail belongs to the caller, and coverage looks for the
+    /// catch-all it needs.
     pub(super) fn close_rows(
         &mut self,
         ty: &Ty,
@@ -93,8 +94,6 @@ impl Checker<'_> {
                     Ty::variants(tags, None)
                 };
                 match tail.map(Ty::view) {
-                    // Only coverage can tell whether a catch-all matches the
-                    // tags the caller chooses.
                     Some(View::Rigid(_)) => {}
                     Some(_) if tagged => {
                         let resolved = self.infer.resolve(ty);

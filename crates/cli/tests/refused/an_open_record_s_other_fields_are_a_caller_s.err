@@ -1,5 +1,7 @@
-error: cannot resolve `equals` on a record with fields the caller chooses via `*`
+error: `{x: Nat, *}` has no method `equals`
  --> an_open_record_s_other_fields_are_a_caller_s.fn:4:15
   |
 4 | same(a, b) -> a == b
   |               ^^^^^^
+  |
+  = note: the caller chooses the fields that `*` stands for

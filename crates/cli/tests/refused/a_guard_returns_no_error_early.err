@@ -1,0 +1,7 @@
+error: this guard cannot return early with `?`
+ --> a_guard_returns_no_error_early.fn:2:9
+  |
+2 | f(n) if n.to_str().to_nat()? > 1 -> 1
+  |         ^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: match the `Result` in the clause's body

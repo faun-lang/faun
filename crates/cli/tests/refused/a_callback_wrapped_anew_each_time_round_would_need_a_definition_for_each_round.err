@@ -1,8 +1,8 @@
-error: this lambda wraps the callback it receives and passes itself as the next callback
+error: this lambda wraps another one in each recursive call
  --> a_callback_wrapped_anew_each_time_round_would_need_a_definition_for_each_round.fn:5:29
   |
 5 | nest(Succ(n), f) -> nest(n, |x| f(x) + 1)
   |                             ^^^^^^^^^^^^
   |
-  = note: each recursive call would require another definition
-  = help: recurse on data that says what to call instead
+  = note: the compiler builds a definition for each lambda, without end
+  = help: pass data in place of the lambda, and choose the call from it

@@ -1,8 +1,8 @@
-error: cannot infer a type needed to resolve `cmp`
+error: the compiler cannot infer which `cmp` this calls
  --> empty_lists_sorted_need_their_element_type_decided.fn:4:15
   |
 4 | nothing(_) -> [].sort().len() == 0
   |               ^^^^^^^^^
   |
-  = note: `List(_)`'s `sort` needs `cmp` for an inferred type written as `_`
-  = help: let a signature decide it
+  = note: `sort` on a `List(_)` needs the `cmp` of an unknown type, `_`
+  = help: give the value a type in a signature
