@@ -6,6 +6,8 @@ mod native_terrain;
 mod render_abi;
 mod sdl;
 mod terrain;
+#[cfg(faun_native_window)]
+mod window;
 
 use graph::Pass;
 
@@ -94,9 +96,17 @@ enum Shader<'a> {
 
 impl Gpu {
     fn open(sdl: Rc<Sdl>) -> Result<Self, String> {
+        Self::open_video(sdl, false)
+    }
+
+    fn open_video(sdl: Rc<Sdl>, windowed: bool) -> Result<Self, String> {
         unsafe {
             #[cfg(not(all(target_os = "macos", faun_native_import)))]
-            (sdl.hint)(c"SDL_VIDEO_DRIVER".as_ptr(), c"offscreen".as_ptr());
+            if !windowed {
+                (sdl.hint)(c"SDL_VIDEO_DRIVER".as_ptr(), c"offscreen".as_ptr());
+            }
+            #[cfg(all(target_os = "macos", faun_native_import))]
+            let _ = windowed;
             if !(sdl.init)(sdl::VIDEO) {
                 return Err(sdl.fail("init video"));
             }
