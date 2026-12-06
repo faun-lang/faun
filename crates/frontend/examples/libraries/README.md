@@ -10,8 +10,6 @@ assume the dependency is already named in `package.uses`. See
 - [chess](chess/README.md): FEN positions, legal moves and perft.
 - [clap](clap/README.md): Parse a command line into a typed record and
   generate help from the same option declarations.
-- [combinatorics](combinatorics/README.md): Generate permutations,
-  combinations and Cartesian powers of a list.
 - [crc](crc/README.md): CRC-32 and Adler-32.
 - [datetime](datetime/README.md): Dates, times, spans and time zones after
   Rust's Jiff, with TZif zones, gaps and folds, and RFC 3339 and strftime

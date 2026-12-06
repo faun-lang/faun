@@ -1,8 +1,9 @@
-# The standard package's root: its public API, the names and modules a
-# program imports from `std`.
+# The standard package's root: its public API. The prelude's names, and
+# the modules a program imports by name, as `import std.combinatorics`.
 
 package {}
 
 import prelude {Bool.*, Order.*, Nat.*, Int.*, U8, U16, U32, U64, Duration, Timestamp, List.*, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet}
+import combinatorics
 
-export {Bool.*, Order.*, Nat.*, Int.*, U8, U16, U32, U64, Duration, Timestamp, List.*, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet}
+export {Bool.*, Order.*, Nat.*, Int.*, U8, U16, U32, U64, Duration, Timestamp, List.*, Result.*, Str, F32, F64, Hasher, Equatable, Ordered, Printable, Hashable, Map, Mixer, Set, SortedMap, SortedSet, combinatorics}

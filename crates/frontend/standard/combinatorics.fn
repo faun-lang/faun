@@ -1,0 +1,128 @@
+# Permutations, combinations and Cartesian products of lists, as Python's
+# `itertools` has them. Import what you need:
+#
+#   import std.combinatorics {combinations2, permutations}
+#
+# Every function builds its whole result, and the results grow fast: `n`
+# items give `n^k` products of length `k`. Results come in the order of the
+# input, so sorted input gives sorted results.
+#
+# The functions taking a length `k` return lists. The ones ending in 2 or 3
+# return tuples, which a lambda takes apart as `|(a, b)|`; a list pattern
+# `|[a, b]|` is refused, because it does not match lists of other lengths.
+
+export {
+  permutations, product, combinations, combinations_with_replacement,
+  permutations2, combinations2, combinations3, product2, product3
+}
+
+# Every ordering of `k` items, each position used at most once:
+# `n! / (n - k)!` of them, none when `k` is more than `n`.
+permutations : (List(a), Nat) -> List(List(a))
+permutations(xs, k) -> generate(xs, k, Once, AnyOrder)
+expect permutations([1, 2, 3], 2) == [[1, 2], [1, 3], [2, 1], [2, 3], [3, 1], [3, 2]]
+expect permutations(["a", "b", "c"], 3).len() == 6
+expect permutations([1, 2], 3) == []
+expect permutations([1, 2], 0) == [[]]
+
+# `xs` with itself `k` times: every list of `k` items, each item usable any
+# number of times, `n^k` of them. For different lists, see `product2`.
+product : (List(a), Nat) -> List(List(a))
+product(xs, k) -> generate(xs, k, Reused, AnyOrder)
+expect product([0, 1], 2) == [[0, 0], [0, 1], [1, 0], [1, 1]]
+expect product([0, 1], 3).len() == 8
+expect product(['L', 'R'], 1) == [['L'], ['R']]
+
+# Every choice of `k` items, in input order, each position used at most once:
+# `n! / (k! (n - k)!)` of them.
+combinations : (List(a), Nat) -> List(List(a))
+combinations(xs, k) -> generate(xs, k, Once, InOrder)
+expect combinations([1, 2, 3, 4], 2) == [[1, 2], [1, 3], [1, 4], [2, 3], [2, 4], [3, 4]]
+expect combinations([1, 2, 3, 4], 3).len() == 4
+expect combinations([1, 2], 3) == []
+
+# Every choice of `k` items, in input order, each item usable any number of
+# times: the ways to pick `k` scoops from `n` flavours.
+combinations_with_replacement : (List(a), Nat) -> List(List(a))
+combinations_with_replacement(xs, k) -> generate(xs, k, Reused, InOrder)
+expect combinations_with_replacement([1, 2, 3], 2) == [[1, 1], [1, 2], [1, 3], [2, 2], [2, 3], [3, 3]]
+expect combinations_with_replacement(["vanilla", "mint"], 3).len() == 4
+
+# Every ordered pair of two different positions: `permutations(xs, 2)` as
+# tuples.
+permutations2 : List(a) -> List((a, a))
+permutations2(xs) -> selections(xs).flat_map(|(x, others)| others.map(|y| (x, y)))
+expect permutations2([1, 2, 3]) == [(1, 2), (1, 3), (2, 1), (2, 3), (3, 1), (3, 2)]
+expect permutations2(["home", "work"]).map(|(from, to)| "${from}->${to}") == ["home->work", "work->home"]
+
+# Every unordered pair of two different positions, in input order:
+# `combinations(xs, 2)` as tuples.
+combinations2 : List(a) -> List((a, a))
+combinations2(xs) -> pairs_onto(xs, [])
+expect combinations2([1, 2, 3]) == [(1, 2), (1, 3), (2, 3)]
+expect combinations2([1, 2, 3, 4]).count(|(a, b)| a + b == 5) == 2
+expect combinations2([1]) == []
+
+# Every unordered triple of three different positions, in input order:
+# `combinations(xs, 3)` as tuples.
+combinations3 : List(a) -> List((a, a, a))
+combinations3(xs) -> triples_onto(xs, [])
+expect combinations3([1, 2, 3, 4]) == [(1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4)]
+expect combinations3([1721, 979, 366, 299, 675, 1456]).filter(|(a, b, c)| a + b + c == 2020) == [(979, 366, 675)]
+
+# Every pair of an item of `xs` with an item of `ys`, which may have
+# different types: `len(xs) * len(ys)` of them.
+product2 : (List(a), List(b)) -> List((a, b))
+product2(xs, ys) -> xs.flat_map(|x| ys.map(|y| (x, y)))
+expect product2([1, 2], ["a", "b"]) == [(1, "a"), (1, "b"), (2, "a"), (2, "b")]
+expect product2([0, 1, 2], [0, 1]).len() == 6
+
+# Every triple of an item from each of three lists.
+product3 : (List(a), List(b), List(c)) -> List((a, b, c))
+product3(xs, ys, zs) -> xs.flat_map(|x| ys.flat_map(|y| zs.map(|z| (x, y, z))))
+expect product3([1, 2], ["a"], [True, False]) == [(1, "a", True), (1, "a", False), (2, "a", True), (2, "a", False)]
+expect product3([0, 1], [0, 1], [0, 1]).len() == 8
+
+Reuse : [Once, Reused]
+Arrangement : [InOrder, AnyOrder]
+
+generate : (List(a), Nat, Reuse, Arrangement) -> List(List(a))
+generate(_, Zero, _, _) -> [[]]
+generate(xs, Succ(remaining), reuse, order) -> walk(choices(xs, reuse, order), remaining, reuse, order)
+
+# Each choice extended by every shorter selection from what it leaves.
+walk : (List((a, List(a))), Nat, Reuse, Arrangement) -> List(List(a))
+walk([], _, _, _) -> []
+walk([(x, left), *rest], remaining, reuse, order) ->
+  generate(left, remaining, reuse, order)
+    .map(.prepend(x))
+    .concat(walk(rest, remaining, reuse, order))
+
+# Each way to pick one item: the item, and the list the next pick is from.
+choices : (List(a), Reuse, Arrangement) -> List((a, List(a)))
+choices(xs, Once, AnyOrder) -> selections(xs)
+choices(xs, Reused, AnyOrder) -> xs.map(|x| (x, xs))
+choices(xs, Once, InOrder) -> suffixes(xs)
+choices(xs, Reused, InOrder) -> suffixes(xs).map(|(x, after)| (x, after.prepend(x)))
+
+# Each item with every other item, in order.
+selections : List(a) -> List((a, List(a)))
+selections([]) -> []
+selections([head, *tail]) -> selections(tail)
+  .map(|(x, others)| (x, others.prepend(head)))
+  .prepend((head, tail))
+
+# Each item with the items after it.
+suffixes : List(a) -> List((a, List(a)))
+suffixes([]) -> []
+suffixes([head, *tail]) -> suffixes(tail).prepend((head, tail))
+
+# Passing the result along keeps every call last, so these are loops.
+pairs_onto : (List(a), List((a, a))) -> List((a, a))
+pairs_onto([], out) -> out
+pairs_onto([x, *rest], out) -> pairs_onto(rest, rest.fold(out, |pairs, y| pairs.append((x, y))))
+
+triples_onto : (List(a), List((a, a, a))) -> List((a, a, a))
+triples_onto([], out) -> out
+triples_onto([x, *rest], out) ->
+  triples_onto(rest, pairs_onto(rest, []).fold(out, |triples, (y, z)| triples.append((x, y, z))))

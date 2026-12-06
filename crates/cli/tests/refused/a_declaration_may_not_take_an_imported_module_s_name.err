@@ -1,0 +1,10 @@
+error: `combinatorics` is both an imported module and declared
+ --> a_declaration_may_not_take_an_imported_module_s_name.fn:3:1
+  |
+1 | import std.combinatorics
+  |            ------------- the module is imported here
+...
+3 | combinatorics : Nat -> Nat
+  | ^^^^^^^^^^^^^ declared here
+  |
+  = help: name the declaration something else

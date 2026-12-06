@@ -2,15 +2,9 @@
 # The shortest Hamiltonian path: visit every location exactly once, starting
 # and ending anywhere. Not Dijkstra's problem — no prefix-optimality survives
 # "visit everything" — but the inputs are eight locations, so walking every
-# permutation is honest, and the combinatorics library generates them.
+# permutation is honest, and the standard library's combinatorics generates them.
 
-package {
-  uses: {
-    combinatorics: "../libraries/combinatorics/src/combinatorics"
-  }
-}
-
-import combinatorics {permutations}
+import std.combinatorics {permutations}
 
 Edge : [Edge(Str, Str, Nat)]
 
