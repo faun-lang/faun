@@ -220,7 +220,7 @@ fn run(
         program.args(args).status()
     })?;
     if let Some(signal) = stopping_signal(status) {
-        eprintln!("the program was stopped by signal {signal}");
+        eprintln!("signal {signal} stopped the program");
         let shell = 128 + signal;
         let byte = u8::try_from(shell).unwrap_or(u8::MAX);
         return Ok(ExitCode::from(byte));
@@ -272,15 +272,14 @@ fn test(
         .map_err(Diagnostic::new)?;
     if !output.status.success() {
         report_failures(&results.failed, color);
-        // Each record is printed as its expectation is asked, so the one
-        // after the last record is the one that stopped.
-        let message = format!("the expectations stopped with {}", output.status);
-        let stopped = Diagnostic::new(message);
+        // Each record is printed as its expectation ends, so the one after the
+        // last record is the one that stopped.
+        let status = format!("the program ended with {}", output.status);
         return Err(match tests.expectations.get(results.completed) {
-            Some(running) => stopped
+            Some(running) => Diagnostic::new("this expectation stops the program")
                 .at_location(running.location.clone())
-                .note("this expectation was being asked"),
-            None => stopped,
+                .note(status),
+            None => Diagnostic::new("the expectations stop the program").note(status),
         });
     }
     report_summary(&results.failed, count, color)
@@ -288,11 +287,11 @@ fn test(
 
 fn report_failures(failed: &[Failure<'_>], color: Color) {
     for failure in failed {
-        let diagnostic = Diagnostic::new("this expectation does not hold");
+        let diagnostic = Diagnostic::new("this expectation is false");
         let expectation = failure.expectation;
         let mut diagnostic = diagnostic.at_location(expectation.location.clone());
         if let Some(definition) = &expectation.example_of {
-            diagnostic = diagnostic.note(format!("an example of `{definition}`"));
+            diagnostic = diagnostic.note(format!("it is an example of `{definition}`"));
         }
         match &failure.sides {
             Some(Comparison {
@@ -314,7 +313,7 @@ fn report_failures(failed: &[Failure<'_>], color: Color) {
                 },
             ) => {
                 diagnostic =
-                    diagnostic.note(format!("neither side is shown: `{ty}` has no `to_str`"));
+                    diagnostic.note(format!("`{ty}` has no `to_str`, so neither side is shown"));
             }
             None => {}
         }
@@ -332,12 +331,12 @@ fn report_summary(failed: &[Failure<'_>], count: usize, color: Color) -> Result<
     };
     let failures = failed.len();
     if failures == 0 {
-        let verb = if count == 1 { "holds" } else { "hold" };
+        let verb = if count == 1 { "passes" } else { "pass" };
         println!("{counted} {verb}");
         return Ok(());
     }
-    let verb = if failures == 1 { "does" } else { "do" };
-    let message = format!("{failures} of {counted} {verb} not hold");
+    let verb = if failures == 1 { "fails" } else { "fail" };
+    let message = format!("{failures} of {counted} {verb}");
     Err(Diagnostic::new(message))
 }
 
@@ -351,8 +350,9 @@ fn find_runner(target: &dyn Target) -> Result<&'static [&'static str], Diagnosti
         "mos6502-sim65" => Ok(&["sim65"]),
         "mos6502-nes" => Ok(&["Mesen"]),
         name => Err(
-            Diagnostic::new(format!("{name} programs do not run on this machine"))
-                .help(format!("cross-compile with `faun build --target {name}`")),
+            Diagnostic::new(format!("{name} programs cannot run on this machine")).help(format!(
+                "build the program instead: `faun build --target {name}`"
+            )),
         ),
     }
 }
@@ -382,11 +382,10 @@ fn execute<T>(
             if runner.is_empty() || error.kind() != io::ErrorKind::NotFound {
                 return diagnostic;
             }
-            diagnostic.help(format!(
-                "{} programs run in `{}`, which is not on the path",
-                target.name(),
-                command.display()
-            ))
+            let runner = command.display();
+            diagnostic
+                .note(format!("{} programs run in `{runner}`", target.name()))
+                .help(format!("install `{runner}`, and add it to the `PATH`"))
         })
     });
     fs::remove_dir_all(&directory).map_err(|error| file_error("remove", &directory, &error))?;
@@ -465,7 +464,7 @@ fn write(target: &dyn Target, image: &[u8], output: &Path) -> Result<PathBuf, Di
 }
 
 fn file_error(action: &str, path: &Path, error: &io::Error) -> Diagnostic {
-    Diagnostic::new(format!("cannot {action} {}: {error}", path.display()))
+    Diagnostic::new(format!("cannot {action} `{}`: {error}", path.display()))
 }
 
 #[cfg(test)]

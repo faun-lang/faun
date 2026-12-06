@@ -602,7 +602,7 @@ fn reports_signal_exit() {
     let output = faun.wait_with_output().unwrap();
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "the program was stopped by signal 9\n"
+        "signal 9 stopped the program\n"
     );
     assert_eq!(status.code(), Some(128 + 9));
 }
@@ -771,7 +771,7 @@ fn nbody_examples_pass() {
             .unwrap();
         let said = String::from_utf8(output.stdout).unwrap();
         assert!(output.status.success(), "{path}: {said}");
-        assert_eq!(said, "3 expectations hold\n", "{path}");
+        assert_eq!(said, "3 expectations pass\n", "{path}");
     }
 }
 
@@ -785,7 +785,7 @@ fn spectralnorm_passes() {
         .unwrap();
     let said = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{said}");
-    assert_eq!(said, "3 expectations hold\n");
+    assert_eq!(said, "3 expectations pass\n");
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -938,7 +938,7 @@ fn sat_solver_colours_australia() {
     );
 }
 
-/// A timing measures only a program whose expectations hold.
+/// A timing measures only a program whose expectations pass.
 #[test]
 fn benchmark_programs_pass() {
     for name in ["bench/grep.fn", "bench/sat.fn"] {
