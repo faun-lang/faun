@@ -338,12 +338,10 @@ F64 : U64.(
 
 )
 
-# `2^52`, the least value whose units are its last place.
+# This is the smallest magnitude with unit spacing.
 two_to_52 : F64
 two_to_52 = F64(0x4330000000000000)
 
-# The binary64 wrapper's seams: a pattern from the core becomes a word, and
-# a word's pattern goes to the core.
 wrap64 : Nat -> F64
 wrap64(pattern) -> F64(U64.of_nat(pattern))
 
@@ -362,37 +360,29 @@ rounded64(Finite(sign, mantissa, field), rule, _) if field < 1075 ->
   wrap64(rounded(binary64, sign, mantissa, field, rule))
 rounded64(_, _, x) -> x
 
-# `x` when it is exactly `i`; otherwise `Err(Inexact)`.
 exact_int64 : (F64, Int) -> Result(F64, [Inexact])
 exact_int64(x, i) if F64.integer_part(x) == Ok(i) -> Ok(x)
 exact_int64(_, _) -> Err(Inexact)
 
-# The pattern with the sign bit cleared, as a natural: the classification
-# of a value is a comparison of this against the exponent field's limits,
-# which no NaN's sign or payload can move.
+# The exponent thresholds work for all NaN payloads and signs.
 magnitude64 : F64 -> Nat
 magnitude64(F64(w)) -> U64.to_nat(w) % 0x8000000000000000
 
 f64 : U64 -> F64
 f64(bits) -> F64(bits)
 
-# A pattern's place in the total order, `rank`'s at this width, in a word:
-# the NaN viewed first, then a negative pattern complemented and any other
-# lifted above them, by setting the sign bit it lacks. Every place is below
-# 2^64, where `rank`'s sum is a natural no word is known to hold, so a
-# comparison is one of two words.
+# Every rank fits in a `U64`, so comparisons need only word arithmetic.
 place64 : U64 -> U64
 place64(bits) -> (
   sign = U64.of_nat(0x8000000000000000)
-  # The infinities' pattern, below which every pattern is a number, and the
-  # one NaN's, which `observe` puts in place of any other.
+  # The absolute pattern distinguishes infinities from NaNs.
   seen = if (bits & U64.of_nat(0x7fffffffffffffff)) > U64.of_nat(0x7ff0000000000000)
     then U64.of_nat(0x7ff8000000000000)
     else bits
   if seen >= sign then !seen else seen | sign
 )
 
-# The same order as `rank`'s, a NaN with a sign and a payload among them.
+# The negative NaN with a payload checks that its rank is canonical.
 expect (
   patterns = [0x8000000000000000, 0, 0xbff0000000000000, 0x3ff0000000000000, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0xfff8000000000001, 1, 0x800fffffffffffff]
   patterns.map(|p| place64(U64.of_nat(p)).to_nat()) == patterns.map(|p| rank(binary64, p))

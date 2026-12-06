@@ -339,12 +339,10 @@ F32 : U32.(
 
 )
 
-# `2^23`, the least value whose units are its last place.
+# This is the smallest magnitude with unit spacing.
 two_to_23 : F32
 two_to_23 = F32(0x4b000000)
 
-# The binary32 wrapper's seams: a pattern from the core becomes a word, and
-# a word's pattern goes to the core.
 wrap32 : Nat -> F32
 wrap32(pattern) -> F32(U32.of_nat(pattern))
 
@@ -363,14 +361,11 @@ rounded32(Finite(sign, mantissa, field), rule, _) if field < 150 ->
   wrap32(rounded(binary32, sign, mantissa, field, rule))
 rounded32(_, _, x) -> x
 
-# `x` when it is exactly `i`; otherwise `Err(Inexact)`.
 exact_int32 : (F32, Int) -> Result(F32, [Inexact])
 exact_int32(x, i) if F32.integer_part(x) == Ok(i) -> Ok(x)
 exact_int32(_, _) -> Err(Inexact)
 
-# The pattern with the sign bit cleared, as a natural: the classification
-# of a value is a comparison of this against the exponent field's limits,
-# which no NaN's sign or payload can move.
+# The exponent thresholds work for all NaN payloads and signs.
 magnitude32 : F32 -> Nat
 magnitude32(F32(w)) -> U32.to_nat(w) % 0x80000000
 
