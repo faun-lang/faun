@@ -13,7 +13,7 @@
 # permute a ninth guest, note what seating you actually does: it breaks one
 # pair and pays nothing for it, and every seating of nine arises exactly once
 # that way. So part two is part one's ring minus its weakest pair, and both
-# answers come out of the same 5040 seatings.
+# returns come out of the same 5040 seatings.
 
 package {
   uses: {
@@ -93,7 +93,7 @@ seatings([host, *others]) ->
   permutations(others, others.len()).map(|tail| [host, *tail])
 
 # A seating's total, and the weakest pair in it — the one part two breaks.
-# The zero is unreachable for a real pair: `opinions` has already refused a
+# The zero is unreachable for a real pair: `opinions` has already rejected a
 # table with a gap in it. It stands for the lone guest sitting beside himself.
 # `min` folds from the first pair, so no 0 seed can call an all-positive ring
 # free to sit down in; no seating is empty, so its `Empty` cannot arise, and

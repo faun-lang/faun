@@ -1,6 +1,6 @@
 # Each of `n` codes looked up in a table of 64 keys, through a helper taking
 # the table's size: `code(64, x)` builds it, as a regex library's
-# `find(pattern, text)` compiles the pattern it is handed. The size is
+# `find(pattern, text)` compiles the pattern it is passed. The size is
 # written where the helper is called, so the table is closed there, though
 # not in the helper.
 package {}

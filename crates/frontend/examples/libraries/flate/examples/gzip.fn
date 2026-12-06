@@ -1,7 +1,7 @@
 # A small gzip. With no flags it compresses standard input to a gzip file
-# on standard output, as `gzip -n` would; `-0` to `-9` say how hard, nought storing it as it is, 6
+# on standard output, as `gzip -n` would; `-0` to `-9` say how hard, zero storing it as it is, 6
 # where none does, and `--zlib` and `--raw` write a zlib stream or raw
-# DEFLATE instead. `-d` reads one of the three back. A stream refused says
+# DEFLATE instead. `-d` reads one of the three back. A stream rejected says
 # why on standard error, with status one; a command line not understood
 # gives the usage, with status two.
 

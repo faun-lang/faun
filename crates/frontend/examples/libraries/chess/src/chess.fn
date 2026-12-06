@@ -87,7 +87,7 @@ after_uci(fen, uci) -> (
   Ok(position.play(move)?.to_fen())
 )
 
-# Whether `position`, from the FEN `fen` writes, refuses the move UCI's
+# Whether `position`, from the FEN `fen` writes, rejects the move UCI's
 # `uci` writes as illegal.
 refuses : (Str, Str) -> Bool
 refuses(fen, uci) -> (Position.from_fen(fen), Move.from_uci(uci)) is (Ok(position), Ok(move))
@@ -134,7 +134,7 @@ expect (
 )
 
 # A move is legal wherever a position has it: `e2e4` plays on any
-# position with a pawn free to step from `e2`, and is refused, holding the
+# position with a pawn free to step from `e2`, and is rejected, holding the
 # move, where that pawn is blocked or missing.
 expect after_uci("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", "e2e4") == Ok("4k3/8/8/8/4P3/8/8/4K3 b - e3 0 1")
 expect refuses("4k3/8/8/8/4p3/8/4P3/4K3 w - - 0 1", "e2e4")

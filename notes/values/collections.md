@@ -11,13 +11,13 @@ none is built into the compiler. The full list of methods is in the
 
 `List(a)` is declared `[Nil, Cons(a, List(a))]`, and written with brackets:
 `[1, 2, 3]`. A literal may end with a tail, `[x, *xs]`, which builds exactly
-what the same pattern takes apart. A pattern's rest may stand first, so
+what the same pattern destructures. A pattern's rest may stand first, so
 `[*_, a, b]` matches the last two, and may go unnamed, `[a, b, *]`.
 
 The methods follow Ori's standard list: `map`, `filter`, the folds,
 searches, `zip`, `windows`, `sort`, `sort_on` and the rest. `sort` is a
 stable merge sort by the element's `cmp`, and `sort_on` by a key's. A lookup
-that can miss answers a structural tag rather than failing, so a caller's
+that can miss returns a structural tag rather than failing, so a caller's
 own failures join it in one row ([tags](tags.md)):
 
 ```ruby
@@ -38,7 +38,7 @@ expect [1, 2, 3].update(5, |x| x * 10) == [1, 2, 3]
 ```
 
 Nothing about a list is recognized by its name. `len` is a walk in the
-source, and is answered from the length a list holds because Barb
+source, and is returned from the length a list holds because Barb
 recognizes what the walk computes; how a list is laid out and when one is
 written in place is [memory](../machine/memory.md)'s business.
 
@@ -101,7 +101,7 @@ expect groups.to_list() == [(1, [1, 3, 5]), (0, [2, 4])]
 ## Writing a container
 
 A container's `to_str` writes it as the call building it, its entries in
-the order `to_list` answers them, each by its own `to_str`. It asks only
+the order `to_list` returns them, each by its own `to_str`. It asks only
 that the keys and values have one.
 
 ```ruby
@@ -144,7 +144,7 @@ Celsius : Int.(
 standard package exports `Mixer` as a type alone, so a generic signature
 over a map can bound its key, `k.hash_into : (k, Mixer) -> Mixer`; neither
 its seeding nor its digest is exported. `Map.seeded(seed)` starts an empty
-map whose hashing begins from `seed`; `Map.empty` begins from nought.
+map whose hashing begins from `seed`; `Map.empty` begins from zero.
 
 Any type with the two write methods is a hasher, so a library can write its
 own, with containers over it, and reuse every `hash_into` there is.
@@ -182,7 +182,7 @@ KeyOrder(p, k) = where
 `equals`, `hash_into` and `cmp`. The standard package would also export
 `Reverse(p)`; others, such as `Lex(p, q)`, are a library's to write. The
 names avoid `equals`, `hash_into` and `cmp`, since a type with `cmp` is
-refused an `equals` written beside it. `feed` meets the hasher at `Mixer`,
+rejected an `equals` written beside it. `feed` meets the hasher at `Mixer`,
 so a policy can feed it and never read a digest: the hasher stays the
 library's.
 
@@ -190,7 +190,7 @@ For it:
 
 - A case-blind map is `Map.empty_by(CaseFold({}))`, passed once, and its
   keys stay what they are; a largest-first heap is `Reverse(Own({}))`.
-- The policy is in the type, so the checker refuses mixing two maps under
+- The policy is in the type, so the checker rejects mixing two maps under
   different policies. Scala's `TreeMap` holds its `Ordering` as a value
   outside the type, so two maps of one type can be ordered two ways and
   merged silently. A comparison passed to each call would let two calls on
@@ -229,14 +229,14 @@ a callback.
 ### Why an insertion-ordered map, with a mixer no program sees?
 
 Because then nothing a program observes depends on the hash. Every
-observation of a `Map` is in insertion order, so `to_list` answers the same
+observation of a `Map` is in insertion order, so `to_list` returns the same
 whatever the mixer computes. The mixer can change without changing any
 program's output, and no test depends on it. The order a reader sees is the
 order the program wrote, as in Python's dictionaries since 3.7.
 
 The seed follows from it. A hidden seed chosen per run would need
 randomness, and pure code has none: an effect needs the `Host`
-([effects](../forms/effects.md)). So the default map begins from nought and
+([effects](../forms/effects.md)). So the default map begins from zero and
 is deterministic. A program that must resist keys chosen to collide, where
 whoever picks the keys could otherwise make every lookup walk one bucket,
 gives `Map.seeded` a seed it obtained as an effect. The map stores only the
@@ -258,11 +258,11 @@ would need a wrapper type with a written `cmp`.
 
 ### Why are SortedMap and SortedSet AVL trees?
 
-For keys that must come back in order, a balanced tree answers in key
+For keys that must come back in order, a balanced tree returns in key
 order by construction. AVL keeps the tree balanced on every insertion and
 removal, so every operation is logarithmic in the worst case, with no
 randomness and no input that degrades it. The tree is persistent: an
-insertion answers a new tree sharing every untouched node with the old.
+insertion returns a new tree sharing every untouched node with the old.
 
 The representation is private, so it is a choice that can be revisited: a
 B-tree would change `sorted_map.fn` and nothing else. The cost against
@@ -273,7 +273,7 @@ since the tree keeps heights, not sizes.
 
 Because which container a list becomes is the caller's to say, and the
 choice decides both the order and what the key must have: `Map.counted`
-answers in first-seen order and needs `hash_into`, `SortedMap.counted` in
+returns in first-seen order and needs `hash_into`, `SortedMap.counted` in
 ascending order and needs `cmp`. As methods on `List`, `group_by` and
 `counts` had to pick one container, and made the list module depend on the
 map module. On the container, the same names serve both, and `List` depends
@@ -290,7 +290,7 @@ holding the same entries are not taken for each other. Python's braces,
 empty map would be written `{}`, as an empty record is, and the text would
 not read back.
 
-A `Map` is written in insertion order, as `to_list` answers, so two equal
+A `Map` is written in insertion order, as `to_list` returns, so two equal
 maps built in different orders are written differently, as Python's are.
 Writing the keys in order would ask a `cmp` of them that nothing else a
 map does asks; the order is already observable through `to_list`, and a
@@ -319,7 +319,7 @@ signature.
 ### Why can a map not take a hasher of its own choosing yet?
 
 Because, with insertion order, a hasher choice changes only speed and how
-well a map resists colliding keys, not what any program answers, and that
+well a map resists colliding keys, not what any program returns, and that
 is `Mixer`'s to get right. A library that needs another hasher writes it,
 with a container over it, and reuses every `hash_into`.
 
@@ -340,7 +340,7 @@ comparing a key is the only way any container may compare it, and a second
 way costs a wrapper type: a `CiStr` around `Str`, wrapped at every insert
 and lookup, or Haskell's `Down` and Rust's `Reverse` for an order, with
 another wrapper for each combination. The heap library is a min-heap only,
-so a heap answering largest first wraps its keys. A wrapper suits a value
+so a heap returning largest first wraps its keys. A wrapper suits a value
 that means something different everywhere, an `Email` rather than a `Str`;
 for a comparison only one container needs, the recourse drafted, and
 undecided, is a policy.
@@ -351,11 +351,11 @@ undecided, is a policy.
   undecided; see [open questions](#open-question-containers-taking-a-policy).
 - **2026-11-05:** `Map`, `Set`, `SortedMap` and `SortedSet` gained `to_str`,
   writing the call that builds them. Before, splicing a container was
-  refused.
+  rejected.
 
 ## Related
 
-- [Tags](tags.md): the structural tags a lookup answers on a miss
+- [Tags](tags.md): the structural tags a lookup returns on a miss
 - [Records](records.md) and [tuples](tuples.md): keys with `equals` and
   `hash_into` they never declare, and why only tuples have `cmp`
 - [Methods](../forms/methods.md): asking for a derived `hash_into`

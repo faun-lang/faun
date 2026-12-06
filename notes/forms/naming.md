@@ -32,7 +32,7 @@ expect U8.wrap(300).to_nat() == 44
   retains the low eight bits, and changing the destination changes the
   modulus, not the spelling. A library's cyclic type should document its
   modulus and representative range.
-- Use `from_` when a value must fit: it answers `Err` with why, rather
+- Use `from_` when a value must fit: it returns `Err` with why, rather
   than wrapping or rounding.
 - Use `of_` for exact value conversions such as `Int.of_nat`. Some
   existing `of_` operations lose information: the word types' `of_nat`
@@ -80,12 +80,12 @@ expect made(20, -1) == 20
   and that is fine: `from_x` is what generic code can ask of every type,
   narrow or not. `Nat`, `Int` and the words all have a `from_nat`.
 - Where the conversion cannot fail, answer an empty error, `Result(T, [])`:
-  the signature then says it never refuses, as `Int.from_nat`'s does.
-- Let each type refuse with its own error. A bound leaves it a variable,
+  the signature then says it never rejects, as `Int.from_nat`'s does.
+- Let each type reject with its own error. A bound leaves it a variable,
   `Result(a, e)`, so a caller that names the type sees the type's reasons
   and generic code handles any.
 - `from_nat` is also what a numeral asks. A numeral where an `Int` or a
-  word is wanted is the value that type's `from_nat` answers, worked out
+  word is wanted is the value that type's `from_nat` returns, evaluated
   where it is compiled ([numbers](../values/numbers.md)). Only the
   prelude's integers take a numeral: a `from_nat` on a library's type
   makes it one more type `made` takes, and does not make `3` a `Level`.
@@ -99,11 +99,11 @@ the three are one, `to_`.
 
 - `is_x` asks a yes-or-no question: `is_empty`, `is_ok`, `is_digit`,
   `is_nan`.
-- A lookup that may find nothing answers a `Result`, `list.get(i)` and
+- A lookup that may find nothing returns a `Result`, `list.get(i)` and
   `map.get(key)`, and has no twin that takes a fallback: the fallback is
   `Result`'s, `list.get(i).ok_or(0)`, so every lookup gets it, and
   `?`, `|` and `map_ok` too, without each collection repeating them.
-- `x_or(fallback)` answers the value, or the fallback where there is none:
+- `x_or(fallback)` returns the value, or the fallback where there is none:
   `ok_or`, `err_or`.
 - `update(key, change)` changes what a key or an index holds by a
   function, and leaves a container without one unchanged, as `remove`
@@ -113,26 +113,26 @@ the three are one, `to_`.
 - `try_x` is the version of `x` that stops at the first `Err`: `try_map`,
   `try_fold`.
 - `x_unchecked` is the version of `x` that skips a check its caller has
-  already made, and answers a plain value where `x` answers a `Result`:
+  already made, and returns a plain value where `x` returns a `Result`:
   a chess position's `play_unchecked` takes a move from its own
   `legal_moves`, where `play` checks any move. Its doc comment says what
-  the caller must guarantee. With no panics, breaking that answers a value
-  whose answers mean nothing, never a crash; a library offers one only
+  the caller must guarantee. With no panics, breaking that returns a value
+  whose returns mean nothing, never a crash; a library offers one only
   where the check costs more than the work it guards, and only beside the
   checked `x`.
 - A failure is a tag named by its cause, never text: `TooBig`,
   `Malformed`, `OutOfBounds`, `Missing`, `NotAscii`. Callers match on it,
-  and two libraries refusing for one reason may share a word.
+  and two libraries rejecting for one reason may share a word.
 - A constant is a value on its type: `Nat.zero`, `Str.empty`.
 - A verb names a function that does something, `encode`, `split`, `sort`;
-  a noun names what it answers, `len`, `keys`, `first`. Neither takes a
+  a noun names what it returns, `len`, `keys`, `first`. Neither takes a
   `get_` prefix.
 
 ## Operators
 
 An operator is a method, `a | b` calling `a.or(b)`, so naming a method
 `add`, `mul`, `or` and the rest gives a type the symbol too. Give one only
-where it has one obvious meaning: closed, two of a type answering that
+where it has one obvious meaning: closed, two of a type returning that
 type, or else with the one partner the type is plainly used with, as a
 price is scaled by a number. Where several meanings are natural, name them
 instead. [Operators](operators.md) owns the conventions and their laws.
@@ -143,7 +143,7 @@ expect Nat.from_str("x").ok_or(0) == 0
 ```
 
 `Result`'s `or` is the first `Ok`, closed as `|` is everywhere else; the
-fallback to a plain value, which answers another type, is `ok_or`.
+fallback to a plain value, which returns another type, is `ok_or`.
 
 ## Where names live
 
@@ -192,7 +192,7 @@ Keep a combined operation when it names a distinct task or promises
 something the composition does not. `crc32(bytes)` is the whole-message
 checksum; its caller need not know how incremental state is represented.
 `fma(a, b, c)` rounds once, unlike `a * b + c`, so fusion would change
-the answer.
+the result.
 
 ## Open questions
 

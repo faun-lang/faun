@@ -306,7 +306,7 @@ resigned(span, count, put) if count.is_negative() & !span.is_negative() -> put(s
 resigned(span, count, put) if span.is_negative() -> put(span, Int.of_nat(count.abs()).neg())
 resigned(span, count, put) -> put(span, count)
 
-# The counts of `parts` that are not nought, each with its designator.
+# The counts of `parts` that are not zero, each with its designator.
 written : List((Int, Str)) -> Str
 written(parts) -> parts.filter(|(count, _)| count != 0).map(|(count, letter)| "${count}${letter}").join("")
 
@@ -369,7 +369,7 @@ fractional(unit, part) -> (
 )
 
 # How many nanoseconds one of `unit` is, a day 24 hours and a week 7 days;
-# a month or a year has no fixed length and is nought here.
+# a month or a year has no fixed length and is zero here.
 unit_nanos : Unit -> Int
 unit_nanos(Nanosecond) -> 1
 unit_nanos(Microsecond) -> 1000
@@ -405,7 +405,7 @@ calendar_span : (Int, Int, Int, Int) -> Span
 calendar_span(years, months, weeks, days) -> Span.zero.years(years).months(months).weeks(weeks).days(days)
 
 # The calendar units of `date` beside the time units of `time`, which
-# must share its sign or be nought.
+# must share its sign or be zero.
 joined : (Span, Span) -> Span
 joined(Span(date), Span(time)) -> Span({
   hours: time.hours,

@@ -118,13 +118,13 @@ expect Box("a") != Box("b")
   signature writes, as `Box(a)` does.
 - Only the four shapes are derived: `(T, T) -> Bool`, `(T, T) -> Order`,
   `T -> Str` and `(T, h) -> h`, each over the type itself.
-  `equals : (Point, Nat) -> Bool` with no body is refused.
-- Any other signature without clauses is refused: "`Box.peek` has a
+  `equals : (Point, Nat) -> Bool` with no body is rejected.
+- Any other signature without clauses is rejected: "`Box.peek` has a
   signature and no clauses". Only the host leaves a definition for its
   target to answer.
 
 A type with `cmp`, written or derived, has `equals` from it: equal where
-`cmp` answers `Eq`. Declaring both is refused, with "leave `equals` out: an
+`cmp` returns `Eq`. Declaring both is rejected, with "leave `equals` out: an
 ordered type's `equals` is its `cmp`'s `Eq`".
 
 Structural types need no declaration. A closed record has `equals`,
@@ -142,7 +142,7 @@ record is not offered a derived `cmp`, since the record has no order: the
 help says to write its clauses, as "`Item` holds a record, which has no
 order: write `cmp`'s clauses in `Item`'s block, as
 `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`", and a bodyless `cmp` over one
-is refused with "`Item`'s `cmp` cannot be derived: it holds
+is rejected with "`Item`'s `cmp` cannot be derived: it holds
 `{id: Nat, score: Nat}`, and a record has no order".
 
 ## Visibility
@@ -194,7 +194,7 @@ silently switched a method from forwarding to its payload to rendering its
 constructor. Both were a declaration whose meaning came from somewhere
 other than what it says. Faun keeps the rule narrow: only the four names,
 only at their one shape each, and any other clause-less signature is
-refused, so a forgotten body is an error rather than a derivation.
+rejected, so a forgotten body is an error rather than a derivation.
 
 ### Why does a nominal type not get `equals` without asking?
 
@@ -203,7 +203,7 @@ version that ignores its build tag, or a fraction where 2/4 is 1/2, is
 equal by a rule the fields do not show. A record or a tuple has no name to
 make that claim, so its shape is its meaning and its members are derived
 unasked. The cost is a line in each nominal type that wants the structural
-member, and a refusal when it is used without one, which names the missing
+member, and an error when it is used without one, which names the missing
 method and gives the line to write.
 
 ### Why at most one of `equals` and `cmp`?
@@ -240,9 +240,9 @@ NaN equals itself, and IEEE 754's comparison is the named `numeric_equals`
 
 - **2026-11-21:** a type holding a record stopped being told to derive
   `cmp`: the help offered `cmp : (Item, Item) -> Order` with no body, and
-  writing it was refused as the record's missing `cmp`. It now says to
-  write the clauses, and the bodyless one is refused saying why.
-- **2026-11-17:** a refusal of a missing `equals`, `cmp`, `to_str` or
+  writing it was rejected as the record's missing `cmp`. It now says to
+  write the clauses, and the bodyless one is rejected saying why.
+- **2026-11-17:** an error of a missing `equals`, `cmp`, `to_str` or
   `hash_into` on a declared type came to give the bodyless signature that
   derives it, after the compression libraries met "`Level` has no field or
   method `equals`" on a wrapper with nothing saying how to ask.

@@ -1,5 +1,5 @@
 # Word break, observed from outside: a text without spaces split into
-# dictionary words, the trie answering which words begin the text at each
+# dictionary words, the trie returning which words begin the text at each
 # place. The fewest words win; a text no split covers has none.
 
 package {
@@ -37,7 +37,7 @@ split_from(bytes, start, later) ->
   ) else Err(Unsplittable)
 
 # Of splits as short, the one whose first word is shortest wins, since the
-# trie answers the words beginning a text shortest first.
+# trie returns the words beginning a text shortest first.
 expect segmented("catsanddog") == Ok(["cat", "sand", "dog"])
 expect segmented("askanddogs") == Ok(["ask", "and", "dogs"])
 expect segmented("") == Ok([]) & segmented("catz") == Err(Unsplittable)

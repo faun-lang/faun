@@ -37,7 +37,7 @@ Result(a, e) : [Ok(a), Err(e)].(
   expect Nat.from_str("x").or_else(|Malformed| Err(Gone)) == Err(Gone)
 
   # The first that is `Ok`: this one, or else `other`, so `a | b | c`
-  # tries each in turn. Both are worked out before either is asked; where
+  # tries each in turn. Both are evaluated before either is asked; where
   # the next try costs something, `or_else` makes it only after this one
   # fails.
   or : (Result(a, e), Result(a, e)) -> Result(a, e)

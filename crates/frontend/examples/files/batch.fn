@@ -1,7 +1,7 @@
 # Files opened by one recursion and closed by another, each walking its
 # list a clause at a time. The files opened so far go back up as a list,
-# and a walk over them uses each up. A test takes apart what opening
-# answered, and arms say what reading met. Every file opened is closed
+# and a walk over them uses each up. A test destructures what opening
+# returned, and arms say what reading met. Every file opened is closed
 # once, which is checked, not trusted.
 
 import std.host {Host, File, Files, Mode.*}

@@ -15,7 +15,7 @@
 # exponent, perform the operation exactly on unbounded naturals, and round
 # the exact result once, to nearest with ties to even. Every operation is
 # total; the standard's default results stand in for the exceptions it would
-# raise: invalid operations answer NaN, and overflow answers an infinity.
+# raise: invalid operations answer NaN, and overflow returns an infinity.
 #
 # There is one NaN. A NaN's sign and payload are not part of its value: the
 # methods that read a pattern, `to_bits`, `cmp`, and `sign_bit`, read every
@@ -54,7 +54,7 @@ binary64 =
     sign: 0x8000000000000000,
   }
 
-# A pattern taken apart. A finite value is `mantissa * 2^(field - offset)`
+# A pattern destructured. A finite value is `mantissa * 2^(field - offset)`
 # with `field >= 1`; a subnormal has field `1` and a mantissa below the hidden
 # bit, a normal has its hidden bit set and the field as written.
 Unpacked : [NaN, Inf(Bool), Finite(Bool, Nat, Nat)]

@@ -1,7 +1,7 @@
 # Tuples
 
 A tuple is a product of two or more values told apart by position, `(1,
-"a")`. This note owns tuples: how they are written, built and taken apart,
+"a")`. This note owns tuples: how they are written, built and destructured,
 the members they have without declaring them, and why they stay apart from
 records.
 
@@ -32,7 +32,7 @@ divmod : (Nat, Nat) -> (Nat, Nat)
 
 ## Building and taking apart
 
-A tuple is built by its literal and taken apart by a pattern, and by
+A tuple is built by its literal and destructured by a pattern, and by
 nothing else. There is no `pair.0`. A pattern takes one apart wherever a
 value can be named: in a binding, a clause's head, a lambda's parameters, a
 test or a `for`:
@@ -48,12 +48,12 @@ Since a binding cannot fail, it may take a tuple apart, and `(a, b) = (b,
 a)` swaps two names. Matching on a pair is how a definition cases on two
 values at once, and coverage is judged over the pair: clauses for
 `(True, True)` and `(False, _)` leave `(True, False)` uncovered, which is
-refused ([pattern matching](../forms/pattern-matching.md)).
+rejected ([pattern matching](../forms/pattern-matching.md)).
 
-The standard library answers tuples where the two parts have no better
-names: `zip` and `cross` answer `List((a, b))`, `enumerate` answers
+The standard library returns tuples where the two parts have no better
+names: `zip` and `cross` answer `List((a, b))`, `enumerate` returns
 `List((Nat, a))`, `split_at` and `partition` answer a pair of lists, and a
-map's `to_list` answers its entries as `(key, value)`.
+map's `to_list` returns its entries as `(key, value)`.
 
 A tuple never unifies with a record. `{_0: Nat, _1: Str}` is an ordinary
 record with odd field names, and neither passes for the other:
@@ -62,13 +62,13 @@ record with odd field names, and neither passes for the other:
 expected `{_0: Nat, _1: Str}`, found `(Nat, Str)`
 ```
 
-A tuple has no fields either, so an unsigned `x_of(v) -> v.x` refuses one.
+A tuple has no fields either, so an unsigned `x_of(v) -> v.x` rejects one.
 
 ## Equality, order, text and hashing
 
 A tuple has `equals`, `cmp`, `to_str` and `hash_into` without declaring
 them, each by its members' own, taken in position order. `cmp` compares the
-first members and goes on to the next only on a tie, through `Order.or`, so
+first members and continues to the next only on a tie, through `Order.or`, so
 `(1, 2) < (1, 3)` and `(2, 0) > (1, 9)`. `to_str` writes a tuple as it is
 written, `(1, True)`.
 
@@ -84,7 +84,7 @@ So a tuple is a sort key and a compound map key with nothing declared.
 
 ### Why have tuples when records exist?
 
-Some pairs have no names worth inventing. `zip` answers pairs of an `a` and
+Some pairs have no names worth inventing. `zip` returns pairs of an `a` and
 a `b`; calling them `{first, second}` or `{left, right}` adds words that say
 nothing, and each library would pick different ones. A tuple lets the
 caller name the parts where it takes them apart, `|(key, value)| ...`,
@@ -97,7 +97,7 @@ was built.
 Because one value in parentheses is grouping, as everywhere else. A
 one-member tuple would need a spelling of its own, and Python's and Rust's
 `(x,)` makes a trailing comma change what an expression is. Faun allows a
-trailing comma in every sequence, so it refuses `(x,)` outright rather than
+trailing comma in every sequence, so it rejects `(x,)` outright rather than
 let it mean something.
 
 With `{}` as the unit, the arities have no gap: every tuple has two or

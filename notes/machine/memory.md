@@ -29,7 +29,7 @@ cell with no fields, a constructor such as `Continue` of a sum whose other
 constructors have them: every one is the same, so each constructor's is
 one static cell, and making one allocates nothing.
 
-A constant worked out as the program runs, such as a table too large to
+A constant evaluated as the program runs, such as a table too large to
 fold, is not static: the entry builds it and hands it down as a parameter
 ([computation](../computation.md#a-constant-is-worked-out-once)), so it is
 counted like any value, borrowed by each definition passing it on, copied
@@ -79,14 +79,14 @@ before it reuses what was freed, and on a 64 KiB machine whose memory is
 counted byte by byte, what it has is what it costs. Where a
 call goes deeper than the stack has room for, an x86-64 Linux or 6502
 program says `stack overflow` on standard error and exits with status 3.
-A 6502 program without recursion whose calls could go that deep is refused
+A 6502 program without recursion whose calls could go that deep is rejected
 when it is built.
 
 On x86-64 and wasm32, a freed block of one of 32 small sizes, up to 35
-words, goes on a list for its size rather than back to the search, and
+words, continues a list for its size rather than back to the search, and
 the next request of that size takes it from there. A search walks every
 live block between where it starts and the first free one large enough,
-and a program that frees and allocates as it goes, as a server answering
+and a program that frees and allocates as it goes, as a server returning
 requests does, asked for the same few sizes over and over: the search was
 a fifth of the time an HTTP server took for each request. A listed block
 holds a count the search reads as held, so the search never takes it. Before the heap would grow, every list is
@@ -111,7 +111,7 @@ written where it lies:
   join calls: a program joining often is smaller for it, and a tiny one
   joining once larger, which `faun build --small` leaves out where it is.
   The 6502 joins only after the first: its calls carry four values and
-  answer one, and the routine takes six and answers two.
+  answer one, and the routine takes six and returns two.
 - **Joining a sequence to a run of itself,**
   `out.concat(out.drop(k).take(n))` as an LZ77 copy writes it, writes the
   run after `out` where it lies. The run is a view of `out`'s buffer, so the
@@ -129,7 +129,7 @@ written where it lies:
 
 A buffer is held once at a write only if nothing read after the write
 holds it too. So a pure read of a sequence, and the runs of it the read
-takes, written after a write of the same sequence is worked out before the
+takes, written after a write of the same sequence is evaluated before the
 write wherever everything it reads is known there: in
 `{head: head.put(key, at), prev: prev.put(at, head.get(key).ok_or(0))}`,
 the `get` of `head` goes before its `put`, and the `put` writes in place.
@@ -175,7 +175,7 @@ change, is planned. A cell whose fields are its only readers is not built
 at all: each field is read where it was made. Nor, above this tier, is a
 list made only to be walked once, read only by position, or only to be
 compared: `List.range(n).fold(...)` is one loop, `xs.get(i)` of
-`List.range(n).map(f)` read at `i` counted up is `f` worked out at `i`,
+`List.range(n).map(f)` read at `i` counted up is `f` evaluated at `i`,
 and `key == [grey]` compares the key's element where the caller made it
 ([Barb](barb.md#the-schedule)).
 
@@ -284,7 +284,7 @@ updated, which a loop that binds a name again does.
 ## Open questions
 
 - Whether a definition should be made into versions by how its callers
-  hold its arguments, and whether an answer is new, so that a write needs
+  hold its arguments, and whether a result is new, so that a write needs
   no count test where the caller knows the buffer is held once. Today the
   analysis that spares a replacement its test stops at a function's edges:
   no parameter and no call's answer is known to be held once. The design,
@@ -327,7 +327,7 @@ updated, which a loop that binds a name again does.
   compared is read where its elements were made, so neither reserves nor
   releases a buffer ([Barb](barb.md#history)).
 - **2026-11-17:** a run of a list joined to the list is written in place,
-  and a pure read of a sequence is worked out before an earlier write of
+  and a pure read of a sequence is evaluated before an earlier write of
   it. Before, a view held across a join made inflate's slice copy
   quadratic, 8.2 billion instructions for 300 KB, and a record whose
   second field read what its first wrote over copied the whole list.

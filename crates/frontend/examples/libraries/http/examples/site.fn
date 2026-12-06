@@ -3,7 +3,7 @@
 # where it is given, and `/stats` says, as JSON, how many requests have
 # come and for what. `route!` is an effect, reading each file it serves
 # through the `Files` the site holds, and a name reaching above where it
-# runs, by `..`, is refused as `Escapes`, so it is not found. Ctrl-C stops
+# runs, by `..`, is rejected as `Escapes`, so it is not found. Ctrl-C stops
 # it cleanly, saying what it served. How it counts and greets is pure, and
 # tested here.
 #
@@ -44,7 +44,7 @@ started!(host, Err(_)) -> (
   2
 )
 
-# The site after counting `request`, and what it answers.
+# The site after counting `request`, and what it returns.
 route! : (Site, Request) -> (Site, Response)
 route!(site, request) -> (
   now = {files: site.files, counts: counted(site.counts, request)}

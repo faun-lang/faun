@@ -1,7 +1,7 @@
-# A graph no adjacency list holds: a maze's edges are worked out from where
+# A graph no adjacency list holds: a maze's edges are evaluated from where
 # a cell is, each time they are asked for, and the library's searches walk
 # it all the same, since they ask of it only what `Walkable` asks: how many
-# nodes there are, and the edges leaving each. Answering every edge once as
+# nodes there are, and the edges leaving each. Returning every edge once as
 # well, which an undirected graph does, lets it be split into components.
 
 package {

@@ -1,5 +1,5 @@
 # A walker on a 1000 by 1000 torus, `n` steps: at step `i` it turns by
-# `(i * i + i / 7) % 3` quarters, then goes on a square east, north, west
+# `(i * i + i / 7) % 3` quarters, then continues a square east, north, west
 # or south:
 # each step takes the record apart in its parameter and builds it again.
 package {}

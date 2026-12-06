@@ -1,6 +1,6 @@
 import std.host {Host}
 
-# Where every branch never answers, the `if` answers `[]`, which no
+# Where every branch never returns, the `if` returns `[]`, which no
 # arithmetic takes.
 main! : Host -> []
 main!(host) -> (

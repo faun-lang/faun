@@ -9,13 +9,13 @@ loops ([iteration](iteration.md)): `do`, `continue` and
 ## What holds
 
 - **LL(1).** `grammar.ebnf` is checked LL(1), every rule used, by the
-  `ebnf` tests, which also check that it reads and refuses what the parser
+  `ebnf` tests, which also check that it reads and rejects what the parser
   does on each probe.
 - **Space never chooses between two readings.** It decides only whether a
   spelling is valid: what binds touches what it binds, and infix stands
   apart. A call's `(`, `.`, `..`, `.*`, `?`, a prefix `-` or `!`, a rest's
   `*` and a pattern's `==` touch; `f (x)`, `x .y`, `x -3`, `! x`, `[a, *
-  rest]`, `a *b` and `a ==b` are refused, each saying how to write it.
+  rest]`, `a *b` and `a ==b` are rejected, each saying how to write it.
 - **Every construct puts a word between its head and its body:** `->` a
   clause's and an arm's, `then` and `else` a branch's, `do` a loop's, and
   the leave itself a leaving line's.
@@ -61,16 +61,16 @@ a spaced infix operator.
 ## Told after parsing, not by the grammar
 
 - **What only a pattern holds,** `_`, a range, `==name`, a list's end: read
-  as expressions, refused where a line says they are not a pattern.
+  as expressions, rejected where a line says they are not a pattern.
 - **Arms only after `is`.**
 - **`continue` and `break` only in a loop's body.**
 - **A block's last line is its answer.** A block's lines and a loop's
   body's are one rule; where the last is a binding, a leaving line or a
-  loop, a block answers `{}` where the round would go on (2026-10-18;
-  until then it was refused).
+  loop, a block returns `{}` where the round would go on (2026-10-18;
+  until then it was rejected).
 - **A tuple's member and an arm's pattern are values.** A parenthesis's
   first line is any block line; a binding, a leaving line or a loop before
-  a `,` or `->` is refused.
+  a `,` or `->` is rejected.
 - **The parser's own refusals** beyond the grammar: an `is` tested again or
   compared, an `if` as an operand, `expect` in a body, a one-member tuple,
   a block never closed.
@@ -80,13 +80,13 @@ a spaced infix operator.
 1. **`*` was not held to the prefix rule:** `[a, * rest]` was accepted,
    and `[a *b]` read as `a * b`, though it looks like a rest. Resolved
    2026-10-09: a rest touches what it takes, as a prefix `-` does, and `a
-   *b` is refused.
+   *b` is rejected.
 2. **`if a then b else c else return 0`** parsed, as a ternary on a line
    whose `else` leaves, two `else`s meaning two things. Resolved
    2026-10-10 in the grammar, which got smaller: a line beginning with a
    ternary takes no `=` and no `else`, and `(if a then b else c) else
    return 0` says it. A binding's `else`, `w = if x then y else z else
-   return 0`, is refused with a message of its own.
+   return 0`, is rejected with a message of its own.
 3. **Three readings of `|`.** Each is decided by position, but a reader
    learns three. Word operators, `and` and `or`, would free `|` for
    alternatives; the conditions draft considered and declined them, since
@@ -95,7 +95,7 @@ a spaced infix operator.
    `untyped-primary`, differed only in a type's name, which begins a type's
    line at the top level. Resolved 2026-10-13: a line begins with the name
    it defines and its arguments, as every program wrote it, so the copies
-   went and `(f) = 3`, read before as defining `f`, is refused.
+   went and `(f) = 3`, read before as defining `f`, is rejected.
 5. **`clause` and `arm-tail`** were one rule written twice. Resolved
    2026-10-10: an arm is an expression and a clause.
 

@@ -11,7 +11,7 @@ A record is written with its fields between braces, and its type the same
 way: `{name: Str, age: Nat}`. A field may be written `{name}`, short for
 `{name: name}`, in a literal, an update or a pattern. `{}` is the empty
 record, and serves as the unit value: a block whose last line is a binding
-answers `{}`, and `close!` answers `Result({}, CloseError)`.
+returns `{}`, and `close!` returns `Result({}, CloseError)`.
 
 The type is structural. No declaration is needed, two records with the same
 fields have the same type, and the order fields are written in means
@@ -20,7 +20,7 @@ nothing: `{x: 1, y: 2}` and `{y: 2, x: 1}` are one value.
 A closed record type has exactly the fields it names. `{name: Str, *}` is
 open: a record with at least a `name`, whatever else it holds. The `*`
 stands for fields that are the caller's business, and it is never named:
-`{x, *r}` in a pattern is refused, `{x, *}` takes the rest unnamed.
+`{x, *r}` in a pattern is rejected, `{x, *}` takes the rest unnamed.
 
 ```ruby
 get_name : {name: Str, *} -> Str
@@ -29,19 +29,19 @@ get_name(r) -> r.name
 expect get_name({name: "Ada", age: 3}) == "Ada"
 ```
 
-The runners show the open row in use: a program handed to `run_stdin!`
+The runners show the open row in use: a program passed to `run_stdin!`
 declares only the fields it reads, `app : {stdin: List(U8), *} -> ...`, and
 leaves the arguments alone.
 
 Each `*` a signature writes is a rest of its own, so
-`List({x: Nat, *}) -> List({x: Nat, *})` answers records whose rest the
-caller chooses apart from the parameter's, and a body answering what it was
-given is refused. The message numbers the two rests, `*1` and `*2`, where
-they would otherwise read alike; writing the answer's type as `_` answers
+`List({x: Nat, *}) -> List({x: Nat, *})` returns records whose rest the
+caller chooses apart from the parameter's, and a body returning what it was
+given is rejected. The message numbers the two rests, `*1` and `*2`, where
+they would otherwise read alike; writing the result's type as `_` returns
 the records given, whatever they hold.
 
 A declared type holds no record with `*`, as its whole or anywhere in
-what it holds: `P : {x: Nat, *}` is refused as "a declared type's record
+what it holds: `P : {x: Nat, *}` is rejected as "a declared type's record
 is closed", and `P : [A({x: Nat, *})]` as "a declared type holds no row
 with `*`", since the type would hold a rest no one chose. A record with
 `*` is written where it is taken, in a signature.
@@ -69,7 +69,7 @@ alone. How inference handles rows in general is in [types](../types.md).
 `{x: e, *r}` is `r` with `x` replaced. The `*r` comes last, as the tail does
 in `[head, *tail]`, and supplies every field the update does not name. An
 update replaces a value: it adds no field and changes no field's type.
-Like a read, it works on any record with the field and answers that
+Like a read, it works on any record with the field and returns that
 record's type. The clap library builds an option's doc this way:
 
 ```ruby
@@ -81,7 +81,7 @@ type without its constructor.
 
 A field named in an update may be a path, replacing a field of a field and
 keeping the rest of each record the path goes through. `{a.b: e, *r}` is
-`{a: {b: e, *r.a}, *r}`, with `r` worked out once:
+`{a: {b: e, *r.a}, *r}`, with `r` evaluated once:
 
 ```ruby
 step(cpu, to) -> {regs.pc: to, flags.zero: False, *cpu}
@@ -114,7 +114,7 @@ error: a record with `*` has no `equals`: its other fields are a caller's
 ```
 
 A record has no `cmp`, so `a < b` and sorting a list of records are
-refused, with help naming a key to order by instead:
+rejected, with help naming a key to order by instead:
 
 ```text
 error: `{id: Nat, score: Nat}` has no field or method `cmp`
@@ -128,7 +128,7 @@ A declared type over a record may ask for `equals`, `to_str` and
 `hash_into` by writing their signatures without bodies, and has the
 record's; it cannot ask for `cmp`, and writes its own
 ([methods](../forms/methods.md)). A bodyless `cmp` over a record, or over
-a sum with a record in a constructor, is refused at its signature:
+a sum with a record in a constructor, is rejected at its signature:
 
 ```text
 error: `Item`'s `cmp` cannot be derived: it holds `{id: Nat, score: Nat}`, and a record has no order
@@ -137,7 +137,7 @@ error: `Item`'s `cmp` cannot be derived: it holds `{id: Nat, score: Nat}`, and a
 
 ## Record builders
 
-A record literal handed alone to a function whose signature pairs two values
+A record literal passed alone to a function whose signature pairs two values
 of one shape, `(F(a, e), F(b, e), (a, b) -> c) -> F(c, e)`, is that function
 applied a field at a time:
 
@@ -152,8 +152,8 @@ expect parse_dimensions("3", "x") == Err(Malformed)
 ```
 
 The first two fields are paired into a record, then that record with the
-third, and so on, so every step answers a record and the last is the one
-written. Each field is worked out once, in the order written. The `e` stays
+third, and so on, so every step returns a record and the last is the one
+written. Each field is evaluated once, in the order written. The `e` stays
 fixed, as `Result`'s error type does. `List.map2({x: xs, y: ys})` zips two
 lists into a list of records; the JSON and command-line libraries decode
 and parse a record's fields with their own `sequence`:
@@ -169,7 +169,7 @@ fields.finish(Decode.sequence({
 ```
 
 A builder needs two fields or more, and a function whose signature is
-written: `Result.map2({a: Ok(1)})` is refused as a call of the wrong shape,
+written: `Result.map2({a: Ok(1)})` is rejected as a call of the wrong shape,
 and so is a builder call to an unsigned function.
 
 ## Rationale
@@ -270,18 +270,18 @@ with an `x`"; the recourse is to leave that definition unsigned.
 ## History
 
 - **2026-11-21:** a declared type holding a record with `*` anywhere
-  below its whole, `P : [A({x: Nat, *})]`, came to be refused. It had
+  below its whole, `P : [A({x: Nat, *})]`, came to be rejected. It had
   been accepted, and its program failed to build. A message naming a
   record whose `*` a signature wrote shows it, `{x: Nat, *}`, where it
   showed `{x: Nat}`, the closed record that `*` is not.
 
 - **2026-11-21:** a mismatch whose types differ only in a rest a caller
   chooses shows that rest, as `*` or numbered `*1` and `*2`. Before,
-  sorting a `List({x: Nat, *})` into one answered as
+  sorting a `List({x: Nat, *})` into one returned as
   `List({x: Nat, *})` said "expected `List({x: Nat})`, found
   `List({x: Nat})`", since a caller's rest was never shown.
 - **2026-11-21:** sorting records, or comparing them with `<`, came to be
-  refused with help naming a key, and a bodyless `cmp` over a record with
+  rejected with help naming a key, and a bodyless `cmp` over a record with
   a message saying a record has no order. Before, both said only
   "`{id: Nat, score: Nat}` has no field or method `cmp`", a type over a
   record was told to derive the `cmp` it could not have, and the
@@ -306,4 +306,4 @@ with an `x`"; the recourse is to leave that definition unsigned.
 - [Methods](../forms/methods.md): declared types over records, and asking
   for derived members
 - [Effects](../forms/effects.md): a record's fields holding a file are each
-  used up on their own
+  consumed on their own

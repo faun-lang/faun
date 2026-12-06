@@ -1,13 +1,13 @@
 # Debugging
 
-This note owns `dbg`: what it answers, when it writes, the `--debug` flag
+This note owns `dbg`: what it returns, when it writes, the `--debug` flag
 that asks it to, and why it is the one place pure code writes anything.
 
 ## `dbg`
 
-`dbg(value)` answers `value`. In a build asked for with `--debug`, it also
+`dbg(value)` returns `value`. In a build asked for with `--debug`, it also
 writes `value` on standard error, behind where the `dbg` is written and
-what it was handed:
+what it was passed:
 
 ```ruby
 square : Nat -> Nat
@@ -28,7 +28,7 @@ main!(host) -> (
 
 and `9` on standard output, as `faun run square.fn` does alone.
 
-What `dbg` is handed must have a `to_str`, as anything a string splices
+What `dbg` is passed must have a `to_str`, as anything a string splices
 does. That is checked with `--debug` or without, so a program that builds
 one way builds the other:
 
@@ -48,10 +48,10 @@ that calls it becomes an effect.
 
 It may also stand on a line of its own, as an effect may and no other
 value: `dbg(input)` alone on a line is there for what it writes, so it is
-not refused as a value thrown away, though without `--debug` it does
+not rejected as a value thrown away, though without `--debug` it does
 nothing.
 
-To see one field, hand `dbg` the field: `dbg(state.cost)` answers the cost,
+To see one field, hand `dbg` the field: `dbg(state.cost)` returns the cost,
 not `state`, so it goes where the cost is read.
 
 ## `--debug`
@@ -68,22 +68,22 @@ error, before saying which held.
 ## Best effort
 
 What `dbg` writes is a help, and promises nothing. A program's meaning is
-what it answers and what its effects do ([computation](../computation.md)),
-and `dbg` is neither. A `dbg` writes, at most, each time what it is handed
-is worked out, and the compiler is free to work it out less often than the
+what it returns and what its effects do ([computation](../computation.md)),
+and `dbg` is neither. A `dbg` writes, at most, each time what it is passed
+is evaluated, and the compiler is free to work it out less often than the
 source reads, or not at all:
 
 - A `dbg` whose answer nothing needs may be left out with the work around
   it, as any unneeded pure work may.
-- A `dbg` in a constant writes when the constant is worked out. Today, a
-  constant holding a `dbg` is worked out where it is read, so it writes once
+- A `dbg` in a constant writes when the constant is evaluated. Today, a
+  constant holding a `dbg` is evaluated where it is read, so it writes once
   for each place, though that may change.
 - Two `dbg`s of one value written alike, or one in a call lifted out of a
   walk, may write once between them.
-- Where the order two pure parts are worked out in is the compiler's to
+- Where the order two pure parts are evaluated in is the compiler's to
   choose, the order their `dbg`s write in is too.
 
-Today a `dbg` writes more reliably than this: one is worked out where its
+Today a `dbg` writes more reliably than this: one is evaluated where its
 line is, in the order lines are, as an effect's call is. That is how it is
 built, not a promise. A program that leans on it, reading what it writes to
 decide anything, has a bug.
@@ -92,7 +92,7 @@ decide anything, has a bug.
 
 `dbg` is no keyword but a name every module sees, as it sees what the
 standard package exports. A local may bind the name again, and hides it
-where it does; a module defining its own `dbg` is refused. Resolution binds
+where it does; a module defining its own `dbg` is rejected. Resolution binds
 it to one of two definitions in the target's host module, as `--debug`
 asks:
 
@@ -109,7 +109,7 @@ dbg_hidden(_, value) -> value
 
 and hands each call where it is written as its first argument. Both ask
 for `Printable`, which is what makes the type check alike either way.
-`dbg_hidden` is inlined away, and what it was handed is all that is left.
+`dbg_hidden` is inlined away, and what it was passed is all that is left.
 `dbg_shown` calls the bodyless `fd_put!`, which keeps it in the order and
 number it is called, as Barb keeps every call reaching a bodyless name. It
 is the one definition without a `!` that the effect check lets call an
@@ -135,12 +135,12 @@ alternative asks the program to change shape to look at it: hand the host
 down, name each definition on the way with `!`, and lift each look out of
 its argument onto a line of its own. That is a rewrite of the code being
 looked at, done to look at it, and undone after. `dbg` is the one hole in
-purity, kept small: it answers what it was handed, so nothing that reads
+purity, kept small: it returns what it was passed, so nothing that reads
 its answer can tell it is there.
 
 ### Why not an effect, written or inferred?
 
-An effect is refused inside an argument, on the right of `&` or `|`, in a
+An effect is rejected inside an argument, on the right of `&` or `|`, in a
 lambda and in a constant, which are the places `dbg` is most wanted. An
 effect inferred behind the scenes, colouring every definition that reaches
 a `dbg`, would make those refusals fire in code nobody touched, and would
@@ -158,7 +158,7 @@ no panics ([anti-features](../anti-features.md)), and there is no debugger.
 ### Why best effort, and not every `dbg` written as it reads?
 
 A promise that each `dbg` writes once each time it is reached would make
-`dbg` an effect to every pass: no constant holding one could be worked out
+`dbg` an effect to every pass: no constant holding one could be evaluated
 while compiling, no call holding one lifted, no unneeded one left out. That
 is a cost on the optimizer for something that should leave no mark on a
 program's meaning. Haskell's `Debug.Trace` makes the same choice, and its
@@ -168,7 +168,7 @@ programmer time only when it was expected to.
 ### Why stripped without `--debug`, and not refused in a build?
 
 A `dbg` left in a program costs nothing without `--debug`, so a build
-without it need not refuse one. That a `dbg` should not be left in is a
+without it need not reject one. That a `dbg` should not be left in is a
 lint's to say ([lints](../lints.md)).
 
 ## Related

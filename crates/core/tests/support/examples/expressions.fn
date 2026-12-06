@@ -1,5 +1,5 @@
 # Arithmetic on the argument count, which a guard keeps below 32. The
-# constants fold; what depends on the count is worked out as it runs.
+# constants fold; what depends on the count is evaluated as it runs.
 
 import std.host {Host}
 

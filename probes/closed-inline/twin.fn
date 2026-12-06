@@ -1,4 +1,4 @@
-# The table built once by hand, in the entry, and handed down the walk.
+# The table built once by hand, in the entry, and passed down the walk.
 package {}
 
 import std.host {Host}

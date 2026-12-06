@@ -1,4 +1,4 @@
-# A helper whose body binds its answer before answering it.
+# A helper whose body binds its answer before returning it.
 
 import std.host {Host}
 

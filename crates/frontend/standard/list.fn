@@ -2,13 +2,13 @@
 # constraints. They follow Ori's standard list: the receiver
 # comes first, so `xs.get(i)` means `get(xs, i)`.
 #
-# A lookup that can miss answers a `Result` whose error is a structural
+# A lookup that can miss returns a `Result` whose error is a structural
 # tag naming the miss. A tag belongs to no module, so a caller's own
 # failures join it in one row.
 #
 # Every walk down a list is a loop, so a list is as long as memory allows
 # rather than as deep as a stack goes. A walk building a list is written as
-# what it answers, `[f(head), *map(tail, f)]`, and the compiler builds that
+# what it returns, `[f(head), *map(tail, f)]`, and the compiler builds that
 # front to back in a loop; one building something else calls itself last.
 
 import hasher {Hasher}
@@ -103,7 +103,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [2, 4].all(|n| n % 2 == 0)
   expect [].all(|n| n % 2 == 0)
 
-  # Each element handed to `visit!`, first to last, with `context`: the
+  # Each element passed to `visit!`, first to last, with `context`: the
   # walk that does something with each, where `fold` works something out.
   # `context` is what the callback needs to do it, a capability or a
   # resource it borrows each time, as a lambda can carry none.
@@ -120,7 +120,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3].fold(0, |total, n| total + n) == 6
   expect ["a", "b", "c"].fold("", |text, piece| text.concat(piece)) == "abc"
 
-  # A fold that may stop early: `f` answers `Continue(state)` to go on,
+  # A fold that may stop early: `f` returns `Continue(state)` to go on,
   # and `Stop(state)` to answer that state with the elements after left
   # unwalked.
   fold_until : (List(a), b, (b, a) -> [Continue(b), Stop(b)]) -> b
@@ -132,7 +132,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3, 4].fold_until(0, |total, n| if n > 2 then Stop(total) else Continue(total + n)) == 3
   expect [1, 2].fold_until(0, |total, n| Continue(total + n)) == 3
 
-  # A fold whose step may fail: the state once every step answered `Ok`,
+  # A fold whose step may fail: the state once every step returned `Ok`,
   # or the first `Err`, the elements after it left unwalked.
   try_fold : (List(a), b, (b, a) -> Result(b, e)) -> Result(b, e)
   try_fold([], state, _) -> Ok(state)
@@ -178,7 +178,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   contains(values, wanted) -> values.any(|value| value == wanted)
   expect ["a", "b"].contains("b")
 
-  # The elements added up from their type's nought.
+  # The elements added up from their type's zero.
   sum : List(a) -> a where
     a.zero : a,
     a.add : (a, a) -> a
@@ -201,7 +201,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   last([*_, only]) -> Ok(only)
   expect [7, 8].last() == Ok(8)
 
-  # The element at `index`, counting from nought.
+  # The element at `index`, counting from zero.
   get : (List(a), Nat) -> Result(a, [OutOfBounds])
   get(values, index) -> front(drop(values, index))
   expect ["a", "b"].get(1) == Ok("b")
@@ -318,7 +318,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # `values` cut into a quotient and a remainder: `complete` holds every
   # whole run of exactly `size` elements, in order, and `remainder` the short
   # run left at the end. Nothing is lost: `complete.flatten()` followed by
-  # `remainder` is `values`. At nought there is no whole run, so everything
+  # `remainder` is `values`. At zero there is no whole run, so everything
   # remains, as `Nat`'s `x / 0` is 0 and `x % 0` is `x`.
   blocks : (List(a), Nat) -> {complete: List(List(a)), remainder: List(a)}
   blocks(values, 0) -> {complete: [], remainder: values}
@@ -328,7 +328,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2].blocks(0) == {complete: [], remainder: [1, 2]}
 
   # Each element mapped while a state goes left to right beside it: `f`
-  # takes the state and an element, and answers the next state and that
+  # takes the state and an element, and returns the next state and that
   # element's result. The final state comes back with the results, so one
   # pass can both rewrite a list and carry something out of it.
   map_accum : (List(a), s, (s, a) -> (s, b)) -> (s, List(b))
@@ -361,16 +361,16 @@ List(a) : [Nil, Cons(a, List(a))].(
   cross(values, other) -> cross_into(values, other, [])
   expect [1, 2].cross(["x", "y"]) == [(1, "x"), (1, "y"), (2, "x"), (2, "y")]
 
-  # Each element beside its place, counting from nought.
+  # Each element beside its place, counting from zero.
   enumerate : List(a) -> List((Nat, a))
   enumerate(values) -> enumerate_from(values, 0)
   expect ["a", "b"].enumerate() == [(0, "a"), (1, "b")]
 
   # Every run of `size` neighbours, first to last: none where the list is
   # shorter than `size`, and one empty window at each place, the end
-  # included, where `size` is nought. A window starts at each place from
+  # included, where `size` is zero. A window starts at each place from
   # which `size` elements remain, and a natural's difference stops at
-  # nought, so a list too short has no place to start one.
+  # zero, so a list too short has no place to start one.
   windows : (List(a), Nat) -> List(List(a))
   windows(values, size) -> List.range(values.len() + 1 - size).map(|at| values.drop(at).take(size))
   expect [1, 2, 3].windows(2) == [[1, 2], [2, 3]]

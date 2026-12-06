@@ -1,8 +1,6 @@
-# 16-bit words: the ring of naturals modulo 65536, wrapping by definition
-# rather than overflowing. The wrapper is private, so every `U16` is below
-# its modulus; a numeral is what `from_nat` answers for the number written,
-# worked out where it is compiled, and one `from_nat` refuses is refused
-# there rather than wrapped.
+# Arithmetic on `U16` wraps modulo 2^16. The private wrapper keeps
+# values below that modulus. Numerals use `from_nat` at compile time,
+# where out-of-range literals are errors.
 
 import hasher {Hasher}
 
@@ -54,8 +52,8 @@ U16 : Nat.(
 
   # Bitwise, as `Nat`'s: `a & b`, `a | b` and `a ^ b`. Two words' bits
   # make a word, so the remainder changes nothing and costs nothing; it
-  # says the answer is one even where a word's range is still being
-  # worked out round a loop.
+  # says the result is one even where a word's range is still being
+  # evaluated round a loop.
   and : (U16, U16) -> U16
   and(U16(a), U16(b)) -> U16((a & b) % 65536)
   expect (U16.of_nat(0xff00) & 0x0ff0) == 0x0f00
@@ -73,7 +71,7 @@ U16 : Nat.(
   not(U16(a)) -> U16(65535 - a)
   expect !U16.of_nat(0) == 0xffff
 
-  # The bits moved up by `amount`, those past the top lost: nought where
+  # The bits moved up by `amount`, those past the top lost: zero where
   # `amount` is the width or more.
   shift_left : (U16, Nat) -> U16
   shift_left(U16(a), amount) if amount < 16 -> of_nat(a * 2.pow(amount))
@@ -116,7 +114,7 @@ U16 : Nat.(
   expect U16.of_nat(0x0580).count_ones() == 3
 
   # How many bits are clear below the lowest set one, which is its index.
-  # Nought has none set, so all 16 are clear: the width. Taking one borrows
+  # Zero has none set, so all 16 are clear: the width. Taking one borrows
   # from the lowest set bit, setting every bit below it, and those are the
   # ones `word` has clear.
   trailing_zeros : U16 -> Nat
@@ -127,7 +125,7 @@ U16 : Nat.(
   expect U16.of_nat(0xffff).trailing_zeros() == 0
   expect U16.of_nat(0x0580).trailing_zeros() == 7
 
-  # How many bits are clear above the highest set one. Nought has none set,
+  # How many bits are clear above the highest set one. Zero has none set,
   # so all 16 are clear: the width. The highest set bit is copied into
   # every place below it, and the ones then counted.
   leading_zeros : U16 -> Nat
@@ -169,9 +167,9 @@ U16 : Nat.(
   expect U16.of_nat(0xffff).trailing_ones() == 16
   expect U16.of_nat(0x1fff).trailing_ones() == 13
 
-  # `n` as a word when it fits, and a refusal when it does not: the
-  # checked narrowing. A numeral is what this answers for the number
-  # written, worked out where it is compiled.
+  # `n` as a word when it fits, and an error when it does not: the
+  # checked narrowing. A numeral is what this returns for the number
+  # written, evaluated where it is compiled.
   from_nat : Nat -> Result(U16, [TooBig])
   from_nat(n) if n <= 0xffff -> Ok(U16(n))
   from_nat(_) -> Err(TooBig)
@@ -180,7 +178,7 @@ U16 : Nat.(
 
   # The number `text` writes in decimal, when it fits: the checked parse,
   # as `from_nat` is the checked narrowing, so a number too large is
-  # refused rather than wrapped.
+  # rejected rather than wrapped.
   from_str : Str -> Result(U16, [Malformed, TooBig])
   from_str(text) -> Nat.from_str(text).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
   expect U16.from_str("8080") == Ok(8080)

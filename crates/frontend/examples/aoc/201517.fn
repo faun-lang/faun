@@ -6,7 +6,7 @@
 # At each container there are exactly two choices, leave it or fill it. A
 # branch stops as soon as its remaining volume reaches zero, and one whose next
 # container is too large can only leave it. A successful branch returns just
-# how many containers it used. The resulting list is enough for both answers:
+# how many containers it used. The resulting list is enough for both returns:
 # its length is part one, and part two counts its least value.
 
 package {}

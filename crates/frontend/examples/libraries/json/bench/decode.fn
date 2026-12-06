@@ -1,5 +1,5 @@
 # Benchmark: parse standard input, decode it into typed records, and encode
-# them again, answering how many users there are, how many are active, how
+# them again, returning how many users there are, how many are active, how
 # many tags they hold, and the bytes of the text written back, which is the
 # input's length when the round trip is exact.
 

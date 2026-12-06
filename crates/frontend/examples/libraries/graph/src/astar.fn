@@ -2,7 +2,7 @@
 # heap ordered by the cost so far plus a guess of the cost still to go, so
 # it settles first the nodes that look nearest the goal and stops there.
 # Where the guess never overestimates, the path found is a cheapest one;
-# a guess of nought everywhere is Dijkstra's algorithm.
+# a guess of zero everywhere is Dijkstra's algorithm.
 
 import edge {Walkable}
 import heap {Heap}

@@ -9,7 +9,7 @@ behaves, which every step relies on, is
 
 ## How a walk is written
 
-A walk is a clause for each case, the one going on calling itself on the
+A walk is a clause for each case, the one continuing calling itself on the
 rest:
 
 ```ruby
@@ -37,14 +37,14 @@ summed([x, *xs], total) -> summed(xs, total + x)
   ```
 
   `next` is `|found, rest| rest.concat(found)` for breadth first and
-  `found.concat(rest)` for depth first. A function handed to a walk is known
+  `found.concat(rest)` for depth first. A function passed to a walk is known
   where it is called, so it costs no call of its own.
-- **A walk leaves early by answering** instead of calling itself again, by
+- **A walk leaves early by returning** instead of calling itself again, by
   `return` from a leaving line or an arm, or by `?`. A fold that may stop is
-  `fold_until`, whose step answers `Continue(state)` or `Stop(state)`, and
+  `fold_until`, whose step returns `Continue(state)` or `Stop(state)`, and
   one whose step may fail is `try_fold`.
-- **A walk inside a walk** answers what it found with the state it was
-  handed, and the walk around it takes the pair apart. The groups a
+- **A walk inside a walk** returns what it found with the state it was
+  passed, and the walk around it takes the pair apart. The groups a
   depth-first search gathers share what every walk has seen:
 
   ```ruby
@@ -84,7 +84,7 @@ more characters. Stepping a CPU through 4.2 million instructions executed
 2,879.3 million x86-64 instructions with loops and 2,879.5 million without.
 
 **The graph library,** written three ways: with loops; with the worklist
-combinator it had before them, `drain_stack` handed a visit answering the
+combinator it had before them, `drain_stack` passed a visit returning the
 state and what it adds; and as recursion. Each passes the library's 40
 expectations. The recursion's walks executed the same instructions as the
 loops', 115.7 billion against 116.0 billion on a graph of 1.1 million nodes.
@@ -117,7 +117,7 @@ Where each way read better:
 - **Loops, a little, where walks nest sharing state.** Kahn's algorithm, a
   `for` over a node's edges inside a `while` over the ready nodes, became a
   fold inside a recursion with a record of the state between them.
-- **Neither, for the combinator.** A visit is a lambda answering a pair, and
+- **Neither, for the combinator.** A visit is a lambda returning a pair, and
   the reader puts the loop back together from `drain_stack`'s definition.
 
 One author wrote both versions, the loop versions first, while learning the
@@ -169,7 +169,7 @@ the branch, so a name bound again is now a shadow, one rule
 ([pattern matching](forms/pattern-matching.md#why-does--bind-again-as-a-shadow)).
 
 The cost is below; the recourse is a fold that stops, `fold_until`, a fold
-that fails, `try_fold`, and a walk answering its state beside what it found.
+that fails, `try_fold`, and a walk returning its state beside what it found.
 
 ### What does a walk cost that a loop did not?
 
@@ -181,7 +181,7 @@ that fails, `try_fold`, and a walk answering its state beside what it found.
   apart, and the outer one goes as deep as there are inner walks, where
   loops went round.
 - **An effect cannot be an arm's value,** so a walk dispatching on what an
-  effect answered needs a function with a clause per outcome.
+  effect returned needs a function with a clause per outcome.
 
 An update naming a path, `{asm.macros: macros, *cursor}`, keeps a walk's
 state records nested without naming each one on the way
@@ -189,9 +189,9 @@ state records nested without naming each one on the way
 
 ### Why recursion rather than a worklist combinator?
 
-Before loops, the graph library walked by `drain_stack`, a function handed
-a visit that answers the state and the items it adds. It needed no loops and
-no recursion in the program, but every walk became a lambda answering a
+Before loops, the graph library walked by `drain_stack`, a function passed
+a visit that returns the state and the items it adds. It needed no loops and
+no recursion in the program, but every walk became a lambda returning a
 pair, and the reader put the loop back together from the combinator's
 definition. It read worst of the three ways measured. With binding again and
 record patterns, plain recursion is shorter and says each case where it
@@ -201,7 +201,7 @@ happens.
 
 That is where they read a little better, and it is not enough for a second
 way to iterate: the two programs measured had five such nests, and each read
-about as well answering a pair. Gleam's users, without loops at all, ask for
+about as well returning a pair. Gleam's users, without loops at all, ask for
 an early-exit fold rather than loops back.
 
 ## History
@@ -224,7 +224,7 @@ an early-exit fold rather than loops back.
   `do` and `in` are no keywords, and `List.fold_until` and `List.try_fold`
   were added. Writing the recursion found two refusals of good programs,
   since fixed: a stack popped from its end was not seen to be covered, and
-  a `return` answering a narrower row than its signature's was refused where
+  a `return` returning a narrower row than its signature's was rejected where
   the body's last line would have been widened.
 
 ## Related

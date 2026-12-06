@@ -1,14 +1,14 @@
-# How wide a number is held, worked out rather than written.
+# How wide a number is held, evaluated rather than written.
 #
 # `Nat` counts without a last step and a machine word does not, so holding
 # one in the other is sound only while the number fits -- and what says
 # whether it fits is what the program does with its numbers. The tier above
-# works out what every value can be, from the constructors that build it and
-# the matches that take it apart, and the width follows from that.
+# evaluates what every value can be, from the constructors that build it and
+# the matches that destructure it, and the width follows from that.
 #
 # A width is what a value needs and never what it wraps at. Nothing here
 # wraps: a value needing three bits is held in whatever a target has that
-# holds three bits, and what it holds above them is nought.
+# holds three bits, and what it holds above them is zero.
 
 import std.host {Host}
 

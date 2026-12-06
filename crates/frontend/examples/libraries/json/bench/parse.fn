@@ -1,6 +1,6 @@
 # Benchmark: parse standard input into a `Json` tree and walk all of it,
-# answering how many values it holds, the sum of its integers, and the bytes
-# of its strings, member names included. `run.py` checks the answer against
+# returning how many values it holds, the sum of its integers, and the bytes
+# of its strings, member names included. `run.py` checks the result against
 # the reference programs' and times each.
 
 package {

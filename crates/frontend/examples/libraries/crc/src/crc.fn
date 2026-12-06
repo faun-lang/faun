@@ -86,7 +86,7 @@ Adler32 : (U64, U64).(
 
 # Eight bytes a step, slicing-by-8 as zlib and crc32fast read them: the
 # register mixed with the first four, and eight table lookups, one a
-# byte, each table the register after its byte and as many noughts as the
+# byte, each table the register after its byte and as many zeros as the
 # table's place. The bytes left over go one at a time. The eight tables are
 # the algorithm, not an unrolling: no compiler derives them from the
 # byte-at-a-time one.
@@ -110,8 +110,8 @@ lookup : (Nat, U32) -> U32
 lookup(slice, index) -> crc_table.get(slice * 256 + (index.to_nat() & 0xff)).ok_or(0)
 
 # Eight tables of 256, one after another: the first the register after
-# each byte alone, from nought, and each after it the one before it with
-# a nought byte more.
+# each byte alone, from zero, and each after it the one before it with
+# a zero byte more.
 crc_table : List(U32)
 crc_table = (
   first = List.range(256).map(|n| crc_entry(U32.of_nat(n), 8))

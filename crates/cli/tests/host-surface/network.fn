@@ -1,4 +1,4 @@
-# What a host with sockets answers for: listening, connections and the
+# What a host with sockets provides: listening, connections and the
 # poller, and hearing the program asked to stop, each method's and each
 # source's and event's type spelled out.
 

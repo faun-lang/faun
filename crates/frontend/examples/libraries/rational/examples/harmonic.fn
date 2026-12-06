@@ -1,6 +1,6 @@
 # Exact arithmetic as a benchmark: the harmonic number H(n), the sum of one
 # over each of 1 to `n`, and Newton's method for the square root of two run
-# `steps` steps from one, each step doubling the digits; answering the
+# `steps` steps from one, each step doubling the digits; returning the
 # digits of each denominator and their first decimals.
 
 package {

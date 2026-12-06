@@ -3,7 +3,7 @@
 # clause is chosen first: its opposite empties that clause at once, so unit
 # propagation needs no code of its own.
 #
-# `models` answers every model, the first branch's before the second's, and
+# `models` returns every model, the first branch's before the second's, and
 # `solve` asks for the first of them. Only the first is read, so the
 # compiler builds no more than that: the second branch is searched only
 # where the first finds nothing.
@@ -138,7 +138,7 @@ expect models(australia, []).len() == 18
 
 # Forty variables, each free either way, have 2^40 models. Asking for the
 # first stops at the first: a program may not rely on that, since leaving
-# unneeded work out is allowed but not promised, so this checks the
+# unneeded evaluate is allowed but not promised, so this checks the
 # compiler does it.
 expect solve(List.range(40).map(|n| [Yes(n), Not(n)])).is_ok()
 

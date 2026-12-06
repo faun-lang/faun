@@ -15,7 +15,7 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect Int.of_nat(3) == 3
 
   # Every natural is an integer: what a numeral of a generic type asks,
-  # which a type taking only some numbers answers `Err` for the rest.
+  # which a type taking only some numbers returns `Err` for the rest.
   from_nat : Nat -> Result(Int, [])
   from_nat(n) -> Ok(Pos(n))
   expect Int.from_nat(3) == Ok(3)

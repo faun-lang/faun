@@ -1,7 +1,7 @@
 import std.host {Host}
 
-# An `if` on a line of its own goes on with nothing only where each branch
-# answers `{}`; here one answers a number, which nothing keeps.
+# An `if` on a line of its own continues with nothing only where each branch
+# returns `{}`; here one returns a number, which nothing keeps.
 next : Nat -> Nat
 next(n) -> (
   x = n

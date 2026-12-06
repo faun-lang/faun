@@ -38,11 +38,11 @@ foo(n) -> (
 )
 ```
 
-Each `?` adds its producer's failure tags to the answer's row, and the two
+Each `?` adds its producer's failure tags to the result's row, and the two
 `NotFound`s are one tag. No umbrella type and no conversion take part. The
 same word may carry different payloads in rows that never meet. Where they
 do meet, the payloads must unify: joining `[Invalid(Nat), Missing]` with
-`[Denied, Invalid(Str)]` is refused, since one row cannot hold two
+`[Denied, Invalid(Str)]` is rejected, since one row cannot hold two
 `Invalid`s.
 
 A caller that needs to know which producer failed wraps each at the join.
@@ -63,16 +63,16 @@ The row now holds `CatFailure(...)` and `DogFailure(...)`, and the inner
 
 A row written in a signature is closed for the body and open to callers.
 The body may answer only those tags: `first([]) -> Err(Nope)` under
-`[Empty]` is refused with `` `Nope` is not among the tags of `[Empty]` ``.
+`[Empty]` is rejected with `` `Nope` is not among the tags of `[Empty]` ``.
 A caller may still join `first`'s row with its own. A row in a parameter is
 what the definition handles, and stays closed. Clauses, or an `is`'s arms,
 that take a row apart with no catch-all close it too, so after `f(A) -> 1`
-and `f(B) -> 2`, the call `f(C)` is refused.
+and `f(B) -> 2`, the call `f(C)` is rejected.
 
 A row may write `*` last, as a record does: `[A, *]` holds `A` and
 whatever other tags the caller's row holds, a rest the caller chooses.
 Where the definition receives the row, as a parameter or as what a
-callback it is handed answers, the body must take it apart with a
+callback it is passed returns, the body must destructure it with a
 catch-all, may name only the tags the row writes, and cannot compare or
 print it:
 
@@ -86,7 +86,7 @@ expect describe(Denied("ada")) == "denied to ada"
 expect describe(TimedOut) == "failed"
 ```
 
-Without `*`, `describe(TimedOut)` is refused, whatever catch-all the
+Without `*`, `describe(TimedOut)` is rejected, whatever catch-all the
 clauses have. Where the definition gives the row, as its result or as a
 callback's parameter, a written row is already closed for the body and
 open to callers, so `[A, *]` there is `[A]`. Each `*` is a rest of its
@@ -95,7 +95,7 @@ answer as `_` does. An alias's `*` is each use's own, and a declared type
 holds no `*`: its tags, and what its tags hold, are its own.
 
 A signature may write `_` for a row it leaves to its `?`s:
-`parse_pair : (Str, Str) -> Result((Nat, Nat), _)` answers whatever its
+`parse_pair : (Str, Str) -> Result((Nat, Nat), _)` returns whatever its
 producers and its own `Err(Zero)` join.
 
 A closed row has `equals` and `to_str` without declaring them. Two values
@@ -156,7 +156,7 @@ error: constructor `Failed` is ambiguous here
 `Type.Ctor` names a constructor outright, in expressions and patterns:
 `describe(Mode.Read) -> "read only"`. Inside a type's block, a bare word the
 type declares always means its own constructor, and one that would resolve
-to another type's is refused, with the qualified spelling as the fix.
+to another type's is rejected, with the qualified spelling as the fix.
 
 ## Constructor visibility
 
@@ -176,7 +176,7 @@ expected `Email`, found `[Email(Str), *]`
 ```
 
 Qualifying does not get around it: `Failure.NotFound` outside a module that
-exported only `Failure` is refused as having no visible constructor.
+exported only `Failure` is rejected as having no visible constructor.
 
 ## Data holds no functions
 
@@ -195,8 +195,8 @@ Why is under Rationale; what functions may do is
 
 ### Why both nominal and structural tags?
 
-They serve different things. Structural rows are for outcomes, the answers
-that flow between functions, where a caller may join in a new failure
+Structural rows describe results that flow between functions. A caller may
+add a failure to the row
 without anyone's permission and nobody asks whose `Missing` a value is. The
 host's errors show it: `ReadError`, `WriteError` and `OpenError` are rows
 holding only what each operation can meet, and `?` joins them where a
@@ -236,7 +236,7 @@ caller as a bound; Faun does not. Taking the declared reading keeps an
 unsigned definition's meaning the one a reader of the module would guess.
 
 The cost is real: once `Light` declares `Low`, an unsigned `glow(_) -> Low`
-answers a `Light`, and a caller wanting the row `[Low, Other]` is refused.
+returns a `Light`, and a caller wanting the row `[Low, Other]` is rejected.
 Declaring a type can therefore change what an unsigned definition below it
 means. A signature on `glow` is the recourse.
 
@@ -247,7 +247,7 @@ matched, and matching covers the whole row, so "at least these tags"
 seemed a promise about a catch-all clause rather than a fact about a
 type. But the promise could not be written where a caller reads it. A
 clause list with a catch-all takes any tag, yet `f : [A] -> Nat` with
-`f(A) -> 1` and `f(_) -> 0` refused a caller's `f(C)`, so such a
+`f(A) -> 1` and `f(_) -> 0` rejected a caller's `f(C)`, so such a
 definition stayed unsigned. And inference makes open rows, which messages
 print, `Result({}, [BrokenPipe, NoSpace, Other(Nat), *])`, and which no
 signature could then write.
@@ -256,48 +256,48 @@ signature could then write.
 named, each `*` a rest of its own. What it changes depends on which way
 the row flows, not on how deep it lies.
 
-- **Where a definition receives the row**: a parameter, or the answer of
-  a callback it is handed. `f : [A, *] -> Nat` takes any row that holds
+- **Where a definition receives the row**: a parameter, or the result of
+  a callback it is passed. `f : [A, *] -> Nat` takes any row that holds
   `A` or may: the literal `B`, a closed `[A, B]`, an unsigned producer's
-  open row. Like `{name: Str, *}` refusing a record with no `name`, it
-  refuses a closed row lacking `A`. The body sees the rest as a caller's,
-  and three things are refused. Clauses that take the row apart without
-  a catch-all are refused as any clauses not covering their type are,
+  open row. Like `{name: Str, *}` rejecting a record with no `name`, it
+  rejects a closed row lacking `A`. The body sees the rest as a caller's,
+  and three things are rejected. Clauses that take the row apart without
+  a catch-all are rejected as any clauses not covering their type are,
   `no clause catches the rest`, and arms the same way: `` `[A, *]` may
   hold tags a caller adds, which no pattern here matches: write a
   catch-all ``. A pattern naming a tag the row does not write, as
-  `r.age` under `{name: Str, *}` is refused: `` `B` is not among the
+  `r.age` under `{name: Str, *}` is rejected: `` `B` is not among the
   tags of `[A, *]`, whose others are a caller's ``, with help to write it
   in the row before its `*`; so is passing the value where `[A, B, *]`
   is wanted, as a record with `*` cannot be passed where it would need a
   field it may not have. And `equals` or `to_str` of the row, `` `[A, *]`
   may hold tags a caller adds, which it cannot say `equals` of ``. The
   value may be bound, passed where a row with `*` is
-  wanted, and matched; it may not be answered where another `*` is.
+  wanted, and matched; it may not be returned where another `*` is.
 - **Where a definition gives the row**: its result, or a callback's
   parameter. A written row there is already closed for the body and open
   to callers, so `[A, *]` and `[A]` are one type. `*` is allowed rather
-  than refused as redundant, so that a type a message prints may be
+  than rejected as redundant, so that a type a message prints may be
   pasted where it was printed; a message shows such a row as `[A]`, as
   it is most often written.
 - **Inside other types**: `Result(a, [A, *])` and `List([A, *])` take the
   position of the type around them. As a parameter, a match on the
   `Err`'s row needs a catch-all; as a result, either spelling is the
-  same. `(Nat -> [A, *]) -> Nat` is handed a callback that may answer
+  same. `(Nat -> [A, *]) -> Nat` is passed a callback that may answer
   tags of the caller's; `([A, *] -> Nat) -> Nat` gives its callback rows,
   and is `([A] -> Nat) -> Nat`.
 - **Several `*`**: each is its own rest, as for records.
   `([A, *], [A, *]) -> Bool` takes two rows whose rests the caller
-  chooses apart, and `[A, *] -> [A, *]` written `f(x) -> x` is refused:
-  the answer's rest is not the parameter's. The message tells the two
+  chooses apart, and `[A, *] -> [A, *]` written `f(x) -> x` is rejected:
+  the result's rest is not the parameter's. The message tells the two
   apart, `` expected `[A]`, found `[A, *]` ``, numbering them where they
-  would still read alike, with help to write the answer as `_`.
+  would still read alike, with help to write the result as `_`.
 - **Payloads**: `[A(Nat), *]` fixes the written tags' payloads; a
   caller's other tags carry what they carry, and a caller's `A` must
   carry a `Nat`, since one row cannot hold two `A`s.
 - **Form**: `*` comes last, once, and is never named, as in a record:
   `[*]` is any row, which the body can only bind, pass on or take with a
-  catch-all; `[A, *r]` and `[*, A]` are refused by the grammar.
+  catch-all; `[A, *r]` and `[*, A]` are rejected by the grammar.
 - **`_`**: a hole is whatever the clauses make it, so `_` and `*` do not
   meet. In a signature that writes `_` somewhere, its written types are
   where inference starts and a `*` is a rest inference may fill, as a
@@ -305,7 +305,7 @@ the row flows, not on how deep it lies.
 - **Aliases**: transparent, so `Failure = [NotFound, *]` gives each use
   its own rest, read in the position of that use.
 - **Declared types**: a declared type's tags are its own, so
-  `Light : [Low, High, *]` is refused, "a declared type's tags are its
+  `Light : [Low, High, *]` is rejected, "a declared type's tags are its
   own", and so is a `*` anywhere in what a declared type holds, a
   record's included, "a declared type holds no row with `*`": the type
   would hold a rest no one chose.
@@ -346,7 +346,7 @@ the methods the module exports.
 ### Why can't data hold functions?
 
 Faun's functions are second order. A definition taking a function is made
-once for each set of callbacks it is handed, so every call of a parameter
+once for each set of callbacks it is passed, so every call of a parameter
 is a direct call, and no closure exists at run time. A function stored in a
 constructor would outlive the call that knows what it is, and would need
 exactly the closures the language does without: a code pointer, captured
@@ -364,11 +364,11 @@ bot's own.
 ## History
 
 - **2026-11-21:** a row may write `*`, `[A, *]`, a rest its caller
-  chooses, as a record's `*` is. Before, the grammar refused it, "expected
+  chooses, as a record's `*` is. Before, the grammar rejected it, "expected
   one of `]`, a type name, found `*`", though inference made such rows
   and messages printed them, and a signature could not say that clauses
   with a catch-all take any tag. A declared type holding a record with
-  `*` in a constructor, `P : [A({x: Nat, *})]`, came to be refused at
+  `*` in a constructor, `P : [A({x: Nat, *})]`, came to be rejected at
   the same time; it had been accepted, and its program failed to build.
 
 ## Related

@@ -1,5 +1,5 @@
 # The caller's rest may or may not hold `Denied`: the body cannot say, so
-# naming it is refused, as reading a field a record with `*` does not
+# naming it is rejected, as reading a field a record with `*` does not
 # write is.
 describe : [NotFound, *] -> Nat
 describe(NotFound) -> 1

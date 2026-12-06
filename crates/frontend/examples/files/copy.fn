@@ -1,8 +1,8 @@
 # The whole file vocabulary in one pass, as Ori's `copy` does: open a file
 # beneath where the program runs, read it, close it, make another, write what
-# was read, close that. Every step answers a result, and every failure is a
+# was read, close that. Every step returns a result, and every failure is a
 # value. A file the program opens is the program's to close: each is closed
-# before `?` is asked of what reading or writing it answered, so no way out
+# before `?` is asked of what reading or writing it returned, so no way out
 # leaves one open.
 
 import std.host {Host, Files, Stdout, Chunk, IoError, Mode.*}
@@ -37,7 +37,7 @@ bytes : Chunk -> List(U8)
 bytes(Data(read)) -> read
 bytes(End) -> []
 
-# Nought where it copied; otherwise what went wrong, as a status.
+# Zero where it copied; otherwise what went wrong, as a status.
 status : Result(Nat, IoError) -> U8
 status(Ok(_)) -> 0
 status(Err(NotFound)) -> 2
