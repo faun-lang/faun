@@ -1,8 +1,8 @@
-error: this binding does not handle every tag of `Two`
+error: this binding does not handle every constructor of `Two`
  --> a_binding_takes_apart_only_a_constructor_that_always_matches.fn:7:3
   |
 7 |   One(n) = t
   |   ^^^^^^ only this pattern matches
   |
-  = note: not handled: `Other`
+  = note: the missing case is `Other`
   = help: test the value: `value is … else return …`

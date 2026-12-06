@@ -4,4 +4,4 @@ error: `last_two` does not handle every list
 6 | last_two([]) -> 0
   | ^^^^^^^^ no clause matches `[False]`
   |
-  = help: add a clause for it, or one that catches the rest: `last_two(_) -> …`
+  = help: add a clause for it, or a catch-all: `last_two(_) -> …`
