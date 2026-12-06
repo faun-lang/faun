@@ -46,6 +46,7 @@ mod second_class;
 mod sorted;
 pub mod source;
 mod specialize;
+mod spelling;
 mod standard;
 pub mod symbol;
 mod test_uses;

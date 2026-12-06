@@ -1,0 +1,7 @@
+error: unknown type `Lst`
+ --> a_misspelled_type_suggests_one_in_scope.fn:1:9
+  |
+1 | first : Lst(Nat) -> Nat
+  |         ^^^
+  |
+  = help: did you mean `List`?

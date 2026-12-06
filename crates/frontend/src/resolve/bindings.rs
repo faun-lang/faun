@@ -94,6 +94,7 @@ impl ClauseResolver<'_> {
             let body = body?;
             Ok(h::Arm {
                 pattern,
+                pattern_span: self.tree[arm.pattern].span(),
                 guard,
                 body,
             })

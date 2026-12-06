@@ -719,6 +719,7 @@ struct Checker<'a> {
     data: &'a HashMap<Symbol, n::Data>,
     earlier: &'a HashMap<Symbol, n::Data>,
     visible_methods: &'a HashMap<ModuleId, HashSet<Symbol>>,
+    visible_constructors: &'a HashMap<ModuleId, HashSet<Symbol>>,
     sites: &'a h::Sites,
     pending_methods: Vec<PendingMethod>,
     resolving_requirement: Option<usize>,

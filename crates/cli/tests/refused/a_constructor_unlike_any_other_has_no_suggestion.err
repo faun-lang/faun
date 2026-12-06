@@ -1,0 +1,5 @@
+error: type `Color` has no constructor `Banana`
+ --> a_constructor_unlike_any_other_has_no_suggestion.fn:4:10
+  |
+4 | go(_) -> Banana
+  |          ^^^^^^

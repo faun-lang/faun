@@ -1,5 +1,5 @@
 error: the alternatives of this `|` bind a name at different types
- --> every_alternative_of_an_or_pattern_binds_a_name_at_one_type.fn:4:1
+ --> every_alternative_of_an_or_pattern_binds_a_name_at_one_type.fn:4:6
   |
 4 | size(Count(n) | Name(n)) -> 0
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ bound as `Nat` by one alternative and as `Str` by another
+  |      ^^^^^^^^^^^^^^^^^^ bound as `Nat` by one alternative and as `Str` by another

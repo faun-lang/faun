@@ -2,8 +2,14 @@ use super::{
     Advised, BoundMember, BoundSite, Checker, ExpressionSite, HashSet, Mismatch, ModuleId,
     ModuleSite, PassError, Reach, Scheme, SuppliedArguments, Symbol, Ty, UNIT_BLOCK_NOTE, View,
     WrittenCall, callback_counts, counted, extra_arguments, failure, format_type_pair, free_scheme,
-    free_variables, given, h, miscounted_callback, missing_arguments, show,
+    free_variables, given, h, miscounted_callback, missing_arguments, n, show,
 };
+use crate::spelling::closest;
+
+pub(super) struct MissingConstructor {
+    owner: Symbol,
+    tag: Symbol,
+}
 
 impl Checker<'_> {
     /// Use the signature's variable name to select a `where` member. A nullary
@@ -16,9 +22,15 @@ impl Checker<'_> {
         arguments: Option<&[h::Expr]>,
         locals: &mut Vec<Option<Scheme>>,
     ) -> Result<Ty, PassError> {
-        let h::ExprKind::Associated(variable, member) = head.kind else {
+        let h::ExprKind::Associated(associated) = &head.kind else {
             unreachable!("guarded")
         };
+        let h::AssociatedMember {
+            variable,
+            variable_span,
+            member,
+            ref similar,
+        } = **associated;
         let spelled = |checker: &Self| {
             format!(
                 "{}.{}",
@@ -27,14 +39,14 @@ impl Checker<'_> {
             )
         };
         let Some(owner) = self.current_names.get(&variable).copied() else {
-            return Err(failure(
-                module,
-                span,
-                format!(
-                    "`{}` names a type only in a signature's `where` bounds",
-                    self.symbols.text(variable)
+            let message = format!("unknown name `{}`", self.symbols.text(variable));
+            let error = failure(module, variable_span, message);
+            return Err(match similar {
+                Some(similar) => error.did_you_mean(Some(similar)),
+                None => error.note(
+                    "a type variable is in scope only where the signature's `where` bounds it",
                 ),
-            ));
+            });
         };
         let Some(bound) = self
             .current
@@ -290,8 +302,13 @@ impl Checker<'_> {
         reason: &Mismatch,
     ) -> PassError {
         // A missing tag or field explains the mismatch directly.
-        if let Mismatch::NotAmong { tags, .. } = reason {
+        if let Mismatch::NotAmong { tags, row } = reason {
             let error = failure(module, span, reason.describe(self.symbols));
+            if let [tag] = tags[..]
+                && let Some(similar) = self.similar_entry(tag, *row)
+            {
+                return error.did_you_mean(Some(similar));
+            }
             if reason.written_rest() {
                 let them = if tags.len() == 1 { "it" } else { "them" };
                 return error.help(format!(
@@ -299,6 +316,16 @@ impl Checker<'_> {
                 ));
             }
             return error;
+        }
+        if let Some(MissingConstructor { owner, tag }) = self.missing_constructor(actual, expected)
+        {
+            let message = format!(
+                "type `{}` has no constructor `{}`",
+                self.symbols.spelling(owner),
+                self.symbols.text(tag)
+            );
+            return failure(module, span, message)
+                .did_you_mean(self.similar_constructor(module, owner, tag));
         }
         let actual = self.infer.resolve(actual);
         if let Some(counts) = callback_counts(&self.infer.resolve(expected), &actual) {
@@ -318,6 +345,57 @@ impl Checker<'_> {
             Mismatch::Reason("incompatible types") => error,
             _ => error.note(reason.describe(self.symbols)),
         }
+    }
+
+    fn similar_entry(&self, name: Symbol, row: Ty) -> Option<&str> {
+        let entries: Vec<Symbol> = match self.infer.resolve(row).view() {
+            View::Record(fields, _) => fields.iter().map(|(field, _)| *field).collect(),
+            View::Variants(tags, _) => tags.iter().map(|(tag, _)| *tag).collect(),
+            _ => return None,
+        };
+        let entries = entries
+            .into_iter()
+            .map(|entry| self.symbols.spelling(entry));
+        closest(self.symbols.spelling(name), entries)
+    }
+
+    /// An undeclared capitalized name is a structural tag, so a misspelled
+    /// constructor only fails to match the declared type expected of it.
+    pub(super) fn missing_constructor(
+        &self,
+        actual: &Ty,
+        expected: &Ty,
+    ) -> Option<MissingConstructor> {
+        let View::Variants([(tag, _)], _) = self.infer.resolve(actual).view() else {
+            return None;
+        };
+        let View::Named(owner, _) = self.infer.resolve(expected).view() else {
+            return None;
+        };
+        let declared = &self.declaration(owner)?.constructors;
+        let spelled = self.symbols.text(*tag);
+        let missing = !declared.is_empty()
+            && declared
+                .iter()
+                .all(|constructor| self.symbols.spelling(constructor.name) != spelled);
+        missing.then_some(MissingConstructor { owner, tag: *tag })
+    }
+
+    /// Suggest only what the module can name: a type may keep its constructors
+    /// to itself.
+    fn similar_constructor(&self, module: ModuleId, owner: Symbol, tag: Symbol) -> Option<&str> {
+        let visible = &self.visible_constructors[&module];
+        let constructors = self
+            .declaration(owner)?
+            .constructors
+            .iter()
+            .filter(|constructor| visible.contains(&constructor.name))
+            .map(|constructor| self.symbols.spelling(constructor.name));
+        closest(self.symbols.text(tag), constructors)
+    }
+
+    pub(super) fn declaration(&self, owner: Symbol) -> Option<&n::Data> {
+        self.data.get(&owner).or_else(|| self.earlier.get(&owner))
     }
 
     pub(super) fn bool_type(&self) -> Ty {

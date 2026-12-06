@@ -76,6 +76,14 @@ pub trait Advised: Sized {
         self.advice().help.push(help.into());
         self
     }
+
+    #[must_use]
+    fn did_you_mean(self, similar: Option<&str>) -> Self {
+        match similar {
+            Some(similar) => self.help(format!("did you mean `{similar}`?")),
+            None => self,
+        }
+    }
 }
 
 pub(crate) fn counted(count: usize, noun: &str) -> String {
