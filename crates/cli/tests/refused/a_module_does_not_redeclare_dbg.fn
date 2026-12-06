@@ -1,0 +1,2 @@
+dbg : Nat -> Nat
+dbg(n) -> n

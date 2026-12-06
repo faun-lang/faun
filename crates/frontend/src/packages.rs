@@ -439,10 +439,7 @@ impl Walk<'_> {
                 let mut dependency_chain = chain.clone();
                 dependency_chain.push(format!("`{name}`"));
                 self.url(&written, dependency_chain, position, selection)
-                    .map_err(|diagnostic| match diagnostic.location() {
-                        Some(_) => diagnostic,
-                        None => diagnostic.at_location(at),
-                    })?
+                    .map_err(|diagnostic| diagnostic.or_at_location(at.clone()))?
             } else {
                 // The loader reports paths that do not lead to a module.
                 let Ok(module) = module_base(directory, &directory.join(&written)) else {
@@ -462,7 +459,8 @@ impl Walk<'_> {
             });
             if !shown {
                 chain.push(format!("`{name}`"));
-                self.package(&module, chain, depth + 1, PackagePosition::Dependency)?;
+                self.package(&module, chain, depth + 1, PackagePosition::Dependency)
+                    .map_err(|diagnostic| diagnostic.or_at_location(at))?;
                 chain.pop();
             }
         }

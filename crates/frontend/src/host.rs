@@ -4,7 +4,7 @@
 //! Entry validation and lowering use these identities to distinguish
 //! host authority from other definitions with the same spelling.
 
-use crate::ast::Span;
+use crate::ast::{ImportDecl, Imported, Item, Span};
 use crate::check::Ty;
 use crate::context::Context;
 use crate::diagnostic::Diagnostic;
@@ -164,6 +164,9 @@ impl Main {
     ///
     /// # Errors
     /// Rejects a `main!` declaration without a clause.
+    ///
+    /// # Panics
+    /// Panics if the entry module has no source.
     pub fn find_in(program: &LoadedProgram) -> Result<Option<Self>, Diagnostic> {
         let module = program.module(program.entry);
         let Some(symbol) = program
@@ -173,22 +176,37 @@ impl Main {
         else {
             return Ok(None);
         };
-        let source = program
+        let file = program
             .sources
             .get(module.source)
-            .ok_or_else(|| Diagnostic::new("the entry module has no loaded source"))?
-            .text();
-        let defines_main = module.syntax.items.iter().any(|item| {
-            matches!(item, crate::ast::Item::Clause(clause) if clause.name.text(source) == "main!")
-        });
-        if !defines_main {
-            return Err(Diagnostic::new("the entry module must define `main!`")
-                .help("write `main! : Host -> []` and a clause `main!(host) -> ...`"));
+            .expect("a loaded module has a source");
+        let source = file.text();
+        let is_main = |name: &crate::ast::Name| name.text(source) == "main!";
+        let mut named = None;
+        for item in &module.syntax.items {
+            let name = match item {
+                Item::Clause(clause) if is_main(&clause.name) => {
+                    return Ok(Some(Self {
+                        module: program.entry,
+                        symbol,
+                    }));
+                }
+                Item::Signature(signature) => Some(signature.name),
+                Item::Import(ImportDecl {
+                    imported: Imported::Names(exposures),
+                    ..
+                }) => module.syntax.tree[*exposures]
+                    .iter()
+                    .map(|exposure| exposure.local)
+                    .find(is_main),
+                _ => None,
+            };
+            named = named.or_else(|| name.filter(is_main));
         }
-        Ok(Some(Self {
-            module: program.entry,
-            symbol,
-        }))
+        let named = named.expect("a module declares or imports each of its names");
+        Err(Diagnostic::new("`main!` needs a clause in this module")
+            .at(file, named.0)
+            .help("write a clause: `main!(host) -> …`"))
     }
 }
 
@@ -204,7 +222,7 @@ fn has_method_clause(
         .ok_or_else(|| Diagnostic::new("the selected host module has no loaded source"))?
         .text();
     Ok(module.syntax.items.iter().any(|item| {
-        matches!(item, crate::ast::Item::Data(data) if module.syntax.tree[data.methods].iter().any(|method| {
+        matches!(item, Item::Data(data) if module.syntax.tree[data.methods].iter().any(|method| {
             matches!(method, crate::ast::MethodItem::Clause(clause)
                 if clause.name.text(source) == name)
         }))
@@ -243,7 +261,7 @@ mod tests {
         let fixture = Fixture::new("host");
         let loaded = fixture.load_hosted(HOST, "import std.host {Host}\nmain! : Host -> []\n");
         let failure = Main::find_in(&loaded).unwrap_err();
-        assert!(failure.message.contains("define `main!`"));
+        assert!(failure.message.contains("needs a clause"));
     }
 
     #[test]

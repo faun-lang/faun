@@ -48,7 +48,7 @@ other: `import std.combinatorics {permutations}`. `std.host` is the one
 special path, the target's host module.
 
 Imports form no cycle. A module importing one that imports it back, directly
-or through others, is rejected: "import cycle through …".
+or through others, is rejected: "this import creates a cycle".
 
 ## Exports
 

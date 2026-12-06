@@ -1,0 +1,6 @@
+import shapes {area}
+
+export {side}
+side = 3
+
+total = area

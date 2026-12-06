@@ -1,0 +1,4 @@
+export {show}
+
+show : Nat -> Nat
+show(n) -> n

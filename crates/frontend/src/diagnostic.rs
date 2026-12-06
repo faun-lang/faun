@@ -315,6 +315,21 @@ impl Diagnostic {
         self
     }
 
+    /// Places a diagnostic that has no location of its own.
+    #[must_use]
+    pub fn or_at(self, source: &Source, span: Span) -> Self {
+        self.or_at_location(Location::of(source, span))
+    }
+
+    #[must_use]
+    pub fn or_at_location(self, location: Location) -> Self {
+        if self.labels.is_empty() {
+            self.at_location(location)
+        } else {
+            self
+        }
+    }
+
     /// The label requires a primary location.
     #[must_use]
     pub fn label(mut self, text: impl Into<String>) -> Self {

@@ -10,7 +10,7 @@ use super::ast as s;
 use super::diagnostic::{Advised, Diagnostic, PassError, counted, given};
 use super::hir as h;
 use super::literal;
-use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding};
+use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding, name_clash};
 use super::spelling::closest;
 use super::{Sources, Symbol, Symbols};
 
@@ -111,8 +111,10 @@ impl Resolution {
         for module in part {
             let mut scope = prelude.clone();
             scope.merge(&module.scope).map_err(|clash| {
-                let name = symbols.text(clash.name);
-                Diagnostic::new(format!("module scope binds {} `{name}` twice", clash.kind))
+                let source = sources
+                    .get(module.source)
+                    .expect("loaded module has source");
+                name_clash(clash, symbols, source, &module.syntax)
             })?;
             scopes.push(scope);
         }

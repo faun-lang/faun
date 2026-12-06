@@ -1,0 +1,4 @@
+import units {scale}
+
+export {area}
+area = scale * 2
