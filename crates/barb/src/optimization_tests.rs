@@ -196,11 +196,16 @@ fn collects_constants_using_safe_laws() {
         ("quotient", div, 15),
     ] {
         let id = algebra_probe(&mut original, name, called, ty, three, five);
-        probes.push((name, id, called, expected));
+        probes.push(ArithmeticProbe {
+            name,
+            before: id,
+            called,
+            expected,
+        });
     }
     for probe in probes {
         let mut entered = original.clone();
-        entered.set_entry(probe.1);
+        entered.set_entry(probe.before);
         validate(&entered).unwrap();
         let mut optimized = entered.clone();
         schedule(&mut optimized);
@@ -296,11 +301,23 @@ fn algebra_probe(
     id
 }
 
+struct ArithmeticProbe<'a> {
+    name: &'a str,
+    before: FnId,
+    called: FnId,
+    expected: u64,
+}
+
 fn assert_normalized_arithmetic(
     original: &Program,
     optimized: &Program,
     ty: TypeId,
-    (name, before, called, expected): (&str, FnId, FnId, u64),
+    ArithmeticProbe {
+        name,
+        before,
+        called,
+        expected,
+    }: ArithmeticProbe<'_>,
 ) {
     let id = optimized.entry();
     let called = same(original, optimized, called);
@@ -859,10 +876,13 @@ fn zero_fold_budget_preserves_program() {
     assert_eq!(program, original);
 }
 
-/// `count(n)` builds `n` again a step at a time, its call of itself
-/// nested inside the step it builds, where `tail` is false; where it is
-/// true, it calls itself last and answers zero.
-fn counting(tail: bool) -> (Program, FnId, TypeId) {
+#[derive(Clone, Copy)]
+enum RecursivePosition {
+    Tail,
+    ConstructorField,
+}
+
+fn counting(position: RecursivePosition) -> (Program, FnId, TypeId) {
     let (mut program, ty, _, _) = super::tests::types();
     let succ = program.ctor_at(ty, 1);
     let count = program.declare("count", &[ty], ty);
@@ -870,10 +890,9 @@ fn counting(tail: bool) -> (Program, FnId, TypeId) {
         b.match_(args[0], ty, |b, _, fields| {
             if let [rest] = fields {
                 let counted = b.call(count, &[*rest]);
-                if tail {
-                    counted
-                } else {
-                    b.con(succ, &[counted])
+                match position {
+                    RecursivePosition::Tail => counted,
+                    RecursivePosition::ConstructorField => b.con(succ, &[counted]),
                 }
             } else {
                 args[0]
@@ -885,7 +904,7 @@ fn counting(tail: bool) -> (Program, FnId, TypeId) {
 
 #[test]
 fn evaluates_loops_beyond_depth_limit() {
-    let (program, count, ty) = counting(true);
+    let (program, count, ty) = counting(RecursivePosition::Tail);
     let value = OwnedConstant::number(program.type_info(), ty, &num_bigint::BigUint::from(1000u32));
     let ops = arithmetic::recognise(&program);
     let mut budget = Budget::new(FoldLimits {
@@ -909,7 +928,7 @@ fn evaluates_loops_beyond_depth_limit() {
 
 #[test]
 fn rejects_deep_evaluation_without_spending_all_fuel() {
-    let (program, count, ty) = counting(false);
+    let (program, count, ty) = counting(RecursivePosition::ConstructorField);
     let value = OwnedConstant::number(
         program.type_info(),
         ty,
@@ -1050,10 +1069,13 @@ fn simplifies_known_and_identical_match_arms() {
     }
 }
 
-/// `count(i, n, acc)`, walking `n` down to zero and adding each step to
-/// `acc` while it counts `i` up, and an entry calling it with `i` zero.
-/// Where `observed`, each step also hands `i` to an external routine.
-fn counted(observed: bool) -> (Program, FnId) {
+#[derive(Clone, Copy)]
+enum Observation {
+    ExternalCall,
+    None,
+}
+
+fn counted(observation: Observation) -> (Program, FnId) {
     let mut p = library();
     let add = named(&p, "add");
     let nat = p.params(add)[0];
@@ -1065,7 +1087,7 @@ fn counted(observed: bool) -> (Program, FnId) {
             if ctor == zero {
                 return args[2];
             }
-            if observed {
+            if matches!(observation, Observation::ExternalCall) {
                 b.call(observe, &[args[0]]);
             }
             let zero_value = b.con(zero, &[]);
@@ -1097,7 +1119,7 @@ fn recursive_arguments(program: &Program, id: FnId) -> Vec<Vec<super::Atom>> {
 
 #[test]
 fn forwards_unchanged_recursive_arguments() {
-    let (original, count) = counted(false);
+    let (original, count) = counted(Observation::None);
     let mut p = original.clone();
     super::unread::unread(&mut p);
     super::cleanup::cleanup(&mut p);
@@ -1124,7 +1146,7 @@ fn forwards_unchanged_recursive_arguments() {
 
 #[test]
 fn evaluates_arguments_used_by_effects() {
-    let (original, count) = counted(true);
+    let (original, count) = counted(Observation::ExternalCall);
     let mut p = original.clone();
     super::unread::unread(&mut p);
     super::cleanup::cleanup(&mut p);
@@ -1140,15 +1162,13 @@ fn evaluates_arguments_used_by_effects() {
     assert_eq!(after, before);
 }
 
-/// `less(n)`: `n - 1`, or `n - 2` where `two`, in the arm taking `n` apart
-/// into a step, and `n - 1` in the arm finding it zero.
-fn one_less(two: bool) -> (Program, FnId) {
+fn one_less(step_subtraction: u64) -> (Program, FnId) {
     let mut p = library();
     let sub = named(&p, "sub");
     let nat = p.params(sub)[0];
     let zero = p.ctor_at(nat, 0);
     let one = p.intern_number(nat, 1).unwrap();
-    let both = p.intern_number(nat, 2).unwrap();
+    let step_subtraction = p.intern_number(nat, step_subtraction).unwrap();
     let less = p.declare("less", &[nat], nat);
     p.define(less, |b, args| {
         b.match_(args[0], nat, |b, ctor, _| {
@@ -1156,7 +1176,7 @@ fn one_less(two: bool) -> (Program, FnId) {
                 let one = b.known(one);
                 return b.call(sub, &[args[0], one]);
             }
-            let by = b.known(if two { both } else { one });
+            let by = b.known(step_subtraction);
             b.call(sub, &[args[0], by])
         })
     });
@@ -1166,8 +1186,8 @@ fn one_less(two: bool) -> (Program, FnId) {
 
 #[test]
 fn cancels_successor_and_predecessor() {
-    for two in [false, true] {
-        let (original, less) = one_less(two);
+    for step_subtraction in [1, 2] {
+        let (original, less) = one_less(step_subtraction);
         let mut p = original.clone();
         super::normalize::identities(&mut p);
         validate(&p).unwrap();
@@ -1175,7 +1195,7 @@ fn cancels_successor_and_predecessor() {
         // only two less than a step is still evaluated.
         assert_eq!(
             calls_to(&p, less, named(&p, "sub")),
-            usize::from(two),
+            usize::from(step_subtraction == 2),
             "{}",
             p.render()
         );

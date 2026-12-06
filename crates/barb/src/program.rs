@@ -11,7 +11,7 @@ use super::constant::{
 use super::facts::{Facts, Recognised};
 use super::model::{
     Arm, Atom, Body, ConstId, Ctor, CtorId, Expr, ExprId, Field, FieldDetail, FnId, Function,
-    Parameter, Symbol, Type, TypeDefinition, TypeId,
+    Parameter, Symbol, Type, TypeDefinition, TypeDisplay, TypeId,
 };
 use super::terms::TermArena;
 use super::types::{TypeInfo, TypeShape};
@@ -363,20 +363,20 @@ impl Program {
 
     /// Separate constructor definitions allow self-referential fields.
     pub fn declare_type(&mut self, name: &str) -> TypeId {
-        self.declare_type_with_display(name, false)
+        self.declare_type_with_display(name, TypeDisplay::Declaration)
     }
 
     /// Rendering omits a standalone declaration because the name is complete.
     pub fn declare_inline_type(&mut self, name: &str) -> TypeId {
-        self.declare_type_with_display(name, true)
+        self.declare_type_with_display(name, TypeDisplay::Inline)
     }
 
-    fn declare_type_with_display(&mut self, name: &str, inline: bool) -> TypeId {
+    fn declare_type_with_display(&mut self, name: &str, display: TypeDisplay) -> TypeId {
         self.redefined();
         let name = self.symbol(name);
         self.types.push(Type {
             name,
-            inline,
+            display,
             definition: TypeDefinition::Declared,
         })
     }
@@ -606,9 +606,9 @@ impl Program {
         suffix: &str,
         field: &mut dyn FnMut(usize, usize, TypeId, TypeId) -> TypeId,
     ) -> TypeId {
-        let Type { name, inline, .. } = self.types[of];
+        let Type { name, display, .. } = self.types[of];
         let name = format!("{}{suffix}", self.name(name));
-        let id = self.declare_type_with_display(&name, inline);
+        let id = self.declare_type_with_display(&name, display);
         let ctors: Vec<(String, NamedFields)> = self
             .ctors(of)
             .iter()

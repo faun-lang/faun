@@ -12,6 +12,12 @@ fn budget(work: u64) -> Budget {
 use super::*;
 use num_bigint::BigUint;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FixtureNames {
+    Standard,
+    Renamed,
+}
+
 /// The fixture's arithmetic, with an entry answering zero so the
 /// program validates.
 fn library() -> Program {
@@ -41,11 +47,15 @@ enum Miss {
     clippy::too_many_lines,
     reason = "one definition per operation, as the fixture writes them"
 )]
-fn variant(renamed: bool, miss: Miss) -> Program {
+fn variant(names: FixtureNames, miss: Miss) -> Program {
     let mut p = Program::default();
-    let nat = p.declare_type(if renamed { "Count" } else { "Nat" });
+    let nat = p.declare_type(if names == FixtureNames::Renamed {
+        "Count"
+    } else {
+        "Nat"
+    });
     let bool_ = p.declare_type("Bool");
-    if renamed {
+    if names == FixtureNames::Renamed {
         p.define_type(
             nat,
             &[constructor("Succ", &[nat]), constructor("Zero", &[])],
@@ -71,7 +81,15 @@ fn variant(renamed: bool, miss: Miss) -> Program {
     );
     let two = [nat, nat];
 
-    let add = p.declare(if renamed { "plus" } else { "add" }, &two, nat);
+    let add = p.declare(
+        if names == FixtureNames::Renamed {
+            "plus"
+        } else {
+            "add"
+        },
+        &two,
+        nat,
+    );
     p.define(add, |b, args| {
         b.match_(args[1], nat, |b, ctor, fields| {
             if ctor == zero {
@@ -254,7 +272,7 @@ fn recognizes_equations_after_folding() {
 
 #[test]
 fn recognizes_arithmetic_by_structure() {
-    let program = variant(true, Miss::Nothing);
+    let program = variant(FixtureNames::Renamed, Miss::Nothing);
     assert_eq!(
         program.analyze().operation(named(&program, "plus")),
         Some(Operation::Add)
@@ -263,7 +281,7 @@ fn recognizes_arithmetic_by_structure() {
         program.analyze().operation(named(&program, "mod")),
         Some(Operation::Mod)
     );
-    let program = variant(false, Miss::Nothing);
+    let program = variant(FixtureNames::Standard, Miss::Nothing);
     assert_eq!(
         program.analyze().operation(named(&program, "div")),
         Some(Operation::Div)
@@ -275,7 +293,7 @@ fn recognizes_arithmetic_by_structure() {
         (Miss::Mul, "mul"),
         (Miss::Equals, "equals"),
     ] {
-        let program = variant(false, miss);
+        let program = variant(FixtureNames::Standard, miss);
         validate(&program).unwrap();
         assert_eq!(
             program.analyze().operation(named(&program, name)),

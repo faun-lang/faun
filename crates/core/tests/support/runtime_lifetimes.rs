@@ -16,11 +16,17 @@ pub(super) fn expected(argc: u64) -> Vec<u8> {
     bytes
 }
 
-pub(super) fn program(early_return: bool) -> Program {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NestedExit {
+    Break,
+    EarlyReturn,
+}
+
+pub(super) fn program(exit: NestedExit) -> Program {
     let (mut p, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     let identity = p.declare("borrowed identity", &[Class::Natural], &[Class::Natural]);
     p.define(identity, |b, args| b.ret(&[args[0]]));
-    let accumulate = accumulator(&mut p, identity, early_return);
+    let accumulate = accumulator(&mut p, identity, exit);
     let serialize = serializer(&mut p);
     let write = p.external(
         "write!",
@@ -43,7 +49,7 @@ pub(super) fn program(early_return: bool) -> Program {
     p
 }
 
-fn accumulator(p: &mut Program, identity: FunctionId, early_return: bool) -> FunctionId {
+fn accumulator(p: &mut Program, identity: FunctionId, exit: NestedExit) -> FunctionId {
     let function = p.declare("accumulate", &[Class::Word, Class::Word], &[Class::Natural]);
     p.define(function, |b, args| {
         // This mortal ancestor is captured and read after every nested exit.
@@ -59,7 +65,7 @@ fn accumulator(p: &mut Program, identity: FunctionId, early_return: bool) -> Fun
             let one = b.constant(Class::Word, 1);
             let index = b.binary(Binary::Add, state[1], one);
             let done = b.compare(Relation::Equal, index, args[1]);
-            let inner = nested(b, alias, done, early_return);
+            let inner = nested(b, alias, done, exit);
             b.if_(
                 done,
                 &[],
@@ -72,7 +78,7 @@ fn accumulator(p: &mut Program, identity: FunctionId, early_return: bool) -> Fun
     function
 }
 
-fn nested(b: &mut Builder<'_>, value: ValueId, done: ValueId, early_return: bool) -> ValueId {
+fn nested(b: &mut Builder<'_>, value: ValueId, done: ValueId, exit: NestedExit) -> ValueId {
     let zero = b.constant(Class::Word, 0);
     b.loop_(&[value, zero], &[Class::Natural], |b, state| {
         let first = b.compare(Relation::Equal, state[1], zero);
@@ -89,7 +95,7 @@ fn nested(b: &mut Builder<'_>, value: ValueId, done: ValueId, early_return: bool
             done,
             &[],
             |b| {
-                if early_return {
+                if exit == NestedExit::EarlyReturn {
                     // Unwind both loops, their branch scopes, and the root's
                     // owners before the outer loop's result has been defined.
                     b.ret(&[state[0]]);
@@ -132,8 +138,8 @@ fn serializer(p: &mut Program) -> FunctionId {
     function
 }
 
-pub(super) fn check(target: &dyn Target, runner: Option<&str>, early_return: bool) {
-    let p = program(early_return);
+pub(super) fn check(target: &dyn Target, runner: Option<&str>, exit: NestedExit) {
+    let p = program(exit);
     let scalar = super::ir::legalize(
         &p,
         super::ir::natural::Config {
@@ -151,6 +157,7 @@ pub(super) fn check(target: &dyn Target, runner: Option<&str>, early_return: boo
     let image = target
         .compile_machine_ir(&scalar)
         .expect("scalar compilation");
+    let early_return = exit == NestedExit::EarlyReturn;
     let dir = std::env::temp_dir().join(format!(
         "faun-lifetimes-{}-{}-{early_return}",
         target.name(),

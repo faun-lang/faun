@@ -1154,7 +1154,10 @@ impl AllocatedBuilder {
         if self.code.labelled_from(end.saturating_sub(1)) {
             return None;
         }
-        let (written, immediate) = written_constant(&insts[..end], src, bits)?;
+        let WrittenConstant {
+            instructions: written,
+            immediate,
+        } = written_constant(&insts[..end], src, bits)?;
         for at in (end - written..end).rev() {
             self.code.remove(at);
         }
@@ -1368,22 +1371,36 @@ const fn can_skip_zero_test(op: Alu, wrote: u16, tested: u16) -> bool {
         && (wrote <= 32 || tested > 32)
 }
 
+struct WrittenConstant {
+    instructions: usize,
+    immediate: i32,
+}
+
+impl WrittenConstant {
+    const fn new(instructions: usize, immediate: i32) -> Self {
+        Self {
+            instructions,
+            immediate,
+        }
+    }
+}
+
 /// A move counts only where the operation's immediate sign-extends to the
 /// value the move wrote.
-fn written_constant(insts: &[Inst], src: Reg, bits: u16) -> Option<(usize, i32)> {
+fn written_constant(insts: &[Inst], src: Reg, bits: u16) -> Option<WrittenConstant> {
     match insts {
         [
             ..,
             Inst::PushImmediate(immediate),
             Inst::Pop { dst: materialized },
-        ] if *materialized == src => Some((2, i32::from(*immediate))),
+        ] if *materialized == src => Some(WrittenConstant::new(2, i32::from(*immediate))),
         [
             ..,
             Inst::MoveSignExtendedImmediate32 {
                 dst: materialized,
                 value,
             },
-        ] if *materialized == src => Some((1, *value)),
+        ] if *materialized == src => Some(WrittenConstant::new(1, *value)),
         [
             ..,
             Inst::MoveImmediate32 {
@@ -1391,7 +1408,7 @@ fn written_constant(insts: &[Inst], src: Reg, bits: u16) -> Option<(usize, i32)>
                 value,
             },
         ] if *materialized == src && (bits <= 32 || i32::try_from(*value).is_ok()) => {
-            Some((1, value.cast_signed()))
+            Some(WrittenConstant::new(1, value.cast_signed()))
         }
         _ => None,
     }

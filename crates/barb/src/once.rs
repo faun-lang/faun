@@ -283,7 +283,7 @@ fn pass_hoisted_results(
     }
     let bodies = rewritten
         .into_iter()
-        .map(|id| FunctionBody::new(id, hoist.body(program, id, id == entry)))
+        .map(|id| FunctionBody::new(id, hoist.body(program, id, entry)))
         .collect();
     program.replace_bodies(bodies);
 }
@@ -291,7 +291,7 @@ fn pass_hoisted_results(
 impl Hoist<'_> {
     /// `id`'s body, rewritten: in the entry, evaluating first each
     /// constant it needs; elsewhere, reading each from its parameters.
-    fn body(&self, program: &mut Program, id: FnId, entry: bool) -> super::Body {
+    fn body(&self, program: &mut Program, id: FnId, entry: FnId) -> super::Body {
         let body = program
             .function(id)
             .body()
@@ -301,7 +301,7 @@ impl Hoist<'_> {
         // Where each constant this definition needs is held.
         let mut values: Vec<Option<Atom>> = vec![None; self.hoisted.len()];
         let mut scope;
-        if entry {
+        if id == entry {
             scope = Scope::at(params);
             for place in self.order(id) {
                 let args = self.needs[self.hoisted[place].index()]

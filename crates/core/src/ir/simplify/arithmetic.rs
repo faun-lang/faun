@@ -9,6 +9,36 @@ struct OffsetTerm {
     offset: u64,
 }
 
+struct LeftShift {
+    input: ValueId,
+    distance: u16,
+}
+
+pub(super) struct BoundTest {
+    pub(super) value: ValueId,
+    pub(super) bound: ValueId,
+}
+
+pub(super) struct EffectiveAddress {
+    pub(super) address: ValueId,
+    pub(super) offset: Offset,
+}
+
+struct Sum {
+    left: ValueId,
+    right: ValueId,
+}
+
+struct NaturalSum {
+    natural: ValueId,
+    machine: ValueId,
+}
+
+struct Dividend {
+    value: ValueId,
+    class: Class,
+}
+
 impl Simplify {
     /// A number known before the program runs, converted: the number the
     /// conversion keeps, known for whatever reads it, and written as a
@@ -105,7 +135,7 @@ impl Simplify {
     /// What `value` was moved up from, and by how many places, where it
     /// was moved up at a word and read back, as a word or the address an
     /// immediate natural is, with nothing else done to it.
-    fn moved_up(&self, source: &Program, mut value: ValueId) -> Option<(ValueId, u16)> {
+    fn moved_up(&self, source: &Program, mut value: ValueId) -> Option<LeftShift> {
         let word = |class: Class| matches!(class, Class::Word | Class::Address);
         loop {
             match self.wrote.0[value.index()]? {
@@ -122,7 +152,12 @@ impl Simplify {
                     },
                     Class::Word,
                     _,
-                ) => return Some((from, by)),
+                ) => {
+                    return Some(LeftShift {
+                        input: from,
+                        distance: by,
+                    });
+                }
                 _ => return None,
             }
         }
@@ -145,7 +180,7 @@ impl Simplify {
         if class.wraps() || class.facts().is_none_or(|facts| facts.low > 0) {
             return false;
         }
-        let Some((_, by)) = self.moved_up(rebuild.source(), value) else {
+        let Some(LeftShift { distance: by, .. }) = self.moved_up(rebuild.source(), value) else {
             return false;
         };
         if bits <= by {
@@ -168,7 +203,11 @@ impl Simplify {
         let (Some(word_bits), class) = (self.word_bits, rebuild.source().class(result)) else {
             return false;
         };
-        let Some((from, moved)) = self.moved_up(rebuild.source(), value) else {
+        let Some(LeftShift {
+            input: from,
+            distance: moved,
+        }) = self.moved_up(rebuild.source(), value)
+        else {
             return false;
         };
         let bounded = rebuild.value(from);
@@ -300,7 +339,8 @@ impl Simplify {
         &self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
-        (difference, added): (ValueId, ValueId),
+        difference: ValueId,
+        added: ValueId,
         result: ValueId,
     ) -> bool {
         let source = rebuild.source();
@@ -361,7 +401,7 @@ impl Simplify {
             return false;
         };
         let Some(next) = self.number(bound).and_then(|bound| bound.checked_add(1)) else {
-            return self.not_below(rebuild, b, (value, bound), (left, result));
+            return self.not_below(rebuild, b, BoundTest { value, bound }, left, result);
         };
         let reaches = match rebuild.source().class(value) {
             Class::Word => self
@@ -390,11 +430,7 @@ impl Simplify {
     /// The value and bound of `value ∸ bound == 0`, where that is
     /// `condition`, nothing else reads it or the difference, and both are
     /// words.
-    pub(super) fn left_nothing(
-        &self,
-        source: &Program,
-        condition: ValueId,
-    ) -> Option<(ValueId, ValueId)> {
+    pub(super) fn left_nothing(&self, source: &Program, condition: ValueId) -> Option<BoundTest> {
         let (
             Op::Compare {
                 relation: Relation::Equal,
@@ -428,7 +464,7 @@ impl Simplify {
             && self.uses[difference.index()] == 1
             && in_a_word(value)
             && in_a_word(bound))
-        .then_some((value, bound))
+        .then_some(BoundTest { value, bound })
     }
 
     /// With no other users of the difference, one comparison replaces both
@@ -437,8 +473,9 @@ impl Simplify {
         &self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
-        (value, bound): (ValueId, ValueId),
-        (difference, result): (ValueId, ValueId),
+        BoundTest { value, bound }: BoundTest,
+        difference: ValueId,
+        result: ValueId,
     ) -> bool {
         let in_a_word = |at: ValueId| match rebuild.source().class(at) {
             Class::Word => true,
@@ -488,7 +525,8 @@ impl Simplify {
         &self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
-        (left, right): (ValueId, ValueId),
+        left: ValueId,
+        right: ValueId,
         result: ValueId,
     ) -> bool {
         let Some((
@@ -531,7 +569,7 @@ impl Simplify {
         b: &mut Builder,
         address: ValueId,
         offset: Offset,
-    ) -> Option<(ValueId, Offset)> {
+    ) -> Option<EffectiveAddress> {
         let Offset::Bytes(at) = offset else {
             return None;
         };
@@ -561,11 +599,14 @@ impl Simplify {
         } else {
             b.convert(Class::Address, base)
         };
-        Some((base, Offset::Bytes(at)))
+        Some(EffectiveAddress {
+            address: base,
+            offset: Offset::Bytes(at),
+        })
     }
 
     fn known_term(&self, sum: ValueId) -> Option<OffsetTerm> {
-        let (left, right) = self.word_sum(sum)?;
+        let Sum { left, right } = self.word_sum(sum)?;
         if let Some(by) = self.number(left) {
             return Some(OffsetTerm {
                 rest: None,
@@ -583,7 +624,10 @@ impl Simplify {
         let (rest, inner) = [(left, right), (right, left)]
             .into_iter()
             .find(|&(_, inner)| self.word_sum(inner).is_some() && self.uses[inner.index()] == 1)?;
-        let (first, second) = self.word_sum(inner)?;
+        let Sum {
+            left: first,
+            right: second,
+        } = self.word_sum(inner)?;
         match (self.number(first), self.number(second)) {
             (Some(by), _) => Some(OffsetTerm {
                 rest: Some(rest),
@@ -599,7 +643,7 @@ impl Simplify {
         }
     }
 
-    fn word_sum(&self, value: ValueId) -> Option<(ValueId, ValueId)> {
+    fn word_sum(&self, value: ValueId) -> Option<Sum> {
         match self.wrote.0[value.index()]? {
             (
                 Op::Binary {
@@ -609,7 +653,7 @@ impl Simplify {
                 },
                 Class::Word,
                 _,
-            ) => Some((left, right)),
+            ) => Some(Sum { left, right }),
             _ => None,
         }
     }
@@ -705,7 +749,9 @@ impl Simplify {
         &self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
-        (op, value, power): (Binary, ValueId, ValueId),
+        op: Binary,
+        value: ValueId,
+        power: ValueId,
         result: ValueId,
     ) -> bool {
         let Some((
@@ -731,7 +777,10 @@ impl Simplify {
             return false;
         }
         let moved = if op == Binary::ShiftDown {
-            let (x, work) = self.dividend(rebuild, value, class);
+            let Dividend {
+                value: x,
+                class: work,
+            } = self.dividend(rebuild, value, class);
             let moved = b.binary_at(work, op, x, by);
             if work == class {
                 moved
@@ -751,19 +800,21 @@ impl Simplify {
         &self,
         rebuild: &rewrite::Rebuild<'_>,
         b: &mut Builder,
-        (sum, q): (ValueId, ValueId),
+        sum: ValueId,
+        q: ValueId,
         result: ValueId,
     ) -> bool {
         let source = rebuild.source();
         if source.class(result) != Class::Natural || self.uses[sum.index()] != 1 {
             return false;
         }
-        let Some(((x, p), q)) = self
+        let Some((sum, q)) = self
             .natural_and_small(source, sum)
             .zip(self.widened_word(source, q))
         else {
             return false;
         };
+        let p = sum.machine;
         let high = |value: ValueId| source.class(value).facts().and_then(|facts| facts.high);
         let Some(most) = high(p).zip(high(q)).and_then(|(p, q)| p.checked_add(q)) else {
             return false;
@@ -775,25 +826,26 @@ impl Simplify {
             low: 0,
             high: Some(most),
         });
-        let (p, q) = (rebuild.value(p), rebuild.value(q));
-        let p = if b.class(p) == bounded {
-            p
-        } else {
-            b.convert(bounded, p)
-        };
-        let q = if b.class(q) == bounded {
-            q
-        } else {
-            b.convert(bounded, q)
-        };
+        let [p, q] = [rebuild.value(p), rebuild.value(q)].map(|value| {
+            if b.class(value) == bounded {
+                value
+            } else {
+                b.convert(bounded, value)
+            }
+        });
         let small = b.binary_at(bounded, Binary::Add, p, q);
         let small = b.convert(Class::Natural, small);
-        let total = b.binary_at(Class::Natural, Binary::Add, rebuild.value(x), small);
+        let total = b.binary_at(
+            Class::Natural,
+            Binary::Add,
+            rebuild.value(sum.natural),
+            small,
+        );
         rebuild.stands_for(result, total);
         true
     }
 
-    fn natural_and_small(&self, source: &Program, sum: ValueId) -> Option<(ValueId, ValueId)> {
+    fn natural_and_small(&self, source: &Program, sum: ValueId) -> Option<NaturalSum> {
         let (
             Op::Binary {
                 op: Binary::Add,
@@ -810,8 +862,14 @@ impl Simplify {
             self.widened_word(source, left),
             self.widened_word(source, right),
         ) {
-            (Some(p), None) => Some((right, p)),
-            (None, Some(p)) => Some((left, p)),
+            (Some(machine), None) => Some(NaturalSum {
+                natural: right,
+                machine,
+            }),
+            (None, Some(machine)) => Some(NaturalSum {
+                natural: left,
+                machine,
+            }),
             _ => None,
         }
     }
@@ -850,7 +908,7 @@ impl Simplify {
         rebuild: &rewrite::Rebuild<'_>,
         mut value: ValueId,
         class: Class,
-    ) -> (ValueId, Class) {
+    ) -> Dividend {
         let source = rebuild.source();
         let widened = |from: Class, to: Class| {
             matches!(from, Class::Bounded(_) | Class::Word)
@@ -868,7 +926,10 @@ impl Simplify {
         } else {
             class
         };
-        (rebuild.value(value), work)
+        Dividend {
+            value: rebuild.value(value),
+            class: work,
+        }
     }
 
     /// The shifted value fits wherever the dividend fits, since it cannot
@@ -896,7 +957,10 @@ impl Simplify {
             return false;
         }
         let class = rebuild.source().class(result);
-        let (x, work) = self.dividend(rebuild, value, class);
+        let Dividend {
+            value: x,
+            class: work,
+        } = self.dividend(rebuild, value, class);
         let by = rebuild.value(right);
         let down = b.binary_at(work, Binary::ShiftDown, x, by);
         let back = b.binary_at(work, Binary::ShiftUp, down, by);

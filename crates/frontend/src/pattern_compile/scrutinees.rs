@@ -1,5 +1,6 @@
 use super::{
-    BTreeMap, Connective, Expr, ExprKind, HashSet, LocalId, Pattern, PreludeIds, Symbols, Type, d,
+    BTreeMap, Connective, Expr, ExprKind, HashSet, LiveLocal, LocalId, Pattern, PreludeIds,
+    Symbols, Type, d,
 };
 
 /// Lift `?` and block bindings in evaluation order.
@@ -188,11 +189,11 @@ fn leaves(expression: &Expr) -> bool {
 }
 
 /// A join takes free locals in addition to the branch result.
-pub(super) fn live_in(rest: &d::Body, result_local: LocalId) -> Vec<(LocalId, Type)> {
+pub(super) fn live_in(rest: &d::Body, result_local: LocalId) -> Vec<LiveLocal> {
     free_in(rest, &std::iter::once(result_local).collect())
 }
 
-fn free_in(body: &d::Body, own: &HashSet<LocalId>) -> Vec<(LocalId, Type)> {
+fn free_in(body: &d::Body, own: &HashSet<LocalId>) -> Vec<LiveLocal> {
     let mut read = BTreeMap::new();
     let mut bound = own.clone();
     for binding in &body.bindings {
@@ -212,6 +213,7 @@ fn free_in(body: &d::Body, own: &HashSet<LocalId>) -> Vec<(LocalId, Type)> {
     }
     read.into_iter()
         .filter(|(local, _)| !bound.contains(local))
+        .map(|(local, ty)| LiveLocal { local, ty })
         .collect()
 }
 
@@ -368,19 +370,25 @@ fn branched(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols:
 fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: &Symbols) -> Expr {
     let (module, span) = (condition.module, condition.span);
     let bound = bound_by(&condition);
-    let mut read: Vec<(LocalId, Type)> = Vec::new();
+    let mut read: Vec<LiveLocal> = Vec::new();
     yes.for_each_within(&mut |expression| {
         if let ExprKind::Local(local) = expression.kind
             && bound.contains(&local)
-            && !read.iter().any(|(seen, _)| *seen == local)
+            && !read.iter().any(|entry| entry.local == local)
         {
-            read.push((local, expression.ty));
+            read.push(LiveLocal {
+                local,
+                ty: expression.ty,
+            });
         }
     });
     let (true_constructor, failed) = (prelude.bool_true, prelude.bool_false);
     let ty = Type::row(
         vec![
-            (true_constructor, read.iter().map(|(_, ty)| *ty).collect()),
+            (
+                true_constructor,
+                read.iter().map(|entry| entry.ty).collect(),
+            ),
             (failed, Vec::new()),
         ],
         symbols,
@@ -393,11 +401,11 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
     };
     let reads = read
         .iter()
-        .map(|(local, ty)| Expr {
+        .map(|entry| Expr {
             module,
             span,
-            ty: *ty,
-            kind: ExprKind::Local(*local),
+            ty: entry.ty,
+            kind: ExprKind::Local(entry.local),
         })
         .collect();
     let chosen = branched(
@@ -409,7 +417,7 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
     );
     let bindings = read
         .iter()
-        .map(|(local, _)| Pattern::Bind(*local))
+        .map(|entry| Pattern::Bind(entry.local))
         .collect();
     Expr {
         module: yes.module,

@@ -159,7 +159,7 @@ impl Found {
                     continue;
                 }
                 for (at, &result) in results.iter().enumerate() {
-                    found.consider(&facts, *op, (at, result));
+                    found.consider(&facts, *op, at, result);
                 }
             }
         }
@@ -168,7 +168,7 @@ impl Found {
 
     /// Spread `result`, answered at `at` by `op`, where it is read only for
     /// its tag and fields and every answer is built to be.
-    fn consider(&mut self, facts: &Facts<'_>, op: Op, (at, result): (usize, ValueId)) {
+    fn consider(&mut self, facts: &Facts<'_>, op: Op, at: usize, result: ValueId) {
         let source = facts.source;
         let read = facts.reads[result.index()];
         if source.class(result) != Class::Cell || read == 0 || facts.uses[result.index()] != read {
@@ -285,7 +285,7 @@ impl Pass for Spread {
                 true
             }),
             Op::CellField { cell, index, shape } => {
-                self.field(rebuild, b, (cell, index, shape), results[0])
+                self.field(rebuild, b, cell, index, shape, results[0])
             }
             _ => false,
         }
@@ -318,13 +318,20 @@ impl Pass for Spread {
     }
 }
 
+struct ResultPlan {
+    groups: Vec<Option<usize>>,
+    classes: Vec<Class>,
+}
+
 impl Spread {
     /// A read of a field of a spread cell: the value answered for it.
     fn field(
         &self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (cell, index, shape): (ValueId, u32, ShapeId),
+        cell: ValueId,
+        index: u32,
+        shape: ShapeId,
         result: ValueId,
     ) -> bool {
         let (Some(values), Some(&group)) =
@@ -379,7 +386,7 @@ impl Spread {
 
     /// The classes `results` are answered at, and the group of each that
     /// is spread.
-    fn classes(&self, source: &Program, results: &[ValueId]) -> (Vec<Option<usize>>, Vec<Class>) {
+    fn result_plan(&self, source: &Program, results: &[ValueId]) -> ResultPlan {
         let groups: Vec<Option<usize>> = results
             .iter()
             .map(|result| self.found.group.get(result).copied())
@@ -394,7 +401,7 @@ impl Spread {
                 None => classes.push(source.class(result)),
             }
         }
-        (groups, classes)
+        ResultPlan { groups, classes }
     }
 
     /// Say what stands for each of `results`, answered as `fresh`.
@@ -430,7 +437,7 @@ impl Spread {
         arms: [RegionId; 2],
         results: &[ValueId],
     ) {
-        let (groups, classes) = self.classes(rebuild.source(), results);
+        let ResultPlan { groups, classes } = self.result_plan(rebuild.source(), results);
         self.arms.push(groups.clone());
         let condition = rebuild.value(condition);
         let fresh = {
@@ -456,7 +463,7 @@ impl Spread {
         results: &[ValueId],
     ) {
         let source = rebuild.source();
-        let (groups, classes) = self.classes(source, results);
+        let ResultPlan { groups, classes } = self.result_plan(source, results);
         // A loop iterates at the classes it was written with.
         let params = source.values(source.region(body).params);
         let initial: Vec<ValueId> = rebuild

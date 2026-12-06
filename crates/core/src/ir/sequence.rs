@@ -10,6 +10,7 @@
 //! pushes.
 
 mod runtime;
+pub(in crate::ir) use runtime::StoredLayout;
 use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_claims;
@@ -23,7 +24,7 @@ use runtime::element_at;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
-use runtime::{CopyOrder, Runtime};
+use runtime::{CopyOrder, Destination, ElementLayout, Runtime};
 pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
@@ -150,7 +151,7 @@ impl Library {
         let one = number(b, 1);
         if element.managed().next().is_some() {
             let room = b.call_one(reserve, &[buffer, start, len]);
-            let front = started(b, (buffer, room), (start, len), one);
+            let front = started(b, BufferSlice::new(buffer, start, len), room, one);
             return [room, front];
         }
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
@@ -214,7 +215,7 @@ impl Library {
             )[0]
         };
         let zero = number(b, 0);
-        let front = started(b, (buffer, owned), (start, len), zero);
+        let front = started(b, BufferSlice::new(buffer, start, len), owned, zero);
         let at = b.binary(Binary::Add, front, index);
         let written = self.element(b, owned, element.size, at);
         [owned, front, written]
@@ -293,7 +294,7 @@ impl Library {
             |b| b.yield_(&[buffer, start]),
             |b| {
                 let fresh = b.call_one(own, &[buffer, start, len, zero]);
-                let front = started(b, (buffer, fresh), (start, len), zero);
+                let front = started(b, BufferSlice::new(buffer, start, len), fresh, zero);
                 b.yield_(&[fresh, front]);
             },
         );
@@ -360,7 +361,7 @@ impl Library {
         let copies = self.copies.expect("growing by a sequence copies one");
         let routine = self.routines[&(Growth::Prepend, key(element))];
         let room = b.call_one(routine, &[buffer, start, len, count]);
-        let front = started(b, (buffer, room), (start, len), count);
+        let front = started(b, BufferSlice::new(buffer, start, len), room, count);
         let into = self.element(b, room, element.size, front);
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
@@ -401,13 +402,26 @@ impl Library {
         b: &mut Builder<'_>,
         element: &Packed,
         BufferSlice { buffer, start, len }: BufferSlice,
-        (from_start, count): (ValueId, ValueId),
+        BufferSlice {
+            start: from_start,
+            len: count,
+            ..
+        }: BufferSlice,
     ) -> [ValueId; 2] {
         let width = self
             .copied_width(element)
             .expect("a fresh buffer is filled here only for an element copied here");
         let total = b.binary(Binary::Add, len, count);
-        let (fresh, capacity, _, _) = self.runtime.destination(b, total, (element, None));
+        let Destination {
+            fresh, capacity, ..
+        } = self.runtime.destination(
+            b,
+            total,
+            ElementLayout {
+                element,
+                descriptor: None,
+            },
+        );
         let front = b.binary(Binary::Sub, capacity, total);
         let one = number(b, 1);
         let past = b.binary(Binary::Add, from_start, count);
@@ -437,8 +451,12 @@ impl Library {
 
     pub(super) fn own_front(
         b: &mut Builder<'_>,
-        (buffer, start): (ValueId, ValueId),
-        (from_start, count): (ValueId, ValueId),
+        BufferSlice { buffer, start, .. }: BufferSlice,
+        BufferSlice {
+            start: from_start,
+            len: count,
+            ..
+        }: BufferSlice,
     ) -> ValueId {
         let past = b.binary(Binary::Add, from_start, count);
         let adjoining = b.compare(Relation::Equal, past, start);
@@ -616,7 +634,7 @@ impl Library {
         let one = number(b, 1);
         let [room, front] = if element.managed().next().is_some() {
             let room = b.call_one(after, &[buffer, start, len, one]);
-            [room, kept_start(b, (buffer, room), start)]
+            [room, kept_start(b, buffer, room, start)]
         } else {
             // The inline path requires scalar elements and an unshared buffer
             // with spare space.
@@ -666,7 +684,7 @@ impl Library {
         let after = self.routines[&(Growth::Extend, key(element))];
         let copies = self.copies.expect("growing by a sequence copies one");
         let room = b.call_one(after, &[first, first_start, first_len, then_len]);
-        let start = kept_start(b, (first, room), first_start);
+        let start = kept_start(b, first, room, first_start);
         let end = b.binary(Binary::Add, start, first_len);
         let into = self.element(b, room, element.size, end);
         let from = self.element(b, then, element.size, then_start);
@@ -702,10 +720,14 @@ impl Library {
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let copies = self.copies.expect("growing by a sequence copies one");
-        let inside = run_of(b, (first_start, first_len), (then_start, then_len));
+        let inside = run_of(
+            b,
+            BufferSlice::new(first, first_start, first_len),
+            BufferSlice::new(then, then_start, then_len),
+        );
         self.release_where(b, inside, ClaimRelease::WhenTrue, then);
         let room = b.call_one(after, &[first, first_start, first_len, then_len]);
-        let start = kept_start(b, (first, room), first_start);
+        let start = kept_start(b, first, room, first_start);
         let end = b.binary(Binary::Add, start, first_len);
         let into = self.element(b, room, element.size, end);
         let source = b.if_(
@@ -812,7 +834,12 @@ impl Library {
         let before = self.routines[&(Growth::Prepend, key(element))];
         let copies = self.copies.expect("growing by a sequence copies one");
         let room = b.call_one(before, &[then, then_start, then_len, first_len]);
-        let front = started(b, (then, room), (then_start, then_len), first_len);
+        let front = started(
+            b,
+            BufferSlice::new(then, then_start, then_len),
+            room,
+            first_len,
+        );
         let into = self.element(b, room, element.size, front);
         let from = self.element(b, first, element.size, first_start);
         b.call(copies.copy, &[from, into, first_len, room]);
@@ -856,14 +883,22 @@ impl Library {
         index: ValueId,
     ) -> ValueId {
         let stride = number(b, stride);
-        element_at(b, buffer, (stride, index), self.word_bits)
+        element_at(b, buffer, stride, index, self.word_bits)
     }
 }
 
 fn run_of(
     b: &mut Builder<'_>,
-    (first_start, first_len): (ValueId, ValueId),
-    (then_start, then_len): (ValueId, ValueId),
+    BufferSlice {
+        start: first_start,
+        len: first_len,
+        ..
+    }: BufferSlice,
+    BufferSlice {
+        start: then_start,
+        len: then_len,
+        ..
+    }: BufferSlice,
 ) -> ValueId {
     let one = number(b, 1);
     let before = b.compare(Relation::Less, then_start, first_start);
@@ -878,7 +913,7 @@ fn run_of(
 /// Where a sequence of `start` in `buffer` starts once room after it is
 /// made in `room`: where it did, in the same buffer, and at the start of a
 /// new one it was copied to.
-fn kept_start(b: &mut Builder<'_>, (buffer, room): (ValueId, ValueId), start: ValueId) -> ValueId {
+fn kept_start(b: &mut Builder<'_>, buffer: ValueId, room: ValueId, start: ValueId) -> ValueId {
     let was = b.convert(W, buffer);
     let is = b.convert(W, room);
     let same = b.compare(Relation::Equal, was, is);
@@ -899,8 +934,8 @@ fn kept_start(b: &mut Builder<'_>, (buffer, room): (ValueId, ValueId), start: Va
 /// long, which is where growing leaves it.
 fn started(
     b: &mut Builder<'_>,
-    (buffer, room): (ValueId, ValueId),
-    (start, len): (ValueId, ValueId),
+    BufferSlice { buffer, start, len }: BufferSlice,
+    room: ValueId,
     added: ValueId,
 ) -> ValueId {
     let was = b.convert(W, buffer);
@@ -958,7 +993,7 @@ pub(super) fn append(
     };
     define_release(program, runtime);
     define_claims(program, runtime);
-    let (routines, joins) = define_growths(program, runtime, needed);
+    let GrowthRoutines { routines, joins } = define_growths(program, runtime, needed);
     let copies = copies_needed(program, runtime, &routines);
     let mut library = Library {
         release,
@@ -974,11 +1009,16 @@ pub(super) fn append(
     library
 }
 
+struct GrowthRoutines {
+    routines: BTreeMap<(Growth, Key), FunctionId>,
+    joins: Vec<Packed>,
+}
+
 fn define_growths(
     program: &mut Program,
     runtime: Runtime,
     needed: impl IntoIterator<Item = (Growth, Packed, Option<DataId>)>,
-) -> (BTreeMap<(Growth, Key), FunctionId>, Vec<Packed>) {
+) -> GrowthRoutines {
     let mut routines = BTreeMap::new();
     let mut joins: Vec<Packed> = Vec::new();
     for (growth, element, descriptor) in needed {
@@ -998,13 +1038,17 @@ fn define_growths(
             let id = define_growth(
                 program,
                 growth,
-                (&element, descriptor),
-                (runtime, routines.len()),
+                ElementLayout {
+                    element: &element,
+                    descriptor,
+                },
+                runtime,
+                routines.len(),
             );
             routines.insert(key, id);
         }
     }
-    (routines, joins)
+    GrowthRoutines { routines, joins }
 }
 
 /// The copies the growth `routines` call, where any grows by another
@@ -1043,8 +1087,9 @@ fn define_joins(program: &mut Program, library: &mut Library, joins: &[Packed]) 
 fn define_growth(
     program: &mut Program,
     growth: Growth,
-    layout: (&Packed, Option<DataId>),
-    (runtime, n): (Runtime, usize),
+    layout: ElementLayout<'_>,
+    runtime: Runtime,
+    n: usize,
 ) -> FunctionId {
     match growth {
         Growth::Push => {

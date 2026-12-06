@@ -14,9 +14,7 @@
 mod runs;
 
 mod heap;
-use heap::SizeClasses;
-use heap::allocation;
-use heap::counting;
+use heap::{Arena, CountRoutines, SizeClasses, allocation, counting};
 mod operations;
 use operations::addition;
 use operations::bitwise_digits;
@@ -400,8 +398,10 @@ impl Library {
     pub(super) fn scaled(
         &self,
         b: &mut Builder<'_>,
-        (a, c): (ValueId, ValueId),
-        (other, factor): (ValueId, u64),
+        a: ValueId,
+        c: ValueId,
+        other: ValueId,
+        factor: u64,
     ) -> ValueId {
         let helper = self.require(Helper::Mul);
         if !self.inline_small || factor == 0 {
@@ -471,8 +471,10 @@ impl Library {
     pub(super) fn by_word(
         &self,
         b: &mut Builder<'_>,
-        (op, helper): (Binary, FunctionId),
-        (a, divisor): (ValueId, ValueId),
+        op: Binary,
+        helper: FunctionId,
+        a: ValueId,
+        divisor: ValueId,
         remainder: Option<Class>,
     ) -> ValueId {
         if !self.inline_small {
@@ -712,7 +714,11 @@ pub(super) fn append(
     let empty = constant(program, config, &BigUint::default())?;
     let classes = (config.growth == HeapGrowth::Dynamic && config.size_classes)
         .then(|| SizeClasses::append(program, word, max));
-    let (retain, release, fail) = claims(program, max, classes);
+    let CountRoutines {
+        retain,
+        release,
+        fail,
+    } = claims(program, max, classes);
     let mut library = Library {
         retain,
         release,
@@ -744,7 +750,17 @@ pub(super) fn append(
         library.insert(Helper::ToWord, lowering(program, narrow));
     }
     if arithmetic {
-        let alloc = allocation(program, config, (word, max), (empty, fail), classes)?;
+        let alloc = allocation(
+            program,
+            config,
+            Arena {
+                word,
+                max,
+                empty,
+                fail,
+            },
+            classes,
+        )?;
         if needs.contains(Helper::Allocate) {
             library.insert(Helper::Allocate, alloc);
         }
@@ -756,10 +772,10 @@ pub(super) fn append(
         } else {
             size64(config.heap_bytes - 3 * word)
         } / size64(word);
-        let digits = digits_allocation(program, (alloc, fail), (word, most));
+        let digits = digits_allocation(program, alloc, fail, word, most);
         let trim = trimming(program, word);
         let narrow = narrow.expect("arithmetic reads a small result back as a word");
-        let finish = finishing(program, (trim, narrow), release, half);
+        let finish = finishing(program, trim, narrow, release, half);
         let boxed = boxing(program, digits, trim, word);
         let required = if config.digit_runs {
             required_runs(needs)
@@ -919,11 +935,7 @@ fn unless_small(program: &mut Program, name: &str, count: FunctionId) -> Functio
     f
 }
 
-fn claims(
-    program: &mut Program,
-    max: u64,
-    classes: Option<SizeClasses>,
-) -> (FunctionId, FunctionId, FunctionId) {
+fn claims(program: &mut Program, max: u64, classes: Option<SizeClasses>) -> CountRoutines {
     let exit = program.external("exit!", &[W], super::Returns::Never);
     let fail = program.declare_never("nat.fail", &[]);
     program.define(fail, |b, _| {
@@ -932,8 +944,13 @@ fn claims(
     });
     let retain = declare(program, "nat.retain", &[A], &[A]);
     let release = declare(program, "nat.release", &[A], &[]);
-    counting(program, (retain, release, fail), max, classes);
-    (retain, release, fail)
+    let routines = CountRoutines {
+        retain,
+        release,
+        fail,
+    };
+    counting(program, routines, max, classes);
+    routines
 }
 
 #[derive(Clone, Copy)]
@@ -1026,8 +1043,8 @@ impl Storage {
         let digit = digit_reader(p, self.word);
         for (helper, op, name) in bitwise {
             if needs.contains(helper) {
-                let objects = bitwise_digits(p, self, digit, (op, name));
-                lib.insert(helper, self.bitwise(p, objects, (op, name)));
+                let objects = bitwise_digits(p, self, digit, op, name);
+                lib.insert(helper, self.bitwise(p, objects, op, name));
             }
         }
     }
@@ -1046,7 +1063,7 @@ impl Storage {
         }
         if needs.contains(Helper::Div) || needs.contains(Helper::Mod) {
             let divisions = divisions.expect("a division has its short division");
-            let divmod = division(p, self, (compare, lib.retain), divisions);
+            let divmod = division(p, self, compare, lib.retain, divisions);
             if needs.contains(Helper::Div) {
                 lib.insert(
                     Helper::Div,
@@ -1067,7 +1084,8 @@ impl Storage {
 /// borrowed.
 fn divide_by_zero_result(
     b: &mut Builder<'_>,
-    (a, small_a): (ValueId, ValueId),
+    a: ValueId,
+    small_a: ValueId,
     result: DivisionResult,
     retain: FunctionId,
 ) -> ValueId {

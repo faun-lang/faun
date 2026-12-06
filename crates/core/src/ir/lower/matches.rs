@@ -225,7 +225,7 @@ impl Lowering<'_> {
                 self.bind_flat_fields(scrutinee.values(), arm.ctor, &mut inner, &mut inner_statics);
             } else if let Storage::Tagged(run) = self.carries[owner.index()] {
                 let values = scrutinee.values();
-                self.bind_tagged_fields(b, values, (arm.ctor, run), &mut inner, &mut inner_statics);
+                self.bind_tagged_fields(b, values, arm.ctor, run, &mut inner, &mut inner_statics);
             } else if self.carries[owner.index()] == Storage::Cell {
                 self.bind_cell_fields(b, scrutinee.one(), arm.ctor, &mut inner, &mut inner_statics);
             } else if let barb::TypeShape::Sequence { push, .. }
@@ -328,7 +328,8 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         values: &[ValueId],
-        (ctor, run): (barb::CtorId, barb::Range),
+        ctor: barb::CtorId,
+        run: barb::Range,
         locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) {

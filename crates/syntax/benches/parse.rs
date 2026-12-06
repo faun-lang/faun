@@ -54,9 +54,12 @@ fn benchmark(name: &str, source: &str, items: usize) {
         black_box(module);
     });
 
-    let lines = source.lines().count();
-    print_rate(name, "lex", (source.len(), lines), lex);
-    print_rate(name, "lex + parse", (source.len(), lines), parse);
+    let size = SourceSize {
+        bytes: source.len(),
+        lines: source.lines().count(),
+    };
+    print_rate(name, "lex", size, lex);
+    print_rate(name, "lex + parse", size, parse);
 }
 
 fn best_of(mut run: impl FnMut()) -> Duration {
@@ -69,7 +72,13 @@ fn best_of(mut run: impl FnMut()) -> Duration {
     best
 }
 
-fn print_rate(name: &str, stage: &str, (bytes, lines): (usize, usize), elapsed: Duration) {
+#[derive(Clone, Copy)]
+struct SourceSize {
+    bytes: usize,
+    lines: usize,
+}
+
+fn print_rate(name: &str, stage: &str, SourceSize { bytes, lines }: SourceSize, elapsed: Duration) {
     let lines_per_second = count_to_f64(lines) / elapsed.as_secs_f64();
     let mib_per_second = count_to_f64(bytes) / elapsed.as_secs_f64() / (1024.0 * 1024.0);
     println!(

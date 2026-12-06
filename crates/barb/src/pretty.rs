@@ -6,6 +6,12 @@ use super::model::{Body, ConstId, Expr, ExprId, FnId, Range, Symbol, TypeId};
 use super::program::Program;
 use super::{Facts, Operation, SequenceOperation};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntrinsicTraversal {
+    IncludeBodies,
+    SkipBodies,
+}
+
 impl Program {
     /// The whole program: its types, then its functions.
     #[must_use]
@@ -60,8 +66,8 @@ impl Program {
         let Some(entry) = self.entry else {
             return vec![true; count];
         };
-        let through = self.reached(entry, facts, true);
-        let around = self.reached(entry, facts, false);
+        let through = self.reached(entry, facts, IntrinsicTraversal::IncludeBodies);
+        let around = self.reached(entry, facts, IntrinsicTraversal::SkipBodies);
         through
             .iter()
             .zip(around)
@@ -70,12 +76,12 @@ impl Program {
     }
 
     /// Which definitions `entry` reaches, going into answered definitions'
-    /// bodies only where `include_intrinsic_bodies` says to.
+    /// bodies only when they are included.
     fn reached(
         &self,
         entry: FnId,
         facts: Option<&Facts>,
-        include_intrinsic_bodies: bool,
+        intrinsics: IntrinsicTraversal,
     ) -> Vec<bool> {
         let mut reached = vec![false; self.functions().len()];
         let mut waiting = vec![entry];
@@ -83,7 +89,9 @@ impl Program {
             if std::mem::replace(&mut reached[id.index()], true) {
                 continue;
             }
-            if !include_intrinsic_bodies && self.operation_name(id, facts).is_some() {
+            if intrinsics == IntrinsicTraversal::SkipBodies
+                && self.operation_name(id, facts).is_some()
+            {
                 continue;
             }
             let Some(body) = self.function(id).body() else {

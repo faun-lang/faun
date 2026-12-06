@@ -147,8 +147,8 @@ fn balances_claims_across_packed_boundaries() {
     let heap = 2 * fixture::HEAP_BYTES;
     assert!(fixture::ITERATIONS * 8 > u64::try_from(heap).unwrap());
     for bits in [16, 32, 64] {
-        for early in [false, true] {
-            let fitted = fit(&fixture::program(early), budget);
+        for exit in [fixture::NestedExit::Break, fixture::NestedExit::EarlyReturn] {
+            let fitted = fit(&fixture::program(exit), budget);
             validate(&fitted).expect("a fitted program is valid");
             assert!(fitted.ops.iter().any(|op| matches!(op, Op::Cell { .. })));
             let config = natural::Config {

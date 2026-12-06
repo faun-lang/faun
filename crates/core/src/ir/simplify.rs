@@ -167,24 +167,24 @@ impl rewrite::Pass for Simplify {
                 width,
                 address,
                 offset,
-            } => self
-                .displaced(rebuild, b, address, offset)
-                .is_some_and(|(address, offset)| {
+            } => self.displaced(rebuild, b, address, offset).is_some_and(
+                |arithmetic::EffectiveAddress { address, offset }| {
                     let class = rebuild.source().class(results[0]);
                     rebuild.stands_for(results[0], b.load_as(width, address, offset, class));
                     true
-                }),
+                },
+            ),
             Op::Store {
                 width,
                 address,
                 offset,
                 value,
-            } => self
-                .displaced(rebuild, b, address, offset)
-                .is_some_and(|(address, offset)| {
+            } => self.displaced(rebuild, b, address, offset).is_some_and(
+                |arithmetic::EffectiveAddress { address, offset }| {
                     b.store(width, address, offset, rebuild.value(value));
                     true
-                }),
+                },
+            ),
             Op::Convert { value } => {
                 let class = rebuild.source().class(results[0]);
                 self.converted(rebuild, b, class, value, results[0])
@@ -207,11 +207,11 @@ impl rewrite::Pass for Simplify {
                 right,
             } => {
                 (left == right && shifting(rebuild, b, Direction::Up, left, 1, results[0]))
-                    || self.folded_past(rebuild, b, (left, right), results[0])
-                    || self.folded_past(rebuild, b, (right, left), results[0])
+                    || self.folded_past(rebuild, b, left, right, results[0])
+                    || self.folded_past(rebuild, b, right, left, results[0])
                     || self.stepping(rebuild, b, left, right, results[0])
-                    || self.regrouped(rebuild, b, (left, right), results[0])
-                    || self.regrouped(rebuild, b, (right, left), results[0])
+                    || self.regrouped(rebuild, b, left, right, results[0])
+                    || self.regrouped(rebuild, b, right, left, results[0])
             }
             Op::Binary {
                 op: Binary::Monus,
@@ -225,8 +225,8 @@ impl rewrite::Pass for Simplify {
             } => {
                 self.places(right)
                     .is_some_and(|by| shifting(rebuild, b, Direction::Up, left, by, results[0]))
-                    || self.moved(rebuild, b, (Binary::ShiftUp, left, right), results[0])
-                    || self.moved(rebuild, b, (Binary::ShiftUp, right, left), results[0])
+                    || self.moved(rebuild, b, Binary::ShiftUp, left, right, results[0])
+                    || self.moved(rebuild, b, Binary::ShiftUp, right, left, results[0])
             }
             Op::Binary {
                 op: Binary::Div,
@@ -235,7 +235,7 @@ impl rewrite::Pass for Simplify {
             } => {
                 self.places(right)
                     .is_some_and(|by| shifting(rebuild, b, Direction::Down, left, by, results[0]))
-                    || self.moved(rebuild, b, (Binary::ShiftDown, left, right), results[0])
+                    || self.moved(rebuild, b, Binary::ShiftDown, left, right, results[0])
             }
             Op::Binary {
                 op: Binary::Mod,
@@ -310,7 +310,7 @@ impl rewrite::Pass for Simplify {
                 left,
                 right,
             } => {
-                self.natural_at_most(rebuild, b, (left, right), results[0])
+                self.natural_at_most(rebuild, b, left, right, results[0])
                     || self.at_most(rebuild, b, left, right, results[0])
             }
             _ => false,
@@ -374,7 +374,9 @@ impl Simplify {
         arms: [RegionId; 2],
         results: &[ValueId],
     ) -> bool {
-        if let Some((value, bound)) = self.left_nothing(rebuild.source(), condition) {
+        if let Some(arithmetic::BoundTest { value, bound }) =
+            self.left_nothing(rebuild.source(), condition)
+        {
             let below = b.compare(Relation::Less, rebuild.value(bound), rebuild.value(value));
             let fresh = rebuild.if_(b, below, results, arms[1], arms[0], self);
             for (&was, now) in results.iter().zip(fresh) {

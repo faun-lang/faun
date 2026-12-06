@@ -32,7 +32,8 @@ impl Storage {
         self,
         p: &mut Program,
         objects: FunctionId,
-        (op, name): (Binary, &str),
+        op: Binary,
+        name: &str,
     ) -> FunctionId {
         let f = declare(p, &format!("nat.{name}"), &[A, A], &[A]);
         p.define(f, |b, args| {
@@ -70,7 +71,7 @@ impl Storage {
                 let x = unwrapped(b, a);
                 self.shift_immediate(b, direction, x, k);
             });
-            let out = self.shift_digits(b, objects, (a, named), k);
+            let out = self.shift_digits(b, objects, a, named, k);
             b.ret(&[out]);
         });
         f
@@ -97,7 +98,8 @@ impl Storage {
         self,
         b: &mut Builder<'_>,
         objects: FunctionId,
-        (a, named): (ValueId, ValueId),
+        a: ValueId,
+        named: ValueId,
         k: ValueId,
     ) -> ValueId {
         let bits = word_bits(self.word);
@@ -132,7 +134,7 @@ impl Storage {
         let width = number(b, u64::from(bits));
         let near = lt(b, k, width);
         if direction == Direction::Down {
-            let moved = shifted_down_within(b, x, k, (near, narrow));
+            let moved = shifted_down_within(b, x, k, near, narrow);
             let encoded = small_word(b, moved);
             b.ret(&[encoded]);
             return;
@@ -265,7 +267,7 @@ impl Storage {
             let divisor_is_zero = eq(b, d, zero);
             let small_a = is_small(b, a);
             b.exit_if(divisor_is_zero, |b| {
-                let out = divide_by_zero_result(b, (a, small_a), result, retain);
+                let out = divide_by_zero_result(b, a, small_a, result, retain);
                 b.ret(&[out]);
             });
             b.exit_if(small_a, |b| {
@@ -404,7 +406,8 @@ pub(super) fn trimming(p: &mut Program, word: usize) -> FunctionId {
 /// immediate.
 pub(super) fn finishing(
     p: &mut Program,
-    (trim, narrow): (FunctionId, FunctionId),
+    trim: FunctionId,
+    narrow: FunctionId,
     release: FunctionId,
     half: u64,
 ) -> FunctionId {
@@ -436,8 +439,10 @@ pub(super) fn finishing(
 /// Object addresses are even because allocation is word-aligned.
 pub(super) fn digits_allocation(
     p: &mut Program,
-    (alloc, fail): (FunctionId, FunctionId),
-    (word, most): (usize, u64),
+    alloc: FunctionId,
+    fail: FunctionId,
+    word: usize,
+    most: u64,
 ) -> FunctionId {
     let f = declare(p, "nat.digits", &[W], &[A]);
     p.define(f, |b, args| {
@@ -609,7 +614,7 @@ fn paired(
             },
             |b| b.yield_(&[zero]),
         )[0];
-        let (digit, carry) = match operation {
+        let crate::ir::digits::CarriedDigit { digit, carry } = match operation {
             Carry::Subtract => crate::ir::digits::sub_borrow(b, x, y, carry),
             Carry::Add => crate::ir::digits::add_carry(b, x, y, carry),
         };
@@ -652,7 +657,8 @@ pub(super) fn bitwise_digits(
     p: &mut Program,
     storage: Storage,
     digit: FunctionId,
-    (op, name): (Binary, &str),
+    op: Binary,
+    name: &str,
 ) -> FunctionId {
     let Storage {
         alloc,
@@ -696,7 +702,8 @@ fn shifted_down_within(
     b: &mut Builder<'_>,
     x: ValueId,
     k: ValueId,
-    (near, narrow): (ValueId, Class),
+    near: ValueId,
+    narrow: Class,
 ) -> ValueId {
     b.if_(
         near,
@@ -772,14 +779,22 @@ struct Moved {
     part: ValueId,
 }
 
+struct NeighborShift {
+    rest: ValueId,
+    single: ValueId,
+}
+
 impl Moved {
     /// Neighboring digits contribute bits shifted by the complementary
     /// distance.
-    pub(super) fn rest(self, b: &mut Builder<'_>) -> (ValueId, ValueId) {
+    fn rest(self, b: &mut Builder<'_>) -> NeighborShift {
         let narrow = distance_class(word_bits(self.storage.word));
         let top = b.constant(narrow, u64::from(word_bits(self.storage.word) - 1));
         let rest = b.binary_at(narrow, Binary::Sub, top, self.part);
-        (rest, b.constant(narrow, 1))
+        NeighborShift {
+            rest,
+            single: b.constant(narrow, 1),
+        }
     }
 
     /// The object size must include the zero digits introduced at the low end.
@@ -792,7 +807,7 @@ impl Moved {
             part,
         } = self;
         let word = storage.word;
-        let (rest, single) = self.rest(b);
+        let NeighborShift { rest, single } = self.rest(b);
         let la = length(b, a);
         let (one, zero) = (number(b, 1), number(b, 0));
         let len = add(b, la, whole);
@@ -830,7 +845,7 @@ impl Moved {
             part,
         } = self;
         let word = storage.word;
-        let (rest, single) = self.rest(b);
+        let NeighborShift { rest, single } = self.rest(b);
         let la = length(b, a);
         let (one, zero) = (number(b, 1), number(b, 0));
         let gone = lt(b, whole, la);
@@ -936,7 +951,7 @@ pub(super) fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
         b.fail_if(huge, fail);
         let cap = add(b, ll, ls);
         let out = b.call_one(alloc, &[cap]);
-        rows(b, runs, (out, long, short), word);
+        rows(b, runs, Operands { out, long, short }, word);
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
     });
@@ -944,12 +959,7 @@ pub(super) fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
 }
 
 /// The output must have room for all product rows.
-fn rows(
-    b: &mut Builder<'_>,
-    runs: Runs,
-    (out, long, short): (ValueId, ValueId, ValueId),
-    word: usize,
-) {
+fn rows(b: &mut Builder<'_>, runs: Runs, Operands { out, long, short }: Operands, word: usize) {
     let ll = length(b, long);
     let ls = length(b, short);
     let nil = number(b, 0);

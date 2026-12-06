@@ -46,7 +46,16 @@ pub(crate) fn sink(program: &mut Program) {
             continue;
         }
         let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
-        let rebuilt = write(program, &recognised, body, locals, (params, params));
+        let rebuilt = write(
+            program,
+            &recognised,
+            body,
+            locals,
+            BindingLevels {
+                source: params,
+                target: params,
+            },
+        );
         bodies.push(FunctionBody::new(id, rebuilt));
     }
     program.replace_bodies(bodies);
@@ -143,6 +152,16 @@ fn pure(program: &Program, recognised: &Recognised, expr: ExprId, size: &mut usi
     }
 }
 
+struct BindingLevels {
+    source: usize,
+    target: usize,
+}
+
+struct SourceLocals<'a> {
+    atoms: &'a [Atom],
+    base: usize,
+}
+
 /// Write `body`, whose first binding took `base` where it was written and
 /// takes `level` now, each local read through `locals`.
 fn write(
@@ -150,7 +169,10 @@ fn write(
     recognised: &Recognised,
     body: Body,
     locals: Vec<Atom>,
-    (base, level): (usize, usize),
+    BindingLevels {
+        source: base,
+        target: level,
+    }: BindingLevels,
 ) -> Body {
     let mut scope = Scope::at(level);
     let result = written(program, recognised, body, locals, base, &mut scope);
@@ -189,7 +211,17 @@ fn written(
         unreachable!("a run is put in the arms of a match");
     };
     let arms_base = base + bindings.len();
-    let rebuilt = with_run(program, recognised, arms, run, (&locals, arms_base), scope);
+    let rebuilt = with_run(
+        program,
+        recognised,
+        arms,
+        run,
+        SourceLocals {
+            atoms: &locals,
+            base: arms_base,
+        },
+        scope,
+    );
     let arms = program.terms.store_arms(&rebuilt);
     copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
 }
@@ -201,7 +233,10 @@ fn with_run(
     recognised: &Recognised,
     arms: super::Range,
     run: &[ExprId],
-    (locals, base): (&[Atom], usize),
+    SourceLocals {
+        atoms: locals,
+        base,
+    }: SourceLocals<'_>,
     scope: &Scope,
 ) -> Vec<Arm> {
     let mut rebuilt = Vec::new();
@@ -253,7 +288,10 @@ fn expr(
             recognised,
             arm.body,
             inner,
-            (level + fields, scope.level + fields),
+            BindingLevels {
+                source: level + fields,
+                target: scope.level + fields,
+            },
         );
         rebuilt.push(Arm {
             ctor: arm.ctor,

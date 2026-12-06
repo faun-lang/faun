@@ -9,7 +9,7 @@ use faun_core::targets::SymbolTable;
 use faun_core::targets::bytes::{Bytes, len32};
 use sha2::{Digest, Sha256};
 
-use crate::encode::{Code, address_pair};
+use crate::encode::{Code, Reloc, address_pair};
 
 const BASE: u64 = 0x1_0000_0000;
 const PAGE: usize = 0x4000;
@@ -88,14 +88,17 @@ impl Symbols {
         }
         table.names.push(0);
         let mut starts: Vec<(String, usize)> = Vec::new();
-        if code.functions.first().is_none_or(|&(_, at)| at > 0) {
+        if code.functions.first().is_none_or(|entry| entry.word > 0) {
             starts.push(("start".to_owned(), 0));
         }
-        starts.extend(
-            code.functions.iter().map(|&(function, at)| {
-                (program.name(program.function(function).name).to_owned(), at)
-            }),
-        );
+        starts.extend(code.functions.iter().map(|entry| {
+            (
+                program
+                    .name(program.function(entry.function).name)
+                    .to_owned(),
+                entry.word,
+            )
+        }));
         for (name, at) in starts {
             let offset = u32::try_from(table.names.len()).expect("small");
             table.names.push(b'_');
@@ -121,7 +124,7 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
     load_commands(&mut out, &layout, code, program, &table, signature_size);
 
     let mut words = code.words.clone();
-    for &(at, data) in &code.relocs {
+    for &Reloc { word: at, data } in &code.relocs {
         let from = BASE + u64::try_from(layout.code + at * 4).expect("small");
         let span = program.datum(data);
         let start = match span.origin {

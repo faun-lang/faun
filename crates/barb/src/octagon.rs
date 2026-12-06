@@ -10,9 +10,36 @@ pub(super) type Bound = i128;
 
 pub(super) const INFINITE: Bound = i128::MAX / 8;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sign {
+    Positive,
+    Negative,
+}
+
+impl Sign {
+    pub(super) const fn of_node(node: usize) -> Self {
+        if node % 2 == 1 {
+            Self::Negative
+        } else {
+            Self::Positive
+        }
+    }
+
+    pub(super) const fn opposite(self) -> Self {
+        match self {
+            Self::Positive => Self::Negative,
+            Self::Negative => Self::Positive,
+        }
+    }
+}
+
 /// Each variable has distinct positive and negative nodes.
-pub(super) const fn node(variable: usize, negated: bool) -> usize {
-    2 * variable + if negated { 1 } else { 0 }
+pub(super) const fn node(variable: usize, sign: Sign) -> usize {
+    2 * variable
+        + match sign {
+            Sign::Positive => 0,
+            Sign::Negative => 1,
+        }
 }
 
 const fn bar(node: usize) -> usize {
@@ -38,8 +65,7 @@ const fn even(bound: Bound) -> Bound {
 /// Widen to the next machine width so a small increase need not immediately
 /// lose the bound.
 #[cfg(test)]
-fn threshold(bound: Bound, own: bool) -> Bound {
-    let scale = if own { 2 } else { 1 };
+fn threshold(bound: Bound, scale: Bound) -> Bound {
     [
         0,
         Bound::from(u8::MAX),
@@ -65,8 +91,8 @@ impl Constraint {
     /// Encode `x - y <= bound`.
     pub(super) const fn difference(x: usize, y: usize, bound: Bound) -> Self {
         Self {
-            from: node(x, false),
-            to: node(y, false),
+            from: node(x, Sign::Positive),
+            to: node(y, Sign::Positive),
             bound,
         }
     }
@@ -75,24 +101,24 @@ impl Constraint {
     #[cfg(test)]
     const fn sum(x: usize, y: usize, bound: Bound) -> Self {
         Self {
-            from: node(x, false),
-            to: node(y, true),
+            from: node(x, Sign::Positive),
+            to: node(y, Sign::Negative),
             bound,
         }
     }
 
     pub(super) const fn most(x: usize, bound: Bound) -> Self {
         Self {
-            from: node(x, false),
-            to: node(x, true),
+            from: node(x, Sign::Positive),
+            to: node(x, Sign::Negative),
             bound: 2 * bound,
         }
     }
 
     pub(super) const fn least(x: usize, bound: Bound) -> Self {
         Self {
-            from: node(x, true),
-            to: node(x, false),
+            from: node(x, Sign::Negative),
+            to: node(x, Sign::Positive),
             bound: -2 * bound,
         }
     }
@@ -112,8 +138,8 @@ impl Constraint {
 
     pub(super) const fn renamed(self, x: usize, y: usize) -> Self {
         Self {
-            from: node(x, self.from % 2 == 1),
-            to: node(y, self.to % 2 == 1),
+            from: node(x, Sign::of_node(self.from)),
+            to: node(y, Sign::of_node(self.to)),
             bound: self.bound,
         }
     }
@@ -173,7 +199,10 @@ impl Octagon {
     }
 
     pub(super) fn bounds(&self, variable: usize) -> Bounds {
-        let (plus, minus) = (node(variable, false), node(variable, true));
+        let (plus, minus) = (
+            node(variable, Sign::Positive),
+            node(variable, Sign::Negative),
+        );
         let (high, low) = (self.get(plus, minus), self.get(minus, plus));
         let least = if low >= INFINITE {
             0
@@ -209,7 +238,10 @@ impl Octagon {
 
     /// The remaining variables retain their existing constraints and closure.
     pub(super) fn forget(&mut self, variable: usize) {
-        for own in [node(variable, false), node(variable, true)] {
+        for own in [
+            node(variable, Sign::Positive),
+            node(variable, Sign::Negative),
+        ] {
             for other in 0..self.side {
                 if other != own {
                     self.put(own, other, INFINITE);
@@ -217,13 +249,24 @@ impl Octagon {
                 }
             }
         }
-        self.put(node(variable, false), node(variable, true), INFINITE);
-        self.put(node(variable, true), node(variable, false), INFINITE);
+        self.put(
+            node(variable, Sign::Positive),
+            node(variable, Sign::Negative),
+            INFINITE,
+        );
+        self.put(
+            node(variable, Sign::Negative),
+            node(variable, Sign::Positive),
+            INFINITE,
+        );
     }
 
     /// The variable must be unrelated to all other variables.
     pub(super) fn introduce(&mut self, variable: usize, bounds: Bounds) {
-        let (plus, minus) = (node(variable, false), node(variable, true));
+        let (plus, minus) = (
+            node(variable, Sign::Positive),
+            node(variable, Sign::Negative),
+        );
         self.put(minus, plus, -2 * Bound::from(bounds.low));
         if let Some(high) = bounds.high {
             self.put(plus, minus, 2 * Bound::from(high));
@@ -259,8 +302,8 @@ impl Octagon {
         least: Option<Bound>,
         most: Option<Bound>,
     ) -> bool {
-        let (up, down) = (node(fresh, false), node(fresh, true));
-        let (above, below) = (node(from, false), node(from, true));
+        let (up, down) = (node(fresh, Sign::Positive), node(fresh, Sign::Negative));
+        let (above, below) = (node(from, Sign::Positive), node(from, Sign::Negative));
         let own = (self.get(up, down), self.get(down, up));
         self.forget(fresh);
         for other in 0..self.side {
@@ -487,7 +530,11 @@ impl Octagon {
             for to in 0..side {
                 let found = newer.get(from, to);
                 if found > self.get(from, to) {
-                    self.put(from, to, threshold(found, to == bar(from)));
+                    self.put(
+                        from,
+                        to,
+                        threshold(found, if to == bar(from) { 2 } else { 1 }),
+                    );
                 }
             }
         }
@@ -866,8 +913,14 @@ mod tests {
                 high: Some(1)
             }
         );
-        assert_eq!(first.get(node(0, false), node(1, true)), 5);
-        assert_eq!(first.get(node(0, true), node(1, false)), -5);
+        assert_eq!(
+            first.get(node(0, Sign::Positive), node(1, Sign::Negative)),
+            5
+        );
+        assert_eq!(
+            first.get(node(0, Sign::Negative), node(1, Sign::Positive)),
+            -5
+        );
         let mut closed = first.clone();
         assert!(closed.close());
         assert_eq!(closed, first);
@@ -897,7 +950,7 @@ mod tests {
             let (low, high) = (walked.bounds(count), walked.bounds(rest));
             stepped.bound(count, low.up());
             stepped.bound(rest, high.down());
-            let sum = walked.get(node(count, false), node(rest, true));
+            let sum = walked.get(node(count, Sign::Positive), node(rest, Sign::Negative));
             stepped.assume(Constraint::sum(count, rest, sum));
             assert!(stepped.close());
             let mut next = entry.clone();

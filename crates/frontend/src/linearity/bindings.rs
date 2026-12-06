@@ -98,8 +98,8 @@ impl<'f, 'a> Walk<'f, 'a> {
                 }
             }
             _ => {
-                for (pattern, part) in self.facts.parts(pattern, ty) {
-                    self.bind(pattern, part, origins);
+                for part in self.facts.parts(pattern, ty) {
+                    self.bind(part.pattern, part.ty, origins);
                 }
             }
         }

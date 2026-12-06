@@ -309,39 +309,51 @@ fn assert_calls_fold(lib: &mut Library, cases: &[(&str, Vec<OwnedConstant>)]) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeNames {
+    Standard,
+    Renamed,
+}
+
 /// A probe over renamed types whose constructors are declared in another
 /// order folds to what the same probe does over the usual ones.
 #[test]
 fn ignores_names_and_constructor_order() {
-    for renamed in [false, true] {
-        let (mut program, probe) = naming_probe(renamed);
+    for names in [ProbeNames::Standard, ProbeNames::Renamed] {
+        let (mut program, probe) = naming_probe(names);
         normalize_with_limits(&mut program, InlineLimits::default());
         fold(&mut program);
         validate(&program).unwrap();
         let Expr::Static(value) = program.expr(program.function(probe).body().unwrap().tail) else {
-            panic!("probe did not fold (renamed={renamed})");
+            panic!("probe did not fold (names={names:?})");
         };
         let ConstantView::Natural(number) = program.constant(value).view() else {
             panic!("a natural");
         };
-        assert_eq!(number.try_u64(), Ok(255), "renamed={renamed}");
+        assert_eq!(number.try_u64(), Ok(255), "names={names:?}");
     }
 }
 
 /// `magnitude(NegSucc(sub(add(k, one), one)))` for `k = 254`, over a number
-/// type and a signed type that are, where `renamed`, called otherwise, with
+/// type and a signed type that are, in the renamed case, called otherwise, with
 /// their constructors declared the other way round and the arithmetic
 /// called otherwise too.
 #[expect(
     clippy::too_many_lines,
     reason = "the types, the arithmetic and the probe are one fixture"
 )]
-fn naming_probe(renamed: bool) -> (Program, FnId) {
-    let name = |plain: &'static str, other: &'static str| if renamed { other } else { plain };
+fn naming_probe(names: ProbeNames) -> (Program, FnId) {
+    let name = |plain: &'static str, other: &'static str| {
+        if names == ProbeNames::Renamed {
+            other
+        } else {
+            plain
+        }
+    };
     let mut p = Program::default();
     let nat = p.declare_type(name("Nat", "Count"));
     let signed = p.declare_type(name("Signed", "Integer"));
-    if renamed {
+    if names == ProbeNames::Renamed {
         p.define_type(nat, &[constructor("Next", &[nat]), constructor("Nil", &[])]);
         p.define_type(
             signed,
@@ -357,7 +369,7 @@ fn naming_probe(renamed: bool) -> (Program, FnId) {
             &[constructor("Pos", &[nat]), constructor("NegSucc", &[nat])],
         );
     }
-    let tag = u32::from(renamed);
+    let tag = u32::from(names == ProbeNames::Renamed);
     let (zero, succ) = (p.ctor_at(nat, tag), p.ctor_at(nat, 1 - tag));
     let (pos, neg) = (p.ctor_at(signed, tag), p.ctor_at(signed, 1 - tag));
 

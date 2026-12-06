@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crate::Bounds;
 use crate::octagon::Domain;
-use crate::packs::Place;
+use crate::packs::PackPosition;
 
 use super::{Thresholds, settle};
 
@@ -16,7 +16,7 @@ use super::{Thresholds, settle};
 pub(super) struct State<D> {
     pub(super) values: Vec<Bounds>,
     /// Where each value is in a pack, where it is in one.
-    pub(super) places: Vec<Place>,
+    pub(super) places: Vec<Option<PackPosition>>,
     pub(super) packs: Vec<Rc<D>>,
     /// Which value each place of each pack is, where one in scope is.
     pub(super) members: Vec<Vec<usize>>,
@@ -36,7 +36,7 @@ impl<D: Domain> State<D> {
             let Some(&stored) = self.values.get(level) else {
                 continue;
             };
-            if self.places[level] != Some((pack, at)) || stored.is_nothing() {
+            if self.places[level] != Some(PackPosition { pack, slot: at }) || stored.is_nothing() {
                 continue;
             }
             let narrowed = stored.and(self.packs[pack].bounds(at));

@@ -15,6 +15,17 @@ pub(super) enum BuildAt {
     FirstRead,
 }
 
+#[derive(Clone, Copy)]
+struct SequenceShape {
+    push: barb::CtorId,
+    recursive: usize,
+}
+
+struct KnownElements {
+    leaves: Vec<KnownLeaf>,
+    count: usize,
+}
+
 impl Lowering<'_> {
     /// Keep enough information to defer constructing known values until use.
     pub(super) fn settled(
@@ -384,7 +395,8 @@ impl Lowering<'_> {
     pub(super) fn build_read(
         &self,
         b: &mut Builder,
-        (expr, inputs): (barb::ExprId, &[barb::Atom]),
+        expr: barb::ExprId,
+        inputs: &[barb::Atom],
         deferred: &mut BTreeMap<usize, barb::ExprId>,
         locals: &mut [Option<LoweredValue>],
         statics: &[Option<Fact>],
@@ -793,7 +805,8 @@ impl Lowering<'_> {
         };
         let element = usize::from(recursive == 0);
         let shape = self.element_shape(b, push, element);
-        let (leaves, count) = self.known_elements(b, spine, (push, recursive))?;
+        let KnownElements { leaves, count } =
+            self.known_elements(b, spine, SequenceShape { push, recursive })?;
         let count = u32::try_from(count).ok()?;
         let buffer = b.known_object(crate::ir::Known {
             tag: None,
@@ -812,8 +825,8 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         spine: barb::SpineView<'_>,
-        (push, recursive): (barb::CtorId, usize),
-    ) -> Option<(Vec<KnownLeaf>, usize)> {
+        SequenceShape { push, recursive }: SequenceShape,
+    ) -> Option<KnownElements> {
         let element = usize::from(recursive == 0);
         let mut leaves = Vec::new();
         let count = if let Some(bytes) = spine.to_bytes() {
@@ -843,7 +856,7 @@ impl Lowering<'_> {
             }
             elements.len()
         };
-        Some((leaves, count))
+        Some(KnownElements { leaves, count })
     }
 
     /// Push elements from the end because the sequence grows at the front.
@@ -865,7 +878,7 @@ impl Lowering<'_> {
             let barb::ConstantView::Spine(spine) = value.view() else {
                 unreachable!("a sequence constant is a spine");
             };
-            return self.static_elements(b, (value, spine), push, recursive);
+            return self.static_elements(b, value, spine, SequenceShape { push, recursive });
         };
         if bytes.is_empty() {
             let shape = self.element_shape(b, push, usize::from(recursive == 0));
@@ -895,12 +908,12 @@ impl Lowering<'_> {
     fn static_elements(
         &self,
         b: &mut Builder,
-        (value, spine): (barb::Constant<'_>, barb::SpineView<'_>),
-        push: barb::CtorId,
-        recursive: usize,
+        value: barb::Constant<'_>,
+        spine: barb::SpineView<'_>,
+        sequence: SequenceShape,
     ) -> [ValueId; 3] {
         let elements = spine.elements();
-        let shape = self.element_shape(b, push, usize::from(recursive == 0));
+        let shape = self.element_shape(b, sequence.push, usize::from(sequence.recursive == 0));
         let len = u64::try_from(elements.len()).expect("a length fits 64 bits");
         if let Some(sequence) = self.lower_known_sequence(b, value) {
             return sequence;
@@ -909,7 +922,7 @@ impl Lowering<'_> {
         let mut buffer = b.buffer_empty(shape);
         let mut first = b.constant(Class::Word, 0);
         for (len, fields) in elements.iter().rev().enumerate() {
-            let values = self.static_element(b, fields, (push, recursive));
+            let values = self.static_element(b, fields, sequence);
             let len = b.constant(
                 Class::Word,
                 u64::try_from(len).expect("a length fits 64 bits"),
@@ -923,7 +936,7 @@ impl Lowering<'_> {
         &self,
         b: &mut Builder,
         fields: &[barb::Constant<'_>],
-        (push, recursive): (barb::CtorId, usize),
+        SequenceShape { push, recursive }: SequenceShape,
     ) -> Vec<ValueId> {
         let mut values = Vec::new();
         for (at, &field) in fields.iter().enumerate() {

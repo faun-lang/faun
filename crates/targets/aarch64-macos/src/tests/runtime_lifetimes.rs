@@ -6,7 +6,7 @@ mod fixture;
 
 #[test]
 fn nested_loops_reuse_tiny_heap() {
-    for early_return in [false, true] {
-        fixture::check(&crate::Aarch64Macos, RUNNER, early_return);
+    for exit in [fixture::NestedExit::Break, fixture::NestedExit::EarlyReturn] {
+        fixture::check(&crate::Aarch64Macos, RUNNER, exit);
     }
 }

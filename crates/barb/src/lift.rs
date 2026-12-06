@@ -378,7 +378,7 @@ impl Analysis<'_> {
             let level = self.binding(program, binding);
             self.levels.push(level);
         }
-        self.reads(program, body.tail, false);
+        self.reads(program, body.tail);
         if let Expr::Match(..) = program.expr(body.tail) {
             self.arms(program, body.tail);
         }
@@ -386,7 +386,9 @@ impl Analysis<'_> {
 
     fn binding(&mut self, program: &Program, id: ExprId) -> Level {
         let level = self.closed(program, id);
-        self.reads(program, id, matches!(level, Level::Closed { .. }));
+        if !matches!(level, Level::Closed { .. }) {
+            self.reads(program, id);
+        }
         if let Expr::Match(..) = program.expr(id) {
             self.arms(program, id);
         }
@@ -466,10 +468,7 @@ impl Analysis<'_> {
         }
     }
 
-    fn reads(&mut self, program: &Program, id: ExprId, closed: bool) {
-        if closed {
-            return;
-        }
+    fn reads(&mut self, program: &Program, id: ExprId) {
         if let Expr::Call(callee, args) = program.expr(id) {
             self.closing(program, id, callee, args);
         }

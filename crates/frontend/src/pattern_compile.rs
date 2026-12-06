@@ -155,9 +155,14 @@ struct PatternMatrix<'a> {
     subjects: &'a [Subject],
 }
 
+struct LiveLocal {
+    local: LocalId,
+    ty: Type,
+}
+
 struct JoinContinuation {
     key: FunctionKey,
-    live: Vec<(LocalId, Type)>,
+    live: Vec<LiveLocal>,
 }
 
 #[derive(Clone, Debug)]
@@ -389,7 +394,7 @@ impl Compiler<'_> {
         } else {
             let live = live_in(&rest, local);
             let mut parameters = vec![construct.value.ty];
-            parameters.extend(live.iter().map(|(_, ty)| *ty));
+            parameters.extend(live.iter().map(|entry| entry.ty));
             let index = self.joins.next_join.get();
             self.joins.next_join.set(index + 1);
             let join = FunctionKey {
@@ -402,7 +407,7 @@ impl Compiler<'_> {
             };
             let rest = self.joined(rest, key)?;
             let locals = std::iter::once(local)
-                .chain(live.iter().map(|(local, _)| *local))
+                .chain(live.iter().map(|entry| entry.local))
                 .enumerate()
                 .map(|(at, local)| (local, Value(u32::try_from(at).expect("a sane arity"))))
                 .collect();
@@ -451,11 +456,11 @@ impl Compiler<'_> {
                     match join {
                         Some(JoinContinuation { key: join, live }) => {
                             let mut arguments = vec![result];
-                            arguments.extend(live.iter().map(|(local, ty)| Expr {
+                            arguments.extend(live.iter().map(|entry| Expr {
                                 module: branch.module,
                                 span: branch.span,
-                                ty: *ty,
-                                kind: ExprKind::Local(*local),
+                                ty: entry.ty,
+                                kind: ExprKind::Local(entry.local),
                             }));
                             Expr {
                                 module: branch.module,
@@ -968,14 +973,11 @@ impl Compiler<'_> {
         if rest.is_empty() || matches!(rest, [only] if plain(only)) {
             return Ok(rest.to_vec());
         }
-        let mut inputs: Vec<(Value, Type)> = subjects
-            .iter()
-            .map(|subject| (subject.value, subject.ty))
-            .collect();
+        let mut inputs = subjects.to_vec();
         let mut bound: Vec<Value> = rest
             .iter()
             .flat_map(|row| row.locals.values().copied())
-            .filter(|value| !inputs.iter().any(|(inputs, _)| inputs == value))
+            .filter(|value| !inputs.iter().any(|entry| entry.value == *value))
             .collect();
         bound.sort_unstable_by_key(|value| value.0);
         bound.dedup();
@@ -986,13 +988,13 @@ impl Compiler<'_> {
                     .get(&value)
                     .copied()
                     .ok_or_else(|| error("a value a row bound has a type"))?;
-                inputs.push((value, ty));
+                inputs.push(Subject { value, ty });
             }
         }
         let renumbered: HashMap<Value, Value> = inputs
             .iter()
             .enumerate()
-            .map(|(at, (value, _))| (*value, Value(u32::try_from(at).expect("a sane arity"))))
+            .map(|(at, entry)| (entry.value, Value(u32::try_from(at).expect("a sane arity"))))
             .collect();
         let join_subjects: Vec<Subject> = subjects
             .iter()
@@ -1014,7 +1016,7 @@ impl Compiler<'_> {
             .collect();
         let key = self.create_join_key(
             &clauses.function,
-            inputs.iter().map(|(_, ty)| *ty).collect(),
+            inputs.iter().map(|entry| entry.ty).collect(),
         );
         // Earlier rows already cover the missing case if a fallthrough plan
         // cannot see them.
@@ -1023,10 +1025,11 @@ impl Compiler<'_> {
             |subject| RunOut::Unreachable(subject.clone()),
         );
         let joined = Clauses::of(&clauses.function);
-        joined
-            .types
-            .borrow_mut()
-            .extend(inputs.iter().map(|(value, ty)| (renumbered[value], *ty)));
+        joined.types.borrow_mut().extend(
+            inputs
+                .iter()
+                .map(|entry| (renumbered[&entry.value], entry.ty)),
+        );
         let planning = Self {
             clauses: Some(Rc::new(joined)),
             run_out,
@@ -1042,13 +1045,13 @@ impl Compiler<'_> {
         let mut locals = HashMap::default();
         let arguments = inputs
             .iter()
-            .map(|(value, ty)| {
+            .map(|entry| {
                 let local = self.minted_local();
-                locals.insert(local, *value);
+                locals.insert(local, entry.value);
                 Expr {
                     module,
                     span,
-                    ty: *ty,
+                    ty: entry.ty,
                     kind: ExprKind::Local(local),
                 }
             })

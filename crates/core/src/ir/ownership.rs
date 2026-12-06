@@ -110,7 +110,15 @@ pub(super) fn owned_parameters(source: &Program) -> Vec<Vec<bool>> {
                 continue;
             };
             let mut consumed = Vec::new();
-            consumed_in(source, body, (&owned, &borrows), &mut consumed);
+            consumed_in(
+                source,
+                body,
+                Ownership {
+                    owned: &owned,
+                    borrows: &borrows,
+                },
+                &mut consumed,
+            );
             for (at, &param) in source.values(source.region(body).params).iter().enumerate() {
                 if managed(source.class(param))
                     && !owned[id.index()][at]
@@ -178,25 +186,36 @@ pub(super) fn sequence_taken(op: &Op, operands: &[ValueId], out: &mut Vec<ValueI
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Ownership<'a> {
+    pub(super) owned: &'a [Vec<bool>],
+    pub(super) borrows: &'a Borrows,
+}
+
+struct Reads<'a> {
+    passed: &'a mut [bool],
+    consumed: &'a mut Vec<ValueId>,
+}
+
 /// The values some instruction in a region, or its exit, takes a claim to.
 fn consumed_in(
     source: &Program,
     region: RegionId,
-    (owned, borrows): (&[Vec<bool>], &Borrows),
+    ownership: Ownership<'_>,
     out: &mut Vec<ValueId>,
 ) {
     for (op, results) in source.walk(region) {
-        taken_by(source, op, results, (owned, borrows), out);
+        taken_by(source, op, results, ownership, out);
         match *op {
             Op::If {
                 then_region,
                 else_region,
                 ..
             } => {
-                consumed_in(source, then_region, (owned, borrows), out);
-                consumed_in(source, else_region, (owned, borrows), out);
+                consumed_in(source, then_region, ownership, out);
+                consumed_in(source, else_region, ownership, out);
             }
-            Op::Loop { body, .. } => consumed_in(source, body, (owned, borrows), out),
+            Op::Loop { body, .. } => consumed_in(source, body, ownership, out),
             _ => {}
         }
     }
@@ -211,9 +230,10 @@ pub(super) fn taken_by(
     source: &Program,
     op: &Op,
     results: &[ValueId],
-    (owned, borrows): (&[Vec<bool>], &Borrows),
+    ownership: Ownership<'_>,
     out: &mut Vec<ValueId>,
 ) {
+    let Ownership { owned, borrows } = ownership;
     match *op {
         Op::Cell { fields, .. } => out.extend_from_slice(source.values(fields)),
         Op::BufferPush { operands, .. }
@@ -253,20 +273,20 @@ pub(super) fn taken_by(
 /// The value it started from lives past the loop, so no claim of the
 /// loop's own is needed to keep it: none is taken on the way in, none
 /// carried round, and none given up on the way out.
-fn borrowed_loop(
-    source: &Program,
-    body: RegionId,
-    (owned, borrows): (&[Vec<bool>], &Borrows),
-) -> Vec<bool> {
+fn borrowed_loop(source: &Program, body: RegionId, ownership: Ownership<'_>) -> Vec<bool> {
     let params = source.values(source.region(body).params);
     let mut passed = vec![true; params.len()];
     let mut consumed = Vec::new();
     loop_reads(
         source,
         body,
-        (params, true),
-        (owned, borrows),
-        (&mut passed, &mut consumed),
+        params,
+        Continuation::Tracked,
+        ownership,
+        &mut Reads {
+            passed: &mut passed,
+            consumed: &mut consumed,
+        },
     );
     params
         .iter()
@@ -277,53 +297,41 @@ fn borrowed_loop(
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum Continuation {
+    Tracked,
+    Nested,
+}
+
 /// What `region` takes or leaves with, but for the loop's own parameters
-/// forwarded in their own places, which `passed` records; `own` says
-/// whether a `continue` here is the loop's, rather than one within it's.
+/// forwarded in their own places. Nested loops have their own continuations.
 fn loop_reads(
     source: &Program,
     region: RegionId,
-    (params, own): (&[ValueId], bool),
-    (owned, borrows): (&[Vec<bool>], &Borrows),
-    (passed, consumed): (&mut Vec<bool>, &mut Vec<ValueId>),
+    params: &[ValueId],
+    continuation: Continuation,
+    ownership: Ownership<'_>,
+    reads: &mut Reads<'_>,
 ) {
     for (op, results) in source.walk(region) {
-        taken_by(source, op, results, (owned, borrows), consumed);
+        taken_by(source, op, results, ownership, reads.consumed);
         match *op {
             Op::If {
                 then_region,
                 else_region,
                 ..
             } => {
-                loop_reads(
-                    source,
-                    then_region,
-                    (params, own),
-                    (owned, borrows),
-                    (passed, consumed),
-                );
-                loop_reads(
-                    source,
-                    else_region,
-                    (params, own),
-                    (owned, borrows),
-                    (passed, consumed),
-                );
+                loop_reads(source, then_region, params, continuation, ownership, reads);
+                loop_reads(source, else_region, params, continuation, ownership, reads);
             }
             Op::Loop { body, .. } => {
-                loop_reads(
-                    source,
-                    body,
-                    (params, false),
-                    (owned, borrows),
-                    (passed, consumed),
-                );
+                loop_reads(source, body, params, Continuation::Nested, ownership, reads);
             }
             _ => {}
         }
     }
     if let Some(terminator) = source.region(region).terminator {
-        leaving_reads(source, terminator, (params, own), (passed, consumed));
+        leaving_reads(source, terminator, params, continuation, reads);
     }
 }
 
@@ -333,22 +341,23 @@ fn loop_reads(
 fn leaving_reads(
     source: &Program,
     terminator: super::Terminator,
-    (params, own): (&[ValueId], bool),
-    (passed, consumed): (&mut [bool], &mut Vec<ValueId>),
+    params: &[ValueId],
+    continuation: Continuation,
+    reads: &mut Reads<'_>,
 ) {
     let leaving = source.values(terminator.values);
-    if !own || terminator.exit != super::Exit::Continue {
-        consumed.extend_from_slice(leaving);
+    if matches!(continuation, Continuation::Nested) || terminator.exit != super::Exit::Continue {
+        reads.consumed.extend_from_slice(leaving);
         return;
     }
     for (at, &value) in leaving.iter().enumerate() {
         if params.get(at) == Some(&value) {
             continue;
         }
-        if let Some(passed) = passed.get_mut(at) {
+        if let Some(passed) = reads.passed.get_mut(at) {
             *passed = false;
         }
-        consumed.push(value);
+        reads.consumed.push(value);
     }
 }
 
@@ -386,7 +395,14 @@ impl Borrows {
                 }
                 Op::Loop { body, .. } => {
                     self.visit(source, body, owned);
-                    let borrowed = borrowed_loop(source, body, (owned, self));
+                    let borrowed = borrowed_loop(
+                        source,
+                        body,
+                        Ownership {
+                            owned,
+                            borrows: self,
+                        },
+                    );
                     self.0[body.index()] = Some(borrowed);
                 }
                 _ => {}

@@ -13,7 +13,7 @@ use crate::selected::{
     BlockId, FramePointers, Immediate, InstId, Opcode, Selected, Terminator, VReg,
 };
 use barb::index::Range;
-use faun_core::ir::{DataId, Offset, Width};
+use faun_core::ir::{DataId, Direction, Offset, Width};
 use faun_core::targets::Favour;
 use faun_regalloc::FunctionId;
 use faun_regalloc::registers::SpillSlot;
@@ -156,7 +156,7 @@ pub(super) fn lower(
     vdso: Option<DataId>,
 ) -> Result<Allocated, String> {
     let mut lowering = Lowering::new(selected, liveness, allocation);
-    lowering.frame_pointers = frame_pointers == FramePointers::Kept;
+    lowering.frame_pointers = frame_pointers;
     lowering.vdso = vdso;
     lowering.run(entry, favour)
 }
@@ -173,7 +173,7 @@ struct Lowering<'a> {
     /// Frame pointers let a profiler walk the stack. The entry pushes none:
     /// Linux starts a program with `rbp` zero, which ends the chain, and the
     /// entry never holds anything else there.
-    frame_pointers: bool,
+    frame_pointers: FramePointers,
     vdso: Option<DataId>,
     /// These bytes lie above the entry's frame and below the argument count.
     start_stack_bytes: u32,
@@ -274,7 +274,7 @@ impl<'a> Lowering<'a> {
             function_labels,
             known: [None; 32],
             argument_count_in_rbx: false,
-            frame_pointers: false,
+            frame_pointers: FramePointers::Omitted,
             vdso: None,
             start_stack_bytes: 0,
             pending_condition: None,
@@ -690,7 +690,7 @@ impl<'a> Lowering<'a> {
         if function == entry && self.argument_count_in_rbx {
             self.asm.load_stack(Reg::Rbx, self.start_stack_bytes);
         }
-        if self.frame_pointers && function != entry {
+        if self.frame_pointers == FramePointers::Kept && function != entry {
             self.asm.push_reg(Reg::Rbp);
             self.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
         }
@@ -699,7 +699,10 @@ impl<'a> Lowering<'a> {
     /// These are the return address, and the caller's `rbp` where frames are
     /// chained.
     const fn words_above_frame(&self) -> u32 {
-        if self.frame_pointers { 2 } else { 1 }
+        match self.frame_pointers {
+            FramePointers::Kept => 2,
+            FramePointers::Omitted => 1,
+        }
     }
 
     fn configure_program(&mut self, entry: FunctionId) {
@@ -799,7 +802,11 @@ impl<'a> Lowering<'a> {
         let definition = self.selected.instructions[definition];
         match definition.immediate {
             Immediate::Rotate { bits, .. } => bits,
-            Immediate::Shift { up: false, by, .. } => {
+            Immediate::Shift {
+                direction: Direction::Down,
+                by,
+                ..
+            } => {
                 let moved = self.selected.operands[definition.operands.range()][0];
                 width.min(self.selected.widths[moved.index()].saturating_sub(u16::from(by)))
             }
@@ -1438,11 +1445,17 @@ impl<'a> Lowering<'a> {
                     self.asm.narrow(result()?, bits);
                 }
             }
-            (Opcode::Shift, Immediate::Shift { up, by, bits }) => self.asm.shift(
-                if up {
-                    ShiftDirection::Left
-                } else {
-                    ShiftDirection::Right
+            (
+                Opcode::Shift,
+                Immediate::Shift {
+                    direction,
+                    by,
+                    bits,
+                },
+            ) => self.asm.shift(
+                match direction {
+                    Direction::Up => ShiftDirection::Left,
+                    Direction::Down => ShiftDirection::Right,
                 },
                 result()?,
                 by,
@@ -1946,7 +1959,7 @@ impl<'a> Lowering<'a> {
                     if self.opened[layout.block.index()] {
                         self.close_frame(owner);
                     }
-                    if self.frame_pointers {
+                    if self.frame_pointers == FramePointers::Kept {
                         self.asm.pop(Reg::Rbp);
                     }
                     match tail {

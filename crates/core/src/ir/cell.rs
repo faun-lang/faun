@@ -151,7 +151,8 @@ impl Claims {
     pub(super) fn each(
         self,
         b: &mut Builder<'_>,
-        (descriptor, at): (ValueId, ValueId),
+        descriptor: ValueId,
+        at: ValueId,
         each: &mut dyn FnMut(&mut Builder<'_>, ValueId, ValueId),
     ) {
         let bytes = u64::from(self.word_bits / 8);
@@ -274,7 +275,7 @@ fn define_release(program: &mut Program, library: Library, block: FunctionId, cl
                 let descriptor = b.convert(A, descriptor);
                 let fields = number(b, bytes * u64::from(FIELDS.unsigned_abs()));
                 let fields = byte_offset(b, object, fields);
-                claims.each(b, (descriptor, fields), &mut |b, kind, value| {
+                claims.each(b, descriptor, fields, &mut |b, kind, value| {
                     claims.release_by_kind(b, kind, value);
                 });
             });

@@ -10,9 +10,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::joins::is_never;
 use super::unify::{Scheme, format_type_pair, free_variables, replaced, show, ty_embeds};
 use super::{
-    Bound, CallMismatch, Checker, Finish, Marks, MethodImpl, NumeralOperation, PendingMethod,
-    PendingNumeral, PendingTag, Places, Reach, Reading, apply_signature, extra_arguments, failure,
-    missing_arguments,
+    Bound, CallMismatch, Checker, Finish, Marks, MethodImpl, MethodSource, NumeralOperation,
+    PendingMethod, PendingNumeral, PendingTag, Places, Reach, Reading, apply_signature,
+    extra_arguments, failure, missing_arguments,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
@@ -27,8 +27,6 @@ use crate::{ModuleId, Symbol};
 /// A record a declared type holds in a constructor's fields.
 struct ConstructorRecord {
     constructor: Symbol,
-    /// Whether it is the record the type wraps.
-    wraps: bool,
     /// Its first field, in the order of their names.
     first: Option<Symbol>,
 }

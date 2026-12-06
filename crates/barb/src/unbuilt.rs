@@ -61,11 +61,23 @@ impl Shape {
 
 type Key = Vec<Option<Shape>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstructionSource {
+    Built,
+    Known,
+}
+
+#[derive(Clone, Copy)]
+enum BodyOrigin {
+    Original,
+    Specialized,
+}
+
 #[derive(Clone)]
 struct Construction {
     ctor: CtorId,
     fields: Vec<Atom>,
-    built: bool,
+    source: ConstructionSource,
 }
 
 struct Site {
@@ -96,8 +108,12 @@ impl Unbuilt<'_> {
         let mut sites = Vec::new();
         let mut known = vec![None; self.program.params(id).len()];
         // A specialized copy may expose the end of a recursive sequence.
-        let copied = self.origins.contains_key(&id);
-        self.sites(body, copied, &mut known, &mut sites);
+        let origin = if self.origins.contains_key(&id) {
+            BodyOrigin::Specialized
+        } else {
+            BodyOrigin::Original
+        };
+        self.sites(body, origin, &mut known, &mut sites);
         for site in sites {
             if site.callee == id && !self.origins.contains_key(&id) {
                 continue;
@@ -129,7 +145,7 @@ impl Unbuilt<'_> {
     fn sites(
         &self,
         body: Body,
-        copied: bool,
+        origin: BodyOrigin,
         known: &mut Vec<Option<Construction>>,
         sites: &mut Vec<Site>,
     ) {
@@ -141,9 +157,9 @@ impl Unbuilt<'_> {
                 Expr::Con(ctor, fields) if reads.get(at) == Some(&1) => Some(Construction {
                     ctor,
                     fields: self.program.atoms(fields).to_vec(),
-                    built: true,
+                    source: ConstructionSource::Built,
                 }),
-                Expr::Static(value) => self.fieldless(value, copied),
+                Expr::Static(value) => self.fieldless(value, origin),
                 Expr::Call(callee, args) => {
                     let args = self.program.atoms(args).to_vec();
                     sites.extend(site(known, expr, callee, args));
@@ -153,7 +169,7 @@ impl Unbuilt<'_> {
                     for arm in self.program.arms(arms) {
                         let fields = self.program.fields(arm.ctor).len();
                         known.extend(std::iter::repeat_n(None, fields));
-                        self.sites(arm.body, copied, known, sites);
+                        self.sites(arm.body, origin, known, sites);
                         known.truncate(known.len() - fields);
                     }
                     None
@@ -166,7 +182,7 @@ impl Unbuilt<'_> {
     }
 
     /// Fieldless known values need no field extraction.
-    fn fieldless(&self, value: super::ConstId, copied: bool) -> Option<Construction> {
+    fn fieldless(&self, value: super::ConstId, origin: BodyOrigin) -> Option<Construction> {
         let ctor = self.program.constant(value).constructor();
         let owner = self.program.ctor(ctor).owner;
         let natural = matches!(
@@ -176,7 +192,10 @@ impl Unbuilt<'_> {
         (self.program.fields(ctor).is_empty() && !natural).then(|| Construction {
             ctor,
             fields: Vec::new(),
-            built: copied,
+            source: match origin {
+                BodyOrigin::Original => ConstructionSource::Known,
+                BodyOrigin::Specialized => ConstructionSource::Built,
+            },
         })
     }
 
@@ -309,7 +328,9 @@ fn site(
         // A known value may appear inside a construction but is not specialized
         // on its own.
         let shape = match &known[atom.0.index()] {
-            Some(construction) if construction.built => taken(known, atom, &mut nodes, &mut fields),
+            Some(construction) if construction.source == ConstructionSource::Built => {
+                taken(known, atom, &mut nodes, &mut fields)
+            }
             _ => {
                 fields.push(atom);
                 None

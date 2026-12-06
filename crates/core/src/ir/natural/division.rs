@@ -4,6 +4,19 @@ use super::{
     mul_wide, number, promotion, read_digit, set_length, small, sub, write_digit,
 };
 
+#[derive(Clone, Copy)]
+struct Scaling {
+    factor: ValueId,
+    carry: ValueId,
+}
+
+struct QuotientPosition {
+    dividend: ValueId,
+    divisor: ValueId,
+    index: ValueId,
+    factor: ValueId,
+}
+
 /// The divisor must be normalized, with its highest bit set.
 fn dividing_word(p: &mut Program, word: usize) -> FunctionId {
     let bits = u16::try_from(word * 4).expect("half a word's bits fit u16");
@@ -15,14 +28,14 @@ fn dividing_word(p: &mut Program, word: usize) -> FunctionId {
         let lower = b.binary(Binary::Mod, divisor, base);
         let first = b.shift(W, Direction::Down, low, bits);
         let second = b.binary(Binary::Mod, low, base);
-        let halves = (upper, lower);
-        let q1 = half_quotient(b, (high, first), halves, bits);
+        let halves = DivisorHalves { upper, lower };
+        let q1 = half_quotient(b, high, first, halves, bits);
         // The remainder is below the divisor and therefore fits a word.
         let lifted = b.shift(W, Direction::Up, high, bits);
         let lifted = add(b, lifted, first);
         let taken = b.binary(Binary::Mul, q1, divisor);
         let rest = sub(b, lifted, taken);
-        let q0 = half_quotient(b, (rest, second), halves, bits);
+        let q0 = half_quotient(b, rest, second, halves, bits);
         let q = b.shift(W, Direction::Up, q1, bits);
         let q = add(b, q, q0);
         b.ret(&[q]);
@@ -30,11 +43,18 @@ fn dividing_word(p: &mut Program, word: usize) -> FunctionId {
     f
 }
 
+#[derive(Clone, Copy)]
+struct DivisorHalves {
+    upper: ValueId,
+    lower: ValueId,
+}
+
 /// Correct the half-digit estimate before multiplying it by the divisor.
 fn half_quotient(
     b: &mut Builder<'_>,
-    (high, next): (ValueId, ValueId),
-    (upper, lower): (ValueId, ValueId),
+    high: ValueId,
+    next: ValueId,
+    DivisorHalves { upper, lower }: DivisorHalves,
     bits: u16,
 ) -> ValueId {
     let base = number(b, 1 << bits);
@@ -96,7 +116,18 @@ fn estimating(p: &mut Program, divide: FunctionId, half: u64, word: usize) -> Fu
     p.define(f, |b, args| {
         let (u, v, j, pow) = (args[0], args[1], args[2], args[3]);
         let worth = worth(b, half, pow);
-        let scaled = |b: &mut Builder<'_>, x, i| scaled_digit(b, (x, i), (pow, worth), word);
+        let scaled = |b: &mut Builder<'_>, x, i| {
+            scaled_digit(
+                b,
+                x,
+                i,
+                Scaling {
+                    factor: pow,
+                    carry: worth,
+                },
+                word,
+            )
+        };
         let n = length(b, v);
         let one = number(b, 1);
         let at = add(b, j, n);
@@ -105,7 +136,7 @@ fn estimating(p: &mut Program, divide: FunctionId, half: u64, word: usize) -> Fu
         let u1 = scaled(b, u, at);
         let top = sub(b, n, one);
         let v1 = scaled(b, v, top);
-        let [q, r, over] = first_estimate(b, divide, (u2, u1, v1), word);
+        let [q, r, over] = first_estimate(b, divide, u2, u1, v1, word);
         let two = number(b, 2);
         let short = lt(b, n, two);
         let settled = add(b, over, short);
@@ -116,7 +147,7 @@ fn estimating(p: &mut Program, divide: FunctionId, half: u64, word: usize) -> Fu
         let v2 = scaled(b, v, next);
         let at = sub(b, at, one);
         let u0 = scaled(b, u, at);
-        let q = corrected(b, [q, r], (v1, v2, u0));
+        let q = corrected(b, [q, r], v1, v2, u0);
         b.ret(&[q]);
     });
     f
@@ -126,7 +157,9 @@ fn estimating(p: &mut Program, divide: FunctionId, half: u64, word: usize) -> Fu
 fn first_estimate(
     b: &mut Builder<'_>,
     divide: FunctionId,
-    (u2, u1, v1): (ValueId, ValueId, ValueId),
+    u2: ValueId,
+    u1: ValueId,
+    v1: ValueId,
     word: usize,
 ) -> [ValueId; 3] {
     let below = lt(b, u2, v1);
@@ -159,11 +192,13 @@ fn first_estimate(
 fn corrected(
     b: &mut Builder<'_>,
     start: [ValueId; 2],
-    (v1, v2, u0): (ValueId, ValueId, ValueId),
+    v1: ValueId,
+    v2: ValueId,
+    u0: ValueId,
 ) -> ValueId {
     b.loop_(&start, &[W], |b, state| {
         let (q, r) = (state[0], state[1]);
-        let (low, high) = mul_wide(b, q, v2);
+        let crate::ir::digits::WideProduct { low, high } = mul_wide(b, q, v2);
         let past = lt(b, r, high);
         let level = eq(b, high, r);
         let low_past = lt(b, u0, low);
@@ -194,7 +229,12 @@ struct Steps {
 fn quotient_digit(
     b: &mut Builder<'_>,
     steps: Steps,
-    (u, v, j, pow): (ValueId, ValueId, ValueId, ValueId),
+    QuotientPosition {
+        dividend: u,
+        divisor: v,
+        index: j,
+        factor: pow,
+    }: QuotientPosition,
     word: usize,
 ) -> ValueId {
     let q = b.call_one(steps.estimate, &[u, v, j, pow]);
@@ -238,7 +278,7 @@ impl Divisions {
         Self {
             two_by_one,
             normal,
-            short: short_division(p, storage, (normal, two_by_one)),
+            short: short_division(p, storage, normal, two_by_one),
         }
     }
 }
@@ -247,7 +287,8 @@ impl Divisions {
 fn short_division(
     p: &mut Program,
     storage: Storage,
-    (normal, divide): (FunctionId, FunctionId),
+    normal: FunctionId,
+    divide: FunctionId,
 ) -> FunctionId {
     let Storage {
         alloc,
@@ -262,7 +303,7 @@ fn short_division(
         let (a, d, remainder) = (args[0], args[1], args[2]);
         zero_if_empty(b, a);
         let pow = b.call_one(normal, &[d]);
-        let q = quotient_room(b, alloc, (a, remainder));
+        let q = quotient_room(b, alloc, a, remainder);
         let short = Shortened {
             a,
             q,
@@ -305,7 +346,8 @@ fn zero_if_empty(b: &mut Builder<'_>, a: ValueId) {
 fn quotient_room(
     b: &mut Builder<'_>,
     alloc: FunctionId,
-    (a, remainder): (ValueId, ValueId),
+    a: ValueId,
+    remainder: ValueId,
 ) -> ValueId {
     b.if_(
         remainder,
@@ -353,7 +395,16 @@ fn short_digits(b: &mut Builder<'_>, short: Shortened, divide: FunctionId, word:
         let done = eq(b, n, zero);
         b.exit_if(done, |b| b.break_(&[r]));
         let i = sub(b, n, one);
-        let digit = scaled_digit(b, (a, i), (pow, worth), word);
+        let digit = scaled_digit(
+            b,
+            a,
+            i,
+            Scaling {
+                factor: pow,
+                carry: worth,
+            },
+            word,
+        );
         let quotient = b.call_one(divide, &[r, digit, divisor]);
         let taken = b.binary(Binary::Mul, quotient, divisor);
         let r = sub(b, digit, taken);
@@ -367,8 +418,12 @@ fn short_digits(b: &mut Builder<'_>, short: Shortened, divide: FunctionId, word:
 /// Scaling reads neighboring digits without materializing a scaled copy.
 fn scaled_digit(
     b: &mut Builder<'_>,
-    (a, i): (ValueId, ValueId),
-    (pow, worth): (ValueId, ValueId),
+    a: ValueId,
+    i: ValueId,
+    Scaling {
+        factor: pow,
+        carry: worth,
+    }: Scaling,
     word: usize,
 ) -> ValueId {
     let x = read_digit(b, a, i, word);
@@ -407,7 +462,8 @@ fn worth(b: &mut Builder<'_>, half: u64, pow: ValueId) -> ValueId {
 pub(super) fn division(
     p: &mut Program,
     storage: Storage,
-    (compare, retain): (FunctionId, FunctionId),
+    compare: FunctionId,
+    retain: FunctionId,
     divisions: Divisions,
 ) -> FunctionId {
     let Storage {
@@ -468,7 +524,7 @@ pub(super) fn division(
         let pow = b.call_one(normal, &[top]);
         let cap = add(b, la, one);
         let u = b.call_one(alloc, &[cap]);
-        copied(b, storage.runs, (u, a), word);
+        copied(b, storage.runs, u, a, word);
         write_digit(b, u, la, nil, word);
         let v = c;
         let count = sub(b, la, lc);
@@ -479,7 +535,17 @@ pub(super) fn division(
             let done = eq(b, n, nil);
             b.exit_if(done, |b| b.break_(&[]));
             let j = sub(b, n, one);
-            let digit = quotient_digit(b, steps, (u, v, j, pow), word);
+            let digit = quotient_digit(
+                b,
+                steps,
+                QuotientPosition {
+                    dividend: u,
+                    divisor: v,
+                    index: j,
+                    factor: pow,
+                },
+                word,
+            );
             write_digit(b, q, j, digit, word);
             b.continue_(&[j]);
         });
@@ -504,7 +570,7 @@ pub(super) fn division(
 }
 
 /// The extra output digit holds carry from scaling the dividend.
-fn copied(b: &mut Builder<'_>, runs: Runs, (out, a): (ValueId, ValueId), word: usize) {
+fn copied(b: &mut Builder<'_>, runs: Runs, out: ValueId, a: ValueId, word: usize) {
     let len = length(b, a);
     let nil = number(b, 0);
     if let Some(mul) = runs.provided(Run::Mul) {

@@ -79,6 +79,12 @@ struct Elaborator<'a> {
     sites: &'a mut h::Sites,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemberAccess {
+    Call,
+    Bare,
+}
+
 impl Elaborator<'_> {
     fn clause(&mut self, clause: h::Clause) -> t::Clause {
         let super::ClauseSignature { signature, bounds } = self.facts.clauses[&clause.site].clone();
@@ -170,12 +176,12 @@ impl Elaborator<'_> {
 
     /// Distinguish bare member access from a call so specialization can choose
     /// a field.
-    fn target(&self, site: h::SiteId, bare: bool) -> t::Target {
+    fn target(&self, site: h::SiteId, access: MemberAccess) -> t::Target {
         if let Some(super::BoundMember { owner, member }) = self.facts.bound_sites.get(&site) {
             t::Target::Bound {
                 owner: *owner,
                 member: *member,
-                bare,
+                bare: access == MemberAccess::Bare,
             }
         } else {
             t::Target::Direct(self.facts.methods[&site])
@@ -232,7 +238,7 @@ impl Elaborator<'_> {
                     t::ExprKind::Constructor(name)
                 }
                 h::ExprKind::Associated(..) => {
-                    t::ExprKind::Method(self.target(site, false), Vec::new())
+                    t::ExprKind::Method(self.target(site, MemberAccess::Call), Vec::new())
                 }
                 h::ExprKind::Number(_) | h::ExprKind::Character(_) | h::ExprKind::Decimal(..) => {
                     unreachable!("every numeral was elaborated or deferred")
@@ -310,7 +316,7 @@ impl Elaborator<'_> {
                     let arguments = arguments.into_iter().map(|e| self.expr(e)).collect();
                     match &head.kind {
                         h::ExprKind::Associated(..) => {
-                            t::ExprKind::Method(self.target(site, false), arguments)
+                            t::ExprKind::Method(self.target(site, MemberAccess::Call), arguments)
                         }
                         h::ExprKind::Constructor(name) | h::ExprKind::Tag(name) => {
                             t::ExprKind::Construct(*name, arguments)
@@ -327,7 +333,10 @@ impl Elaborator<'_> {
                     let receiver = self.expr(*receiver);
                     match self.facts.projections.get(&site) {
                         Some(field) => t::ExprKind::Project(Box::new(receiver), *field),
-                        None => t::ExprKind::Method(self.target(site, true), vec![receiver]),
+                        None => t::ExprKind::Method(
+                            self.target(site, MemberAccess::Bare),
+                            vec![receiver],
+                        ),
                     }
                 }
                 h::ExprKind::Method(receiver, _, _, arguments) if self.sites.is_spliced(site) => {
@@ -335,11 +344,11 @@ impl Elaborator<'_> {
                         arguments.is_empty(),
                         "a splice's `to_str` takes no arguments"
                     );
-                    let target = self.target(site, false);
+                    let target = self.target(site, MemberAccess::Call);
                     t::ExprKind::Spliced(target, Box::new(self.expr(*receiver)))
                 }
                 h::ExprKind::Method(receiver, _, _, arguments) => {
-                    let target = self.target(site, false);
+                    let target = self.target(site, MemberAccess::Call);
                     let arguments = std::iter::once(*receiver)
                         .chain(arguments)
                         .map(|e| self.expr(e))
@@ -366,17 +375,18 @@ impl Elaborator<'_> {
                     Box::new(self.expr(*yes)),
                     Box::new(self.expr(*no)),
                 ),
-                h::ExprKind::Unary(_, value) => {
-                    t::ExprKind::Method(self.target(site, false), vec![self.expr(*value)])
-                }
+                h::ExprKind::Unary(_, value) => t::ExprKind::Method(
+                    self.target(site, MemberAccess::Call),
+                    vec![self.expr(*value)],
+                ),
                 h::ExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
-                    let target = self.target(site, false);
+                    let target = self.target(site, MemberAccess::Call);
                     let left = Box::new(self.expr(*left));
                     let right = Box::new(self.expr(*right));
                     t::ExprKind::Connective(target, left, right)
                 }
                 h::ExprKind::Binary(operator, left, right) => {
-                    let target = self.target(site, false);
+                    let target = self.target(site, MemberAccess::Call);
                     let arguments = vec![self.expr(*left), self.expr(*right)];
                     let call = t::ExprKind::Method(target, arguments);
                     let view = match operator {

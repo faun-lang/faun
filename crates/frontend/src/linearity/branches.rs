@@ -1,7 +1,7 @@
 use super::{
-    Apart, BranchFlow, BranchState, Connective, ExprKind, Leaving, Origin, Outcome, PathEnd,
-    Pattern, Place, ResourceError, SiteLabel, State, Type, TypeKind, Walk, d, is_local, place,
-    result_expr,
+    Apart, BranchFlow, BranchState, Connective, ExprKind, Leaving, Origin, Outcome, PartBinding,
+    PathEnd, Pattern, Place, ResourceError, ScrutineeState, SiteLabel, State, Type, TypeKind, Walk,
+    d, is_local, place, result_expr,
 };
 
 impl Walk<'_, '_> {
@@ -53,11 +53,15 @@ impl Walk<'_, '_> {
         let mut on_true = self.met(condition, self.extended(left.on_true), &right.on_true);
         // A name both sides bind is one name past them, holding what
         // either side's test bound to it.
-        for (local, from_left) in &left.apart.bound {
-            if let Some((_, from_right)) = right.apart.bound.iter().find(|(each, _)| each == local)
+        for left in &left.apart.bound {
+            if let Some(right) = right
+                .apart
+                .bound
+                .iter()
+                .find(|right| right.local == left.local)
             {
-                let lefts = self.leaves(*from_left);
-                let rights = self.leaves(*from_right);
+                let lefts = self.leaves(left.slot);
+                let rights = self.leaves(right.slot);
                 for (from_left, from_right) in lefts.into_iter().zip(rights) {
                     let origins = self.slots[from_left].origins.clone();
                     self.slots[from_right].origins.extend(origins);
@@ -140,7 +144,10 @@ impl Walk<'_, '_> {
         {
             if let Some(pattern) = patterns.iter().find(|p| self.names_resource(p, *ty)) {
                 for leaf in leaves {
-                    took.push((leaf, State::Available));
+                    took.push(ScrutineeState {
+                        slot: leaf,
+                        state: State::Available,
+                    });
                     self.slots[leaf].state = State::Gone(place(value));
                 }
                 self.destructured.insert(place(value));
@@ -156,7 +163,7 @@ impl Walk<'_, '_> {
             .locals
             .iter()
             .filter(|(_, slot)| **slot >= start)
-            .map(|(local, slot)| (*local, *slot))
+            .map(|(&local, &slot)| PartBinding { local, slot })
             .collect();
         Apart {
             took,
@@ -187,7 +194,7 @@ impl Walk<'_, '_> {
                 .facts
                 .parts(pattern, ty)
                 .iter()
-                .any(|(pattern, part)| self.names_resource(pattern, *part)),
+                .any(|part| self.names_resource(part.pattern, part.ty)),
         }
     }
 

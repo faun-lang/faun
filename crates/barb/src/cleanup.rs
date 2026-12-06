@@ -248,6 +248,25 @@ fn plan_expr(
     PlannedExpr { id, arms: children }
 }
 
+#[derive(Clone, Copy)]
+struct UpdatedBinding {
+    index: usize,
+    updated_local: usize,
+}
+
+#[derive(Clone, Copy)]
+struct ReplacementSite {
+    order: usize,
+    binding: usize,
+    expr: ExprId,
+    arm: Option<Arm>,
+}
+
+struct ViewReads {
+    last: usize,
+    locals: Vec<usize>,
+}
+
 struct Order {
     bindings: Vec<ExprId>,
     tail: ExprId,
@@ -301,7 +320,15 @@ impl Order {
                 if self.tail_reads.contains(&written) {
                     continue;
                 }
-                if let Some(moved) = self.moved(program, inert, &order, (write, written)) {
+                if let Some(moved) = self.moved(
+                    program,
+                    inert,
+                    &order,
+                    UpdatedBinding {
+                        index: write,
+                        updated_local: written,
+                    },
+                ) {
                     let at = order
                         .iter()
                         .position(|&index| index == write)
@@ -322,10 +349,10 @@ impl Order {
         program: &Program,
         inert: &mut Inert,
         order: &[usize],
-        (write, written): (usize, usize),
+        update: UpdatedBinding,
     ) -> Option<Vec<usize>> {
-        let at = order.iter().position(|&index| index == write)?;
-        let mut dependent_locals = vec![written];
+        let at = order.iter().position(|&index| index == update.index)?;
+        let mut dependent_locals = vec![update.updated_local];
         let mut moved: Vec<usize> = vec![];
         let mut next = 0;
         loop {
@@ -358,7 +385,7 @@ impl Order {
                     return None;
                 }
             }
-            self.needed(order, (at, index), &mut moved)?;
+            self.needed(order, at, index, &mut moved)?;
         }
         (!moved.is_empty()).then_some(moved)
     }
@@ -374,13 +401,32 @@ impl Order {
                     let body = arm.body;
                     let ids = program.bindings(body.bindings).iter().chain([&body.tail]);
                     for &id in ids {
-                        let empty =
-                            self.emptied(program, inert, &order, ((at, write), (id, Some(arm))));
+                        let empty = self.emptied(
+                            program,
+                            inert,
+                            &order,
+                            ReplacementSite {
+                                order: at,
+                                binding: write,
+                                expr: id,
+                                arm: Some(arm),
+                            },
+                        );
                         emptied.extend(empty.map(|empty| (Some((write, index)), empty)));
                     }
                 }
             }
-            let empty = self.emptied(program, inert, &order, ((at, write), (id, None)));
+            let empty = self.emptied(
+                program,
+                inert,
+                &order,
+                ReplacementSite {
+                    order: at,
+                    binding: write,
+                    expr: id,
+                    arm: None,
+                },
+            );
             emptied.extend(empty.map(|empty| (None, empty)));
         }
         (order, emptied)
@@ -393,7 +439,7 @@ impl Order {
         program: &Program,
         inert: &Inert,
         order: &[usize],
-        ((at, write), (id, arm)): ((usize, usize), (ExprId, Option<Arm>)),
+        site: ReplacementSite,
     ) -> Option<Emptied> {
         let call = |id: ExprId, operation| match program.expr(id) {
             Expr::Call(called, args) if inert.sequences[called.index()] == Some(operation) => {
@@ -401,35 +447,29 @@ impl Order {
             }
             _ => None,
         };
-        let (replace, &[sequence, place, Atom(value)]) = call(id, SequenceOperation::Replace)?
+        let (replace, &[sequence, place, Atom(value)]) =
+            call(site.expr, SequenceOperation::Replace)?
         else {
             return None;
         };
-        if !self.written(program, inert, (write, arm), value.index()) {
+        if !self.written(program, inert, &site, value.index()) {
             return None;
         }
         let empty = empty_element(program, program.params(replace)[0])?;
-        let read = order[..at].iter().rposition(|&index| {
+        let read = order[..site.order].iter().rposition(|&index| {
             call(self.bindings[index], SequenceOperation::Drop)
                 .is_some_and(|(_, args)| args == [sequence, place])
         })?;
-        let (after, dependent_locals) = self.run_read(program, inert, order, (read, at));
+        let view = self.run_read(program, inert, order, read..site.order);
         let local = sequence.0.index();
         let tail = self.bindings.len();
-        let mut later = order[after + 1..].iter().copied().chain([tail]);
-        let mut others = later.any(|index| index != write && self.reads(index).contains(&local));
-        let reads = self.reads(write);
-        others |= reads.iter().any(|r| dependent_locals.contains(r));
-        let mut other_arm_reads = vec![];
-        if let Some(Arm { body, .. }) = arm {
-            for &other in program.bindings(body.bindings).iter().chain([&body.tail]) {
-                if other != id {
-                    free_reads(program, other, local + 1, &mut other_arm_reads);
-                }
-            }
-        }
-        (!others && !other_arm_reads.contains(&local)).then_some(Emptied {
-            after: arm.is_none().then(|| order[after]),
+        let mut later = order[view.last + 1..].iter().copied().chain([tail]);
+        let mut others =
+            later.any(|index| index != site.binding && self.reads(index).contains(&local));
+        let reads = self.reads(site.binding);
+        others |= reads.iter().any(|r| view.locals.contains(r));
+        (!others && !arm_reads(program, &site, local)).then_some(Emptied {
+            after: site.arm.is_none().then(|| order[view.last]),
             sequence,
             place,
             replace,
@@ -441,13 +481,13 @@ impl Order {
         &self,
         program: &Program,
         inert: &Inert,
-        (write, arm): (usize, Option<Arm>),
+        site: &ReplacementSite,
         value: usize,
     ) -> bool {
-        let (start, bound) = arm.map_or((self.base, &self.bindings[..]), |arm| {
+        let (start, bound) = site.arm.map_or((self.base, &self.bindings[..]), |arm| {
             let fields = program.fields(arm.ctor).len();
             (
-                self.base + write + fields,
+                self.base + site.binding + fields,
                 program.bindings(arm.body.bindings),
             )
         });
@@ -462,11 +502,12 @@ impl Order {
         program: &Program,
         inert: &Inert,
         order: &[usize],
-        (read, at): (usize, usize),
-    ) -> (usize, Vec<usize>) {
+        range: std::ops::Range<usize>,
+    ) -> ViewReads {
+        let read = range.start;
         let mut dependent_locals = vec![self.base + order[read]];
         let mut after = read;
-        for (between, &index) in order.iter().enumerate().take(at).skip(read + 1) {
+        for (between, &index) in order.iter().enumerate().take(range.end).skip(read + 1) {
             if self
                 .reads(index)
                 .iter()
@@ -480,7 +521,10 @@ impl Order {
                 }
             }
         }
-        (after, dependent_locals)
+        ViewReads {
+            last: after,
+            locals: dependent_locals,
+        }
     }
 
     fn reads(&self, index: usize) -> &[usize] {
@@ -490,7 +534,8 @@ impl Order {
     fn needed(
         &self,
         order: &[usize],
-        (at, index): (usize, usize),
+        at: usize,
+        index: usize,
         moved: &mut Vec<usize>,
     ) -> Option<()> {
         for &read in &self.reads[index] {
@@ -510,6 +555,18 @@ impl Order {
         }
         Some(())
     }
+}
+
+fn arm_reads(program: &Program, site: &ReplacementSite, local: usize) -> bool {
+    let mut other_arm_reads = vec![];
+    if let Some(Arm { body, .. }) = site.arm {
+        for &other in program.bindings(body.bindings).iter().chain([&body.tail]) {
+            if other != site.expr {
+                free_reads(program, other, local + 1, &mut other_arm_reads);
+            }
+        }
+    }
+    other_arm_reads.contains(&local)
 }
 
 fn empty_element(program: &Program, list: TypeId) -> Option<Vec<CtorId>> {
@@ -594,34 +651,25 @@ impl Rewrite<'_> {
         let mut bindings = vec![];
         // Preserve the relative order of bindings sunk from the enclosing body.
         for (local, sunk) in plan.sunk.into_iter().rev() {
-            let value = if let Expr::Atom(a) = self.source.expr(sunk.id) {
-                self::local(&locals, a)
-            } else {
-                let expr = self.expr(sunk, &locals[..local], level);
-                bindings.push(self.terms.push(expr));
-                level += 1;
-                Atom(Local::at(level - 1))
-            };
+            let value = self.binding(sunk, &locals, local, &mut bindings, &mut level);
             locals[local] = Some(value);
         }
-        level = self.empty(&plan.emptied, None, &mut locals, (&mut bindings, level));
+        level = self.empty(&plan.emptied, None, &mut locals, &mut bindings, level);
         let start = locals.len();
         locals.resize(start + plan.bindings.len(), None);
         for index in plan.order {
             let binding = plan.bindings[index]
                 .take()
                 .expect("an ordered binding is kept");
-            let value = if let Expr::Atom(a) = self.source.expr(binding.id) {
-                local(&locals, a)
-            } else {
-                let expr = self.expr(binding, &locals[..start + index], level);
-                bindings.push(self.terms.push(expr));
-                level += 1;
-                Atom(Local::at(level - 1))
-            };
+            let value = self.binding(binding, &locals, start + index, &mut bindings, &mut level);
             locals[start + index] = Some(value);
-            let after = Some(index);
-            level = self.empty(&plan.emptied, after, &mut locals, (&mut bindings, level));
+            level = self.empty(
+                &plan.emptied,
+                Some(index),
+                &mut locals,
+                &mut bindings,
+                level,
+            );
         }
         let expr = self.expr(plan.tail, &locals, level);
         let tail = match expr {
@@ -633,12 +681,31 @@ impl Rewrite<'_> {
         self.terms.store_body(&bindings, tail)
     }
 
+    fn binding(
+        &mut self,
+        plan: PlannedExpr,
+        locals: &[Option<Atom>],
+        visible: usize,
+        bindings: &mut Vec<ExprId>,
+        level: &mut usize,
+    ) -> Atom {
+        if let Expr::Atom(atom) = self.source.expr(plan.id) {
+            return local(locals, atom);
+        }
+        let expr = self.expr(plan, &locals[..visible], *level);
+        bindings.push(self.terms.push(expr));
+        let atom = Atom(Local::at(*level));
+        *level += 1;
+        atom
+    }
+
     fn empty(
         &mut self,
         emptied: &[Emptied],
         after: Option<usize>,
         locals: &mut [Option<Atom>],
-        (bindings, mut level): (&mut Vec<ExprId>, usize),
+        bindings: &mut Vec<ExprId>,
+        mut level: usize,
     ) -> usize {
         for empty in emptied.iter().filter(|empty| empty.after == after) {
             let mut element = None;

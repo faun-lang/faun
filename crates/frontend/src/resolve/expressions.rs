@@ -3,6 +3,11 @@ use super::{
     capitalised, error, h, literal, repeated, s, standing_sum,
 };
 
+struct PathUpdate<'a> {
+    path: &'a [s::Name],
+    value: s::ExprId,
+}
+
 impl ClauseResolver<'_> {
     pub(super) fn expr(&mut self, expression: s::ExprId) -> Result<h::Expr, PassError> {
         let tree = self.tree;
@@ -138,7 +143,10 @@ impl ClauseResolver<'_> {
                     let read = self.sites.expr(base.span, h::ExprKind::Local(local));
                     let paths: Vec<_> = tree[fields]
                         .iter()
-                        .map(|field| (&tree[field.path], field.value))
+                        .map(|field| PathUpdate {
+                            path: &tree[field.path],
+                            value: field.value,
+                        })
                         .collect();
                     let result = self.path_update(read, &paths, expression.span)?;
                     h::ExprKind::Block(Box::new(h::Body {
@@ -462,10 +470,10 @@ impl ClauseResolver<'_> {
 
     /// Coalesce updates that share a path prefix. A whole-field replacement
     /// cannot also update one of its nested fields.
-    pub(super) fn path_update(
+    fn path_update(
         &mut self,
         base: h::Expr,
-        paths: &[(&[s::Name], s::ExprId)],
+        paths: &[PathUpdate<'_>],
         span: s::Span,
     ) -> Result<h::ExprKind, PassError> {
         let spelled = |path: &[s::Name]| {
@@ -474,10 +482,10 @@ impl ClauseResolver<'_> {
                 .collect::<Vec<_>>()
                 .join(".")
         };
-        for (at, (path, _)) in paths.iter().enumerate() {
+        for (at, &PathUpdate { path, .. }) in paths.iter().enumerate() {
             if paths[..at]
                 .iter()
-                .any(|(earlier, _)| spelled(earlier) == spelled(path))
+                .any(|earlier| spelled(earlier.path) == spelled(path))
                 && let (Some(first), Some(last)) = (path.first(), path.last())
             {
                 return Err(repeated(
@@ -488,20 +496,23 @@ impl ClauseResolver<'_> {
             }
         }
         let mut heads: Vec<Symbol> = Vec::new();
-        let mut groups: HashMap<Symbol, Vec<(&[s::Name], s::ExprId)>> = HashMap::default();
-        for &(path, value) in paths {
+        let mut groups: HashMap<Symbol, Vec<PathUpdate<'_>>> = HashMap::default();
+        for &PathUpdate { path, value } in paths {
             let head = self.symbols.intern(path[0].text(self.source));
             if !groups.contains_key(&head) {
                 heads.push(head);
             }
-            groups.entry(head).or_default().push((&path[1..], value));
+            groups.entry(head).or_default().push(PathUpdate {
+                path: &path[1..],
+                value,
+            });
         }
         let mut fields = Vec::with_capacity(heads.len());
         for head in heads {
             let group = &groups[&head];
             let value = match group.as_slice() {
-                [([], value)] => self.expr(*value)?,
-                _ if group.iter().any(|(rest, _)| rest.is_empty()) => {
+                [PathUpdate { path: [], value }] => self.expr(*value)?,
+                _ if group.iter().any(|update| update.path.is_empty()) => {
                     return Err(error(
                         self.module,
                         span,

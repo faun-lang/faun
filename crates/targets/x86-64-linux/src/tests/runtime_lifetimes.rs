@@ -11,8 +11,8 @@ const C: Class = Class::Cell;
 
 #[test]
 fn nested_loops_reuse_tiny_heap() {
-    for early_return in [false, true] {
-        fixture::check(&crate::X86_64Linux, None, early_return);
+    for exit in [fixture::NestedExit::Break, fixture::NestedExit::EarlyReturn] {
+        fixture::check(&crate::X86_64Linux, None, exit);
     }
 }
 

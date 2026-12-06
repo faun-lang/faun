@@ -60,7 +60,12 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
             }
         };
         // `flags & 4 == 0`, read `flags & (4 == 0)`.
-        if let Some((compared, (low, high))) = comparison(right, text) {
+        if let Some(Comparison {
+            operator: compared,
+            left: low,
+            right: high,
+        }) = comparison(right, text)
+        {
             let fix = format!(
                 "({} {bitwise} {}) {compared} {}",
                 written(left.span),
@@ -70,7 +75,12 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
             return Some(format_precedence_hint(bitwise, compared, &fix));
         }
         // `0 == flags & 4`, read `(0 == flags) & 4`.
-        if let Some((compared, (low, high))) = comparison(left, text) {
+        if let Some(Comparison {
+            operator: compared,
+            left: low,
+            right: high,
+        }) = comparison(left, text)
+        {
             let fix = format!(
                 "{} {compared} ({} {bitwise} {})",
                 written(low.span),
@@ -110,12 +120,15 @@ fn shifts(expression: &h::Expr, text: &str) -> bool {
     ) && !parenthesized(expression.span.text(text))
 }
 
+struct Comparison<'a> {
+    operator: &'static str,
+    left: &'a h::Expr,
+    right: &'a h::Expr,
+}
+
 /// The operator of a comparison written without parentheses, and its two
 /// sides.
-fn comparison<'a>(
-    expression: &'a h::Expr,
-    text: &str,
-) -> Option<(&'static str, (&'a h::Expr, &'a h::Expr))> {
+fn comparison<'a>(expression: &'a h::Expr, text: &str) -> Option<Comparison<'a>> {
     let h::ExprKind::Binary(operator, left, right) = &expression.kind else {
         return None;
     };
@@ -131,7 +144,11 @@ fn comparison<'a>(
     if parenthesized(expression.span.text(text)) {
         return None;
     }
-    Some((compared, (&**left, &**right)))
+    Some(Comparison {
+        operator: compared,
+        left,
+        right,
+    })
 }
 
 /// Whether `written` is one parenthesized expression: its first `(`

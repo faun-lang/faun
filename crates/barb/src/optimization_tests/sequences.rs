@@ -190,16 +190,26 @@ fn fuses_single_use_list_producer() {
     assert_eq!(p.name(p.function(chained).name), "bump+running+index_over");
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Accumulation {
+    Push,
+    Append,
+}
+
 /// `below`, named `small`: the elements below the bound, pushed in front and answered
 /// reversed, a filter built back to front, whose step that keeps nothing
 /// comes second; or, `appended`, the same appending and still answered
 /// reversed, which reverses what it keeps.
-fn below(p: &mut Program, w: &Walks, appended: bool) -> FnId {
+fn below(p: &mut Program, w: &Walks, accumulation: Accumulation) -> FnId {
     let (less_than, bool_, true_) = (w.less_than, w.bool_, w.true_);
     let (list, nil, cons, reverse) = (w.list, w.nil, w.cons, w.reverse);
     let prepend = crate::sequence::write_prepend(p, list, reverse);
     let append = crate::sequence::write_append(p, list, w.nat, prepend);
-    let name = if appended { "appended" } else { "small" };
+    let name = if accumulation == Accumulation::Append {
+        "appended"
+    } else {
+        "small"
+    };
     let walk = p.declare(name, &[list, w.nat, list], list);
     p.define(walk, |b, args| {
         b.match_(args[0], list, |b, ctor, fields| {
@@ -210,7 +220,7 @@ fn below(p: &mut Program, w: &Walks, appended: bool) -> FnId {
                 let below = b.call(less_than, &[fields[0], args[1]]);
                 b.match_(below, bool_, |b, ctor, _| {
                     if ctor == true_ {
-                        let more = if appended {
+                        let more = if accumulation == Accumulation::Append {
                             b.call(append, &[args[2], fields[0]])
                         } else {
                             b.con(cons, &[fields[0], args[2]])
@@ -239,8 +249,8 @@ fn below(p: &mut Program, w: &Walks, appended: bool) -> FnId {
 fn fuses_single_use_filter() {
     let (mut p, w) = walks();
     let filtered = filter_at_least(&mut p, &w);
-    let small = below(&mut p, &w, false);
-    let appended = below(&mut p, &w, true);
+    let small = below(&mut p, &w, Accumulation::Push);
+    let appended = below(&mut p, &w, Accumulation::Append);
     let three = p.intern_number(w.nat, 3).unwrap();
     let five = p.intern_number(w.nat, 5).unwrap();
     let chain = |p: &mut Program, name: &str, filter: FnId, search: bool| {

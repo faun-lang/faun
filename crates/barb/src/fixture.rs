@@ -102,9 +102,9 @@ impl Library {
         });
 
         let equals = p.declare("equals", &two, bool_);
-        compare(&mut p, equals, (nat, zero), [true_, false_, false_]);
+        compare(&mut p, equals, nat, zero, [true_, false_, false_]);
         let less_than = p.declare("less_than", &two, bool_);
-        compare(&mut p, less_than, (nat, zero), [false_, true_, false_]);
+        compare(&mut p, less_than, nat, zero, [false_, true_, false_]);
 
         // mod(a, Zero) -> a
         // mod(Zero Succ(b)) -> Zero
@@ -208,7 +208,7 @@ impl Library {
 /// A comparison written as its four clauses: both zero, zero against
 /// more, more against zero, and a step down on both sides. `constructors` are
 /// the tags for the first three.
-fn compare(p: &mut Program, id: FnId, (nat, zero): (TypeId, CtorId), constructors: [CtorId; 3]) {
+fn compare(p: &mut Program, id: FnId, nat: TypeId, zero: CtorId, constructors: [CtorId; 3]) {
     let [both, below, above] = constructors;
     p.define(id, |b, args| {
         b.match_(args[0], nat, |b, ctor, left| {

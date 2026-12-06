@@ -363,7 +363,7 @@ impl Writer<'_> {
         match tail {
             Tail::Branch => {
                 let level = base + bindings.len();
-                self.branch(rewriting, body.tail, (locals, level), scope)
+                self.branch(rewriting, body.tail, &locals, level, scope)
             }
             // `walk(..)` is `walk'(.., built)`.
             Tail::Pass => self.again(rewriting, body.tail, &locals, rewriting.built, scope),
@@ -388,7 +388,8 @@ impl Writer<'_> {
         &mut self,
         rewriting: &Rewriting<'_>,
         expr: super::ExprId,
-        (locals, level): (Vec<Atom>, usize),
+        locals: &[Atom],
+        level: usize,
         scope: &mut Scope,
     ) -> Atom {
         let Expr::Match(on, arms) = self.program.expr(expr) else {
@@ -397,7 +398,7 @@ impl Writer<'_> {
         let mut rebuilt = Vec::new();
         for arm in self.program.arms(arms).to_vec() {
             let fields = self.program.fields(arm.ctor).len();
-            let mut inner = locals.clone();
+            let mut inner = locals.to_vec();
             inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
             let mut arm_scope = Scope::at(scope.level + fields);
             let result = self.write(rewriting, arm.body, inner, &mut arm_scope, level + fields);

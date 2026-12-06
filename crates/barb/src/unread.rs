@@ -146,7 +146,7 @@ fn read(program: &mut Program) -> Vec<Vec<bool>> {
                 continue;
             };
             let mut locals = vec![false; reader.read[at].len()];
-            reader.body(body, true, &mut locals);
+            reader.body(body, ResultUse::Required, &mut locals);
             for (read, found) in reader.read[at].iter_mut().zip(locals) {
                 if found && !*read {
                     *read = true;
@@ -170,38 +170,48 @@ struct Reader<'a> {
     inert: HashMap<ExprId, bool>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResultUse {
+    Required,
+    Discarded,
+}
+
 impl Reader<'_> {
     /// Mark the locals in scope, `locals`, that `body` reads, where its
-    /// answer is `needed`.
-    fn body(&mut self, body: Body, needed: bool, locals: &mut Vec<bool>) {
+    /// result use is known.
+    fn body(&mut self, body: Body, use_result: ResultUse, locals: &mut Vec<bool>) {
         let base = locals.len();
         let bindings = self.program.bindings(body.bindings);
         locals.resize(base + bindings.len(), false);
-        self.expr(body.tail, needed, locals);
+        self.expr(body.tail, use_result, locals);
         for &id in bindings.iter().rev() {
-            let needed = locals.pop().expect("one local per binding");
-            self.expr(id, needed, locals);
+            let use_result = if locals.pop().expect("one local per binding") {
+                ResultUse::Required
+            } else {
+                ResultUse::Discarded
+            };
+            self.expr(id, use_result, locals);
         }
     }
 
-    fn expr(&mut self, id: ExprId, needed: bool, locals: &mut Vec<bool>) {
+    fn expr(&mut self, id: ExprId, use_result: ResultUse, locals: &mut Vec<bool>) {
         let program = self.program;
         match program.expr(id) {
             Expr::Atom(atom) => {
-                if needed {
+                if use_result == ResultUse::Required {
                     locals[atom.0.index()] = true;
                 }
             }
             Expr::Static(_) => {}
             Expr::Con(_, fields) => {
-                if needed {
+                if use_result == ResultUse::Required {
                     for atom in program.atoms(fields) {
                         locals[atom.0.index()] = true;
                     }
                 }
             }
             Expr::Call(callee, args) => {
-                if needed || !self.pure[callee.index()] {
+                if use_result == ResultUse::Required || !self.pure[callee.index()] {
                     for (atom, &read) in program.atoms(args).iter().zip(&self.read[callee.index()])
                     {
                         if read {
@@ -211,13 +221,13 @@ impl Reader<'_> {
                 }
             }
             Expr::Match(on, arms) => {
-                if needed || !self.inert(id) {
+                if use_result == ResultUse::Required || !self.inert(id) {
                     locals[on.0.index()] = true;
                     for arm in program.arms(arms) {
                         let fields = program.fields(arm.ctor).len();
                         let scope = locals.len();
                         locals.resize(scope + fields, false);
-                        self.body(arm.body, needed, locals);
+                        self.body(arm.body, use_result, locals);
                         locals.truncate(scope);
                     }
                 }

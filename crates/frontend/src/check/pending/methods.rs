@@ -1,8 +1,9 @@
 use super::{
     Advised, BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashMap,
-    HashSet, MethodImpl, ModuleSite, NumeralOperation, Pass, PassError, PendingMethod, Reach,
-    Requirement, Scheme, SuppliedArguments, Symbol, Ty, View, apply_signature, argument_at,
-    counted, extra_arguments, failure, free_variables, given, missing_arguments, n, replaced, show,
+    HashSet, MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError,
+    PendingMethod, Reach, Requirement, Scheme, SuppliedArguments, Symbol, Ty, View,
+    apply_signature, argument_at, counted, extra_arguments, failure, free_variables, given,
+    missing_arguments, n, replaced, show,
 };
 use crate::check::miscounted_callback;
 
@@ -293,7 +294,7 @@ impl Checker<'_> {
         let is = |derived: Option<Symbol>| derived == Some(member);
         // Records lack an intrinsic order, so a declared type supplies its own
         // `cmp`.
-        if is(self.prelude.cmp) && self.find_constructor_record(data).is_some() {
+        if is(self.prelude.cmp) && self.wrapped_record(data).is_some() {
             return Some(format!(
                 "`{name}` contains a record, which has no ordering: {}",
                 self.write_cmp(data)
@@ -393,43 +394,29 @@ impl Checker<'_> {
         }
     }
 
-    fn find_constructor_record(&self, data: &n::Data) -> Option<ConstructorRecord> {
-        let wrapper = data
-            .wrapper
-            .iter()
-            .map(|wrapper| (wrapper.constructor, true));
-        let constructors = data
-            .constructors
-            .iter()
-            .map(|constructor| (constructor.name, false));
-        wrapper
-            .chain(constructors)
-            .find_map(|(constructor, wraps)| {
-                let scheme = self.constructors.get(&constructor)?;
-                let View::Function(fields, _) = scheme.ty.view() else {
-                    return None;
-                };
-                fields.iter().find_map(|field| match field.view() {
-                    View::Record(fields, None) => Some(ConstructorRecord {
-                        constructor,
-                        wraps,
-                        first: self.named(fields).first().copied(),
-                    }),
-                    _ => None,
-                })
-            })
+    fn wrapped_record(&self, data: &n::Data) -> Option<ConstructorRecord> {
+        let constructor = data.wrapper.as_ref()?.constructor;
+        let scheme = self.constructors.get(&constructor)?;
+        let View::Function(fields, _) = scheme.ty.view() else {
+            return None;
+        };
+        fields.iter().find_map(|field| match field.view() {
+            View::Record(fields, None) => Some(ConstructorRecord {
+                constructor,
+                first: self.named(fields).first().copied(),
+            }),
+            _ => None,
+        })
     }
 
     pub(in crate::check) fn write_cmp(&self, data: &n::Data) -> String {
         let name = self.symbols.spelling(data.name);
-        let example = self.find_constructor_record(data).and_then(|record| {
+        let example = self.wrapped_record(data).and_then(|record| {
             let field = self.symbols.spelling(record.first?);
             let constructor = self.symbols.spelling(record.constructor);
-            record.wraps.then(|| {
-                format!(
-                    ", as `cmp({constructor}(a), {constructor}(b)) -> a.{field}.cmp(b.{field})`"
-                )
-            })
+            Some(format!(
+                ", as `cmp({constructor}(a), {constructor}(b)) -> a.{field}.cmp(b.{field})`"
+            ))
         });
         format!(
             "write `cmp`'s clauses in `{name}`'s block{}",
@@ -799,7 +786,7 @@ impl Checker<'_> {
                     variables: Vec::new(),
                     ty: bound.ty,
                 },
-                bound: true,
+                source: MethodSource::Bound,
             });
         if let View::Rigid(_) = receiver.view() {
             return bounded.collect();
@@ -976,7 +963,7 @@ impl Checker<'_> {
         .map_err(|misfit| self.misfit(pending, misfit, Some(implementation.target)))?;
         // Calls through bounds choose their implementation only during
         // specialization.
-        if implementation.bound {
+        if implementation.source == MethodSource::Bound {
             if let Some(site) = pending.site {
                 self.bound_sites.push(BoundSite {
                     site,

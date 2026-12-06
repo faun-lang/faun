@@ -9,12 +9,15 @@
 
 use super::{Allocation, BlockPoints, InstPoints, Liveness, Location, Point, Transition, place};
 use crate::machine::{
-    ADDRESS_SCRATCH, AddImmediate, Address, Alu, Builder, COPY, Cond, FloatOp, Inst, Label,
-    MemWidth, Reg, RegisterWidth, ShiftKind, add_immediate, logical_immediate,
+    ADDRESS_SCRATCH, AddImmediate, AddOp, Address, Alu, BitfieldKind, Builder, COPY, Cond, FloatOp,
+    Inst, Label, MemWidth, ProductOp, Reg, RegisterWidth, ShiftKind, add_immediate,
+    logical_immediate,
 };
+use crate::machine::{IndexScale, SelectOp, ZeroTest};
 use crate::select::{BlockId, Immediate, InstId, Opcode, Selected, Terminator, VReg};
+use barb::float::Format;
 use barb::index::Range;
-use faun_core::ir::{Offset, Width};
+use faun_core::ir::{Direction, Offset, Width};
 use faun_core::targets::Favour;
 use faun_regalloc::FrameSlot;
 use faun_regalloc::FunctionId;
@@ -411,7 +414,7 @@ impl<'a> Lowering<'a> {
         );
         self.asm.push(Inst::JumpZero {
             reg: Reg::x(5),
-            nonzero: true,
+            test: ZeroTest::Nonzero,
             width: RegisterWidth::Word,
             target: other,
         });
@@ -705,12 +708,10 @@ impl<'a> Lowering<'a> {
             (Opcode::Convert, Immediate::None) | (Opcode::Monus | Opcode::Divide, _) => {
                 operand_bits(0)
             }
-            (Opcode::Shift, Immediate::Shift { up: false, by, .. }) => {
-                operand_bits(0).saturating_sub(u16::from(by))
-            }
-            (Opcode::Shift, Immediate::Shift { up: true, by, .. }) => {
-                operand_bits(0).saturating_add(u16::from(by))
-            }
+            (Opcode::Shift, Immediate::Shift { direction, by, .. }) => match direction {
+                Direction::Down => operand_bits(0).saturating_sub(u16::from(by)),
+                Direction::Up => operand_bits(0).saturating_add(u16::from(by)),
+            },
             (_, Immediate::Rotate { bits, .. }) => bits,
             (Opcode::Equal | Opcode::Below, _) => 1,
             (Opcode::CountBits, _) => 7,
@@ -1086,16 +1087,13 @@ impl<'a> Lowering<'a> {
                 match right(1)? {
                     Ok(source) => self.asm.alu(Alu::Subs, dst, reg(0)?, source, width),
                     Err(number) => {
-                        let AddImmediate { imm, high } =
-                            add_immediate(number & crate::machine::mask(width))
-                                .expect("a folded number fits");
+                        let immediate = add_immediate(number & crate::machine::mask(width))
+                            .expect("a folded number fits");
                         self.asm.push(Inst::AddImm {
                             dst,
                             left: reg(0)?,
-                            imm,
-                            high,
-                            sub: true,
-                            flags: true,
+                            immediate,
+                            op: AddOp::Subs,
                             width,
                         });
                     }
@@ -1107,7 +1105,7 @@ impl<'a> Lowering<'a> {
                     left: dst,
                     right: Reg::ZR,
                     cond: Cond::Hs,
-                    increment: false,
+                    op: SelectOp::Copy,
                     width,
                 });
             }
@@ -1119,7 +1117,7 @@ impl<'a> Lowering<'a> {
                         left: reg(0)?,
                         right: source,
                         add: Reg::ZR,
-                        sub: false,
+                        op: ProductOp::Add,
                         width,
                     }),
                     Err(number) => {
@@ -1160,7 +1158,7 @@ impl<'a> Lowering<'a> {
                         left: ADDRESS_SCRATCH,
                         right: divisor,
                         add: dividend,
-                        sub: true,
+                        op: ProductOp::Subtract,
                         width,
                     });
                 }
@@ -1205,7 +1203,11 @@ impl<'a> Lowering<'a> {
                 let mut below_by_bits = false;
                 let cond = if inst.opcode == Opcode::FloatNotAbove {
                     self.asm.push(Inst::FloatCompare {
-                        double: bits > 32,
+                        format: if bits > 32 {
+                            Format::Binary64
+                        } else {
+                            Format::Binary32
+                        },
                         left: reg(0)?,
                         right: reg(1)?,
                     });
@@ -1325,7 +1327,14 @@ impl<'a> Lowering<'a> {
                     self.asm.mov(dst, src);
                 }
             }
-            (Opcode::Shift, Immediate::Shift { up, by, bits }) => {
+            (
+                Opcode::Shift,
+                Immediate::Shift {
+                    direction,
+                    by,
+                    bits,
+                },
+            ) => {
                 let (dst, src) = (result()?, reg(0)?);
                 let width = if by >= 32 {
                     RegisterWidth::Word
@@ -1338,7 +1347,10 @@ impl<'a> Lowering<'a> {
                     self.asm.mov(dst, Reg::ZR);
                 } else {
                     self.asm.shift(
-                        if up { ShiftKind::Lsl } else { ShiftKind::Lsr },
+                        match direction {
+                            Direction::Up => ShiftKind::Lsl,
+                            Direction::Down => ShiftKind::Lsr,
+                        },
                         dst,
                         src,
                         by,
@@ -1347,7 +1359,7 @@ impl<'a> Lowering<'a> {
                 }
             }
             (Opcode::Float, Immediate::Float(float)) => {
-                use barb::float::{Format, Operation};
+                use barb::float::Operation;
                 let op = match float.operation {
                     Operation::Add => FloatOp::Add,
                     Operation::Sub => FloatOp::Sub,
@@ -1363,7 +1375,7 @@ impl<'a> Lowering<'a> {
                 };
                 self.asm.push(Inst::Float {
                     op,
-                    double: float.format == Format::Binary64,
+                    format: float.format,
                     dst: result()?,
                     left,
                     right,
@@ -1400,7 +1412,7 @@ impl<'a> Lowering<'a> {
                     left: Reg::x(1),
                     right: Reg::x(2),
                     cond: Cond::Ls,
-                    increment: false,
+                    op: SelectOp::Copy,
                     width: RegisterWidth::Word,
                 });
                 self.asm.mov(Reg::x(3), Reg::x(1));
@@ -1411,7 +1423,7 @@ impl<'a> Lowering<'a> {
                     left: Reg::x(3),
                     right: Reg::x(0),
                     cond: Cond::Eq,
-                    increment: false,
+                    op: SelectOp::Copy,
                     width: RegisterWidth::Word,
                 });
             }
@@ -1477,7 +1489,7 @@ impl<'a> Lowering<'a> {
                     left: Reg::x(1),
                     right: Reg::ZR,
                     cond: Cond::Eq,
-                    increment: false,
+                    op: SelectOp::Copy,
                     width: RegisterWidth::Word,
                 });
                 self.asm.add_imm(Reg::SP, Reg::SP, 16, RegisterWidth::Word);
@@ -1500,7 +1512,7 @@ impl<'a> Lowering<'a> {
                     ..
                 } if written == dst && imm.is_power_of_two() => (left, imm.trailing_zeros()),
                 Inst::Bitfield {
-                    signed: false,
+                    kind: BitfieldKind::Unsigned,
                     dst: written,
                     src,
                     immr,
@@ -1570,7 +1582,7 @@ impl<'a> Lowering<'a> {
             left: seconds,
             right: rest,
             add: timeout,
-            sub: true,
+            op: ProductOp::Subtract,
             width: RegisterWidth::Word,
         });
         self.asm.mov_imm(Reg::x(5), 1_000_000);
@@ -1579,7 +1591,7 @@ impl<'a> Lowering<'a> {
             left: rest,
             right: Reg::x(5),
             add: Reg::ZR,
-            sub: false,
+            op: ProductOp::Add,
             width: RegisterWidth::Word,
         });
         self.asm.add_imm(Reg::SP, Reg::SP, -16, RegisterWidth::Word);
@@ -1603,7 +1615,7 @@ impl<'a> Lowering<'a> {
         self.asm.push(Inst::TestBit {
             reg: Reg::x(0),
             bit: 63,
-            set: true,
+            test: ZeroTest::Nonzero,
             target: done,
         });
         self.asm.shift(
@@ -1637,7 +1649,7 @@ impl<'a> Lowering<'a> {
             left: seconds,
             right: frequency,
             add: ticks,
-            sub: true,
+            op: ProductOp::Subtract,
             width: RegisterWidth::Word,
         });
         self.asm.mov_imm(billion, NANOS_PER_SECOND);
@@ -1646,7 +1658,7 @@ impl<'a> Lowering<'a> {
             left: rest,
             right: billion,
             add: Reg::ZR,
-            sub: false,
+            op: ProductOp::Add,
             width: RegisterWidth::Word,
         });
         self.asm.push(Inst::UDiv {
@@ -1660,7 +1672,7 @@ impl<'a> Lowering<'a> {
             left: seconds,
             right: billion,
             add: rest,
-            sub: false,
+            op: ProductOp::Add,
             width: RegisterWidth::Word,
         });
     }
@@ -1698,7 +1710,7 @@ impl<'a> Lowering<'a> {
             left: Reg::x(0),
             right: Reg::x(2),
             add: Reg::ZR,
-            sub: false,
+            op: ProductOp::Add,
             width: RegisterWidth::Word,
         });
         self.asm.mov_imm(Reg::x(2), 1000);
@@ -1707,7 +1719,7 @@ impl<'a> Lowering<'a> {
             left: Reg::x(1),
             right: Reg::x(2),
             add: Reg::x(0),
-            sub: false,
+            op: ProductOp::Add,
             width: RegisterWidth::Word,
         });
     }
@@ -1744,7 +1756,7 @@ impl<'a> Lowering<'a> {
             left: Reg::x(2),
             right: Reg::x(1),
             add: Reg::x(0),
-            sub: true,
+            op: ProductOp::Subtract,
             width: RegisterWidth::Word,
         });
         self.asm.mov_imm(Reg::x(1), 1000);
@@ -1793,16 +1805,13 @@ impl<'a> Lowering<'a> {
             return Address::Indexed {
                 base,
                 index: ADDRESS_SCRATCH,
-                scaled: false,
+                scale: IndexScale::Bytes,
             };
         };
-        let scaled = scale == width.log2();
-        if offset == 0 && (scale == 0 || scaled) {
-            return Address::Indexed {
-                base,
-                index,
-                scaled: scale != 0,
-            };
+        if offset == 0
+            && let Some(scale) = index_scale(scale, width)
+        {
+            return Address::Indexed { base, index, scale };
         }
         let address = ADDRESS_SCRATCH;
         self.asm.push(Inst::Alu {
@@ -1858,7 +1867,7 @@ impl<'a> Lowering<'a> {
                     width: RegisterWidth::Low32,
                 });
                 self.asm.push(Inst::Bitfield {
-                    signed: false,
+                    kind: BitfieldKind::Unsigned,
                     dst,
                     src: ADDRESS_SCRATCH,
                     immr: size - by,
@@ -1985,8 +1994,8 @@ impl<'a> Lowering<'a> {
                         Some(Inst::AddImm {
                             dst: Reg::ZR,
                             left,
-                            imm: 0,
-                            flags: true,
+                            immediate: AddImmediate { imm: 0, .. },
+                            op: AddOp::Adds | AddOp::Subs,
                             width,
                             ..
                         }),
@@ -1997,21 +2006,25 @@ impl<'a> Lowering<'a> {
                         BranchTest::Zero {
                             reg: left,
                             width,
-                            nonzero: cond == Cond::Ne,
+                            test: if cond == Cond::Ne {
+                                ZeroTest::Nonzero
+                            } else {
+                                ZeroTest::Zero
+                            },
                         }
                     }
                     (Some((_, cond)), _) => BranchTest::Flags(cond),
                     (None, _) => BranchTest::Zero {
                         reg: register,
                         width: RegisterWidth::Word,
-                        nonzero: true,
+                        test: ZeroTest::Nonzero,
                     },
                 };
                 // A test of one bit extracted only for this branch becomes
                 // `tbz` or `tbnz` on the source register.
                 let pending = match (pending, self.extracted_bit) {
                     (
-                        BranchTest::Zero { reg, nonzero, .. },
+                        BranchTest::Zero { reg, test, .. },
                         Some(ExtractedBit {
                             length,
                             value,
@@ -2031,7 +2044,7 @@ impl<'a> Lowering<'a> {
                         BranchTest::Bit {
                             reg: source,
                             bit,
-                            set: nonzero,
+                            test,
                         }
                     }
                     (pending, _) => pending,
@@ -2039,19 +2052,15 @@ impl<'a> Lowering<'a> {
                 let jump = |way: Way, target: Label| {
                     let cond_true = way == Way::True;
                     match pending {
-                        BranchTest::Bit { reg, bit, set } => Inst::TestBit {
+                        BranchTest::Bit { reg, bit, test } => Inst::TestBit {
                             reg,
                             bit,
-                            set: set == cond_true,
+                            test: if cond_true { test } else { test.invert() },
                             target,
                         },
-                        BranchTest::Zero {
+                        BranchTest::Zero { reg, width, test } => Inst::JumpZero {
                             reg,
-                            width,
-                            nonzero,
-                        } => Inst::JumpZero {
-                            reg,
-                            nonzero: nonzero == cond_true,
+                            test: if cond_true { test } else { test.invert() },
                             width,
                             target,
                         },
@@ -2199,20 +2208,27 @@ fn multiplier(number: u64) -> Option<Multiplier> {
     None
 }
 
-/// In `Zero`, `nonzero` says whether a nonzero register takes the true path.
+const fn index_scale(shift: u8, width: MemWidth) -> Option<IndexScale> {
+    match shift {
+        0 => Some(IndexScale::Bytes),
+        shift if shift == width.log2() => Some(IndexScale::AccessWidth),
+        _ => None,
+    }
+}
+
+/// Each test describes the true path.
 #[derive(Clone, Copy)]
 enum BranchTest {
     Flags(Cond),
     Zero {
         reg: Reg,
         width: RegisterWidth,
-        nonzero: bool,
+        test: ZeroTest,
     },
-    /// `set` says whether a set bit takes the true path.
     Bit {
         reg: Reg,
         bit: u8,
-        set: bool,
+        test: ZeroTest,
     },
 }
 

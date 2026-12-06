@@ -406,15 +406,13 @@ fn guarded(
     }
     let down = counted_down(program, id, body, &calls);
     let roles = roles(program, id, down, &calls);
-    let counts_up = roles.contains(&Some(Role::Up));
-    let fails = !counts_up && counts_a_growing_list(program, recognised, (id, body), down, &calls);
-    if !(counts_up || fails) {
-        return None;
-    }
-    let fallback = if fails {
+    let function = FunctionBody::new(id, body);
+    let fallback = if roles.contains(&Some(Role::Up)) {
+        Fallback::Original
+    } else if counts_a_growing_list(program, recognised, function, down, &calls) {
         Fallback::OutOfMemory
     } else {
-        Fallback::Original
+        return None;
     };
     Some(GuardedWalk {
         id,
@@ -448,12 +446,12 @@ fn guarded_positions(
 fn counts_a_growing_list(
     program: &Program,
     recognised: &Recognised,
-    (id, body): (FnId, Body),
+    FunctionBody { function: id, body }: FunctionBody,
     down: Option<usize>,
     calls: &[Vec<RecursiveArgument>],
 ) -> bool {
     let arity = program.params(id).len();
-    down.is_some_and(|on| only_counts(program, body, (on, arity), calls.len()))
+    down.is_some_and(|on| only_counts(program, body, on, arity, calls.len()))
         && grows_a_list(program, recognised, id, body)
 }
 
@@ -505,7 +503,7 @@ fn pushes_onto(
     }
 }
 
-fn only_counts(program: &Program, body: Body, (on, arity): (usize, usize), calls: usize) -> bool {
+fn only_counts(program: &Program, body: Body, on: usize, arity: usize, calls: usize) -> bool {
     let Some(walk::TopMatch { arms, .. }) = walk::top_match(program, body) else {
         return false;
     };

@@ -154,7 +154,7 @@ fn blamed(
     let mut seen: HashSet<_> = std::iter::once(callee).collect();
     let mut waiting = VecDeque::from([callee]);
     while let Some(callee) = waiting.pop_front() {
-        for &(caller, call) in callers.get(callee).into_iter().flatten() {
+        for &CallSite { caller, call } in callers.get(callee).into_iter().flatten() {
             if package.contains(&call.module) {
                 let mut blamed = located(call, &error.message)
                     .label("this call passes a function that would be stored");
@@ -173,9 +173,14 @@ fn blamed(
     error
 }
 
+struct CallSite<'a> {
+    caller: &'a FunctionKey,
+    call: &'a Expr,
+}
+
 /// Every call naming a definition, by the definition it names: the caller
 /// and the call.
-fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<(&FunctionKey, &Expr)>> {
+fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<CallSite<'_>>> {
     let mut callers: HashMap<_, Vec<_>> = HashMap::default();
     for function in &program.functions {
         let Definition::Body(clauses) = &function.definition else {
@@ -184,10 +189,10 @@ fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<(&FunctionKey, &Expr)
         for expression in clauses.iter().flat_map(Clause::exprs) {
             expression.for_each_within(&mut |call| {
                 if let ExprKind::DirectCall(callee, _) = &call.kind {
-                    callers
-                        .entry(callee)
-                        .or_default()
-                        .push((&function.key, call));
+                    callers.entry(callee).or_default().push(CallSite {
+                        caller: &function.key,
+                        call,
+                    });
                 }
             });
         }

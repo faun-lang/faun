@@ -111,7 +111,7 @@ impl Lowering<'_> {
                 let args = self.call_arguments(function, arguments, locals);
                 return ReturnValue::Value(LoweredValue::One(b.float(*float, &args)));
             }
-            &Callee::Count(count, word, has_native_count) => {
+            &Callee::Count(count, plan) => {
                 let args = self.call_arguments(function, arguments, locals);
                 // What is counted is below the count's width, which facts
                 // proved before recognizing it, so reading it there takes
@@ -121,7 +121,7 @@ impl Lowering<'_> {
                 } else {
                     b.convert(Class::fixed(count.bits), args[0])
                 };
-                let counted = bits_counted(b, count, value, (word, has_native_count));
+                let counted = bits_counted(b, count, value, plan);
                 return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), counted)));
             }
             Callee::Sequence(barb::SequenceOperation::Length) => {
