@@ -76,20 +76,19 @@ impl Specializer<'_> {
     /// tuple's own `equals`, `cmp`, `to_str` or `hash_into`, or a tag row's
     /// own `equals` or `to_str`.
     pub(super) fn is_structural(&self, name: Symbol, parameters: &[Type]) -> bool {
-        let name = Some(name);
         match parameters.first().map(|ty| ty.kind()) {
-            Some(TypeKind::Record(_) | TypeKind::Tuple(_)) => [
-                self.prelude.equals,
-                self.prelude.cmp,
-                self.prelude.to_str,
-                self.prelude.hash_into,
-            ]
-            .contains(&name),
-            Some(TypeKind::Variants(_)) => {
-                [self.prelude.equals, self.prelude.to_str].contains(&name)
-            }
+            Some(TypeKind::Record(_) | TypeKind::Tuple(_)) => self.is_product_member(name),
+            Some(TypeKind::Variants(_)) => self.is_row_member(name),
             _ => false,
         }
+    }
+
+    pub(super) fn is_product_member(&self, name: Symbol) -> bool {
+        self.is_row_member(name) || [self.prelude.cmp, self.prelude.hash_into].contains(&Some(name))
+    }
+
+    pub(super) fn is_row_member(&self, name: Symbol) -> bool {
+        [self.prelude.equals, self.prelude.to_str].contains(&Some(name))
     }
 
     /// Only `hash_into` has a type its owner does not give, its hasher's.

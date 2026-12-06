@@ -142,11 +142,7 @@ impl Specializer<'_> {
         if bounds.is_empty() {
             return Ok(());
         }
-        let mut equations = Equations::default();
-        for (variable, ty) in &*substitution {
-            let variable = equations.own(variable.to_type());
-            equations.equate(variable, ty.to_checked());
-        }
+        let mut equations = Self::equations(substitution);
         let mut open: Vec<&InferredBound> = bounds.iter().collect();
         while !open.is_empty() {
             let before = open.len();
@@ -172,6 +168,15 @@ impl Specializer<'_> {
             .iter()
             .find(|bound| substitute_type(&bound.ty, substitution, self.symbols).is_err());
         undetermined.map_or(Ok(()), |bound| Err(Undischarged::Undetermined(bound)))
+    }
+
+    fn equations(substitution: &HashMap<TypeVariable, Type>) -> Equations {
+        let mut equations = Equations::default();
+        for (variable, ty) in substitution {
+            let variable = equations.own(variable.to_type());
+            equations.equate(variable, ty.to_checked());
+        }
+        equations
     }
 
     fn concrete(&self, ty: Ty) -> Option<Type> {
@@ -212,18 +217,27 @@ impl Specializer<'_> {
             .map(|function| &function.scheme)
             .ok_or_else(|| defect("a bound's implementation has no scheme"))?;
         let implementation = equations.instantiate(scheme.ty);
-        let View::Function(parameters, result) = implementation.view() else {
-            return Ok(());
-        };
-        // The receiver fixes a method. A member of the type is fixed by its
-        // result where that is the type itself.
         let own = equations.own(bound.owner);
-        if bound.associated {
-            equations.equate(result, own);
-        } else if let Some(receiver) = parameters.first() {
-            equations.equate(*receiver, own);
-        }
-        equations.equate(required, implementation);
+        let required = InferredBound {
+            owner: own,
+            ty: required,
+            ..bound.clone()
+        };
+        equate_implementation(&required, implementation, equations);
         Ok(())
     }
+}
+
+fn equate_implementation(required: &InferredBound, implementation: Ty, equations: &mut Equations) {
+    let View::Function(parameters, result) = implementation.view() else {
+        return;
+    };
+    // The receiver fixes a method. A member of the type is fixed by its
+    // result where that is the type itself.
+    if required.associated {
+        equations.equate(result, required.owner);
+    } else if let Some(receiver) = parameters.first() {
+        equations.equate(*receiver, required.owner);
+    }
+    equations.equate(required.ty, implementation);
 }
