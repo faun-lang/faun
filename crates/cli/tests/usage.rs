@@ -97,7 +97,7 @@ fn source_as_command_shows_run() {
     assert!(out.is_empty(), "{out}");
     assert_eq!(
         said,
-        "Error: expected `COMMAND ...`, got `hello.fn`. Pass `--help` for usage information\n\n\
+        "error: expected `COMMAND ...`, got `hello.fn`. Pass `--help` for usage information\n\n\
          help: did you mean `faun run hello.fn`?\n"
     );
     let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
@@ -118,7 +118,7 @@ fn suggests_nearest_command() {
     assert_eq!(status, Some(2));
     assert_eq!(
         said,
-        "Error: no such command or positional: `rnu`, did you mean `run`?\n"
+        "error: no such command or positional: `rnu`, did you mean `run`?\n"
     );
 }
 
@@ -133,7 +133,7 @@ fn missing_argument_shows_usage() {
     assert!(out.is_empty(), "{out}");
     assert_eq!(
         said,
-        "Error: faun run needs a source file\n\n\
+        "error: faun run needs a source file\n\n\
          Usage: faun run [--color=WHEN] [--target=TARGET] [--debug] PATH [ARGS]...\n\n\
          For more, try `faun run --help`\n"
     );
@@ -143,7 +143,7 @@ fn missing_argument_shows_usage() {
         (&["test"], "faun test needs a source file"),
         (
             &["emit"],
-            "faun emit needs a stage to print: barb, machine or target",
+            "faun emit needs a stage to print: barb, machine, claims or target",
         ),
         (&["emit", "barb"], "faun emit needs a source file"),
         (&["fetch"], "faun fetch needs a package's root module"),
@@ -155,7 +155,7 @@ fn missing_argument_shows_usage() {
         } = faun(args);
         assert_eq!(status, Some(2), "{args:?}");
         assert!(
-            said.starts_with(&format!("Error: {needs}\n\nUsage: faun ")),
+            said.starts_with(&format!("error: {needs}\n\nUsage: faun ")),
             "{said}"
         );
     }

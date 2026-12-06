@@ -28,12 +28,20 @@ pub(crate) fn bundle(
     let packages = Fetcher::new()?.resolve(source)?;
     let modules =
         faun_frontend::package_modules(source, &faun_driver::platform(target), &packages)?;
-    for DependencySpec { name, written, .. } in packages::dependencies(&modules[0].path)? {
+    for DependencySpec {
+        name,
+        written,
+        location,
+        ..
+    } in packages::dependencies(&modules[0].path)?
+    {
         if !PackageUrl::is_url(&written) {
-            return Err(Diagnostic::new(format!(
-                "the bundle cannot include the path dependency `{name}` at `{written}`"
-            ))
-            .help("bundle that package too, and name it by its URL"));
+            return Err(
+                Diagnostic::new(format!("dependency `{name}` is a path, not a URL"))
+                    .at_location(location)
+                    .note("a bundle contains one package")
+                    .help("bundle that package too, and depend on its URL"),
+            );
         }
     }
     let mut files = collect_files(&modules)?;
@@ -74,17 +82,18 @@ fn collect_files(modules: &[ModuleSource]) -> Result<Vec<File>, Diagnostic> {
             .strip_prefix(base)
             .map_err(|_| {
                 Diagnostic::new(format!(
-                    "`{}` is outside the package's directory",
+                    "module `{}` is outside the package's directory",
                     path.display()
                 ))
             })?
             .to_string_lossy()
             .replace('\\', "/");
         if relative == "main.fn" {
-            return Err(Diagnostic::new(
-                "the package has a module `main.fn` beside its root, which a bundle names so",
-            )
-            .help("rename it, or make it the root"));
+            return Err(
+                Diagnostic::new("module `main.fn` is not the root of this package")
+                    .note("a bundle stores the root module as `main.fn`")
+                    .help("rename the module, or bundle it as the root"),
+            );
         }
         files.push(File {
             path: relative,

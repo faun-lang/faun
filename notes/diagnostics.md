@@ -42,6 +42,7 @@ Write one of these. Add a row only when none fits.
 | cases left out    | _subject_ does not handle …                 |
 | types differ      | mismatched types                            |
 | wrong token       | expected `->`, `:` or `=`, found `x`        |
+| system failure    | cannot read `main.fn`: _the system's words_ |
 | any other fault   | _subject_ _verb_ …, in the present tense    |
 
 The **subject** is the reader's code: a name in backticks, its kind and
@@ -116,10 +117,17 @@ stage when its messages are next reworded.
 
 Each rejected program in `crates/cli/tests/refused` has an `.err` file
 with its whole output. Run `just bless` to rewrite them, then read the
-diff aloud. A test checks the rules a machine can: person, capitals and
-full stops.
+diff aloud. A test checks the rules a machine can: person, capitals, full
+stops and the words no message needs.
+
+The parser's one-off errors are worded where they are found. Those for a
+token it did not expect are in `unexpected.rs`, and `foreign.rs` recognises
+the syntax of other languages. It suggests a fix only where the tokens leave
+no doubt what was meant.
 
 ## Open questions
 
-- **The messages not yet reworded.** The resolver's follow this guide. The
-  parser's, the checker's and the later passes' mostly predate it.
+- **The messages not yet reworded.** The parser's, the loader's, the
+  resolver's and the `faun` command's follow this guide. The checker's and
+  the later passes' mostly predate it. A misused option is worded by the
+  argument parser's library.
