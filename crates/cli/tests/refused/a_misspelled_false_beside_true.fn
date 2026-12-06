@@ -1,0 +1,2 @@
+test(0) -> True
+test(_) -> Flase
