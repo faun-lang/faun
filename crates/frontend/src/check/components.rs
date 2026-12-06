@@ -3,7 +3,7 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::UnsignedMethod;
+use super::{Bound, MethodImpl, UnsignedMethod};
 use crate::declarations as n;
 use crate::hir as h;
 use crate::{Symbol, Symbols};
@@ -28,10 +28,12 @@ fn graph_gather(node: usize, edges: &[Vec<usize>], seen: &mut [bool], output: &m
     }
 }
 
+/// The unsigned definitions, grouped and ordered for inference.
 pub(super) fn components(
     definitions: &HashMap<Symbol, &n::Function>,
     unsigned: &HashSet<Symbol>,
     methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
+    required: &RequiredMembers,
     symbols: &Symbols,
 ) -> Vec<Vec<Symbol>> {
     let names: Vec<_> = unsigned.iter().copied().collect();
@@ -40,23 +42,77 @@ pub(super) fn components(
         .enumerate()
         .map(|(index, name)| (*name, index))
         .collect();
-    let mut edges = vec![Vec::new(); names.len()];
+    let mut called = vec![Vec::new(); names.len()];
+    let mut needed = vec![Vec::new(); names.len()];
     for (name, &from) in &index {
-        edges[from].extend(
-            names_used(definitions[name], methods, symbols)
-                .filter_map(|dependency| index.get(&dependency).copied()),
+        let used: Vec<_> = names_used(definitions[name], methods, symbols).collect();
+        called[from].extend(used.iter().filter_map(|name| index.get(name).copied()));
+        needed[from].extend(
+            required
+                .from(&used)
+                .iter()
+                .filter_map(|member| methods.get(member))
+                .flatten()
+                .map(|method| index[&method.name]),
         );
     }
-    let mut reverse = vec![Vec::new(); names.len()];
+    order(connected(&called), &called, &needed)
+        .into_iter()
+        .map(|component| component.into_iter().map(|index| names[index]).collect())
+        .collect()
+}
+
+/// Put each component after the methods it may need through a bound.
+///
+/// Where such a method itself uses the component, the calls decide the order.
+/// Joining the two would reject valid programs, since a definition has only one
+/// type within its component.
+fn order(
+    mut components: Vec<Vec<usize>>,
+    called: &[Vec<usize>],
+    needed: &[Vec<usize>],
+) -> Vec<Vec<usize>> {
+    if needed.iter().all(Vec::is_empty) {
+        return components;
+    }
+    let mut component_of = vec![0; called.len()];
+    for (at, component) in components.iter().enumerate() {
+        for &node in component {
+            component_of[node] = at;
+        }
+    }
+    let edges: Vec<Vec<usize>> = components
+        .iter()
+        .map(|component| {
+            component
+                .iter()
+                .flat_map(|&node| called[node].iter().chain(&needed[node]))
+                .map(|&target| component_of[target])
+                .collect()
+        })
+        .collect();
+    connected(&edges)
+        .into_iter()
+        .flat_map(|mut group| {
+            group.sort_unstable();
+            group
+        })
+        .map(|at| std::mem::take(&mut components[at]))
+        .collect()
+}
+
+/// The strongly connected components, each after those it has edges to.
+fn connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut reverse = vec![Vec::new(); edges.len()];
     for (from, targets) in edges.iter().enumerate() {
         for target in targets {
             reverse[*target].push(from);
         }
     }
     let mut order = Vec::new();
-    let mut seen = vec![false; names.len()];
-    for node in 0..names.len() {
-        graph_visit(node, &edges, &mut seen, &mut order);
+    let mut seen = vec![false; edges.len()];
+    for node in 0..edges.len() {
+        graph_visit(node, edges, &mut seen, &mut order);
     }
     seen.fill(false);
     let mut result = Vec::new();
@@ -66,10 +122,56 @@ pub(super) fn components(
         }
         let mut component = Vec::new();
         graph_gather(node, &reverse, &mut seen, &mut component);
-        result.push(component.into_iter().map(|index| names[index]).collect());
+        result.push(component);
     }
     result.reverse();
     result
+}
+
+/// The members in the bounds of signed definitions, by the name of the
+/// definition and by the spelling of the method.
+#[derive(Default)]
+pub(super) struct RequiredMembers {
+    members: HashMap<Symbol, HashSet<Symbol>>,
+}
+
+impl RequiredMembers {
+    pub(super) fn new(
+        bounds: &HashMap<Symbol, Vec<Bound>>,
+        methods: &HashMap<Symbol, Vec<MethodImpl>>,
+    ) -> Self {
+        let mut required = Self::default();
+        for (definition, bounds) in bounds {
+            required.add(*definition, bounds);
+        }
+        for (spelling, implementations) in methods {
+            for bounds in implementations
+                .iter()
+                .filter_map(|it| bounds.get(&it.target))
+            {
+                required.add(*spelling, bounds);
+            }
+        }
+        required
+    }
+
+    fn add(&mut self, user: Symbol, bounds: &[Bound]) {
+        if !bounds.is_empty() {
+            let members = self.members.entry(user).or_default();
+            members.extend(bounds.iter().map(|bound| bound.member));
+        }
+    }
+
+    /// A method that meets a bound has bounds of its own.
+    fn from(&self, used: &[Symbol]) -> HashSet<Symbol> {
+        let mut reached = HashSet::default();
+        let mut waiting = used.to_vec();
+        while let Some(name) = waiting.pop() {
+            let members = self.members.get(&name).into_iter().flatten().copied();
+            waiting.extend(members.filter(|member| reached.insert(*member)));
+        }
+        reached
+    }
 }
 
 /// The names a definition uses, and the unsigned methods it may call by a

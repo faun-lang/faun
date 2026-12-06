@@ -155,7 +155,7 @@ mod unify;
 
 use cause::{Callee, Cause, Collection, TypedSpan};
 use component_bounds::{ComponentUse, RequiredBound};
-use components::{binary_member, components, names_used, unary_member};
+use components::{RequiredMembers, binary_member, components, names_used, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
 use render::{TypeNames, TypePair, show, show_pair};
 use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
