@@ -128,7 +128,7 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
             let first = given[0].to_string_lossy();
             ParseOutcome::Misused(
                 describe_missing_argument(&parser, &first, message)
-                    .unwrap_or_else(|| format!("Error: {message}{}", file_hint(&given[0]))),
+                    .unwrap_or_else(|| format!("error: {message}{}", file_hint(&given[0]))),
             )
         }
     }
@@ -218,7 +218,7 @@ fn describe_missing_argument(
         .find(|line| line.starts_with("Usage:"))?
         .to_owned();
     Some(format!(
-        "Error: faun {command} needs {needed}\n\n{usage}\n\nFor more, try `faun {command} --help`"
+        "error: faun {command} needs {needed}\n\n{usage}\n\nFor more, try `faun {command} --help`"
     ))
 }
 
@@ -226,7 +226,7 @@ fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
         ("check" | "build" | "run" | "test" | "emit", "PATH") => Some("a source file"),
         ("bundle" | "fetch" | "uses", "PATH") => Some("a package's root module"),
-        ("emit", "STAGE") => Some("a stage to print: barb, machine or target"),
+        ("emit", "STAGE") => Some("a stage to print: barb, machine, claims or target"),
         _ => None,
     }
 }
@@ -292,7 +292,7 @@ fn run() -> impl Parser<Invocation> {
     let debug = debug();
     let source = positional::<PathBuf>("PATH").help("The source file to compile and run");
     let args = positional::<String>("ARGS")
-        .help("What the program is run with; after `--`, even what looks like an option")
+        .help("The program's own arguments; write `--` before any that look like options")
         .many();
     with_color(construct!(Command::Run {
         target,
@@ -378,7 +378,7 @@ fn uses() -> impl Parser<Invocation> {
 
 fn debug() -> impl Parser<DebugMode> {
     long("debug")
-        .help("Write what each `dbg` is handed on standard error")
+        .help("Write the argument of each `dbg` to standard error")
         .switch()
         .map(DebugMode::from)
 }
@@ -406,19 +406,16 @@ fn target() -> impl Parser<&'static dyn Target> {
             TARGETS
                 .into_iter()
                 .find(|target| target.name() == name)
-                .ok_or_else(|| unknown_target(&name))
+                .ok_or_else(expected_targets)
         })
         .fallback_with(|| NATIVE.ok_or(NO_NATIVE))
         .debug_fallback()
 }
 
-const NO_NATIVE: &str = "no target runs on this machine, so --target is required";
+const NO_NATIVE: &str = "this machine is not a target, so `--target` is needed";
 
-fn unknown_target(name: &str) -> String {
-    let known = TARGETS
-        .iter()
-        .map(|target| target.name())
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("unknown target `{name}`, expected: {known}")
+fn expected_targets() -> String {
+    let names = TARGETS.map(Target::name);
+    let (last, others) = names.split_last().expect("the compiler has a target");
+    format!("expected {} or {last}", others.join(", "))
 }

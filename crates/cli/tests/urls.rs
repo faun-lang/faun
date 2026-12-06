@@ -190,7 +190,10 @@ fn follows_redirect_rejects_wrong() {
     let rejected = other.faun(&["check", entry.to_str().unwrap()]);
     let said = String::from_utf8_lossy(&rejected.stderr);
     assert!(!rejected.status.success());
-    assert!(said.contains("is not the one its URL names"), "{said}");
+    assert!(
+        said.contains("does not match the hash in its URL"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -205,7 +208,7 @@ fn bundle_has_no_path_dependency() {
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
     assert!(
-        said.contains("cannot include the path dependency"),
+        said.contains("dependency `area` is a path, not a URL"),
         "{said}"
     );
 }

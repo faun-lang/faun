@@ -98,7 +98,7 @@ fn expect_below_definition_is_example() {
     let output = faun.arg("test").arg(package.entry()).output().unwrap();
     let reported = String::from_utf8(output.stderr).unwrap();
     assert!(
-        reported.contains("= note: an example of `Box.get`"),
+        reported.contains("= note: it is an example of `Box.get`"),
         "{reported}"
     );
     assert_eq!(reported.matches("an example of").count(), 1, "{reported}");
@@ -338,7 +338,7 @@ fn reports_failing_expectation() {
     assert!(!output.status.success(), "{reported}");
     // The package's source starts after the host import and a blank line.
     let expected = format!(
-        "error: this expectation does not hold\n \
+        "error: this expectation is false\n \
          --> {}:5:1\n  \
          |\n\
          5 | expect 1 + 1 == 3\n  \
@@ -347,7 +347,7 @@ fn reports_failing_expectation() {
          = note: left:  2\n  \
          = note: right: 3\n\
          \n\
-         error: 1 of 2 expectations does not hold\n",
+         error: 1 of 2 expectations fails\n",
         package.entry().display()
     );
     assert_eq!(reported, expected);
@@ -384,13 +384,13 @@ fn failed_comparison_shows_both() {
         reported,
         Checked {
  failed: vec![
-                "main.fn:14: this expectation does not hold\n  left:  6\n  right: 7".to_owned(),
-                "main.fn:15: this expectation does not hold\n  left:  [\"a\", \"b\"]\n  right: [\"a\", \"b\"]".to_owned(),
-                "main.fn:16: this expectation does not hold\n  left:  9\n  right: 9".to_owned(),
-                "main.fn:20: this expectation does not hold\n  left:  4\n  right: 255".to_owned(),
-                "main.fn:21: this expectation does not hold\n  neither side is shown: `Level` has no `to_str`".to_owned(),
-                "main.fn:22: this expectation does not hold\n  neither side is shown: `Level` has no `to_str`".to_owned(),
-                "main.fn:23: this expectation does not hold".to_owned(),
+                "main.fn:14: this expectation is false\n  left:  6\n  right: 7".to_owned(),
+                "main.fn:15: this expectation is false\n  left:  [\"a\", \"b\"]\n  right: [\"a\", \"b\"]".to_owned(),
+                "main.fn:16: this expectation is false\n  left:  9\n  right: 9".to_owned(),
+                "main.fn:20: this expectation is false\n  left:  4\n  right: 255".to_owned(),
+                "main.fn:21: this expectation is false\n  `Level` has no `to_str`, so neither side is shown".to_owned(),
+                "main.fn:22: this expectation is false\n  `Level` has no `to_str`, so neither side is shown".to_owned(),
+                "main.fn:23: this expectation is false".to_owned(),
             ],
  count: 8,
  }
@@ -452,7 +452,7 @@ fn checks_standard_library_source() {
     assert!(output.status.success(), "{said}{errors}");
     assert!(
         said.lines().any(|line| {
-            line.strip_suffix(" expectations hold")
+            line.strip_suffix(" expectations pass")
                 .and_then(|count| count.parse::<usize>().ok())
                 .is_some_and(|count| count > 0)
         }),
@@ -666,7 +666,7 @@ fn floats_follow_ieee() {
             .unwrap();
         let said = String::from_utf8(output.stdout).unwrap();
         assert!(output.status.success(), "{entry}: {said}");
-        assert_eq!(said, format!("{count} expectations hold\n"), "{entry}");
+        assert_eq!(said, format!("{count} expectations pass\n"), "{entry}");
         // The machine computes these with its instructions; the standard's own
         // definitions must return the same where no instruction does.
         assert_eq!(

@@ -435,11 +435,11 @@ fn describe_failure(failure: &faun_frontend::Failure<'_>) -> FailedExpectation {
                 ..
             },
         ) => {
-            format!("\n  neither side is shown: `{ty}` has no `to_str`")
+            format!("\n  `{ty}` has no `to_str`, so neither side is shown")
         }
         None => String::new(),
     };
-    let said = format!("{at}: this expectation does not hold{saw}");
+    let said = format!("{at}: this expectation is false{saw}");
     FailedExpectation { at, said }
 }
 

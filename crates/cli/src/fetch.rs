@@ -45,9 +45,9 @@ impl Fetcher {
                 std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache/faun"))
             })
             .ok_or_else(|| {
-                Diagnostic::new(
-                    "no cache to fetch into: neither `XDG_CACHE_HOME` nor `HOME` is set",
-                )
+                Diagnostic::new("unknown cache directory")
+                    .note("neither `XDG_CACHE_HOME` nor `HOME` is set")
+                    .help("set `FAUN_CACHE` to a directory")
             })?;
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
@@ -100,7 +100,7 @@ impl Fetcher {
                 .read_to_end(&mut bytes)
                 .map_err(|error| failed(&error))?;
             if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > BUNDLE_LIMIT {
-                return Err(failed(&"it is larger than a bundle may be, 10 megabytes"));
+                return Err(failed(&"it is larger than 10 megabytes"));
             }
             return Ok(bytes);
         }
@@ -116,7 +116,7 @@ impl Fetcher {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
         let staging = staging_root.join(format!("{}-{nanoseconds}", std::process::id()));
-        let reject = |message: String| Diagnostic::new(format!("the bundle `{url}` {message}"));
+        let reject = |message: String| Diagnostic::new(format!("bundle `{url}` {message}"));
         fs::create_dir_all(&staging)
             .map_err(|error| reject(format!("cannot be unpacked: {error}")))?;
         let total = match extract(bundle, &staging) {
@@ -130,7 +130,7 @@ impl Fetcher {
         if self.unpacked > TOTAL_LIMIT {
             let _ = fs::remove_dir_all(&staging);
             return Err(Diagnostic::new(
-                "the packages fetched unpack to more than 100 megabytes together",
+                "these packages unpack to more than 100 megabytes",
             ));
         }
         set_read_only(&staging);
@@ -161,7 +161,7 @@ fn extract(bundle: &[u8], staging: &Path) -> Result<u64, String> {
             .components()
             .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
         {
-            return Err(format!("contains `{}` outside its root", path.display()));
+            return Err(format!("contains `{}`, outside its root", path.display()));
         }
         let target = staging.join(&path);
         match entry.header().entry_type() {
@@ -184,10 +184,10 @@ fn extract(bundle: &[u8], staging: &Path) -> Result<u64, String> {
         }
     }
     if total > BUNDLE_LIMIT {
-        return Err("unpacks to more than a bundle may, 10 megabytes".to_owned());
+        return Err("unpacks to more than 10 megabytes".to_owned());
     }
     if !staging.join("main.fn").is_file() {
-        return Err("has no root module, `main.fn`".to_owned());
+        return Err("has no root module `main.fn`".to_owned());
     }
     Ok(total)
 }
@@ -202,13 +202,12 @@ impl Fetch for Fetcher {
         let hash = blake3::hash(&bytes);
         if hash.as_bytes() != &url.hash {
             return Err(Diagnostic::new(format!(
-                "the bundle at `{}` is not the one its URL names",
+                "bundle `{}` does not match the hash in its URL",
                 url.written
             ))
             .note(format!(
-                "its bytes hash to {}, and the URL names {}",
-                packages::base58(hash.as_bytes()),
-                url.hash_text()
+                "its hash is `{}`",
+                packages::base58(hash.as_bytes())
             )));
         }
         self.unpack(&bytes, &directory, &url.written)?;

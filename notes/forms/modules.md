@@ -325,17 +325,17 @@ host, so it is pure.
 
 `faun test PATH` builds the package at `PATH` with an entry of its own in
 place of any `main!`, asks every expectation of every module in the
-package, and prints the number that do not hold and where each was
+package, and prints the number that fail and where each was
 written. The expectations of the packages it depends on, the standard
 library's among them, are theirs to test: a package is tested by running
 `faun test` on it.
 
 An expectation whose last line is a comparison, `==`, `!=`, `<`, `<=`,
-`>` or `>=`, says what each side was where it does not hold, by its
+`>` or `>=`, says what each side was where it is false, by its
 `to_str`, as Rust's `assert_eq!` does:
 
 ```text
-error: this expectation does not hold
+error: this expectation is false
  --> main.fn:4:1
   |
 4 | expect double(3) == 7
@@ -345,10 +345,10 @@ error: this expectation does not hold
   = note: right: 7
 ```
 
-A side whose type has no `to_str`, or holds one that has none, is not a
-refusal: the note names that type, "neither side is shown: `Level` has no
-`to_str`". Any other expectation, `a == b & c == d` among them, says only
-that it does not hold; each side is evaluated once, as `a == b` works it
+A side whose type has no `to_str`, or contains one that has none, is not an
+error: the note names that type, "`Level` has no `to_str`, so neither side
+is shown". Any other expectation, `a == b & c == d` among them, says only
+that it is false; each side is evaluated once, as `a == b` works it
 out. The test entry prints a record as each expectation is asked, so an
 expectation that stops the program, by running out of stack say, is named
 as the one being asked. The test suite asks a library's expectations on the
@@ -385,13 +385,13 @@ private definitions. What it adds is a name. A failing one says which
 definition it is an example of, after the line `faun test` shows:
 
 ```text
-error: this expectation does not hold
+error: this expectation is false
    --> std/str.fn:164:3
     |
 164 |   expect "a,,b".split(",") == ["a", "b"]
     |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |
-    = note: an example of `Str.split`
+    = note: it is an example of `Str.split`
     = note: left:  ["a", "", "b"]
     = note: right: ["a", "b"]
 ```
