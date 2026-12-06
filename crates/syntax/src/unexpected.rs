@@ -134,7 +134,10 @@ impl Unexpected<'_> {
         if is_item_keyword && (self.expects("an expression") || self.expects("a name")) {
             return error.note(format!("`{text}` is a keyword, so it cannot be a name"));
         }
-        error
+        match self.likely_fix() {
+            Some(help) => error.help(help),
+            None => error,
+        }
     }
 
     fn expectation(&self) -> String {

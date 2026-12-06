@@ -1,0 +1,113 @@
+error: unknown keyword `def`
+ --> keywords_of_other_languages.fn:1:1
+  |
+1 | def double(n):
+  | ^^^
+  |
+  = help: start with the function's name: `double(…) -> …`
+
+error: unknown keyword `fn`
+ --> keywords_of_other_languages.fn:4:1
+  |
+4 | fn add(a: u32, b: u32) -> u32 { a + b }
+  | ^^
+  |
+  = help: start with the function's name: `add(…) -> …`
+
+error: unknown keyword `let`
+ --> keywords_of_other_languages.fn:5:1
+  |
+5 | let limit = 10
+  | ^^^
+  |
+  = help: start with the name: `limit = …`
+
+error: unknown keyword `let`
+ --> keywords_of_other_languages.fn:6:1
+  |
+6 | let mut count = 0
+  | ^^^
+  |
+  = help: start with the name: `count = …`
+
+error: unknown keyword `type`
+ --> keywords_of_other_languages.fn:7:1
+  |
+7 | type Name = Str
+  | ^^^^
+  |
+  = help: start with the type's name: `Name : …`, or `Name = …` for an alias
+
+error: unknown keyword `enum`
+ --> keywords_of_other_languages.fn:8:1
+  |
+8 | enum Color { Red, Green }
+  | ^^^^
+  |
+  = help: start with the type's name: `Color : [A, B]`
+
+error: unknown keyword `struct`
+ --> keywords_of_other_languages.fn:9:1
+  |
+9 | struct Point { x: Nat }
+  | ^^^^^^
+  |
+  = help: start with the type's name: `Point : {field: Type}`
+
+error: unknown keyword `from`
+  --> keywords_of_other_languages.fn:10:1
+   |
+10 | from std.combinatorics import permutations
+   | ^^^^
+   |
+   = help: import names from a module: `import module {a, b}`
+
+error: unknown keyword `pub`
+  --> keywords_of_other_languages.fn:11:1
+   |
+11 | pub triple(n) -> n * 3
+   | ^^^
+   |
+   = help: list what the module exports: `export {a, b}`
+
+error: unknown keyword `match`
+  --> keywords_of_other_languages.fn:12:12
+   |
+12 | name(n) -> match n { 1 => "one" }
+   |            ^^^^^
+   |
+   = help: match the value with `is`: `value is (pattern then result …)`
+
+error: unknown keyword `let`
+  --> keywords_of_other_languages.fn:14:3
+   |
+14 |   let half = n / 2
+   |   ^^^
+   |
+   = help: start with the name: `half = …`
+
+error: unknown keyword `for`
+  --> keywords_of_other_languages.fn:18:3
+   |
+18 |   for x in xs do x
+   |   ^^^
+   |
+   = note: there are no loops in Faun
+   = help: call a list's method: `xs.map(|x| …)` or `xs.fold(start, |total, x| …)`
+
+error: unknown keyword `while`
+  --> keywords_of_other_languages.fn:20:12
+   |
+20 | wait(n) -> while n > 0 do n
+   |            ^^^^^
+   |
+   = note: there are no loops in Faun
+   = help: write a function that calls itself
+
+error: unknown keyword `elif`
+  --> keywords_of_other_languages.fn:21:29
+   |
+21 | sign(n) -> if n == 0 then 0 elif n > 0 then 1 else 2
+   |                             ^^^^
+   |
+   = help: write two words: `else if … then …`

@@ -1,0 +1,8 @@
+greeting = 'hello'
+quoted = 'say "hi"'
+empty = ''
+letter = 'a
+template = `hello`
+ended = 1;
+first(n) -> (m = n; m)
+at = @name

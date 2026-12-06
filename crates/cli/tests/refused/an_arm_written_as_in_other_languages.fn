@@ -1,0 +1,17 @@
+arrow(n) -> n is (
+  0 -> 1
+)
+fat(n) -> n is (
+  0 => 1
+)
+colon(n) -> n is (
+  0: 1
+)
+comma(n) -> n is (
+  0 then 1,
+  _ then 2
+)
+limit(n) -> n is (
+  0 then 1
+  ==top then 2
+)
