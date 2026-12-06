@@ -1,6 +1,6 @@
 use super::{
-    Advised, ClauseResolver, ConstructorSubstitution, HashMap, HashSet, PassError, Symbol,
-    capitalised, error, h, literal, repeated, s, standing_sum,
+    ClauseResolver, ConstructorSubstitution, HashMap, HashSet, HiddenPlace, MemberKind, NameKind,
+    PassError, ResolveError, Symbol, capitalised, error, h, literal, repeated, s, standing_sum,
 };
 
 struct PathUpdate<'a> {
@@ -121,8 +121,7 @@ impl ClauseResolver<'_> {
                         _ => Err(error(
                             self.module,
                             expression.span,
-                            "a field of a field is replaced only in an update: \
-                             `{a.b: value, *base}`",
+                            ResolveError::NestedFieldOutsideUpdate,
                         )),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -361,19 +360,13 @@ impl ClauseResolver<'_> {
                 .expr(head.span, h::ExprKind::Constructor(constructor)));
         }
         if standing_sum(self.scope, spelling).is_some() {
-            let shown = name.text(self.source);
             return Err(error(
                 self.module,
                 head.span,
-                format!(
-                    "`{shown}(…)` builds the constructor its clause took apart, and this \
-                     clause takes none apart as `{shown}`"
-                ),
-            )
-            .help(format!(
-                "name the constructor, or take the value apart as `{shown}(…)` among the \
-                 clause's parameters"
-            )));
+                ResolveError::SumBuiltWithoutPattern {
+                    sum: name.text(self.source).to_owned(),
+                },
+            ));
         }
         self.expr(id)
     }
@@ -400,39 +393,35 @@ impl ClauseResolver<'_> {
             return Ok(h::ExprKind::Tag(spelling));
         }
         if self.hidden.contains(&spelling) {
-            let error = error(
+            let place = if self.hidden_in_arguments.contains(&spelling) {
+                HiddenPlace::Arguments
+            } else {
+                HiddenPlace::Elsewhere
+            };
+            return Err(error(
                 self.module,
                 name.0,
-                format!(
-                    "`{}` is in scope only where its pattern test succeeds",
-                    name.text(self.source)
-                ),
-            )
-            .label("this test might not succeed here");
-            let error = if self.hidden_in_arguments.contains(&spelling) {
-                error.help(
-                    "a test's names go along `&`, not into a call's arguments: `r is Ok(v) & v < 100`",
-                )
-            } else {
-                error
-            };
-            return Err(error.help("a test binds along its `&` chain, into `then`, into its clause from a guard, for the lines below its `else` line, and into its arm from an arm's pattern; past an `|` only what both sides bind, and nothing under `!` or in `else`"));
+                ResolveError::UntestedName {
+                    name: name.text(self.source).to_owned(),
+                    place,
+                },
+            ));
         }
-        if self.scope.modules.contains_key(&spelling) {
-            let message = format!("`{}` is a module, not a value", name.text(self.source));
-            return Err(
-                error(self.module, name.0, message).label("this module cannot be used as a value")
-            );
-        }
-        let unknown = error(
-            self.module,
-            name.0,
-            format!("unknown name `{}`", name.text(self.source)),
-        );
-        Err(match self.import_by_name(spelling, None) {
-            Some(import) => unknown.help(format!("import it by name: `{import}`")),
-            None => unknown,
-        })
+        let shown = name.text(self.source).to_owned();
+        let problem = if self.scope.modules.contains_key(&spelling) {
+            ResolveError::ModuleAsValue { module: shown }
+        } else if let Some(import) = self.import_by_name(spelling, None) {
+            ResolveError::UnimportedName {
+                name: shown,
+                import,
+            }
+        } else {
+            ResolveError::Unknown {
+                kind: NameKind::Name,
+                name: shown,
+            }
+        };
+        Err(error(self.module, name.0, problem))
     }
 
     /// The import to write for `name`, where a module imported whole exports
@@ -466,7 +455,7 @@ impl ClauseResolver<'_> {
         &mut self,
         head: s::ExprId,
         member: s::Name,
-        verb: &str,
+        verb: &'static str,
     ) -> Result<(), PassError> {
         let s::ExprKind::Name(name) = self.tree[self.tree.bare(head)].kind else {
             return Ok(());
@@ -476,20 +465,17 @@ impl ClauseResolver<'_> {
         if self.locals.contains_key(&spelling) || !self.scope.modules.contains_key(&spelling) {
             return Ok(());
         }
-        let error = error(
+        let member = self.symbols.intern(member.text(self.source));
+        Err(error(
             self.module,
             name.0,
-            format!("`{text}` is a module, and its functions are imported by name"),
-        )
-        .label("this module cannot be used as a value");
-        let member = self.symbols.intern(member.text(self.source));
-        Err(match self.import_by_name(member, Some(spelling)) {
-            Some(import) => error.help(format!(
-                "write `{import}` and {verb} `{}`",
-                self.symbols.text(member)
-            )),
-            None => error,
-        })
+            ResolveError::ModuleMember {
+                module: text.to_owned(),
+                member: self.symbols.text(member).to_owned(),
+                verb,
+                import: self.import_by_name(member, Some(spelling)),
+            },
+        ))
     }
 
     /// Referencing a value calls its nullary definition.
@@ -510,11 +496,12 @@ impl ClauseResolver<'_> {
     }
 
     pub(super) fn called_value(&self, span: s::Span) -> PassError {
-        let shown = span.text(self.source);
         error(
             self.module,
             span,
-            format!("`{shown}` is a value, not a function: write `{shown}`"),
+            ResolveError::CalledValue {
+                written: span.text(self.source).to_owned(),
+            },
         )
     }
 
@@ -585,12 +572,10 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         span,
-                        format!(
-                            "`{}` is replaced whole and in part",
-                            self.symbols.text(head)
-                        ),
-                    )
-                    .help("replace it whole, or each part of it, not both"));
+                        ResolveError::OverlappingUpdate {
+                            field: self.symbols.text(head).to_owned(),
+                        },
+                    ));
                 }
                 _ => {
                     let read = self.read_again(&base);
@@ -672,11 +657,11 @@ impl ClauseResolver<'_> {
                     error(
                         self.module,
                         member.0,
-                        format!(
-                            "type `{}` has no method `{}`",
-                            owner.text(self.source),
-                            member.text(self.source)
-                        ),
+                        ResolveError::MissingMember {
+                            owner: owner.text(self.source).to_owned(),
+                            member: member.text(self.source).to_owned(),
+                            kind: MemberKind::Method,
+                        },
                     )
                 }),
         )
@@ -698,7 +683,10 @@ impl ClauseResolver<'_> {
                 error(
                     self.module,
                     owner.0,
-                    format!("unknown type `{}`", owner.text(self.source)),
+                    ResolveError::Unknown {
+                        kind: NameKind::Type,
+                        name: owner.text(self.source).to_owned(),
+                    },
                 )
             })?
             .constructors
@@ -708,11 +696,11 @@ impl ClauseResolver<'_> {
                 error(
                     self.module,
                     member.0,
-                    format!(
-                        "type `{}` has no constructor `{}` visible here",
-                        owner.text(self.source),
-                        member.text(self.source)
-                    ),
+                    ResolveError::MissingMember {
+                        owner: owner.text(self.source).to_owned(),
+                        member: member.text(self.source).to_owned(),
+                        kind: MemberKind::Constructor,
+                    },
                 )
             })
     }
