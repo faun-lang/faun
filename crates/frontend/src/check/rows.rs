@@ -96,14 +96,14 @@ impl Checker<'_> {
                     Some(View::Rigid(_)) if tagged => {
                         return Err(format!(
                             "matching `{}` needs a catch-all for tags the caller can add",
-                            show(self.infer.resolve(ty), self.symbols)
+                            show(self.infer.resolve(ty), &self.names)
                         ));
                     }
                     Some(_) if tagged => {
                         let resolved = self.infer.resolve(ty);
                         self.infer
                             .unify(resolved, closed())
-                            .map_err(|reason| reason.describe(self.symbols))?;
+                            .map_err(|reason| reason.describe(&self.names))?;
                     }
                     _ => {}
                 }
@@ -141,7 +141,7 @@ impl Checker<'_> {
                     };
                     self.infer
                         .unify(ty, result)
-                        .map_err(|reason| reason.describe(self.symbols))?;
+                        .map_err(|reason| reason.describe(&self.names))?;
                     let constructor_rows: Vec<_> = rows
                         .iter()
                         .filter_map(|CoverageRow { pattern, coverage }| match pattern {

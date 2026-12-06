@@ -227,7 +227,7 @@ impl Checker<'_> {
                 "field {} of `{}` is a `{}`",
                 at + 1,
                 self.symbols.spelling(constructor),
-                show(ty, self.symbols)
+                show(ty, &self.names)
             )),
             Cause::Join(join) => self.explain_join(error, join),
             Cause::Within(span) => self.explain_recorded(error, ModuleSite { module, span }, None),
@@ -240,7 +240,7 @@ impl Checker<'_> {
         module: ModuleId,
         TypedSpan { span, ty }: TypedSpan,
     ) -> PassError {
-        let shown = show(self.infer.resolve(ty), self.symbols);
+        let shown = show(self.infer.resolve(ty), &self.names);
         let label = if is_small(&shown) {
             format!("expected because this is `{shown}`")
         } else {

@@ -7,9 +7,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cell::RefCell;
 
-use super::render::show;
+use super::render::{TypeNames, show};
 use super::ty::{TagList, Ty, View};
-use crate::{Symbol, Symbols};
+use crate::Symbol;
 
 /// Represent a record field as a row entry with one type.
 pub(super) type Tag = (Symbol, &'static [Ty]);
@@ -107,7 +107,8 @@ pub(super) enum Mismatch {
 }
 
 impl Mismatch {
-    pub(super) fn describe(&self, symbols: &Symbols) -> String {
+    pub(super) fn describe(&self, names: &TypeNames<'_>) -> String {
+        let symbols = names.symbols;
         match self {
             Self::Reason(reason) => (*reason).to_owned(),
             Self::Fields(one, other) => {
@@ -122,7 +123,7 @@ impl Mismatch {
                     .collect();
                 format!(
                     "the record `{}` has no field {}",
-                    show(*row, symbols),
+                    show(*row, names),
                     fields.join(" or ")
                 )
             }
@@ -143,7 +144,7 @@ impl Mismatch {
                 } else {
                     ""
                 };
-                format!("{subject} {verb} of `{}`{others}", show(*row, symbols))
+                format!("{subject} {verb} of `{}`{others}", show(*row, names))
             }
         }
     }

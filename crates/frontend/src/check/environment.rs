@@ -4,6 +4,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::Ty;
 use super::View;
+use super::render::TypeNames;
 use super::unify::{Scheme, Variance, free_variables};
 use super::{
     Bound, Checker, Environment, Facts, FieldImpl, MethodImpl, MethodSource, Reach, UnsignedMethod,
@@ -90,7 +91,7 @@ impl<'a> Checker<'a> {
             variable_names,
             partial,
             current: Vec::new(),
-            current_names: HashMap::default(),
+            names: TypeNames::new(symbols),
             bound_sites: Vec::new(),
             expression_types: Vec::new(),
             function_inputs: Vec::new(),

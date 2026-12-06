@@ -1,9 +1,9 @@
 use super::{
-    Advised, BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashMap,
-    HashSet, MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError,
-    PendingMethod, Reach, Requirement, Scheme, SuppliedArguments, Symbol, Ty, TypePair, View,
-    apply_signature, argument_at, counted, extra_arguments, failure, free_variables, given,
-    missing_arguments, n, replaced, show, show_pair,
+    Advised, BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashSet,
+    MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError, PendingMethod, Reach,
+    Requirement, Scheme, SuppliedArguments, Symbol, Ty, TypePair, View, apply_signature,
+    argument_at, counted, extra_arguments, failure, free_variables, given, missing_arguments, n,
+    show, show_pair,
 };
 use crate::check::calls::PassedArguments;
 use crate::check::{Callee, Cause, Mismatch, TypedSpan};
@@ -194,7 +194,7 @@ impl Checker<'_> {
         if self.takes_integer_numeral(receiver) {
             return None;
         }
-        let shown = show(receiver, self.symbols);
+        let shown = show(receiver, &self.names);
         let error = failure(
             pending.module,
             pending.span,
@@ -220,7 +220,7 @@ impl Checker<'_> {
     /// rather than a later use.
     pub(in crate::check) fn lacking(&self, pending: &PendingMethod, receiver: &Ty) -> PassError {
         let name = self.symbols.text(pending.name);
-        let shown = show(receiver, self.symbols);
+        let shown = show(receiver, &self.names);
         let message = format!("`{shown}` has no field or method `{name}`");
         let error = match &pending.defaulted {
             Some(Defaulted {
@@ -234,7 +234,7 @@ impl Checker<'_> {
                     module: pending.module,
                     span: pending.span,
                 });
-                let default = show(default, self.symbols);
+                let default = show(default, &self.names);
                 failure(at_module, at_span, message).also(
                     *module,
                     *span,
@@ -299,7 +299,7 @@ impl Checker<'_> {
         let site = self.pending_methods[root]
             .site
             .expect("a shown side is a written call");
-        let receiver = show(self.infer.resolve(pending.receiver), self.symbols);
+        let receiver = show(self.infer.resolve(pending.receiver), &self.names);
         self.checked.unshown.entry(site).or_insert(receiver);
     }
 
@@ -371,7 +371,7 @@ impl Checker<'_> {
         if self.prelude.cmp != Some(pending.name) {
             return None;
         }
-        let record = show(receiver, self.symbols);
+        let record = show(receiver, &self.names);
         // A derived member's clauses share its signature span.
         let at = ModuleSite {
             module: pending.module,
@@ -477,7 +477,7 @@ impl Checker<'_> {
         let note = if std::ptr::eq(origin, pending) {
             format!("more than one type has `{member}`, and nothing here says which this value is")
         } else {
-            let receiver = show(self.infer.resolve(origin.receiver), self.symbols);
+            let receiver = show(self.infer.resolve(origin.receiver), &self.names);
             let owner = self.symbols.text(origin.name);
             format!("`{receiver}`'s `{owner}` needs `{member}` for an inferred type written as `_`")
         };
@@ -489,11 +489,7 @@ impl Checker<'_> {
     pub(in crate::check) fn unbounded(&self, pending: &PendingMethod) -> PassError {
         let member = self.symbols.text(pending.name);
         let receiver = self.infer.resolve(pending.receiver);
-        let variable = self
-            .current_names
-            .iter()
-            .find(|(_, ty)| self.infer.resolve(*ty) == receiver)
-            .map(|(name, _)| self.symbols.text(*name));
+        let variable = self.names.variable(receiver);
         let is_type_member = self.current.iter().any(|bound| {
             bound.reach == Reach::Type
                 && bound.member == pending.name
@@ -571,28 +567,14 @@ impl Checker<'_> {
         if pending.reach != Reach::Called {
             return None;
         }
-        let names: HashMap<u32, Symbol> = self
-            .current_names
-            .iter()
-            .filter_map(|(name, ty)| match self.infer.resolve(ty).view() {
-                View::Rigid(variable) => Some((variable, *name)),
-                _ => None,
-            })
-            .collect();
         let parameters: Vec<Ty> = std::iter::once(&pending.receiver)
             .chain(&pending.arguments)
             .map(|ty| self.infer.resolve(ty))
             .collect();
         let ty = Ty::function(parameters, self.infer.resolve(pending.result));
-        let known = replaced(ty, &|leaf| match leaf.view() {
-            View::Rigid(variable) => names
-                .get(&variable)
-                .map(|name| Ty::named(*name, Vec::new())),
-            _ => None,
-        });
-        let shown = show(known, self.symbols);
+        let shown = show(ty, &self.names);
         let member = self.symbols.text(pending.name);
-        (!shown.contains(['_', '\''])).then(|| format!("{variable}.{member} : {shown}"))
+        (!shown.contains('_')).then(|| format!("{variable}.{member} : {shown}"))
     }
 
     pub(in crate::check) fn field_candidates(&mut self, pending: &PendingMethod) -> Vec<Scheme> {
@@ -621,7 +603,7 @@ impl Checker<'_> {
             .filter(|field| field.owner == owner)
             .filter(|field| {
                 self.infer.probe(|trial| {
-                    apply_signature(trial, pending, &field.scheme, self.symbols).is_ok()
+                    apply_signature(trial, pending, &field.scheme, &self.names).is_ok()
                 })
             })
             .map(|field| field.scheme.clone())
@@ -752,7 +734,7 @@ impl Checker<'_> {
                         pending.span,
                         format!(
                             "cannot resolve `{spelled}` on `{}` because `*` permits caller-chosen tags",
-                            show(receiver, self.symbols)
+                            show(receiver, &self.names)
                         ),
                     ));
                 }
@@ -851,9 +833,9 @@ impl Checker<'_> {
         pending: &PendingMethod,
         implementation: &MethodImpl,
     ) -> bool {
-        let symbols = self.symbols;
+        let names = &self.names;
         self.infer
-            .probe(|trial| apply_signature(trial, pending, &implementation.scheme, symbols).is_ok())
+            .probe(|trial| apply_signature(trial, pending, &implementation.scheme, names).is_ok())
     }
 
     pub(in crate::check) fn apply_field(
@@ -861,7 +843,7 @@ impl Checker<'_> {
         pending: &PendingMethod,
         scheme: &Scheme,
     ) -> Result<(), PassError> {
-        apply_signature(&mut self.infer, pending, scheme, self.symbols)
+        apply_signature(&mut self.infer, pending, scheme, &self.names)
             .map_err(|misfit| self.misfit(pending, misfit, None))?;
         // A bound satisfied by a field needs no method at the original access.
         if let Some(site) = pending.site {
@@ -965,7 +947,7 @@ impl Checker<'_> {
         let TypePair { expected, found } = show_pair(
             self.infer.resolve(parameter),
             self.infer.resolve(actual),
-            self.symbols,
+            &self.names,
         );
         failure(
             pending.module,
@@ -986,7 +968,7 @@ impl Checker<'_> {
         let TypePair { expected, found } = show_pair(
             self.infer.resolve(pending.result),
             self.infer.resolve(returned),
-            self.symbols,
+            &self.names,
         );
         failure(
             at.module,
@@ -1060,7 +1042,7 @@ impl Checker<'_> {
             &mut self.infer,
             pending,
             &implementation.scheme,
-            self.symbols,
+            &self.names,
         )
         .map_err(|misfit| self.misfit(pending, misfit, Some(implementation.target)))?;
         // Calls through bounds choose their implementation only during
