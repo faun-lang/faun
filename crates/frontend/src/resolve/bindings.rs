@@ -1,7 +1,7 @@
 use super::{
-    Advised, Alternatives, BindingContext, ClauseResolver, HashMap, HashSet, ModuleSyntax,
-    PassError, PatternAlternatives, PatternContext, Rebinding, RebindingScope, Symbol, equalities,
-    error, h, names_bound, prepend_equalities, s,
+    Alternatives, BindingContext, ClauseResolver, HashMap, HashSet, ModuleSyntax, PassError,
+    PatternAlternatives, PatternContext, Rebinding, RebindingScope, ResolveError, Symbol,
+    equalities, error, h, names_bound, prepend_equalities, s,
 };
 
 impl ClauseResolver<'_> {
@@ -113,15 +113,14 @@ impl ClauseResolver<'_> {
         let s::Pattern::Equal { span, name } = self.tree[self.tree.bare_pattern(pattern)] else {
             return Ok(());
         };
-        let shown = name.text(self.source);
         Err(error(
             self.module,
             span,
-            format!("`=={shown}` compares a part of a pattern, not the whole value"),
-        )
-        .help(format!(
-            "to compare the whole value, write `==` between values: `{value} == {shown}`"
-        )))
+            ResolveError::EqualityWithWhole {
+                name: name.text(self.source).to_owned(),
+                value: value.to_owned(),
+            },
+        ))
     }
 
     /// Assignment shadows the old local with a fresh one for the rest of the
@@ -131,15 +130,14 @@ impl ClauseResolver<'_> {
         name: s::Name,
         spelling: Symbol,
     ) -> Result<h::Pattern, PassError> {
-        let shown = name.text(self.source);
         if self.conditional > 0 {
             return Err(error(
                 self.module,
                 name.0,
-                format!("this assignment to `{shown}` might not execute"),
-            )
-            .label("in a condition, or the right of `&` or `|`")
-            .help("assign it on a line of its own, before or after"));
+                ResolveError::ConditionalAssignment {
+                    name: name.text(self.source).to_owned(),
+                },
+            ));
         }
         self.rebind(name, spelling)
     }
@@ -149,14 +147,15 @@ impl ClauseResolver<'_> {
         name: s::Name,
         spelling: Symbol,
     ) -> Result<h::Pattern, PassError> {
-        let shown = name.text(self.source);
         if let Some(bound) = self.shadowing.as_mut()
             && !bound.insert(spelling)
         {
             return Err(error(
                 self.module,
                 name.0,
-                format!("local `{shown}` is bound more than once"),
+                ResolveError::RepeatedLocal {
+                    name: name.text(self.source).to_owned(),
+                },
             ));
         }
         let local = self.fresh_local();
@@ -187,21 +186,14 @@ impl ClauseResolver<'_> {
         else {
             return Ok(());
         };
-        let shown = self.symbols.text(name);
-        let help = if scope == RebindingScope::Nested {
-            format!(
-                "bind the branch result to keep the updated value: `{shown} = if … then … else {shown}`"
-            )
-        } else {
-            "read what it binds, or leave the binding out".to_owned()
-        };
         Err(error(
             self.module,
             span,
-            format!("`{shown}` is bound again here and nothing reads it"),
-        )
-        .label("bound for nothing")
-        .help(help))
+            ResolveError::UnreadBinding {
+                name: self.symbols.text(name).to_owned(),
+                scope,
+            },
+        ))
     }
 
     pub(super) const fn fresh_local(&mut self) -> h::LocalId {
@@ -453,12 +445,15 @@ impl ClauseResolver<'_> {
                 .find(|name| bound.get(name) != these.get(name))
             {
                 let name = self.symbols.text(*name);
-                let message =
-                    format!("`{name}` is bound by some alternatives of this `|` and not others");
-                if let Some(error) = self.unbracketed(alternatives, name, &message) {
-                    return Err(error);
-                }
-                return Err(error(self.module, span, message));
+                return Err(self.ungrouped(alternatives, name).unwrap_or_else(|| {
+                    error(
+                        self.module,
+                        span,
+                        ResolveError::UnevenAlternatives {
+                            name: name.to_owned(),
+                        },
+                    )
+                }));
             }
             self.locals = after_first;
             resolved.push(pattern);
@@ -470,12 +465,7 @@ impl ClauseResolver<'_> {
 
     /// Suggest parentheses when `turn is 'L' | 'R'` was parsed as `(turn is
     /// 'L') | 'R'`.
-    pub(super) fn unbracketed(
-        &self,
-        alternatives: &[s::PatternId],
-        name: &str,
-        message: &str,
-    ) -> Option<PassError> {
+    fn ungrouped(&self, alternatives: &[s::PatternId], name: &str) -> Option<PassError> {
         let tree = self.tree;
         let (at, span, inner) =
             alternatives
@@ -505,7 +495,7 @@ impl ClauseResolver<'_> {
             return None;
         }
         let shown = |pattern: s::PatternId| tree[pattern].span().text(self.source).to_owned();
-        let bracketed: Vec<String> = alternatives
+        let alternatives = alternatives
             .iter()
             .enumerate()
             .map(|(other, &pattern)| {
@@ -516,13 +506,14 @@ impl ClauseResolver<'_> {
                 }
             })
             .collect();
-        Some(
-            error(self.module, span, message)
-                .label(format!("this binds `{name}` to `{}` alone", shown(inner)))
-                .help(format!(
-                    "to bind `{name}` to any of them, bracket the alternatives: `{name} is ({})`",
-                    bracketed.join(" | ")
-                )),
-        )
+        Some(error(
+            self.module,
+            span,
+            ResolveError::UngroupedAlternatives {
+                name: name.to_owned(),
+                bound: shown(inner),
+                alternatives,
+            },
+        ))
     }
 }

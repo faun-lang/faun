@@ -310,7 +310,7 @@ fn resolve_module(
                     return Err(error(
                         module.id,
                         clause.span,
-                        "`expect` needs `Bool`, but the type is not in scope",
+                        ResolveError::ExpectWithoutBool,
                     ));
                 };
                 items.push(h::Item::Signature(h::SignatureDecl {
@@ -380,11 +380,11 @@ fn resolve_module(
                         return Err(error(
                             module.id,
                             alias.span,
-                            format!(
-                                "constraint alias `{}` names its parameter `{}` twice",
-                                alias.name.text(source),
-                                symbols.text(parameter)
-                            ),
+                            ResolveError::RepeatedParameter {
+                                alias: AliasKind::Constraint,
+                                name: alias.name.text(source).to_owned(),
+                                parameter: symbols.text(parameter).to_owned(),
+                            },
                         ));
                     }
                     parameters.push(parameter);
@@ -447,31 +447,41 @@ fn alias_parameters(
     for parameter in &tree[alias.params] {
         let parameter = symbols.intern(parameter.text(source));
         if parameters.contains(&parameter) {
-            let message = format!(
-                "alias `{name}` names its parameter `{}` twice",
-                symbols.text(parameter)
-            );
-            return Err(error(module, alias.span, message));
+            return Err(error(
+                module,
+                alias.span,
+                ResolveError::RepeatedParameter {
+                    alias: AliasKind::Type,
+                    name: name.to_owned(),
+                    parameter: symbols.text(parameter).to_owned(),
+                },
+            ));
         }
         parameters.push(parameter);
     }
     let mut named = Vec::new();
     variables(ty, &mut named);
     if let Some(stray) = named.iter().find(|variable| !parameters.contains(variable)) {
-        let stray = symbols.text(*stray);
-        let message = format!("`{stray}` is not among the parameters of alias `{name}`");
-        return Err(error(module, alias.span, message).help(format!(
-            "write it among them, `{name}({stray})`, or name a type"
-        )));
+        return Err(error(
+            module,
+            alias.span,
+            ResolveError::UndeclaredParameter {
+                alias: name.to_owned(),
+                variable: symbols.text(*stray).to_owned(),
+            },
+        ));
     }
     if let Some(unused) = parameters
         .iter()
         .find(|parameter| !named.contains(parameter))
     {
-        let unused = symbols.text(*unused);
-        let message = format!("alias `{name}` never uses its parameter `{unused}`");
-        return Err(error(module, alias.span, message).help(
-            "this alias omits a type parameter, so it cannot distinguish its instantiations: declare a type with `:`",
+        return Err(error(
+            module,
+            alias.span,
+            ResolveError::UnusedParameter {
+                alias: name.to_owned(),
+                parameter: symbols.text(*unused).to_owned(),
+            },
         ));
     }
     Ok(parameters)
@@ -527,7 +537,7 @@ impl Resolution {
                     .collect(),
             };
             expand_constraints(&[applied], constraint_aliases, symbols)
-                .map_err(|message| error(alias.module, alias.span, message))?;
+                .map_err(|problem| error(alias.module, alias.span, problem))?;
         }
         // Expand unused aliases too, so a recursive alias fails at its
         // declaration.
@@ -545,7 +555,7 @@ impl Resolution {
                 symbols,
                 &mut Vec::new(),
             )
-            .map_err(|message| error(alias.module, alias.span, message))?;
+            .map_err(|problem| error(alias.module, alias.span, problem))?;
             self.expanded.insert(
                 name,
                 Alias {
@@ -570,8 +580,8 @@ impl Resolution {
                             .chain(data.wrapper.iter_mut().map(|wrapper| &mut wrapper.field));
                         for field in fields {
                             *field = expand(field, expanded, symbols, &mut Vec::new())
-                                .and_then(|field| Ok(typed(field, constraint_aliases, symbols)?))
-                                .map_err(|message| error(id, span, message))?;
+                                .and_then(|field| typed(field, constraint_aliases, symbols))
+                                .map_err(|problem| error(id, span, problem))?;
                         }
                         for method in &mut data.methods {
                             if let h::MethodItem::Signature(signature) = method {
@@ -583,7 +593,7 @@ impl Resolution {
                                     },
                                     symbols,
                                 )
-                                .map_err(|message| error(id, signature.span, message))?;
+                                .map_err(|problem| error(id, signature.span, problem))?;
                             }
                         }
                     }
@@ -596,7 +606,7 @@ impl Resolution {
                             },
                             symbols,
                         )
-                        .map_err(|message| error(id, signature.span, message))?;
+                        .map_err(|problem| error(id, signature.span, problem))?;
                     }
                     h::Item::Clause(_) => {}
                 }
@@ -613,7 +623,7 @@ fn expand_signature(
         constraint_aliases,
     }: ExpandedAliases<'_>,
     symbols: &mut Symbols,
-) -> Result<(), PassError> {
+) -> Result<(), ResolveError> {
     signature.constraints =
         expand_constraints(&signature.constraints, constraint_aliases, symbols)?;
     let written = signature
@@ -650,7 +660,7 @@ fn typed(
     ty: h::Type,
     constraint_aliases: &ConstraintAliases,
     symbols: &Symbols,
-) -> Result<h::Type, String> {
+) -> Result<h::Type, ResolveError> {
     fn named(ty: &h::Type, constraint_aliases: &ConstraintAliases) -> Option<Symbol> {
         match ty {
             h::Type::Named(name, _) if constraint_aliases.contains_key(name) => Some(*name),
@@ -661,10 +671,9 @@ fn typed(
         }
     }
     named(&ty, constraint_aliases).map_or(Ok(ty), |alias| {
-        Err(format!(
-            "`{}` is a constraint alias, which is applied in a `where` clause and is no type",
-            symbols.spelling(alias).to_owned()
-        ))
+        Err(ResolveError::ConstraintAliasAsType {
+            alias: symbols.spelling(alias).to_owned(),
+        })
     })
 }
 
@@ -674,7 +683,7 @@ fn expand_constraints(
     written: &[h::Constraint],
     aliases: &ConstraintAliases,
     symbols: &mut Symbols,
-) -> Result<Vec<h::Constraint>, String> {
+) -> Result<Vec<h::Constraint>, ResolveError> {
     let mut expansion = Expansion {
         aliases,
         applications: Vec::new(),
@@ -711,7 +720,11 @@ struct Expansion<'a> {
 }
 
 impl Expansion<'_> {
-    fn add(&mut self, constraint: h::Constraint, symbols: &mut Symbols) -> Result<(), String> {
+    fn add(
+        &mut self,
+        constraint: h::Constraint,
+        symbols: &mut Symbols,
+    ) -> Result<(), ResolveError> {
         let (variable, member, ty) = match constraint {
             h::Constraint::Member {
                 variable,
@@ -734,11 +747,10 @@ impl Expansion<'_> {
         });
         match earlier {
             Some(earlier) if *earlier == ty => Ok(()),
-            Some(_) => Err(format!(
-                "`{}.{}` is required twice, at two different types",
-                symbols.text(variable),
-                symbols.text(member)
-            )),
+            Some(_) => Err(ResolveError::ConflictingBounds {
+                variable: symbols.text(variable).to_owned(),
+                member: symbols.text(member).to_owned(),
+            }),
             None => {
                 let through = self
                     .through
@@ -760,21 +772,23 @@ impl Expansion<'_> {
         name: Symbol,
         arguments: &[h::Type],
         symbols: &mut Symbols,
-    ) -> Result<(), String> {
+    ) -> Result<(), ResolveError> {
         let aliases = self.aliases;
         let spelled = symbols.spelling(name).to_owned();
         let alias = aliases
             .get(&name)
-            .ok_or_else(|| format!("`{spelled}` is not a constraint alias"))?;
+            .ok_or_else(|| ResolveError::NotConstraintAlias {
+                name: spelled.clone(),
+            })?;
         if alias.parameters.len() != arguments.len() {
-            return Err(format!(
-                "constraint alias `{spelled}` takes {}, and is given {}",
-                counted(alias.parameters.len(), "argument"),
-                arguments.len()
-            ));
+            return Err(ResolveError::ConstraintAliasArguments {
+                alias: spelled,
+                expected: alias.parameters.len(),
+                given: arguments.len(),
+            });
         }
         if self.expanding.contains(&name) {
-            return Err(format!("constraint alias `{spelled}` applies itself"));
+            return Err(ResolveError::RecursiveConstraintAlias { alias: spelled });
         }
         let application = AliasApplication {
             name,
@@ -793,10 +807,9 @@ impl Expansion<'_> {
         }
         if self.applications.len() > ALIAS_PARTS {
             let outermost = self.expanding.first().copied().unwrap_or(name);
-            return Err(format!(
-                "constraint alias `{}` applies more than {ALIAS_PARTS} aliases",
-                symbols.spelling(outermost).to_owned()
-            ));
+            return Err(ResolveError::OversizedConstraintAlias {
+                alias: symbols.spelling(outermost).to_owned(),
+            });
         }
         let mut substitution: HashMap<Symbol, h::Type> = alias
             .parameters
@@ -843,10 +856,10 @@ impl Expansion<'_> {
                     ..
                 } => {
                     let h::Type::Variable(variable) = substitution[variable] else {
-                        return Err(format!(
-                            "constraint alias `{spelled}` bounds `{}`, which is given a type rather than a type variable",
-                            symbols.text(*variable)
-                        ));
+                        return Err(ResolveError::BoundOnType {
+                            alias: spelled,
+                            parameter: symbols.text(*variable).to_owned(),
+                        });
                     };
                     h::Constraint::Member {
                         variable,
@@ -907,27 +920,22 @@ fn expand(
     aliases: &Aliases,
     symbols: &Symbols,
     expanding: &mut Vec<Symbol>,
-) -> Result<h::Type, PassError> {
+) -> Result<h::Type, ResolveError> {
     let spelled = |name: Symbol| symbols.spelling(name).to_owned();
     Ok(match ty {
         h::Type::Named(name, arguments) if aliases.contains_key(name) => {
             let alias = &aliases[name];
             if arguments.len() != alias.parameters.len() {
-                let message = match alias.parameters.len() {
-                    0 => format!("`{}` is an alias and takes no arguments", spelled(*name)),
-                    expected => format!(
-                        "alias `{}` expects {wanted} type{}, but this use supplies {}",
-                        spelled(*name),
-                        if expected == 1 { "" } else { "s" },
-                        arguments.len(),
-                        wanted = expected
-                    ),
-                };
-                return Err(PassError::from(message));
+                return Err(ResolveError::AliasArguments {
+                    alias: spelled(*name),
+                    expected: alias.parameters.len(),
+                    given: arguments.len(),
+                });
             }
             if expanding.contains(name) {
-                let message = format!("alias `{}` names itself", spelled(*name));
-                return Err(PassError::from(message).help("declare a recursive type with `:`"));
+                return Err(ResolveError::RecursiveAlias {
+                    alias: spelled(*name),
+                });
             }
             let arguments = arguments
                 .iter()
@@ -947,10 +955,9 @@ fn expand(
                 },
             );
             if made > ALIAS_PARTS {
-                return Err(PassError::from(format!(
-                    "alias `{}` names a type of more than {ALIAS_PARTS} parts",
-                    spelled(*name)
-                )));
+                return Err(ResolveError::OversizedAlias {
+                    alias: spelled(*name),
+                });
             }
             let replacements = alias.parameters.iter().copied().zip(arguments).collect();
             substituted(&definition, &replacements)
@@ -1016,28 +1023,21 @@ fn resolve_clauses(
         return Err(error(
             module,
             again,
-            format!(
-                "this clause names `{shown}`'s payload twice, so `{shown}(…)` in its body \
-                 would have no one constructor to put back"
-            ),
-        )
-        .help("match the constructors instead"));
+            ResolveError::SumPatternTwice { sum: shown },
+        ));
     }
     let variants = &scope.types[&spelling].variants;
     if let Some(&(constructor, carried)) = variants.iter().find(|(_, carried)| *carried != bound) {
-        let constructor = symbols.spelling(constructor).to_owned();
         return Err(error(
             module,
             span,
-            format!(
-                "`{constructor}` has {carried} field{}, but `{shown}` binds {bound}",
-                if carried == 1 { "" } else { "s" }
-            ),
-        )
-        .help(format!(
-            "`{shown}(…)` covers every constructor only where each carries as many fields as \
-             it names; match the constructors instead"
-        )));
+            ResolveError::SumPatternFields {
+                sum: shown,
+                bound,
+                constructor: symbols.spelling(constructor).to_owned(),
+                carried,
+            },
+        ));
     }
     variants
         .iter()
@@ -1348,6 +1348,8 @@ struct ClauseResolver<'a> {
 }
 
 mod bindings;
+mod errors;
+use errors::{AliasKind, HiddenPlace, MemberKind, NameKind, ResolveError};
 mod expressions;
 mod patterns;
 
@@ -1367,7 +1369,10 @@ fn global_value(
         error(
             module,
             name.0,
-            format!("unknown value `{}`", name.text(source)),
+            ResolveError::Unknown {
+                kind: NameKind::Value,
+                name: name.text(source).to_owned(),
+            },
         )
     })
 }
@@ -1384,7 +1389,10 @@ fn method_name(
         error(
             module,
             name.0,
-            format!("unknown method `{}`", name.text(source)),
+            ResolveError::Unknown {
+                kind: NameKind::Method,
+                name: name.text(source).to_owned(),
+            },
         )
     })
 }
@@ -1397,11 +1405,17 @@ fn twice(names: impl Iterator<Item = s::Name>, source: &str) -> Option<s::Name> 
 }
 
 fn repeated(module: ModuleId, span: s::Span, field: &str) -> PassError {
-    error(module, span, format!("this record names `{field}` twice")).label("named again here")
+    error(
+        module,
+        span,
+        ResolveError::RepeatedField {
+            field: field.to_owned(),
+        },
+    )
 }
 
-fn error(module: ModuleId, span: s::Span, message: impl Into<PassError>) -> PassError {
-    message.into().placed(module, span)
+fn error(module: ModuleId, span: s::Span, problem: ResolveError) -> PassError {
+    PassError::from(problem).placed(module, span)
 }
 
 #[cfg(test)]

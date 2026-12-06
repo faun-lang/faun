@@ -1,6 +1,7 @@
 use super::{
-    Advised, ClauseResolver, Compared, ConstructorSubstitution, PassError, PatternAlternatives,
-    PatternContext, capitalised, error, h, literal, named_whole, repeated, s, standing_sum, twice,
+    ClauseResolver, Compared, ConstructorSubstitution, NameKind, PassError, PatternAlternatives,
+    PatternContext, ResolveError, capitalised, error, h, literal, named_whole, repeated, s,
+    standing_sum, twice,
 };
 
 impl ClauseResolver<'_> {
@@ -8,21 +9,15 @@ impl ClauseResolver<'_> {
     /// alternatives.
     pub(super) fn total_pattern(&mut self, pattern: s::PatternId) -> Result<h::Pattern, PassError> {
         if let Some(span) = named_whole(self.tree, pattern) {
-            return Err(error(
-                self.module,
-                span,
-                "this binding names the value and takes it apart at once",
-            )
-            .help("bind the name on its own line, then take that name apart on the next"));
+            return Err(error(self.module, span, ResolveError::BindingNamesWhole));
         }
         let resolved = self.pattern(pattern)?;
         if resolved.has_alternatives() {
             return Err(error(
                 self.module,
                 self.tree[pattern].span(),
-                "a binding cannot contain alternatives: use `|` in a clause parameter or a test",
-            )
-            .help("test the value: `value is (A(x) | B(x)) else return …`"));
+                ResolveError::BindingWithAlternatives,
+            ));
         }
         Ok(resolved)
     }
@@ -93,24 +88,22 @@ impl ClauseResolver<'_> {
                     return Ok(h::Pattern::Bind(again));
                 }
                 if again_here && self.alternatives == PatternAlternatives::Outside {
-                    let shown = name.text(self.source);
                     return Err(error(
                         self.module,
                         name.0,
-                        format!("`{shown}` is written twice in a pattern that cannot fail"),
-                    )
-                    .label("written again here")
-                    .help("give each part a separate name: only clause parameters and tests can compare repeated names"));
+                        ResolveError::RepeatedInBinding {
+                            name: name.text(self.source).to_owned(),
+                        },
+                    ));
                 }
                 if again_here {
-                    let shown = name.text(self.source);
                     return Err(error(
                         self.module,
                         name.0,
-                        format!("`{shown}` is written twice in an alternative of an `|`"),
-                    )
-                    .label("written again here")
-                    .help("compare the parts in a guard instead of repeating a name within an alternative"));
+                        ResolveError::RepeatedInAlternative {
+                            name: name.text(self.source).to_owned(),
+                        },
+                    ));
                 }
                 let again = self
                     .alternative
@@ -149,15 +142,13 @@ impl ClauseResolver<'_> {
                 }
                 // A sum-name pattern is only expanded in a clause head.
                 if !fields.is_empty() && standing_sum(self.scope, spelling).is_some() {
-                    let shown = name.text(self.source);
                     return Err(error(
                         self.module,
                         *span,
-                        format!(
-                            "`{shown}(…)` can match every constructor of `{shown}` only in clause parameters"
-                        ),
-                    )
-                    .help("take the value apart in a clause of its own"));
+                        ResolveError::SumPatternOutsideParameters {
+                            sum: name.text(self.source).to_owned(),
+                        },
+                    ));
                 }
                 // An undeclared name is structural. A claim by a declaration
                 // makes the choice type-dependent.
@@ -170,7 +161,10 @@ impl ClauseResolver<'_> {
                         return Err(error(
                             self.module,
                             *span,
-                            format!("unknown constructor `{}`", name.text(self.source)),
+                            ResolveError::Unknown {
+                                kind: NameKind::Constructor,
+                                name: name.text(self.source).to_owned(),
+                            },
                         ));
                     }
                 })
@@ -246,22 +240,20 @@ impl ClauseResolver<'_> {
             }
             s::Pattern::Or { span, alternatives } => self.alternatives(*span, &tree[*alternatives]),
             s::Pattern::Equal { span, name } => {
-                let shown = span.text(self.source);
+                let written = span.text(self.source).to_owned();
                 if self.alternatives == PatternAlternatives::Inside {
                     return Err(error(
                         self.module,
                         *span,
-                        format!("`{shown}` compares across alternatives, but another alternative may not bind it"),
-                    )
-                    .help("test each alternative on its own, joined by `|`: `r is Ok(==n) | r is Err(_)`"));
+                        ResolveError::EqualityInAlternative { written },
+                    ));
                 }
                 if self.compared.is_none() {
                     return Err(error(
                         self.module,
                         *span,
-                        format!("`{shown}` compares only in a clause's head or a test"),
-                    )
-                    .help("a binding's pattern cannot fail: test the value with `value is pattern else return …`"));
+                        ResolveError::EqualityInBinding { written },
+                    ));
                 }
                 // Repeating a name in one pattern adds an equality test.
                 let spelling = self.symbols.intern(name.text(self.source));
@@ -270,13 +262,14 @@ impl ClauseResolver<'_> {
                     .as_ref()
                     .is_none_or(|bound| bound.contains(&spelling));
                 if own && self.locals.contains_key(&spelling) {
-                    let written = name.text(self.source);
                     return Err(error(
                         self.module,
                         *span,
-                        format!("`{shown}` compares with a name from outside its pattern, and this pattern binds `{written}`"),
-                    )
-                    .help(format!("write `{written}` again in place of `{shown}` to compare the two parts for equality")));
+                        ResolveError::EqualityWithOwnName {
+                            written,
+                            name: name.text(self.source).to_owned(),
+                        },
+                    ));
                 }
                 let value = self.written(&s::Expr {
                     span: name.0,
