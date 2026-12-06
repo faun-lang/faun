@@ -1,0 +1,13 @@
+error: `Str` has no field or method `add`
+ --> a_use_of_a_broken_unsigned_definition_is_not_checked.fn:1:12
+  |
+1 | base(n) -> "${n}" + 1
+  |            ^^^^^^^^^^
+
+error: mismatched types
+  --> a_use_of_a_broken_unsigned_definition_is_not_checked.fn:11:13
+   |
+10 | other : Nat -> Str
+   |                --- expected because of this return type
+11 | other(n) -> n
+   |             ^ expected `Str`, found `Nat`

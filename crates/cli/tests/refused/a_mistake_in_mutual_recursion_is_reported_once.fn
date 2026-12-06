@@ -1,0 +1,9 @@
+is_even(0) -> Bool.True
+is_even(n) -> is_odd(n - "1")
+
+is_odd(0) -> Bool.False
+is_odd(n) -> is_even(n - 1)
+
+parity(n) -> if is_even(n) then "even" else "odd"
+
+expect parity(3) == 1

@@ -1,0 +1,5 @@
+error: `Str` has no field or method `sub`
+ --> a_mistake_in_mutual_recursion_is_reported_once.fn:2:22
+  |
+2 | is_even(n) -> is_odd(n - "1")
+  |                      ^^^^^^^
