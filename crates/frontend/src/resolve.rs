@@ -243,180 +243,31 @@ fn in_order<'a>(items: &'a [s::Item], tree: &'a s::Tree) -> impl Iterator<Item =
 fn resolve_module(
     module: &LoadedModule,
     source: &str,
-    ModuleScope {
-        scope,
-        values,
-        modules,
-    }: ModuleScope<'_>,
-    ResolutionIds { symbols, sites }: ResolutionIds<'_>,
-    NewAliases {
-        aliases,
-        constraint_aliases,
-    }: NewAliases<'_>,
+    names: ModuleScope<'_>,
+    ids: ResolutionIds<'_>,
+    aliases: NewAliases<'_>,
 ) -> Result<h::Module, PassError> {
-    let mut items = Vec::new();
-    let mut expectations = Vec::new();
-    let mut examples = Vec::new();
+    let scope = names.scope;
     let tree = &module.syntax.tree;
+    let mut resolver = ModuleResolver {
+        module,
+        syntax: ModuleSyntax { source, tree },
+        names,
+        ids,
+        aliases,
+        items: Vec::new(),
+        expectations: Vec::new(),
+        examples: Vec::new(),
+    };
     for step in in_order(&module.syntax.items, tree) {
-        match step {
-            Step::Item(s::Item::Data(data)) => items.push(h::Item::Data(resolve_data(
-                module.id,
-                data,
-                ModuleSyntax { source, tree },
-                ModuleScope {
-                    scope,
-                    values,
-                    modules,
-                },
-                symbols,
-                sites,
-            )?)),
-            Step::Item(s::Item::Signature(signature)) => {
-                let name = global_value(module.id, signature.name, source, scope, symbols)?;
-                items.push(h::Item::Signature(resolve_signature(
-                    module.id,
-                    signature,
-                    name,
-                    ModuleSyntax { source, tree },
-                    scope,
-                    symbols,
-                )?));
-            }
-            Step::Item(s::Item::Clause(clause)) => {
-                let name = global_value(module.id, clause.name, source, scope, symbols)?;
-                let clause = resolve_clause(
-                    module.id,
-                    clause,
-                    name,
-                    ModuleSyntax { source, tree },
-                    ModuleScope {
-                        scope,
-                        values,
-                        modules,
-                    },
-                    None,
-                    ResolutionIds { symbols, sites },
-                )?;
-                items.push(h::Item::Clause(clause));
-            }
-            Step::Item(s::Item::Expect(s::Expect { clause, example_of }))
-            | Step::Example(s::Expect { clause, example_of }) => {
-                let name = symbols.intern(&format!(
-                    "{}$$expect {}",
-                    symbols.text(module.namespace),
-                    expectations.len() + 1
-                ));
-                let spelling = symbols.intern("expect");
-                let boolean = symbols.intern("Bool");
-                let Some(boolean) = scope.types.get(&boolean) else {
-                    return Err(error(
-                        module.id,
-                        clause.span,
-                        ResolveError::ExpectWithoutBool,
-                    ));
-                };
-                items.push(h::Item::Signature(h::SignatureDecl {
-                    span: clause.span,
-                    name,
-                    spelling,
-                    parameters: Vec::new(),
-                    result: h::Type::Named(boolean.canonical, Vec::new()),
-                    source: h::SignatureSource::Expect,
-                    constraints: Vec::new(),
-                }));
-                items.push(h::Item::Clause(resolve_clause(
-                    module.id,
-                    clause,
-                    name,
-                    ModuleSyntax { source, tree },
-                    ModuleScope {
-                        scope,
-                        values,
-                        modules,
-                    },
-                    None,
-                    ResolutionIds { symbols, sites },
-                )?));
-                expectations.push(name);
-                if let Some(example) = example_of {
-                    examples.push((name, symbols.intern(&example.text(source))));
-                }
-            }
-            Step::Item(s::Item::Alias(alias)) => {
-                let local = symbols.intern(alias.name.text(source));
-                let canonical = scope.types[&local].canonical;
-                let ty = written_type(
-                    module.id,
-                    alias.ty,
-                    ModuleSyntax { source, tree },
-                    scope,
-                    symbols,
-                )?;
-                let parameters = alias_parameters(
-                    module.id,
-                    alias,
-                    &ty,
-                    ModuleSyntax { source, tree },
-                    symbols,
-                )?;
-                aliases.insert(
-                    canonical,
-                    Alias {
-                        parameters,
-                        ty,
-                        module: module.id,
-                        span: alias.span,
-                    },
-                );
-            }
-            Step::Item(s::Item::Constraints(alias)) => {
-                let local = symbols.intern(alias.name.text(source));
-                let canonical = scope.types[&local].canonical;
-                let mut parameters = Vec::with_capacity(alias.parameters.len());
-                for parameter in &tree[alias.parameters] {
-                    let parameter = symbols.intern(parameter.text(source));
-                    if parameters.contains(&parameter) {
-                        return Err(error(
-                            module.id,
-                            alias.span,
-                            ResolveError::RepeatedParameter {
-                                alias: AliasKind::Constraint,
-                                name: alias.name.text(source).to_owned(),
-                                parameter: symbols.text(parameter).to_owned(),
-                            },
-                        ));
-                    }
-                    parameters.push(parameter);
-                }
-                let constraints = tree[alias.constraints]
-                    .iter()
-                    .map(|constraint| {
-                        resolve_constraint(
-                            module.id,
-                            constraint,
-                            ModuleSyntax { source, tree },
-                            scope,
-                            symbols,
-                        )
-                    })
-                    .collect::<Result<_, _>>()?;
-                constraint_aliases.insert(
-                    canonical,
-                    ConstraintAlias {
-                        parameters,
-                        constraints,
-                        module: module.id,
-                        span: alias.span,
-                    },
-                );
-            }
-            Step::Item(s::Item::Header(_) | s::Item::Import(_) | s::Item::Exports(_)) => {}
-            Step::Item(s::Item::Error(_)) => {
-                unreachable!("a module that did not parse is not loaded")
-            }
-        }
+        resolver.step(step)?;
     }
+    let ModuleResolver {
+        items,
+        expectations,
+        examples,
+        ..
+    } = resolver;
     let mut visible_methods: Vec<_> = scope
         .types
         .values()
@@ -435,6 +286,184 @@ fn resolve_module(
         expectations,
         examples,
     })
+}
+
+struct ModuleResolver<'a> {
+    module: &'a LoadedModule,
+    syntax: ModuleSyntax<'a>,
+    names: ModuleScope<'a>,
+    ids: ResolutionIds<'a>,
+    aliases: NewAliases<'a>,
+    items: Vec<h::Item>,
+    expectations: Vec<Symbol>,
+    examples: Vec<(Symbol, Symbol)>,
+}
+
+impl ModuleResolver<'_> {
+    fn step(&mut self, step: Step<'_>) -> Result<(), PassError> {
+        match step {
+            Step::Item(s::Item::Data(data)) => {
+                let data = resolve_data(
+                    self.module.id,
+                    data,
+                    self.syntax,
+                    self.names,
+                    self.ids.symbols,
+                    self.ids.sites,
+                )?;
+                self.items.push(h::Item::Data(data));
+            }
+            Step::Item(s::Item::Signature(signature)) => {
+                let name = self.global(signature.name)?;
+                let signature = resolve_signature(
+                    self.module.id,
+                    signature,
+                    name,
+                    self.syntax,
+                    self.names.scope,
+                    self.ids.symbols,
+                )?;
+                self.items.push(h::Item::Signature(signature));
+            }
+            Step::Item(s::Item::Clause(clause)) => {
+                let name = self.global(clause.name)?;
+                self.clause(clause, name)?;
+            }
+            Step::Item(s::Item::Expect(expect)) | Step::Example(expect) => {
+                self.expectation(expect)?;
+            }
+            Step::Item(s::Item::Alias(alias)) => self.alias(alias)?,
+            Step::Item(s::Item::Constraints(alias)) => self.constraint_alias(alias)?,
+            Step::Item(s::Item::Header(_) | s::Item::Import(_) | s::Item::Exports(_)) => {}
+            Step::Item(s::Item::Error(_)) => {
+                unreachable!("a module that did not parse is not loaded")
+            }
+        }
+        Ok(())
+    }
+
+    fn global(&mut self, name: s::Name) -> Result<Symbol, PassError> {
+        global_value(
+            self.module.id,
+            name,
+            self.syntax.source,
+            self.names.scope,
+            self.ids.symbols,
+        )
+    }
+
+    fn clause(&mut self, clause: &s::Clause, name: Symbol) -> Result<(), PassError> {
+        let clause = resolve_clause(
+            self.module.id,
+            clause,
+            name,
+            self.syntax,
+            self.names,
+            None,
+            ResolutionIds {
+                symbols: self.ids.symbols,
+                sites: self.ids.sites,
+            },
+        )?;
+        self.items.push(h::Item::Clause(clause));
+        Ok(())
+    }
+
+    fn expectation(
+        &mut self,
+        s::Expect { clause, example_of }: &s::Expect,
+    ) -> Result<(), PassError> {
+        let symbols = &mut *self.ids.symbols;
+        let name = symbols.intern(&format!(
+            "{}$$expect {}",
+            symbols.text(self.module.namespace),
+            self.expectations.len() + 1
+        ));
+        let spelling = symbols.intern("expect");
+        let boolean = symbols.intern("Bool");
+        let Some(boolean) = self.names.scope.types.get(&boolean) else {
+            return Err(error(
+                self.module.id,
+                clause.span,
+                ResolveError::ExpectWithoutBool,
+            ));
+        };
+        self.items.push(h::Item::Signature(h::SignatureDecl {
+            span: clause.span,
+            name,
+            spelling,
+            parameters: Vec::new(),
+            result: h::Type::Named(boolean.canonical, Vec::new()),
+            source: h::SignatureSource::Expect,
+            constraints: Vec::new(),
+        }));
+        self.clause(clause, name)?;
+        self.expectations.push(name);
+        if let Some(example) = example_of {
+            let example = self.ids.symbols.intern(&example.text(self.syntax.source));
+            self.examples.push((name, example));
+        }
+        Ok(())
+    }
+
+    fn alias(&mut self, alias: &s::AliasDecl) -> Result<(), PassError> {
+        let symbols = &mut *self.ids.symbols;
+        let scope = self.names.scope;
+        let local = symbols.intern(alias.name.text(self.syntax.source));
+        let canonical = scope.types[&local].canonical;
+        let ty = written_type(self.module.id, alias.ty, self.syntax, scope, symbols)?;
+        let parameters = alias_parameters(self.module.id, alias, &ty, self.syntax, symbols)?;
+        self.aliases.aliases.insert(
+            canonical,
+            Alias {
+                parameters,
+                ty,
+                module: self.module.id,
+                span: alias.span,
+            },
+        );
+        Ok(())
+    }
+
+    fn constraint_alias(&mut self, alias: &s::ConstraintAliasDecl) -> Result<(), PassError> {
+        let ModuleSyntax { source, tree } = self.syntax;
+        let symbols = &mut *self.ids.symbols;
+        let scope = self.names.scope;
+        let local = symbols.intern(alias.name.text(source));
+        let canonical = scope.types[&local].canonical;
+        let mut parameters = Vec::with_capacity(alias.parameters.len());
+        for parameter in &tree[alias.parameters] {
+            let parameter = symbols.intern(parameter.text(source));
+            if parameters.contains(&parameter) {
+                return Err(error(
+                    self.module.id,
+                    alias.span,
+                    ResolveError::RepeatedParameter {
+                        alias: AliasKind::Constraint,
+                        name: alias.name.text(source).to_owned(),
+                        parameter: symbols.text(parameter).to_owned(),
+                    },
+                ));
+            }
+            parameters.push(parameter);
+        }
+        let constraints = tree[alias.constraints]
+            .iter()
+            .map(|constraint| {
+                resolve_constraint(self.module.id, constraint, self.syntax, scope, symbols)
+            })
+            .collect::<Result<_, _>>()?;
+        self.aliases.constraint_aliases.insert(
+            canonical,
+            ConstraintAlias {
+                parameters,
+                constraints,
+                module: self.module.id,
+                span: alias.span,
+            },
+        );
+        Ok(())
+    }
 }
 
 /// Every parameter of a transparent alias must occur in its definition. An
