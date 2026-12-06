@@ -16,7 +16,7 @@ use super::*;
     clippy::redundant_closure_for_method_calls,
     reason = "the builder method is not lifetime-general enough as a direct callback"
 )]
-fn a_cell_with_no_fields_is_never_allocated() {
+fn encodes_empty_cell_without_allocation() {
     let (mut source, main) = Program::new("main");
     let identity = source.declare("identity", &[Class::Cell], &[Class::Cell]);
     source.define(identity, |b, params| b.ret(params));
@@ -75,7 +75,7 @@ fn known_bytes(b: &mut Builder<'_>, shape: ShapeId, bytes: &[u8]) -> ValueId {
 /// views into it counts no claims to it however many rows it pushes: no row
 /// retains it, and the rows read back what was laid out.
 #[test]
-fn rows_of_an_immortal_buffer_count_no_claims_to_it() {
+fn skips_claims_on_immortal_buffer() {
     let (mut source, main) = Program::new("main");
     source.define(main, |b, _| {
         let bytes = b.shape(&[Class::fixed(8)]);
@@ -203,7 +203,7 @@ fn decoded(p: &Program, evaluation: &Evaluation, bits: u16) -> BigUint {
     clippy::too_many_lines,
     reason = "differential fixture over widths, operations, and pairs either side of the boundary"
 )]
-fn arithmetic_across_the_immediate_boundary_matches_the_reference() {
+fn matches_arithmetic_across_immediate_boundary() {
     for bits in [16, 32, 64] {
         let half = natural::half(bits);
         let most = u64::MAX >> (64 - bits);
@@ -277,7 +277,7 @@ fn arithmetic_across_the_immediate_boundary_matches_the_reference() {
 /// The last immediate and the first boxed word meet at the same boundary
 /// for every layout. Only the guarded arm may decode by shifting the handle.
 #[test]
-fn guarded_naturals_decode_only_within_the_immediate_range() {
+fn guards_immediate_natural_decoding() {
     for (bits, limit) in [16u16, 32, 64]
         .into_iter()
         .flat_map(|bits| [1, 256, 1u64 << (bits - 1)].map(|limit| (bits, limit)))
@@ -326,7 +326,7 @@ fn guarded_naturals_decode_only_within_the_immediate_range() {
 /// taking five that never comes back, as md5's loop over its input does,
 /// is called this way.
 #[test]
-fn nothing_is_released_after_a_call_that_does_not_come_back() {
+fn skips_releases_after_nonreturning_call() {
     let (mut p, main) = Program::new("main");
     let exit = crate::platform::Routines::builtin().declare(&mut p, "exit!");
     let leave = p.declare_never("leave", &[Class::Cell]);
@@ -369,7 +369,7 @@ const fn fixed_heap(word_bits: u16, heap_bytes: usize) -> Config {
 }
 
 #[test]
-fn unsupported_representations_are_errors_not_pointer_reinterpretations() {
+fn rejects_unsupported_representations() {
     for (source, target) in [
         (Class::Address, Class::Natural),
         (Class::Natural, Class::Address),
@@ -400,7 +400,7 @@ fn unsupported_representations_are_errors_not_pointer_reinterpretations() {
 }
 
 #[test]
-fn natural_host_signatures_do_not_become_address_signatures() {
+fn rejects_natural_host_arguments_as_addresses() {
     let mut routines = crate::platform::Routines::builtin();
     routines.push(crate::platform::Routine {
         name: "foreign".into(),
@@ -441,7 +441,7 @@ fn natural_host_signatures_do_not_become_address_signatures() {
     clippy::too_many_lines,
     reason = "host setup, allocation fixture and observed failure ordering"
 )]
-fn exhaustion_preserves_effect_order_and_exits_instead_of_returning_zero() {
+fn halts_on_exhaustion_after_prior_effects() {
     for bits in [16, 32, 64] {
         let mut routines = crate::platform::Routines::builtin();
         routines.push(crate::platform::Routine {
@@ -499,7 +499,7 @@ fn exhaustion_preserves_effect_order_and_exits_instead_of_returning_zero() {
 }
 
 #[test]
-fn source_host_arguments_are_not_implicitly_truncated() {
+fn rejects_implicit_host_argument_truncation() {
     // A sum of two counts a word holds may not fit a word, and a status must.
     let routines = crate::platform::Routines::builtin().with_word(64);
     let mut library = barb::fixture::Library::new();
@@ -546,7 +546,7 @@ fn source_host_arguments_are_not_implicitly_truncated() {
 }
 
 #[test]
-fn scalar_fast_path_has_no_runtime_code_data_or_globals() {
+fn omits_runtime_sections_for_scalar_code() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let result = b.constant(Class::Word, 42);
@@ -574,7 +574,7 @@ fn scalar_fast_path_has_no_runtime_code_data_or_globals() {
 /// buffer: a natural too large to be immediate is freed by the write, and
 /// nothing is left when the program ends.
 #[test]
-fn a_natural_written_over_in_place_is_given_up_where_it_is_written() {
+fn releases_natural_on_in_place_overwrite() {
     let (mut source, main) = Program::new("main");
     source.define(main, |b, _| {
         let naturals = b.shape(&[Class::Natural]);
@@ -613,7 +613,7 @@ fn a_natural_written_over_in_place_is_given_up_where_it_is_written() {
 /// both runs of the one buffer: held once, they are turned where they lie,
 /// a word at a time and with no routine called, and nothing is copied.
 #[test]
-fn a_front_of_words_turned_round_before_its_rest_is_turned_where_it_lies() {
+fn reverses_unique_prefix_in_place() {
     let (mut source, main) = Program::new("main");
     source.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
@@ -669,7 +669,7 @@ fn calls_to(legalized: &Program, evaluation: &Evaluation, name: &str) -> u64 {
 /// copied a word at a time where the prepend is, with no routine making
 /// room or copying, and the list read afterwards is as it was.
 #[test]
-fn a_front_of_words_turned_round_before_its_rest_held_twice_is_copied_where_it_is() {
+fn copies_aliased_prefix_before_reversing() {
     let (mut source, main) = Program::new("main");
     source.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
@@ -716,7 +716,7 @@ fn a_front_of_words_turned_round_before_its_rest_held_twice_is_copied_where_it_i
 /// where the move is, front to back, each read before it is written over,
 /// with no routine called; a build favouring size calls the routine.
 #[test]
-fn words_moved_within_a_list_are_copied_where_they_are_moved() {
+fn moves_overlapping_words_within_buffer() {
     let (mut source, main) = Program::new("main");
     source.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
@@ -762,7 +762,7 @@ fn words_moved_within_a_list_are_copied_where_they_are_moved() {
 /// the prepend is, and one put last first before nothing, held once, is
 /// turned where it lies there, with no routine copying or turning either.
 #[test]
-fn two_byte_elements_put_last_first_are_copied_where_they_are_put() {
+fn prepends_two_byte_elements_into_buffer() {
     let (mut source, main) = Program::new("main");
     source.define(main, |b, _| {
         let short = b.shape(&[Class::fixed(16)]);
@@ -871,7 +871,7 @@ fn define_sum(source: &mut Program, sum: FunctionId) {
 /// program runs: each read where it lies, its fields where any object's
 /// are, and freed with nothing when the region is.
 #[test]
-fn a_region_constructor_holds_objects_laid_out_before_the_program_runs() {
+fn serializes_region_constructor_objects_statically() {
     let (mut source, main) = Program::new("main");
     let build_tree = source.declare("made", &[Class::Word], &[Class::Cell]);
     let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);

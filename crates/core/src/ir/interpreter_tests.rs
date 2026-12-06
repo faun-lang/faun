@@ -51,7 +51,7 @@ fn division_program() -> (Program, FunctionId) {
 }
 
 #[test]
-fn loops_and_nested_exits_match_total_division_model_at_every_width() {
+fn interprets_nested_loops_at_each_width() {
     let (p, divmod) = division_program();
     for bits in [16, 32, 64] {
         for left in 0u64..20 {
@@ -73,7 +73,7 @@ fn loops_and_nested_exits_match_total_division_model_at_every_width() {
 }
 
 #[test]
-fn words_wrap_at_the_configured_width_not_the_host_width() {
+fn wraps_at_configured_word_width() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -136,7 +136,7 @@ fn natural_model(op: Binary, left: &BigUint, right: &BigUint) -> BigUint {
 }
 
 #[test]
-fn direct_natural_operations_preserve_full_magnitudes_and_total_zero_semantics() {
+fn interprets_biguint_and_zero_operands() {
     let large = (BigUint::from(1u8) << 200usize) + BigUint::from(17u8);
     let small = (BigUint::from(1u8) << 100usize) + BigUint::from(3u8);
     let cases = [
@@ -171,7 +171,7 @@ fn direct_natural_operations_preserve_full_magnitudes_and_total_zero_semantics()
 }
 
 #[test]
-fn a_monus_saturates_and_answers_at_its_own_class() {
+fn saturates_monus_at_result_width() {
     let (mut p, _) = Program::new("main");
     let check = p.declare(
         "check",
@@ -201,7 +201,7 @@ fn a_monus_saturates_and_answers_at_its_own_class() {
 }
 
 #[test]
-fn shared_native_backend_arithmetic_fixtures_agree_with_interpreter() {
+fn matches_native_arithmetic_fixtures() {
     use crate::programs::{arithmetic, wraps_at_eight_bits};
     for bits in [16, 32, 64] {
         for op in [Binary::Mul, Binary::Div, Binary::Mod] {

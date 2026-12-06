@@ -369,7 +369,7 @@ fn scratch(prefix: &str) -> PathBuf {
 /// Every way a file is opened, beneath where the program runs, as
 /// `files.fn` says, and nothing made where there is nothing to read.
 #[test]
-fn it_opens_files_beneath_where_it_runs() {
+fn opens_files_relative_to_working_directory() {
     let program = read(include_str!("files.fn")).expect("a program that opens files");
     let program = TARGET
         .prepare(&program)
@@ -396,7 +396,7 @@ fn it_opens_files_beneath_where_it_runs() {
     clippy::too_many_lines,
     reason = "one cross-target fixture covers allocation, tags, fields, calls, release, and execution"
 )]
-fn target_runs_managed_products_across_calls_and_matches() {
+fn passes_managed_products_through_calls_and_matches() {
     let (mut machine, main) = Program::new("main");
     let value = machine.declare("value", &[Class::Cell], &[Class::Word]);
     machine.define(value, |b, params| {
@@ -454,7 +454,7 @@ fn target_runs_managed_products_across_calls_and_matches() {
 /// Removing a temporary product must leave both uses of its managed field
 /// alive. The two calls still share one inner cell after forwarding.
 #[test]
-fn forwarded_managed_fields_survive_both_calls() {
+fn preserves_managed_fields_across_calls() {
     let (mut machine, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     let read = machine.declare("read", &[Class::Cell], &[Class::Word]);
     machine.define(read, |b, args| {
@@ -566,7 +566,7 @@ const NUMBER_PAIR: &str = "import std.host {Host}
                            )";
 
 #[test]
-fn a_pair_of_small_numbers_is_two_small_words() {
+fn lowers_small_pairs_without_allocation() {
     let program = read(NUMBER_PAIR).expect("a program holding a pair of numbers");
     let prepared = TARGET
         .prepare(&program)
@@ -665,7 +665,7 @@ const BIT_PATTERNS: [u64; 11] = [
 /// target answers them with its own instructions and where each walks the
 /// definition's body; and only the former writes a count of its own.
 #[test]
-fn the_words_count_their_bits_as_their_definitions_do() {
+fn matches_rust_bit_counts_at_each_width() {
     for bits in [8u16, 16, 32, 64] {
         let text = bit_counts_program(bits);
         let optimized = TARGET
@@ -730,7 +730,7 @@ const LIST: &str = "import std.host {Host}
                     )";
 
 #[test]
-fn a_list_built_at_run_time_is_a_buffer() {
+fn reserves_buffers_for_runtime_lists() {
     let program = read(LIST).expect("a program building a list");
     let prepared = TARGET
         .prepare(&program)
@@ -759,7 +759,7 @@ const LENGTH: &str = "import std.host {Host}
                       main!(host) -> host.exit!(U8.of_nat(count(4 + small(host.args.len()), []).len()))";
 
 #[test]
-fn a_list_is_counted_by_the_length_it_holds() {
+fn reads_list_length_without_traversal() {
     let program = read(LENGTH).expect("a program counting a list");
     let prepared = TARGET
         .prepare(&program)
@@ -775,7 +775,7 @@ fn a_list_is_counted_by_the_length_it_holds() {
 /// A target's calling convention is not a language limit: preparation packs
 /// what a boundary cannot carry into a cell, so these run everywhere.
 #[test]
-fn prepared_programs_carry_more_across_a_boundary_than_a_target_passes() {
+fn packs_values_across_wide_boundaries() {
     use programs::abi::{self, Transfer};
     let mut programs = vec![abi::function(7, 3), abi::function(5, 2)];
     for kind in [Transfer::If, Transfer::LoopState, Transfer::LoopResults] {
@@ -792,7 +792,7 @@ fn prepared_programs_carry_more_across_a_boundary_than_a_target_passes() {
 /// Excess arguments and multiple results may be packed or stack-passed,
 /// but every occurrence of the same managed value still owns its claim.
 #[test]
-fn managed_aliases_survive_wide_calls_and_multiple_results() {
+fn preserves_managed_aliases_across_wide_calls() {
     let (mut program, main) = Program::new("main");
     let wide = program.declare("wide", &[Class::Cell; 8], &[Class::Cell; 4]);
     program.define(wide, |b, args| b.ret(&[args[7], args[0], args[6], args[1]]));
@@ -812,7 +812,7 @@ fn managed_aliases_survive_wide_calls_and_multiple_results() {
 }
 
 #[test]
-fn target_supplies_named_entry_parameters() {
+fn supplies_argument_count_to_named_parameter() {
     let (mut program, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     let exit = TARGET.routines().declare(&mut program, "exit!");
     program.define(main, |b, params| {
@@ -832,7 +832,7 @@ fn target_supplies_named_entry_parameters() {
 /// A startup value nothing reads is not an entry parameter, so the target
 /// never produces it.
 #[test]
-fn an_unread_startup_value_is_never_produced() {
+fn omits_unused_startup_parameters() {
     let reads = read(
         "import std.host {Host}
          main! : Host -> []
@@ -1522,7 +1522,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 ];
 
 #[test]
-fn prepared_programs_answer_what_they_say() {
+fn returns_prepared_program_exit_statuses() {
     for (name, text, counts, expected) in PREPARED {
         let program = read(text).unwrap_or_else(|error| panic!("{name}: {error}\n{text}"));
         let prepared = TARGET
@@ -1537,14 +1537,14 @@ fn prepared_programs_answer_what_they_say() {
 }
 
 #[test]
-fn it_answers_what_a_program_says() {
+fn returns_corpus_exit_statuses() {
     for (name, program, expected) in running() {
         assert_eq!(status(&program), expected, "{name}");
     }
 }
 
 #[test]
-fn it_writes_what_a_program_writes() {
+fn writes_expected_corpus_output() {
     for (name, program, expected) in programs::printing() {
         assert_eq!(execute(&program).1, expected, "{name}");
     }
@@ -1557,7 +1557,7 @@ fn it_writes_what_a_program_writes() {
 /// is laid out as it is, so each kind is its own layout. Two at a time, so
 /// each program is small enough for every machine.
 #[test]
-fn lists_of_every_element_hold_what_they_were_given() {
+fn preserves_values_across_list_layouts() {
     const KINDS: &str = "held : Bool -> Nat
          held(True) -> 1
          held(False) -> 0
@@ -1608,13 +1608,13 @@ fn lists_of_every_element_hold_what_they_were_given() {
 
 /// Memory two and four bytes wide, as well as a byte and a word.
 #[test]
-fn it_stores_narrower_than_a_word() {
+fn stores_subword_values_without_clobbering_neighbors() {
     let program = programs::stores_narrower_than_a_word(TARGET.word());
     assert_eq!(status(&program), 6);
 }
 
 #[test]
-fn it_reads_standard_input() {
+fn reads_bytes_and_eof_from_stdin() {
     // The primitive a program's reading is built on, one byte at a time.
     let program = programs::external::reads_bytes();
     assert_eq!(
@@ -1647,7 +1647,7 @@ fn it_reads_standard_input() {
 /// carries; an effect in it happens each time, in order; a clause passes
 /// over an element, or ends the walk, and `return` leaves the clause.
 #[test]
-fn a_walk_keeps_its_effects_in_order() {
+fn preserves_effect_order_in_recursive_walks() {
     let program = read(
         "import std.host {Host, Stdout, IoError}
 
@@ -1687,7 +1687,7 @@ fn a_walk_keeps_its_effects_in_order() {
 /// first: a greeting names the first after it, or the world where there is
 /// none, and the count is how many there are.
 #[test]
-fn it_greets_whom_it_is_handed() {
+fn reads_optional_greeting_argument() {
     let program = read(
         "import std.host {Host}
 
@@ -1715,7 +1715,7 @@ fn it_greets_whom_it_is_handed() {
 /// seconds after the epoch a program prints lie between those read either
 /// side of it, give or take a few for a program run on another machine.
 #[test]
-fn the_wall_clock_says_the_time_of_day() {
+fn reads_wall_clock_epoch_seconds() {
     if !TARGET.provides().contains(&"clock_now!") {
         return;
     }
@@ -1753,7 +1753,7 @@ fn the_wall_clock_says_the_time_of_day() {
 /// The strings a program is handed are byte strings whatever else it holds:
 /// a list of numbers built beside them is not taken for their type.
 #[test]
-fn it_is_handed_strings_beside_a_list_of_numbers() {
+fn keeps_argument_strings_distinct_from_number_lists() {
     let program = read(
         "import std.host {Host}
 
@@ -1779,7 +1779,7 @@ fn it_is_handed_strings_beside_a_list_of_numbers() {
 /// frames goes: each step calls the next in tail position, which is a loop.
 /// A 16-bit machine's heap holds a shorter walk, still past its frames.
 #[test]
-fn a_long_walk_goes_round_rather_than_down() {
+fn runs_tail_recursion_in_constant_stack() {
     let steps = if TARGET.word() == 16 { 300 } else { 20_000 };
     let path = crates().join("frontend/examples/aoc/201501.fn");
     let text = fs::read_to_string(&path).expect("the day one example");
@@ -1799,7 +1799,7 @@ fn a_long_walk_goes_round_rather_than_down() {
 /// loop, a filter skipping elements and a walk answering its list beside a
 /// state as well.
 #[test]
-fn a_list_built_on_the_way_out_goes_round_rather_than_down() {
+fn builds_recursive_lists_in_constant_stack() {
     let length: u64 = if TARGET.word() == 16 { 300 } else { 200_000 };
     let text = format!(
         "import std.host {{Host}}
@@ -1853,7 +1853,7 @@ fn a_list_built_on_the_way_out_goes_round_rather_than_down() {
     clippy::too_many_lines,
     reason = "one program's four nests of walks, each a shape that must go round"
 )]
-fn a_walk_inside_another_goes_round_rather_than_down() {
+fn runs_nested_walks_in_constant_stack() {
     let rounds: u64 = if TARGET.word() == 16 { 300 } else { 200_000 };
     let text = format!(
         "import std.host {{Host}}
@@ -1953,7 +1953,7 @@ fn a_walk_inside_another_goes_round_rather_than_down() {
 /// word, 65,535. Every count answers what the walk answers, the copy's or
 /// the walk's own.
 #[test]
-fn a_counted_walk_answers_the_same_either_side_of_its_copy() {
+fn preserves_sums_across_loop_specialization_threshold() {
     let base: u64 = if TARGET.word() == 16 { 254 } else { 65_534 };
     let text = format!(
         "import std.host {{Host}}
@@ -2002,7 +2002,7 @@ fn a_counted_walk_answers_the_same_either_side_of_its_copy() {
     clippy::too_many_lines,
     reason = "five readers, each beside what the list built answers"
 )]
-fn a_list_read_by_position_answers_as_the_list_built() {
+fn indexes_mapped_ranges_and_checks_bounds() {
     // Each reader, how it is handed its list, and what the list built
     // answers for `n` elements. The 6502 holds two of them at a time.
     type Reference = fn(u64) -> u64;
@@ -2124,7 +2124,7 @@ fn a_list_read_by_position_answers_as_the_list_built() {
     clippy::too_many_lines,
     reason = "one example's kernel, expectations and stdin cases, with a smaller fixture for sim65"
 )]
-fn the_animated_lights_run_on_each_target() {
+fn runs_animated_lights_example() {
     let text = include_str!("../../../frontend/examples/aoc/201518.fn");
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
@@ -2182,7 +2182,7 @@ fn the_animated_lights_run_on_each_target() {
     clippy::too_many_lines,
     reason = "one example's replacement kernel, expectations and stdin cases, scaled for sim65"
 )]
-fn the_medicine_replacements_run_on_each_target() {
+fn replaces_overlapping_molecule_matches() {
     let text = include_str!("../../../frontend/examples/aoc/201519.fn");
     let kernel = text.replace(
         "main!(host) -> host.run_stdin!(app)",
@@ -2257,7 +2257,7 @@ fn the_medicine_replacements_run_on_each_target() {
 /// The fabrication search's priority queue orders runtime costs on all
 /// three targets, including sim65 where the complete search cannot fit.
 #[test]
-fn the_medicine_queue_orders_estimated_costs() {
+fn orders_molecule_search_by_estimated_cost() {
     let text = include_str!("../../../frontend/examples/aoc/201519.fn").replace(
         "main!(host) -> host.run_stdin!(app)",
         "ordered : (Work, Nat, Nat) -> Bool
@@ -2286,7 +2286,7 @@ fn the_medicine_queue_orders_estimated_costs() {
 /// do not hold, whatever the target: here the third, a comparison, with
 /// both its sides.
 #[test]
-fn it_runs_a_packages_expectations() {
+fn reports_failed_package_expectations() {
     let text = "bucket : Nat -> Nat
                 bucket(0) -> 0
                 bucket(1 | 2) -> 1
@@ -2314,7 +2314,7 @@ fn it_runs_a_packages_expectations() {
 /// Generated builder lambdas share a span but keep their own identities,
 /// including when their arguments contain callbacks capturing runtime data.
 #[test]
-fn generated_callbacks_keep_their_identities() {
+fn preserves_distinct_generated_callbacks() {
     let text = r#"both : (Result(a, e), Result(b, e), (a, b) -> c) -> Result(c, e)
                   both(Ok(x), Ok(y), f) -> Ok(f(x, y))
                   both(Err(e), _, _) -> Err(e)
@@ -2344,7 +2344,7 @@ fn generated_callbacks_keep_their_identities() {
 /// The standard library holds every expectation it has of itself, whatever
 /// the target.
 #[test]
-fn the_standard_library_holds_its_expectations() {
+fn passes_standard_library_expectations() {
     let program = faun::expectations_at(::faun_frontend::standard_path(), &TARGET)
         .expect("the standard expectations compile");
     let program = TARGET
@@ -2354,7 +2354,7 @@ fn the_standard_library_holds_its_expectations() {
 }
 
 #[test]
-fn it_runs_every_example() {
+fn runs_written_examples() {
     for entry in fs::read_dir(written()).expect("the examples") {
         let path = entry.expect("an example").path();
         let text = fs::read_to_string(&path).expect("an example to read");
@@ -2374,7 +2374,7 @@ fn it_runs_every_example() {
 /// The ladder says what the whole compiler does, so it is measured as the
 /// compiler builds it; the rest as a target favouring size writes them.
 #[test]
-fn it_compiles_to_the_sizes_recorded() {
+fn matches_recorded_image_sizes() {
     let column = match TARGET.name() {
         "x86_64-linux" => 0,
         "mos6502-sim65" => 1,
@@ -2418,7 +2418,7 @@ fn it_compiles_to_the_sizes_recorded() {
 }
 
 #[test]
-fn it_provides_routines_that_exist() {
+fn declares_every_provided_routine() {
     let routines = TARGET.routines();
     for export in TARGET.provides() {
         assert!(
@@ -2447,7 +2447,7 @@ pub(super) fn narrow(bits: u16) -> Program {
 }
 
 #[test]
-fn it_sees_nothing_of_what_was_worked_out() {
+fn emits_same_image_for_folded_constant() {
     let known = read(
         "import std.host {Host}
 
@@ -2470,7 +2470,7 @@ fn it_sees_nothing_of_what_was_worked_out() {
 }
 
 #[test]
-fn it_lays_out_nothing_that_is_not_reached() {
+fn omits_unreachable_functions_from_image() {
     let reached = "import std.host {Host}
 
                    double : Nat -> Nat
@@ -2494,7 +2494,7 @@ fn it_lays_out_nothing_that_is_not_reached() {
 }
 
 #[test]
-fn it_lays_out_a_chain_as_the_number_it_builds() {
+fn encodes_successor_chain_as_scalar() {
     let chain = |depth: usize| {
         let text = format!(
             "import std.host {{Host}}\n\nmain! : Host -> []\nmain!(host) -> host.exit!(U8.of_nat({}0{}))",
@@ -2509,7 +2509,7 @@ fn it_lays_out_a_chain_as_the_number_it_builds() {
 }
 
 #[test]
-fn it_runs_a_program_built_rather_than_written() {
+fn lowers_constructed_barb_to_native_arithmetic() {
     let barb = programs::two_and_two_in_barb();
     let routines = TARGET.routines();
     let built = barb::test_support::unoptimized(
@@ -2530,7 +2530,7 @@ fn it_runs_a_program_built_rather_than_written() {
 }
 
 #[test]
-fn guarded_argc_expressions_fold_constants_but_compute_runtime_inputs() {
+fn folds_constants_in_guarded_runtime_arithmetic() {
     for case in expressions::CASES {
         // Normal reading keeps every optimization enabled. The guard must
         // prove scalar bounds even on targets with runtime Natural support.
@@ -2570,7 +2570,7 @@ fn guarded_argc_expressions_fold_constants_but_compute_runtime_inputs() {
 /// product past the word, and a difference below nought, each answering
 /// its top six bits, which every bit below carries into.
 #[test]
-fn a_sixty_four_bit_words_arithmetic_wraps_in_the_machine() {
+fn wraps_u64_arithmetic() {
     let program = read(
         "import std.host {Host}
 
@@ -2602,7 +2602,7 @@ fn a_sixty_four_bit_words_arithmetic_wraps_in_the_machine() {
 /// on every target, for a natural below 2^64 and one past it. The status
 /// is halved, since wasmtime refuses one past 125.
 #[test]
-fn a_narrower_words_of_nat_reads_the_low_bits() {
+fn truncates_nat_conversions_to_low_bits() {
     let program = read(
         "import std.host {Host}
 
@@ -2668,7 +2668,7 @@ fn has_constant_only_multiply(program: &Program, instructions: &[(&Op, &[ValueId
 /// A number with no bound, worked out and written in decimal: past what any
 /// word holds, so every target reaches for its natural runtime.
 #[test]
-fn a_number_past_every_word_is_worked_out_and_written() {
+fn prints_factorial_beyond_machine_width() {
     let program = read(
         "import std.host {Host}
 
@@ -2696,7 +2696,7 @@ fn a_number_past_every_word_is_worked_out_and_written() {
 /// small machine's frame: two hundred values, each the count times a
 /// number of its own, all wanted after a call, then added up.
 #[test]
-fn a_frame_holds_more_than_an_index_reaches() {
+fn preserves_large_frames_across_calls() {
     const ELEMENT_COUNT: u64 = 200;
     let (mut program, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     let echo = program.declare("echo", &[Class::Word], &[Class::Word]);
@@ -2732,7 +2732,7 @@ fn a_frame_holds_more_than_an_index_reaches() {
 /// would whole: a sum, a product, a difference, a quotient by a small number
 /// and an order, each past sixteen bits, which the 6502's word is.
 #[test]
-fn a_number_wider_than_the_word_is_held_as_words() {
+fn computes_wide_numbers_using_multiple_words() {
     let program = read(
         "import std.host {Host}
 
@@ -2763,7 +2763,7 @@ fn a_number_wider_than_the_word_is_held_as_words() {
 /// image as they are, so a longer one costs its bytes and nothing more, and
 /// a walk over it reads them there.
 #[test]
-fn a_long_known_string_is_laid_out_once() {
+fn stores_long_string_once() {
     let program = |length: usize| {
         let source = format!(
             "import std.host {{Host}}
@@ -2791,7 +2791,7 @@ fn a_long_known_string_is_laid_out_once() {
 }
 
 #[test]
-fn runnable_expression_example_uses_runtime_arguments() {
+fn evaluates_expression_example_from_argc() {
     let program = read(include_str!("examples/expressions.fn")).unwrap();
     let counts = [1, 2, 3, 31, 32, 33];
     for (argc, (status, stdout)) in counts.into_iter().zip(execute_counts(&program, &counts)) {
@@ -2833,7 +2833,7 @@ const ZERO_WIDTH: &str = "import std.host {Host}
                           )";
 
 #[test]
-fn source_zero_width_scalars_cross_calls_and_joins() {
+fn passes_zero_width_scalars_through_calls_and_joins() {
     let source = ZERO_WIDTH;
     for optimized in [true, false] {
         let program = if optimized {
@@ -2863,7 +2863,7 @@ fn source_zero_width_scalars_cross_calls_and_joins() {
 }
 
 #[test]
-fn runtime_arithmetic_boundaries_and_odd_widths() {
+fn computes_arithmetic_at_odd_width_boundaries() {
     // Parameters force runtime selection; callees compare the full result.
     for bits in [0, 1, 2, 3, 7, 8, 9, 15, 16, 31, 32, 33, 63, 64] {
         if bits > TARGET.word() {
@@ -2907,7 +2907,7 @@ fn runtime_arithmetic_boundaries_and_odd_widths() {
 /// target has one and the distance is known to be below its word, and a
 /// loop of one-place shifts otherwise, wider than a word among them.
 #[test]
-fn runtime_shifts_by_a_distance() {
+fn shifts_by_runtime_distances() {
     for bits in [1, 2, 7, 8, 9, 15, 16, 31, 32, 33, 63, 64] {
         if bits > TARGET.word() {
             continue;
@@ -2934,7 +2934,7 @@ fn runtime_shifts_by_a_distance() {
 }
 
 #[test]
-fn runtime_monus_across_byte_boundaries() {
+fn saturates_runtime_subtraction_across_bytes() {
     for bits in [8, 9, 16, 32, 64] {
         if bits > TARGET.word() {
             continue;
@@ -2971,7 +2971,7 @@ fn runtime_monus_across_byte_boundaries() {
 }
 
 #[test]
-fn runtime_arithmetic_varied_inputs() {
+fn computes_runtime_arithmetic_for_varied_inputs() {
     // Deterministic 16-bit inputs, checked by the host's unsigned model.
     let mut seed = 0xD371u16;
     let pairs: Vec<_> = (0..64)
@@ -3011,7 +3011,7 @@ fn runtime_arithmetic_varied_inputs() {
 }
 
 #[test]
-fn structured_completion_preserves_returns_and_skipped_effects() {
+fn preserves_early_returns_and_skips_effects() {
     for condition in [0, 1] {
         for p in [
             programs::control::entry_returns(condition),
@@ -3026,7 +3026,7 @@ fn structured_completion_preserves_returns_and_skipped_effects() {
 }
 
 #[test]
-fn external_declarations_interleave_with_internal_function_ids() {
+fn resolves_interleaved_external_and_internal_calls() {
     let (status, stdout) = execute(&programs::external::interleaved());
     assert_eq!(status, 42);
     assert_eq!(stdout, "externals\n");
@@ -3037,7 +3037,7 @@ fn external_declarations_interleave_with_internal_function_ids() {
 /// And what each of them answers, since a size nothing checks the meaning of
 /// is a size anybody can reach by writing the wrong program.
 #[test]
-fn the_ladder_answers_what_its_programs_say() {
+fn runs_every_rung_across_argument_counts() {
     // The last is far past the guard, and makes a host that lays the
     // arguments out itself write a couple of hundred bytes below wherever it
     // was told the stack is, rather than a handful. A stack pointing at the

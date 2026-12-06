@@ -206,7 +206,7 @@ impl Standard {
 }
 
 #[test]
-fn unused_library_types_and_functions_do_not_need_runtime_representations() {
+fn skips_unused_library_representations() {
     let source = Standard::new().main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
         let two = s.nat(b, 2);
@@ -238,7 +238,7 @@ fn statuses(b: &mut barb::Builder<'_>, s: &Standard) -> [barb::Atom; 2] {
 }
 
 #[test]
-fn folded_library_calls_leave_no_runtime_representation_demand() {
+fn skips_runtime_representation_after_folding_library_call() {
     let mut source = Standard::new().main(|b, host, s| {
         let [byte, magnitude] = statuses(b, s);
         let sum = b.call(s.library.add, &[byte, magnitude]);
@@ -253,7 +253,7 @@ fn folded_library_calls_leave_no_runtime_representation_demand() {
 }
 
 #[test]
-fn default_pipeline_removes_folded_library_temporaries() {
+fn removes_folded_library_temporaries() {
     for (which, expected) in [(0, 255), (1, 1), (2, 256)] {
         let source = Standard::new().main(|b, host, s| {
             let [byte, magnitude] = statuses(b, s);
@@ -293,7 +293,7 @@ fn default_pipeline_removes_folded_library_temporaries() {
     clippy::too_many_lines,
     reason = "one fixture declares its types, builds its values, and checks the signature"
 )]
-fn tagged_union_slots_are_as_wide_as_what_is_built_there() {
+fn sizes_tagged_union_slots_for_constructed_values() {
     let mut standard = Standard::new();
     let (nat, zero) = (standard.library.nat, standard.library.zero);
     let p = &mut standard.library.program;
@@ -370,7 +370,7 @@ fn runtime_product(byte: bool) -> barb::Program {
 }
 
 #[test]
-fn default_pipeline_accepts_runtime_product_programs() {
+fn lowers_runtime_products_in_default_pipeline() {
     for byte in [true, false] {
         let mut source = runtime_product(byte);
         barb::test_support::schedule(&mut source);
@@ -383,7 +383,7 @@ fn default_pipeline_accepts_runtime_product_programs() {
 /// number is a sum carrying a number, held flat as its tag and a slot.
 /// Neither builds a cell, and neither unused binding is erased by lowering.
 #[test]
-fn runtime_products_and_signed_sums_lower_without_erasing_unused_bindings() {
+fn preserves_unused_bindings_when_lowering_products_and_sums() {
     let zero_byte = Standard::new().main(|b, host, s| {
         b.call(s.u8_zero, &[]);
         s.exit_zero(b, host)
@@ -451,7 +451,7 @@ fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
 }
 
 #[test]
-fn unsupported_types_in_impossible_arms_do_not_demand_storage_or_functions() {
+fn skips_storage_and_functions_in_impossible_arms() {
     // Nought is `Zero`, one is `Succ(Zero)`, and the Bool case takes `True`.
     for (owner_is_nat, good, argument) in [(true, 0, 0), (true, 1, 1), (false, 1, 1)] {
         let source = selected(owner_is_nat, good, argument);
@@ -464,7 +464,7 @@ fn unsupported_types_in_impossible_arms_do_not_demand_storage_or_functions() {
 }
 
 #[test]
-fn recognized_definition_bodies_do_not_demand_runtime_representations() {
+fn skips_representing_recognized_bodies() {
     let routines = routines();
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
@@ -513,7 +513,7 @@ fn recognized_definition_bodies_do_not_demand_runtime_representations() {
     clippy::too_many_lines,
     reason = "declare the leaving routine, then lower both ways of leaving"
 )]
-fn unsupported_values_after_nonreturning_bindings_are_not_lowered() {
+fn skips_values_after_nonreturning_binding() {
     for leaves_through_stop in [false, true] {
         let mut standard = Standard::new();
         let (nat, zero, exit, host_type) = (
@@ -560,7 +560,7 @@ fn unsupported_values_after_nonreturning_bindings_are_not_lowered() {
 }
 
 #[test]
-fn detached_arena_expressions_do_not_demand_a_representation() {
+fn ignores_detached_arena_expressions() {
     let standard = Standard::new();
     let (exit, zero) = (standard.world.exit, standard.library.zero);
     let mut source = standard.main(|b, host, s| {
@@ -588,7 +588,7 @@ fn detached_arena_expressions_do_not_demand_a_representation() {
     clippy::too_many_lines,
     reason = "one fixture declares its types and functions and checks the lowering"
 )]
-fn a_wrapper_around_a_product_stays_transparent_when_matched() {
+fn matches_product_wrapper_transparently() {
     let mut standard = Standard::new();
     let nat = standard.library.nat;
     let p = &mut standard.library.program;
@@ -647,7 +647,7 @@ fn a_wrapper_around_a_product_stays_transparent_when_matched() {
     clippy::too_many_lines,
     reason = "one fixture declares its types, builds its values, and checks facts and evaluation"
 )]
-fn cell_fields_are_held_at_the_class_their_projection_reads() {
+fn preserves_cell_field_class_in_projection() {
     let mut standard = Standard::new();
     let (nat, zero) = (standard.library.nat, standard.library.zero);
     let p = &mut standard.library.program;

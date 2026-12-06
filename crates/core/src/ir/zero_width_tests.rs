@@ -88,7 +88,7 @@ fn without_laws(program: &mut barb::Program) {
 }
 
 #[test]
-fn zero_constants_choose_fixed0_but_the_entry_still_returns_a_word() {
+fn lowers_zero_constant_with_word_entry_result() {
     for word_bits in [16, 32, 64] {
         for (value, bits) in [(0, 0), (1, 1), (2, 2)] {
             for optimized in [true, false] {
@@ -168,7 +168,7 @@ fn program(word_bits: u16, optimized: bool) -> Program {
 }
 
 #[test]
-fn zero_parameters_results_and_joins_are_not_erased() {
+fn preserves_zero_width_parameters_results_and_joins() {
     for word_bits in [16, 32, 64] {
         let p = program(word_bits, false);
         for (name, params, result) in [
@@ -205,7 +205,7 @@ fn zero_parameters_results_and_joins_are_not_erased() {
 }
 
 #[test]
-fn range_proven_zero_arithmetic_selects_fixed0() {
+fn selects_zero_width_for_proven_zero_arithmetic() {
     for word_bits in [16, 32, 64] {
         let routines = Routines::builtin().with_word(word_bits);
         let mut hosted = Hosted::new();
@@ -466,7 +466,7 @@ fn comparison_arms(p: &Program, yes_tag: u64) {
 }
 
 #[test]
-fn comparison_arms_use_minimal_constants_and_a_wide_enough_join() {
+fn narrows_comparison_arms_and_fits_join() {
     for word_bits in [16, 32, 64] {
         for (order, yes_tag) in [(["False", "True"], 1), (["True", "False"], 0)] {
             for (probe, expected_values, known) in [
@@ -549,7 +549,7 @@ impl evaluate::Host for Host {
 }
 
 #[test]
-fn zero_results_preserve_eager_calls_and_nonreturning_execution() {
+fn preserves_eager_and_terminal_calls_for_zero_results() {
     for word_bits in [16, 32, 64] {
         for optimized in [true, false] {
             let p = program(word_bits, optimized);

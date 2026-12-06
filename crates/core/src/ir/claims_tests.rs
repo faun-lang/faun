@@ -20,7 +20,7 @@ fn counted(p: &Program) -> (usize, usize) {
 /// its last use, so it takes a claim of its own, and the second moves the
 /// buffer's claim; each longer buffer is given up after it is read.
 #[test]
-fn a_use_that_takes_a_claim_moves_it_where_it_is_last_and_takes_one_otherwise() {
+fn moves_claim_only_at_last_use() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
@@ -49,7 +49,7 @@ fn a_use_that_takes_a_claim_moves_it_where_it_is_last_and_takes_one_otherwise() 
 /// Every claim to a natural a word holds goes: a byte widened, and that
 /// doubled, are each held in a word, so neither is counted.
 #[test]
-fn a_natural_held_in_its_word_takes_no_claim() {
+fn skips_claim_for_word_sized_natural() {
     let (mut p, main) = Program::new("main");
     let keep = p.declare("keep", &[Class::Natural, Class::Natural], &[Class::Word]);
     p.define(keep, |b, params| {
@@ -77,7 +77,7 @@ fn a_natural_held_in_its_word_takes_no_claim() {
 /// borrows it: the loop takes no claim to it, carries none round and gives
 /// none up, and the function handing it in borrows it from its caller.
 #[test]
-fn a_loop_reading_what_it_hands_on_as_it_came_borrows_it() {
+fn borrows_unchanged_loop_state() {
     use super::ownership::owned_parameters;
     let (p, sum) = summed();
     validate(&p).unwrap();
@@ -136,7 +136,7 @@ fn summed() -> (Program, super::FunctionId) {
 /// claim for the two, so nothing is claimed, and legalization turns the
 /// front round where nothing else holds the buffer.
 #[test]
-fn a_front_turned_round_before_its_own_rest_takes_one_claim_for_both() {
+fn shares_claim_for_self_prepend() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);

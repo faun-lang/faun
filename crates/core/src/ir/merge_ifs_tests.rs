@@ -12,7 +12,7 @@ fn branches(p: &Program) -> usize {
 /// Two branches on one condition, the second reading what the first
 /// answered, are one branch answering the same.
 #[test]
-fn branches_on_one_condition_one_after_another_are_one_branch() {
+fn merges_adjacent_branches_with_same_condition() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
@@ -54,7 +54,7 @@ fn branches_on_one_condition_one_after_another_are_one_branch() {
 /// A target carrying two values out of a branch keeps a run answering
 /// three as two branches: the first two merged, the third as it was.
 #[test]
-fn a_run_is_merged_only_as_wide_as_a_branch_carries() {
+fn limits_branch_merging_by_carried_values() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
@@ -89,7 +89,7 @@ fn a_run_is_merged_only_as_wide_as_a_branch_carries() {
 /// What the first branch answers that only the second's arms read is not
 /// answered by the merged branch.
 #[test]
-fn what_only_later_arms_read_stays_inside_the_merged_branch() {
+fn keeps_branch_local_inputs_inside_merged_branch() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);

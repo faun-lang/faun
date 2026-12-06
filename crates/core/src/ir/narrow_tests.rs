@@ -40,7 +40,7 @@ fn joined() -> Program {
 }
 
 #[test]
-fn a_natural_every_arm_makes_from_a_byte_is_answered_as_one() {
+fn narrows_branch_result_to_byte() {
     let source = joined();
     validate(&source).unwrap();
     assert_eq!(result_classes(&source), [Class::Natural]);
@@ -84,7 +84,7 @@ fn counted() -> Program {
 }
 
 #[test]
-fn a_natural_every_break_makes_from_a_byte_is_left_with_as_one() {
+fn narrows_loop_break_result_to_byte() {
     let source = counted();
     validate(&source).unwrap();
     assert_eq!(left(&source), [Class::Natural]);
@@ -118,7 +118,7 @@ fn least() -> Program {
 }
 
 #[test]
-fn the_lesser_of_a_word_and_a_natural_is_answered_as_a_word() {
+fn narrows_word_natural_minimum_to_word() {
     let source = least();
     validate(&source).unwrap();
     assert_eq!(result_classes(&source), [Class::Natural]);

@@ -45,7 +45,7 @@ fn nested() -> Program {
 }
 
 #[test]
-fn what_a_loop_hands_itself_unchanged_is_read_from_before_it() {
+fn reads_invariant_loop_state_from_entry() {
     let source = nested();
     validate(&source).unwrap();
     assert_eq!(carried(&source), [3, 3]);

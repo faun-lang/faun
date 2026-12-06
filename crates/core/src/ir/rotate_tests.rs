@@ -113,7 +113,7 @@ fn laid_out(p: &Program) -> (bool, bool) {
 }
 
 #[test]
-fn a_loop_certain_to_go_round_is_begun_without_asking() {
+fn rotates_guaranteed_loop_without_entry_check() {
     let source = count(0, true);
     validate(&source).unwrap();
     let value = rotate(&source);
@@ -124,7 +124,7 @@ fn a_loop_certain_to_go_round_is_begun_without_asking() {
 }
 
 #[test]
-fn a_loop_that_may_not_go_round_is_asked_first() {
+fn retains_entry_check_for_optional_loop() {
     for start in [0, 5, 16, 20] {
         let source = count(start, false);
         validate(&source).unwrap();
@@ -140,7 +140,7 @@ fn a_loop_that_may_not_go_round_is_asked_first() {
 }
 
 #[test]
-fn a_search_certain_to_go_round_asks_where_it_goes_round() {
+fn rotates_guaranteed_search_to_latch_check() {
     for expected in [0, 1, 7, 15, 16, 99] {
         let source = search(0, true, expected);
         validate(&source).unwrap();
@@ -158,7 +158,7 @@ fn a_search_certain_to_go_round_asks_where_it_goes_round() {
 /// Written again it would have its question twice, for the walk that may
 /// be over before it starts: it is left as it was written.
 #[test]
-fn a_search_that_may_not_go_round_is_left_as_written() {
+fn leaves_optional_search_unrotated() {
     for (start, expected) in [(0, 3), (5, 3), (16, 3), (20, 20), (4, 4)] {
         let source = search(start, false, expected);
         validate(&source).unwrap();

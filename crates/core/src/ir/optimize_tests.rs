@@ -97,7 +97,7 @@ fn arms(b: &mut super::Builder, condition: ValueId) -> ValueId {
 }
 
 #[test]
-fn a_branch_asking_which_tag_a_comparison_answered_becomes_the_comparison() {
+fn branches_directly_on_comparison() {
     let held = settled(&tagged((1, 0)));
     assert_eq!(count(&held, is_if), 1, "one branch, not two");
     assert_eq!(
@@ -119,7 +119,7 @@ fn a_branch_asking_which_tag_a_comparison_answered_becomes_the_comparison() {
 /// the other way round. Reading the comparison instead of the tag has to
 /// keep them straight, which is the whole of what it must not get wrong.
 #[test]
-fn which_arm_a_fused_branch_runs_follows_the_tags() {
+fn preserves_tag_arm_order_when_fusing() {
     for (tags, answer) in [((1, 0), 20u8), ((0, 1), 10)] {
         let held = settled(&tagged(tags));
         assert_eq!(count(&held, is_if), 1);
@@ -130,7 +130,7 @@ fn which_arm_a_fused_branch_runs_follows_the_tags() {
 /// Two arms answering the same number say nothing about which one ran, so
 /// asking which it was is not asking about the comparison.
 #[test]
-fn a_tag_that_says_nothing_is_not_read_as_a_comparison() {
+fn skips_fusing_noncomparison_tag() {
     let held = settled(&tagged((1, 1)));
     assert_eq!(count(&held, is_if), 2, "neither branch is the other");
 }
@@ -138,7 +138,7 @@ fn a_tag_that_says_nothing_is_not_read_as_a_comparison() {
 /// A tag something else reads is still worked out. Reading the comparison
 /// at the branch takes nothing away from whoever wanted the number.
 #[test]
-fn a_tag_read_elsewhere_survives_the_branch_that_no_longer_needs_it() {
+fn keeps_comparison_tag_with_other_uses() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = opaque(b, 3);
@@ -169,7 +169,7 @@ fn a_tag_read_elsewhere_survives_the_branch_that_no_longer_needs_it() {
 }
 
 #[test]
-fn a_constant_is_written_at_the_width_it_is_read_at() {
+fn emits_constant_at_read_width() {
     let wide = Class::fixed(9);
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -203,7 +203,7 @@ fn a_constant_is_written_at_the_width_it_is_read_at() {
 /// Read narrower, a constant is the number that fits, which is what writing
 /// it at that width already means.
 #[test]
-fn a_constant_read_narrower_is_the_number_that_fits() {
+fn folds_constant_narrowing() {
     let narrow = Class::fixed(3);
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -220,7 +220,7 @@ fn a_constant_read_narrower_is_the_number_that_fits() {
 }
 
 #[test]
-fn what_nothing_reads_goes_and_what_reads_it_keeps_it() {
+fn removes_only_unused_values() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let kept = b.constant(Class::Word, 7);
@@ -237,7 +237,7 @@ fn what_nothing_reads_goes_and_what_reads_it_keeps_it() {
 /// An arm that does something runs for what it does. Nobody wanting its
 /// answer is not nobody wanting it.
 #[test]
-fn a_branch_nothing_reads_stays_for_what_its_arms_do() {
+fn preserves_effectful_branch_without_results() {
     let (mut p, main) = Program::new("main");
     let note = p.external("note", &[Class::Word], Returns::Values(&[]));
     p.define(main, |b, _| {
@@ -268,7 +268,7 @@ fn a_branch_nothing_reads_stays_for_what_its_arms_do() {
 /// And one whose arms do nothing, and whose answer nothing reads, is gone
 /// along with the comparison it asked.
 #[test]
-fn a_branch_that_does_nothing_and_answers_nobody_goes() {
+fn removes_unused_pure_branch() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -286,7 +286,7 @@ fn a_branch_that_does_nothing_and_answers_nobody_goes() {
 /// Each stage alone leaves the other's shapes where they were, which is
 /// what says the schedule is two stages rather than one.
 #[test]
-fn each_stage_alone_does_only_its_own_part() {
+fn runs_optimization_stages_independently() {
     let p = tagged((1, 0));
     let fused = super::simplify::simplify(&p);
     assert_eq!(count(&fused, is_if), 2, "the tag is written and unread");
@@ -303,7 +303,7 @@ fn each_stage_alone_does_only_its_own_part() {
 /// One past another is a constructor where a program is written, and the
 /// tier above has no addition to fold a run of them into. This one does.
 #[test]
-fn a_run_of_steps_past_a_value_is_one_step() {
+fn combines_consecutive_constant_offsets() {
     let held = settled(&stepped(WIDE, &[1, 1, 1, 1]));
     assert_eq!(count(&held, is_add), 1, "one step, not four");
     // The number it steps by can be nothing but four.
@@ -327,7 +327,7 @@ fn a_run_of_steps_past_a_value_is_one_step() {
 /// what this is about is an invalid program not being quietly turned into a
 /// valid-looking one that answers something else.
 #[test]
-fn a_run_that_would_not_fit_its_width_is_left_alone() {
+fn skips_out_of_range_offset_combination() {
     let narrow = Class::fixed(3);
     // Three, and eight past it, which three bits do not hold.
     let held = optimize(&stepped(narrow, &[4, 4]));
@@ -338,7 +338,7 @@ fn a_run_that_would_not_fit_its_width_is_left_alone() {
 /// One taken at a wider width than the step before it asserts something the
 /// narrower one did not, so the two are not one step.
 #[test]
-fn a_run_that_changes_width_is_two_runs() {
+fn combines_offsets_only_at_same_width() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let narrow = Class::fixed(3);
@@ -358,7 +358,7 @@ fn a_run_that_changes_width_is_two_runs() {
 
 /// A value part way along a run is still worked out for whoever reads it.
 #[test]
-fn a_step_something_reads_survives_the_run_it_is_part_of() {
+fn keeps_shared_intermediate_offset() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let start = unknown(b, WIDE, 0);
@@ -378,7 +378,7 @@ fn a_step_something_reads_survives_the_run_it_is_part_of() {
 /// A step of something worked out is not a step of a known number. It is a
 /// doubling, which is a shift, and the run it steps from stays a run.
 #[test]
-fn a_step_of_something_worked_out_is_left_alone() {
+fn leaves_dynamic_offsets_unchanged() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let start = unknown(b, WIDE, 1);
@@ -397,7 +397,7 @@ fn a_step_of_something_worked_out_is_left_alone() {
 /// A product or quotient by a power of two is the shift it is, and by
 /// anything else is left where it stands.
 #[test]
-fn a_product_by_a_power_of_two_is_a_shift() {
+fn shifts_for_power_of_two_product() {
     for (by, shifts, adds) in [(2u64, 1, 0), (8, 1, 0), (3, 0, 0), (1, 0, 0)] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -416,7 +416,7 @@ fn a_product_by_a_power_of_two_is_a_shift() {
 
 /// A quotient too, and the distance has to be one every target can take.
 #[test]
-fn a_quotient_by_a_power_of_two_is_a_shift() {
+fn shifts_for_power_of_two_quotient() {
     // Nine bits wide, so eight places is a shift and nine is not: a machine
     // told to move a value further than it is wide answers something else.
     for (by, shifts) in [(2u64, 1), (256, 1), (512, 0), (6, 0)] {
@@ -471,7 +471,7 @@ fn unknown(b: &mut super::Builder, class: Class, value: u64) -> ValueId {
     clippy::too_many_lines,
     reason = "one table of folds and one of identities, each checked against the reference"
 )]
-fn arithmetic_on_known_numbers_is_the_number_it_comes_to() {
+fn folds_constant_arithmetic() {
     for (op, x, y) in [
         (Binary::Add, 300, 11),
         (Binary::Sub, 300, 11),
@@ -532,7 +532,7 @@ fn arithmetic_on_known_numbers_is_the_number_it_comes_to() {
 /// A sum that would not fit the class it is claimed to fit is not folded
 /// into a number that does: that would be a pass choosing a modulus.
 #[test]
-fn a_known_sum_too_wide_for_its_class_is_left_alone() {
+fn skips_folding_out_of_range_sum() {
     let narrow = Class::fixed(3);
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -580,7 +580,7 @@ fn stepped(class: Class, by: &[u64]) -> Program {
 /// A remainder by a power of two is every bit below it, which is what
 /// reading a value at that width already means.
 #[test]
-fn a_remainder_by_a_power_of_two_is_a_width() {
+fn narrows_power_of_two_remainder() {
     for (by, bits) in [(256u64, 8), (4, 2), (1, 0)] {
         let held = settled(&remainder(by, 300));
         assert_eq!(
@@ -604,7 +604,7 @@ fn a_remainder_by_a_power_of_two_is_a_width() {
 
 /// By anything else it is a division, and stays one.
 #[test]
-fn a_remainder_by_anything_else_is_left_as_it_stands() {
+fn preserves_non_power_of_two_remainder() {
     let held = settled(&remainder(10, 300));
     assert_eq!(
         count(&held, |op| matches!(
@@ -623,7 +623,7 @@ fn a_remainder_by_anything_else_is_left_as_it_stands() {
 /// power, as its remainder by the power is: `x & 7` is `x % 8`, on either
 /// side of the `&`.
 #[test]
-fn a_mask_of_the_low_bits_is_a_width() {
+fn narrows_contiguous_low_bit_mask() {
     for (mask, bits) in [(255u64, 8), (7, 3), (1, 1)] {
         for mask_first in [false, true] {
             let held = settled(&masked(mask, 300, mask_first));
@@ -652,7 +652,7 @@ fn a_mask_of_the_low_bits_is_a_width() {
 
 /// A mask with a gap in it keeps bits no width does, and stays a mask.
 #[test]
-fn a_mask_with_a_gap_is_left_as_it_stands() {
+fn preserves_mask_with_gap() {
     let held = settled(&masked(5, 300, false));
     let ands = count(&held, |op| {
         matches!(
@@ -675,7 +675,7 @@ fn a_mask_with_a_gap_is_left_as_it_stands() {
 /// whether one number is no more than the other: one comparison, and no
 /// subtraction left, answering what the two did.
 #[test]
-fn a_difference_asked_whether_it_is_nought_is_a_comparison() {
+fn compares_operands_for_zero_difference() {
     for value in [100u64, 200, 201, 300] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -708,7 +708,7 @@ fn a_difference_asked_whether_it_is_nought_is_a_comparison() {
 
 /// A value already narrow enough is read where it stands.
 #[test]
-fn a_conversion_that_takes_nothing_off_is_not_written() {
+fn removes_lossless_conversion() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let held = b.constant(Class::fixed(3), 5);
@@ -726,7 +726,7 @@ fn a_conversion_that_takes_nothing_off_is_not_written() {
 /// worked out at sixty-four bits, wrapping, with no natural left: the
 /// product past the top, the sum past it, and the difference below nought.
 #[test]
-fn a_words_arithmetic_worked_out_as_a_natural_wraps_at_sixty_four_bits() {
+fn folds_u64_arithmetic_with_wraparound() {
     let (a, c) = (0xffff_ffff_ffff_fff1_u64, 0x0100_0000_01b3_u64);
     let cases = [
         (Binary::Mul, a, c, a.wrapping_mul(c)),
@@ -782,7 +782,7 @@ fn exact_then_low(op: Binary, left: u64, right: u64) -> Program {
 /// natural, the remainder is read as a machine number or as a natural, and
 /// the natural is past sixty-four bits or below.
 #[test]
-fn a_natural_modulo_a_power_of_two_is_its_low_bits() {
+fn extracts_low_bits_for_natural_remainder() {
     let values = [
         BigUint::from(0xfedc_ba98_7654_3210_u64),
         (BigUint::from(0xabcd_u16) << 64) + 0x0123_4567_89ab_cdef_u64,
@@ -890,7 +890,7 @@ fn remainder(by: u64, value: u64) -> Program {
 }
 
 #[test]
-fn projecting_a_temporary_wide_product_does_not_allocate_it() {
+fn projects_temporary_product_without_allocation() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         // An explicitly boxed pair of n-body records has fourteen leaves.
@@ -915,7 +915,7 @@ fn projecting_a_temporary_wide_product_does_not_allocate_it() {
 }
 
 #[test]
-fn a_constructed_cells_tag_is_known() {
+fn folds_tag_of_constructed_cell() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[]);
@@ -935,7 +935,7 @@ fn a_constructed_cells_tag_is_known() {
 }
 
 #[test]
-fn forwarding_a_managed_field_keeps_its_value() {
+fn preserves_forwarded_managed_field() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[Class::Natural]);
@@ -957,7 +957,7 @@ fn forwarding_a_managed_field_keeps_its_value() {
 }
 
 #[test]
-fn forwarding_one_field_preserves_eager_calls_in_all_fields() {
+fn preserves_eager_calls_when_forwarding_field() {
     struct Recording(Vec<BigUint>);
     impl evaluate::Host for Recording {
         fn call(
@@ -996,7 +996,7 @@ fn forwarding_one_field_preserves_eager_calls_in_all_fields() {
 }
 
 #[test]
-fn a_projection_through_a_call_still_reads_the_returned_cell() {
+fn projects_cell_returned_by_call() {
     let (mut p, main) = Program::new("main");
     let identity = p.declare("identity", &[Class::Cell], &[Class::Cell]);
     p.define(identity, |b, args| b.ret(&[args[0]]));
@@ -1022,7 +1022,7 @@ mod prepend_tests;
 /// that would have given up an object's claim go, and the shift that
 /// doubled it is the number it came to.
 #[test]
-fn a_branch_on_a_number_known_before_it_runs_is_the_arm_it_takes() {
+fn folds_branch_on_known_condition() {
     let (mut p, main) = Program::new("main");
     p.bind_layout(super::Layout { word_bits: 64 })
         .expect("a layout the program allows");
@@ -1066,7 +1066,7 @@ fn a_branch_on_a_number_known_before_it_runs_is_the_arm_it_takes() {
     clippy::too_many_lines,
     reason = "three cases of one program, each checked for what it answers and what is left"
 )]
-fn a_number_moved_up_has_its_low_bits_clear_and_comes_back_down() {
+fn folds_low_bits_and_inverse_of_left_shift() {
     for (class, bits) in [(Class::fixed(8), 1), (Class::fixed(8), 2), (Class::Word, 1)] {
         let (mut p, main) = Program::new("main");
         p.bind_layout(super::Layout { word_bits: 64 })
@@ -1115,7 +1115,7 @@ fn a_number_moved_up_has_its_low_bits_clear_and_comes_back_down() {
 /// number: the header added to an index and a buffer's start is the load's
 /// offset, so the address is one sum and the number no instruction.
 #[test]
-fn a_known_number_added_to_an_address_is_the_offset_it_is_read_at() {
+fn folds_constant_address_offset() {
     let (mut p, main) =
         Program::new_with_params("main", &[("start", Class::Word), ("index", Class::Word)]);
     p.bind_layout(super::Layout { word_bits: 64 })
@@ -1156,7 +1156,7 @@ fn a_known_number_added_to_an_address_is_the_offset_it_is_read_at() {
 /// word, is the word moved down three places, as legalization writes a
 /// small natural's quotient.
 #[test]
-fn a_word_divided_by_a_held_power_of_two_is_moved_down() {
+fn shifts_word_for_proven_power_of_two_divisor() {
     let (mut p, main) = Program::new_with_params("main", &[("x", Class::Word)]);
     p.bind_layout(super::Layout { word_bits: 64 })
         .expect("a layout the program allows");
@@ -1185,7 +1185,7 @@ fn a_word_divided_by_a_held_power_of_two_is_moved_down() {
 /// A word's every bit less `x` is `x` flipped, and that plus one is nought
 /// less `x`: `!x + 1` is the negation `0 - x` is, worked out the same way.
 #[test]
-fn a_words_complement_plus_one_is_its_negation() {
+fn folds_twos_complement_negation() {
     let word = Class::Bounded(Bounds {
         low: 0,
         high: Some(u64::MAX),
@@ -1220,7 +1220,7 @@ fn a_words_complement_plus_one_is_its_negation() {
 /// Under `a < b`, asking `b < a` or `a == b` again is answered: the branch
 /// asking it goes, and with it the arm it would not take.
 #[test]
-fn a_comparison_a_branch_above_it_answered_is_answered() {
+fn reuses_comparison_from_enclosing_branch() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let (a, len) = (opaque(b, 3), opaque(b, 5));
@@ -1259,7 +1259,7 @@ fn a_comparison_a_branch_above_it_answered_is_answered() {
 /// off no more than what it takes it from never stopped there: it is a
 /// plain difference.
 #[test]
-fn a_difference_a_branch_says_never_stops_is_a_plain_difference() {
+fn uses_subtraction_when_branch_proves_no_saturation() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let n = opaque(b, 9);

@@ -101,7 +101,7 @@ fn loop_body(p: &Program) -> RegionId {
 }
 
 #[test]
-fn narrower_loop_initial_values_do_not_narrow_rebuilt_carried_parameters() {
+fn preserves_loop_parameter_classes_during_rebuild() {
     for initial_bits in [1, 8] {
         let original = widened_loop(initial_bits);
         validate(&original).expect("narrow initial values may feed a wider loop parameter");
@@ -137,7 +137,7 @@ fn narrower_loop_initial_values_do_not_narrow_rebuilt_carried_parameters() {
 }
 
 #[test]
-fn packed_boundaries_carry_managed_values_without_leaking_a_claim() {
+fn balances_claims_across_packed_boundaries() {
     // Every function, `if` and loop in the fixture carrying two values or
     // more now carries a cell, and naturals ride in some of them.
     let budget = Budget::new(1, 1, 1);
