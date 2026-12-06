@@ -178,8 +178,9 @@ impl Unexpected<'_> {
             "===" => Some("compare with `==`: `a == b`".to_owned()),
             "+=" | "-=" | "*=" | "/=" | "%=" => self.assignment(operator, at),
             "|>" => Some("pass the value as an argument: `f(a)`".to_owned()),
-            ":=" => Some(format!("write `=`: `{before} = …`")),
-            "::" => Some(self.double_colon(at)),
+            ":=" => (self.kind(at - 1) == Some(Kind::Ident))
+                .then(|| format!("write `=`: `{before} = …`")),
+            "::" => self.double_colon(at),
             "=>" => self.fat_arrow(at),
             _ => return None,
         };
@@ -207,13 +208,15 @@ impl Unexpected<'_> {
         (operator == "/=").then(|| "compare with `!=`: `a != b`".to_owned())
     }
 
-    fn double_colon(&self, at: isize) -> String {
+    fn double_colon(&self, at: isize) -> Option<String> {
         let (before, after) = (self.text(at - 1), self.text(at + 2));
         if self.tokens[self.line].kind != Kind::KwImport && self.begins_line(at - 1) {
-            format!("write one `:`: `{before} : …`")
-        } else {
-            format!("write `.`: `{before}.{after}`")
+            return Some(format!("write one `:`: `{before} : …`"));
         }
+        let joins_names = [at - 1, at + 2]
+            .into_iter()
+            .all(|side| self.kind(side).is_some_and(is_name));
+        joins_names.then(|| format!("write `.`: `{before}.{after}`"))
     }
 
     fn fat_arrow(&self, at: isize) -> Option<String> {

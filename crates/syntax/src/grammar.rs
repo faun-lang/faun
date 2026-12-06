@@ -478,10 +478,12 @@ impl Parser<'_> {
                 self.no_binding_after()?;
                 Ok(Line::Value { head, value })
             }
-            Kind::Newline | Kind::Eof | Kind::RParen => Err(self.defines_nothing(head)),
             // `a.add : …` on its own line is a constraint after a line that
             // did not end with a comma.
-            Kind::Dot if matches!(self.tree[head].kind, ExprKind::Name(_)) => {
+            Kind::Dot
+                if matches!(self.tree[head].kind, ExprKind::Name(_))
+                    && matches!(self.tokens[self.at + 1..], [_, after, ..] if after.kind == Kind::Colon) =>
+            {
                 let constraint = self.tree[head]
                     .span
                     .through(self.tokens[self.at + 1].span());
@@ -490,6 +492,7 @@ impl Parser<'_> {
                         .help("write a comma at the end of the line above"),
                 )
             }
+            Kind::Newline | Kind::Eof | Kind::RParen | Kind::Dot => Err(self.defines_nothing(head)),
             _ => {
                 self.note("`->`");
                 self.note("`:`");
@@ -522,7 +525,7 @@ impl Parser<'_> {
             return error.help("write a body of several lines in parentheses: `-> ( … )`");
         }
         match kind {
-            ExprKind::Name(name) => {
+            ExprKind::Name(name) if self.peek() != Kind::Dot => {
                 error.help(format!("give it a value: `{} = …`", name.text(self.source)))
             }
             _ => error.help("call it from a function: `main!(host) -> …`"),

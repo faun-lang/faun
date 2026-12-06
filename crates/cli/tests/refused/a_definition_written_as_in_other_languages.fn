@@ -12,3 +12,4 @@ quarter(n) -> half n
 (x, y) = (1, 2)
 limit
 println("hello")
+host.println!("hello")
