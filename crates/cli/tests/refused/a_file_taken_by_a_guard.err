@@ -1,4 +1,4 @@
-error: a guard cannot consume a resource
+error: this guard cannot consume a resource
   --> a_file_taken_by_a_guard.fn:22:22
    |
 22 | asked!(file) if held(file).is_empty() -> 0

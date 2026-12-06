@@ -5,13 +5,12 @@ use super::{
 };
 
 impl<'f, 'a> Walk<'f, 'a> {
-    /// Ready to walk a clause of `function` answering at `return_site`,
-    /// holding nothing yet.
+    /// Ready to walk a clause of `function`, holding nothing yet.
     pub(super) fn new(
         facts: &'f Facts<'a>,
         known: &'f [Vec<Contract>],
         function: usize,
-        return_site: Place,
+        parameters_site: Place,
     ) -> Self {
         Self {
             facts,
@@ -22,7 +21,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             paths: Vec::new(),
             errors: Vec::new(),
             context: WalkContext::Body,
-            return_site,
+            parameters_site,
             flow: BranchFlow::Continues,
             destructured: HashSet::default(),
             fields: HashMap::default(),
@@ -79,7 +78,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 let error = ResourceError::NamedWhole {
                     resource: self.facts.called(self.facts.resource_in(ty)),
                 };
-                self.errors.push(error.at(self.return_site));
+                self.errors.push(error.at(self.parameters_site));
                 self.bind(pattern, ty, origins);
             }
             Pattern::Constructor(_, _) if self.facts.is_resource(ty) => {

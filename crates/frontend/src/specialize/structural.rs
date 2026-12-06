@@ -337,6 +337,7 @@ const fn expr(ModuleSite { module, span }: ModuleSite, ty: Type, kind: ExprKind)
 const fn clause(patterns: Vec<Pattern>, result: Expr) -> Clause {
     Clause {
         patterns,
+        parameters_span: result.span,
         effects: Vec::new(),
         guard: None,
         body: Body {

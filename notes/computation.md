@@ -37,9 +37,8 @@ main!(host) -> (
 
 A definition whose name does not end in `!` is pure: it computes a result
 from its arguments and does nothing else. It cannot call an effect, which
-is rejected with "`greet` is pure, so it cannot call the effect
-`println!`", and help to name it `greet!`. Effects
-come only from the `Host` a program is passed
+is rejected with "`greet` cannot call the effect `println!`", and help to
+rename it to `greet!`. Effects come only from the `Host` a program is passed
 ([effects](forms/effects.md)). `dbg` may write on standard error from pure
 code, under `--debug`, as a help that is no part of what a program means
 ([debugging](forms/debugging.md)).

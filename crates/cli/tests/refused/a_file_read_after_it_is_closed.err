@@ -1,4 +1,4 @@
-error: this `File` is used after it was consumed
+error: this `File` is already consumed
   --> a_file_read_after_it_is_closed.fn:15:11
    |
 14 |   closed = file.close!()

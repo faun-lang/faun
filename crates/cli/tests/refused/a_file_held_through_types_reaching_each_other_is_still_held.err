@@ -1,4 +1,4 @@
-error: `leak` consumes the `File` in its first parameter on some paths and not others
+error: `leak` consumes the `File` in its first parameter on only some paths
   --> a_file_held_through_types_reaching_each_other_is_still_held.fn:10:11
    |
 10 |   b = MkB(a)
@@ -6,4 +6,4 @@ error: `leak` consumes the `File` in its first parameter on some paths and not o
 11 |   0
    |   - not consumed before `leak` returns
    |
-   = help: consume it on every path, or on none and leave it to the caller
+   = help: consume it on every path, or on none and let the caller consume it

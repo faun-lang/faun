@@ -1,4 +1,4 @@
-error: this `File` is consumed in one branch of an `if` and not the other
+error: only one branch of this `if` consumes the `File`
   --> a_file_closed_in_one_branch_of_an_if_and_kept_in_the_other.fn:12:27
    |
 12 |   closed = if n == 0 then file.close!() else Ok({})

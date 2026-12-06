@@ -1,4 +1,4 @@
-error: this `File` is used whole after a pattern destructured it
+error: this value is already destructured
   --> a_file_read_whole_after_a_test_took_it_apart.fn:14:16
    |
 12 |   if opened is Ok(file) then (
@@ -6,3 +6,5 @@ error: this `File` is used whole after a pattern destructured it
 ...
 14 |     again = if opened is Ok(other) then other.close!() else Ok({})
    |                ^^^^^^ used again here
+   |
+   = help: use the names that the pattern binds

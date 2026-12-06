@@ -82,6 +82,7 @@ impl Specializer<'_> {
         let guard = self.joined(module, clause.span, tests, guard);
         Ok(Clause {
             patterns,
+            parameters_span: clause.parameters_span(),
             effects: clause.effects.clone(),
             guard,
             body,

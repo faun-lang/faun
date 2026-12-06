@@ -1,4 +1,4 @@
-error: `maybe!` consumes the `File` in its first parameter on some paths and not others
+error: `maybe!` consumes the `File` in its first parameter on only some paths
   --> a_file_closed_on_one_way_a_function_goes_on_and_kept_on_another.fn:20:12
    |
 20 |   closed = file.close!()
@@ -7,4 +7,4 @@ error: `maybe!` consumes the `File` in its first parameter on some paths and not
 23 | maybe!(_, _) -> 1
    |                 - not consumed before `maybe!` returns
    |
-   = help: consume it on every path, or on none and leave it to the caller
+   = help: consume it on every path, or on none and let the caller consume it

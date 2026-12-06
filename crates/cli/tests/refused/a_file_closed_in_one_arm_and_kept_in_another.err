@@ -1,0 +1,9 @@
+error: only some arms of this `is` consume the `File`
+  --> a_file_closed_in_one_arm_and_kept_in_another.fn:10:14
+   |
+9  |     closed = how is (
+   |              -------- another arm does not consume it
+10 |       A then file.close!()
+   |              ^^^^ consumed here
+   |
+   = help: consume it in every arm, or in none

@@ -127,7 +127,7 @@ impl<'a> Head<'a> {
         Self {
             patterns: &clause.patterns,
             guarded: clause.guard.is_some(),
-            span: spanning(&clause.pattern_spans).unwrap_or(clause.span),
+            span: clause.parameters_span(),
         }
     }
 
@@ -196,10 +196,7 @@ struct Unreachable {
 
 fn spanning(spans: &[Span]) -> Option<Span> {
     let (first, last) = (spans.first()?, spans.last()?);
-    Some(Span {
-        start: first.start,
-        end: last.end,
-    })
+    Some(first.through(*last))
 }
 
 struct Declaration<'a> {
