@@ -1,0 +1,7 @@
+error: `[Done, Failed]` has no tag `Faild`
+ --> a_compared_list_contains_a_tag_the_result_cannot_have.fn:5:31
+  |
+5 | f(n) -> [status(n)] == [Done, Faild]
+  |                               ^^^^^
+  |
+  = help: did you mean `Failed`?

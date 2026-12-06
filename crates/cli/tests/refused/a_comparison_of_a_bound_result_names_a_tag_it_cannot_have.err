@@ -1,0 +1,7 @@
+error: `[Done, Failed]` has no tag `Faild`
+ --> a_comparison_of_a_bound_result_names_a_tag_it_cannot_have.fn:7:20
+  |
+7 |   s == Done | s == Faild
+  |                    ^^^^^
+  |
+  = help: did you mean `Failed`?

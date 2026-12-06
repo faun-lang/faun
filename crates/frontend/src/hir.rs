@@ -223,6 +223,10 @@ pub(crate) struct Sites {
     /// after a zero byte.
     #[serde(serialize_with = "crate::sorted::set")]
     shown: HashSet<SiteId>,
+    /// A failed expectation shows both sides, so `==` compares the members of
+    /// a pair that the compiler builds.
+    #[serde(serialize_with = "crate::sorted::set")]
+    compared: HashSet<SiteId>,
 }
 
 impl Sites {
@@ -242,6 +246,14 @@ impl Sites {
 
     pub(crate) fn show(&mut self, site: SiteId) {
         self.shown.insert(site);
+    }
+
+    pub(crate) fn compare(&mut self, site: SiteId) {
+        self.compared.insert(site);
+    }
+
+    pub(crate) fn is_compared(&self, site: SiteId) -> bool {
+        self.compared.contains(&site)
     }
 
     pub(crate) fn is_shown(&self, site: SiteId) -> bool {

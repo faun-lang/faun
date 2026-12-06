@@ -139,6 +139,7 @@ struct Facts {
 
 mod cause;
 mod circular;
+mod comparison;
 mod component_bounds;
 mod components;
 mod declared;

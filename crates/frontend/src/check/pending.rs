@@ -8,6 +8,7 @@ use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::cause::{Callee, Cause, TypedSpan};
+use super::comparison::Compared;
 use super::joins::is_never;
 use super::render::{TypePair, show, show_pair};
 use super::unify::{Scheme, free_variables, replaced, ty_embeds};
@@ -131,6 +132,7 @@ impl Checker<'_> {
             member,
             arguments: arguments.iter().map(|argument| argument.span).collect(),
         };
+        let marks = self.marks();
         let receiver_type = self.expr(module, receiver, locals)?;
         let mut argument_types = Vec::with_capacity(arguments.len());
         for (at, argument) in arguments.iter().enumerate() {
@@ -151,6 +153,21 @@ impl Checker<'_> {
                 self.record_cause(module, receiver, &receiver_type, Cause::Equal(operand));
             }
             argument_types.push(ty);
+        }
+        if self.prelude.equals == Some(name)
+            && let ([argument], [argument_type]) = (arguments, argument_types.as_slice())
+        {
+            // The sides must meet the tags that each can have.
+            self.settle(marks)?;
+            let left = Compared {
+                expression: receiver,
+                ty: receiver_type,
+            };
+            let right = Compared {
+                expression: argument,
+                ty: *argument_type,
+            };
+            self.check_comparison(module, left, right)?;
         }
         Ok(self.defer_method(
             module,
