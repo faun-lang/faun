@@ -55,26 +55,26 @@ pub(super) fn once(program: &mut Program) {
         return;
     }
     let left = fold(program, candidates);
-    let mut handed = repeated(program, entry, &reached, &left);
+    let mut hoisted = repeated(program, entry, &reached, &left);
     loop {
-        if handed.is_empty() {
+        if hoisted.is_empty() {
             return;
         }
-        let needs = needs(program, &handed);
+        let needs = needs(program, &hoisted);
         // A definition answered as what it was recognized as, rather than
         // by its body, keeps the signature it was recognized by.
         let recognised = program.recognised();
         let blocked: BTreeSet<usize> = needs
             .iter()
             .enumerate()
-            .filter(|&(at, _)| recognised.answered(FnId::at(at)))
+            .filter(|&(at, _)| recognised.is_recognised(FnId::at(at)))
             .flat_map(|(_, needed)| needed.iter().copied())
             .collect();
         if blocked.is_empty() {
-            hand_down(program, entry, &handed, &needs);
+            pass_hoisted_results(program, entry, &hoisted, &needs);
             return;
         }
-        handed = handed
+        hoisted = hoisted
             .into_iter()
             .enumerate()
             .filter(|(at, _)| !blocked.contains(at))
@@ -99,7 +99,7 @@ fn constants(program: &mut Program, entry: FnId, reached: &[bool]) -> Vec<FnId> 
                 && reached[id.index()]
                 && pure[id.index()]
                 && !recursive[id.index()]
-                && !recognised.answered(id)
+                && !recognised.is_recognised(id)
                 && program.params(id).is_empty()
                 && !matches!(
                     super::type_shape(program, function.result),
@@ -131,14 +131,14 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
             program,
             operations: &operations,
         };
-        let answer = evaluator.body(body, Vec::new(), &mut budget);
+        let result = evaluator.body(body, Vec::new(), &mut budget);
         remaining -= allowance - budget.remaining;
-        match answer {
-            Ok(held) => {
-                let value = program.intern_held(&held);
+        match result {
+            Ok(constant) => {
+                let value = program.intern_owned(&constant);
                 let mut scope = Scope::at(0);
-                let answer = copy::push(program, &mut scope, Expr::Static(value));
-                let body = copy::close(program, scope, answer);
+                let result = copy::push(program, &mut scope, Expr::Static(value));
+                let body = copy::close(program, scope, result);
                 program.replace_bodies(vec![(id, body)]);
             }
             Err(_) => left.push(id),
@@ -152,7 +152,7 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
 /// than once.
 fn repeated(program: &Program, entry: FnId, reached: &[bool], constants: &[FnId]) -> Vec<FnId> {
     let callers = callers(program, reached);
-    let once = made_once(program, entry, reached);
+    let once = find_single_calls(program, entry, reached);
     constants
         .iter()
         .copied()
@@ -181,7 +181,7 @@ fn callers(program: &Program, reached: &[bool]) -> Vec<Vec<FnId>> {
 /// is the entry, or is called at one place only, by one made at most once;
 /// a body runs each of its calls at most once, since a walk is a definition
 /// calling itself.
-pub(super) fn made_once(program: &Program, entry: FnId, reached: &[bool]) -> Vec<bool> {
+pub(super) fn find_single_calls(program: &Program, entry: FnId, reached: &[bool]) -> Vec<bool> {
     let callers = callers(program, reached);
     let mut once = vec![false; callers.len()];
     once[entry.index()] = true;
@@ -202,12 +202,12 @@ pub(super) fn made_once(program: &Program, entry: FnId, reached: &[bool]) -> Vec
     once
 }
 
-/// For each definition, which of `handed` (by place) it must be handed:
+/// For each definition, which of `hoisted` (by place) it must be handed:
 /// those it calls, and those what it calls must be handed, but for a
 /// constant handed down, which the definition reads rather than calls.
 /// Definitions the entry does not reach count too: every call of one given
 /// parameters must pass them, wherever it is, until the sweep.
-fn needs(program: &Program, handed: &[FnId]) -> Vec<BTreeSet<usize>> {
+fn needs(program: &Program, hoisted: &[FnId]) -> Vec<BTreeSet<usize>> {
     let calls = super::calls::graph(program);
     let mut needs = vec![BTreeSet::new(); calls.len()];
     let mut changed = true;
@@ -216,7 +216,7 @@ fn needs(program: &Program, handed: &[FnId]) -> Vec<BTreeSet<usize>> {
         for (at, callees) in calls.iter().enumerate() {
             let mut needed = needs[at].clone();
             for callee in callees {
-                if let Some(place) = handed.iter().position(|id| id == callee) {
+                if let Some(place) = hoisted.iter().position(|id| id == callee) {
                     needed.insert(place);
                 } else {
                     needed.extend(needs[callee.index()].iter().copied());
@@ -233,21 +233,26 @@ fn needs(program: &Program, handed: &[FnId]) -> Vec<BTreeSet<usize>> {
 
 /// What handing constants down needs to know: which constants, which each
 /// definition needs, and how many parameters each took before.
-struct Handing<'a> {
+struct Hoist<'a> {
     entry: FnId,
-    handed: &'a [FnId],
+    hoisted: &'a [FnId],
     needs: &'a [BTreeSet<usize>],
     original: Vec<usize>,
 }
 
-/// Work out in the entry each of `handed` it needs, each after those it
+/// Work out in the entry each of `hoisted` it needs, each after those it
 /// needs itself, and give every other definition needing some those as
 /// parameters, reading them where it called them and passing them on where
 /// it calls another needing them.
-fn hand_down(program: &mut Program, entry: FnId, handed: &[FnId], needs: &[BTreeSet<usize>]) {
-    let handing = Handing {
+fn pass_hoisted_results(
+    program: &mut Program,
+    entry: FnId,
+    hoisted: &[FnId],
+    needs: &[BTreeSet<usize>],
+) {
+    let hoist = Hoist {
         entry,
-        handed,
+        hoisted,
         needs,
         original: (0..needs.len())
             .map(|at| program.params(FnId::at(at)).len())
@@ -264,7 +269,7 @@ fn hand_down(program: &mut Program, entry: FnId, handed: &[FnId], needs: &[BTree
         let extra: Vec<_> = needs[id.index()]
             .iter()
             .map(|&place| {
-                let constant = program.function(handed[place]);
+                let constant = program.function(hoisted[place]);
                 (program.name(constant.name).to_owned(), constant.result)
             })
             .collect();
@@ -276,12 +281,12 @@ fn hand_down(program: &mut Program, entry: FnId, handed: &[FnId], needs: &[BTree
     }
     let bodies = rewritten
         .into_iter()
-        .map(|id| (id, handing.body(program, id, id == entry)))
+        .map(|id| (id, hoist.body(program, id, id == entry)))
         .collect();
     program.replace_bodies(bodies);
 }
 
-impl Handing<'_> {
+impl Hoist<'_> {
     /// `id`'s body, rewritten: in the entry, working out first each
     /// constant it needs; elsewhere, reading each from its parameters.
     fn body(&self, program: &mut Program, id: FnId, entry: bool) -> super::Body {
@@ -292,39 +297,39 @@ impl Handing<'_> {
         let params = self.original[id.index()];
         let locals: Vec<Atom> = (0..params).map(|at| Atom(Local::at(at))).collect();
         // Where each constant this definition needs is held.
-        let mut held: Vec<Option<Atom>> = vec![None; self.handed.len()];
+        let mut values: Vec<Option<Atom>> = vec![None; self.hoisted.len()];
         let mut scope;
         if entry {
             scope = Scope::at(params);
             for place in self.order(id) {
-                let args = self.needs[self.handed[place].index()]
+                let args = self.needs[self.hoisted[place].index()]
                     .iter()
-                    .map(|&needed| held[needed].expect("a constant after what it needs"));
-                let args = program.terms.hold_atoms(args);
-                let call = Expr::Call(self.handed[place], args);
-                held[place] = Some(copy::push(program, &mut scope, call));
+                    .map(|&needed| values[needed].expect("a constant after what it needs"));
+                let args = program.terms.store_atoms(args);
+                let call = Expr::Call(self.hoisted[place], args);
+                values[place] = Some(copy::push(program, &mut scope, call));
             }
         } else {
             for (at, &place) in self.needs[id.index()].iter().enumerate() {
-                held[place] = Some(Atom(Local::at(params + at)));
+                values[place] = Some(Atom(Local::at(params + at)));
             }
             scope = Scope::at(params + self.needs[id.index()].len());
         }
         let mut edit = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| -> Expr {
-            self.call(program, &held, expr)
+            self.call(program, &values, expr)
         };
-        let answer = copy::into(program, body, locals, &mut scope, Some(&mut edit));
-        copy::close(program, scope, answer)
+        let result = copy::into(program, body, locals, &mut scope, Some(&mut edit));
+        copy::close(program, scope, result)
     }
 
-    /// What `expr` becomes where each constant is `held`: a constant read
+    /// What `expr` becomes where each constant is `values`: a constant read
     /// rather than called, and a definition needing some handed them.
-    fn call(&self, program: &mut Program, held: &[Option<Atom>], expr: Expr) -> Expr {
+    fn call(&self, program: &mut Program, values: &[Option<Atom>], expr: Expr) -> Expr {
         let Expr::Call(callee, args) = expr else {
             return expr;
         };
-        if let Some(place) = self.handed.iter().position(|&id| id == callee) {
-            return Expr::Atom(held[place].expect("a constant read where it is held"));
+        if let Some(place) = self.hoisted.iter().position(|&id| id == callee) {
+            return Expr::Atom(values[place].expect("a constant read where it is held"));
         }
         // The entry works its constants out itself, whoever calls it.
         let needed = &self.needs[callee.index()];
@@ -335,17 +340,17 @@ impl Handing<'_> {
         atoms.extend(
             needed
                 .iter()
-                .map(|&place| held[place].expect("a constant passed on")),
+                .map(|&place| values[place].expect("a constant passed on")),
         );
-        Expr::Call(callee, program.terms.hold_atoms(atoms.into_iter()))
+        Expr::Call(callee, program.terms.store_atoms(atoms.into_iter()))
     }
 
     /// The constants the entry `id` needs, each after those it needs.
     fn order(&self, id: FnId) -> Vec<usize> {
         let mut order = Vec::new();
-        let mut placed = vec![false; self.handed.len()];
+        let mut placed = vec![false; self.hoisted.len()];
         for &place in &self.needs[id.index()] {
-            settle(place, self.handed, self.needs, &mut placed, &mut order);
+            settle(place, self.hoisted, self.needs, &mut placed, &mut order);
         }
         order
     }
@@ -354,7 +359,7 @@ impl Handing<'_> {
 /// Place `place` in `order` after every constant it needs.
 fn settle(
     place: usize,
-    handed: &[FnId],
+    hoisted: &[FnId],
     needs: &[BTreeSet<usize>],
     placed: &mut [bool],
     order: &mut Vec<usize>,
@@ -363,8 +368,8 @@ fn settle(
         return;
     }
     placed[place] = true;
-    for &needed in &needs[handed[place].index()] {
-        settle(needed, handed, needs, placed, order);
+    for &needed in &needs[hoisted[place].index()] {
+        settle(needed, hoisted, needs, placed, order);
     }
     order.push(place);
 }

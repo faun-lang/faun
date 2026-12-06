@@ -22,19 +22,19 @@ fn a_count_answers_as_rusts_integers_do_at_every_width() {
         for value in values.into_iter().chain([top, mask, mask - 1, top | 1]) {
             let value = value & mask;
             let unused = 64 - u32::from(bits);
-            let answer = |count| u32::try_from(BitCount { count, bits }.calculate(value)).unwrap();
+            let result = |count| u32::try_from(BitCount { count, bits }.calculate(value)).unwrap();
             assert_eq!(
-                answer(Count::Ones),
+                result(Count::Ones),
                 value.count_ones(),
                 "{bits}: {value:#x}"
             );
             assert_eq!(
-                answer(Count::TrailingZeros),
+                result(Count::TrailingZeros),
                 value.trailing_zeros().min(u32::from(bits)),
                 "{bits}: {value:#x}"
             );
             assert_eq!(
-                answer(Count::LeadingZeros),
+                result(Count::LeadingZeros),
                 value.leading_zeros() - unused,
                 "{bits}: {value:#x}"
             );

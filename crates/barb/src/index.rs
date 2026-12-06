@@ -289,8 +289,8 @@ impl<I: Id> BitSet<I> {
     /// If `other` was built for a different bound.
     pub fn union_with(&mut self, other: &Self) {
         assert_eq!(self.words.len(), other.words.len(), "sets over one bound");
-        for (held, &added) in self.words.iter_mut().zip(&other.words) {
-            *held |= added;
+        for (stored, &added) in self.words.iter_mut().zip(&other.words) {
+            *stored |= added;
         }
     }
 
@@ -301,8 +301,8 @@ impl<I: Id> BitSet<I> {
     /// If `other` was built for a different bound.
     pub fn subtract(&mut self, other: &Self) {
         assert_eq!(self.words.len(), other.words.len(), "sets over one bound");
-        for (held, &removed) in self.words.iter_mut().zip(&other.words) {
-            *held &= !removed;
+        for (stored, &removed) in self.words.iter_mut().zip(&other.words) {
+            *stored &= !removed;
         }
     }
 
@@ -396,7 +396,7 @@ impl<I: Id> SparseSet<I> {
         let at = usize::try_from(self.sparse[id.index()]).expect("u32 fits usize");
         self.dense
             .get(at)
-            .is_some_and(|held| held.index() == id.index())
+            .is_some_and(|stored| stored.index() == id.index())
     }
 
     /// Hold nothing.

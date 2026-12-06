@@ -59,7 +59,7 @@ pub(super) fn cleanup(program: &mut Program) {
         let Some(body) = program.function(id).body() else {
             continue;
         };
-        let body = if recognised.answered(id) {
+        let body = if recognised.is_recognised(id) {
             // Protected equations need new pool references, but no rewriting.
             rewrite.copy_body(body)
         } else {
@@ -196,7 +196,7 @@ fn plan_body(
     let bindings = program.bindings(body.bindings);
     let mut reads = vec![Read::Unread; base + bindings.len()];
     let mut tail = plan_expr(program, inert, body.tail, &mut reads, bindings.len(), None);
-    let mut kept: Vec<Option<PlannedExpr>> = (0..bindings.len()).map(|_| None).collect();
+    let mut retained: Vec<Option<PlannedExpr>> = (0..bindings.len()).map(|_| None).collect();
     // Where each binding is worked out: its own index, the site it is
     // moved into, or nowhere.
     let mut sites = vec![None; bindings.len()];
@@ -210,7 +210,7 @@ fn plan_body(
                 let target = if site == bindings.len() {
                     &mut tail
                 } else {
-                    kept[site]
+                    retained[site]
                         .as_mut()
                         .expect("a binding read in an arm is kept")
                 };
@@ -218,7 +218,7 @@ fn plan_body(
             }
             _ => {
                 sites[index] = Some(index);
-                kept[index] = Some(plan_expr(program, inert, id, &mut reads, index, None));
+                retained[index] = Some(plan_expr(program, inert, id, &mut reads, index, None));
             }
         }
     }
@@ -226,7 +226,7 @@ fn plan_body(
     let (order, emptying) = Order::new(program, body, base, sites).planned(program, inert);
     let planned = PlannedBody {
         sunk: vec![],
-        bindings: kept,
+        bindings: retained,
         order,
         emptied: vec![],
         tail,
@@ -243,9 +243,12 @@ impl PlannedBody {
                 self.emptied.push(empty);
                 continue;
             };
-            let target = self.bindings.get_mut(site).map_or(&mut self.tail, |kept| {
-                kept.as_mut().expect("a write's match is kept")
-            });
+            let target = self
+                .bindings
+                .get_mut(site)
+                .map_or(&mut self.tail, |retained| {
+                    retained.as_mut().expect("a write's match is kept")
+                });
             target.arms[arm].emptied.push(empty);
         }
         self
@@ -309,21 +312,21 @@ struct Order {
     reads: Vec<Vec<usize>>,
     /// The locals the body's answer reads, with those of what is moved into
     /// it.
-    answer: Vec<usize>,
+    tail_reads: Vec<usize>,
 }
 
 impl Order {
     fn new(program: &Program, body: Body, base: usize, sites: Vec<Option<usize>>) -> Self {
         let bindings = program.bindings(body.bindings).to_vec();
         let mut reads = vec![vec![]; bindings.len()];
-        let mut answer = vec![];
-        free_reads(program, body.tail, base + bindings.len(), &mut answer);
+        let mut tail_reads = vec![];
+        free_reads(program, body.tail, base + bindings.len(), &mut tail_reads);
         for (index, &id) in bindings.iter().enumerate() {
             match sites[index] {
                 Some(site) if site < bindings.len() => {
                     free_reads(program, id, base + index, &mut reads[site]);
                 }
-                Some(_) => free_reads(program, id, base + index, &mut answer),
+                Some(_) => free_reads(program, id, base + index, &mut tail_reads),
                 None => {}
             }
         }
@@ -333,7 +336,7 @@ impl Order {
             base,
             sites,
             reads,
-            answer,
+            tail_reads,
         }
     }
 
@@ -342,11 +345,11 @@ impl Order {
     /// besides is known before the write, those bindings, and the ones they
     /// read in between, are worked out just before it.
     fn reads_first(&self, program: &Program, inert: &mut Inert) -> Vec<usize> {
-        let kept: Vec<usize> = (0..self.bindings.len())
+        let retained: Vec<usize> = (0..self.bindings.len())
             .filter(|&index| self.sites[index] == Some(index))
             .collect();
-        let mut order = kept.clone();
-        for &write in &kept {
+        let mut order = retained.clone();
+        for &write in &retained {
             let Expr::Call(called, args) = program.expr(self.bindings[write]) else {
                 continue;
             };
@@ -355,7 +358,7 @@ impl Order {
             }
             for &Atom(written) in program.atoms(args) {
                 let written = written.index();
-                if self.answer.contains(&written) {
+                if self.tail_reads.contains(&written) {
                     continue;
                 }
                 if let Some(moved) = self.moved(program, inert, &order, (write, written)) {
@@ -387,12 +390,16 @@ impl Order {
         let at = order.iter().position(|&index| index == write)?;
         // The sequence, and the runs of it moved bindings answer, which
         // hold its buffer too and so must end before the write as well.
-        let mut held = vec![written];
+        let mut dependent_locals = vec![written];
         let mut moved: Vec<usize> = vec![];
         let mut next = 0;
         loop {
             for &index in &order[at + 1..] {
-                if !moved.contains(&index) && self.reads[index].iter().any(|r| held.contains(r)) {
+                if !moved.contains(&index)
+                    && self.reads[index]
+                        .iter()
+                        .any(|r| dependent_locals.contains(r))
+                {
                     moved.push(index);
                 }
             }
@@ -401,7 +408,7 @@ impl Order {
             };
             next += 1;
             let id = self.bindings[index];
-            if !inert.is(program, id) || writes(program, inert, id, &held) {
+            if !inert.is(program, id) || writes(program, inert, id, &dependent_locals) {
                 return None;
             }
             if let Expr::Call(called, args) = program.expr(id)
@@ -409,10 +416,10 @@ impl Order {
                 && program
                     .atoms(args)
                     .first()
-                    .is_some_and(|a| held.contains(&a.0.index()))
+                    .is_some_and(|a| dependent_locals.contains(&a.0.index()))
             {
-                held.push(self.base + index);
-                if self.answer.contains(&(self.base + index)) {
+                dependent_locals.push(self.base + index);
+                if self.tail_reads.contains(&(self.base + index)) {
                     return None;
                 }
             }
@@ -477,22 +484,23 @@ impl Order {
             call(self.bindings[index], SequenceOperation::Drop)
                 .is_some_and(|(_, args)| args == [sequence, place])
         })?;
-        let (after, held) = self.run_read(program, inert, order, (read, at));
+        let (after, dependent_locals) = self.run_read(program, inert, order, (read, at));
         let local = sequence.0.index();
         let tail = self.bindings.len();
         let mut later = order[after + 1..].iter().copied().chain([tail]);
         let mut others = later.any(|index| index != write && self.reads(index).contains(&local));
-        others |= self.reads(write).iter().any(|r| held.contains(r));
+        let reads = self.reads(write);
+        others |= reads.iter().any(|r| dependent_locals.contains(r));
         // In an arm, nothing else in it reads `xs`.
-        let mut beside = vec![];
+        let mut other_arm_reads = vec![];
         if let Some(Arm { body, .. }) = arm {
             for &other in program.bindings(body.bindings).iter().chain([&body.tail]) {
                 if other != id {
-                    free_reads(program, other, local + 1, &mut beside);
+                    free_reads(program, other, local + 1, &mut other_arm_reads);
                 }
             }
         }
-        (!others && !beside.contains(&local)).then_some(Emptied {
+        (!others && !other_arm_reads.contains(&local)).then_some(Emptied {
             after: arm.is_none().then(|| order[after]),
             sequence,
             place,
@@ -534,25 +542,29 @@ impl Order {
         order: &[usize],
         (read, at): (usize, usize),
     ) -> (usize, Vec<usize>) {
-        let mut held = vec![self.base + order[read]];
+        let mut dependent_locals = vec![self.base + order[read]];
         let mut after = read;
         for (between, &index) in order.iter().enumerate().take(at).skip(read + 1) {
-            if self.reads(index).iter().any(|r| held.contains(r)) {
+            if self
+                .reads(index)
+                .iter()
+                .any(|r| dependent_locals.contains(r))
+            {
                 after = between;
                 if let Expr::Call(called, _) = program.expr(self.bindings[index])
                     && inert.views(called)
                 {
-                    held.push(self.base + index);
+                    dependent_locals.push(self.base + index);
                 }
             }
         }
-        (after, held)
+        (after, dependent_locals)
     }
 
     /// The locals the binding `index` reads, or the answer where it is the
     /// number of bindings.
     fn reads(&self, index: usize) -> &[usize] {
-        self.reads.get(index).unwrap_or(&self.answer)
+        self.reads.get(index).unwrap_or(&self.tail_reads)
     }
 
     /// Add to `moved` the bindings after the write at `at` in `order` that
@@ -708,12 +720,12 @@ impl Rewrite<'_> {
         let expr = self.expr(plan.tail, &locals, level);
         // A body answering its last binding is that binding's expression.
         let tail = match expr {
-            Expr::Atom(answer) if answer.0.index() + 1 == level && !bindings.is_empty() => {
+            Expr::Atom(result) if result.0.index() + 1 == level && !bindings.is_empty() => {
                 bindings.pop().expect("the last binding")
             }
             _ => self.terms.push(expr),
         };
-        self.terms.hold_body(&bindings, tail)
+        self.terms.store_body(&bindings, tail)
     }
 
     /// Bind each element emptied `after` a binding, or first, and the
@@ -730,14 +742,14 @@ impl Rewrite<'_> {
         for empty in emptied.iter().filter(|empty| empty.after == after) {
             let mut element = None;
             for &ctor in empty.empty.iter().rev() {
-                let args = self.terms.hold_atoms(element.into_iter());
+                let args = self.terms.store_atoms(element.into_iter());
                 bindings.push(self.terms.push(Expr::Con(ctor, args)));
                 element = Some(Atom(Local::at(level)));
                 level += 1;
             }
             let mut args = vec![local(locals, empty.sequence), local(locals, empty.place)];
             args.extend(element);
-            let args = self.terms.hold_atoms(args.into_iter());
+            let args = self.terms.store_atoms(args.into_iter());
             bindings.push(self.terms.push(Expr::Call(empty.replace, args)));
             locals[empty.sequence.0.index()] = Some(Atom(Local::at(level)));
             level += 1;
@@ -762,14 +774,14 @@ impl Rewrite<'_> {
                         body: self.body(body, inner, level + fields),
                     });
                 }
-                Expr::Match(local(locals, value), self.terms.hold_arms(&found))
+                Expr::Match(local(locals, value), self.terms.store_arms(&found))
             }
         }
     }
 
     fn args(&mut self, args: Range, locals: &[Option<Atom>]) -> Range {
         self.terms
-            .hold_atoms(self.source.atoms(args).iter().map(|&a| local(locals, a)))
+            .store_atoms(self.source.atoms(args).iter().map(|&a| local(locals, a)))
     }
 
     fn copy_body(&mut self, body: Body) -> Body {
@@ -780,7 +792,7 @@ impl Rewrite<'_> {
             .map(|&id| self.copy_expr(id))
             .collect();
         let tail = self.copy_expr(body.tail);
-        self.terms.hold_body(&bindings, tail)
+        self.terms.store_body(&bindings, tail)
     }
 
     fn copy_expr(&mut self, id: ExprId) -> ExprId {
@@ -801,7 +813,7 @@ impl Rewrite<'_> {
                         body: self.copy_body(arm.body),
                     })
                     .collect();
-                Expr::Match(value, self.terms.hold_arms(&arms))
+                Expr::Match(value, self.terms.store_arms(&arms))
             }
         };
         let copied = self.terms.push(expr);
@@ -811,7 +823,7 @@ impl Rewrite<'_> {
 
     fn copy_args(&mut self, args: Range) -> Range {
         self.terms
-            .hold_atoms(self.source.atoms(args).iter().copied())
+            .store_atoms(self.source.atoms(args).iter().copied())
     }
 }
 

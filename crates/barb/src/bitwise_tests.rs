@@ -137,9 +137,9 @@ fn walk(kind: Walk) -> (Program, FnId, FnId) {
         if pow {
             return b.call(walk, &[args[0], args[1], one]);
         }
-        let nought = b.number(nat, 0).unwrap();
-        let nought = b.known(nought);
-        b.call(walk, &[args[0], args[1], one, nought])
+        let zero = b.number(nat, 0).unwrap();
+        let zero = b.known(zero);
+        b.call(walk, &[args[0], args[1], one, zero])
     });
     let main = p.declare("main", &[], nat);
     p.define(main, |b, _| b.con(zero, &[]));
@@ -201,10 +201,10 @@ fn a_recognized_walk_folds_to_its_operation() {
             schedule(&mut program);
             let main = program.entry();
             let body = program.function(main).body().unwrap();
-            let Expr::Static(answer) = program.expr(body.tail) else {
+            let Expr::Static(result) = program.expr(body.tail) else {
                 panic!("{kind:?} {a} {b} folds:\n{}", program.render());
             };
-            let ConstantView::Natural(n) = program.constant(answer).view() else {
+            let ConstantView::Natural(n) = program.constant(result).view() else {
                 panic!("a number");
             };
             assert_eq!(n.to_biguint(), expected, "{kind:?} {a} {b}");

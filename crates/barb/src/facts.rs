@@ -148,7 +148,7 @@ impl Recognised {
 
     /// Whether a call to `id` is answered as what it was recognized as,
     /// rather than by walking its body.
-    pub(super) fn answered(&self, id: FnId) -> bool {
+    pub(super) fn is_recognised(&self, id: FnId) -> bool {
         self.operations[id.index()].is_some()
             || self.sequences[id.index()].is_some()
             || self.floats[id.index()].is_some()
@@ -232,7 +232,7 @@ impl Facts {
             .get(id.index())
             .copied()
             .flatten()?;
-        let high = self.takes(id).first()?.high?;
+        let high = self.parameter_bounds(id).first()?.high?;
         (rotation.bits == 64 || high < (1u64 << rotation.bits)).then_some(rotation)
     }
 
@@ -244,7 +244,7 @@ impl Facts {
     #[must_use]
     pub fn bit_count(&self, id: FnId) -> Option<super::BitCount> {
         let count = self.recognised.counts.get(id.index()).copied().flatten()?;
-        let high = self.takes(id).first()?.high?;
+        let high = self.parameter_bounds(id).first()?.high?;
         (count.bits == 64 || high < (1u64 << count.bits)).then_some(count)
     }
 
@@ -260,7 +260,7 @@ impl Facts {
         self.recognised.sequences.get(id.index()).copied().flatten()
     }
     #[must_use]
-    pub fn held(&self, id: ExprId) -> Bounds {
+    pub fn expression_bounds(&self, id: ExprId) -> Bounds {
         self.ranges
             .terms
             .get(id.index())
@@ -268,7 +268,7 @@ impl Facts {
             .unwrap_or(Bounds::ANY)
     }
     #[must_use]
-    pub fn arguments(&self, id: ExprId) -> &[Bounds] {
+    pub fn argument_bounds(&self, id: ExprId) -> &[Bounds] {
         self.ranges
             .arguments
             .get(id.index())
@@ -276,7 +276,7 @@ impl Facts {
     }
 
     #[must_use]
-    pub fn matched(&self, id: ExprId) -> Bounds {
+    pub fn scrutinee_bounds(&self, id: ExprId) -> Bounds {
         self.ranges
             .matched
             .get(id.index())
@@ -288,13 +288,16 @@ impl Facts {
     /// found never reached may still name it; what it takes is then said to
     /// be anything, since nothing bounds it.
     #[must_use]
-    pub fn called(&self, id: FnId) -> bool {
+    pub fn is_called(&self, id: FnId) -> bool {
         self.ranges.called.get(id.index()).copied().unwrap_or(true)
     }
 
     #[must_use]
-    pub fn takes(&self, id: FnId) -> &[Bounds] {
-        self.ranges.takes.get(id.index()).map_or(&[], Vec::as_slice)
+    pub fn parameter_bounds(&self, id: FnId) -> &[Bounds] {
+        self.ranges
+            .parameter_bounds
+            .get(id.index())
+            .map_or(&[], Vec::as_slice)
     }
     #[must_use]
     pub fn affine(&self, id: ExprId) -> Option<&Affine> {
@@ -304,7 +307,7 @@ impl Facts {
     /// anything where a value was built out of sight or the field is the
     /// rest of a spine.
     #[must_use]
-    pub fn field(&self, program: &Program, ctor: CtorId, at: usize) -> Bounds {
+    pub fn field_bounds(&self, program: &Program, ctor: CtorId, at: usize) -> Bounds {
         self.ranges
             .fields
             .get(super::ranges::slot(program, ctor, at))
@@ -312,9 +315,9 @@ impl Facts {
             .unwrap_or(Bounds::ANY)
     }
     #[must_use]
-    pub fn answers(&self, id: FnId) -> Bounds {
+    pub fn result_bounds(&self, id: FnId) -> Bounds {
         self.ranges
-            .answers
+            .result_bounds
             .get(id.index())
             .copied()
             .unwrap_or(Bounds::ANY)

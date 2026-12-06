@@ -1,5 +1,5 @@
 use super::budget::Budget;
-use super::constant::Held;
+use super::constant::OwnedConstant;
 use super::evaluate::Evaluator;
 use super::*;
 use num_bigint::BigUint;
@@ -135,11 +135,11 @@ impl Library {
         )
     }
 
-    fn call(&self, name: &str, args: &[Held]) -> Held {
+    fn call(&self, name: &str, args: &[OwnedConstant]) -> OwnedConstant {
         let id = self.function(name);
         assert_eq!(
             self.program.params(id),
-            args.iter().map(Held::owner).collect::<Vec<_>>()
+            args.iter().map(OwnedConstant::owner).collect::<Vec<_>>()
         );
         Evaluator {
             program: &self.program,
@@ -156,13 +156,13 @@ impl Library {
         .unwrap_or_else(|reason| panic!("cannot evaluate {name}: {reason:?}"))
     }
 
-    fn natural(&self, n: impl Into<BigUint>) -> Held {
+    fn natural(&self, n: impl Into<BigUint>) -> OwnedConstant {
         let owner = self.program.params(self.function("add"))[0];
-        Held::number(self.program.type_info(), owner, &n.into())
+        OwnedConstant::number(self.program.type_info(), owner, &n.into())
     }
 
     // Construct values independently of the library's own definitions.
-    fn construct(&self, name: &str, fields: &[Held]) -> Held {
+    fn construct(&self, name: &str, fields: &[OwnedConstant]) -> OwnedConstant {
         let ctor = (0..self.program.types().len())
             .flat_map(|at| self.program.ctors(TypeId::at(at)))
             .find(|c| self.program.name(c.name) == name)
@@ -177,7 +177,7 @@ impl Library {
                     .ctor_at(ctor.owner, u32::try_from(tag).unwrap())
             })
             .unwrap();
-        Held::build(
+        OwnedConstant::build(
             self.program.type_info(),
             id,
             fields,
@@ -186,7 +186,7 @@ impl Library {
         .unwrap()
     }
 
-    fn integer(&self, n: i64) -> Held {
+    fn integer(&self, n: i64) -> OwnedConstant {
         if n < 0 {
             self.construct("NegSucc", &[self.natural(n.unsigned_abs() - 1)])
         } else {
@@ -194,12 +194,12 @@ impl Library {
         }
     }
 
-    fn pair(&self, a: impl Into<BigUint>, b: impl Into<BigUint>) -> Held {
+    fn pair(&self, a: impl Into<BigUint>, b: impl Into<BigUint>) -> OwnedConstant {
         self.construct("Pair", &[self.natural(a), self.natural(b)])
     }
 }
 
-fn same(actual: &Held, expected: &Held) {
+fn same(actual: &OwnedConstant, expected: &OwnedConstant) {
     assert_eq!(actual.owner(), expected.owner());
     assert_eq!(actual.encoded(), expected.encoded());
 }
@@ -268,7 +268,7 @@ fn library_products_sums_and_large_magnitudes_fold_as_ordinary_calls() {
     assert_calls_fold(&mut lib, &cases);
 }
 
-fn assert_calls_fold(lib: &mut Library, cases: &[(&str, Vec<Held>)]) {
+fn assert_calls_fold(lib: &mut Library, cases: &[(&str, Vec<OwnedConstant>)]) {
     let mut probes = vec![];
     for (index, (name, args)) in cases.iter().enumerate() {
         let expected = lib.call(name, args);
@@ -276,7 +276,7 @@ fn assert_calls_fold(lib: &mut Library, cases: &[(&str, Vec<Held>)]) {
         let probe = lib
             .program
             .declare(&format!("probe_{index}"), &[], expected.owner());
-        let values: Vec<_> = args.iter().map(|v| lib.program.intern_held(v)).collect();
+        let values: Vec<_> = args.iter().map(|v| lib.program.intern_owned(v)).collect();
         lib.program.define(probe, |b, _| {
             let args: Vec<_> = values.iter().map(|&v| b.known(v)).collect();
             b.call(called, &args)
@@ -388,8 +388,8 @@ fn naming_probe(renamed: bool) -> (Program, FnId) {
     let k = p.intern_number(nat, 254).unwrap();
     let probe = p.declare("probe", &[], nat);
     p.define(probe, |b, _| {
-        let nought = b.con(zero, &[]);
-        let one = b.con(succ, &[nought]);
+        let zero_value = b.con(zero, &[]);
+        let one = b.con(succ, &[zero_value]);
         let k = b.known(k);
         let up = b.call(add, &[k, one]);
         let back = b.call(sub, &[up, one]);

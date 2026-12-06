@@ -67,14 +67,14 @@ pub(crate) fn heads(program: &mut Program) {
     if found.sites.is_empty() {
         return;
     }
-    let mut wanted: Vec<(FnId, Reader)> = found
+    let mut requested: Vec<(FnId, Reader)> = found
         .sites
         .values()
         .map(|site| (site.producer, site.reader))
         .collect();
-    wanted.sort_by_key(|(id, reader)| (id.index(), reader.order()));
-    wanted.dedup();
-    let copies = declared(program, &wanted);
+    requested.sort_by_key(|(id, reader)| (id.index(), reader.order()));
+    requested.dedup();
+    let copies = declared(program, &requested);
     let rewrite = Rewrite {
         recognised: &recognised,
         sites: &found.sites,
@@ -82,7 +82,7 @@ pub(crate) fn heads(program: &mut Program) {
         copies: &copies,
         fed: RefCell::new(HashMap::default()),
     };
-    let mut bodies: Vec<_> = wanted
+    let mut bodies: Vec<_> = requested
         .iter()
         .map(|&(producer, reader)| {
             let copy = copies[&(producer, reader)];
@@ -118,11 +118,11 @@ fn redirected(program: &mut Program, rewrite: &Rewrite<'_>, count: usize) -> Vec
     bodies
 }
 
-/// A copy of each of `wanted`, declared: a copy answering the list itself
+/// A copy of each of `requested`, declared: a copy answering the list itself
 /// named with `.head` after its definition, one answering a walk named for
 /// both, joined by `+`, taking the walk's other parameters after its own.
-fn declared(program: &mut Program, wanted: &[(FnId, Reader)]) -> HashMap<(FnId, Reader), FnId> {
-    wanted
+fn declared(program: &mut Program, requested: &[(FnId, Reader)]) -> HashMap<(FnId, Reader), FnId> {
+    requested
         .iter()
         .map(|&(producer, reader)| {
             let own = program.name(program.function(producer).name).to_owned();
@@ -166,7 +166,7 @@ fn found(program: &Program, recognised: &Recognised, pure: &[bool]) -> Found {
     };
     for at in 0..program.functions().len() {
         let id = FnId::at(at);
-        if recognised.answered(id) {
+        if recognised.is_recognised(id) {
             continue;
         }
         if let Some(body) = program.function(id).body() {
@@ -254,7 +254,7 @@ struct Head {
     reader: Reader,
     /// What the copy answers, and the constructor of it that says the first
     /// list gave nothing, so the second is tried.
-    answer: TypeId,
+    result_type: TypeId,
     nothing: CtorId,
     /// The walk's parameters the copy is handed, after its definition's own.
     kept: Vec<Atom>,
@@ -264,10 +264,10 @@ impl Head {
     fn of(program: &Program, (producer, copy): (FnId, FnId), shape: Shape, reader: Reader) -> Self {
         let arity = program.params(producer).len();
         let total = program.params(copy).len();
-        let answer = program.function(copy).result;
+        let result_type = program.function(copy).result;
         let nothing = match reader {
             Reader::Head | Reader::Fold(_) => {
-                super::sequence::sequence(program, answer)
+                super::sequence::sequence(program, result_type)
                     .expect("a fold answers a list")
                     .0
             }
@@ -279,7 +279,7 @@ impl Head {
             copy,
             shape,
             reader,
-            answer,
+            result_type,
             nothing,
             kept: (arity..total).map(|at| Atom(Local::at(at))).collect(),
         }
@@ -370,7 +370,7 @@ impl Finder<'_> {
     /// Whether `id` reaches no bodyless call and is not answered as an
     /// operation it was recognized as.
     fn takes_part(&self, id: FnId) -> bool {
-        self.pure.get(id.index()).copied().unwrap_or(false) && !self.recognised.answered(id)
+        self.pure.get(id.index()).copied().unwrap_or(false) && !self.recognised.is_recognised(id)
     }
 
     /// Whether a join answers `body`, or an arm of a match answering it.
@@ -742,12 +742,12 @@ impl Rewrite<'_> {
             };
             // A walk's site: its definition's arguments, as copied, and the
             // walk's own it hands on.
-            let Some(mut handed) = self.fed.borrow().get(&feed).cloned() else {
+            let Some(mut forwarded) = self.fed.borrow().get(&feed).cloned() else {
                 return expr;
             };
             let walked = program.atoms(args).to_vec();
-            handed.extend(site.reader.kept(walked.len()).map(|at| walked[at]));
-            Expr::Call(copy, program.terms.hold_atoms(handed.into_iter()))
+            forwarded.extend(site.reader.kept(walked.len()).map(|at| walked[at]));
+            Expr::Call(copy, program.terms.store_atoms(forwarded.into_iter()))
         }
     }
 
@@ -760,8 +760,8 @@ impl Rewrite<'_> {
         let arity = program.params(head.producer).len();
         let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
         let mut scope = Scope::at(arity + head.kept.len());
-        let answer = self.headed(program, head, body, locals, &mut scope);
-        copy::close(program, scope, answer)
+        let result = self.headed(program, head, body, locals, &mut scope);
+        copy::close(program, scope, result)
     }
 
     /// `body` copied into `scope` as the copy `head` answers it, every
@@ -801,13 +801,13 @@ impl Rewrite<'_> {
                     let mut inner = locals.clone();
                     inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
                     let mut arm_scope = Scope::at(scope.level + fields);
-                    let answer = self.headed(program, head, arm.body, inner, &mut arm_scope);
+                    let result = self.headed(program, head, arm.body, inner, &mut arm_scope);
                     rebuilt.push(Arm {
                         ctor: arm.ctor,
-                        body: copy::close(program, arm_scope, answer),
+                        body: copy::close(program, arm_scope, result),
                     });
                 }
-                let arms = program.terms.hold_arms(&rebuilt);
+                let arms = program.terms.store_arms(&rebuilt);
                 copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
             }
             _ => self.headed_expr(program, head, body.tail, &locals, scope),
@@ -836,7 +836,7 @@ impl Rewrite<'_> {
             let value = if !firsts.contains(&level) {
                 UNREAD
             } else if level == first.0.index() {
-                self.answered(program, head, binding, (&locals, first_once), scope)
+                self.rewrite_result(program, head, binding, (&locals, first_once), scope)
             } else {
                 self.copied(program, binding, &locals, scope)
             };
@@ -885,22 +885,22 @@ impl Rewrite<'_> {
             // fields after the locals it is handed.
             let before = &locals[..level];
             locals[level] = if level == then.0.index() {
-                self.answered(program, head, binding, (before, then_once), &mut scope)
+                self.rewrite_result(program, head, binding, (before, then_once), &mut scope)
             } else {
                 self.copied(program, binding, before, &mut scope)
             };
         }
-        let answer = if then.0.index() < base {
+        let result = if then.0.index() < base {
             leaf(program, head, locals[then.0.index()], &mut scope)
         } else {
             locals[then.0.index()]
         };
-        copy::close(program, scope, answer)
+        copy::close(program, scope, result)
     }
 
     /// A binding joined, as the copy answers it: through [`Self::headed_expr`]
     /// where nothing else reads it, and otherwise copied and walked.
-    fn answered(
+    fn rewrite_result(
         &self,
         program: &mut Program,
         head: &Head,
@@ -940,7 +940,7 @@ impl Rewrite<'_> {
                     .map(|atom| locals[atom.0.index()])
                     .chain(head.kept.iter().copied())
                     .collect();
-                let args = program.terms.hold_atoms(args.into_iter());
+                let args = program.terms.store_atoms(args.into_iter());
                 copy::push(program, scope, Expr::Call(head.copy, args))
             }
             Expr::Con(ctor, fields) if ctor == head.shape.push && head.reader == Reader::Head => {
@@ -980,7 +980,7 @@ fn leaf(program: &mut Program, head: &Head, list: Atom, scope: &mut Scope) -> At
         if at == walker.list {
             args.push(list);
         } else if Some(at) == walker.acc {
-            let none = program.terms.hold_atoms(std::iter::empty());
+            let none = program.terms.store_atoms(std::iter::empty());
             args.push(copy::push(program, scope, Expr::Con(head.nothing, none)));
         } else {
             args.push(
@@ -989,7 +989,7 @@ fn leaf(program: &mut Program, head: &Head, list: Atom, scope: &mut Scope) -> At
             );
         }
     }
-    let args = program.terms.hold_atoms(args.into_iter());
+    let args = program.terms.store_atoms(args.into_iter());
     copy::push(program, scope, Expr::Call(walker.walk, args))
 }
 
@@ -1002,7 +1002,7 @@ fn pushed_onto_nothing(
     locals: &[Atom],
     scope: &mut Scope,
 ) -> Atom {
-    let none = program.terms.hold_atoms(std::iter::empty());
+    let none = program.terms.store_atoms(std::iter::empty());
     let nothing = copy::push(program, scope, Expr::Con(head.shape.empty, none));
     #[expect(
         clippy::needless_collect,
@@ -1020,7 +1020,7 @@ fn pushed_onto_nothing(
             }
         })
         .collect();
-    let fields = program.terms.hold_atoms(fields.into_iter());
+    let fields = program.terms.store_atoms(fields.into_iter());
     copy::push(program, scope, Expr::Con(ctor, fields))
 }
 
@@ -1033,9 +1033,9 @@ fn tried_arms(
     (tried, otherwise): (Atom, Body),
     level: usize,
 ) -> super::Range {
-    let arms: Vec<Arm> = (0..program.ctors(head.answer).len())
+    let arms: Vec<Arm> = (0..program.ctors(head.result_type).len())
         .map(|tag| {
-            let ctor = program.ctor_at(head.answer, u32::try_from(tag).expect("few tags"));
+            let ctor = program.ctor_at(head.result_type, u32::try_from(tag).expect("few tags"));
             let body = if ctor == head.nothing {
                 otherwise
             } else {
@@ -1045,7 +1045,7 @@ fn tried_arms(
             Arm { ctor, body }
         })
         .collect();
-    program.terms.hold_arms(&arms)
+    program.terms.store_arms(&arms)
 }
 
 /// Whether the local at `level` is one of `bindings`, the first of which

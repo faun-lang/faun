@@ -103,11 +103,11 @@ pub(super) fn recognize(
                 operations,
                 remaining: 128,
             };
-            let answer = reader.body(
+            let result = reader.body(
                 program.function(id).body()?,
                 vec![Rc::new(Term::Parameter(0)), Rc::new(Term::Parameter(1))],
             )?;
-            let (left, right) = call(&answer, Operation::Add)?;
+            let (left, right) = call(&result, Operation::Add)?;
             recognize_parts(left, right).or_else(|| recognize_parts(right, left))
         })
         .collect()

@@ -53,8 +53,8 @@ pub(crate) fn unread(program: &mut Program) {
         let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
         let mut edit = |program: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
             Expr::Call(callee, args) => {
-                let handed = handed(program, &read, id, callee, program.atoms(args));
-                Expr::Call(callee, program.terms.hold_atoms(handed.into_iter()))
+                let rewritten = rewrite_arguments(program, &read, id, callee, program.atoms(args));
+                Expr::Call(callee, program.terms.store_atoms(rewritten.into_iter()))
             }
             other => other,
         };
@@ -67,7 +67,7 @@ pub(crate) fn unread(program: &mut Program) {
 }
 
 /// What a call from `within` hands `callee` in place of `args`.
-fn handed(
+fn rewrite_arguments(
     program: &Program,
     read: &[Vec<bool>],
     within: FnId,
@@ -117,19 +117,19 @@ fn replacement(
 
 /// Which parameters of each definition are read, by definition.
 fn read(program: &mut Program) -> Vec<Vec<bool>> {
-    let recognised = program.recognised().clone();
+    let known = program.recognised().clone();
     let program = &*program;
     let entry = program.entry();
     let mut reader = Reader {
         program,
-        pure: super::calls::pure(program, &recognised),
+        pure: super::calls::pure(program, &known),
         read: program
             .functions()
             .iter()
             .enumerate()
             .map(|(at, function)| {
                 let id = FnId::at(at);
-                let given = function.body().is_none() || recognised.answered(id) || id == entry;
+                let given = function.body().is_none() || known.is_recognised(id) || id == entry;
                 vec![given; program.params(id).len()]
             })
             .collect(),

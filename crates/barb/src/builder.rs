@@ -45,13 +45,13 @@ impl Builder<'_> {
 
     /// A saturated constructor application.
     pub fn con(&mut self, ctor: CtorId, args: &[Atom]) -> Atom {
-        let args = self.program.terms.hold_atoms(args.iter().copied());
+        let args = self.program.terms.store_atoms(args.iter().copied());
         self.emit(Expr::Con(ctor, args))
     }
 
     /// A saturated call to a top-level name.
     pub fn call(&mut self, function: FnId, args: &[Atom]) -> Atom {
-        let args = self.program.terms.hold_atoms(args.iter().copied());
+        let args = self.program.terms.store_atoms(args.iter().copied());
         self.emit(Expr::Call(function, args))
     }
 
@@ -117,7 +117,7 @@ impl Builder<'_> {
             let body = self.scope(fields, |builder, bound| arm(builder, ctor, bound));
             arms.push(Arm { ctor, body });
         }
-        let arms = self.program.terms.hold_arms(&arms);
+        let arms = self.program.terms.store_arms(&arms);
         self.emit(Expr::Match(scrutinee, arms))
     }
 
@@ -164,6 +164,6 @@ impl Builder<'_> {
             }
             None => self.program.terms.push(Expr::Atom(result)),
         };
-        self.program.terms.hold_body(&pending, tail)
+        self.program.terms.store_body(&pending, tail)
     }
 }

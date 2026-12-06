@@ -43,7 +43,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow, Xor};
 use super::budget::{Budget, FoldLimits};
-use super::constant::Held;
+use super::constant::OwnedConstant;
 use super::evaluate::{CannotFold, Evaluation, Evaluator};
 use super::facts::Recognised;
 use super::inline::{InlineLimits, Inlining};
@@ -269,7 +269,7 @@ fn rebuilt(program: &Program, arms: &[Arm], level: usize) -> bool {
                                 .atoms(fields)
                                 .iter()
                                 .enumerate()
-                                .all(|(at, held)| held.0.index() == level + at)
+                                .all(|(at, value)| value.0.index() == level + at)
                     }
                     _ => false,
                 }
@@ -291,7 +291,7 @@ fn rewrite(
     // bodies using the costs and depth limits computed for those bodies.
     let mut bodies = vec![];
     for id in order {
-        if rewrite.recognised.answered(id) {
+        if rewrite.recognised.is_recognised(id) {
             continue;
         }
         let Some(body) = rewrite.program.function(id).body() else {
@@ -403,7 +403,7 @@ enum Tags {
 fn turned(map: &[(super::CtorId, super::CtorId)], tag: super::CtorId) -> Option<super::CtorId> {
     map.iter()
         .find(|&&(ctor, _)| ctor == tag)
-        .map(|&(_, answer)| answer)
+        .map(|&(_, result)| result)
 }
 
 impl Tags {
@@ -612,18 +612,18 @@ impl Rewrite<'_> {
             level,
             base: level,
         };
-        let answer = write(self, &mut scope);
-        let tail = if answer.0.index() + 1 == scope.level && !scope.bindings.is_empty() {
+        let result = write(self, &mut scope);
+        let tail = if result.0.index() + 1 == scope.level && !scope.bindings.is_empty() {
             scope.bindings.pop().expect("the last binding")
-        } else if let Some(value) = self.known(answer).filter(|_| self.rules.evaluate) {
+        } else if let Some(value) = self.known(result).filter(|_| self.rules.evaluate) {
             // Answering the value itself leaves the local it was written to
             // for nothing to read, where it was written before a match
             // whose other arms do not need it.
             self.program.terms.push(Expr::Static(value))
         } else {
-            self.program.terms.push(Expr::Atom(answer))
+            self.program.terms.push(Expr::Atom(result))
         };
-        self.program.terms.hold_body(&scope.bindings, tail)
+        self.program.terms.store_body(&scope.bindings, tail)
     }
     fn into(&mut self, body: Body, locals: Vec<Atom>, scope: &mut Scope) -> Atom {
         let from = body.bindings.range().start;
@@ -742,7 +742,7 @@ impl Rewrite<'_> {
             })
         });
         self.written.truncate(scope.level);
-        let arms = self.program.terms.hold_arms(&[Arm {
+        let arms = self.program.terms.store_arms(&[Arm {
             ctor: arm.ctor,
             body: rest,
         }]);
@@ -757,14 +757,14 @@ impl Rewrite<'_> {
     fn cased(&self, body: Body, level: usize) -> Option<(Atom, Range, Range)> {
         let bindings = self.program.bindings(body.bindings);
         let &last = bindings.last()?;
-        let answer = level + bindings.len() - 1;
+        let result = level + bindings.len() - 1;
         let Expr::Match(Atom(on), second) = self.program.expr(body.tail) else {
             return None;
         };
         let Expr::Match(scrutinee, first) = self.program.expr(last) else {
             return None;
         };
-        if on.index() != answer {
+        if on.index() != result {
             return None;
         }
         let mut taken = vec![false; self.program.arms(second).len()];
@@ -785,7 +785,7 @@ impl Rewrite<'_> {
             super::walk::reads(
                 self.program,
                 super::walk::within(self.program, arm.body),
-                answer,
+                result,
             ) > 0
         });
         (!read).then_some((scrutinee, first, second))
@@ -836,7 +836,7 @@ impl Rewrite<'_> {
             });
         }
         self.written.truncate(scope.level);
-        let arms = self.program.terms.hold_arms(&found);
+        let arms = self.program.terms.store_arms(&found);
         self.push(Expr::Match(locals[scrutinee.0.index()], arms), scope)
     }
     fn expr(&mut self, id: ExprId, locals: &[Atom], scope: &mut Scope) -> Atom {
@@ -846,14 +846,14 @@ impl Rewrite<'_> {
             Expr::Con(ctor, fields) => {
                 let fields = self.args(fields, locals);
                 if !self.long_push(ctor, &fields)
-                    && let Some(held) =
+                    && let Some(rewritten) =
                         self.evaluated(&fields, scope, |evaluator, fields, budget| {
                             evaluator.construct(ctor, &fields, budget)
                         })
                 {
-                    return held;
+                    return rewritten;
                 }
-                Expr::Con(ctor, self.program.terms.hold_atoms(fields.into_iter()))
+                Expr::Con(ctor, self.program.terms.store_atoms(fields.into_iter()))
             }
             Expr::Call(called, args) => {
                 let args = self.args(args, locals);
@@ -861,21 +861,21 @@ impl Rewrite<'_> {
             }
             Expr::Match(value, arms) => match self.match_site(id, value, arms, locals, scope) {
                 Ok(rebuilt) => rebuilt,
-                Err(answer) => return answer,
+                Err(result) => return result,
             },
         };
         let Some(shape) = self.shape(expr, scope.level) else {
             return self.push(expr, scope);
         };
-        if let Some(&(held, wrote)) = self.shapes.get(&shape)
-            && self.stands(held, wrote, scope)
+        if let Some(&(value, wrote)) = self.shapes.get(&shape)
+            && self.stands(value, wrote, scope)
         {
-            return held;
+            return value;
         }
-        let held = self.push(expr, scope);
+        let value = self.push(expr, scope);
         let wrote = *scope.bindings.last().expect("a value just written");
-        self.shapes.insert(shape, (held, wrote));
-        held
+        self.shapes.insert(shape, (value, wrote));
+        value
     }
 
     /// A match as the walk writes it: the expression it is rebuilt as, or
@@ -895,11 +895,11 @@ impl Rewrite<'_> {
             arms,
             locals,
         };
-        if let Ok(answer) = rules::rewrite(self, scope, &match_rules(), site) {
-            return Err(answer);
+        if let Ok(result) = rules::rewrite(self, scope, &match_rules(), site) {
+            return Err(result);
         }
         match self.matching(value, arms, locals, scope) {
-            Matched::Rebuilt(held) => Ok(held),
+            Matched::Rebuilt(value) => Ok(value),
             Matched::Same(body) => Err(self.spliced(body, scope)),
             // One that puts back what it took apart is what it took apart.
             Matched::Scrutinee => Err(scrutinee),
@@ -941,12 +941,12 @@ impl Rewrite<'_> {
                 shape.extend(bytes.iter().map(|&byte| usize::from(byte)));
             }
             Expr::Con(ctor, fields) => {
-                (!self.holds_itself(self.program.ctor(ctor).owner)).then_some(())?;
+                (!self.is_recursive(self.program.ctor(ctor).owner)).then_some(())?;
                 shape.extend([2, ctor.index()]);
                 atoms(shape, fields);
             }
             Expr::Call(called, args) => {
-                (self.recognised.answered(called) || self.shareable(called)).then_some(())?;
+                (self.recognised.is_recognised(called) || self.shareable(called)).then_some(())?;
                 shape.extend([3, called.index()]);
                 atoms(shape, args);
             }
@@ -991,9 +991,9 @@ impl Rewrite<'_> {
         let (called, args) = site.parts();
         let body = self.callee(called)?;
         self.inline_depth += 1;
-        let answer = self.into(body, args.to_vec(), scope);
+        let result = self.into(body, args.to_vec(), scope);
         self.inline_depth -= 1;
-        Some(Done(answer))
+        Some(Done(result))
     }
 
     /// A call, as the first of [`call_rules`] to fire rewrites it, the rules
@@ -1001,17 +1001,17 @@ impl Rewrite<'_> {
     /// it stands.
     fn call(&mut self, site: Called, scope: &mut Scope) -> Atom {
         let Called(called, args) = match rules::rewrite(self, scope, &call_rules(), site) {
-            Ok(answer) => return answer,
+            Ok(result) => return result,
             Err(site) => site,
         };
         let call = self.sharing(called, &args);
-        let args = self.held(&args);
-        let held = self.push(Expr::Call(called, args), scope);
+        let args = self.store_operands(&args);
+        let value = self.push(Expr::Call(called, args), scope);
         if let Some(call) = call {
             let wrote = *scope.bindings.last().expect("a call just written");
-            self.calls.insert(call, (held, wrote));
+            self.calls.insert(call, (value, wrote));
         }
-        held
+        value
     }
 
     /// The arm a match takes where its scrutinee was written as one
@@ -1092,7 +1092,7 @@ impl Rewrite<'_> {
             });
         }
         self.written.truncate(scope.level);
-        let arms = self.program.terms.hold_arms(&found);
+        let arms = self.program.terms.store_arms(&found);
         Some(Done(self.push(Expr::Match(on, arms), scope)))
     }
 
@@ -1111,7 +1111,7 @@ impl Rewrite<'_> {
                 no: lt_no,
             },
             [a, b],
-        )) = self.asked(on)
+        )) = self.comparison(on)
         else {
             return tags;
         };
@@ -1124,12 +1124,12 @@ impl Rewrite<'_> {
         let (Some(Tags::Leaf(below)), Some(rest)) = (branch(lt_yes), branch(lt_no)) else {
             return tags;
         };
-        let Some((asked, equal, above)) = self.equality(rest, a, b) else {
+        let Some((comparison, equal, above)) = self.equality(rest, a, b) else {
             return tags;
         };
         let below = *below;
         if below == above {
-            return Tags::Same(asked);
+            return Tags::Same(comparison);
         }
         if below == equal {
             let swapped = self.emit(called, &[b, a], scope);
@@ -1151,18 +1151,18 @@ impl Rewrite<'_> {
         a: Atom,
         b: Atom,
     ) -> Option<(Atom, super::CtorId, super::CtorId)> {
-        let &Tags::Same(asked) = tree else {
+        let &Tags::Same(comparison) = tree else {
             return None;
         };
-        let (_, Equals { yes, no }, [x, y]) = self.asked(asked)? else {
+        let (_, Equals { yes, no }, [x, y]) = self.comparison(comparison)? else {
             return None;
         };
-        ((x, y) == (a, b) || (x, y) == (b, a)).then_some((asked, yes, no))
+        ((x, y) == (a, b) || (x, y) == (b, a)).then_some((comparison, yes, no))
     }
 
     /// The recognised operation of two operands a local was written as a
     /// call of, in this scope or one around it.
-    fn asked(&self, atom: Atom) -> Option<(FnId, Operation, [Atom; 2])> {
+    fn comparison(&self, atom: Atom) -> Option<(FnId, Operation, [Atom; 2])> {
         self.operation(self.written_as(atom)?)
     }
 
@@ -1233,7 +1233,7 @@ impl Rewrite<'_> {
                     })
                     .collect();
                 self.written.truncate(scope.level);
-                let arms = self.program.terms.hold_arms(&arms);
+                let arms = self.program.terms.store_arms(&arms);
                 self.push(Expr::Match(on, arms), scope)
             }
         }
@@ -1280,7 +1280,7 @@ impl Rewrite<'_> {
                     .collect::<Result<Vec<_>, _>>()
                     .ok()?
                     .into_iter()
-                    .map(|held| self.program.intern_held(&held))
+                    .map(|value| self.program.intern_owned(&value))
                     .collect()
             }
             super::ConstantView::Natural(number) => {
@@ -1329,7 +1329,7 @@ impl Rewrite<'_> {
         let Some(&before) = self.written.get(level) else {
             return write(self);
         };
-        let fields = self.program.terms.hold_atoms(fields.iter().copied());
+        let fields = self.program.terms.store_atoms(fields.iter().copied());
         let known = self.program.terms.push(Expr::Con(ctor, fields));
         self.written[level] = Some(known);
         if let Some(before) = before {
@@ -1382,7 +1382,7 @@ impl Rewrite<'_> {
         {
             return Matched::Same(first.body);
         }
-        let arms = self.program.terms.hold_arms(&found);
+        let arms = self.program.terms.store_arms(&found);
         Matched::Rebuilt(Expr::Match(locals[value.0.index()], arms))
     }
 
@@ -1621,7 +1621,7 @@ impl Rewrite<'_> {
             budget,
         )
         .ok()?;
-        let value = self.program.intern_held(&value);
+        let value = self.program.intern_owned(&value);
         Some(self.push(Expr::Static(value), scope))
     }
 
@@ -1633,7 +1633,7 @@ impl Rewrite<'_> {
         &mut self,
         args: &[Atom],
         scope: &mut Scope,
-        evaluate: impl FnOnce(&Evaluator, Vec<Held>, &mut Budget) -> Evaluation,
+        evaluate: impl FnOnce(&Evaluator, Vec<OwnedConstant>, &mut Budget) -> Evaluation,
     ) -> Option<Atom> {
         if !self.rules.evaluate || self.budget.remaining == 0 {
             return None;
@@ -1653,7 +1653,7 @@ impl Rewrite<'_> {
             operations: &self.recognised.operations,
         };
         let value = evaluate(&evaluator, values, budget).ok()?;
-        let value = self.program.intern_held(&value);
+        let value = self.program.intern_owned(&value);
         Some(self.push(Expr::Static(value), scope))
     }
 
@@ -1692,18 +1692,18 @@ impl Rewrite<'_> {
         let budget = &mut self.budget;
         let mut env = Vec::with_capacity(known.len());
         for value in known {
-            let held = match value {
+            let value = match value {
                 Some(value) => Ok(self.program.constant(value).to_owned(budget).ok()?),
                 None => Err(CannotFold::DynamicInput),
             };
-            env.push(held);
+            env.push(value);
         }
         let evaluator = Evaluator {
             program: self.program,
             operations: &self.recognised.operations,
         };
         let value = evaluator.expr(id, &mut env, budget).ok()?;
-        let value = self.program.intern_held(&value);
+        let value = self.program.intern_owned(&value);
         Some(Done(self.push(Expr::Static(value), scope)))
     }
 
@@ -1713,7 +1713,7 @@ impl Rewrite<'_> {
     /// Operands known as values are compared by what they are, and those of
     /// a commutative operation in order.
     fn sharing(&self, called: FnId, args: &[Atom]) -> Option<Call> {
-        if !self.rules.share || !(self.recognised.answered(called) || self.shareable(called)) {
+        if !self.rules.share || !(self.recognised.is_recognised(called) || self.shareable(called)) {
             return None;
         }
         let mut operands: Vec<_> = args
@@ -1752,12 +1752,12 @@ impl Rewrite<'_> {
     /// written, though equal, and sharing one would build half of them.
     fn shareable(&self, called: FnId) -> bool {
         self.pure.get(called.index()) == Some(&true)
-            && !self.holds_itself(self.program.function(called).result)
+            && !self.is_recursive(self.program.function(called).result)
     }
 
     /// Whether a value of `ty` may hold another of it, as a list or a tree
     /// does; a natural is a number, however it is written.
-    fn holds_itself(&self, ty: super::TypeId) -> bool {
+    fn is_recursive(&self, ty: super::TypeId) -> bool {
         !matches!(
             super::type_shape(self.program, ty),
             super::TypeShape::Natural { .. }
@@ -1833,12 +1833,12 @@ impl Rewrite<'_> {
     /// rather than carrying through, nor division or the remainder itself.
     fn reduced(&mut self, scope: &mut Scope, site: &Called) -> Option<Step> {
         let (called, args) = site.parts();
-        let (Mod, &[held, modulus]) = (self.op(called)?, args) else {
+        let (Mod, &[dividend, modulus]) = (self.op(called)?, args) else {
             return None;
         };
         self.number(scope, modulus)
             .filter(|m| m.is_power_of_two())?;
-        let (inner, Add | Mul, [left, right]) = self.op_call(scope, held)? else {
+        let (inner, Add | Mul, [left, right]) = self.op_call(scope, dividend)? else {
             return None;
         };
         // A side already within the modulus is left alone, and where both
@@ -1887,7 +1887,7 @@ impl Rewrite<'_> {
         let reduced = matches!(self.op_call(scope, atom), Some((_, Mod, [_, m])) if m == modulus);
         let under = (self.number(scope, atom))
             .zip(self.number(scope, modulus))
-            .is_some_and(|(held, limit)| held < limit);
+            .is_some_and(|(value, limit)| value < limit);
         reduced || under
     }
 
@@ -1963,7 +1963,7 @@ impl Rewrite<'_> {
 
     /// A call of `called` with `args`, written down.
     fn emit(&mut self, called: FnId, args: &[Atom], scope: &mut Scope) -> Atom {
-        let args = self.held(args);
+        let args = self.store_operands(args);
         self.push(Expr::Call(called, args), scope)
     }
 
@@ -1972,24 +1972,24 @@ impl Rewrite<'_> {
         self.push(Expr::Con(ctor, Range::default()), scope)
     }
 
-    fn held(&mut self, atoms: &[Atom]) -> Range {
-        self.program.terms.hold_atoms(atoms.iter().copied())
+    fn store_operands(&mut self, atoms: &[Atom]) -> Range {
+        self.program.terms.store_atoms(atoms.iter().copied())
     }
 
     /// Write an expression down and answer the local it took.
     fn push(&mut self, expr: Expr, scope: &mut Scope) -> Atom {
         let id = self.program.terms.push(expr);
         scope.bindings.push(id);
-        let held = Atom(Local::at(scope.level));
+        let value = Atom(Local::at(scope.level));
         self.written.truncate(scope.level);
         self.written.resize(scope.level, None);
         self.written.push(Some(id));
         scope.level += 1;
-        held
+        value
     }
 
     fn callee(&mut self, called: FnId) -> Option<Body> {
-        if self.recognised.answered(called) {
+        if self.recognised.is_recognised(called) {
             return None;
         }
         self.inlining

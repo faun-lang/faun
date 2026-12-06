@@ -101,14 +101,14 @@ struct Relating<'a> {
 /// A value coming into scope, or every value since the last mark going.
 #[derive(Clone, Copy)]
 enum Event {
-    Made(Site),
+    Defined(Site),
     Mark,
     Release,
 }
 
 impl Relating<'_> {
     fn bind(&mut self, site: Site, constant: bool) {
-        self.events.push(Event::Made(site));
+        self.events.push(Event::Defined(site));
         self.scope.push(site);
         self.constant.push(constant);
         self.sites = self.sites.max(site + 1);
@@ -266,8 +266,8 @@ impl Relating<'_> {
 
     /// Group what is worth relating into packs.
     fn packs(self, params: usize, counts: &[bool]) -> Layout {
-        let made = self.sites;
-        let mut relevant = vec![false; made];
+        let define = self.sites;
+        let mut relevant = vec![false; define];
         for group in &self.groups {
             for &site in group {
                 relevant[site] = true;
@@ -285,7 +285,7 @@ impl Relating<'_> {
                 break;
             }
         }
-        let mut packing = Packing::new(made);
+        let mut packing = Packing::new(define);
         for group in &self.groups {
             for pair in group.windows(2) {
                 packing.union(pair[0], pair[1]);
@@ -395,7 +395,7 @@ fn placed(
     let mut marks: Vec<Vec<usize>> = Vec::new();
     for &event in events {
         match event {
-            Event::Made(site) => take(site, &mut live),
+            Event::Defined(site) => take(site, &mut live),
             Event::Mark => marks.push(live.clone()),
             Event::Release => live = marks.pop().expect("a mark for each release"),
         }

@@ -100,7 +100,7 @@ fn found(program: &Program, recognised: &Recognised) -> Vec<(FnId, Walk)> {
     loop {
         let more: Vec<_> = (0..program.functions().len())
             .map(FnId::at)
-            .filter(|id| !recognised.answered(*id) && !taken.contains(id))
+            .filter(|id| !recognised.is_recognised(*id) && !taken.contains(id))
             .filter_map(|id| Walk::of(program, recognised, id, &known).map(|walk| (id, walk)))
             .collect();
         if more.is_empty() {
@@ -108,11 +108,11 @@ fn found(program: &Program, recognised: &Recognised) -> Vec<(FnId, Walk)> {
         }
         for (id, walk) in more {
             taken.insert(id);
-            if let Some(answer) = walk.answer {
+            if let Some(accumulator_result) = walk.accumulator_result {
                 let at = Known {
                     walked: walk.walked,
                     acc: walk.acc,
-                    answer,
+                    accumulator_result,
                 };
                 known.insert(id, at);
             }
@@ -124,7 +124,7 @@ fn found(program: &Program, recognised: &Recognised) -> Vec<(FnId, Walk)> {
 /// Where a walk's answer holds what it built: its whole answer, or one
 /// field of the one constructor it answers with.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Answer {
+pub(super) enum AccumulatorResult {
     Whole,
     Field(CtorId, usize),
 }
@@ -134,7 +134,7 @@ pub(super) enum Answer {
 pub(super) struct Known {
     walked: usize,
     acc: usize,
-    answer: Answer,
+    accumulator_result: AccumulatorResult,
 }
 
 /// A walk this rewrites: the parameter it walks and the one it builds in,
@@ -152,7 +152,7 @@ struct Walk {
     appends: Vec<ExprId>,
     rounds: Vec<ExprId>,
     inner: Option<(ExprId, FnId)>,
-    answer: Option<Answer>,
+    accumulator_result: Option<AccumulatorResult>,
 }
 
 impl Walk {
@@ -193,7 +193,7 @@ impl Walk {
                     appends,
                     rounds,
                     inner,
-                    answer: answer(program, nil.body, acc),
+                    accumulator_result: find_accumulator_result(program, nil.body, acc),
                 })
             })
     }
@@ -201,17 +201,21 @@ impl Walk {
 
 /// Where the base case `body` answers what was built at `acc`, reading it
 /// nowhere else: as its answer, or as one field of what it builds.
-pub(super) fn answer(program: &Program, body: Body, acc: usize) -> Option<Answer> {
+pub(super) fn find_accumulator_result(
+    program: &Program,
+    body: Body,
+    acc: usize,
+) -> Option<AccumulatorResult> {
     if read(program, body, acc) != 1 {
         return None;
     }
     match program.expr(body.tail) {
-        Expr::Atom(atom) if atom.0.index() == acc => Some(Answer::Whole),
+        Expr::Atom(atom) if atom.0.index() == acc => Some(AccumulatorResult::Whole),
         Expr::Con(ctor, fields) => program
             .atoms(fields)
             .iter()
             .position(|atom| atom.0.index() == acc)
-            .map(|at| Answer::Field(ctor, at)),
+            .map(|at| AccumulatorResult::Field(ctor, at)),
         _ => None,
     }
 }
@@ -223,7 +227,7 @@ pub(super) fn read(program: &Program, body: Body, level: usize) -> usize {
 
 /// What a local of a step is, as far as rewriting it goes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Held {
+pub(super) enum TrackedValue {
     /// The nth append to what the step built.
     Append(usize),
     /// The empty sequence.
@@ -257,10 +261,10 @@ pub(super) struct Steps<'r> {
     known: &'r HashMap<FnId, Known>,
     appends: Vec<ExprId>,
     inners: Vec<(ExprId, FnId)>,
-    reads: HashMap<Held, usize>,
+    reads: HashMap<TrackedValue, usize>,
     rounds: Vec<(ExprId, Option<usize>, Option<Going>)>,
     /// An append or a call of another walk that nothing binds.
-    refused: bool,
+    unsupported_tail: bool,
 }
 impl<'r> Steps<'r> {
     /// A step of walk `id`, which walks its parameter `walked` and builds
@@ -283,7 +287,7 @@ impl<'r> Steps<'r> {
             inners: Vec::new(),
             reads: HashMap::default(),
             rounds: Vec::new(),
-            refused: false,
+            unsupported_tail: false,
         }
     }
 }
@@ -304,9 +308,10 @@ impl Steps<'_> {
         program: &Program,
         body: Body,
     ) -> Option<(Vec<ExprId>, Vec<ExprId>, Option<(ExprId, FnId)>)> {
-        let reads = |held: Held| self.reads.get(&held).copied().unwrap_or(0);
+        let reads = |tracked: TrackedValue| self.reads.get(&tracked).copied().unwrap_or(0);
         let consumed = (0..self.appends.len()).all(|at| {
-            reads(Held::Append(at)) == 1 && self.rounds.iter().any(|round| round.1 == Some(at))
+            reads(TrackedValue::Append(at)) == 1
+                && self.rounds.iter().any(|round| round.1 == Some(at))
         });
         let only_appended = read(program, body, self.acc) == self.appends.len();
         let rest_read = read(program, body, self.rest);
@@ -316,17 +321,18 @@ impl Steps<'_> {
             [] => false,
             [Going::Inner(at)] => {
                 let callee = self.inners[*at].1;
-                let read_once = match self.known[&callee].answer {
-                    Answer::Whole => reads(Held::Inner(*at)) == 1,
-                    Answer::Field(ctor, field) => {
-                        reads(Held::Inner(*at)) == 1 && reads(Held::Field(*at, ctor, field)) == 1
+                let read_once = match self.known[&callee].accumulator_result {
+                    AccumulatorResult::Whole => reads(TrackedValue::Inner(*at)) == 1,
+                    AccumulatorResult::Field(ctor, field) => {
+                        reads(TrackedValue::Inner(*at)) == 1
+                            && reads(TrackedValue::Field(*at, ctor, field)) == 1
                     }
                 };
                 read_once && rest_read == 1 && self.appends.len() == 1
             }
             all => all.iter().all(|&going| going == Going::Rest) && rest_read == all.len(),
         };
-        let ok = !self.refused
+        let ok = !self.unsupported_tail
             && self.rounds.iter().all(|round| round.1.is_some())
             && consumed
             && only_appended
@@ -346,14 +352,19 @@ impl Steps<'_> {
 
     /// Read `body`, where `scope` says what each local in scope is, where
     /// it is anything.
-    pub(super) fn body(&mut self, program: &Program, body: Body, scope: &mut Vec<Option<Held>>) {
+    pub(super) fn body(
+        &mut self,
+        program: &Program,
+        body: Body,
+        scope: &mut Vec<Option<TrackedValue>>,
+    ) {
         let depth = scope.len();
         let bindings = program.bindings(body.bindings);
         for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
             let level = depth + at;
             for atom in super::walk::operands(program, expr) {
-                if let Some(Some(held)) = scope.get(atom.0.index()) {
-                    *self.reads.entry(*held).or_insert(0) += 1;
+                if let Some(Some(tracked)) = scope.get(atom.0.index()) {
+                    *self.reads.entry(*tracked).or_insert(0) += 1;
                 }
             }
             let tail = at == bindings.len();
@@ -371,14 +382,14 @@ impl Steps<'_> {
         program: &Program,
         expr: ExprId,
         tail: bool,
-        scope: &mut Vec<Option<Held>>,
-    ) -> Option<Held> {
-        let held = |atom: Atom| scope.get(atom.0.index()).copied().flatten();
+        scope: &mut Vec<Option<TrackedValue>>,
+    ) -> Option<TrackedValue> {
+        let tracked = |atom: Atom| scope.get(atom.0.index()).copied().flatten();
         match program.expr(expr) {
             Expr::Call(callee, args) if callee == self.id => {
                 let args = program.atoms(args);
-                let appended = match held(args[self.acc]) {
-                    Some(Held::Append(at)) => Some(at),
+                let appended = match tracked(args[self.acc]) {
+                    Some(TrackedValue::Append(at)) => Some(at),
                     _ => None,
                 };
                 let going = self.going(program, expr, scope);
@@ -391,21 +402,21 @@ impl Steps<'_> {
             {
                 // An append answering the step outright is read by no
                 // call going round.
-                self.refused |= tail;
+                self.unsupported_tail |= tail;
                 self.appends.push(expr);
-                Some(Held::Append(self.appends.len() - 1))
+                Some(TrackedValue::Append(self.appends.len() - 1))
             }
             Expr::Call(callee, args) if self.inner_call(program, callee, args, scope) => {
-                self.refused |= tail;
+                self.unsupported_tail |= tail;
                 self.inners.push((expr, callee));
-                Some(Held::Inner(self.inners.len() - 1))
+                Some(TrackedValue::Inner(self.inners.len() - 1))
             }
-            Expr::Con(ctor, _) if ctor == self.empty => Some(Held::Empty),
+            Expr::Con(ctor, _) if ctor == self.empty => Some(TrackedValue::Empty),
             Expr::Static(value) if program.constant(value).constructor() == self.empty => {
-                Some(Held::Empty)
+                Some(TrackedValue::Empty)
             }
             Expr::Match(on, arms) => {
-                self.arms(program, held(on), arms, scope);
+                self.arms(program, tracked(on), arms, scope);
                 None
             }
             _ => None,
@@ -419,12 +430,13 @@ impl Steps<'_> {
         program: &Program,
         callee: FnId,
         args: Range,
-        scope: &[Option<Held>],
+        scope: &[Option<TrackedValue>],
     ) -> bool {
         self.known.get(&callee).is_some_and(|inner| {
             let args = program.atoms(args);
             args[inner.walked].0.index() == self.rest
-                && scope.get(args[inner.acc].0.index()).copied().flatten() == Some(Held::Empty)
+                && scope.get(args[inner.acc].0.index()).copied().flatten()
+                    == Some(TrackedValue::Empty)
         })
     }
 
@@ -434,13 +446,13 @@ impl Steps<'_> {
     fn arms(
         &mut self,
         program: &Program,
-        on: Option<Held>,
+        on: Option<TrackedValue>,
         arms: Range,
-        scope: &mut Vec<Option<Held>>,
+        scope: &mut Vec<Option<TrackedValue>>,
     ) {
         let level = scope.len();
         let inner = match on {
-            Some(Held::Inner(at)) => Some(at),
+            Some(TrackedValue::Inner(at)) => Some(at),
             _ => None,
         };
         let arms = program.arms(arms);
@@ -451,7 +463,7 @@ impl Steps<'_> {
             scope.extend((0..fields).map(|field| {
                 inner
                     .filter(|_| one)
-                    .map(|at| Held::Field(at, arm.ctor, field))
+                    .map(|at| TrackedValue::Field(at, arm.ctor, field))
             }));
             self.body(program, arm.body, scope);
         }
@@ -460,7 +472,12 @@ impl Steps<'_> {
 
     /// What the call going round `expr` goes on walking, where it is the
     /// rest or what a call of another walk made of it.
-    fn going(&self, program: &Program, expr: ExprId, scope: &[Option<Held>]) -> Option<Going> {
+    fn going(
+        &self,
+        program: &Program,
+        expr: ExprId,
+        scope: &[Option<TrackedValue>],
+    ) -> Option<Going> {
         let Expr::Call(_, args) = program.expr(expr) else {
             return None;
         };
@@ -469,11 +486,12 @@ impl Steps<'_> {
             return Some(Going::Rest);
         }
         match scope.get(walked.0.index()).copied().flatten()? {
-            Held::Inner(at) => {
-                (self.known[&self.inners[at].1].answer == Answer::Whole).then_some(Going::Inner(at))
-            }
-            Held::Field(at, ctor, field) => (self.known[&self.inners[at].1].answer
-                == Answer::Field(ctor, field))
+            TrackedValue::Inner(at) => (self.known[&self.inners[at].1].accumulator_result
+                == AccumulatorResult::Whole)
+                .then_some(Going::Inner(at)),
+            TrackedValue::Field(at, ctor, field) => (self.known[&self.inners[at].1]
+                .accumulator_result
+                == AccumulatorResult::Field(ctor, field))
             .then_some(Going::Inner(at)),
             _ => None,
         }
@@ -554,7 +572,7 @@ fn placed(
     inner: Option<(ExprId, Placing)>,
 ) -> FnId {
     let arity = program.params(id).len();
-    let placed = program.declare_beside(id, "place", |params| {
+    let placed = program.declare_variant(id, "place", |params| {
         params[walk.acc] = ("left".to_owned(), ops.count);
     });
     let param = |at: usize| Atom(Local::at(at));
@@ -579,11 +597,11 @@ fn placed(
             body: rewriting.step(program, arity),
         },
     ];
-    let arms = program.terms.hold_arms(&arms);
+    let arms = program.terms.store_arms(&arms);
     let mut scope = Scope::at(arity);
     let left = param(walk.acc);
-    let answer = copy::push(program, &mut scope, Expr::Match(left, arms));
-    let body = copy::close(program, scope, answer);
+    let result = copy::push(program, &mut scope, Expr::Match(left, arms));
+    let body = copy::close(program, scope, result);
     program.replace_bodies(vec![(placed, body)]);
     placed
 }
@@ -622,11 +640,11 @@ impl Rewriting<'_> {
         let param = |at: usize| Atom(Local::at(at));
         let (whole, left, fewer) = (param(self.walk.walked), param(self.walk.acc), param(arity));
         let mut scope = Scope::at(arity + 1);
-        let args = program.terms.hold_atoms(std::iter::once(whole));
+        let args = program.terms.store_atoms(std::iter::once(whole));
         let size = copy::push(program, &mut scope, Expr::Call(self.ops.length, args));
-        let args = program.terms.hold_atoms([size, left].into_iter());
+        let args = program.terms.store_atoms([size, left].into_iter());
         let replaced = copy::push(program, &mut scope, Expr::Call(self.ops.monus, args));
-        let args = program.terms.hold_atoms([whole, replaced].into_iter());
+        let args = program.terms.store_atoms([whole, replaced].into_iter());
         let from = copy::push(program, &mut scope, Expr::Call(self.ops.drop, args));
         let level = scope.level;
         let mut inner = self.locals.clone();
@@ -651,9 +669,9 @@ impl Rewriting<'_> {
                 body: taken,
             },
         ];
-        let arms = program.terms.hold_arms(&arms);
-        let answer = copy::push(program, &mut scope, Expr::Match(from, arms));
-        copy::close(program, scope, answer)
+        let arms = program.terms.store_arms(&arms);
+        let result = copy::push(program, &mut scope, Expr::Match(from, arms));
+        copy::close(program, scope, result)
     }
 }
 
@@ -685,7 +703,7 @@ fn rewritten(
     {
         going[walked] = whole;
         going[acc] = fewer;
-        return Expr::Call(placed, program.terms.hold_atoms(going.into_iter()));
+        return Expr::Call(placed, program.terms.store_atoms(going.into_iter()));
     }
     if !walk.rounds.contains(&source) {
         return expr;
@@ -697,20 +715,20 @@ fn rewritten(
     };
     let args = program
         .terms
-        .hold_atoms([onto, replaced, going[walk.acc]].into_iter());
+        .store_atoms([onto, replaced, going[walk.acc]].into_iter());
     let written = copy::push(program, scope, Expr::Call(rewriting.ops.replace, args));
     going[walk.walked] = written;
     going[walk.acc] = fewer;
     Expr::Call(
         rewriting.placed,
-        program.terms.hold_atoms(going.into_iter()),
+        program.terms.store_atoms(going.into_iter()),
     )
 }
 
 /// `w` called with nothing built: `w'` on the whole, all of it left. Its
 /// parameters are `w`'s, so a call is sent to it as it stands.
 fn entry(program: &mut Program, id: FnId, walk: &Walk, ops: Operations, placed: FnId) -> FnId {
-    let entry = program.declare_beside(id, "enter", |_| {});
+    let entry = program.declare_variant(id, "enter", |_| {});
     program.define(entry, |b, args| {
         let left = b.call(ops.length, &[args[walk.walked]]);
         let mut going = args.to_vec();
@@ -733,7 +751,7 @@ fn redirect(program: &mut Program, entries: &HashMap<FnId, (usize, FnId)>) {
         };
         let params = program.params(FnId::at(at)).len();
         let mut written = vec![None; params];
-        handed_nothing(program, entries, body, &mut written, &mut calls);
+        find_empty_calls(program, entries, body, &mut written, &mut calls);
     }
     for (expr, entry) in calls {
         let Expr::Call(_, args) = program.expr(expr) else {
@@ -746,7 +764,7 @@ fn redirect(program: &mut Program, entries: &HashMap<FnId, (usize, FnId)>) {
 /// Every call in `body` of a rewritten walk whose operand for what it
 /// built was written as the empty sequence, and the entry to send it to.
 /// `written` says what wrote each local so far, where a binding did.
-fn handed_nothing(
+fn find_empty_calls(
     program: &Program,
     entries: &HashMap<FnId, (usize, FnId)>,
     body: Body,
@@ -758,8 +776,8 @@ fn handed_nothing(
         match program.expr(expr) {
             Expr::Call(callee, args) => {
                 if let Some(&(acc, entry)) = entries.get(&callee) {
-                    let handed = program.atoms(args)[acc];
-                    let empty = written[handed.0.index()].is_some_and(|wrote| {
+                    let argument = program.atoms(args)[acc];
+                    let empty = written[argument.0.index()].is_some_and(|wrote| {
                         let ty = program.params(callee)[acc];
                         let Some((nil, _, _)) = super::sequence::sequence(program, ty) else {
                             return false;
@@ -779,7 +797,7 @@ fn handed_nothing(
                 for arm in program.arms(arms) {
                     let fields = program.fields(arm.ctor).len();
                     written.extend(std::iter::repeat_n(None, fields));
-                    handed_nothing(program, entries, arm.body, written, calls);
+                    find_empty_calls(program, entries, arm.body, written, calls);
                     written.truncate(written.len() - fields);
                 }
             }

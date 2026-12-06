@@ -152,8 +152,8 @@ fn write(
     (base, level): (usize, usize),
 ) -> Body {
     let mut scope = Scope::at(level);
-    let answer = written(program, recognised, body, locals, base, &mut scope);
-    copy::close(program, scope, answer)
+    let result = written(program, recognised, body, locals, base, &mut scope);
+    copy::close(program, scope, result)
 }
 
 /// The same, into `scope`, answering what it comes to.
@@ -189,7 +189,7 @@ fn written(
     };
     let arms_base = base + bindings.len();
     let rebuilt = with_run(program, recognised, arms, run, (&locals, arms_base), scope);
-    let arms = program.terms.hold_arms(&rebuilt);
+    let arms = program.terms.store_arms(&rebuilt);
     copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
 }
 
@@ -213,7 +213,7 @@ fn with_run(
             inner.push(value);
         }
         inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
-        let answer = written(
+        let result = written(
             program,
             recognised,
             arm.body,
@@ -223,7 +223,7 @@ fn with_run(
         );
         rebuilt.push(Arm {
             ctor: arm.ctor,
-            body: copy::close(program, arm_scope, answer),
+            body: copy::close(program, arm_scope, result),
         });
     }
     rebuilt
@@ -259,6 +259,6 @@ fn expr(
             body,
         });
     }
-    let arms = program.terms.hold_arms(&rebuilt);
+    let arms = program.terms.store_arms(&rebuilt);
     copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
 }

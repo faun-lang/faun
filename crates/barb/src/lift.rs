@@ -47,13 +47,13 @@ const DEPTH: usize = 3;
 pub(super) fn lift(program: &mut Program) {
     let entry = program.entry();
     let reached = super::sweep::reached(program, entry).0;
-    let once = super::once::made_once(program, entry, &reached);
+    let once = super::once::find_single_calls(program, entry, &reached);
     let recognised = program.recognised().clone();
     let mut lifter = Lifter {
         pure: super::calls::pure(program, &recognised),
         recursive: super::calls::recursive(program),
-        answered: (0..reached.len())
-            .map(|at| recognised.answered(FnId::at(at)))
+        recognized: (0..reached.len())
+            .map(|at| recognised.is_recognised(FnId::at(at)))
             .collect(),
         entry,
         lifted: HashMap::new(),
@@ -68,7 +68,7 @@ pub(super) fn lift(program: &mut Program) {
         if id == entry
             || !reached[at]
             || once[at]
-            || lifter.answered[at]
+            || lifter.recognized[at]
             || program.params(id).is_empty()
         {
             continue;
@@ -86,7 +86,7 @@ pub(super) fn lift(program: &mut Program) {
 struct Lifter {
     pure: Vec<bool>,
     recursive: Vec<bool>,
-    answered: Vec<bool>,
+    recognized: Vec<bool>,
     entry: FnId,
     /// Each constant made, by the shape of its body.
     lifted: HashMap<Vec<usize>, FnId>,
@@ -119,12 +119,12 @@ impl Lifter {
             expr,
         ) {
             (Some(Edit::Constant(constant)), _) => {
-                Expr::Call(*constant, program.terms.hold_atoms(std::iter::empty()))
+                Expr::Call(*constant, program.terms.store_atoms(std::iter::empty()))
             }
             (Some(Edit::Copy(copy, kept)), Expr::Call(_, args)) => {
                 let atoms = program.atoms(args).to_vec();
                 let kept = kept.iter().map(|&at| atoms[at]);
-                Expr::Call(*copy, program.terms.hold_atoms(kept))
+                Expr::Call(*copy, program.terms.store_atoms(kept))
             }
             (_, expr) => expr,
         };
@@ -257,7 +257,7 @@ impl Lifter {
         if depth >= DEPTH
             || callee == self.entry
             || self.recursive[callee.index()]
-            || self.answered[callee.index()]
+            || self.recognized[callee.index()]
         {
             return false;
         }
@@ -312,8 +312,8 @@ impl Lifter {
             .function(callee)
             .body()
             .expect("a helper copied has a body");
-        let answer = copy::into(program, body, locals, &mut scope, None);
-        let whole = copy::close(program, scope, answer);
+        let result = copy::into(program, body, locals, &mut scope, None);
+        let whole = copy::close(program, scope, result);
         program.replace_bodies(vec![(copy, whole)]);
         let lifted = self.function(program, copy, Some(&fresh), depth + 1)?;
         program.replace_bodies(vec![(copy, lifted)]);
@@ -562,7 +562,7 @@ impl Analysis<'_> {
             if let Level::Closed {
                 work: true, expr, ..
             } = self.levels[level]
-                && structured(program, answers(program, expr))
+                && structured(program, result_type(program, expr))
                 && !self.roots.iter().any(|root| root.expr == expr)
             {
                 let root = self.root(program, level);
@@ -573,7 +573,7 @@ impl Analysis<'_> {
 }
 
 /// The type a closed binding, a call or a construction, answers.
-fn answers(program: &Program, expr: ExprId) -> TypeId {
+fn result_type(program: &Program, expr: ExprId) -> TypeId {
     match program.expr(expr) {
         Expr::Call(callee, _) => program.function(callee).result,
         Expr::Con(ctor, _) => program.ctor(ctor).owner,
@@ -604,7 +604,7 @@ fn structured(program: &Program, ty: TypeId) -> bool {
 fn chain(program: &mut Program, root: &Root) -> (Body, TypeId) {
     (
         chain_body(program, &root.chain),
-        answers(program, root.expr),
+        result_type(program, root.expr),
     )
 }
 

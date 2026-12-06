@@ -37,12 +37,12 @@ pub use view::{Constant, ConstantView, ConstructorView, NaturalView, SpineView, 
 
 /// An owned, validated constant. Only the codec may create one.
 #[derive(Clone, Debug)]
-pub(super) struct Held {
+pub(super) struct OwnedConstant {
     owner: TypeId,
     bytes: Vec<u8>,
 }
 
-impl Held {
+impl OwnedConstant {
     pub(super) const fn owner(&self) -> TypeId {
         self.owner
     }

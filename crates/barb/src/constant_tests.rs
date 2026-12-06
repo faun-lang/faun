@@ -2,7 +2,7 @@ use num_bigint::BigUint;
 use num_traits::ToPrimitive;
 
 use super::budget::Budget;
-use super::constant::Held;
+use super::constant::OwnedConstant;
 use super::{ConstantView, FoldLimits, Program, TooWide, TypeId, Value, decode};
 
 #[test]
@@ -37,7 +37,7 @@ fn check_view(program: &mut Program, owner: TypeId, value: &Value) {
             (expected.clone(), field.encoded().len())
         );
     }
-    let rebuilt = Held::build(program.type_info(), ctor, &fields, &mut budget).unwrap();
+    let rebuilt = OwnedConstant::build(program.type_info(), ctor, &fields, &mut budget).unwrap();
     assert_eq!(rebuilt.owner(), owner);
     assert_eq!(rebuilt.encoded(), view.encoded());
     if let ConstantView::Constructor(ctor) = view.view() {

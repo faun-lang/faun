@@ -44,7 +44,7 @@ pub(crate) fn descend(program: &mut Program) {
     let mut bodies = Vec::new();
     for at in 0..count {
         let id = FnId::at(at);
-        if recognised.answered(id) {
+        if recognised.is_recognised(id) {
             continue;
         }
         let Some(found) = descent(program, id) else {
@@ -140,9 +140,9 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
     let mut scope = Scope::at(arity);
     let param = |at: usize| Atom(Local::at(at));
     let (a, b) = (param(found.first), param(found.second));
-    let args = program.terms.hold_atoms([a, b].into_iter());
+    let args = program.terms.store_atoms([a, b].into_iter());
     let less = copy::push(program, &mut scope, Expr::Call(monus, args));
-    let args = program.terms.hold_atoms([b, a].into_iter());
+    let args = program.terms.store_atoms([b, a].into_iter());
     let more = copy::push(program, &mut scope, Expr::Call(monus, args));
     let locals: Vec<_> = (0..arity)
         .map(|at| match at {
@@ -171,7 +171,7 @@ fn rewritten(program: &mut Program, id: FnId, found: &Descent, monus: FnId) -> B
             super::Arm { ctor, body }
         })
         .collect();
-    let arms = program.terms.hold_arms(&arms);
-    let answer = copy::push(program, &mut scope, Expr::Match(less, arms));
-    copy::close(program, scope, answer)
+    let arms = program.terms.store_arms(&arms);
+    let result = copy::push(program, &mut scope, Expr::Match(less, arms));
+    copy::close(program, scope, result)
 }

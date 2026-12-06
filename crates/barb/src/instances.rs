@@ -123,8 +123,8 @@ struct Layouts {
 impl Layouts {
     fn new(program: &Program, numbers: bool) -> Self {
         let count = program.types().len();
-        let held = if numbers {
-            holds_numbers(program)
+        let stored = if numbers {
+            has_numeric_fields(program)
         } else {
             vec![false; count]
         };
@@ -149,7 +149,7 @@ impl Layouts {
         };
         let mut done = vec![false; count];
         for at in 0..count {
-            layouts.lay(program, (&held, &cyclic), &mut done, TypeId::at(at));
+            layouts.lay(program, (&stored, &cyclic), &mut done, TypeId::at(at));
         }
         layouts
     }
@@ -157,7 +157,7 @@ impl Layouts {
     fn lay(
         &mut self,
         program: &Program,
-        (held, cyclic): (&[bool], &[bool]),
+        (stored, cyclic): (&[bool], &[bool]),
         done: &mut [bool],
         ty: TypeId,
     ) {
@@ -173,13 +173,13 @@ impl Layouts {
             self.opaque[ty.index()] = true;
             return;
         }
-        let numbers = held[ty.index()];
+        let numbers = stored[ty.index()];
         let mut leaves = if numbers { vec![ty] } else { Vec::new() };
         let mut offsets = Vec::new();
         for ctor in ctors_of(program, ty) {
             let mut at = Vec::new();
             for &field in program.fields(ctor) {
-                self.lay(program, (held, cyclic), done, field);
+                self.lay(program, (stored, cyclic), done, field);
                 at.push(leaves.len());
                 leaves.extend_from_slice(&self.leaves[field.index()]);
             }
@@ -356,8 +356,8 @@ pub(super) fn split(program: &Program, assumed: &Assumed) -> Option<Program> {
         return None;
     }
     let (layouts, flow, walks) = found(program, true).unwrap_or(lists);
-    let held = held_alike(program, assumed, (&layouts, &flow, &walks))?;
-    let canon = |class: Class| held.get(&class).copied().unwrap_or(class);
+    let stored = canonical_classes(program, assumed, (&layouts, &flow, &walks))?;
+    let canon = |class: Class| stored.get(&class).copied().unwrap_or(class);
     let (program, _, _) = emit(program, (&layouts, &flow, &walks), &canon);
     debug_assert!(
         super::validate(&program).is_ok(),
@@ -384,7 +384,7 @@ fn found(program: &Program, numbers: bool) -> Option<(Layouts, Flow, Walks)> {
 /// Each family as one of those held alike: the type it had where its
 /// numbers are held as that type's are, and otherwise one for all those
 /// held as it is. Nothing, where every family is held as its type's.
-fn held_alike(
+fn canonical_classes(
     program: &Program,
     assumed: &Assumed,
     found: (&Layouts, &Flow, &Walks),
@@ -412,20 +412,20 @@ fn by_class(
     fields: &[Bounds],
     classes: &[(Class, TypeId)],
 ) -> impl Iterator<Item = (Class, Vec<Bounds>)> {
-    let mut held: Vec<(Class, Vec<Bounds>)> = Vec::new();
+    let mut stored: Vec<(Class, Vec<Bounds>)> = Vec::new();
     let mut seen: HashMap<Class, usize> = HashMap::default();
     for &(class, ty) in classes {
         let numbers = numbers_of(program, fields, ty);
         if let Some(&at) = seen.get(&class) {
-            for (was, now) in held[at].1.iter_mut().zip(numbers) {
+            for (was, now) in stored[at].1.iter_mut().zip(numbers) {
                 *was = was.or(now);
             }
         } else {
-            seen.insert(class, held.len());
-            held.push((class, numbers));
+            seen.insert(class, stored.len());
+            stored.push((class, numbers));
         }
     }
-    held.into_iter()
+    stored.into_iter()
 }
 
 /// Each class as the one its numbers are held as: the type it had for
@@ -447,7 +447,7 @@ fn merged(
     }
     let mut interned: HashMap<&[u16], u16> = HashMap::default();
     let mut apart = false;
-    let mut held = HashMap::default();
+    let mut stored = HashMap::default();
     for (class, of, widths) in &buckets {
         let canon = if home[of] == widths.as_slice() {
             Class::Original(*of)
@@ -456,9 +456,9 @@ fn merged(
             let next = u16::try_from(interned.len()).unwrap_or(u16::MAX);
             Class::Merged(*of, *interned.entry(widths).or_insert(next))
         };
-        held.insert(*class, canon);
+        stored.insert(*class, canon);
     }
-    apart.then_some(held)
+    apart.then_some(stored)
 }
 
 /// Whether any type's lists are of more than one family: otherwise there
@@ -545,7 +545,7 @@ fn candidates(program: &Program) -> Vec<bool> {
 /// own: what one such field can be is worked out of every value of its
 /// constructor, as a list's elements are. A choice, or a type wrapping one
 /// value, is not followed, which costs more than it has been seen to save.
-fn holds_numbers(program: &Program) -> Vec<bool> {
+fn has_numeric_fields(program: &Program) -> Vec<bool> {
     (0..program.types().len())
         .map(|at| {
             let TypeShape::Product { constructor } = type_shape(program, TypeId::at(at)) else {
@@ -609,9 +609,9 @@ fn followed(program: &Program, layouts: &Layouts, (within, flow): (&[bool], &mut
         flow,
         sites: HashMap::default(),
     };
-    let answer = walker.body(body, locals);
+    let returned = walker.body(body, locals);
     let sites = std::mem::take(&mut walker.sites);
-    flow.unite(&answer, &result);
+    flow.unite(&returned, &result);
     flow.sites[id.index()] = sites;
 }
 
@@ -750,26 +750,26 @@ impl Walker<'_> {
         if !scrutinee.is_empty() {
             self.sites.insert(id, Site::Value(scrutinee.clone()));
         }
-        let mut answer: Option<Leaves> = None;
+        let mut returned: Option<Leaves> = None;
         for arm in arms {
             let mut inner = locals.to_vec();
             for at in 0..self.program.fields(arm.ctor).len() {
                 inner.push(self.bound(arm.ctor, at, &scrutinee));
             }
             let leaves = self.body(arm.body, inner);
-            match &answer {
+            match &returned {
                 // An arm that never comes back, as one calling what never
                 // returns, answers no lists, whatever the others answer:
                 // theirs are the match's.
-                Some(first) if first.len() < leaves.len() => answer = Some(leaves),
+                Some(first) if first.len() < leaves.len() => returned = Some(leaves),
                 Some(first) => {
                     let first = first.clone();
                     self.flow.unite(&first, &leaves);
                 }
-                None => answer = Some(leaves),
+                None => returned = Some(leaves),
             }
         }
-        answer.unwrap_or_default()
+        returned.unwrap_or_default()
     }
 
     /// The lists an arm binds as field `at` of `ctor`, taking apart a
@@ -810,9 +810,9 @@ impl Walker<'_> {
         if layouts.opaque[ty.index()] {
             for (at, &field) in fields.iter().enumerate() {
                 if layouts.followed(types[at]) {
-                    let held = self.fit(&locals[field.0.index()], types[at]);
+                    let stored = self.fit(&locals[field.0.index()], types[at]);
                     let global = self.flow.field(layouts, program, ctor, at);
-                    self.flow.unite(&held, &global);
+                    self.flow.unite(&stored, &global);
                 }
             }
             return Vec::new();
@@ -822,14 +822,14 @@ impl Walker<'_> {
         }
         let leaves = self.flow.fresh_leaves(layouts, ty);
         for (at, &field) in fields.iter().enumerate() {
-            let held = self.fit(&locals[field.0.index()], types[at]);
+            let stored = self.fit(&locals[field.0.index()], types[at]);
             if layouts.list(ty) {
                 if types[at] == ty {
-                    self.flow.unite(&leaves, &held);
+                    self.flow.unite(&leaves, &stored);
                 }
             } else {
                 let into = layouts.field(program, ctor, at, &leaves).to_vec();
-                self.flow.unite(&into, &held);
+                self.flow.unite(&into, &stored);
             }
         }
         self.sites.insert(id, Site::Value(leaves.clone()));
@@ -847,11 +847,11 @@ impl Walker<'_> {
         let params = self.program.params(callee);
         let mut nodes = Leaves::new();
         for (&atom, &ty) in args.iter().zip(params) {
-            let held = self.fit(&locals[atom.0.index()], ty);
-            nodes.extend(held);
+            let stored = self.fit(&locals[atom.0.index()], ty);
+            nodes.extend(stored);
         }
-        let answer = self.flow.fresh_leaves(self.layouts, function.result);
-        nodes.extend(answer.iter().copied());
+        let returned = self.flow.fresh_leaves(self.layouts, function.result);
+        nodes.extend(returned.iter().copied());
         if super::split::never_returns(self.program, callee) {
             // What never comes back answers no list: what it is said to
             // answer is whatever its caller wants.
@@ -862,20 +862,20 @@ impl Walker<'_> {
             self.flow.unite(&nodes, &interface);
         } else {
             for group in self.flow.summaries[callee.index()].clone() {
-                let mut held = group
+                let mut stored = group
                     .positions
                     .iter()
                     .map(|&at| nodes[at])
                     .chain(group.globals.iter().copied());
-                if let Some(first) = held.next() {
-                    for other in held {
+                if let Some(first) = stored.next() {
+                    for other in stored {
                         self.flow.union(first, other);
                     }
                 }
             }
         }
         self.sites.insert(id, Site::Call(nodes));
-        answer
+        returned
     }
 }
 
@@ -893,7 +893,7 @@ struct Walked {
 /// One walk through a round of definitions, entered at one of them with
 /// its families known: each family the round makes within is that walk's.
 struct RoundWalk {
-    handed: HashMap<Node, Class>,
+    inputs: HashMap<Node, Class>,
 }
 
 struct Walks {
@@ -908,14 +908,14 @@ impl Walks {
         if let Some(&class) = self.global.get(&root) {
             return class;
         }
-        if let Some(&class) = self.rounds[round].handed.get(&root) {
+        if let Some(&class) = self.rounds[round].inputs.get(&root) {
             return class;
         }
         Class::Fresh(root)
     }
 
-    fn round(&mut self, handed: HashMap<Node, Class>) -> usize {
-        self.rounds.push(RoundWalk { handed });
+    fn round(&mut self, inputs: HashMap<Node, Class>) -> usize {
+        self.rounds.push(RoundWalk { inputs });
         self.rounds.len() - 1
     }
 }
@@ -1026,7 +1026,7 @@ impl Copier<'_> {
     /// `id`, nothing calling it, handed lists of the types it had.
     fn root(&mut self, id: FnId) {
         let flow = self.flow;
-        let handed = flow.summaries[id.index()]
+        let inputs = flow.summaries[id.index()]
             .iter()
             .map(|group| {
                 (
@@ -1035,7 +1035,7 @@ impl Copier<'_> {
                 )
             })
             .collect();
-        let round = self.walks.round(handed);
+        let round = self.walks.round(inputs);
         let context = flow.summaries[id.index()]
             .iter()
             .map(|group| self.walks.class(flow, round, group.node))
@@ -1080,12 +1080,12 @@ impl Copier<'_> {
             return at;
         }
         let flow = self.flow;
-        let handed = flow.summaries[callee.index()]
+        let inputs = flow.summaries[callee.index()]
             .iter()
             .zip(context)
             .map(|(group, &class)| (flow.root(group.node), class))
             .collect();
-        let at = self.walks.round(handed);
+        let at = self.walks.round(inputs);
         self.entered.insert(key, at);
         at
     }
@@ -1097,7 +1097,7 @@ struct Typed<'c> {
     lists: HashMap<Class, TypeId>,
     /// Each type given a value of a type holding numbers of its own or
     /// lists, by that type, its own numbers' class and its fields' types.
-    holders: HashMap<(TypeId, Option<Class>, Vec<TypeId>), TypeId>,
+    specialized_types: HashMap<(TypeId, Option<Class>, Vec<TypeId>), TypeId>,
     /// Each class of numbers held of their own, and each type it is given.
     order: Vec<(Class, TypeId)>,
     seen: HashSet<(Class, TypeId)>,
@@ -1152,26 +1152,26 @@ impl Typed<'_> {
         let own = layouts.numbers[ty.index()].then(|| (self.canon)(classes[0]));
         let (fields, originals) = self.fields(program, (layouts, flow), ty, classes);
         let kept = own.is_none_or(|class| matches!(class, Class::Original(_)));
-        let held = if kept && fields == originals {
+        let stored = if kept && fields == originals {
             ty
-        } else if let Some(&held) = self.holders.get(&(ty, own, fields.clone())) {
-            return held;
+        } else if let Some(&stored) = self.specialized_types.get(&(ty, own, fields.clone())) {
+            return stored;
         } else {
-            let suffix = format!("#{}", self.holders.len());
+            let suffix = format!("#{}", self.specialized_types.len());
             let mut next = fields.iter().copied();
-            let held = program.copy_type(ty, &suffix, &mut |_, _, _, _| {
+            let stored = program.copy_type(ty, &suffix, &mut |_, _, _, _| {
                 next.next().expect("a field's type")
             });
-            self.copied(program, ty, held);
-            self.holders.insert((ty, own, fields), held);
-            held
+            self.copied(program, ty, stored);
+            self.specialized_types.insert((ty, own, fields), stored);
+            stored
         };
         if let Some(class) = own
-            && self.seen.insert((class, held))
+            && self.seen.insert((class, stored))
         {
-            self.order.push((class, held));
+            self.order.push((class, stored));
         }
-        held
+        stored
     }
 
     /// The types of the fields of a value of `ty` holding `classes`, and
@@ -1190,13 +1190,13 @@ impl Typed<'_> {
             for (at, field) in types.into_iter().enumerate() {
                 let start = layouts.offsets[ctor.index()][at];
                 let count = layouts.leaves(field).len();
-                let held = self.of(
+                let stored = self.of(
                     program,
                     (layouts, flow),
                     field,
                     &classes[start..start + count],
                 );
-                fields.push(held);
+                fields.push(stored);
                 originals.push(field);
             }
         }
@@ -1219,7 +1219,7 @@ fn emit(
     let mut typed = Typed {
         canon,
         lists: HashMap::default(),
-        holders: HashMap::default(),
+        specialized_types: HashMap::default(),
         order: Vec::new(),
         seen: HashSet::default(),
         copies: Vec::new(),
@@ -1341,9 +1341,9 @@ fn retype_fields(
                 walks.class(flow, 0, node)
             })
             .collect();
-        let held = typed.of(out, (layouts, flow), ty, &classes);
-        if held != ty {
-            out.retype_field(ctor, at, held);
+        let stored = typed.of(out, (layouts, flow), ty, &classes);
+        if stored != ty {
+            out.retype_field(ctor, at, stored);
         }
     }
 }
@@ -1389,7 +1389,7 @@ impl Writer<'_, '_> {
             .map(|&binding| self.expr(out, binding))
             .collect();
         let tail = self.expr(out, body.tail);
-        out.terms.hold_body(&bindings, tail)
+        out.terms.store_body(&bindings, tail)
     }
 
     fn expr(&mut self, out: &mut Program, id: ExprId) -> ExprId {
@@ -1420,7 +1420,7 @@ impl Writer<'_, '_> {
                         }
                     })
                     .collect();
-                Expr::Match(on, out.terms.hold_arms(&arms))
+                Expr::Match(on, out.terms.store_arms(&arms))
             }
             (expr, _) => expr,
         };

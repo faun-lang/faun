@@ -455,7 +455,7 @@ fn replaces(program: &Program, id: FnId) -> bool {
     let Some([nil, cons]) = split_arms(program, arms, empty, push) else {
         return false;
     };
-    let nil_answers = nil.body.bindings.is_empty()
+    let nil_returns_initial = nil.body.bindings.is_empty()
         && match program.expr(nil.body.tail) {
             Expr::Atom(Atom(local)) => local.index() == 0,
             Expr::Con(ctor, _) => ctor == empty,
@@ -465,7 +465,7 @@ fn replaces(program: &Program, id: FnId) -> bool {
     // The push binds its fields at 3 and 4, and the step the count less
     // one at 5.
     let (head, rest) = (3 + (1 - recursive), 3 + recursive);
-    if !nil_answers || !cons.body.bindings.is_empty() {
+    if !nil_returns_initial || !cons.body.bindings.is_empty() {
         return false;
     }
     let Expr::Match(Atom(matched), arms) = program.expr(cons.body.tail) else {

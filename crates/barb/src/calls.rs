@@ -99,7 +99,7 @@ pub(super) fn pure(program: &Program, recognised: &Recognised) -> Vec<bool> {
             within[id.index()] = true;
         }
         let clean = round.iter().all(|&id| {
-            recognised.answered(id)
+            recognised.is_recognised(id)
                 // A number checked as a list's length does nothing else.
                 || super::split::as_length(program, id)
                 || (program.function(id).body().is_some()
@@ -145,14 +145,14 @@ pub(super) fn rounds(calls: &[Vec<FnId>]) -> Vec<Vec<FnId>> {
         within: vec![false; calls.len()],
         stack: Vec::new(),
         next: 0,
-        held: Vec::new(),
+        components: Vec::new(),
     };
     for at in 0..calls.len() {
         if state.reached[at] == usize::MAX {
             state.walk(FnId::at(at));
         }
     }
-    state.held
+    state.components
 }
 
 /// The walk that finds them, with its own stack rather than the machine's:
@@ -167,7 +167,7 @@ struct Rounds<'a> {
     within: Vec<bool>,
     stack: Vec<FnId>,
     next: usize,
-    held: Vec<Vec<FnId>>,
+    components: Vec<Vec<FnId>>,
 }
 
 impl Rounds<'_> {
@@ -212,16 +212,16 @@ impl Rounds<'_> {
             return;
         }
         let mut round = Vec::new();
-        while let Some(held) = self.stack.pop() {
-            self.within[held.index()] = false;
-            round.push(held);
-            if held == at {
+        while let Some(member) = self.stack.pop() {
+            self.within[member.index()] = false;
+            round.push(member);
+            if member == at {
                 break;
             }
         }
         // In the order they were written.
-        round.sort_unstable_by_key(|held| held.index());
-        self.held.push(round);
+        round.sort_unstable_by_key(|member| member.index());
+        self.components.push(round);
     }
 }
 

@@ -10,9 +10,9 @@
 use num_bigint::BigUint;
 
 use super::budget::{Budget, FoldLimits};
-use super::constant::{Constant, Held};
+use super::constant::{Constant, OwnedConstant};
 use super::evaluate::{CannotFold, Evaluator};
-use super::{FnId, LimitExceeded, Program, Refusal};
+use super::{FnId, LimitExceeded, Program, ValidationError};
 
 /// A program whose definitions can be asked what they answer.
 #[derive(Debug)]
@@ -23,7 +23,7 @@ pub struct ConstEvaluator {
 /// What a definition answered: a constant of the program asked.
 #[derive(Clone, Debug)]
 pub struct EvaluatedConstant {
-    held: Held,
+    value: OwnedConstant,
 }
 
 /// Why a definition gave no answer before the program runs.
@@ -41,7 +41,7 @@ impl ConstEvaluator {
     ///
     /// # Errors
     /// Where `program` is not a valid Barb program.
-    pub fn new(mut program: Program) -> Result<Self, Refusal> {
+    pub fn new(mut program: Program) -> Result<Self, ValidationError> {
         super::validate(&program)?;
         super::canonical(&mut program);
         super::floats::recognise(&mut program);
@@ -67,7 +67,7 @@ impl ConstEvaluator {
         let fields = parameters
             .iter()
             .zip(arguments)
-            .map(|(owner, number)| Held::number(types, *owner, number))
+            .map(|(owner, number)| OwnedConstant::number(types, *owner, number))
             .collect();
         let recognised = self.program.recognition();
         let evaluator = Evaluator {
@@ -76,7 +76,7 @@ impl ConstEvaluator {
         };
         let mut budget = Budget::new(FoldLimits::default());
         match evaluator.call(function, fields, &mut budget) {
-            Ok(held) => Ok(EvaluatedConstant { held }),
+            Ok(value) => Ok(EvaluatedConstant { value }),
             Err(CannotFold::DynamicInput | CannotFold::ExternalCall) => {
                 Err(ConstEvalError::NeedsRuntime)
             }
@@ -84,10 +84,10 @@ impl ConstEvaluator {
         }
     }
 
-    /// `answer`, which this program gave, to be read.
+    /// View the evaluated constant from this program.
     #[must_use]
-    pub fn view<'a>(&'a self, answer: &'a EvaluatedConstant) -> Constant<'a> {
-        answer.held.as_constant(self.program.type_info())
+    pub fn view<'a>(&'a self, result: &'a EvaluatedConstant) -> Constant<'a> {
+        result.value.as_constant(self.program.type_info())
     }
 }
 
@@ -136,25 +136,25 @@ mod tests {
         // Walked as `Succ` chains, either comparison would never end.
         let limit = BigUint::from(1_u8) << 64_u32;
         let largest = &limit - 1_u8;
-        let answer = evaluator
+        let result = evaluator
             .evaluate(narrow, &[largest.clone(), limit.clone()])
             .expect("an answer");
-        let answer = evaluator.view(&answer);
-        assert_eq!(answer.constructor(), fits);
-        let ConstantView::Constructor(view) = answer.view() else {
+        let result = evaluator.view(&result);
+        assert_eq!(result.constructor(), fits);
+        let ConstantView::Constructor(view) = result.view() else {
             panic!("a constructor");
         };
-        let [held] = view.fields()[..] else {
+        let [value] = view.fields()[..] else {
             panic!("one field");
         };
-        let ConstantView::Natural(held) = held.view() else {
+        let ConstantView::Natural(value) = value.view() else {
             panic!("a natural");
         };
-        assert_eq!(held.to_biguint(), largest);
+        assert_eq!(value.to_biguint(), largest);
 
-        let answer = evaluator
+        let result = evaluator
             .evaluate(narrow, &[limit.clone(), limit])
             .expect("an answer");
-        assert_eq!(evaluator.view(&answer).constructor(), too_big);
+        assert_eq!(evaluator.view(&result).constructor(), too_big);
     }
 }
