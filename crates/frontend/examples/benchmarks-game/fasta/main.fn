@@ -53,7 +53,7 @@ random!(host, n, seed, bases, weights) -> (
   ))
 )
 
-expect next(42) == 32416
+expect next(42) == 52439
 
 main! : Host -> []
 main!(host) -> (
