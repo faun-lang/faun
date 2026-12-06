@@ -67,9 +67,9 @@ Pcg32 : U64.(
 # count of unplaced elements is the descent.
 walk : (List(a), Nat, Pcg32) -> (List(a), Pcg32)
 walk(xs, 0, state) -> (xs, state)
-walk(xs, count is Succ(m), state) -> (
+walk(xs, count, state) -> (
   (value, next) = state.next()
-  walk(xs.exchange(m, value.to_nat() % count).ok_or(xs), m, next)
+  walk(xs.exchange(count - 1, value.to_nat() % count).ok_or(xs), count - 1, next)
 )
 
 # Drawing with replacement: `count` choices from `xs`, each from the state
@@ -77,16 +77,16 @@ walk(xs, count is Succ(m), state) -> (
 # run, since a list with nothing to choose has nothing to choose twice.
 draws : (Pcg32, List(a), Nat) -> Result(List(a), [Empty])
 draws(state, xs, 0) -> Ok([])
-draws(state, xs, Succ(rest)) -> (
+draws(state, xs, count) -> (
   (picked, after) = state.choice(xs)?
-  draws(after, xs, rest).map_ok(.prepend(picked))
+  draws(after, xs, count - 1).map_ok(.prepend(picked))
 )
 
 random_take : (Pcg32, Nat) -> List(U32)
 random_take(state, 0) -> []
-random_take(state, Succ(rest)) -> (
+random_take(state, count) -> (
   (value, next_state) = state.next()
-  random_take(next_state, rest).prepend(value)
+  random_take(next_state, count - 1).prepend(value)
 )
 
 # A permutation this short is still sensitive to every draw before it, so a

@@ -30,9 +30,9 @@ Verdict(a) : [Passed, Falsified(a, a)].(
   # bounded shrinking. Use the same seed to repeat a run.
   forall : (Nat, Pcg32, Pcg32 -> (a, Pcg32), a -> Bool, a -> List(a)) -> Verdict(a)
   forall(0, state, gen, prop, shrink) -> Passed
-  forall(Succ(rest), state, gen, prop, shrink) -> (
+  forall(left, state, gen, prop, shrink) -> (
     (value, next) = gen(state)
-    forall_step(prop(value), value, next, rest, gen, prop, shrink)
+    forall_step(prop(value), value, next, left - 1, gen, prop, shrink)
   )
 
   # The drawn value either upholds the law and the trials continue, or it is
@@ -64,9 +64,9 @@ Verdict(a) : [Passed, Falsified(a, a)].(
 # ample: the shrinkers below halve or decrement, so real descents are short.
 proptest_minimize : (a, a -> Bool, a -> List(a), Nat) -> a
 proptest_minimize(value, prop, shrink, 0) -> value
-proptest_minimize(value, prop, shrink, Succ(rest)) -> (
+proptest_minimize(value, prop, shrink, left) -> (
   proptest_refute(shrink(value), prop) is Ok(smaller) else return value
-  proptest_minimize(smaller, prop, shrink, rest)
+  proptest_minimize(smaller, prop, shrink, left - 1)
 )
 
 # The first candidate the property rejects, if any.
@@ -91,9 +91,9 @@ gen_list(state, longest, element) -> (
 
 proptest_elements : (Pcg32, Nat, Pcg32 -> (a, Pcg32)) -> (List(a), Pcg32)
 proptest_elements(state, 0, element) -> ([], state)
-proptest_elements(state, Succ(rest), element) -> (
+proptest_elements(state, count, element) -> (
   (head, after_head) = element(state)
-  (tail, after_tail) = proptest_elements(after_head, rest, element)
+  (tail, after_tail) = proptest_elements(after_head, count - 1, element)
   (tail.prepend(head), after_tail)
 )
 
@@ -101,7 +101,7 @@ proptest_elements(state, Succ(rest), element) -> (
 # minimization a binary search down to the property's true boundary.
 shrink_nat : Nat -> List(Nat)
 shrink_nat(0) -> []
-shrink_nat(n is Succ(m)) -> [0, n.div(2), m]
+shrink_nat(n) -> [0, n.div(2), n - 1]
 
 # Candidates for a failing list: every one-element removal (shorter first),
 # then each element shrunk in place. Removals are tried before element

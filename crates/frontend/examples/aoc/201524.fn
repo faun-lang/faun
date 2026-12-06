@@ -23,10 +23,10 @@ choices(_, 0, 0) -> [[]]
 choices(_, 0, _) -> []
 choices([], _, _) -> []
 choices([heaviest, *_], count, wanted) if heaviest * count < wanted -> []
-choices([parcel, *rest], Succ(fewer), wanted) if parcel > wanted -> choices(rest, Succ(fewer), wanted)
-choices([parcel, *rest], Succ(fewer), wanted) ->
-  choices(rest, fewer, wanted - parcel).map(|taken| [parcel, *taken])
-    .concat(choices(rest, Succ(fewer), wanted))
+choices([parcel, *rest], count, wanted) if parcel > wanted -> choices(rest, count, wanted)
+choices([parcel, *rest], count, wanted) ->
+  choices(rest, count - 1, wanted - parcel).map(|taken| [parcel, *taken])
+    .concat(choices(rest, count, wanted))
 
 # Whether `packages` split into `groups` groups each weighing `goal`, given
 # that together they weigh `groups * goal`: one group is then the rest.

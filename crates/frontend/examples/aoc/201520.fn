@@ -26,7 +26,7 @@ deliver(houses, house, elf, gift, stops) ->
   deliver(houses.update(house, .add(gift)), house + elf, elf, gift, fewer(stops))
 
 fewer : Stops -> Stops
-fewer(After(Succ(left))) -> After(left)
+fewer(After(left)) -> After(left - 1)
 fewer(stops) -> stops
 
 # Every elf from `elf` up, each starting at its own house. Index zero is a
