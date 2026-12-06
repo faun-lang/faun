@@ -12,9 +12,9 @@ use super::joins::is_never;
 use super::render::{TypePair, show, show_pair};
 use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
-    Bound, CallMismatch, Checker, Finish, Marks, MethodImpl, MethodSource, NumeralOperation,
-    PendingMethod, PendingNumeral, PendingTag, Places, Reach, Reading, TagPosition,
-    apply_signature, extra_arguments, failure, missing_arguments,
+    Bound, CallMismatch, Checker, ComponentUse, Finish, Marks, MethodImpl, MethodSource,
+    NumeralOperation, PendingMethod, PendingNumeral, PendingTag, Places, Reach, Reading,
+    TagPosition, apply_signature, extra_arguments, failure, missing_arguments,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
@@ -212,6 +212,10 @@ impl Checker<'_> {
         replacements: &HashMap<u32, Ty>,
     ) -> Result<(), PassError> {
         let Some(bounds) = self.bounds.get(&definition).cloned() else {
+            self.component_uses.push(ComponentUse {
+                site: ModuleSite { module, span },
+                definition,
+            });
             return Ok(());
         };
         for bound in bounds {
@@ -226,14 +230,15 @@ impl Checker<'_> {
                     .collect(),
                 result,
             ));
-            if self.is_recursive_requirement(
+            let Some(repeats) = self.requirement_repeats(
                 bound.member,
                 definition,
                 &required_ty,
                 ModuleSite { module, span },
-            )? {
+            )?
+            else {
                 continue;
-            }
+            };
             self.pending_methods.push(PendingMethod {
                 site: None,
                 module,
@@ -247,6 +252,7 @@ impl Checker<'_> {
                 required_by: Some(Requirement {
                     definition,
                     through: bound.through,
+                    repeats,
                 }),
                 parent_requirement: self.resolving_requirement,
                 numeral: bound.numeral,
@@ -261,26 +267,27 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Whether `definition`'s bound asking `member` at `asked` is owed
-    /// already, by the pending method whose implementation owes it or one
-    /// owing that: then it is met where that one is, as a call of itself
-    /// is. One asked again at a larger type would owe another larger still
-    /// each time it is met, and is rejected.
-    fn is_recursive_requirement(
+    /// Count the repeats on the chain of requirements that leads to this one,
+    /// which is `None` if the chain already contains it. A requirement that
+    /// comes back at a larger type would grow each time, and is rejected.
+    fn requirement_repeats(
         &self,
         member: Symbol,
         definition: Symbol,
         required_ty: &Ty,
         ModuleSite { module, span }: ModuleSite,
-    ) -> Result<bool, PassError> {
+    ) -> Result<Option<usize>, PassError> {
+        let mut inherited = None;
+        let mut repeated = None;
         let mut parent_requirement = self.resolving_requirement;
         while let Some(index) = parent_requirement {
             let pending = &self.pending_methods[index];
-            if pending.name == member
-                && pending
-                    .required_by
-                    .is_some_and(|requirement| requirement.definition == definition)
-            {
+            parent_requirement = pending.parent_requirement;
+            let Some(requirement) = pending.required_by else {
+                continue;
+            };
+            inherited.get_or_insert(requirement.repeats);
+            if pending.name == member && requirement.definition == definition {
                 let earlier = self.infer.resolve(Ty::function(
                     std::iter::once(pending.receiver)
                         .chain(pending.arguments.iter().copied())
@@ -288,7 +295,7 @@ impl Checker<'_> {
                     pending.result,
                 ));
                 if earlier == *required_ty {
-                    return Ok(true);
+                    return Ok(None);
                 }
                 if ty_embeds(earlier, required_ty) {
                     let name = self.symbols.spelling(member);
@@ -300,10 +307,17 @@ impl Checker<'_> {
                     .note("resolving this bound would require another bound at a larger type each time")
                     .help("bound the method by types no larger than its own"));
                 }
+                if ty_embeds(without_names(earlier), without_names(*required_ty)) {
+                    repeated = Some(pending);
+                }
             }
-            parent_requirement = pending.parent_requirement;
         }
-        Ok(false)
+        let inherited = inherited.unwrap_or(0);
+        match repeated {
+            Some(pending) if inherited == REQUIREMENT_REPEATS => Err(self.undecided(pending)),
+            Some(_) => Ok(Some(inherited + 1)),
+            None => Ok(Some(inherited)),
+        }
     }
 
     pub(super) const fn marks(&self) -> Marks {
@@ -524,6 +538,19 @@ impl Checker<'_> {
         }
         Ok(())
     }
+}
+
+/// How many requirements on one chain may repeat an earlier one at other unknown
+/// types. What else is inferred can still end the chain, so the first repeat is
+/// not an error. By Kruskal's tree theorem, an endless chain reaches any limit.
+/// Chains branch, so the work is exponential in the limit, which is small.
+const REQUIREMENT_REPEATS: usize = 6;
+
+/// Replaces every unknown type by the same one.
+fn without_names(ty: Ty) -> Ty {
+    replaced(ty, &|leaf| {
+        matches!(leaf.view(), View::Var(_)).then(|| Ty::var(0))
+    })
 }
 
 mod methods;

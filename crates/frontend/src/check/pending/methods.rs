@@ -547,6 +547,7 @@ impl Checker<'_> {
         let Some(Requirement {
             definition,
             through,
+            ..
         }) = pending.required_by
         else {
             return error.help(help);
@@ -784,7 +785,7 @@ impl Checker<'_> {
                 reach: Reach::Called,
                 resolved: false,
                 required_by: None,
-                parent_requirement: None,
+                parent_requirement: pending.parent_requirement,
                 numeral: None,
                 origin: pending.origin,
                 defaulted: pending.defaulted,

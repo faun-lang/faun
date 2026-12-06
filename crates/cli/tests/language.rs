@@ -13,6 +13,36 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
+        name: "unsigned methods spelled alike need only the bounds of what they use",
+        source: "Day : [Monday, Friday].(
+           number : Day -> Nat
+           number(Monday) -> 1
+           number(Friday) -> 5
+         
+           since(day, other) -> day.number() + 7 - other.number()
+           until(day, other) -> other.since(day)
+         )
+         
+         Date : [Date(Nat)].(
+           since(date, other) -> date.until(other)
+           until(Date(a), Date(b)) -> b - a
+         )
+         
+         main! : Host -> []
+         main!(host) -> host.exit!(U8.of_nat(Monday.until(Friday) * 10 + Date(3).since(Date(5))))",
+        expected: 112,
+    },
+    Program {
+        name: "an unsigned definition meets the bounds of one it calls that calls it",
+        source: "even(n, stop) -> if n == 0 then 1 else odd(n - 1, stop)
+         
+         odd(n, stop) -> if n == 0 | stop > 5 then 2 else even(n - 1, stop)
+         
+         main! : Host -> []
+         main!(host) -> host.exit!(U8.of_nat(even(4, 2) * 10 + odd(4, 9)))",
+        expected: 12,
+    },
+    Program {
         name: "a numeral an expression's arms test is tested as a clause's is",
         source: "bucket : Nat -> Nat
          bucket(x) -> x is (
