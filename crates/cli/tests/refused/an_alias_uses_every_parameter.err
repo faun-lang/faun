@@ -1,7 +1,8 @@
-error: alias `Tagged` never uses its parameter `unit`
+error: alias `Tagged` does not use its parameter `unit`
  --> an_alias_uses_every_parameter.fn:3:1
   |
 3 | Tagged(unit) = Nat
   | ^^^^^^^^^^^^^^^^^^
   |
-  = help: this alias omits a type parameter, so it cannot distinguish its instantiations: declare a type with `:`
+  = note: an alias is the same type as its definition, so `unit` would change nothing
+  = help: remove the parameter, or declare a type with `:`

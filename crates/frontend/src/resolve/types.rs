@@ -284,7 +284,13 @@ fn resolve_type(
                 if arguments.is_empty() {
                     Ok(h::Type::Variable(spelling))
                 } else {
-                    Err(error(module, span, ResolveError::VariableWithArguments))
+                    Err(error(
+                        module,
+                        span,
+                        ResolveError::VariableWithArguments {
+                            variable: name.text(source).to_owned(),
+                        },
+                    ))
                 }
             } else {
                 scope

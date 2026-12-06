@@ -1,7 +1,7 @@
-error: `a` is written twice in an alternative of an `|`
+error: this alternative names `a` twice
  --> an_binds_each_name_once_in_each_alternative.fn:4:12
   |
 4 | either([a, a] | [a]) -> True
-  |            ^ written again here
+  |            ^ named again here
   |
-  = help: compare the parts in a guard instead of repeating a name within an alternative
+  = help: give each part its own name, and compare them in a guard

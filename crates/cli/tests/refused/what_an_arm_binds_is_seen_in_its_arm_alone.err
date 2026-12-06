@@ -1,7 +1,7 @@
-error: `v` is in scope only where its pattern test succeeds
+error: `v` is not in scope here
  --> what_an_arm_binds_is_seen_in_its_arm_alone.fn:9:10
   |
 9 |   base + v
-  |          ^ this test might not succeed here
+  |          ^ the test that binds `v` might not succeed here
   |
-  = help: a test binds along its `&` chain, into `then`, into its clause from a guard, for the lines below its `else` line, and into its arm from an arm's pattern; past an `|` only what both sides bind, and nothing under `!` or in `else`
+  = note: a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind

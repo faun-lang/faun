@@ -1,4 +1,4 @@
-error: alias `Chain` names itself
+error: alias `Chain` contains itself
  --> an_alias_does_not_name_itself.fn:3:1
   |
 3 | Chain = List(Chain)

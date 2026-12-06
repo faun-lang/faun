@@ -1,4 +1,4 @@
-error: `Numbers` is an alias and takes no arguments
+error: alias `Numbers` takes 0 types, but 1 was given
  --> an_alias_takes_no_arguments.fn:5:1
   |
 5 | total : Numbers(Nat) -> Nat

@@ -1,7 +1,7 @@
-error: `total` is bound again here and nothing reads it
+error: this binding of `total` is unused
  --> a_lambda_binding_a_name_again_binds_its_own.fn:7:5
   |
 7 |     total = total + x
-  |     ^^^^^ bound for nothing
+  |     ^^^^^ bound again here
   |
-  = help: bind the branch result to keep the updated value: `total = if … then … else total`
+  = help: bind the branch result to keep the new value: `total = if … then … else total`

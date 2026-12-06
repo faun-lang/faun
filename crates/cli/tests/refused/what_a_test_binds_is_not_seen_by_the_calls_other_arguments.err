@@ -1,8 +1,8 @@
-error: `v` is in scope only where its pattern test succeeds
+error: `v` is not in scope here
  --> what_a_test_binds_is_not_seen_by_the_calls_other_arguments.fn:7:30
   |
 7 | first(r) -> pick(r is Ok(v), v)
-  |                              ^ this test might not succeed here
+  |                              ^ the test that binds `v` might not succeed here
   |
-  = help: a test's names go along `&`, not into a call's arguments: `r is Ok(v) & v < 100`
-  = help: a test binds along its `&` chain, into `then`, into its clause from a guard, for the lines below its `else` line, and into its arm from an arm's pattern; past an `|` only what both sides bind, and nothing under `!` or in `else`
+  = note: a test binds its names along `&`, in `then`, below its `else` line, and in its clause or arm; an `|` keeps only the names both sides bind
+  = help: join the test and its use with `&`: `r is Ok(v) & v < 100`

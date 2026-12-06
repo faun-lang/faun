@@ -68,15 +68,10 @@ impl Checker<'_> {
         let arguments = match arguments {
             None if parameters.is_empty() => &[][..],
             Some([]) if parameters.is_empty() => {
-                return Err(failure(
-                    module,
-                    span,
-                    format!(
-                        "`{}` is a value, not a function: write `{}`",
-                        spelled(self),
-                        spelled(self)
-                    ),
-                ));
+                let spelled = spelled(self);
+                let message = format!("`{spelled}` is a value, not a function");
+                return Err(failure(module, span, message)
+                    .help(format!("remove the parentheses: `{spelled}`")));
             }
             None => {
                 return Err(failure(

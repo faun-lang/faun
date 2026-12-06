@@ -1,7 +1,7 @@
-error: `_` is not allowed as a type here
+error: `_` cannot be a type here
  --> stands_for_a_type_only_in_a_function_s_signature.fn:3:12
   |
 3 | Box : [Box(_)]
   |            ^
   |
-  = note: `_` is allowed only in a function's signature, where the clauses decide the type
+  = note: `_` is a type only in a function's signature, where the compiler infers it from the clauses

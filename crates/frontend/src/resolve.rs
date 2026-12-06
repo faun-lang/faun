@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::ast as s;
-use super::diagnostic::{Advised, Diagnostic, PassError, counted};
+use super::diagnostic::{Advised, Diagnostic, PassError, counted, given};
 use super::hir as h;
 use super::literal;
 use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding};

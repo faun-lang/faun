@@ -1,7 +1,7 @@
-error: `a` is not among the parameters of alias `Pairs`
+error: alias `Pairs` has no parameter `a`
  --> an_alias_names_only_its_parameters.fn:3:1
   |
 3 | Pairs = List(a)
   | ^^^^^^^^^^^^^^^
   |
-  = help: write it among them, `Pairs(a)`, or name a type
+  = help: add `a` to the alias's parameters, or write a type in its place

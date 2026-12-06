@@ -1,7 +1,7 @@
-error: this binding names the value and takes it apart at once
+error: this binding names the value and destructures it
  --> a_binding_names_the_whole_or_takes_it_apart.fn:5:3
   |
 5 |   all is [x, *_] = xs
   |   ^^^^^^^^^^^^^^
   |
-  = help: bind the name on its own line, then take that name apart on the next
+  = help: bind the name on its own line, then destructure it on the next

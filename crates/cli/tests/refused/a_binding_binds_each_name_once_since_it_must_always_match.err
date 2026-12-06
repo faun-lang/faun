@@ -1,7 +1,8 @@
-error: `a` is written twice in a pattern that cannot fail
+error: this pattern names `a` twice
  --> a_binding_binds_each_name_once_since_it_must_always_match.fn:5:7
   |
 5 |   (a, a) = (n, n)
-  |       ^ written again here
+  |       ^ named again here
   |
-  = help: give each part a separate name: only clause parameters and tests can compare repeated names
+  = note: only clause parameters and tests can compare repeated names
+  = help: give each part its own name

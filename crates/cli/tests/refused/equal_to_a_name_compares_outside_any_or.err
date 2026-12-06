@@ -1,7 +1,8 @@
-error: `==n` compares across alternatives, but another alternative may not bind it
+error: this alternative cannot contain `==n`
  --> equal_to_a_name_compares_outside_any_or.fn:4:24
   |
 4 | pick(r, n) -> r is (Ok(==n) | Err(Gone))
   |                        ^^^
   |
-  = help: test each alternative on its own, joined by `|`: `r is Ok(==n) | r is Err(_)`
+  = note: the comparison guards the whole pattern, not one alternative
+  = help: test each alternative on its own: `r is Ok(==n) | r is Err(_)`
