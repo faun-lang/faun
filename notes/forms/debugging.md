@@ -33,13 +33,14 @@ does. That is checked with `--debug` or without, so a program that builds
 one way builds the other:
 
 ```text
-error: `Shape` has no field or method `to_str`
+error: `Shape` has no method `to_str`
   --> shapes.fn:10:42
    |
 10 | main!(host) -> host.exit!(U8.of_nat(area(dbg(Dot))))
    |                                          ^^^
    |
-   = help: declare `to_str : Shape -> Str` with no body in `Shape`'s block to derive it
+   = note: `dbg` needs `to_str`
+   = help: derive it in the block of `Shape`: `to_str : Shape -> Str`
 ```
 
 `dbg` is not an effect, so it stands anywhere a value does: inside an
