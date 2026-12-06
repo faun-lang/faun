@@ -1,0 +1,95 @@
+//! What can be wrong with a package's dependencies, and how each problem is
+//! worded.
+
+use super::Version;
+use crate::diagnostic::{Advised, Unplaced};
+
+pub(crate) enum PackageError {
+    Url {
+        dependency: String,
+        error: UrlError,
+    },
+    OlderThanNeeded {
+        dependency: String,
+        /// The packages from the one being built to the one that needs more.
+        chain: Vec<String>,
+        needed: String,
+    },
+    TwoBundles {
+        dependency: String,
+        version: Version,
+        urls: [String; 2],
+    },
+    UnstableVersions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UrlError {
+    QueryOrFragment,
+    NotBundle {
+        /// What the URL has in place of a bundle's name.
+        last: String,
+    },
+    TwoVersions,
+    PlainHttp,
+    OtherScheme {
+        scheme: String,
+    },
+}
+
+impl From<PackageError> for Unplaced {
+    fn from(error: PackageError) -> Self {
+        use PackageError as E;
+        match error {
+            E::Url { dependency, error } => url_error(&dependency, error),
+            E::OlderThanNeeded {
+                dependency,
+                chain,
+                needed,
+            } => {
+                let needing = chain.last().map_or("another", String::as_str);
+                let error = Self::from(format!(
+                    "dependency {dependency} is older than {needing} needs"
+                ));
+                let error = if chain.len() > 2 {
+                    error.note(format!("{needing} is reached by {}", chain.join(" → ")))
+                } else {
+                    error
+                };
+                error.help(format!("update the dependency: `{needed}`"))
+            }
+            E::TwoBundles {
+                dependency,
+                version,
+                urls: [first, second],
+            } => Self::from(format!(
+                "dependency {dependency} has two bundles of version {version}"
+            ))
+            .note(format!("one is `{first}`"))
+            .note(format!("the other is `{second}`"))
+            .help("use the same URL in every package"),
+            E::UnstableVersions => Self::from("these dependencies have no stable set of versions")
+                .note("each choice of versions adds a package that needs another choice"),
+        }
+    }
+}
+
+fn url_error(dependency: &str, error: UrlError) -> Unplaced {
+    let needs_https = || Unplaced::from(format!("dependency `{dependency}` needs an `https` URL"));
+    match error {
+        UrlError::QueryOrFragment => Unplaced::from(format!(
+            "dependency `{dependency}` has a query or fragment in its URL"
+        ))
+        .help("remove the `?` or `#` and what follows it"),
+        UrlError::NotBundle { last } => Unplaced::from(format!(
+            "dependency `{dependency}` has no bundle at the end of its URL"
+        ))
+        .note(format!("`{last}` is not a hash followed by `.tar.zst`"))
+        .help("end the URL with the file name that `faun bundle` writes"),
+        UrlError::TwoVersions => Unplaced::from(format!(
+            "dependency `{dependency}` has two versions in its URL"
+        )),
+        UrlError::PlainHttp => needs_https().note("only `localhost` can use `http`"),
+        UrlError::OtherScheme { scheme } => needs_https().note(format!("this one uses `{scheme}`")),
+    }
+}

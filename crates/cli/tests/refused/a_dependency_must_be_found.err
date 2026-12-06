@@ -1,5 +1,7 @@
-error: dependency `shapes` finds neither `vendor/shapes/nowhere.fn` nor `vendor/shapes/nowhere/nowhere.fn`
+error: dependency `shapes` has no root module
  --> a_dependency_must_be_found/main.fn:1:17
   |
 1 | package {uses: {shapes: "vendor/shapes/nowhere"}}
   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: neither `vendor/shapes/nowhere.fn` nor `vendor/shapes/nowhere/nowhere.fn` exists

@@ -1,0 +1,7 @@
+error: type `Color` declares `Red` twice
+ --> a_type_declares_a_constructor_once.fn:1:22
+  |
+1 | Color : [Red, Green, Red]
+  |          ---         ^^^ declared again here
+  |          |
+  |          first declared here

@@ -6,4 +6,4 @@ error: `shape` is already the name of an imported module
 2 | import right.shape
   |              ^^^^^ this import binds the same name
   |
-  = help: import names from one of them, in braces
+  = help: import the names of one of them in braces

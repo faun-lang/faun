@@ -1,0 +1,7 @@
+error: this module declares type `Color` twice
+ --> a_type_is_declared_once.fn:2:1
+  |
+1 | Color : [Red]
+  | ----- first declared here
+2 | Color : [Green]
+  | ^^^^^ declared again here

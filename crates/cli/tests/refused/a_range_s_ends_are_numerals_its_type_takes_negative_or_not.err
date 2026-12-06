@@ -1,5 +1,7 @@
-error: a negative numeral cannot be a `Nat`
+error: this negative numeral cannot be a `Nat`
  --> a_range_s_ends_are_numerals_its_type_takes_negative_or_not.fn:4:7
   |
 4 | small(_..-1) -> True
   |       ^^^^^
+  |
+  = help: use `Int`, which has negative numbers

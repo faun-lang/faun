@@ -1,0 +1,1 @@
+package {uses: {md5: "https://example.com/md5.tar.zst?raw"}}

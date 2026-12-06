@@ -1,0 +1,2 @@
+import circles {area}
+import squares {area}

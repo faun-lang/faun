@@ -1,8 +1,8 @@
-error: `Shape` is imported as `shape`, which is not capitalised
+error: `Shape` cannot be renamed to `shape`
  --> a_type_renamed_to_lowercase_keeps_its_own_name/main.fn:1:25
   |
 1 | import shapes {Shape.*: shape}
-  |                         ^^^^^ a type or constructor is named in capitals
+  |                         ^^^^^ this needs an uppercase first letter
   |
-  = note: a capitalised word names a type or constructor, and a lowercase one a value or function
-  = help: import it under its own name, as `{Shape.*}`
+  = note: types and constructors start with an uppercase letter, values and functions with a lowercase one
+  = help: import it under its own name: `{Shape.*}`

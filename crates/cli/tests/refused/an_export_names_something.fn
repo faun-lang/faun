@@ -1,0 +1,2 @@
+export {double}
+triple(n) -> n * 3

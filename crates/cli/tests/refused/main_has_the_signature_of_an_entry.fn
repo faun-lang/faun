@@ -1,0 +1,2 @@
+main! : Nat -> Nat
+main!(n) -> n

@@ -1,0 +1,7 @@
+error: dependency `md5` has a query or fragment in its URL
+ --> a_url_dependency_has_no_query.fn:1:17
+  |
+1 | package {uses: {md5: "https://example.com/md5.tar.zst?raw"}}
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: remove the `?` or `#` and what follows it

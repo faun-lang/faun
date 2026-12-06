@@ -1,5 +1,7 @@
-error: a `U8` has no negative numerals
+error: this negative numeral cannot be a `U8`
  --> a_word_has_no_negative_numerals.fn:7:42
   |
 7 | main!(host) -> host.exit!(U8.of_nat(byte(-1).to_nat()))
   |                                          ^^
+  |
+  = help: use `Int`, which has negative numbers

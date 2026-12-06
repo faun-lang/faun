@@ -1,4 +1,4 @@
-error: the prelude already has a value `dbg`
+error: `dbg` is already a value in the prelude
  --> an_import_cannot_take_the_name_dbg/main.fn:1:21
   |
 1 | import trace {show: dbg}

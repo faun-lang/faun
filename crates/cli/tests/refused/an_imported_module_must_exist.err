@@ -1,0 +1,7 @@
+error: unknown module `shapes`
+ --> an_imported_module_must_exist.fn:1:1
+  |
+1 | import shapes {area}
+  | ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: neither `shapes.fn` nor `shapes/shapes.fn` exists
