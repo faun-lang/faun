@@ -1,0 +1,26 @@
+error: mismatched types
+ --> a_type_variable_is_shown_as_the_signature_writes_it.fn:2:15
+  |
+1 | pick : (a, b) -> a
+  |                  - expected because of this return type
+2 | pick(x, y) -> y
+  |               ^ expected `a`, found `b`
+
+error: mismatched types
+ --> a_type_variable_is_shown_as_the_signature_writes_it.fn:5:16
+  |
+4 | constant : a -> a
+  |                 - expected because of this return type
+5 | constant(_) -> "a"
+  |                ^^^ expected `a`, found `Str`
+
+error: mismatched types
+ --> a_type_variable_is_shown_as_the_signature_writes_it.fn:8:18
+  |
+7 | firsts : List((key, Str)) -> List(key)
+  |                              --------- expected because of this return type
+8 | firsts(pairs) -> pairs.map(|(_, name)| name)
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
+  |
+  = note: expected `List(key)`
+             found `List(Str)`

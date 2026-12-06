@@ -53,7 +53,7 @@ impl Checker<'_> {
                 checker.symbols.text(member)
             )
         };
-        let Some(owner) = self.current_names.get(&variable).copied() else {
+        let Some(owner) = self.names.variables.get(&variable).copied() else {
             let message = format!("unknown name `{}`", self.symbols.text(variable));
             let error = failure(module, variable_span, message);
             return Err(match similar {
@@ -178,7 +178,7 @@ impl Checker<'_> {
                 Ok(result)
             }
             _ => {
-                let shown = show(resolved, self.symbols);
+                let shown = show(resolved, &self.names);
                 let message = format!("this value is a `{shown}`, not a function");
                 Err(failure(module, head.span, message))
             }
@@ -244,11 +244,11 @@ impl Checker<'_> {
         let Some(expected) = fitted else {
             let expected = self.infer.resolve(parameter);
             let TypePair { expected, found } =
-                show_pair(expected, self.infer.resolve(actual), self.symbols);
+                show_pair(expected, self.infer.resolve(actual), &self.names);
             return Some(format!("expected `{expected}`, found `{found}`"));
         };
         (self.is_numeral(ModuleSite { module, span }) && !self.is_numeric(expected)).then(|| {
-            let expected = show(expected, self.symbols);
+            let expected = show(expected, &self.names);
             format!("expected `{expected}`, found a numeral")
         })
     }
@@ -314,18 +314,18 @@ impl Checker<'_> {
             let extra: Vec<_> = arguments[parameter_count..]
                 .iter()
                 .zip(&argument_types[parameter_count..])
-                .map(|(argument, ty)| (argument.span, show(self.infer.resolve(ty), self.symbols)))
+                .map(|(argument, ty)| (argument.span, show(self.infer.resolve(ty), &self.names)))
                 .collect();
             return extra_arguments(error, module, &extra);
         }
-        let symbols = self.symbols;
+        let names = &self.names;
         let missing: Vec<String> = self.infer.probe(|trial| {
             for (argument, parameter) in argument_types.iter().zip(parameters) {
                 let _ = trial.unify(*argument, parameter);
             }
             parameters[argument_count..]
                 .iter()
-                .map(|parameter| show(trial.resolve(parameter), symbols))
+                .map(|parameter| show(trial.resolve(parameter), names))
                 .collect()
         });
         let parenthesized = Span {
@@ -394,7 +394,7 @@ impl Checker<'_> {
                 span,
                 format!(
                     "`?` can return an `Err` early, but this body returns `{}`",
-                    show(self.infer.resolve(join_ty), self.symbols)
+                    show(self.infer.resolve(join_ty), &self.names)
                 ),
             )
             .help("return a `Result` from this body or match the value with `is`")
@@ -456,7 +456,7 @@ impl Checker<'_> {
     ) -> PassError {
         // A missing tag or field explains the mismatch directly.
         if let Mismatch::NotAmong { tags, row } = reason {
-            let error = failure(module, span, reason.describe(self.symbols));
+            let error = failure(module, span, reason.describe(&self.names));
             if let [tag] = tags[..]
                 && let Some(similar) = self.similar_entry(tag, *row)
             {
@@ -486,7 +486,7 @@ impl Checker<'_> {
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
         let TypePair { expected, found } =
-            show_pair(self.infer.resolve(expected), actual, self.symbols);
+            show_pair(self.infer.resolve(expected), actual, &self.names);
         let error = failure(module, span, "mismatched types").expected_found(expected, found);
         let error = if nothing {
             error.note(UNIT_BLOCK_NOTE)
@@ -495,7 +495,7 @@ impl Checker<'_> {
         };
         match reason {
             Mismatch::Reason("incompatible types") => error,
-            _ => error.note(reason.describe(self.symbols)),
+            _ => error.note(reason.describe(&self.names)),
         }
     }
 
