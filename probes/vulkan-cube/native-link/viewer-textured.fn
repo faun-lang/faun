@@ -1,8 +1,9 @@
-package {uses: {window: "window", orbit: "../gltf/orbit", asset: "../gltf/asset", common: "viewer-common", upload: "texture-upload"}}
+package {uses: {window: "window", orbit: "../gltf/orbit", asset: "../gltf/asset", common: "viewer-common", upload: "texture-upload", buffers: "instance-upload"}}
 
 import window {Texture, TextureUpload, open!, event!, pixels!, frame_pixels!, collect!, abort!, textured_mesh!, textured_pipeline!,
-  begin_texture!, append_texture!, finish_texture!, cancel_texture!, retire_texture!, sampler!, draw_textured!}
+  begin_texture!, append_texture!, finish_texture!, cancel_texture!, retire_texture!, sampler!, draw_textured!, instanced_pipeline!, draw_instanced!}
 import orbit {initial, move}
+import buffers {upload_instances!}
 import asset {import_textured, import_png}
 import upload {stage!, finish_upload!, replace_texture}
 import common {check, read!, await_done!, control, camera, stop!, test_control!}
@@ -18,22 +19,25 @@ finish!(host, Err(reason)) -> (
   host.exit!(1)
 )
 
-launch!(host, ["--test", path]) -> run!(host, path, "", True, False, Err({}))
-launch!(host, [path]) -> run!(host, path, "", False, False, Err({}))
-launch!(host, ["--capture", path]) -> run!(host, path, "", True, True, Err({}))
-launch!(host, ["--live", path, shader_dir, replacement]) -> run!(host, path, shader_dir, False, False, Ok(replacement))
-launch!(_, _) -> Err("expected [--test|--capture] FILE.glb or FILE.glb REPLACEMENT.png")
+launch!(host, ["--test", path]) -> run!(host, path, "", True, False, Err({}), 0)
+launch!(host, [path]) -> run!(host, path, "", False, False, Err({}), 0)
+launch!(host, ["--capture", path]) -> run!(host, path, "", True, True, Err({}), 0)
+launch!(host, ["--live", path, shader_dir, replacement]) -> run!(host, path, shader_dir, False, False, Ok(replacement), 0)
+launch!(host, ["--grid", path]) -> run!(host, path, "", False, False, Err({}), 1)
+launch!(host, ["--test-grid", path]) -> run!(host, path, "", False, False, Err({}), 2)
+launch!(_, _) -> Err("expected a GLB path and a valid viewer mode")
 asset_error(Invalid(why)) -> why
 
-run!(host, path, shader_dir, test, capture, reload_path) -> (
+run!(host, path, shader_dir, test, capture, reload_path, grid) -> (
   bytes = read!(host, path)?
   scene = import_textured(bytes).map_err(asset_error)?
   _ = check(scene.meshes.len() <= 16, "glTF exceeds the native draw budget")?
-  vertex = read!(host, shader_dir.concat("scene.vert.bin"))?
-  fragment = read!(host, shader_dir.concat("scene.frag.bin"))?
+  prefix = (grid == 0).select("scene", "instance")
+  vertex = read!(host, shader_dir.concat(prefix.concat(".vert.bin")))?
+  fragment = read!(host, shader_dir.concat(prefix.concat(".frag.bin")))?
   _ = open!(host, 800, 720)?
-  culled = textured_pipeline!(host, vertex, fragment, True)?
-  two_sided = textured_pipeline!(host, vertex, fragment, False)?
+  culled = pipeline!(host, vertex, fragment, True, grid)?
+  two_sided = pipeline!(host, vertex, fragment, False, grid)?
   _ = test_cancel!(host, test)?
   images = scene.images.prepend({width: 1, height: 1, pixels: [255,255,255,255]})
   textures = upload_images!(host, images, [])?
@@ -41,7 +45,28 @@ run!(host, path, shader_dir, test, capture, reload_path) -> (
   draws = upload_meshes!(host, scene.meshes, materials, [])?
   _ = host.println!("Textured glTF: ${draws.len()} indexed batches, ${textures.len()} textures including white, ${materials.len()} material bindings.")
   reload = reload_target(reload_path, textures, draws)?
-  go!(host, {draws, scene, reload}, test, capture)
+  layout = load_layout!(host, draw_bounds(scene), grid)?
+  go!(host, {draws, scene: layout.bounds, repeat: layout.repeat, reload}, test, capture, grid)
+)
+
+pipeline!(host, vertex, fragment, cull, 0) -> textured_pipeline!(host, vertex, fragment, cull)
+pipeline!(host, vertex, fragment, cull, _) -> instanced_pipeline!(host, vertex, fragment, cull)
+draw_bounds(scene) -> {low: scene.low, high: scene.high}
+
+load_layout!(_, bounds, 0) -> Ok({bounds, repeat: Err({})})
+load_layout!(host, bounds, _) -> (
+  dx = (bounds.high.x - bounds.low.x).max(0.01) * 1.15
+  dy = (bounds.high.y - bounds.low.y).max(0.01) * 1.15
+  grid = List.range(16).map(|i| grid_transform(i, dx, dy))
+  (instances, serial) = upload_instances!(host, grid)?
+  _ = await_done!(host, serial, 5000)?
+  high = {x: bounds.high.x + dx * 3.0, y: bounds.high.y + dy * 3.0, z: bounds.high.z}
+  Ok({bounds: {low: bounds.low, high}, repeat: Ok(instances)})
+)
+grid_transform(i, dx, dy) -> (
+  x = F32.of_nat(i % 4) * dx
+  y = F32.of_nat(i / 4) * dy
+  {x: (1.0,0.0,0.0,x), y: (0.0,1.0,0.0,y), z: (0.0,0.0,1.0,0.0), tint: (1.0,1.0,1.0,1.0)}
 )
 
 test_cancel!(_, False) -> Ok({})
@@ -107,10 +132,27 @@ mesh_more!(host, part, budget, UploadDeferred) -> (
 
 frame!(host, world, view) -> (
   extent = pixels!(host)?
-  draw_textured!(host, world.draws, camera(world.scene, view, extent), 18, 23, 33)
+  draw_layout!(host, world.draws, camera(world.scene, view, extent), world.repeat)
 )
-go!(host, world, False, _) -> loop!(host, world, initial, True)
-go!(host, world, True, capture) -> scene_test!(host, world, capture)
+draw_layout!(host, draws, view, Err(_)) -> draw_textured!(host, draws, view, 18, 23, 33)
+draw_layout!(host, draws, view, Ok(instances)) ->
+  draw_instanced!(host, draws.map(|draw| {draw, instances, first: 0, count: 16}), view, 18, 23, 33)
+
+go!(host, world, _, _, 2) -> grid_test!(host, world)
+go!(host, world, False, _, _) -> loop!(host, world, initial, True)
+go!(host, world, True, capture, _) -> scene_test!(host, world, capture)
+
+grid_test!(host, world) -> (
+  serial = await_frame!(host, world, initial, 5000)?
+  _ = await_done!(host, serial, 5000)?
+  stats = host.nogfx_probe!(['W','t','d',0,0])
+  (a,b,c,d,e,f,g,h) = stats.le_bytes()
+  calls = U32.of_le_bytes(a,b,c,d).to_nat()
+  instances = U32.of_le_bytes(e,f,g,h).to_nat()
+  _ = check(calls == world.draws.len() & instances == calls * 16, "expected 16 copies per glTF batch")?
+  _ = host.println!("Native glTF grid: 16 model copies, ${calls} indexed draws, ${instances} mesh instances.")
+  stop!(host, 5000)
+)
 
 loop!(host, world, view, dirty) -> (
   event = event!(host)?
@@ -149,10 +191,10 @@ reload_target(Ok(path), textures, draws) -> (
   Ok(Ready(path, first.texture))
 )
 
-start_reload!(host, {draws, scene, reload: Ready(path, current)}) -> (
+start_reload!(host, {draws, scene, repeat, reload: Ready(path, current)}) -> (
   queued = read_replacement!(host, path)
   reload = report_queued!(host, path, current, queued)
-  Ok({draws, scene, reload})
+  Ok({draws, scene, repeat, reload})
 )
 start_reload!(_, world) -> Ok(world)
 
@@ -168,27 +210,27 @@ report_queued!(host, path, current, Err(why)) -> (
   Ready(path, current)
 )
 
-advance_reload!(host, {draws, scene, reload: Loading(path, current, upload)}) -> (
+advance_reload!(host, {draws, scene, repeat, reload: Loading(path, current, upload)}) -> (
   result = finish_texture!(host, upload)
-  outcome!(host, {draws, scene}, path, current, upload, result)
+  outcome!(host, {draws, scene, repeat}, path, current, upload, result)
 )
-advance_reload!(host, {draws, scene, reload: Retiring(path, old, current)}) -> (
+advance_reload!(host, {draws, scene, repeat, reload: Retiring(path, old, current)}) -> (
   retired = retire_texture!(host, old)?
   reload = retired.select(Ready(path, current), Retiring(path, old, current))
-  Ok({world: {draws, scene, reload}, changed: False})
+  Ok({world: {draws, scene, repeat, reload}, changed: False})
 )
 advance_reload!(_, world) -> Ok({world, changed: False})
 
-outcome!(_, {draws, scene}, path, current, upload, Ok(TextureDeferred)) ->
-  Ok({world: {draws, scene, reload: Loading(path, current, upload)}, changed: False})
-outcome!(host, {draws, scene}, path, old, _, Ok(TextureReady(current, _))) -> (
+outcome!(_, {draws, scene, repeat}, path, current, upload, Ok(TextureDeferred)) ->
+  Ok({world: {draws, scene, repeat, reload: Loading(path, current, upload)}, changed: False})
+outcome!(host, {draws, scene, repeat}, path, old, _, Ok(TextureReady(current, _))) -> (
   _ = host.println!("Texture reloaded.")
-  Ok({world: {draws: replace_texture(draws, old, current), scene, reload: Retiring(path, old, current)}, changed: True})
+  Ok({world: {draws: replace_texture(draws, old, current), scene, repeat, reload: Retiring(path, old, current)}, changed: True})
 )
-outcome!(host, {draws, scene}, path, current, upload, Err(why)) -> (
+outcome!(host, {draws, scene, repeat}, path, current, upload, Err(why)) -> (
   _ = cancel_texture!(host, upload)?
   _ = host.println!("Texture unchanged: ${why}")
-  Ok({world: {draws, scene, reload: Ready(path, current)}, changed: False})
+  Ok({world: {draws, scene, repeat, reload: Ready(path, current)}, changed: False})
 )
 
 await_frame!(_, _, _, 0) -> Err("textured frame timed out")
