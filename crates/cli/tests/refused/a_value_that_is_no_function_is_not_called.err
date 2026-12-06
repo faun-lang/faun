@@ -1,0 +1,5 @@
+error: this value is a `Nat`, not a function
+ --> a_value_that_is_no_function_is_not_called.fn:2:9
+  |
+2 | f(n) -> n(1)
+  |         ^

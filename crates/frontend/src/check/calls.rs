@@ -140,7 +140,8 @@ impl Checker<'_> {
             self.record_cause(module, argument, &ty, callee.argument(at, arguments.len()));
             argument_types.push(ty);
         }
-        match self.infer.resolve(head_type).view() {
+        let resolved = self.infer.resolve(head_type);
+        match resolved.view() {
             View::Function(parameters, _) if parameters.len() != arguments.len() => {
                 let call = WrittenCall {
                     span,
@@ -170,11 +171,16 @@ impl Checker<'_> {
                 }
                 Ok(result)
             }
-            _ => {
+            View::Var(_) => {
                 let result = self.infer.fresh();
                 let function = Ty::function(argument_types, result);
                 self.unify_at(module, span, &function, &head_type)?;
                 Ok(result)
+            }
+            _ => {
+                let shown = show(resolved, self.symbols);
+                let message = format!("this value is a `{shown}`, not a function");
+                Err(failure(module, head.span, message))
             }
         }
     }
