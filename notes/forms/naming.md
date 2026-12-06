@@ -112,6 +112,9 @@ the three are one, `to_`.
   where there is nothing.
 - `try_x` is the version of `x` that stops at the first `Err`: `try_map`,
   `try_fold`.
+- `checked_x` is the version of an operator's method that returns an `Err`
+  where `x` returns a value that could hide a mistake: `3 - 5` is 0, and
+  `3.checked_sub(5)` is `Err(Negative)`.
 - `x_unchecked` is the version of `x` that skips a check its caller has
   already made, and returns a plain value where `x` returns a `Result`:
   a chess position's `play_unchecked` takes a move from its own
