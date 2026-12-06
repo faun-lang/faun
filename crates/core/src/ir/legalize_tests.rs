@@ -1,5 +1,6 @@
 //! Representation and ownership tests use the scalar memory interpreter, not
 //! only low exit statuses. Runtime inputs are parameters, never folded terms.
+use barb::parameter;
 use num_bigint::BigUint;
 
 use super::evaluate::{self, Evaluation, Host, HostResult, Memory};
@@ -504,10 +505,11 @@ fn source_host_arguments_are_not_implicitly_truncated() {
     let mut library = barb::fixture::Library::new();
     let (nat, add) = (library.nat, library.add);
     let world = tests::host(&mut library.program, nat);
-    let main =
-        library
-            .program
-            .declare_named("main!", &[("host", world.host), ("argc", nat)], world.never);
+    let main = library.program.declare_named(
+        "main!",
+        &[parameter("host", world.host), parameter("argc", nat)],
+        world.never,
+    );
     // The count is a word because the target says so of a parameter named
     // for it, when lowering.
     library.program.define(main, |b, args| {
@@ -531,9 +533,10 @@ fn source_host_arguments_are_not_implicitly_truncated() {
     let mut library = barb::fixture::Library::new();
     let one = library.number(1);
     let world = tests::host(&mut library.program, library.nat);
-    let main = library
-        .program
-        .declare_named("main!", &[("host", world.host)], world.never);
+    let main =
+        library
+            .program
+            .declare_named("main!", &[parameter("host", world.host)], world.never);
     library.program.define(main, |b, args| {
         let one = b.known(one);
         b.call(world.exit, &[args[0], one])

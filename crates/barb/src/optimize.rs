@@ -14,6 +14,10 @@ pub struct Optimized {
 }
 
 impl Optimized {
+    pub(super) const fn new(program: Program, facts: Facts) -> Self {
+        Self { program, facts }
+    }
+
     /// The program, as lowering reads it.
     #[must_use]
     pub const fn program(&self) -> &Program {
@@ -73,8 +77,7 @@ fn checked(program: &Program) {
 /// its own.
 fn lowered(program: Program, target: &Target) -> Optimized {
     let assumed = target.assumed();
-    let (program, facts) = program.for_target(&assumed, target.counted());
-    Optimized { program, facts }
+    program.for_target(&assumed, target.counted())
 }
 
 /// The schedule [`optimize`] runs on a validated program, reading no target.

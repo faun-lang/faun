@@ -1,3 +1,4 @@
+use crate::constructor;
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
 
@@ -54,12 +55,21 @@ fn check_view(program: &mut Program, owner: TypeId, value: &Value) {
 fn views_agree_with_the_tree_codec_for_products_sums_and_nested_spines() {
     let (mut program, nat, _, _) = super::tests::types();
     let pair = program.declare_type("Pair");
-    program.define_type(pair, &[("Pair", &[nat, nat])]);
+    program.define_type(pair, &[constructor("Pair", &[nat, nat])]);
     let choice = program.declare_type("Choice");
-    program.define_type(choice, &[("Absent", &[]), ("Present", &[pair])]);
+    program.define_type(
+        choice,
+        &[constructor("Absent", &[]), constructor("Present", &[pair])],
+    );
     let list = program.declare_type("Chain");
     // Empty constructor last; recursive field between two payload fields.
-    program.define_type(list, &[("Link", &[nat, list, choice]), ("End", &[])]);
+    program.define_type(
+        list,
+        &[
+            constructor("Link", &[nat, list, choice]),
+            constructor("End", &[]),
+        ],
+    );
     let n = |n| super::tests::nat(&program, nat, n);
     let pair_value = Value(program.ctor_at(pair, 0), vec![n(128), n(3)]);
     let absent = Value(program.ctor_at(choice, 0), vec![]);

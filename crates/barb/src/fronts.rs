@@ -36,6 +36,7 @@
 //! the walk writing the front counts its place with numbers no list bounds:
 //! see [`super::Counted::fronts`].
 
+use crate::parameter;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
@@ -138,7 +139,10 @@ struct Counted {
 impl Counted {
     fn of(program: &Program, recognised: &Recognised, id: FnId) -> Option<Self> {
         let body = program.function(id).body()?;
-        let (count, arms) = super::walk::top_match(program, body)?;
+        let crate::walk::TopMatch {
+            subject: count,
+            arms,
+        } = super::walk::top_match(program, body)?;
         let params = program.params(id);
         let TypeShape::Natural {
             empty: zero,
@@ -169,7 +173,8 @@ impl Counted {
         [zero, succ]: [Arm; 2],
     ) -> Option<Self> {
         let arity = program.params(id).len();
-        let (empty, _, _) = super::sequence::sequence(program, program.params(id)[acc])?;
+        let crate::sequence::SequenceConstructors { empty, .. } =
+            super::sequence::sequence(program, program.params(id)[acc])?;
         if inplace::find_accumulator_result(program, zero.body, acc)
             != Some(AccumulatorResult::Whole)
         {
@@ -295,7 +300,8 @@ fn joined(
         return None;
     };
     let arguments = program.atoms(args);
-    let (empty, _, _) = super::sequence::sequence(program, program.params(walk)[counted.acc])?;
+    let crate::sequence::SequenceConstructors { empty, .. } =
+        super::sequence::sequence(program, program.params(walk)[counted.acc])?;
     let nothing =
         wrote(arguments[counted.acc]).is_some_and(|built| constructs(program, built, empty));
     let same = counts(program, written, arguments[counted.count], many);
@@ -342,7 +348,7 @@ fn entry(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) -
     let placed = placed(program, (id, walk), ops);
     let list = program.params(id)[walk.acc];
     let entry = program.declare_variant(id, "over", |params| {
-        params.push(("list".to_owned(), list));
+        params.push(parameter("list".to_owned(), list));
     });
     let arity = program.params(id).len();
     program.define(entry, |b, args| {
@@ -373,8 +379,8 @@ fn entry(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) -
 fn placed(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) -> FnId {
     let arity = program.params(id).len();
     let placed = program.declare_variant(id, "place", |params| {
-        "whole".clone_into(&mut params[walk.acc].0);
-        params.push(("at".to_owned(), ops.count));
+        "whole".clone_into(&mut params[walk.acc].name);
+        params.push(parameter("at".to_owned(), ops.count));
     });
     let param = |at: usize| Atom(Local::at(at));
     let own: Vec<Atom> = (0..arity).map(param).collect();
@@ -400,7 +406,7 @@ fn placed(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) 
     let mut scope = Scope::at(arity + 1);
     let result = copy::push(program, &mut scope, Expr::Match(param(walk.count), arms));
     let body = copy::close(program, scope, result);
-    program.replace_bodies(vec![(placed, body)]);
+    program.replace_body(placed, body);
     placed
 }
 

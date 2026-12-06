@@ -1,6 +1,7 @@
 use super::evaluate::{self, Error, Host, HostResult, Memory, Outcome};
 use super::*;
 use crate::targets::Target;
+use barb::constructor;
 use num_bigint::BigUint;
 
 fn program() -> Program {
@@ -169,7 +170,7 @@ fn source_externals_check_unit_against_nonreturning_provider_contracts() {
     for returns in [platform::Returns::Unit, platform::Returns::Never] {
         let mut source = barb::Program::default();
         let unit = source.declare_type("Unit");
-        source.define_type(unit, &[("Unit", &[])]);
+        source.define_type(unit, &[constructor("Unit", &[])]);
         let never = source.declare_type("Never");
         source.define_type(never, &[]);
         let result = if returns == platform::Returns::Unit {

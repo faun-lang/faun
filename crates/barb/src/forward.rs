@@ -29,6 +29,7 @@
 //! the definitions putting one element or one list after another are
 //! written here, as recognized sequence operations, where none is found.
 
+use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
@@ -55,7 +56,7 @@ pub(crate) fn forward(program: &mut Program) {
         let Some(walk) = walk(writer.program, id) else {
             continue;
         };
-        bodies.push((id, writer.rewrite(id, &walk)));
+        bodies.push(FunctionBody::new(id, writer.rewrite(id, &walk)));
     }
     writer.program.replace_bodies(bodies);
 }
@@ -325,7 +326,7 @@ impl Writer<'_> {
         let mut scope = Scope::at(arity + 1);
         let result = self.write(&rewriting, body, locals, &mut scope, arity);
         let written = copy::close(self.program, scope, result);
-        self.program.replace_bodies(vec![(forward, written)]);
+        self.program.replace_body(forward, written);
 
         let mut scope = Scope::at(arity);
         let none = self.program.terms.store_atoms(std::iter::empty());

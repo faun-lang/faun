@@ -1,5 +1,7 @@
 use super::*;
 use crate::ir::{Op, evaluate};
+use barb::constructor;
+use barb::parameter;
 use num_bigint::BigUint;
 
 #[test]
@@ -63,18 +65,30 @@ fn payload_sums_hold_their_products_flat() {
     for reaching in [false, true] {
         let mut source = barb::Program::default();
         let nat = source.declare_type("Nat");
-        source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+        source.define_type(
+            nat,
+            &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+        );
         let pair = source.declare_type("Pair");
-        source.define_type(pair, &[("Pair", &[nat, nat])]);
+        source.define_type(pair, &[constructor("Pair", &[nat, nat])]);
         let pair_ctor = source.ctor_at(pair, 0);
         // One reaching itself through its fields has no bound on its size,
         // so it is a cell; one that does not is a tagged union. Reaching
         // itself twice keeps it from being a sequence.
         let maybe = source.declare_type("MaybePair");
         if reaching {
-            source.define_type(maybe, &[("None", &[]), ("Some", &[pair, maybe, maybe])]);
+            source.define_type(
+                maybe,
+                &[
+                    constructor("None", &[]),
+                    constructor("Some", &[pair, maybe, maybe]),
+                ],
+            );
         } else {
-            source.define_type(maybe, &[("None", &[]), ("Some", &[pair])]);
+            source.define_type(
+                maybe,
+                &[constructor("None", &[]), constructor("Some", &[pair])],
+            );
         }
         let (none, some) = (source.ctor_at(maybe, 0), source.ctor_at(maybe, 1));
         let zero = source.intern_number(nat, 0).unwrap();
@@ -184,15 +198,36 @@ fn payload_sums_hold_their_products_flat() {
     }
 }
 
+fn declare_natural(source: &mut barb::Program) -> barb::TypeId {
+    let nat = source.declare_type("Nat");
+    source.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
+    nat
+}
+
+fn declare_tag_choice(source: &mut barb::Program) -> barb::TypeId {
+    let choice = source.declare_type("Choice");
+    source.define_type(
+        choice,
+        &[
+            constructor("A", &[]),
+            constructor("B", &[]),
+            constructor("C", &[]),
+            constructor("D", &[]),
+        ],
+    );
+    choice
+}
+
 fn selection() -> Program {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let unit = source.declare_type("Unit");
-    source.define_type(unit, &[("Unit", &[])]);
+    source.define_type(unit, &[constructor("Unit", &[])]);
     let unit_ctor = source.ctor_at(unit, 0);
-    let choice = source.declare_type("Choice");
-    source.define_type(choice, &[("A", &[]), ("B", &[]), ("C", &[]), ("D", &[])]);
+    let choice = declare_tag_choice(&mut source);
     let first = source.ctor_at(choice, 0).index();
     let values = [65536, 256, 1, 0].map(|n| source.intern_number(nat, n).unwrap());
     // Asked with authority, which carries nothing here.
@@ -274,10 +309,13 @@ fn nested_tagged_matches_keep_narrow_suffixes_and_local_scopes() {
 fn answer_analysis_restores_locals_after_nonreturning_bindings() {
     let mut source = barb::Program::default();
     let unit = source.declare_type("Unit");
-    source.define_type(unit, &[("Unit", &[])]);
+    source.define_type(unit, &[constructor("Unit", &[])]);
     let ctor = source.ctor_at(unit, 0);
     let choice = source.declare_type("Choice");
-    source.define_type(choice, &[("Stop", &[]), ("Return", &[])]);
+    source.define_type(
+        choice,
+        &[constructor("Stop", &[]), constructor("Return", &[])],
+    );
     let never = source.declare_type("Never");
     source.define_type(never, &[]);
     let stop = source.declare("stop", &[], never);
@@ -341,15 +379,17 @@ fn answer_analysis_restores_locals_after_nonreturning_bindings() {
 )]
 fn one_field_products_are_transparent_through_machine_lowering() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let record = source.declare_inline_type("{argc: Nat}");
-    source.define_fields(record, &[("Record", &[barb::Field::of(nat).named("argc")])]);
+    source.define_fields(
+        record,
+        &[constructor("Record", &[barb::Field::of(nat).named("argc")])],
+    );
     let record_ctor = source.ctor_at(record, 0);
     let host = source.declare_type("Host");
-    source.define_type(host, &[("Host", &[record])]);
+    source.define_type(host, &[constructor("Host", &[record])]);
     let host_ctor = source.ctor_at(host, 0);
-    let main = source.declare_named("main", &[("host", host)], nat);
+    let main = source.declare_named("main", &[parameter("host", host)], nat);
     source.define(main, |b, args| {
         let input = b.match_(args[0], host, |b, _, fields| {
             b.match_(fields[0], record, |_, _, fields| fields[0])
@@ -389,12 +429,11 @@ fn one_field_products_are_transparent_through_machine_lowering() {
 #[test]
 fn known_one_field_products_lower_as_their_field() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let record = source.declare_type("Record");
-    source.define_type(record, &[("Record", &[nat])]);
+    source.define_type(record, &[constructor("Record", &[nat])]);
     let host = source.declare_type("Host");
-    source.define_type(host, &[("Host", &[record])]);
+    source.define_type(host, &[constructor("Host", &[record])]);
     let input = (0..42).fold(barb::Value(source.ctor_at(nat, 0), vec![]), |tail, _| {
         barb::Value(source.ctor_at(nat, 1), vec![tail])
     });
@@ -422,12 +461,11 @@ fn known_one_field_products_lower_as_their_field() {
 #[test]
 fn unused_parameters_do_not_demand_unsupported_representations() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let pair = source.declare_type("Pair");
-    source.define_type(pair, &[("Pair", &[nat, nat])]);
+    source.define_type(pair, &[constructor("Pair", &[nat, nat])]);
     let zero = source.ctor_at(nat, 0);
-    let main = source.declare_named("main", &[("unused", pair)], nat);
+    let main = source.declare_named("main", &[parameter("unused", pair)], nat);
     source.define(main, |b, _| b.con(zero, &[]));
     source.set_entry(main);
     barb::test_support::validate(&source).unwrap();
@@ -443,13 +481,15 @@ fn unused_parameters_do_not_demand_unsupported_representations() {
 #[test]
 fn parameters_read_only_in_impossible_arms_are_unused() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let zero = source.ctor_at(nat, 0);
     let choice = source.declare_type("Choice");
-    source.define_type(choice, &[("Chosen", &[]), ("Impossible", &[])]);
+    source.define_type(
+        choice,
+        &[constructor("Chosen", &[]), constructor("Impossible", &[])],
+    );
     let chosen = source.ctor_at(choice, 0);
-    let main = source.declare_named("main", &[("impossible", nat)], nat);
+    let main = source.declare_named("main", &[parameter("impossible", nat)], nat);
     source.define(main, |b, args| {
         let scrutinee = b.con(chosen, &[]);
         b.match_(scrutinee, choice, |b, ctor, _| {
@@ -474,12 +514,11 @@ fn parameters_read_only_in_impossible_arms_are_unused() {
 #[test]
 fn parameters_read_only_after_a_nonreturning_call_are_unused() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let never = source.declare_type("Never");
     source.define_type(never, &[]);
     let stop = source.declare("stop", &[], never);
-    let main = source.declare_named("main", &[("after", nat)], nat);
+    let main = source.declare_named("main", &[parameter("after", nat)], nat);
     source.define(main, |b, args| {
         b.call(stop, &[]);
         args[0]
@@ -508,12 +547,11 @@ fn parameters_read_only_after_a_nonreturning_call_are_unused() {
 #[test]
 fn external_parameter_names_survive_machine_lowering() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let zero = source.ctor_at(nat, 0);
     let never = source.declare_type("Never");
     source.define_type(never, &[]);
-    let stop = source.declare_named("stop", &[("status", nat)], never);
+    let stop = source.declare_named("stop", &[parameter("status", nat)], never);
     let main = source.declare("main", &[], never);
     source.define(main, |b, _| {
         let status = b.con(zero, &[]);
@@ -548,10 +586,13 @@ fn external_parameter_names_survive_machine_lowering() {
 #[test]
 fn unused_parameters_leave_machine_signatures_and_calls_together() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let zero = source.ctor_at(nat, 0);
-    let keep = source.declare_named("keep", &[("kept", nat), ("ignored", nat)], nat);
+    let keep = source.declare_named(
+        "keep",
+        &[parameter("kept", nat), parameter("ignored", nat)],
+        nat,
+    );
     source.define(keep, |_, args| args[0]);
     let main = source.declare("main", &[], nat);
     source.define(main, |b, _| {
@@ -599,15 +640,14 @@ use crate::ir::test_support::returned as run;
 )]
 fn products_are_held_flat_across_calls_and_nesting() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let flag = source.declare_type("Flag");
-    source.define_type(flag, &[("Off", &[]), ("On", &[])]);
+    source.define_type(flag, &[constructor("Off", &[]), constructor("On", &[])]);
     let pair = source.declare_type("Pair");
-    source.define_type(pair, &[("Pair", &[nat, flag])]);
+    source.define_type(pair, &[constructor("Pair", &[nat, flag])]);
     let pair_ctor = source.ctor_at(pair, 0);
     let triple = source.declare_type("Triple");
-    source.define_type(triple, &[("Triple", &[pair, nat])]);
+    source.define_type(triple, &[constructor("Triple", &[pair, nat])]);
     let triple_ctor = source.ctor_at(triple, 0);
     let on = source.ctor_at(flag, 1);
     let seven = source.intern_number(nat, 7).unwrap();
@@ -676,22 +716,22 @@ fn products_are_held_flat_across_calls_and_nesting() {
 #[test]
 fn wide_and_self_holding_products_are_cells() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let wide = source.declare_type("Wide");
     let fields = vec![nat; FLAT_LEAVES + 1];
-    source.define_type(wide, &[("Wide", &fields)]);
+    source.define_type(wide, &[constructor("Wide", &fields)]);
     let fits = source.declare_type("Fits");
-    source.define_type(fits, &[("Fits", &fields[1..])]);
+    source.define_type(fits, &[constructor("Fits", &fields[1..])]);
     let knot = source.declare_type("Knot");
-    source.define_type(knot, &[("Knot", &[knot, nat])]);
+    source.define_type(knot, &[constructor("Knot", &[knot, nat])]);
     let zero = source.ctor_at(nat, 0);
     let zero_constant = source.intern_number(nat, 0).unwrap();
-    let main = source.declare_named(
-        "main",
-        &[("wide", wide), ("fits", fits), ("knot", knot)],
-        nat,
-    );
+    let params = [
+        parameter("wide", wide),
+        parameter("fits", fits),
+        parameter("knot", knot),
+    ];
+    let main = source.declare_named("main", &params, nat);
     source.define(main, |b, args| {
         let a = b.match_(args[0], wide, |_, _, fields| fields[0]);
         let c = b.match_(args[1], fits, |_, _, fields| fields[0]);
@@ -725,14 +765,16 @@ fn wide_and_self_holding_products_are_cells() {
 )]
 fn a_constant_holding_a_product_widens_its_fields() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let (zero, succ) = (source.ctor_at(nat, 0), source.ctor_at(nat, 1));
     let pair = source.declare_type("Pair");
-    source.define_type(pair, &[("Pair", &[nat, nat])]);
+    source.define_type(pair, &[constructor("Pair", &[nat, nat])]);
     let pair_ctor = source.ctor_at(pair, 0);
     let maybe = source.declare_type("Maybe");
-    source.define_type(maybe, &[("None", &[]), ("Some", &[pair])]);
+    source.define_type(
+        maybe,
+        &[constructor("None", &[]), constructor("Some", &[pair])],
+    );
     let some = source.ctor_at(maybe, 1);
     let number = |n: u64| {
         (0..n).fold(barb::Value(zero, vec![]), |tail, _| {
@@ -801,11 +843,10 @@ fn a_constant_holding_a_product_widens_its_fields() {
 )]
 fn a_product_field_grown_by_recursion_is_held_whole() {
     let mut source = barb::Program::default();
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    let nat = declare_natural(&mut source);
     let (zero, succ) = (source.ctor_at(nat, 0), source.ctor_at(nat, 1));
     let state = source.declare_type("State");
-    source.define_type(state, &[("S", &[nat, nat])]);
+    source.define_type(state, &[constructor("S", &[nat, nat])]);
     let s = source.ctor_at(state, 0);
     let steps = source.intern_number(nat, 20).unwrap();
     let zero_constant = source.intern_number(nat, 0).unwrap();
@@ -854,20 +895,12 @@ fn a_product_field_grown_by_recursion_is_held_whole() {
 }
 
 /// A nominal string wraps its bytes, as Faun's `Str` wraps `List(U8)`, and
-/// `write!` is handed the bytes inside: the wrapper is read through.
-#[test]
-fn a_wrapped_byte_string_is_handed_over_as_its_bytes() {
-    let mut source = barb::Program::default();
-    let host = source.declare_type("Host");
-    source.define_type(host, &[("Host", &[])]);
-    let unit = source.declare_type("Unit");
-    source.define_type(unit, &[("Unit", &[])]);
-    let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-    let list = source.declare_type("List");
-    source.define_type(list, &[("Nil", &[]), ("Cons", &[nat, list])]);
-    let text = source.declare_type("Str");
-    source.define_type(text, &[("Str", &[list])]);
+fn wrapped_bytes(
+    source: &mut barb::Program,
+    nat: barb::TypeId,
+    list: barb::TypeId,
+    text: barb::TypeId,
+) -> barb::ConstId {
     let bytes = source.intern_byte_spine(list, b"hi\n").unwrap();
     let barb::ConstantView::Spine(spine) = source.constant(bytes).view() else {
         panic!("a spine");
@@ -882,12 +915,31 @@ fn a_wrapped_byte_string_is_handed_over_as_its_bytes() {
         barb::Value(source.ctor_at(list, 0), vec![]),
         |rest, &byte| barb::Value(source.ctor_at(list, 1), vec![number(byte), rest]),
     );
-    let greeting = source
+    source
         .intern(text, &barb::Value(source.ctor_at(text, 0), vec![listed]))
-        .unwrap();
+        .unwrap()
+}
+
+/// `write!` is handed the bytes inside: the wrapper is read through.
+#[test]
+fn a_wrapped_byte_string_is_handed_over_as_its_bytes() {
+    let mut source = barb::Program::default();
+    let host = source.declare_type("Host");
+    source.define_type(host, &[constructor("Host", &[])]);
+    let unit = source.declare_type("Unit");
+    source.define_type(unit, &[constructor("Unit", &[])]);
+    let nat = declare_natural(&mut source);
+    let list = source.declare_type("List");
+    source.define_type(
+        list,
+        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+    );
+    let text = source.declare_type("Str");
+    source.define_type(text, &[constructor("Str", &[list])]);
+    let greeting = wrapped_bytes(&mut source, nat, list, text);
     let write = source.declare("write!", &[host, text], unit);
     let zero_constant = source.intern_number(nat, 0).unwrap();
-    let main = source.declare_named("main!", &[("host", host)], nat);
+    let main = source.declare_named("main!", &[parameter("host", host)], nat);
     source.define(main, |b, args| {
         let greeting = b.known(greeting);
         b.call(write, &[args[0], greeting]);
@@ -915,11 +967,14 @@ fn a_startup_field_names_and_bounds_what_the_entry_is_handed() {
         low: 0,
         high: Some(u64::from(u16::MAX)),
     };
-    p.define_fields(host, &[("Host", &[barb::Field::of(nat).named("argc")])]);
+    p.define_fields(
+        host,
+        &[constructor("Host", &[barb::Field::of(nat).named("argc")])],
+    );
     let never = p.declare_type("Never");
     p.define_type(never, &[]);
     let exit = p.declare("exit!", &[host, nat], never);
-    let main = p.declare_named("main!", &[("host", host)], never);
+    let main = p.declare_named("main!", &[parameter("host", host)], never);
     p.define(main, |b, args| {
         b.match_(args[0], host, |b, _, fields| {
             b.call(exit, &[args[0], fields[0]])

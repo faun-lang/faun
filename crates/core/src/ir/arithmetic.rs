@@ -81,7 +81,7 @@ pub(super) fn lower(
     // above the wider's top bit.
     let brought = match (op, brought) {
         (Operation::Or | Operation::Xor, Class::Bounded(bounds)) => {
-            Class::Bounded(bounds.merged(barb::Bounds::at(0), false))
+            Class::Bounded(bounds.merged(barb::Bounds::at(0), barb::BitwiseMerge::Xor))
         }
         _ => brought,
     };

@@ -47,6 +47,7 @@
 //!
 //! [`Program::pure`]: super::calls::pure
 
+use super::program::FunctionBody;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 
@@ -92,7 +93,7 @@ pub(crate) fn heads(program: &mut Program) {
                 found.producers[&producer].expect("a producer is wanted only where it is one"),
                 reader,
             );
-            (copy, rewrite.copy_of(program, &head))
+            FunctionBody::new(copy, rewrite.copy_of(program, &head))
         })
         .collect();
     bodies.extend(redirected(program, &rewrite, count));
@@ -101,7 +102,7 @@ pub(crate) fn heads(program: &mut Program) {
 
 /// Each of the first `count` definitions holding a site, copied with each
 /// site calling its copy.
-fn redirected(program: &mut Program, rewrite: &Rewrite<'_>, count: usize) -> Vec<(FnId, Body)> {
+fn redirected(program: &mut Program, rewrite: &Rewrite<'_>, count: usize) -> Vec<FunctionBody> {
     let mut bodies = Vec::new();
     for id in (0..count).map(FnId::at) {
         let Some(body) = program.function(id).body() else {
@@ -112,7 +113,7 @@ fn redirected(program: &mut Program, rewrite: &Rewrite<'_>, count: usize) -> Vec
             let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
             let mut redirect = rewrite.redirect();
             let copied = copy::body(program, body, locals, arity, Some(&mut redirect));
-            bodies.push((id, copied));
+            bodies.push(FunctionBody::new(id, copied));
         }
     }
     bodies
@@ -269,7 +270,7 @@ impl Head {
             Reader::Head | Reader::Fold(_) => {
                 super::sequence::sequence(program, result_type)
                     .expect("a fold answers a list")
-                    .0
+                    .empty
             }
             Reader::Search(walker) => searched_nothing(program, walker.walk, walker.list)
                 .expect("a search answers one constructor on the empty list"),
@@ -358,8 +359,11 @@ impl Finder<'_> {
             return None;
         }
         let body = self.program.function(id).body()?;
-        let (empty, push, recursive) =
-            super::sequence::sequence(self.program, self.program.function(id).result)?;
+        let crate::sequence::SequenceConstructors {
+            empty,
+            push,
+            recursive,
+        } = super::sequence::sequence(self.program, self.program.function(id).result)?;
         self.joins_in_tail(body).then_some(Shape {
             empty,
             push,
@@ -506,7 +510,11 @@ impl Finder<'_> {
 
 impl Shape {
     fn of(program: &Program, ty: TypeId) -> Option<Self> {
-        let (empty, push, recursive) = super::sequence::sequence(program, ty)?;
+        let crate::sequence::SequenceConstructors {
+            empty,
+            push,
+            recursive,
+        } = super::sequence::sequence(program, ty)?;
         Some(Self {
             empty,
             push,

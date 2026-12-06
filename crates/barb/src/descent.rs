@@ -34,6 +34,7 @@
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
+use super::program::FunctionBody;
 use super::walk::{calls, split_arms, top_match};
 use super::{Atom, Body, CtorId, Expr, FnId, Local, Operation, Program, TypeId, TypeShape};
 
@@ -51,7 +52,7 @@ pub(crate) fn descend(program: &mut Program) {
             continue;
         };
         let monus = monus(program, &recognised, found.number);
-        bodies.push((id, rewritten(program, id, &found, monus)));
+        bodies.push(FunctionBody::new(id, rewritten(program, id, &found, monus)));
     }
     program.replace_bodies(bodies);
 }
@@ -79,13 +80,19 @@ fn descent(program: &Program, id: FnId) -> Option<Descent> {
     let body = program.function(id).body()?;
     let params = program.params(id);
     let arity = params.len();
-    let (first, outer) = top_match(program, body)?;
+    let crate::walk::TopMatch {
+        subject: first,
+        arms: outer,
+    } = top_match(program, body)?;
     let number = params[first];
     let TypeShape::Natural { empty, push, .. } = super::type_shape(program, number) else {
         return None;
     };
     let [first_empty, first_step] = split_arms(program, outer, empty, push)?.map(|arm| arm.body);
-    let (second, inner) = top_match(program, first_step)?;
+    let crate::walk::TopMatch {
+        subject: second,
+        arms: inner,
+    } = top_match(program, first_step)?;
     if second == first || second >= arity || params[second] != number {
         return None;
     }

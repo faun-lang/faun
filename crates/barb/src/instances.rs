@@ -38,6 +38,7 @@
 //! they had; where nothing out there holds a value of a type, so are those
 //! held as its first family is.
 
+use super::program::FunctionBody;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::model::{Arm, Body, ConstId, CtorId, Expr, ExprId, FnId, TypeId};
@@ -1244,7 +1245,7 @@ fn emit(
             ids: &ids,
         };
         let body = writer.body(&mut out, body);
-        bodies.push((id, body));
+        bodies.push(FunctionBody::new(id, body));
     }
     out.replace_bodies(bodies);
     (out, typed.copies, typed.order)

@@ -12,7 +12,9 @@ impl Rewrite<'_> {
         scope: &mut Scope,
     ) -> Option<Atom> {
         let ty = self.program.params(called)[0];
-        let (_, push, recursive) = super::super::sequence::sequence(self.program, ty)?;
+        let crate::sequence::SequenceConstructors {
+            push, recursive, ..
+        } = super::super::sequence::sequence(self.program, ty)?;
         let mut rest = args[0];
         let mut elements = Vec::new();
         while !self.empty(rest, ty) {

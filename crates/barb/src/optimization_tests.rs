@@ -6,6 +6,7 @@ use super::{
     Body, ConstantView, Expr, ExprId, FnId, FoldLimits, InlineLimits, Program, TypeId, Value,
     arithmetic, decode, fold, normalize_with_limits, schedule, validate,
 };
+use crate::constructor;
 
 /// `Nat`, `Bool` and their arithmetic, as a source library writes them. A
 /// test gives the program its entry.
@@ -225,7 +226,13 @@ fn affine_facts_collect_shared_linear_terms_without_synthesizing_calls() {
     let tail = program.function(test).body().unwrap().tail;
     let affine = facts.affine(tail).expect("a bounded affine summary");
     assert_eq!(affine.constant, 6);
-    assert_eq!(affine.terms, vec![(super::Atom(super::Local::at(0)), 3)]);
+    assert_eq!(
+        affine.terms,
+        vec![super::AffineTerm {
+            atom: super::Atom(super::Local::at(0)),
+            coefficient: 3
+        }]
+    );
 }
 
 #[test]
@@ -564,9 +571,9 @@ fn what_a_nested_arm_works_out_is_shared_with_the_rest_of_the_body() {
     let (nat, add, mul) = (library.nat, library.add, library.mul);
     let mut p = library.program;
     let wrapped = p.declare_type("Wrapped");
-    p.define_type(wrapped, &[("Wrap", &[nat])]);
+    p.define_type(wrapped, &[constructor("Wrap", &[nat])]);
     let pair = p.declare_type("Pair");
-    p.define_type(pair, &[("Pair", &[wrapped, nat])]);
+    p.define_type(pair, &[constructor("Pair", &[wrapped, nat])]);
     let (wrap, both) = (p.ctor_at(wrapped, 0), p.ctor_at(pair, 0));
     // sum(r) = match r { Pair(w, k) => match w { Wrap(n) => n + k } }
     let sum = |b: &mut super::builder::Builder<'_>, r| {
@@ -812,7 +819,7 @@ fn large_helpers_and_deep_helper_chains_are_not_blindly_copied() {
 fn constructor_size_is_checked_before_concatenating_fields() {
     let (mut program, ty, _, _) = super::tests::types();
     let record = program.declare_type("Pair");
-    program.define_type(record, &[("Pair", &[ty, ty])]);
+    program.define_type(record, &[constructor("Pair", &[ty, ty])]);
     let ctor = program.ctor_at(record, 0);
     let value = program
         .intern_natural(ty, &(num_bigint::BigUint::from(1u8) << 200usize))
@@ -838,7 +845,7 @@ fn constructor_size_is_checked_before_concatenating_fields() {
 fn nested_capture_program() -> Program {
     let (mut program, ty, _, _) = super::tests::types();
     let pair = program.declare_type("Pair");
-    program.define_type(pair, &[("Pair", &[ty, ty])]);
+    program.define_type(pair, &[constructor("Pair", &[ty, ty])]);
     let pair = program.ctor_at(pair, 0);
     let succ = program.ctor_at(ty, 1);
     let first = program.declare("first", &[], ty);
@@ -1348,7 +1355,10 @@ fn walks() -> (Program, Walks) {
     let false_ = library.false_;
     let mut p = library.program;
     let list = p.declare_type("List");
-    p.define_type(list, &[("Nil", &[]), ("Cons", &[nat, list])]);
+    p.define_type(
+        list,
+        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+    );
     let (nil, cons) = (p.ctor_at(list, 0), p.ctor_at(list, 1));
     let reverse = p.declare("reverse", &[list, list], list);
     p.define(reverse, |b, args| {

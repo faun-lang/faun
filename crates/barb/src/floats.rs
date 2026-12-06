@@ -29,7 +29,7 @@ pub(super) fn wrapped(program: &Program, mut ty: TypeId) -> Option<(Vec<CtorId>,
         if matches!(type_shape(program, ty), TypeShape::Natural { .. }) {
             return Some((wrappers, ty));
         }
-        let (constructor, field) = single_field(program, ty)?;
+        let super::SingleField { constructor, field } = single_field(program, ty)?;
         wrappers.push(constructor);
         ty = field;
     }

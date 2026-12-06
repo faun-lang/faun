@@ -31,6 +31,7 @@
 //! work, and skips what the producer would have made past where the
 //! consumer stops, which only work nothing can observe may have done to it.
 
+use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
@@ -63,7 +64,7 @@ pub(crate) fn fuse(program: &mut Program) {
             continue;
         }
         if let Some(rewritten) = fusion.rewrite_function(id) {
-            bodies.push((id, rewritten));
+            bodies.push(FunctionBody::new(id, rewritten));
         }
     }
     fusion.program.replace_bodies(bodies);
@@ -78,7 +79,7 @@ pub(crate) fn fuse(program: &mut Program) {
             continue;
         }
         if let Some(rewritten) = fusion.rewrite_function(id) {
-            fusion.program.replace_bodies(vec![(id, rewritten)]);
+            fusion.program.replace_body(id, rewritten);
             fusion.producers.remove(&id);
             fusion.consumers.remove(&id);
         }
@@ -233,7 +234,10 @@ impl Fusion<'_> {
             return None;
         }
         let body = self.program.function(id).body()?;
-        let (list, arms) = walk::top_match(self.program, body)?;
+        let walk::TopMatch {
+            subject: list,
+            arms,
+        } = walk::top_match(self.program, body)?;
         let params = self.program.params(id);
         let (empty, push, _) = walked(self.program, params[list])?;
         let arity = params.len();
@@ -255,8 +259,11 @@ impl Fusion<'_> {
             return None;
         }
         // What it builds is a list too, but not necessarily of what it walks.
-        let (built_empty, built_push, built_recursive) =
-            super::sequence::sequence(self.program, params[acc])?;
+        let crate::sequence::SequenceConstructors {
+            empty: built_empty,
+            push: built_push,
+            recursive: built_recursive,
+        } = super::sequence::sequence(self.program, params[acc])?;
         if let Some((reverse, onto)) = ended {
             let ends = super::sequence::reverses(self.program, reverse)
                 || self.recognised.sequences.get(reverse.index())
@@ -426,7 +433,10 @@ impl Fusion<'_> {
             return None;
         }
         let body = self.program.function(id).body()?;
-        let (list, arms) = walk::top_match(self.program, body)?;
+        let walk::TopMatch {
+            subject: list,
+            arms,
+        } = walk::top_match(self.program, body)?;
         let params = self.program.params(id);
         let taken = (params[list], params.len());
         self.consumes(arms, taken, list, Some(id))
@@ -444,7 +454,12 @@ impl Fusion<'_> {
         list: usize,
         own: Option<FnId>,
     ) -> bool {
-        let Some((empty, push, recursive)) = super::sequence::sequence(self.program, ty) else {
+        let Some(crate::sequence::SequenceConstructors {
+            empty,
+            push,
+            recursive,
+        }) = super::sequence::sequence(self.program, ty)
+        else {
             return false;
         };
         let Some([nil_arm, push_arm]) = walk::split_arms(self.program, arms, empty, push) else {
@@ -555,19 +570,20 @@ impl Fusion<'_> {
         let p_body = self.program.function(producer).body().expect("a producer");
         let c_body = self.program.function(consumer).body().expect("a consumer");
         let list = pair.list;
-        let (_, p_arms) = walk::top_match(self.program, p_body).expect("a producer's match");
-        let (_, c_arms) = walk::top_match(self.program, c_body).expect("a consumer's match");
+        let walk::TopMatch { arms: p_arms, .. } =
+            walk::top_match(self.program, p_body).expect("a producer's match");
+        let walk::TopMatch { arms: c_arms, .. } =
+            walk::top_match(self.program, c_body).expect("a consumer's match");
         let walks = self.program.params(producer)[list];
         let (empty, push, _) = walked(self.program, walks).expect("a list or a number");
         let taken = self.program.params(consumer)[pair.taken];
-        let (c_empty, c_push, _) = super::sequence::sequence(self.program, taken).expect("a list");
+        let sequence = super::sequence::sequence(self.program, taken).expect("a list");
         let [_, p_step] = walk::split_arms(self.program, p_arms, empty, push).expect("two arms");
-        let [c_nil, c_step] =
-            walk::split_arms(self.program, c_arms, c_empty, c_push).expect("two arms");
+        let [c_nil, c_step] = walk::split_arms(self.program, c_arms, sequence.empty, sequence.push)
+            .expect("two arms");
         // Each consumer the step hands the rest to goes on as the walk
         // fusing the producer into it.
-        let (_, _, recursive) = super::sequence::sequence(self.program, taken).expect("a list");
-        let rest = self.program.params(consumer).len() + recursive;
+        let rest = self.program.params(consumer).len() + sequence.recursive;
         for onward in self.consumer_calls(c_step.body, rest, Some((consumer, pair.taken))) {
             let Consumer { list } = self.consumers[&onward].expect("a consumer");
             let fused = self.fused(producer, onward);
@@ -593,7 +609,7 @@ impl Fusion<'_> {
             .terms
             .push(Expr::Match(pair.p_locals[list], arms));
         let body = self.program.terms.store_body(&[], tail);
-        self.program.replace_bodies(vec![(pair.id, body)]);
+        self.program.replace_body(pair.id, body);
     }
 
     /// Declare the walk fusing `producer` into `consumer`, and say where each
@@ -752,7 +768,7 @@ impl Fusion<'_> {
         mut scope: Scope,
         (rest, c_step): (Atom, Arm),
     ) -> Body {
-        let (_, _, recursive) =
+        let crate::sequence::SequenceConstructors { recursive, .. } =
             super::sequence::sequence(self.program, self.program.params(pair.consumer)[pair.taken])
                 .expect("a list");
         let Expr::Call(_, again) = self.program.expr(body.tail) else {
@@ -888,7 +904,7 @@ impl Fusion<'_> {
         let Some(onto) = walk::bound(self.program, body, base, call.written[1].0.index()) else {
             return false;
         };
-        let Some((empty, _, _)) =
+        let Some(crate::sequence::SequenceConstructors { empty, .. }) =
             super::sequence::sequence(self.program, self.program.params(call.callee)[1])
         else {
             return false;
@@ -1047,7 +1063,7 @@ impl Fusion<'_> {
         let mut inner = Scope::at(params.len());
         let result = copy::expr(self.program, id, &map, &mut inner, None);
         let body = copy::close(self.program, inner, result);
-        self.program.replace_bodies(vec![(reader, body)]);
+        self.program.replace_body(reader, body);
         (
             reader,
             read.into_iter()
@@ -1121,7 +1137,7 @@ impl Fusion<'_> {
         let Some(onto) = walk::bound(self.program, body, base, call.written[acc].0.index()) else {
             return false;
         };
-        let Some((empty, _, _)) =
+        let Some(crate::sequence::SequenceConstructors { empty, .. }) =
             super::sequence::sequence(self.program, self.program.params(call.callee)[acc])
         else {
             return false;

@@ -1,6 +1,8 @@
 use super::{Class, Op, Program, Returns, evaluate, validate};
 use crate::platform::Routines;
+use barb::constructor;
 use barb::fixture::Library;
+use barb::parameter;
 use barb::{Atom, Builder, CtorId, FnId, TypeId};
 use num_bigint::BigUint;
 
@@ -36,7 +38,7 @@ impl Hosted {
     /// Declare the entry, `main!(host)`, which leaves through `exit!`.
     fn main(&mut self, body: impl FnOnce(&mut Builder, Atom) -> Atom) {
         let p = &mut self.library.program;
-        let main = p.declare_named("main!", &[("host", self.host)], self.never);
+        let main = p.declare_named("main!", &[parameter("host", self.host)], self.never);
         p.define(main, |b, args| body(b, args[0]));
         p.set_entry(main);
     }
@@ -54,7 +56,7 @@ impl Hosted {
 /// answering `(host, never, input, exit)`.
 fn host_routines(p: &mut barb::Program, nat: TypeId) -> (TypeId, TypeId, FnId, FnId) {
     let host = p.declare_type("Host");
-    p.define_type(host, &[("Host", &[])]);
+    p.define_type(host, &[constructor("Host", &[])]);
     let never = p.declare_type("Never");
     p.define_type(never, &[]);
     let input = p.declare("read_byte!", &[host], nat);
@@ -126,14 +128,16 @@ fn program(word_bits: u16, optimized: bool) -> Program {
     let p = &mut hosted.library.program;
 
     // keep_zero!(h, n) -> observed = read_byte!(h) n
-    let keep_zero = p.declare_named("keep_zero!", &[("h", host), ("n", nat)], nat);
+    let keep_params = [parameter("h", host), parameter("n", nat)];
+    let keep_zero = p.declare_named("keep_zero!", &keep_params, nat);
     p.define(keep_zero, |b, args| {
         b.call(input, &[args[0]]);
         args[1]
     });
     // select_zero!(h, False) -> keep_zero!(h, Zero)
     // select_zero!(h, True) -> keep_zero!(h, Zero)
-    let select_zero = p.declare_named("select_zero!", &[("h", host), ("flag", bool_)], nat);
+    let select_params = [parameter("h", host), parameter("flag", bool_)];
+    let select_zero = p.declare_named("select_zero!", &select_params, nat);
     p.define(select_zero, |b, args| {
         b.match_(args[1], bool_, |b, _, _| {
             let zero = b.con(zero, &[]);
@@ -276,7 +280,10 @@ fn comparisons(
     order: [&str; 2],
 ) -> Comparisons {
     let bool_ = p.declare_type("Bool");
-    p.define_type(bool_, &[(order[0], &[]), (order[1], &[])]);
+    p.define_type(
+        bool_,
+        &[constructor(order[0], &[]), constructor(order[1], &[])],
+    );
     let named = |p: &barb::Program, name: &str| {
         (0..2)
             .map(|tag| p.ctor_at(bool_, tag))
@@ -388,21 +395,28 @@ fn comparison_programs(word_bits: u16, order: [&str; 2], probe: Probe) -> (Progr
     let routines = Routines::builtin().with_word(word_bits);
     let mut p = barb::Program::default();
     let nat = p.declare_type("Nat");
-    p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    p.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let (zero, succ) = (p.ctor_at(nat, 0), p.ctor_at(nat, 1));
     let (host, never, input, exit) = host_routines(&mut p, nat);
     let ops = comparisons(&mut p, (nat, zero, succ), order);
     let probe = declare_probe(&mut p, (nat, zero, succ), &ops, probe);
     // status!(h, False) -> exit!(h, Zero)
     // status!(h, True) -> exit!(h, Succ(Zero))
-    let status = p.declare_named("status!", &[("h", host), ("flag", ops.bool_)], never);
+    let status = p.declare_named(
+        "status!",
+        &[parameter("h", host), parameter("flag", ops.bool_)],
+        never,
+    );
     p.define(status, |b, args| {
         b.match_(args[1], ops.bool_, |b, ctor, _| {
             let status = written(b, (zero, succ), usize::from(ctor != ops.no));
             b.call(exit, &[args[0], status])
         })
     });
-    let main = p.declare_named("main!", &[("h", host)], never);
+    let main = p.declare_named("main!", &[parameter("h", host)], never);
     p.define(main, |b, args| {
         let n = b.call(input, &[args[0]]);
         let result = b.call(probe, &[n]);

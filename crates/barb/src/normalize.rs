@@ -39,6 +39,7 @@
 
 mod semantic;
 
+use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::Operation::{Add, And, Div, Equals, LessThan, Mod, Monus, Mul, Or, Pow, Xor};
@@ -312,9 +313,9 @@ fn rewrite(
         let body = rewrite.body(body, locals, count);
         remaining -= allowance - rewrite.budget.remaining;
         if rewrite.inlining.is_some() {
-            bodies.push((id, body));
+            bodies.push(FunctionBody::new(id, body));
         } else {
-            rewrite.program.replace_bodies(vec![(id, body)]);
+            rewrite.program.replace_body(id, body);
         }
     }
     rewrite.program.replace_bodies(bodies);
@@ -1490,7 +1491,9 @@ impl Rewrite<'_> {
     /// written as its empty constructor or as a known value built by it, or
     /// taken apart into it by the arm it is read in.
     fn empty(&self, atom: Atom, ty: super::TypeId) -> bool {
-        let Some((nil, _, _)) = super::sequence::sequence(self.program, ty) else {
+        let Some(crate::sequence::SequenceConstructors { empty: nil, .. }) =
+            super::sequence::sequence(self.program, ty)
+        else {
             return false;
         };
         match self.written_as(atom) {

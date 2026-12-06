@@ -237,7 +237,7 @@ fn replace_argument<T: Copy>(args: &[T], at: usize, replacement: &[T]) -> Vec<T>
 /// number one more than another.
 fn step_of(program: &Program, producer: FnId, nat: super::TypeId) -> Body {
     let body = program.function(producer).body().expect("a producer");
-    let (_, arms) = walk::top_match(program, body).expect("a producer's match");
+    let walk::TopMatch { arms, .. } = walk::top_match(program, body).expect("a producer's match");
     let TypeShape::Natural { empty, push, .. } = type_shape(program, nat) else {
         unreachable!("a producer counts a number");
     };
@@ -418,7 +418,10 @@ impl Indexed<'_> {
         let body = program.function(id).body()?;
         let params = program.params(id);
         let arity = params.len();
-        let (count, arms) = walk::top_match(program, body)?;
+        let walk::TopMatch {
+            subject: count,
+            arms,
+        } = walk::top_match(program, body)?;
         let TypeShape::Natural { empty, push, .. } = type_shape(program, params[count]) else {
             return None;
         };
@@ -727,7 +730,7 @@ impl Indexed<'_> {
         };
         let result = copy::into(program, step, locals, &mut scope, Some(&mut edit));
         let body = copy::close(program, scope, result);
-        program.replace_bodies(vec![(id, body)]);
+        program.replace_body(id, body);
         let element = Element { id };
         self.elements.insert(producer, element);
         element
@@ -805,7 +808,7 @@ impl Indexed<'_> {
         };
         let body = program.function(site.reader).body().expect("a reader");
         let copied = copy::body(program, body, locals, types.len(), Some(&mut edit));
-        program.replace_bodies(vec![(id, copied)]);
+        program.replace_body(id, copied);
         Some(id)
     }
 

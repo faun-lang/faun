@@ -22,10 +22,13 @@ impl Library {
         let (add, mul) = (library.add, library.mul);
         let mut p = library.program;
         let signed = p.declare_type("Signed");
-        p.define_type(signed, &[("Pos", &[nat]), ("NegSucc", &[nat])]);
+        p.define_type(
+            signed,
+            &[constructor("Pos", &[nat]), constructor("NegSucc", &[nat])],
+        );
         let (pos, neg) = (p.ctor_at(signed, 0), p.ctor_at(signed, 1));
         let pair = p.declare_type("Pair");
-        p.define_type(pair, &[("Pair", &[nat, nat])]);
+        p.define_type(pair, &[constructor("Pair", &[nat, nat])]);
         let both = p.ctor_at(pair, 0);
 
         // magnitude(Pos(n)) -> n
@@ -339,11 +342,20 @@ fn naming_probe(renamed: bool) -> (Program, FnId) {
     let nat = p.declare_type(name("Nat", "Count"));
     let signed = p.declare_type(name("Signed", "Integer"));
     if renamed {
-        p.define_type(nat, &[("Next", &[nat]), ("Nil", &[])]);
-        p.define_type(signed, &[("Below", &[nat]), ("Above", &[nat])]);
+        p.define_type(nat, &[constructor("Next", &[nat]), constructor("Nil", &[])]);
+        p.define_type(
+            signed,
+            &[constructor("Below", &[nat]), constructor("Above", &[nat])],
+        );
     } else {
-        p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-        p.define_type(signed, &[("Pos", &[nat]), ("NegSucc", &[nat])]);
+        p.define_type(
+            nat,
+            &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+        );
+        p.define_type(
+            signed,
+            &[constructor("Pos", &[nat]), constructor("NegSucc", &[nat])],
+        );
     }
     let tag = u32::from(renamed);
     let (zero, succ) = (p.ctor_at(nat, tag), p.ctor_at(nat, 1 - tag));

@@ -2016,10 +2016,10 @@ pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target
         routines: routines
             .all()
             .filter_map(|routine| {
-                Some((
-                    routine.name.clone(),
-                    external_result_bounds(routine, routines)?,
-                ))
+                Some(barb::RoutineBounds {
+                    name: routine.name.clone(),
+                    result: external_result_bounds(routine, routines)?,
+                })
             })
             .collect(),
         entry: entry_parameter_bounds(program, routines, program.entry()),
@@ -4618,7 +4618,7 @@ impl Lowering<'_> {
     ) -> ValueId {
         let class = self.width(expr);
         let mut result = None;
-        for &(atom, coefficient) in &affine.terms {
+        for &barb::AffineTerm { atom, coefficient } in &affine.terms {
             let value = Self::scalar(locals, atom);
             let term = match coefficient {
                 1 => value,

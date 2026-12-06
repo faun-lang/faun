@@ -32,6 +32,7 @@
 //! Rebuild into fresh term pools, then replace the old pools in one commit.
 //! Declarations and constants stay in place; expression IDs and ranges change.
 
+use super::program::FunctionBody;
 use super::terms::TermArena;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -68,7 +69,7 @@ pub(super) fn cleanup(program: &mut Program) {
             let locals = (0..count).map(|at| Some(Atom(Local::at(at)))).collect();
             rewrite.body(plan, locals, count)
         };
-        bodies.push((id, body));
+        bodies.push(FunctionBody::new(id, body));
     }
     program.replace_terms(rewrite.terms, bodies);
 }

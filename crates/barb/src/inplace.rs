@@ -44,6 +44,7 @@
 //! buffer nothing else's to write. Fusion comes first, since a list fusion
 //! never builds is better than one written in place.
 
+use crate::parameter;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::copy::{self, Scope};
@@ -163,10 +164,17 @@ impl Walk {
         known: &HashMap<FnId, Known>,
     ) -> Option<Self> {
         let body = program.function(id).body()?;
-        let (walked, arms) = super::walk::top_match(program, body)?;
+        let crate::walk::TopMatch {
+            subject: walked,
+            arms,
+        } = super::walk::top_match(program, body)?;
         let params = program.params(id);
         let list = params[walked];
-        let (empty, push, recursive) = super::sequence::sequence(program, list)?;
+        let crate::sequence::SequenceConstructors {
+            empty,
+            push,
+            recursive,
+        } = super::sequence::sequence(program, list)?;
         let [nil, cons] = super::walk::split_arms(program, arms, empty, push)?;
         let arity = params.len();
         // What it walks is read nowhere else, so neither arm reads it.
@@ -517,7 +525,9 @@ impl Operations {
         recognised: &Recognised,
         list: TypeId,
     ) -> Option<Self> {
-        let (_, push, recursive) = super::sequence::sequence(program, list)?;
+        let crate::sequence::SequenceConstructors {
+            push, recursive, ..
+        } = super::sequence::sequence(program, list)?;
         let element = program.fields(push)[1 - recursive];
         // The count a length of it already answers in, or any natural.
         let found = recognised.sequence_over(program, SequenceOperation::Length, &[list]);
@@ -573,7 +583,7 @@ fn placed(
 ) -> FnId {
     let arity = program.params(id).len();
     let placed = program.declare_variant(id, "place", |params| {
-        params[walk.acc] = ("left".to_owned(), ops.count);
+        params[walk.acc] = parameter("left".to_owned(), ops.count);
     });
     let param = |at: usize| Atom(Local::at(at));
     // Each local of the walk's own, where the rewriting has it: what it
@@ -602,7 +612,7 @@ fn placed(
     let left = param(walk.acc);
     let result = copy::push(program, &mut scope, Expr::Match(left, arms));
     let body = copy::close(program, scope, result);
-    program.replace_bodies(vec![(placed, body)]);
+    program.replace_body(placed, body);
     placed
 }
 
@@ -779,7 +789,9 @@ fn find_empty_calls(
                     let argument = program.atoms(args)[acc];
                     let empty = written[argument.0.index()].is_some_and(|wrote| {
                         let ty = program.params(callee)[acc];
-                        let Some((nil, _, _)) = super::sequence::sequence(program, ty) else {
+                        let Some(crate::sequence::SequenceConstructors { empty: nil, .. }) =
+                            super::sequence::sequence(program, ty)
+                        else {
                             return false;
                         };
                         match program.expr(wrote) {

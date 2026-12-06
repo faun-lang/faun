@@ -50,6 +50,7 @@
 //! it hands. Constants are compared by identity, so two interned apart
 //! count as two.
 
+use super::program::FunctionBody;
 use rustc_hash::FxHashSet as HashSet;
 
 use super::copy::{self, Scope};
@@ -170,10 +171,13 @@ fn bind_shared_constants(
                     .filter(|(_, value)| value.is_some())
                     .map(|(param, _)| (id, param)),
             );
-            bodies.push((id, bind_constants(program, body, &shared)));
+            bodies.push(FunctionBody::new(
+                id,
+                bind_constants(program, body, &shared),
+            ));
         }
     }
-    let changed = bodies.iter().map(|&(id, _)| id).collect();
+    let changed = bodies.iter().map(|body| body.function).collect();
     program.replace_bodies(bodies);
     changed
 }
@@ -224,7 +228,7 @@ impl Sites {
                 .map(|at| vec![true; program.params(FnId::at(at)).len()])
                 .collect(),
         };
-        let reached = super::sweep::reached(program, entry).0;
+        let reached = super::sweep::reached(program, entry).functions;
         for (at, &reached) in reached.iter().enumerate() {
             let id = FnId::at(at);
             if let Some(body) = program.function(id).body()
@@ -297,7 +301,7 @@ fn copied(program: &mut Program, id: FnId, body: Body, key: &Key) -> FnId {
     let copy = program.declare_variant(id, &suffix, |_| {});
     let body = bind_constants(program, body, key);
     renamed(program, body, id, copy);
-    program.replace_bodies(vec![(copy, body)]);
+    program.replace_body(copy, body);
     copy
 }
 

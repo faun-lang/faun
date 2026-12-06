@@ -37,6 +37,8 @@
 //! language's top-level bindings. It is pure, so it does nothing else; one
 //! that would not come back hangs the program before the work that read it.
 
+use super::program::FunctionBody;
+use crate::parameter;
 use std::collections::BTreeSet;
 
 use super::budget::{Budget, FoldLimits};
@@ -49,7 +51,7 @@ use super::{Atom, Expr, ExprId, FnId, Local, Program};
 /// down.
 pub(super) fn once(program: &mut Program) {
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).0;
+    let reached = super::sweep::reached(program, entry).functions;
     let candidates = constants(program, entry, &reached);
     if candidates.is_empty() {
         return;
@@ -139,7 +141,7 @@ fn fold(program: &mut Program, candidates: Vec<FnId>) -> Vec<FnId> {
                 let mut scope = Scope::at(0);
                 let result = copy::push(program, &mut scope, Expr::Static(value));
                 let body = copy::close(program, scope, result);
-                program.replace_bodies(vec![(id, body)]);
+                program.replace_body(id, body);
             }
             Err(_) => left.push(id),
         }
@@ -275,13 +277,13 @@ fn pass_hoisted_results(
             .collect();
         let extra: Vec<_> = extra
             .iter()
-            .map(|(name, ty)| (name.as_str(), *ty))
+            .map(|(name, ty)| parameter(name.as_str(), *ty))
             .collect();
         program.add_params(id, &extra);
     }
     let bodies = rewritten
         .into_iter()
-        .map(|id| (id, hoist.body(program, id, id == entry)))
+        .map(|id| FunctionBody::new(id, hoist.body(program, id, id == entry)))
         .collect();
     program.replace_bodies(bodies);
 }

@@ -2,6 +2,7 @@ use super::inline::Inlining;
 use super::{
     Atom, Expr, FnId, InlineLimits, Local, Program, normalize_with_limits, structural, validate,
 };
+use crate::constructor;
 
 fn fixture() -> (Program, FnId, FnId) {
     let (mut program, nat, _, _) = super::tests::types();
@@ -135,9 +136,12 @@ fn a_match_that_puts_back_what_it_took_apart_is_what_it_took_apart() {
 fn a_match_that_puts_back_something_else_stays() {
     let mut program = Program::default();
     let bool_ = program.declare_type("Bool");
-    program.define_type(bool_, &[("False", &[]), ("True", &[])]);
+    program.define_type(
+        bool_,
+        &[constructor("False", &[]), constructor("True", &[])],
+    );
     let pair = program.declare_type("Pair");
-    program.define_type(pair, &[("Both", &[bool_, bool_])]);
+    program.define_type(pair, &[constructor("Both", &[bool_, bool_])]);
 
     // `not`: each arm answers the other constructor.
     let (no, yes) = (program.ctor_at(bool_, 0), program.ctor_at(bool_, 1));
@@ -211,6 +215,19 @@ fn a_match_on_a_type_with_no_constructors_is_not_a_program() {
     );
 }
 
+fn declare_order(program: &mut Program) -> crate::TypeId {
+    let order = program.declare_type("Order");
+    program.define_type(
+        order,
+        &[
+            constructor("Lt", &[]),
+            constructor("Eq", &[]),
+            constructor("Gt", &[]),
+        ],
+    );
+    order
+}
+
 /// `a < b` written through an order, as the standard library writes it:
 /// a truth, turned into an order, turned back into a truth, then asked.
 /// Composed, the question asked is the comparison's own truth, which is
@@ -221,8 +238,7 @@ fn a_truth_turned_into_tags_and_back_is_the_truth_itself() {
     let (nat, bool_, less_than) = (library.nat, library.bool_, library.less_than);
     let (false_, true_) = (library.false_, library.true_);
     let mut program = library.program;
-    let order = program.declare_type("Order");
-    program.define_type(order, &[("Lt", &[]), ("Eq", &[]), ("Gt", &[])]);
+    let order = declare_order(&mut program);
     let [lt, eq, gt] = [0, 1, 2].map(|at| program.ctor_at(order, at));
     let main = program.declare("main", &[nat, nat], nat);
     program.define(main, |b, args| {
@@ -279,9 +295,8 @@ fn at_most_is_one_comparison_the_other_way_round() {
     let (false_, true_) = (library.false_, library.true_);
     let mut program = library.program;
     let byte = program.declare_type("Byte");
-    program.define_type(byte, &[("Byte", &[nat])]);
-    let order = program.declare_type("Order");
-    program.define_type(order, &[("Lt", &[]), ("Eq", &[]), ("Gt", &[])]);
+    program.define_type(byte, &[constructor("Byte", &[nat])]);
+    let order = declare_order(&mut program);
     let [lt, eq, gt] = [0, 1, 2].map(|at| program.ctor_at(order, at));
     let main = program.declare("main", &[byte, nat, nat, nat], nat);
     program.define(main, |b, args| {

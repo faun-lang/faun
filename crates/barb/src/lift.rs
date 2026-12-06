@@ -31,6 +31,7 @@
 //! takes apart is taken to be open, though the match may be on a closed
 //! value, and a match is never lifted itself; its scrutinee may be.
 
+use super::program::FunctionBody;
 use std::collections::HashMap;
 
 use super::copy::{self, Scope};
@@ -46,7 +47,7 @@ const DEPTH: usize = 3;
 /// reaches that may run more than once, into a constant of its own.
 pub(super) fn lift(program: &mut Program) {
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).0;
+    let reached = super::sweep::reached(program, entry).functions;
     let once = super::once::find_single_calls(program, entry, &reached);
     let recognised = program.recognised().clone();
     let mut lifter = Lifter {
@@ -74,7 +75,7 @@ pub(super) fn lift(program: &mut Program) {
             continue;
         }
         if let Some(body) = lifter.function(program, id, None, 0) {
-            bodies.push((id, body));
+            bodies.push(FunctionBody::new(id, body));
         }
     }
     if !bodies.is_empty() {
@@ -205,7 +206,7 @@ impl Lifter {
         *self.lifted.entry(key).or_insert_with(|| {
             let name = format!("{}.closed", program.name(program.function(id).name));
             let constant = program.declare(&name, &[], result);
-            program.replace_bodies(vec![(constant, body)]);
+            program.replace_body(constant, body);
             constant
         })
     }
@@ -314,9 +315,9 @@ impl Lifter {
             .expect("a helper copied has a body");
         let result = copy::into(program, body, locals, &mut scope, None);
         let whole = copy::close(program, scope, result);
-        program.replace_bodies(vec![(copy, whole)]);
+        program.replace_body(copy, whole);
         let lifted = self.function(program, copy, Some(&fresh), depth + 1)?;
-        program.replace_bodies(vec![(copy, lifted)]);
+        program.replace_body(copy, lifted);
         Some(copy)
     }
 }

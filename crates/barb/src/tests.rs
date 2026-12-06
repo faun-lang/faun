@@ -5,11 +5,20 @@ use super::*;
 pub(super) fn types() -> (Program, TypeId, TypeId, TypeId) {
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let byte = program.declare_type("U8");
-    program.define_type(byte, &[("Zero", &[]), ("Succ", &[byte])]);
+    program.define_type(
+        byte,
+        &[constructor("Zero", &[]), constructor("Succ", &[byte])],
+    );
     let list = program.declare_type("List_U8");
-    program.define_type(list, &[("Nil", &[]), ("Cons", &[byte, list])]);
+    program.define_type(
+        list,
+        &[constructor("Nil", &[]), constructor("Cons", &[byte, list])],
+    );
     (program, nat, byte, list)
 }
 
@@ -28,12 +37,71 @@ fn a_spine_is_recognised_and_a_branching_type_is_not() {
     assert!(matches!(shape(&program, list), Shape::Spine { .. }));
 
     let tree = program.declare_type("Tree");
-    program.define_type(tree, &[("Leaf", &[]), ("Node", &[tree, tree])]);
+    program.define_type(
+        tree,
+        &[constructor("Leaf", &[]), constructor("Node", &[tree, tree])],
+    );
     assert_eq!(shape(&program, tree), Shape::Tagged, "two recursive fields");
 
     let extra = program.declare_type("Three");
-    program.define_type(extra, &[("A", &[]), ("B", &[extra]), ("C", &[])]);
+    program.define_type(
+        extra,
+        &[
+            constructor("A", &[]),
+            constructor("B", &[extra]),
+            constructor("C", &[]),
+        ],
+    );
     assert_eq!(shape(&program, extra), Shape::Tagged, "a third constructor");
+}
+
+struct AggregateShapes {
+    empty: TypeId,
+    unit: TypeId,
+    wrapper: TypeId,
+    product: TypeId,
+    enumeration: TypeId,
+    sum: TypeId,
+    wide: TypeId,
+}
+
+fn declare_aggregate_shapes(program: &mut Program, nat: TypeId) -> AggregateShapes {
+    let empty = program.declare_type("Empty");
+    program.define_type(empty, &[]);
+    let unit = program.declare_type("Unitish");
+    program.define_type(unit, &[constructor("Only", &[])]);
+    let wrapper = program.declare_type("Wrapped");
+    program.define_type(wrapper, &[constructor("Wrap", &[nat])]);
+    let product = program.declare_type("Pair");
+    program.define_type(product, &[constructor("Pair", &[nat, nat])]);
+    let enumeration = program.declare_type("Choice");
+    program.define_type(
+        enumeration,
+        &[constructor("Left", &[]), constructor("Right", &[])],
+    );
+    let sum = program.declare_type("Maybe");
+    program.define_type(
+        sum,
+        &[constructor("None", &[]), constructor("Some", &[nat])],
+    );
+    let wide = program.declare_type("WideSpine");
+    program.define_type(
+        wide,
+        &[
+            constructor("Push", &[wide, nat, nat]),
+            constructor("Empty", &[]),
+        ],
+    );
+
+    AggregateShapes {
+        empty,
+        unit,
+        wrapper,
+        product,
+        enumeration,
+        sum,
+        wide,
+    }
 }
 
 #[test]
@@ -48,20 +116,15 @@ fn runtime_shapes_distinguish_sequences_from_other_spines_and_aggregates() {
         TypeShape::Sequence { element, .. } if element == byte
     ));
 
-    let empty = program.declare_type("Empty");
-    program.define_type(empty, &[]);
-    let unit = program.declare_type("Unitish");
-    program.define_type(unit, &[("Only", &[])]);
-    let wrapper = program.declare_type("Wrapped");
-    program.define_type(wrapper, &[("Wrap", &[nat])]);
-    let product = program.declare_type("Pair");
-    program.define_type(product, &[("Pair", &[nat, nat])]);
-    let enumeration = program.declare_type("Choice");
-    program.define_type(enumeration, &[("Left", &[]), ("Right", &[])]);
-    let sum = program.declare_type("Maybe");
-    program.define_type(sum, &[("None", &[]), ("Some", &[nat])]);
-    let wide = program.declare_type("WideSpine");
-    program.define_type(wide, &[("Push", &[wide, nat, nat]), ("Empty", &[])]);
+    let AggregateShapes {
+        empty,
+        unit,
+        wrapper,
+        product,
+        enumeration,
+        sum,
+        wide,
+    } = declare_aggregate_shapes(&mut program, nat);
 
     assert_eq!(type_shape(&program, empty), TypeShape::Uninhabited);
     assert!(matches!(type_shape(&program, unit), TypeShape::Unit { .. }));
@@ -102,7 +165,10 @@ fn addition_is_recognised_and_its_near_miss_is_not() {
     // one it kept. That is the identity on its second argument, not addition.
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let wrong = program.declare("wrong", &[nat, nat], nat);
     program.define(wrong, |b, args| {
         let right = args[1];
@@ -124,7 +190,10 @@ fn addition_is_recognised_and_its_near_miss_is_not() {
 fn large_arithmetic_does_not_expand_constructor_spines() {
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
 
     let add = program.declare("add", &[nat, nat], nat);
     program.define(add, |b, args| {

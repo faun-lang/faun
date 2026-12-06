@@ -17,6 +17,39 @@ use super::terms::TermArena;
 use super::types::{TypeInfo, TypeShape};
 use crate::index::{Pool, Range, append_range};
 
+#[derive(Clone, Copy, Debug)]
+pub struct ConstructorDeclaration<'a, F> {
+    pub name: &'a str,
+    pub fields: &'a [F],
+}
+
+#[must_use]
+pub const fn constructor<'a, F>(name: &'a str, fields: &'a [F]) -> ConstructorDeclaration<'a, F> {
+    ConstructorDeclaration { name, fields }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NamedParameter<N> {
+    pub name: N,
+    pub ty: TypeId,
+}
+
+#[must_use]
+pub const fn parameter<N>(name: N, ty: TypeId) -> NamedParameter<N> {
+    NamedParameter { name, ty }
+}
+
+pub(super) struct FunctionBody {
+    pub(super) function: FnId,
+    pub(super) body: Body,
+}
+
+impl FunctionBody {
+    pub(super) const fn new(function: FnId, body: Body) -> Self {
+        Self { function, body }
+    }
+}
+
 /// A program, and the pools every part of it lives in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
@@ -78,11 +111,17 @@ pub fn type_shape(program: &Program, id: TypeId) -> TypeShape {
     program.type_info().shape(id)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SingleField {
+    pub constructor: CtorId,
+    pub field: TypeId,
+}
+
 /// The sole constructor and field of a one-field product.
 #[must_use]
-pub fn single_field(program: &Program, id: TypeId) -> Option<(CtorId, TypeId)> {
+pub fn single_field(program: &Program, id: TypeId) -> Option<SingleField> {
     match type_shape(program, id) {
-        TypeShape::Wrapper { constructor, field } => Some((constructor, field)),
+        TypeShape::Wrapper { constructor, field } => Some(SingleField { constructor, field }),
         _ => None,
     }
 }
@@ -238,16 +277,14 @@ impl Program {
         self,
         assumed: &super::Assumed,
         counted: super::Counted,
-    ) -> (Self, Facts) {
+    ) -> super::Optimized {
         let mut program = self;
-        if counted.fronts
+        if counted.sequences == super::split::CountedSequences::Rewrite
             && let Some(fronted) = super::fronts::fronts(&program)
         {
             program = fronted;
         }
-        if let Some(split) =
-            super::split::counted(&program, counted.most, counted.lists, counted.longest)
-        {
+        if let Some(split) = super::split::counted(&program, counted) {
             program = split;
         }
         // Each family of lists of numbers is then a type of its own, held
@@ -256,7 +293,7 @@ impl Program {
             program = split;
         }
         let facts = program.assuming(assumed);
-        (program, facts)
+        super::Optimized::new(program, facts)
     }
 
     /// Forget what was recognised of this program: a declaration or a body
@@ -404,15 +441,15 @@ impl Program {
     ///
     /// # Panics
     /// If the type was already defined, a field is undeclared, or a pool overflows.
-    pub fn define_type(&mut self, id: TypeId, ctors: &[(&str, &[TypeId])]) {
+    pub fn define_type(&mut self, id: TypeId, ctors: &[ConstructorDeclaration<'_, TypeId>]) {
         let fields: Vec<Vec<Field>> = ctors
             .iter()
-            .map(|(_, fields)| fields.iter().copied().map(Field::of).collect())
+            .map(|ctor| ctor.fields.iter().copied().map(Field::of).collect())
             .collect();
         let ctors: Vec<_> = ctors
             .iter()
             .zip(&fields)
-            .map(|((name, _), fields)| (*name, fields.as_slice()))
+            .map(|(ctor, fields)| constructor(ctor.name, fields))
             .collect();
         self.define_fields(id, &ctors);
     }
@@ -421,20 +458,20 @@ impl Program {
     ///
     /// # Panics
     /// If the type is already defined, or a field's type is not declared.
-    pub fn define_fields(&mut self, id: TypeId, ctors: &[(&str, &[Field])]) {
+    pub fn define_fields(&mut self, id: TypeId, ctors: &[ConstructorDeclaration<'_, Field<'_>>]) {
         assert_eq!(
             self.types[id].definition,
             TypeDefinition::Declared,
             "type definitions are immutable"
         );
-        for (_, fields) in ctors {
-            for field in *fields {
+        for ctor in ctors {
+            for field in ctor.fields {
                 assert!(self.types.get(field.ty).is_some(), "a declared field type");
             }
         }
         self.redefined();
         let start = self.ctors.len();
-        for (name, fields) in ctors {
+        for &ConstructorDeclaration { name, fields } in ctors {
             let name = self.symbol(name);
             let types: Vec<_> = fields.iter().map(|field| field.ty).collect();
             let details: Vec<_> = fields
@@ -476,17 +513,18 @@ impl Program {
         &mut self,
         id: FnId,
         suffix: &str,
-        edit: impl FnOnce(&mut Vec<(String, TypeId)>),
+        edit: impl FnOnce(&mut Vec<NamedParameter<String>>),
     ) -> FnId {
-        let mut params: Vec<(String, TypeId)> = self
+        let mut params: Vec<_> = self
             .parameter_names(id)
             .map(str::to_owned)
-            .zip(self.params(id).to_vec())
+            .zip(self.params(id).iter().copied())
+            .map(|(name, ty)| parameter(name, ty))
             .collect();
         edit(&mut params);
         let named: Vec<_> = params
             .iter()
-            .map(|(name, ty)| (name.as_str(), *ty))
+            .map(|param| parameter(param.name.as_str(), param.ty))
             .collect();
         let function = self.function(id);
         let (name, result) = (function.name, function.result);
@@ -502,21 +540,23 @@ impl Program {
         let params: Vec<_> = names
             .iter()
             .zip(params)
-            .map(|(name, &ty)| (name.as_str(), ty))
+            .map(|(name, &ty)| parameter(name.as_str(), ty))
             .collect();
         self.declare_named(name, &params, result)
     }
 
     /// Declare a function with source-level parameter names.
-    pub fn declare_named(&mut self, name: &str, params: &[(&str, TypeId)], result: TypeId) -> FnId {
+    pub fn declare_named(
+        &mut self,
+        name: &str,
+        params: &[NamedParameter<&str>],
+        result: TypeId,
+    ) -> FnId {
         self.redefined();
         let name = self.symbol(name);
-        let types: Vec<_> = params.iter().map(|(_, ty)| *ty).collect();
+        let types: Vec<_> = params.iter().map(|param| param.ty).collect();
         let types = append_range(&mut self.types_pool, &types);
-        let names: Vec<_> = params
-            .iter()
-            .map(|(parameter, _)| self.symbol(parameter))
-            .collect();
+        let names: Vec<_> = params.iter().map(|param| self.symbol(param.name)).collect();
         let start = self.parameters.len();
         self.parameters
             .extend(names.into_iter().map(|name| Parameter { name }));
@@ -672,7 +712,7 @@ impl Program {
         let named: Vec<_> = ctors
             .iter()
             .zip(&fields)
-            .map(|((name, _), fields)| (name.as_str(), fields.as_slice()))
+            .map(|((name, _), fields)| constructor(name.as_str(), fields))
             .collect();
         self.define_fields(id, &named);
         id
@@ -732,13 +772,13 @@ impl Program {
     /// Give `id` the parameters `extra` after those it has. Its body and
     /// every call of it must then be rewritten to match, which the caller
     /// does before anything reads them.
-    pub(super) fn add_params(&mut self, id: FnId, extra: &[(&str, TypeId)]) {
+    pub(super) fn add_params(&mut self, id: FnId, extra: &[NamedParameter<&str>]) {
         self.redefined();
         let mut types = self.params(id).to_vec();
-        types.extend(extra.iter().map(|&(_, ty)| ty));
+        types.extend(extra.iter().map(|param| param.ty));
         let mut names: Vec<_> = self.parameters[self.function(id).parameters.range()].to_vec();
-        for &(name, _) in extra {
-            let name = self.symbol(name);
+        for param in extra {
+            let name = self.symbol(param.name);
             names.push(Parameter { name });
         }
         let params = append_range(&mut self.types_pool, &types);
@@ -748,17 +788,21 @@ impl Program {
         function.parameters = parameters;
     }
 
+    pub(super) fn replace_body(&mut self, function: FnId, body: Body) {
+        self.functions[function].define(body);
+    }
+
     /// Publish roots only after a pass has finished reading the original bodies.
-    pub(super) fn replace_bodies(&mut self, bodies: Vec<(FnId, Body)>) {
-        for (id, body) in bodies {
-            self.functions[id].define(body);
+    pub(super) fn replace_bodies(&mut self, bodies: Vec<FunctionBody>) {
+        for FunctionBody { function, body } in bodies {
+            self.replace_body(function, body);
         }
     }
 
     /// Install a rebuilt arena and its roots without moving declarations or constants.
     /// The rebuilder must supply every defined function's remapped body; old term
     /// IDs, ranges and expression-indexed analyses are invalid after this operation.
-    pub(super) fn replace_terms(&mut self, terms: TermArena, bodies: Vec<(FnId, Body)>) {
+    pub(super) fn replace_terms(&mut self, terms: TermArena, bodies: Vec<FunctionBody>) {
         self.terms = terms;
         self.replace_bodies(bodies);
     }

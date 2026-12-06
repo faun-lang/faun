@@ -472,7 +472,7 @@ impl<'a> Lowerer<'a> {
                         .collect();
                     let borrowed: Vec<_> = variants
                         .iter()
-                        .map(|(name, fields)| (name.as_str(), fields.as_slice()))
+                        .map(|(name, fields)| barb::constructor(name.as_str(), fields))
                         .collect();
                     self.output.define_type(id, &borrowed);
                     for (tag, (name, _)) in constructors.iter().enumerate() {
@@ -484,7 +484,7 @@ impl<'a> Lowerer<'a> {
                 TypeKind::Record(fields) => {
                     let fields = self.named_fields(fields);
                     self.output
-                        .define_fields(id, &[("Record", fields.as_slice())]);
+                        .define_fields(id, &[barb::constructor("Record", fields.as_slice())]);
                     self.record_constructor_ids
                         .insert(ty, self.output.ctor_at(id, 0));
                 }
@@ -492,7 +492,7 @@ impl<'a> Lowerer<'a> {
                     let members: Vec<_> =
                         members.iter().map(|member| self.type_ids[member]).collect();
                     self.output
-                        .define_type(id, &[("Tuple", members.as_slice())]);
+                        .define_type(id, &[barb::constructor("Tuple", members.as_slice())]);
                     self.record_constructor_ids
                         .insert(ty, self.output.ctor_at(id, 0));
                 }
@@ -534,7 +534,7 @@ impl<'a> Lowerer<'a> {
             .constructor;
         let spelled = self.cx.symbols.spelling(wrapper).to_owned();
         self.output
-            .define_fields(id, &[(spelled.as_str(), fields.as_slice())]);
+            .define_fields(id, &[barb::constructor(spelled.as_str(), &fields)]);
         self.constructor_ids
             .insert((wrapper, ty), self.output.ctor_at(id, 0));
     }
@@ -550,7 +550,7 @@ impl<'a> Lowerer<'a> {
                 .collect();
             let borrowed: Vec<_> = parameters
                 .iter()
-                .map(|(name, ty)| (name.as_str(), *ty))
+                .map(|(name, ty)| barb::parameter(name.as_str(), *ty))
                 .collect();
             let result = self.type_ids[&result];
             let name = function_name(&function.key, &self.cx.symbols);
@@ -1649,7 +1649,7 @@ mod tests {
                 // Text is a wrapper around a sequence, which is all a
                 // backend needs to hold it as bytes.
                 let text = program.function(program.entry()).result;
-                let (_, bytes) = barb::single_field(&program, text).unwrap();
+                let bytes = barb::single_field(&program, text).unwrap().field;
                 assert!(matches!(
                     barb::type_shape(&program, bytes),
                     barb::TypeShape::Sequence { .. }

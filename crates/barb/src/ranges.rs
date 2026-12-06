@@ -144,7 +144,7 @@ const fn anything(bounds: Option<Bounds>) -> Bounds {
 pub(crate) struct Assumed {
     /// What each routine a declaration with no body reaches answers, by the
     /// routine's name.
-    pub routines: Vec<(String, ExternalValueBounds)>,
+    pub routines: Vec<super::RoutineBounds>,
     /// What the entry is handed, by parameter.
     pub entry: Vec<ExternalValueBounds>,
     /// What any sequence's length can be, where anything says.
@@ -161,6 +161,11 @@ pub(crate) struct Assumed {
     pub word: Option<u16>,
 }
 
+pub(super) struct ExternalResult<'a> {
+    pub(super) bounds: &'a ExternalValueBounds,
+    pub(super) name: &'a str,
+}
+
 impl Assumed {
     /// What a call of `id`, a declaration with no body, answers: what is
     /// said of the routine it reaches, and anything where nothing is.
@@ -168,7 +173,7 @@ impl Assumed {
         &'a self,
         program: &'a Program,
         id: FnId,
-    ) -> (&'a ExternalValueBounds, &'a str) {
+    ) -> ExternalResult<'a> {
         let name = program
             .function(id)
             .provider()
@@ -176,9 +181,9 @@ impl Assumed {
         let bounds = self
             .routines
             .iter()
-            .find(|(routine, _)| routine == name)
-            .map_or(&ExternalValueBounds::Anything, |(_, bounds)| bounds);
-        (bounds, name)
+            .find(|routine| routine.name == name)
+            .map_or(&ExternalValueBounds::Anything, |routine| &routine.result);
+        ExternalResult { bounds, name }
     }
 
     /// What the entry's parameter `at` is handed.

@@ -23,6 +23,8 @@ pub mod external;
 
 use crate::ir::Class::Word;
 use crate::ir::{Binary, Builder, Class, Offset, Program, Relation, Width};
+use barb::constructor;
+use barb::parameter;
 
 const MESSAGE: &[u8] = b"Hello, World!\n";
 
@@ -56,7 +58,10 @@ pub fn hello_world() -> Program {
 pub fn two_and_two_in_barb() -> barb::Program {
     let mut program = barb::Program::default();
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
 
     let add = program.declare("add", &[nat, nat], nat);
     program.define(add, |b, args| {
@@ -95,11 +100,14 @@ pub fn two_and_two_in_barb() -> barb::Program {
 pub fn match_with_exit(select_exit: bool) -> barb::Program {
     let mut program = barb::Program::default();
     let host = program.declare_type("Host");
-    program.define_type(host, &[("Host", &[])]);
+    program.define_type(host, &[constructor("Host", &[])]);
     let never = program.declare_type("Never");
     program.define_type(never, &[]);
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let (zero, succ) = (program.ctor_at(nat, 0), program.ctor_at(nat, 1));
     let exit = program.declare("exit!", &[host, nat], never);
     let one = program.intern_number(nat, 1).expect("a natural");
@@ -107,7 +115,11 @@ pub fn match_with_exit(select_exit: bool) -> barb::Program {
         .intern_number(nat, if select_exit { 0 } else { 2 })
         .expect("a natural");
 
-    let pick = program.declare_named("pick!", &[("host", host), ("n", nat)], nat);
+    let pick = program.declare_named(
+        "pick!",
+        &[parameter("host", host), parameter("n", nat)],
+        nat,
+    );
     program.define(pick, |b, args| {
         b.match_(args[1], nat, |b, ctor, fields| {
             if ctor == zero {
@@ -118,7 +130,7 @@ pub fn match_with_exit(select_exit: bool) -> barb::Program {
             }
         })
     });
-    let main = program.declare_named("main!", &[("host", host)], never);
+    let main = program.declare_named("main!", &[parameter("host", host)], never);
     program.define(main, |b, args| {
         let which = b.known(which);
         let picked = b.call(pick, &[args[0], which]);

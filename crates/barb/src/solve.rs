@@ -2970,8 +2970,8 @@ fn operation(op: Operation, (yes, no): (u64, u64), a: Bounds, b: Bounds) -> Boun
         Operation::Div => return a.quotient(b),
         Operation::Mod => return a.remainder(b),
         Operation::And => return a.masked(b),
-        Operation::Or => return a.merged(b, true),
-        Operation::Xor => return a.merged(b, false),
+        Operation::Or => return a.merged(b, super::BitwiseMerge::Or),
+        Operation::Xor => return a.merged(b, super::BitwiseMerge::Xor),
         Operation::Pow => return a.power(b),
         Operation::Equals { .. } => {
             if a.high == Some(a.low) && b.high == Some(b.low) {

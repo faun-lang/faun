@@ -96,6 +96,7 @@ mod tests {
     use num_bigint::BigUint;
 
     use super::ConstEvaluator;
+    use crate::constructor;
     use crate::fixture::Library;
     use crate::{ConstantView, CtorId, FnId};
 
@@ -112,7 +113,10 @@ mod tests {
             ..
         } = Library::new();
         let narrowed = program.declare_type("Narrowed");
-        program.define_type(narrowed, &[("TooBig", &[]), ("Fits", &[nat])]);
+        program.define_type(
+            narrowed,
+            &[constructor("TooBig", &[]), constructor("Fits", &[nat])],
+        );
         let (too_big, fits) = (program.ctor_at(narrowed, 0), program.ctor_at(narrowed, 1));
         let narrow = program.declare("narrow", &[nat, nat], narrowed);
         program.define(narrow, |b, args| {
