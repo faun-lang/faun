@@ -1,0 +1,6 @@
+shout! : Str -> {}
+shout!(_) -> {}
+
+greeting : {}
+greeting = shout!("a")
+

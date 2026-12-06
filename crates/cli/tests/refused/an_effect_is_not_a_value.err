@@ -1,0 +1,7 @@
+error: `shout!` is an effect, not a value
+ --> an_effect_is_not_a_value.fn:6:7
+  |
+6 |   f = shout!
+  |       ^^^^^^
+  |
+  = help: call it on its own line: `shout!(…)`

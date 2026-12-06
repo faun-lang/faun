@@ -430,14 +430,14 @@ fn rejects_effects_in_pure_contexts() {
     assert!(
         failure
             .message
-            .contains("`bad` is a value, so it cannot call the effect")
+            .contains("`bad` cannot call the effect `stop!`")
     );
 
     let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
         "stop! : Nat -> Nat\nstop!(n) -> n\nid : Nat -> Nat\nid(n) -> n\nbad! : Nat -> Nat\nbad!(n) -> id(stop!(n))\n",
     );
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert!(failure.message.contains("must be called on its own line"));
+    assert!(failure.message.contains("needs its own line"));
 }
 
 /// The right of `&` or `|` on `Bool` may not be evaluated, so an
@@ -460,11 +460,11 @@ fn rejects_effect_in_expression_block() {
         } = fixture.load(&source);
         let failure = crate::checked(program, &mut cx).unwrap_err();
         assert_eq!(
-            failure.message, "effect `stop!` must be called on its own line",
+            failure.message, "effect `stop!` needs its own line",
             "{body}"
         );
         assert_eq!(
-            failure.labels[0].text, "on a line of a block inside an expression",
+            failure.labels[0].text, "this call is in a block inside an expression",
             "{body}"
         );
     }

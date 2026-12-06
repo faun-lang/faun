@@ -1,7 +1,8 @@
-error: `go` is pure, so it cannot pass the effect `say!`
+error: `go` cannot pass the effect `say!`
  --> a_pure_function_hands_on_no_effect.fn:8:17
   |
 8 |   each = xs.map(say!)
   |                 ^^^^
   |
-  = help: rename this definition to `go!` and update its call sites
+  = note: `go` is pure, since its name does not end in `!`
+  = help: rename it to `go!`, here and where it is called

@@ -3,11 +3,11 @@
 use crate::diagnostic::{Advised, Unplaced};
 
 pub(super) enum EffectError {
-    /// Another clause names the same parameter with a `!`.
+    /// Another clause names the same parameter `marked`, with a `!`.
     UnmarkedCallback {
-        function: String,
+        marked: String,
     },
-    UncalledEffect {
+    EffectAsValue {
         effect: String,
     },
     InPureCode {
@@ -43,63 +43,58 @@ impl From<EffectError> for Unplaced {
     fn from(error: EffectError) -> Self {
         use EffectError as E;
         match error {
-            E::UnmarkedCallback { function } => Self::from(format!(
-                "`{function}` receives an effectful callback here and another clause names that parameter with `!`"
-            ))
-            .help("name the callback with a `!` in every clause that names it"),
-            E::UncalledEffect { effect } => Self::from(own_line(&effect)),
+            E::UnmarkedCallback { marked } => Self::from("this callback needs a `!` in its name")
+                .help(format!("name it `{marked}`, or `_` if it is unused")),
+            E::EffectAsValue { effect } => {
+                Self::from(format!("`{effect}` is an effect, not a value"))
+                    .help(format!("call it on its own line: `{effect}(…)`"))
+            }
             E::InPureCode { effect, by, code } => in_pure_code(&effect, by, &code),
-            E::NestedCall {
-                effect,
-                nesting: Nesting::Expression,
-            } => Self::from(own_line(&effect))
-                .label("inside an expression")
-                .help("bind the result on its own line and use that name here"),
-            E::NestedCall {
-                effect,
-                nesting: Nesting::Block,
-            } => Self::from(own_line(&effect))
-                .label("on a line of a block inside an expression")
-                .note("a block nested in an expression may be skipped on the right of `&` or `|`")
-                .help("move the line out of the block, before the line the block is in"),
+            E::NestedCall { effect, nesting } => {
+                let error = Self::from(format!("effect `{effect}` needs its own line"));
+                match nesting {
+                    Nesting::Expression => error
+                        .label("this call is inside an expression")
+                        .help("bind the result on its own line and use that name here"),
+                    Nesting::Block => error
+                        .label("this call is in a block inside an expression")
+                        .note("an expression can skip a block, as on the right of `&` or `|`")
+                        .help("move this line above the one that contains the block"),
+                }
+            }
         }
     }
 }
 
-fn own_line(effect: &str) -> String {
-    format!("effect `{effect}` must be called on its own line")
-}
-
 fn in_pure_code(effect: &str, by: EffectUse, code: &PureCode) -> Unplaced {
-    match (code, by) {
-        (PureCode::Function(name) | PureCode::Value(name), EffectUse::Pass) => Unplaced::from(
-            format!("`{name}` is pure, so it cannot pass the effect `{effect}`"),
-        )
-        .help(format!(
-            "rename this definition to `{name}!` and update its call sites"
-        )),
-        (PureCode::Function(name), EffectUse::Call) => Unplaced::from(format!(
-            "`{name}` is pure, so it cannot call the effect `{effect}`"
-        ))
-        .help(format!(
-            "a definition that calls an effect is one: name it `{name}!`, here and where it is called"
-        )),
-        (PureCode::Value(name), EffectUse::Call) => Unplaced::from(format!(
-            "`{name}` is a value, so it cannot call the effect `{effect}`"
-        ))
-        .help(format!(
-            "call `{effect}` in the effect that uses `{name}` and pass the result"
-        )),
-        (PureCode::Lambda, by) => {
-            let (verb, help) = match by {
-                EffectUse::Call => (
-                    "call",
-                    "write a recursive effect with a name ending in `!`, or pass an effect as its callback",
-                ),
-                EffectUse::Pass => ("pass", "pass the effect directly as an argument"),
+    let verb = match by {
+        EffectUse::Call => "call",
+        EffectUse::Pass => "pass",
+    };
+    match code {
+        PureCode::Function(name) => {
+            Unplaced::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
+                .note(format!(
+                    "`{name}` is pure, since its name does not end in `!`"
+                ))
+                .help(format!(
+                    "rename it to `{name}!`, here and where it is called"
+                ))
+        }
+        PureCode::Value(name) => {
+            Unplaced::from(format!("`{name}` cannot {verb} the effect `{effect}`"))
+                .note(format!("`{name}` is a value, and a value is pure"))
+                .help(format!(
+                    "{verb} `{effect}` in an effect, and pass the result to what uses `{name}`"
+                ))
+        }
+        PureCode::Lambda => {
+            let help = match by {
+                EffectUse::Call => "move the call to a definition whose name ends in `!`",
+                EffectUse::Pass => "pass it in a definition whose name ends in `!`",
             };
-            Unplaced::from(format!("a lambda cannot {verb} the effect `{effect}`"))
-                .note("a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`")
+            Unplaced::from(format!("this lambda cannot {verb} the effect `{effect}`"))
+                .note("a lambda is pure")
                 .help(help)
         }
     }

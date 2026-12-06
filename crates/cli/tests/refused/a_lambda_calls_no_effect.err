@@ -1,8 +1,8 @@
-error: a lambda cannot call the effect `println!`
+error: this lambda cannot call the effect `println!`
  --> a_lambda_calls_no_effect.fn:5:35
   |
 5 |   printed = ["a", "b"].map(|line| host.println!(line))
   |                                   ^^^^^^^^^^^^^^^^^^^
   |
-  = note: a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`
-  = help: write a recursive effect with a name ending in `!`, or pass an effect as its callback
+  = note: a lambda is pure
+  = help: move the call to a definition whose name ends in `!`

@@ -43,24 +43,36 @@ pub(super) fn check(
 /// does, or leaves unnamed: what a function is passed there is an effect or
 /// is not, whichever clause takes it.
 fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
-    let effectful: Vec<usize> = function
-        .clauses
-        .iter()
-        .flat_map(|clause| clause.effects.iter().map(|effect| effect.at))
-        .collect();
+    let marked = || {
+        let clauses = function.clauses.iter();
+        clauses.flat_map(|clause| clause.effects.iter().map(move |effect| (clause, effect)))
+    };
     for clause in &function.clauses {
-        for &at in &effectful {
-            let named = clause.effects.iter().any(|effect| effect.at == at);
-            if !named && !matches!(clause.patterns.get(at), Some(h::Pattern::Wild) | None) {
-                let span = clause.pattern_spans.get(at).copied().unwrap_or(clause.span);
-                let error = EffectError::UnmarkedCallback {
-                    function: source_name(symbols, function.name).to_owned(),
-                };
-                return Err(Unplaced::from(error).at(function.module, span));
+        for (other, effect) in marked() {
+            let at = effect.at;
+            let is_marked = clause.effects.iter().any(|effect| effect.at == at);
+            if is_marked || matches!(clause.patterns.get(at), Some(h::Pattern::Wild) | None) {
+                continue;
             }
+            let name = source_name(symbols, effect.name);
+            let error = EffectError::UnmarkedCallback {
+                marked: name.to_owned(),
+            };
+            let module = function.module;
+            return Err(Unplaced::from(error)
+                .at(module, parameter_span(clause, at))
+                .also(
+                    module,
+                    parameter_span(other, at),
+                    format!("another clause names it `{name}`"),
+                ));
         }
     }
     Ok(())
+}
+
+fn parameter_span(clause: &h::Clause, at: usize) -> Span {
+    clause.pattern_spans.get(at).copied().unwrap_or(clause.span)
 }
 
 /// Where an expression stands, which says whether an effect may be called
@@ -159,7 +171,7 @@ fn expr(
     };
     match &expression.kind {
         h::ExprKind::Global(name) if effect(*name) => {
-            let error = EffectError::UncalledEffect {
+            let error = EffectError::EffectAsValue {
                 effect: source_name(symbols, *name).to_owned(),
             };
             Err(Unplaced::from(error).at(module, expression.span))
