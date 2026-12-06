@@ -8,11 +8,15 @@
 //! call. Whether the parameter it is passed for is a callback is checked once
 //! every call names its callee, in `second_class`.
 
-use super::failure;
+use crate::ast::Span;
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError};
+use crate::diagnostic::{PassError, Unplaced};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
+
+mod errors;
+
+use errors::{EffectError, EffectUse, Nesting, PureCode};
 
 /// Reject the first effect called where it may not be.
 ///
@@ -49,15 +53,10 @@ fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
             let named = clause.effects.iter().any(|effect| effect.at == at);
             if !named && !matches!(clause.patterns.get(at), Some(h::Pattern::Wild) | None) {
                 let span = clause.pattern_spans.get(at).copied().unwrap_or(clause.span);
-                return Err(failure(
-                    function.module,
-                    span,
-                    format!(
-                        "`{}` receives an effectful callback here and another clause names that parameter with `!`",
-                        source_name(symbols, function.name)
-                    ),
-                )
-                .help("name the callback with a `!` in every clause that names it"));
+                let error = EffectError::UnmarkedCallback {
+                    function: source_name(symbols, function.name).to_owned(),
+                };
+                return Err(Unplaced::from(error).at(function.module, span));
             }
         }
     }
@@ -128,25 +127,15 @@ fn argument(
     let Some(effect) = effect else {
         return expr(scope, argument, owner, Standing::Inside);
     };
-    let effect_name = source_name(scope.symbols, effect);
-    match owner.map(|clause| source_name(scope.symbols, clause.name)) {
-        Some(owner) if owner.ends_with('!') => Ok(()),
-        Some(owner) => Err(failure(
-            scope.module,
-            argument.span,
-            format!("`{owner}` is pure, so it cannot pass the effect `{effect_name}`"),
-        )
-        .help(format!(
-            "rename this definition to `{owner}!` and update its call sites"
-        ))),
-        None => Err(failure(
-            scope.module,
-            argument.span,
-            format!("a lambda cannot pass the effect `{effect_name}`"),
-        )
-        .note("a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`")
-        .help("pass the effect directly as an argument")),
-    }
+    check_pure_code(
+        scope,
+        argument.span,
+        Use {
+            effect,
+            by: EffectUse::Pass,
+        },
+        owner,
+    )
 }
 
 /// `owner` is the definition whose clause holds `expression`, or nothing
@@ -162,21 +151,19 @@ fn expr(
     } = scope;
     let effect = |name: Symbol| symbols.text(name).ends_with('!');
     let within = |inner: &h::Expr, standing| expr(scope, inner, owner, standing);
-    let called = |name| call(module, expression.span, name, owner, standing, symbols);
+    let called = |effect| call(scope, expression.span, effect, owner, standing);
     let check_arguments = |arguments: &[h::Expr]| {
         arguments
             .iter()
             .try_for_each(|inner| argument(scope, inner, owner))
     };
     match &expression.kind {
-        h::ExprKind::Global(name) if effect(*name) => Err(failure(
-            module,
-            expression.span,
-            format!(
-                "effect `{}` must be called on its own line",
-                source_name(symbols, *name)
-            ),
-        )),
+        h::ExprKind::Global(name) if effect(*name) => {
+            let error = EffectError::UncalledEffect {
+                effect: source_name(symbols, *name).to_owned(),
+            };
+            Err(Unplaced::from(error).at(module, expression.span))
+        }
         // What `?` propagates, or `return` answers, stands where it does;
         // what `is` tests is evaluated first, once, so it stands there too.
         h::ExprKind::Try(value) | h::ExprKind::Return(value) => within(value, standing),
@@ -238,75 +225,59 @@ fn expr(
     }
 }
 
+struct Use {
+    effect: Symbol,
+    by: EffectUse,
+}
+
+/// Only a definition with a `!` in its name can use an effect.
+fn check_pure_code(
+    scope: Scope<'_>,
+    span: Span,
+    Use { effect, by }: Use,
+    owner: Option<&h::Clause>,
+) -> Result<(), PassError> {
+    let code = match owner {
+        None => PureCode::Lambda,
+        Some(clause) => {
+            let name = source_name(scope.symbols, clause.name).to_owned();
+            if name.ends_with('!') {
+                return Ok(());
+            }
+            if clause.patterns.is_empty() {
+                PureCode::Value(name)
+            } else {
+                PureCode::Function(name)
+            }
+        }
+    };
+    let error = EffectError::InPureCode {
+        effect: source_name(scope.symbols, effect).to_owned(),
+        by,
+        code,
+    };
+    Err(Unplaced::from(error).at(scope.module, span))
+}
+
 fn call(
-    module: ModuleId,
-    span: crate::ast::Span,
+    scope: Scope<'_>,
+    span: Span,
     effect: Symbol,
     owner: Option<&h::Clause>,
     standing: Standing,
-    symbols: &Symbols,
 ) -> Result<(), PassError> {
-    let effect_name = source_name(symbols, effect);
-    let named = owner.map(|clause| {
-        (
-            source_name(symbols, clause.name),
-            clause.patterns.is_empty(),
-        )
-    });
-    match named {
-        Some((owner, _)) if owner.ends_with('!') => {}
-        Some((owner, true)) => {
-            return Err(failure(
-                module,
-                span,
-                format!("`{owner}` is a value, so it cannot call the effect `{effect_name}`"),
-            )
-            .help(format!(
-                "call `{effect_name}` in the effect that uses `{owner}` and pass the result"
-            )));
-        }
-        Some((owner, false)) => {
-            return Err(failure(
-                module,
-                span,
-                format!("`{owner}` is pure, so it cannot call the effect `{effect_name}`"),
-            )
-            .help(format!(
-                "a definition that calls an effect is one: name it `{owner}!`, here and where it is called"
-            )));
-        }
-        None => {
-            return Err(failure(
-                module,
-                span,
-                format!("a lambda cannot call the effect `{effect_name}`"),
-            )
-            .note("a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`")
-            .help("write a recursive effect with a name ending in `!`, or pass an effect as its callback"));
-        }
-    }
-    // An effect inside an expression would happen in an order the line's
-    // reader must evaluate; standing alone, it happens where its line is.
-    let error = || {
-        failure(
-            module,
-            span,
-            format!(
-                "effect `{}` must be called on its own line",
-                source_name(symbols, effect)
-            ),
-        )
+    let by = EffectUse::Call;
+    check_pure_code(scope, span, Use { effect, by }, owner)?;
+    let nesting = match standing {
+        Standing::Alone => return Ok(()),
+        Standing::Inside => Nesting::Expression,
+        Standing::InBlockInside => Nesting::Block,
     };
-    match standing {
-        Standing::Alone => Ok(()),
-        Standing::Inside => Err(error()
-            .label("inside an expression")
-            .help("bind the result on its own line and use that name here")),
-        Standing::InBlockInside => Err(error()
-            .label("on a line of a block inside an expression")
-            .note("a block nested in an expression may be skipped on the right of `&` or `|`")
-            .help("move the line out of the block, before the line the block is in")),
-    }
+    let error = EffectError::NestedCall {
+        effect: source_name(scope.symbols, effect).to_owned(),
+        nesting,
+    };
+    Err(Unplaced::from(error).at(scope.module, span))
 }
 
 fn source_name(symbols: &Symbols, symbol: Symbol) -> &str {
