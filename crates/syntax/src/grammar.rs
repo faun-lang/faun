@@ -13,8 +13,8 @@ use super::ast::Item;
 use super::ast::{
     Align, Arm, BinaryOp, Bound, Constraint, ConstructorDecl, Dependency, Export, ExportsDecl,
     Exposure, Expr, ExprId, ExprKind, Field, HeaderDecl, HeaderField, HeaderKind, HeaderValue,
-    ImportDecl, Name, Numeral, NumeralKind, Pooled, Run, Span, StringPart, Tree, Type, TypeField,
-    TypeId, UnaryOp, Width,
+    ImportDecl, Imported, Name, Numeral, NumeralKind, Pooled, Run, Span, StringPart, Tree, Type,
+    TypeField, TypeId, UnaryOp, Width,
 };
 use super::error::{Advised, SyntaxError};
 use super::lex::{Kind, Token};
@@ -857,7 +857,14 @@ impl Parser<'_> {
         while self.eat(Kind::Dot).is_some() {
             path.push(name(self.expect(Kind::Ident, "a name")?));
         }
-        self.expect(Kind::LBrace, "`{`")?;
+        let Some(_) = self.eat(Kind::LBrace) else {
+            let last = *path.last().expect("an import names at least one module");
+            return Ok(ImportDecl {
+                span: start.span().through(last.0),
+                path: self.tree.run(&path),
+                imported: Imported::Module,
+            });
+        };
         let exposures = self
             .separated(Empty::Allowed, is_name, "a name", |parser| {
                 let exported = parser.bump();
@@ -877,7 +884,7 @@ impl Parser<'_> {
         Ok(ImportDecl {
             span: start.span().through(close.span()),
             path: self.tree.run(&path),
-            exposures: self.tree.run(&exposures),
+            imported: Imported::Names(self.tree.run(&exposures)),
         })
     }
 

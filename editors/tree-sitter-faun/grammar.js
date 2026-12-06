@@ -130,9 +130,7 @@ module.exports = grammar({
     import: $ => seq(
       'import',
       field('module', $.module_path),
-      '{',
-      commaSep($.exposure),
-      '}',
+      optional(seq('{', commaSep($.exposure), '}')),
     ),
 
     module_path: $ => seq($.identifier, repeat(seq('.', $.identifier))),

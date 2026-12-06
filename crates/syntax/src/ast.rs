@@ -203,7 +203,15 @@ pub struct Dependency {
 pub struct ImportDecl {
     pub span: Span,
     pub path: Run<Name>,
-    pub exposures: Run<Exposure>,
+    pub imported: Imported,
+}
+
+/// What an import takes: the module itself, by its last name, or names
+/// the module exports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Imported {
+    Module,
+    Names(Run<Exposure>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

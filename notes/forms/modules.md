@@ -29,16 +29,23 @@ lies at the root, by the same spelling `main.fn` uses, and a module in
 An import names what it takes. `{boxed: make}` binds `boxed` as `make`, and
 `T.*` takes a type's constructors with it, as in
 `import std.host {Host, Files, File, Mode.*}`. There is no wildcard: `{*}` does
-not parse, and an import with no braces does not either. A name both
-imported and declared in one module is rejected, with the advice to import it
-under another name.
+not parse. A name both imported and declared in one module is rejected, with
+the advice to import it under another name.
 
-The prelude, the standard library's exports, is seen by every module
-without an import: `Bool`, `Nat`, `List`, `Str`, `Map` and the rest. A
-module may not declare a type the prelude has, so a name added to the
-prelude is one a [language version](#header-fields-not-built) admits. The
-standard library's own modules are not imported by name; `std.host`, the
-target's host module, is the one standard module a program imports.
+An import with no braces, `import combinatorics`, takes the module itself,
+bound by its last name, so that the module can export it. A module's name
+gives no access to what is inside it: there is no
+`combinatorics.permutations`, and a name is always used bare, after an
+import names it. A module's name shares the values' namespace, so a
+declaration or import of the same name is rejected rather than hiding it.
+
+The prelude is seen by every module without an import: `Bool`, `Nat`,
+`List`, `Str`, `Map` and the rest, what the standard library's `prelude.fn`
+exports. A module may not declare a type the prelude has, so a name added to
+the prelude is one a [language version](#header-fields-not-built) admits.
+The rest of the standard library is imported from `std`, a package like any
+other: `import std.combinatorics {permutations}`. `std.host` is the one
+special path, the target's host module.
 
 Imports form no cycle. A module importing one that imports it back, directly
 or through others, is rejected: "import cycle through …".
@@ -61,9 +68,21 @@ same spelling is not one, so another module cannot forge the type's values.
 An alias owns no constructors, so `export {Numbers.*}` of an alias is
 rejected, and a name the module cannot see cannot be exported.
 
-A module may export what it imported. The standard library's root does
-nothing else: it imports `bool {Bool.*}` and its siblings, and its export
-list is the prelude.
+A module may export what it imported, a module among them. The standard
+library's `prelude.fn` imports `bool {Bool.*}` and its siblings, and its
+export list is the prelude; the package's root imports the prelude's names
+and the module `combinatorics`, and exports both.
+
+Within a package, a module's exports are what its siblings may import. To
+other packages, only the root's exports are public: its names, and the
+modules it exports, whose own exported modules are public in turn. So
+`import std.combinatorics {…}` works because the root exports
+`combinatorics`, and `import std.mixer {…}` is rejected, because it does
+not, though `mixer.fn` exports names its siblings use.
+
+A package that wants a module public with fewer names than its siblings use
+puts a facade in front of it: a module that imports the subset from the
+implementation and exports only that, which the root then exports.
 
 ## Dividing a library
 
@@ -120,8 +139,9 @@ The name on the left of a dependency is the depending package's choice: the
 arena calls the random-number library `pcg`. Any module of the package may
 then import that name, which is the dependency's root module.
 
-- A dependency's inner modules are its own: `import shapes.area {square}`
-  is rejected, saying to import `shapes` itself.
+- A dependency's inner modules are its own unless its root exports them:
+  `import shapes.area {square}` works where `shapes.fn` has `import area`
+  and `export {area}`, and is rejected otherwise.
 - A dependency's modules resolve their imports from its own root, with its
   own header's dependencies, wherever it sits on disk.
 - Only a package's root module has a header; one in an inner module is
@@ -438,6 +458,35 @@ without its wrapper, so other modules make text only through literals and
 `Str`'s own methods, such as `from_utf8`. The cost is keeping the list in
 step with the module, and writing a method for anything a caller needs
 that a hidden constructor would have given it.
+
+### Why does exporting a module make it public?
+
+So that one list, the root's exports, is a package's whole public surface,
+for names and modules alike, and the standard library follows the rule
+every other package does. Rust declares modules and marks them `pub`, and
+Python lists them in `__all__` without making the rest private; here the
+module is imported, so its name has a source, and exported, so it is
+public. A module's own exports are what its package may use, and the
+root's exports are what other packages may, which gives the two levels of
+visibility without a keyword for either. Public paths follow exports rather
+than files, so a module the root does not export can move without breaking
+anyone.
+
+### Why are module names not namespaces?
+
+So that a name has one spelling. With `combinatorics.permutations` beside
+`import std.combinatorics {permutations}`, code would mix both and each
+reader would decide which a file uses. Types already group what belongs to
+them, `List.range` and `Map.empty`, so a module would mostly qualify what a
+type already does. The cost falls on generic names two modules share, which
+an import renames: `{product: power}`.
+
+### Why is the prelude its own module?
+
+So that what every program sees is chosen, not inferred. The root's exports
+are the package's public API, and a type can be public without being in the
+prelude: a program imports it from `std` instead. Adding a name to the
+prelude is then one line in one file, and a deliberate one.
 
 ### Why no import cycles?
 

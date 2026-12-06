@@ -295,6 +295,40 @@ fn unknown_read_defaults_to_empty_row() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
+/// A package's public modules are those its root exports, and those they
+/// export in turn: `shapes.area.units` is reached through both exports.
+#[test]
+fn a_dependency_s_exported_modules_are_imported_by_path() {
+    let package = Package::new(
+        "exported-modules",
+        "package {uses: {shapes: \"vendor/shapes/shapes\"}}
+
+         import shapes.area {square}
+         import shapes.area.units {metres}
+
+         expect square(3) == 9
+         expect metres(2) == 2000",
+    );
+    let vendor = package.entry().with_file_name("vendor/shapes");
+    fs::create_dir_all(&vendor).unwrap();
+    fs::write(
+        vendor.join("shapes.fn"),
+        "package {}\n\nimport area\n\nexport {area}\n",
+    )
+    .unwrap();
+    fs::write(
+        vendor.join("area.fn"),
+        "import units\n\nexport {square, units}\n\nsquare : Nat -> Nat\nsquare(n) -> n * n\n",
+    )
+    .unwrap();
+    fs::write(
+        vendor.join("units.fn"),
+        "export {metres}\n\nmetres : Nat -> Nat\nmetres(kilometres) -> kilometres * 1000\n",
+    )
+    .unwrap();
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
+}
+
 /// Ori imports `Read` from the host this way.
 ///
 /// A constructor exported without `.*` is rejected: see `refused/`.
