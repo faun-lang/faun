@@ -1,0 +1,9 @@
+error: this clause cannot run
+ --> a_list_clause_an_earlier_one_covers_cannot_run.fn:4:3
+  |
+3 | f([_, *_]) -> 1
+  |   ------- this matches them
+4 | f([3, *_]) -> 2
+  |   ^^^^^^^ earlier clauses match all of these values
+  |
+  = help: remove this clause, or move it up
