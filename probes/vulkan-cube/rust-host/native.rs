@@ -19,8 +19,8 @@ fn submit(mut bytes: &[u8]) -> Result<u64, String> {
     {
         return Err("this probe only accepts a mix and a readback".into());
     }
-    let sdl = sdl::Sdl::load()?;
-    let mut gpu = Gpu::open(&sdl)?;
+    let sdl = std::rc::Rc::new(sdl::Sdl::load()?);
+    let mut gpu = Gpu::open(sdl)?;
     for slot in 2..=4 {
         gpu.install_buffer(slot, sdl::COMPUTE_READ | sdl::COMPUTE_WRITE, 16)?;
     }
@@ -71,12 +71,25 @@ fn submit(mut bytes: &[u8]) -> Result<u64, String> {
 /// The caller lends a contiguous Faun byte list that lives until return.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn faun_nogfx_submit_probe(packet: *const u8, len: usize) -> u64 {
-    if packet.is_null() || len == 0 || len > 128 {
+    #[cfg(faun_native_terrain)]
+    const MAX_PACKET: usize = 6 + crate::terrain::CHUNK * crate::terrain::CHUNKS as usize;
+    #[cfg(not(faun_native_terrain))]
+    const MAX_PACKET: usize = 128;
+    if packet.is_null() || len == 0 || len > MAX_PACKET {
         return u64::MAX;
     }
     // The trusted host contract in the compiler supplies this borrow.
     let bytes = unsafe { std::slice::from_raw_parts(packet, len) };
-    match std::panic::catch_unwind(|| submit(bytes)) {
+    match std::panic::catch_unwind(|| {
+        #[cfg(faun_native_terrain)]
+        if let [b'T', rest @ ..] = bytes {
+            return crate::native_terrain::call(rest);
+        }
+        if len > 128 {
+            return Ok(u64::MAX);
+        }
+        submit(bytes)
+    }) {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => {
             eprintln!("NoGFX runtime: {error}");
