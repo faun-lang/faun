@@ -1,0 +1,8 @@
+error: this lambda does not handle every tag of `Result`
+ --> a_lambda_must_match_every_argument.fn:2:29
+  |
+2 | oks(results) -> results.map(|Ok(n)| n)
+  |                             ^^^^^^^ only this pattern matches
+  |
+  = note: not handled: `Err(_)`
+  = help: name the argument and match it: `|value| value is (… then …)`

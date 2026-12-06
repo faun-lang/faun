@@ -1,0 +1,8 @@
+error: this binding cannot destructure a tag
+ --> a_binding_cannot_destructure_a_tag.fn:2:3
+  |
+2 |   Circle(r) = shape
+  |   ^^^^^^^^^
+  |
+  = note: a binding destructures only records, tuples and a type's one constructor
+  = help: test the value: `value is … else return …`

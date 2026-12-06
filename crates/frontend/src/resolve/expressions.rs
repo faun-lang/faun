@@ -151,6 +151,7 @@ impl ClauseResolver<'_> {
                     h::ExprKind::Block(Box::new(h::Body {
                         bindings: vec![h::Binding {
                             pattern: h::Pattern::Bind(local),
+                            pattern_span: base.span,
                             value: base,
                         }],
                         result: self.sites.expr(expression.span, result),

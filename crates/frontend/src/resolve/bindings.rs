@@ -295,6 +295,7 @@ impl ClauseResolver<'_> {
                 }
             };
             let resolved = self.expr(value)?;
+            let pattern_span = pattern.map_or(tree[value].span, |pattern| tree[pattern].span());
             self.shadowing = Some(HashSet::default());
             self.binding_context = BindingContext::Binding;
             let pattern = match pattern {
@@ -310,6 +311,7 @@ impl ClauseResolver<'_> {
             self.shadowing = None;
             bindings.push(h::Binding {
                 pattern: pattern?,
+                pattern_span,
                 value: resolved,
             });
         }

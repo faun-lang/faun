@@ -1,0 +1,5 @@
+sum : List(Nat) -> Nat
+sum(pair) -> (
+  [a, b] = pair
+  a + b
+)

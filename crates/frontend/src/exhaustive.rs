@@ -69,12 +69,26 @@ fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), PassEr
             return Err(unreachable_head(function.module, "clause", &found));
         }
         let mut found = Vec::new();
+        let mut alone = Vec::new();
+        for clause in clauses {
+            alone.extend(clause.body.bindings.iter().map(Alone::Binding));
+        }
         for expression in clauses.iter().flat_map(t::Clause::exprs) {
-            expression.for_each_within(&mut |inner| {
-                if let t::ExprKind::Match(value, arms) = &inner.kind {
-                    found.push((&**value, arms.as_slice()));
+            expression.for_each_within(&mut |inner| match &inner.kind {
+                t::ExprKind::Match(value, arms) => found.push((&**value, arms.as_slice())),
+                t::ExprKind::Block(body) => {
+                    alone.extend(body.bindings.iter().map(Alone::Binding));
                 }
+                t::ExprKind::Lambda(patterns, body) => alone.push(Alone::Lambda {
+                    expression: inner,
+                    patterns,
+                    body,
+                }),
+                _ => {}
             });
+        }
+        for written in &alone {
+            checker.covered_alone(function.module, written, cx.source(function.module).text())?;
         }
         for (value, arms) in found {
             let rows: Vec<Vec<t::Pattern>> = arms
@@ -119,6 +133,68 @@ impl<'a> Head<'a> {
             patterns: std::slice::from_ref(&arm.pattern),
             guarded: arm.guard.is_some(),
             span: arm.pattern_span,
+        }
+    }
+}
+
+/// Patterns with no other clause or arm to match what they leave out.
+enum Alone<'a> {
+    Binding(&'a t::Binding),
+    Lambda {
+        expression: &'a t::Expr,
+        patterns: &'a [t::Pattern],
+        body: &'a t::Expr,
+    },
+}
+
+impl Alone<'_> {
+    const fn patterns(&self) -> &[t::Pattern] {
+        match self {
+            Self::Binding(binding) => std::slice::from_ref(&binding.pattern),
+            Self::Lambda { patterns, .. } => patterns,
+        }
+    }
+
+    fn columns(&self) -> Vec<Column> {
+        match self {
+            Self::Binding(binding) => vec![Some(binding.value.ty)],
+            Self::Lambda { expression, .. } => match expression.ty.view() {
+                View::Function(parameters, _) => parameters.iter().copied().map(Some).collect(),
+                _ => unreachable!("a lambda has a function type"),
+            },
+        }
+    }
+
+    fn span(&self, text: &str) -> Span {
+        match self {
+            Self::Binding(binding) => binding.pattern_span,
+            Self::Lambda {
+                expression, body, ..
+            } => {
+                let whole = expression.span.text(text);
+                let before_body = body.span.start.saturating_sub(expression.span.start);
+                let parameters = usize::try_from(before_body)
+                    .ok()
+                    .and_then(|before_body| whole.get(..before_body)?.rfind('|'));
+                parameters.map_or(expression.span, |end| {
+                    let start = usize::try_from(expression.span.start).expect("u32 fits usize");
+                    Span::new(start, start + end + 1)
+                })
+            }
+        }
+    }
+
+    const fn noun(&self) -> &'static str {
+        match self {
+            Self::Binding(_) => "binding",
+            Self::Lambda { .. } => "lambda",
+        }
+    }
+
+    const fn help(&self) -> &'static str {
+        match self {
+            Self::Binding(_) => "test the value: `value is … else return …`",
+            Self::Lambda { .. } => "name the argument and match it: `|value| value is (… then …)`",
         }
     }
 }
@@ -1088,7 +1164,74 @@ fn unreachable_head(module: crate::ModuleId, what: &str, found: &Unreachable) ->
     error.help(format!("remove this {what}, or move it up"))
 }
 
+/// Rejects a pattern that always matches but that lowering cannot unpack.
+fn destructured(module: crate::ModuleId, binding: &t::Binding) -> Result<(), PassError> {
+    let Some(part) = unsupported_part(&binding.pattern) else {
+        return Ok(());
+    };
+    let message = format!("this binding cannot destructure a {part}");
+    Err(failure(module, binding.pattern_span, message)
+        .note("a binding destructures only records, tuples and a type's one constructor")
+        .help(Alone::Binding(binding).help()))
+}
+
+fn unsupported_part(pattern: &t::Pattern) -> Option<&'static str> {
+    match pattern {
+        t::Pattern::Tag(..) => Some("tag"),
+        t::Pattern::List(..) | t::Pattern::Ending(..) => Some("list"),
+        t::Pattern::Constructor(_, parts) | t::Pattern::Tuple(parts) => {
+            parts.iter().find_map(unsupported_part)
+        }
+        t::Pattern::Record(fields, _) => {
+            fields.iter().find_map(|(_, field)| unsupported_part(field))
+        }
+        _ => None,
+    }
+}
+
 impl Coverage<'_> {
+    fn covered_alone(
+        &self,
+        module: crate::ModuleId,
+        written: &Alone<'_>,
+        text: &str,
+    ) -> Result<(), PassError> {
+        let patterns = written.patterns();
+        if patterns.iter().all(is_irrefutable) {
+            return Ok(());
+        }
+        let columns = written.columns();
+        let rows = [patterns.to_vec()];
+        let ends = from_the_end(&rows, columns.len());
+        let rows = rows.iter().map(|row| self.row(row, &ends)).collect();
+        let missing = self.missing(rows, &columns, ENUMERATED);
+        if missing.is_empty() {
+            return match written {
+                Alone::Binding(binding) => destructured(module, binding),
+                Alone::Lambda { .. } => Ok(()),
+            };
+        }
+        let headline = match columns.as_slice() {
+            [Some(only)] => self.every(*only),
+            _ => "every case".to_owned(),
+        };
+        let noun = written.noun();
+        let error = failure(
+            module,
+            written.span(text),
+            format!("this {noun} does not handle {headline}"),
+        );
+        let error = match patterns {
+            [pattern] => error.label(Self::matched(pattern)),
+            _ => error.label("only arguments like these match"),
+        };
+        let error = match self.cases(&missing, &ends, patterns.len()).note() {
+            Some(note) => error.note(note),
+            None => error,
+        };
+        Err(error.help(written.help()))
+    }
+
     fn uncovered_function(
         &self,
         function: &t::Function,
