@@ -1,0 +1,4 @@
+greet : {name: Str, age: Nat, city: Str, email: Str} -> Str
+greet(person) -> person.name
+
+expect greet({name: "a", age: "3", city: "b", email: "c"}) == "a"

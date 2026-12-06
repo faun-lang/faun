@@ -1,0 +1,10 @@
+error: mismatched types
+ --> a_written_record_is_marked_at_the_field_that_differs.fn:4:31
+  |
+1 | greet : {name: Str, age: Nat, city: Str, email: Str} -> Str
+  | ----------------------------------------------------------- function defined here
+...
+4 | expect greet({name: "a", age: "3", city: "b", email: "c"}) == "a"
+  |        -----                  ^^^ expected `Nat`, found `Str`
+  |        |
+  |        this function needs another type
