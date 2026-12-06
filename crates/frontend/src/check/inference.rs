@@ -1,8 +1,8 @@
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
     Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError, Reach, Scheme,
-    Symbol, Ty, TypeVariable, View, component_name_set, components, counted, failure,
-    free_variables, n,
+    Symbol, Ty, TypeVariable, UnsignedMethod, View, component_name_set, components, counted,
+    failure, free_variables, n,
 };
 
 impl<'a> Checker<'a> {
@@ -21,196 +21,213 @@ impl<'a> Checker<'a> {
         let methods = self.unsigned_methods(program, &unsigned);
 
         for component in components(&definitions, &unsigned, &methods, self.symbols) {
-            let marks = self.marks();
-            let mut monotypes = HashMap::default();
-            for name in &component {
-                let function = definitions[name];
-                let clauses = &function.clauses;
-                let arity = clauses.first().map_or(0, |clause| clause.patterns.len());
-                if clauses.iter().any(|clause| clause.patterns.len() != arity) {
-                    let (module, clause) = (function.module, &clauses[0]);
-                    return Err(failure(
-                        module,
-                        clause.span,
-                        "clauses of one function have different arities",
-                    ));
-                }
-                let ty = if let Some(signature) = self.partial.get(name).cloned() {
-                    if signature.parameters.len() != arity {
-                        return Err(failure(
-                            function.module,
-                            clauses[0].span,
-                            format!(
-                                "clause takes {} but its signature takes {}",
-                                counted(arity, "pattern"),
-                                counted(signature.parameters.len(), "parameter")
-                            ),
-                        ));
-                    }
-                    self.signed_type(&signature, &mut HashMap::default())
-                } else {
-                    let parameters = (0..arity).map(|_| self.infer.fresh()).collect();
-                    Ty::function(parameters, self.infer.fresh())
-                };
-                self.set_value(
-                    *name,
-                    Scheme {
-                        variables: Vec::new(),
-                        ty,
-                    },
-                );
-                monotypes.insert(*name, ty);
-                self.register_unsigned(
-                    &methods,
-                    *name,
-                    Scheme {
-                        variables: Vec::new(),
-                        ty,
-                    },
-                );
-            }
-            for name in &component {
-                let function = definitions[name];
-                let View::Function(_, result) = self.infer.resolve(monotypes[name]).view() else {
-                    unreachable!("a definition's type is a function")
-                };
-                self.signature = function.signature.as_ref();
-                let join_kind = self.return_kind();
-                let join = self.join(function.module, function.clauses[0].span, join_kind, result);
-                for clause in &function.clauses {
-                    self.check_clause(function.module, clause, &monotypes[name], Some(join))?;
-                }
-                self.close_join(join)?;
-                self.signature = None;
-            }
-            let types: Vec<Ty> = monotypes.values().copied().collect();
-            let names = component_name_set(&monotypes);
-            self.finish_pending(marks, Finish::Unsigned(&types, &names))?;
-            self.causes.clear();
-            for name in &component {
-                let View::Function(parameters, _) = self.infer.resolve(monotypes[name]).view()
-                else {
-                    continue;
-                };
-                let function = definitions[name];
-                let clauses = &function.clauses;
-                for (column, parameter) in parameters.iter().enumerate() {
-                    let rows = clauses
-                        .iter()
-                        .map(|clause| {
-                            CoverageRow::for_guard(
-                                clause.patterns[column].clone(),
-                                clause.guard.as_ref(),
-                            )
-                        })
-                        .collect();
-                    let (module, clause) = (function.module, &clauses[0]);
-                    self.close_rows(parameter, rows)
-                        .map_err(|message| failure(module, clause.span, message))?;
-                }
-            }
-            for name in &component {
-                if let View::Function(_, result) = self.infer.resolve(monotypes[name]).view()
-                    && matches!(result.view(), View::Function(..))
-                {
-                    let (module, clause) =
-                        (definitions[name].module, &definitions[name].clauses[0]);
-                    let message = format!("`{}` returns a function", self.symbols.spelling(*name));
-                    return Err(failure(module, clause.span, message).note(
-                        "a function value can be passed as an argument but cannot be returned",
-                    ));
-                }
-            }
-            // Resolve bound types so instantiation freshens all their
-            // variables.
-            let bounds: Vec<Bound> = self
-                .inferred_bounds(marks)?
-                .into_iter()
-                .map(|bound| Bound {
-                    owner: self.infer.resolve(bound.owner),
-                    ty: self.infer.resolve(bound.ty),
-                    ..bound
-                })
-                .collect();
-            for name in &component {
-                for clause in &definitions[name].clauses {
-                    if let Some(site) = self
-                        .clause_types
-                        .iter_mut()
-                        .rev()
-                        .find(|typed| typed.site == clause.site)
-                    {
-                        site.bounds.clone_from(&bounds);
-                    }
-                }
-            }
-            let fixed = self.fixed(&names);
-            for name in component {
-                let ty = self.infer.resolve(monotypes[&name]);
-                let mut scheme = self.generalize(&ty, &fixed);
-                // Quantify variables that occur only in bounds too.
-                let mentioned = bounds
-                    .iter()
-                    .flat_map(|bound| free_variables(self.infer.resolve(bound.ty)));
-                for variable in mentioned {
-                    if !fixed.contains(&variable) && !scheme.variables.contains(&variable) {
-                        scheme.variables.push(variable);
-                    }
-                }
-                self.bounds.insert(name, bounds.clone());
-                self.register_unsigned(&methods, name, scheme.clone());
-                self.set_value(name, scheme);
+            self.infer_component(&component, &definitions, &methods)?;
+        }
+        for (name, function) in &definitions {
+            if !unsigned.contains(name) {
+                self.check_signed(function)?;
             }
         }
+        Ok(self.facts(program, &methods))
+    }
 
-        for (name, function) in &definitions {
-            let Some(scheme) = self.values.get(name).cloned() else {
+    fn infer_component(
+        &mut self,
+        component: &[Symbol],
+        definitions: &HashMap<Symbol, &'a n::Function>,
+        methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
+    ) -> Result<(), PassError> {
+        let marks = self.marks();
+        let mut monotypes = HashMap::default();
+        for name in component {
+            let function = definitions[name];
+            let clauses = &function.clauses;
+            let arity = clauses.first().map_or(0, |clause| clause.patterns.len());
+            if clauses.iter().any(|clause| clause.patterns.len() != arity) {
+                let (module, clause) = (function.module, &clauses[0]);
+                return Err(failure(
+                    module,
+                    clause.span,
+                    "clauses of one function have different arities",
+                ));
+            }
+            let ty = if let Some(signature) = self.partial.get(name).cloned() {
+                if signature.parameters.len() != arity {
+                    return Err(failure(
+                        function.module,
+                        clauses[0].span,
+                        format!(
+                            "clause takes {} but its signature takes {}",
+                            counted(arity, "pattern"),
+                            counted(signature.parameters.len(), "parameter")
+                        ),
+                    ));
+                }
+                self.signed_type(&signature, &mut HashMap::default())
+            } else {
+                let parameters = (0..arity).map(|_| self.infer.fresh()).collect();
+                Ty::function(parameters, self.infer.fresh())
+            };
+            self.set_value(
+                *name,
+                Scheme {
+                    variables: Vec::new(),
+                    ty,
+                },
+            );
+            monotypes.insert(*name, ty);
+            self.register_unsigned(
+                methods,
+                *name,
+                Scheme {
+                    variables: Vec::new(),
+                    ty,
+                },
+            );
+        }
+        for name in component {
+            let function = definitions[name];
+            let View::Function(_, result) = self.infer.resolve(monotypes[name]).view() else {
+                unreachable!("a definition's type is a function")
+            };
+            self.signature = function.signature.as_ref();
+            let join_kind = self.return_kind();
+            let join = self.join(function.module, function.clauses[0].span, join_kind, result);
+            for clause in &function.clauses {
+                self.check_clause(function.module, clause, &monotypes[name], Some(join))?;
+            }
+            self.close_join(join)?;
+            self.signature = None;
+        }
+        let types: Vec<Ty> = monotypes.values().copied().collect();
+        let names = component_name_set(&monotypes);
+        self.finish_pending(marks, Finish::Unsigned(&types, &names))?;
+        self.causes.clear();
+        for name in component {
+            let View::Function(parameters, _) = self.infer.resolve(monotypes[name]).view() else {
                 continue;
             };
-            if unsigned.contains(name) {
-                continue;
-            }
-            let module = function.module;
-            for clause in &function.clauses {
-                let marks = self.marks();
-                let super::unify::Instantiation {
-                    ty,
-                    replacements: rigid,
-                } = self.infer.skolemize(&scheme);
-                // Check the body with the signature's rigid variables and
-                // written bounds.
-                self.current = self
-                    .bounds
-                    .get(name)
-                    .map(|bounds| {
-                        bounds
-                            .iter()
-                            .map(|bound| bound.substituted(&rigid))
-                            .collect()
+            let function = definitions[name];
+            let clauses = &function.clauses;
+            for (column, parameter) in parameters.iter().enumerate() {
+                let rows = clauses
+                    .iter()
+                    .map(|clause| {
+                        CoverageRow::for_guard(
+                            clause.patterns[column].clone(),
+                            clause.guard.as_ref(),
+                        )
                     })
-                    .unwrap_or_default();
-                self.current_names = self
-                    .variable_names
-                    .get(name)
-                    .map(|names| {
-                        names
-                            .iter()
-                            .filter_map(|(spelled, variable)| {
-                                rigid.get(variable).map(|ty| (*spelled, *ty))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                self.signature = function.signature.as_ref();
-                let checked = self.check_clause(module, clause, &ty, None);
-                self.signature = None;
-                checked?;
-                self.finish_pending(marks, Finish::Signed)?;
-                self.current.clear();
-                self.current_names.clear();
-                self.causes.clear();
+                    .collect();
+                let (module, clause) = (function.module, &clauses[0]);
+                self.close_rows(parameter, rows)
+                    .map_err(|message| failure(module, clause.span, message))?;
             }
         }
+        for name in component {
+            if let View::Function(_, result) = self.infer.resolve(monotypes[name]).view()
+                && matches!(result.view(), View::Function(..))
+            {
+                let (module, clause) = (definitions[name].module, &definitions[name].clauses[0]);
+                let message = format!("`{}` returns a function", self.symbols.spelling(*name));
+                return Err(failure(module, clause.span, message)
+                    .note("a function value can be passed as an argument but cannot be returned"));
+            }
+        }
+        // Resolve bound types so instantiation freshens all their
+        // variables.
+        let bounds: Vec<Bound> = self
+            .inferred_bounds(marks)?
+            .into_iter()
+            .map(|bound| Bound {
+                owner: self.infer.resolve(bound.owner),
+                ty: self.infer.resolve(bound.ty),
+                ..bound
+            })
+            .collect();
+        for name in component {
+            for clause in &definitions[name].clauses {
+                if let Some(site) = self
+                    .clause_types
+                    .iter_mut()
+                    .rev()
+                    .find(|typed| typed.site == clause.site)
+                {
+                    site.bounds.clone_from(&bounds);
+                }
+            }
+        }
+        let fixed = self.fixed(&names);
+        for &name in component {
+            let ty = self.infer.resolve(monotypes[&name]);
+            let mut scheme = self.generalize(&ty, &fixed);
+            // Quantify variables that occur only in bounds too.
+            let mentioned = bounds
+                .iter()
+                .flat_map(|bound| free_variables(self.infer.resolve(bound.ty)));
+            for variable in mentioned {
+                if !fixed.contains(&variable) && !scheme.variables.contains(&variable) {
+                    scheme.variables.push(variable);
+                }
+            }
+            self.bounds.insert(name, bounds.clone());
+            self.register_unsigned(methods, name, scheme.clone());
+            self.set_value(name, scheme);
+        }
+        Ok(())
+    }
+
+    fn check_signed(&mut self, function: &'a n::Function) -> Result<(), PassError> {
+        let name = &function.name;
+        let scheme = self.values[name].clone();
+        let module = function.module;
+        for clause in &function.clauses {
+            let marks = self.marks();
+            let super::unify::Instantiation {
+                ty,
+                replacements: rigid,
+            } = self.infer.skolemize(&scheme);
+            // Check the body with the signature's rigid variables and
+            // written bounds.
+            self.current = self
+                .bounds
+                .get(name)
+                .map(|bounds| {
+                    bounds
+                        .iter()
+                        .map(|bound| bound.substituted(&rigid))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.current_names = self
+                .variable_names
+                .get(name)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(|(spelled, variable)| {
+                            rigid.get(variable).map(|ty| (*spelled, *ty))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.signature = function.signature.as_ref();
+            let checked = self.check_clause(module, clause, &ty, None);
+            self.signature = None;
+            checked?;
+            self.finish_pending(marks, Finish::Signed)?;
+            self.current.clear();
+            self.current_names.clear();
+            self.causes.clear();
+        }
+        Ok(())
+    }
+
+    fn facts(
+        &mut self,
+        program: &n::Program,
+        methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
+    ) -> Facts {
         self.checked.values = program
             .functions
             .iter()
@@ -272,7 +289,7 @@ impl<'a> Checker<'a> {
                     .map(|method| ((method.owner, *spelling), method.name))
             })
             .collect();
-        Ok(std::mem::take(&mut self.checked))
+        std::mem::take(&mut self.checked)
     }
 
     pub(super) fn public_bound(&self, bound: &Bound) -> InferredBound {
