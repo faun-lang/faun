@@ -385,6 +385,31 @@ const RUNNING: &[Program] = &[
         expected: 4,
     },
     Program {
+        name: "an unsigned definition's callback adds tags to the row its method starts with",
+        source: "walk(xs) -> xs.fold(Done, |acc, x| if x > 3 then Stopped else acc)
+
+         stopped(xs) -> walk(xs) is Stopped
+
+         both(xs, ys) -> (
+           first = xs.fold(Done, |acc, x| if x > 3 then Stopped else acc)
+           ys.fold(first, |acc, y| if y > 7 then Other(y) else acc) is Other(_)
+         )
+
+         trail(xs) -> xs.fold([Start], |seen, x| if x > 3 then seen.append(Big(x)) else seen)
+
+         hunt(xs) -> xs.fold_until(None, |seen, x| if x > 3 then Stop(Found(x)) else Continue(seen)) is Found(_)
+
+         wide : List(Nat) -> [Done, Stopped, Missing]
+         wide([]) -> Missing
+         wide(xs) -> walk(xs)
+
+         one(b) -> if b then 1 else 0
+
+         main! : Host -> []
+         main!(host) -> host.exit!(U8.of_nat(one(stopped([1, 5])) + one(stopped([1])) * 10 + one(both([1, 5], [8])) + one(both([5], [2])) * 10 + trail([1, 5]).len() + one(hunt([1, 5])) + one(wide([5]) is Stopped) + one(wide([]) is Missing)))",
+        expected: 7,
+    },
+    Program {
         name: "the rows a message prints of a failure and of a lone tag are written in signatures",
         source: "say! : Host -> Result({}, [BrokenPipe, NoSpace, Other(Nat)])
          say!(host) -> host.print!(\"\")
