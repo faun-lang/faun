@@ -1,0 +1,7 @@
+error: type `Color` has no constructor `Gren`
+ --> a_misspelled_constructor_inside_err_in_unsigned_clauses.fn:4:16
+  |
+4 | pick(_) -> Err(Gren)
+  |                ^^^^
+  |
+  = help: did you mean `Green`?

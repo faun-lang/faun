@@ -1,0 +1,7 @@
+error: type `Color` has no constructor `Gren`
+ --> a_misspelled_constructor_beside_another_as_an_argument.fn:5:20
+  |
+5 | colors = both(Red, Gren)
+  |                    ^^^^
+  |
+  = help: did you mean `Green`?

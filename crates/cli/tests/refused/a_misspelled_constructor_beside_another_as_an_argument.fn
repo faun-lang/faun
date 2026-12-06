@@ -1,0 +1,5 @@
+Color : [Red, Green]
+
+both(a, b) -> [a, b]
+
+colors = both(Red, Gren)

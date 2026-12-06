@@ -1,0 +1,7 @@
+error: type `Bool` has no constructor `Flase`
+ --> a_misspelled_false_beside_true.fn:2:12
+  |
+2 | test(_) -> Flase
+  |            ^^^^^
+  |
+  = help: did you mean `False`?
