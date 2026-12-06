@@ -440,6 +440,32 @@ const RUNNING: &[Program] = &[
         expected: 71,
     },
     Program {
+        name: "a comparison names a tag that a branch, a callback or the caller gives, and two results need share none",
+        source: "status : Nat -> [Done, Failed]
+         status(n) -> if n == 0 then Done else Failed
+
+         load : Nat -> Result(Nat, [Missing])
+         load(n) -> if n == 0 then Err(Missing) else Ok(n)
+
+         other : Nat -> Result(Nat, [Gone])
+         other(n) -> if n == 9 then Err(Gone) else Ok(n)
+
+         wider(n) -> if n > 5 then Other else status(n)
+
+         same(x) -> x == Whatever
+
+         climbed(0) -> status(0)
+         climbed(n) -> if climbed(n - 1) == Stopped then Stopped else if n > 2 then Stopped else status(n)
+
+         walk(xs) -> xs.fold(Done, |acc, x| if acc == Stopped then acc else if x > 3 then Stopped else acc)
+
+         one(b) -> if b then 1 else 0
+
+         main! : Host -> []
+         main!(host) -> host.exit!(U8.of_nat(one(load(3) == other(3)) + one(wider(9) == Other) + one(same(Whatever)) + one(climbed(4) == Stopped) + one(walk([1, 5]) == Stopped) + one(same(Done)) * 10))",
+        expected: 5,
+    },
+    Program {
         name: "the rows a message prints of a failure and of a lone tag are written in signatures",
         source: "say! : Host -> Result({}, [BrokenPipe, NoSpace, Other(Nat)])
          say!(host) -> host.print!(\"\")

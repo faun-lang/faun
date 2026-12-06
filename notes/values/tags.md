@@ -66,7 +66,8 @@ The body may answer only those tags: `first([]) -> Err(Nope)` under
 `[Empty]` is rejected with `` `Nope` is not among the tags of `[Empty]` ``.
 A caller may still join `first`'s row with its own, as `?` does. A test
 joins nothing: `xs.first() is Err(Emtpy)` is rejected, since no value of
-the row has that tag. A row in a parameter is
+the row has that tag, and so is `xs.first() == Err(Emtpy)`. A row in a
+parameter is
 what the definition handles, and stays closed. Clauses, or an `is`'s arms,
 that take a row apart with no catch-all close it too, so after `f(A) -> 1`
 and `f(B) -> 2`, the call `f(C)` is rejected.
@@ -336,6 +337,13 @@ expression built it. A row still being inferred is left alone: a
 parameter's without a signature, or a recursive definition's before its
 other clauses are read. Such a test may still name a tag no value has.
 
+### Why does a comparison follow the same rule?
+
+`status(n) == Dnoe` is never true, as `status(n) is Dnoe` is not. Only a tag
+written in the comparison is checked, at any depth in a constructor, a tuple,
+a record or a list. Two results whose errors share no tag may be compared,
+since both may be `Ok`.
+
 ### Why can exports hide constructors?
 
 So a module can promise something about every value of a type. Only
@@ -372,8 +380,8 @@ bot's own.
 
 ## History
 
-- **2026-12-06:** a result's row may no longer write `*`, and a test may no
-  longer name a tag that its value cannot have.
+- **2026-12-06:** a result's row may no longer write `*`, and a test or a
+  comparison may no longer name a tag that its value cannot have.
 - **2026-11-21:** a row may write `*`, `[A, *]`, a rest its caller
   chooses, as a record's `*` is. Before, the grammar rejected it, "expected
   one of `]`, a type name, found `*`", though inference made such rows

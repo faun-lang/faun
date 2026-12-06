@@ -34,7 +34,12 @@ impl Checker<'_> {
         let mentions = |ty: Ty| contains(self.infer.resolve(ty), rest);
         self.open.iter().any(|name| mentions(self.values[name].ty))
             || self.pending_methods.iter().any(|pending| {
+                // A row's own methods only read it.
                 !pending.resolved
+                    && !matches!(
+                        self.infer.resolve(pending.receiver).view(),
+                        View::Variants(..)
+                    )
                     && (mentions(pending.receiver)
                         || mentions(pending.result)
                         || pending.arguments.iter().any(|argument| mentions(*argument)))

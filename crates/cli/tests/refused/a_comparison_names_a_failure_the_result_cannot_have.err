@@ -1,0 +1,7 @@
+error: `[Denied(Str), Missing]` has no tag `Mising`
+ --> a_comparison_names_a_failure_the_result_cannot_have.fn:5:23
+  |
+5 | expect load(0) == Err(Mising)
+  |                       ^^^^^^
+  |
+  = help: did you mean `Missing`?

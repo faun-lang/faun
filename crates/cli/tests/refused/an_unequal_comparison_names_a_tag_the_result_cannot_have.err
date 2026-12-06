@@ -1,0 +1,7 @@
+error: `[Done, Failed]` has no tag `Dnoe`
+ --> an_unequal_comparison_names_a_tag_the_result_cannot_have.fn:5:25
+  |
+5 | f(n) -> if status(n) != Dnoe then 1 else 2
+  |                         ^^^^
+  |
+  = help: did you mean `Done`?
