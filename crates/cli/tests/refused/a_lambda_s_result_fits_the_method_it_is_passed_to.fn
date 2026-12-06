@@ -1,0 +1,2 @@
+f : List(Nat) -> List(Nat)
+f(xs) -> xs.filter(|x| x + 1)

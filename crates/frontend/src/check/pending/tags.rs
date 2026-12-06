@@ -4,6 +4,8 @@ use super::{
     failure, show_pair,
 };
 
+use crate::check::cause::{Cause, Field};
+
 impl Checker<'_> {
     /// Turn unresolved members on generic variables into bounds. Repeated uses
     /// of a member on one variable share a type.
@@ -119,7 +121,8 @@ impl Checker<'_> {
                         _ => fields,
                     };
                     let row = self.tag(pending.dual.spelling, fields);
-                    self.unify_at(pending.module, pending.span, &row, &pending.result)?;
+                    self.unify_at(pending.module, pending.span, &row, &pending.result)
+                        .map_err(|error| self.explain_recorded(error, pending.at(), None))?;
                     self.checked
                         .readings
                         .insert(pending.dual.site, Reading::Tag(pending.dual.spelling));
@@ -149,7 +152,12 @@ impl Checker<'_> {
                 }
                 _ => self.tag(pending.label, Vec::new()),
             };
-            self.unify_at(pending.module, pending.span, &expected_type, &pending.ty)?;
+            let at = ModuleSite {
+                module: pending.module,
+                span: pending.span,
+            };
+            self.unify_at(pending.module, pending.span, &expected_type, &pending.ty)
+                .map_err(|error| self.explain_recorded(error, at, None))?;
             self.pending_bare[index].resolved = true;
             progress = true;
         }
@@ -224,12 +232,13 @@ impl Checker<'_> {
             checker.infer.unify(pending.result, built).map_err(|_| {
                 let TypePair { expected, found } =
                     show_pair(expected_type, checker.infer.resolve(built), checker.symbols);
-                failure(pending.module, pending.span, "mismatched types")
+                let error = failure(pending.module, pending.span, "mismatched types")
                     .expected_found(expected, found.clone())
                     .note(format!(
                         "`{}` builds `{found}`",
                         checker.symbols.text(pending.dual.spelling)
-                    ))
+                    ));
+                checker.explain_recorded(error, pending.at(), None)
             })
         };
         match &pending.fields {
@@ -253,6 +262,20 @@ impl Checker<'_> {
                 }
                 builds(self, &result)?;
                 for (at, (field, parameter)) in fields.iter().zip(parameters.iter()).enumerate() {
+                    if let Some(written) = pending.field_sites.get(at)
+                        && !parameter.has_variables()
+                    {
+                        let cause = Cause::Field(Field {
+                            constructor: chosen,
+                            at,
+                            ty: *parameter,
+                        });
+                        let site = ModuleSite {
+                            module: pending.module,
+                            span: written.span,
+                        };
+                        self.causes.insert(site, cause);
+                    }
                     self.field_flows(pending, at, field, parameter)?;
                 }
             }

@@ -1,6 +1,8 @@
 error: a numeral cannot be a `[]`
  --> a_branch_of_another_type_does_not_answer_the_empty_row.fn:4:24
   |
+3 | f : Nat -> []
+  |            -- expected because of this return type
 4 | f(n) -> if n == 0 then 3 else f(n)
   |                        ^ expected `[]`, found a numeral
   |

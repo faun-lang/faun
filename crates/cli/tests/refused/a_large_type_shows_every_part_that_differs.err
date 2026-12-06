@@ -7,7 +7,7 @@ error: mismatched types
 5 | f(people) -> count(people)
   |              ----- ^^^^^^ expected one type, found another
   |              |
-  |              arguments to this function are incorrect
+  |              this function needs another type
   |
   = note: expected `List({age: Nat, name: Str, …})`
              found `List({age: Str, name: Nat, …})`

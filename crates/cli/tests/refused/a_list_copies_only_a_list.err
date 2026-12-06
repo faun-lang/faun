@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_list_copies_only_a_list.fn:2:11
+  |
+2 | f(s) -> [*s]
+  |           ^ expected `List(_)`, found `Str`
+  |
+  = note: `*` in a list copies the elements of another list

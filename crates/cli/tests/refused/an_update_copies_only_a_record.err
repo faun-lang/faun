@@ -1,0 +1,7 @@
+error: mismatched types
+ --> an_update_copies_only_a_record.fn:2:17
+  |
+2 | f(n) -> {x: 1, *n}
+  |                 ^ expected `{x: _, *}`, found `Nat`
+  |
+  = note: `*` in a record copies the fields of another record

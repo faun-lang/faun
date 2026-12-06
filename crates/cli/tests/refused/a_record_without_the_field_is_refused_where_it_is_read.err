@@ -7,4 +7,4 @@ error: the record `{age: _}` has no field `name`
 7 | main!(host) -> host.exit!(U8.of_nat(get_name({age: 3})))
   |                                     -------- ^^^^^^^^
   |                                     |
-  |                                     arguments to this function are incorrect
+  |                                     this function needs another type

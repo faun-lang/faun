@@ -7,7 +7,7 @@ error: mismatched types
 9 | main!(host) -> host.exit!(U8.of_nat(bad(pair)))
   |                                     --- ^^^^ expected one type, found another
   |                                     |
-  |                                     arguments to this function are incorrect
+  |                                     this function needs another type
   |
   = note: expected `{x: Nat}`
              found `(_, _)`

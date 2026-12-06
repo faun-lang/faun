@@ -7,7 +7,7 @@ error: mismatched types
 14 | main!(host) -> host.exit!(U8.of_nat(x_of(Point.of(1, 2))))
    |                                     ---- ^^^^^^^^^^^^^^ expected one type, found another
    |                                     |
-   |                                     arguments to this function are incorrect
+   |                                     this function needs another type
    |
    = note: expected `{x: Nat, *}`
               found `Point`

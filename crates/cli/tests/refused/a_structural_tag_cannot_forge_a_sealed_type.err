@@ -2,7 +2,13 @@ error: mismatched types
  --> a_structural_tag_cannot_forge_a_sealed_type/main.fn:6:44
   |
 6 | main!(host) -> host.exit!(U8.of_nat(accept(NotFound)))
-  |                                            ^^^^^^^^ expected one type, found another
+  |                                     ------ ^^^^^^^^ expected one type, found another
+  |                                     |
+  |                                     this function needs another type
+ ::: a_structural_tag_cannot_forge_a_sealed_type/sealed.fn:8:1
+  |
+8 | accept : Failure -> Nat
+  | ----------------------- function defined here
   |
   = note: expected `Failure`
              found `[NotFound, *]`

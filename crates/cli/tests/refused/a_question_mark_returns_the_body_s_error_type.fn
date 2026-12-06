@@ -1,0 +1,2 @@
+f : Result(Nat, Str) -> Result(Nat, Nat)
+f(result) -> Ok(result?)

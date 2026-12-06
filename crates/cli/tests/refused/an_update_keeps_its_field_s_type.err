@@ -1,0 +1,7 @@
+error: mismatched types
+ --> an_update_keeps_its_field_s_type.fn:2:17
+  |
+2 | f(point) -> {x: "a", *point}
+  |                 ^^^   ----- expected because this is `{x: Nat, y: Nat}`
+  |                 |
+  |                 expected `Nat`, found `Str`

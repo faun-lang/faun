@@ -7,6 +7,7 @@
 use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
+use super::cause::{Callee, Cause, TypedSpan};
 use super::joins::is_never;
 use super::render::{TypePair, show, show_pair};
 use super::unify::{Scheme, free_variables, replaced, ty_embeds};
@@ -86,13 +87,16 @@ impl Checker<'_> {
         field: &Ty,
         expected_type: &Ty,
     ) -> Result<(), PassError> {
+        let module = pending.module;
         let Some(&ExpressionSite { site, span }) = pending.field_sites.get(at) else {
-            return self.unify_at(pending.module, pending.span, field, expected_type);
+            return self
+                .unify_at(module, pending.span, field, expected_type)
+                .map_err(|error| self.explain_recorded(error, pending.at(), None));
         };
-        let widened = self
-            .infer
-            .subsume(field, expected_type)
-            .map_err(|reason| self.mismatch(pending.module, span, field, expected_type, &reason))?;
+        let widened = self.infer.subsume(field, expected_type).map_err(|reason| {
+            let error = self.mismatch(module, span, field, expected_type, &reason);
+            self.explain_recorded(error, ModuleSite { module, span }, None)
+        })?;
         if widened {
             self.widenings.push(TypedSite {
                 site,
@@ -127,16 +131,32 @@ impl Checker<'_> {
             member,
             arguments: arguments.iter().map(|argument| argument.span).collect(),
         };
-        let receiver = self.expr(module, receiver, locals)?;
+        let receiver_type = self.expr(module, receiver, locals)?;
         let mut argument_types = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            argument_types.push(self.expr(module, argument, locals)?);
+        for (at, argument) in arguments.iter().enumerate() {
+            let ty = self.expr(module, argument, locals)?;
+            let cause = member.map_or(
+                Cause::Equal(TypedSpan {
+                    span: receiver.span,
+                    ty: receiver_type,
+                }),
+                |member| Callee::method(member, None).argument(at, arguments.len()),
+            );
+            self.record_cause(module, argument, &ty, cause);
+            if member.is_none() {
+                let operand = TypedSpan {
+                    span: argument.span,
+                    ty,
+                };
+                self.record_cause(module, receiver, &receiver_type, Cause::Equal(operand));
+            }
+            argument_types.push(ty);
         }
         Ok(self.defer_method(
             module,
             site,
             MethodCall {
-                receiver,
+                receiver: receiver_type,
                 name,
                 arguments: argument_types,
                 reach: Reach::Called,

@@ -1,12 +1,12 @@
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
-    Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, JoinKind, PassError, Reach,
-    Scheme, Symbol, Ty, TypeVariable, View, component_name_set, components, counted, failure,
+    Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError, Reach, Scheme,
+    Symbol, Ty, TypeVariable, View, component_name_set, components, counted, failure,
     free_variables, n,
 };
 
-impl Checker<'_> {
-    pub(super) fn check(&mut self, program: &n::Program) -> Result<Facts, PassError> {
+impl<'a> Checker<'a> {
+    pub(super) fn check(&mut self, program: &'a n::Program) -> Result<Facts, PassError> {
         let definitions: HashMap<_, _> = program
             .functions
             .iter()
@@ -74,16 +74,19 @@ impl Checker<'_> {
                 let View::Function(_, result) = self.infer.resolve(monotypes[name]).view() else {
                     unreachable!("a definition's type is a function")
                 };
-                let join_kind = JoinKind::Returns(None);
+                self.signature = function.signature.as_ref();
+                let join_kind = self.return_kind();
                 let join = self.join(function.module, function.clauses[0].span, join_kind, result);
                 for clause in &function.clauses {
                     self.check_clause(function.module, clause, &monotypes[name], Some(join))?;
                 }
                 self.close_join(join)?;
+                self.signature = None;
             }
             let types: Vec<Ty> = monotypes.values().copied().collect();
             let names = component_name_set(&monotypes);
             self.finish_pending(marks, Finish::Unsigned(&types, &names))?;
+            self.causes.clear();
             for name in &component {
                 let View::Function(parameters, _) = self.infer.resolve(monotypes[name]).view()
                 else {
@@ -198,16 +201,14 @@ impl Checker<'_> {
                             .collect()
                     })
                     .unwrap_or_default();
-                self.written_result = function
-                    .signature
-                    .as_ref()
-                    .and_then(|signature| signature.result_span);
+                self.signature = function.signature.as_ref();
                 let checked = self.check_clause(module, clause, &ty, None);
-                self.written_result = None;
+                self.signature = None;
                 checked?;
                 self.finish_pending(marks, Finish::Signed)?;
                 self.current.clear();
                 self.current_names.clear();
+                self.causes.clear();
             }
         }
         self.checked.values = program

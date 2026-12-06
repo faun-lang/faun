@@ -1,0 +1,11 @@
+error: mismatched types
+ --> a_question_mark_returns_the_body_s_error_type.fn:2:17
+  |
+1 | f : Result(Nat, Str) -> Result(Nat, Nat)
+  |                         ---------------- expected because of this return type
+2 | f(result) -> Ok(result?)
+  |                 ^^^^^^^ expected one type, found another
+  |
+  = note: expected `Result(Nat, Nat)`
+             found `Result(Nat, Str)`
+  = note: `?` returns an `Err` early from this body

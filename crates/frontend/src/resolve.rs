@@ -320,7 +320,7 @@ fn resolve_module(
                     spelling,
                     parameters: Vec::new(),
                     result: h::Type::Named(boolean.canonical, Vec::new()),
-                    result_span: None,
+                    source: h::SignatureSource::Expect,
                     constraints: Vec::new(),
                 }));
                 items.push(h::Item::Clause(resolve_clause(

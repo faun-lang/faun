@@ -66,7 +66,7 @@ impl HostIds {
             spelling,
             parameters: vec![h::Type::Named(self.host, Vec::new())],
             result: h::Type::Variants(Vec::new(), false),
-            result_span: None,
+            source: h::SignatureSource::Implied,
             constraints: Vec::new(),
         })
     }
