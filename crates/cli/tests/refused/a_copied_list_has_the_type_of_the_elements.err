@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_copied_list_has_the_type_of_the_elements.fn:2:21
+  |
+2 | f(n, names) -> [n, *names]
+  |                 -   ^^^^^ expected `List(Nat)`, found `List(Str)`
+  |                 |
+  |                 expected because this is `Nat`

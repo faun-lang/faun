@@ -7,4 +7,4 @@ error: mismatched types
 7 | count(n) -> shout(n)
   |             ----- ^ expected `Str`, found `Nat`
   |             |
-  |             arguments to this function are incorrect
+  |             this function needs another type

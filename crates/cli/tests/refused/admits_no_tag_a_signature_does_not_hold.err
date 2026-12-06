@@ -1,5 +1,9 @@
 error: `Blah` is not a tag of `[NotFound]`
  --> admits_no_tag_a_signature_does_not_hold.fn:8:14
   |
+7 | bar : Nat -> Result(Nat, [NotFound])
+  |              ----------------------- expected because of this return type
 8 | bar(n) -> Ok(dog(n)?)
   |              ^^^^^^^
+  |
+  = note: `?` returns an `Err` early from this body

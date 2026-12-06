@@ -57,6 +57,10 @@ impl Checker<'_> {
         &mut self,
         numeral: &PendingNumeral,
     ) -> Result<(), PassError> {
+        let at = ModuleSite {
+            module: numeral.module,
+            span: numeral.span,
+        };
         let ty = self.infer.resolve(numeral.ty);
         let float = match ty.view() {
             View::Named(name, []) => self.prelude.floats.iter().find(|float| float.ty == name),
@@ -73,14 +77,15 @@ impl Checker<'_> {
                 return Ok(());
             }
             (Some(_), None) => {
-                return Err(failure(
+                let error = failure(
                     numeral.module,
                     numeral.span,
                     format!(
                         "a decimal numeral cannot be a `{}`: it is a float, an `F32` or an `F64`",
                         show(ty, self.symbols)
                     ),
-                ));
+                );
+                return Err(self.explain_recorded(error, at, Some(ty)));
             }
             (None, Some(float)) => {
                 return Err(failure(
@@ -121,6 +126,7 @@ impl Checker<'_> {
                 let error = failure(numeral.module, numeral.span, message)
                     .label(format!("expected `{shown}`, found a numeral"))
                     .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`");
+                let error = self.explain_recorded(error, at, Some(ty));
                 let converts = matches!(ty.view(), View::Named(owner, _)
                     if self.symbols.find("of_nat").and_then(|of_nat| self.methods.get(&of_nat))
                         .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));

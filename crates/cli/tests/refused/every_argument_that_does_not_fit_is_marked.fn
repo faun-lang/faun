@@ -1,0 +1,4 @@
+greet : (Str, Nat) -> Str
+greet(name, _) -> name
+
+expect greet(1, "a") == "a"

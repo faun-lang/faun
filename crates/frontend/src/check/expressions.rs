@@ -1,11 +1,97 @@
+use super::cause::entry;
+use super::render::differ;
 use super::{
-    Advised, Checker, Coverage, CoverageRow, ExpressionSite, FunctionInputs, JoinConstraint,
-    JoinKind, MethodCall, MethodName, ModuleId, Notation, PassError, PendingBare, PendingClosing,
-    PendingNumeral, Reach, Scheme, Sign, Ty, TypedSite, View, WrittenCall, binary_member, blessed,
-    collect_pattern_locals, failure, h, names_a_function, test_in, unary_member,
+    Advised, Cause, Checker, Collection, Coverage, CoverageRow, ExpressionSite, FunctionInputs,
+    JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
+    PassError, PendingBare, PendingClosing, PendingNumeral, Reach, Scheme, Sign, Symbol, Ty,
+    TypedSite, TypedSpan, View, binary_member, blessed, collect_pattern_locals, failure, h,
+    names_a_function, test_in, unary_member,
 };
+use crate::ast::Span;
+
+struct Update<'e> {
+    copied: TypedSpan,
+    fields: &'e [(Symbol, h::Expr)],
+    /// An open record of the fields as they are written.
+    shape: Ty,
+}
 
 impl Checker<'_> {
+    fn list(
+        &mut self,
+        module: ModuleId,
+        span: Span,
+        elements: &[h::Expr],
+        rest: Option<&h::Expr>,
+        locals: &mut Vec<Option<Scheme>>,
+    ) -> Result<Ty, PassError> {
+        let element = self.infer.fresh();
+        let mut unknown = Vec::new();
+        let mut decided_by = None;
+        for expression in elements {
+            let ty = self.expr(module, expression, locals)?;
+            let cause = decided_by.map_or(Cause::Within(span), Cause::Equal);
+            if matches!(self.infer.resolve(ty).view(), View::Var(_)) {
+                unknown.push(expression);
+            } else if decided_by.is_none() {
+                decided_by = Some(TypedSpan {
+                    span: expression.span,
+                    ty,
+                });
+            }
+            self.expect_type(module, expression, &ty, &element, cause)?;
+        }
+        if let Some(decided_by) = decided_by {
+            for expression in unknown {
+                self.set_cause(module, expression, Cause::Equal(decided_by));
+            }
+        }
+        let list = self.list_type(element);
+        if let Some(rest) = rest {
+            let actual = self.expr(module, rest, locals)?;
+            let is_list = matches!(self.infer.resolve(actual).view(), View::Named(name, _) if name == self.prelude.list);
+            let cause = decided_by
+                .filter(|_| is_list)
+                .map_or(Cause::Copied(Collection::List), Cause::Containing);
+            self.expect_type(module, rest, &actual, &list, cause)?;
+        }
+        Ok(list)
+    }
+
+    /// Point at the field whose value has another type, or at a copied value
+    /// that is not a record.
+    fn update_mismatch(
+        &self,
+        ModuleSite { module, span }: ModuleSite,
+        Update {
+            copied,
+            fields,
+            shape,
+        }: Update<'_>,
+        reason: &Mismatch,
+    ) -> PassError {
+        let View::Record(had, _) = self.infer.resolve(copied.ty).view() else {
+            let error = self.mismatch(module, copied.span, &copied.ty, &shape, reason);
+            return self.explain(error, module, Cause::Copied(Collection::Record), None);
+        };
+        let View::Record(written, _) = self.infer.resolve(shape).view() else {
+            unreachable!("an update writes a record")
+        };
+        let replaced = fields
+            .iter()
+            .filter_map(|(name, value)| {
+                let (actual, expected) = (entry(written, *name)?, entry(had, *name)?);
+                differ(*actual, *expected)
+                    .then(|| self.mismatch(module, value.span, actual, expected, reason))
+            })
+            // The update inside a path has the span of the whole one.
+            .find(|error| error.at != Some(ModuleSite { module, span }));
+        replaced.map_or_else(
+            || self.mismatch(module, span, &copied.ty, &shape, reason),
+            |error| self.explain(error, module, Cause::Containing(copied), None),
+        )
+    }
+
     pub(super) fn expr(
         &mut self,
         module: ModuleId,
@@ -168,19 +254,19 @@ impl Checker<'_> {
                     );
                 }
                 let tested = self.tested_value(module, value, locals)?;
-                self.tested_pattern(module, pattern, &tested, locals, *pattern_span)?;
+                self.tested_pattern(module, pattern, tested, locals, *pattern_span)?;
                 Ok(self.bool_type())
             }
             h::ExprKind::Match(value, arms) => {
                 let tested = self.tested_value(module, value, locals)?;
                 let join_ty = self.infer.fresh();
-                let join = self.join(module, expression.span, JoinKind::Arms(value.span), join_ty);
+                let join = self.join(module, expression.span, JoinKind::Arms, join_ty);
                 for arm in arms {
-                    self.tested_pattern(module, &arm.pattern, &tested, locals, arm.pattern_span)?;
+                    self.tested_pattern(module, &arm.pattern, tested, locals, arm.pattern_span)?;
                     if let Some(guard) = &arm.guard {
                         let condition_ty = self.expr(module, guard, locals)?;
                         let bool_ = self.bool_type();
-                        self.unify_at(module, guard.span, &condition_ty, &bool_)?;
+                        self.expect_type(module, guard, &condition_ty, &bool_, Cause::Guard)?;
                     }
                     let branch_ty = self.expr(module, &arm.body, locals)?;
                     self.add_join_input(
@@ -201,7 +287,7 @@ impl Checker<'_> {
                 self.pending_closings.push(PendingClosing {
                     module,
                     span: value.span,
-                    ty: tested,
+                    ty: tested.ty,
                     rows,
                 });
                 Ok(join_ty)
@@ -209,7 +295,7 @@ impl Checker<'_> {
             h::ExprKind::If(condition, yes, no) => {
                 let condition_ty = self.expr(module, condition, locals)?;
                 let bool_ = self.bool_type();
-                self.unify_at(module, condition.span, &condition_ty, &bool_)?;
+                self.expect_type(module, condition, &condition_ty, &bool_, Cause::IfCondition)?;
                 let join_ty = self.infer.fresh();
                 let join = self.join(module, expression.span, JoinKind::Branches, join_ty);
                 for branch in [yes, no] {
@@ -301,22 +387,14 @@ impl Checker<'_> {
                 Ok(Ty::named(self.prelude.str_, Vec::new()))
             }
             h::ExprKind::List(elements, rest) => {
-                let element = self.infer.fresh();
-                for expression in elements {
-                    let actual = self.expr(module, expression, locals)?;
-                    self.unify_at(module, expression.span, &actual, &element)?;
-                }
-                let list = self.list_type(element);
-                if let Some(rest) = rest {
-                    let actual = self.expr(module, rest, locals)?;
-                    self.unify_at(module, rest.span, &actual, &list)?;
-                }
-                Ok(list)
+                self.list(module, expression.span, elements, rest.as_deref(), locals)
             }
             h::ExprKind::Record(fields) => {
                 let mut inferred = Vec::with_capacity(fields.len());
                 for (name, value) in fields {
-                    inferred.push((*name, self.expr(module, value, locals)?));
+                    let ty = self.expr(module, value, locals)?;
+                    self.record_cause(module, value, &ty, Cause::Within(expression.span));
+                    inferred.push((*name, ty));
                 }
                 inferred.sort_by_key(|(name, _)| *name);
                 Ok(Ty::record(inferred, None))
@@ -324,20 +402,42 @@ impl Checker<'_> {
             h::ExprKind::Tuple(members) => {
                 let mut inferred = Vec::with_capacity(members.len());
                 for member in members {
-                    inferred.push(self.expr(module, member, locals)?);
+                    let ty = self.expr(module, member, locals)?;
+                    self.record_cause(module, member, &ty, Cause::Within(expression.span));
+                    inferred.push(ty);
                 }
                 Ok(Ty::tuple(inferred))
             }
             // An update must preserve the record's field names and field types.
             h::ExprKind::Update(base, fields) => {
                 let updated = self.expr(module, base, locals)?;
+                let copied = TypedSpan {
+                    span: base.span,
+                    ty: updated,
+                };
                 let mut named = Vec::with_capacity(fields.len());
                 for (name, value) in fields {
-                    named.push((*name, self.expr(module, value, locals)?));
+                    let ty = self.expr(module, value, locals)?;
+                    self.record_cause(module, value, &ty, Cause::Containing(copied));
+                    named.push((*name, ty));
                 }
                 named.sort_by_key(|(name, _)| *name);
                 let shape = Ty::record(named, Some(self.infer.fresh()));
-                self.unify_at(module, expression.span, &updated, &shape)?;
+                self.infer.unify(updated, shape).map_err(|reason| {
+                    let at = ModuleSite {
+                        module,
+                        span: expression.span,
+                    };
+                    self.update_mismatch(
+                        at,
+                        Update {
+                            copied,
+                            fields,
+                            shape,
+                        },
+                        &reason,
+                    )
+                })?;
                 Ok(updated)
             }
             h::ExprKind::Lambda(patterns, body) => {
@@ -357,7 +457,12 @@ impl Checker<'_> {
                     self.pattern(module, pattern, parameter, locals, expression.span)?;
                 }
                 let join_ty = self.infer.fresh();
-                let join = self.join(module, body.span, JoinKind::Returns(None), join_ty);
+                let join = self.join(
+                    module,
+                    body.span,
+                    JoinKind::Lambda(expression.span),
+                    join_ty,
+                );
                 self.return_joins.push(Some(join));
                 let result = self.expr(module, body, locals);
                 self.return_joins.pop();
@@ -386,7 +491,9 @@ impl Checker<'_> {
                 };
                 let mut fields = Vec::with_capacity(arguments.len());
                 for argument in arguments {
-                    fields.push(self.expr(module, argument, locals)?);
+                    let ty = self.expr(module, argument, locals)?;
+                    self.set_cause(module, argument, Cause::Within(expression.span));
+                    fields.push(ty);
                 }
                 let sites = arguments
                     .iter()
@@ -403,39 +510,14 @@ impl Checker<'_> {
                 };
                 let mut fields = Vec::with_capacity(arguments.len());
                 for argument in arguments {
-                    fields.push(self.expr(module, argument, locals)?);
+                    let ty = self.expr(module, argument, locals)?;
+                    self.set_cause(module, argument, Cause::Within(expression.span));
+                    fields.push(ty);
                 }
                 Ok(self.tag(label, fields))
             }
             h::ExprKind::Call(head, arguments) => {
-                let head_type = self.expr(module, head, locals)?;
-                let mut argument_types = Vec::with_capacity(arguments.len());
-                for argument in arguments {
-                    argument_types.push(self.expr(module, argument, locals)?);
-                }
-                // Report a mismatched argument at its own span when the
-                // callee's type is known.
-                if let View::Function(parameters, result) = self.infer.resolve(head_type).view() {
-                    if parameters.len() != arguments.len() {
-                        let call = WrittenCall {
-                            span: expression.span,
-                            head,
-                            arguments,
-                            argument_types: &argument_types,
-                        };
-                        return Err(self.miscounted_call(module, call, parameters));
-                    }
-                    let given = arguments.iter().zip(&argument_types);
-                    for ((argument, ty), parameter) in given.zip(parameters.iter()) {
-                        self.unify_at(module, argument.span, ty, parameter)
-                            .map_err(|error| self.annotate_argument_error(error, module, head))?;
-                    }
-                    return Ok(result);
-                }
-                let result = self.infer.fresh();
-                let function = Ty::function(argument_types, result);
-                self.unify_at(module, expression.span, &function, &head_type)?;
-                Ok(result)
+                self.call(module, expression.span, head, arguments, locals)
             }
             h::ExprKind::Member(receiver, member) => {
                 let receiver = self.expr(module, receiver, locals)?;

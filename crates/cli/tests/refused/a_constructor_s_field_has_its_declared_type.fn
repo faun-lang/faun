@@ -1,0 +1,4 @@
+Shape : [Circle(Nat), Named(Str, Nat)]
+
+f : Nat -> Shape
+f(n) -> Named(n, n)

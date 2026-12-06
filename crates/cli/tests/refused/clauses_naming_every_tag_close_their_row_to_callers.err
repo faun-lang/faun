@@ -1,5 +1,10 @@
 error: `C` is not a tag of `[A, B]`
  --> clauses_naming_every_tag_close_their_row_to_callers.fn:7:39
   |
+3 | f(A) -> 1
+  | --------- function defined here
+...
 7 | main!(host) -> host.exit!(U8.of_nat(f(C)))
-  |                                       ^
+  |                                     - ^
+  |                                     |
+  |                                     this function needs another type

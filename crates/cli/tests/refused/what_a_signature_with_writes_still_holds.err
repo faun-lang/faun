@@ -1,5 +1,7 @@
 error: mismatched types
  --> what_a_signature_with_writes_still_holds.fn:4:16
   |
+3 | count : Nat -> Result(Str, _)
+  |                -------------- expected because of this return type
 4 | count(n) -> Ok(n)
   |                ^ expected `Str`, found `Nat`

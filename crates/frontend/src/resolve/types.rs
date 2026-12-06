@@ -143,7 +143,7 @@ pub(super) fn resolve_signature(
         span: signature.span,
         name,
         spelling: symbols.intern(signature.name.text(source)),
-        parameters: tree[signature.parameters]
+        parameters: parameters
             .iter()
             .map(|&ty| resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols))
             .collect::<Result<_, _>>()?,
@@ -154,7 +154,10 @@ pub(super) fn resolve_signature(
             scope,
             symbols,
         )?,
-        result_span: Some(tree[signature.result].span()),
+        source: h::SignatureSource::Written {
+            parameters: parameters.iter().map(|&ty| tree[ty].span()).collect(),
+            result: tree[signature.result].span(),
+        },
         constraints: tree[signature.constraints]
             .iter()
             .map(|constraint| {

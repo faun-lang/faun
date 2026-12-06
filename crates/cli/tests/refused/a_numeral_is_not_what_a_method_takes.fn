@@ -1,0 +1,2 @@
+f : Str -> Bool
+f(s) -> s.starts_with(1)

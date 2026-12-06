@@ -1,0 +1,5 @@
+f : Nat -> Nat
+f(n) -> n is (
+  m if m then 1
+  _ then 2
+)

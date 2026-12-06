@@ -1,11 +1,12 @@
 use super::{
     Advised, BoundMember, BoundSite, CallMismatch, Checker, ConstructorRecord, Defaulted, HashMap,
     HashSet, MethodImpl, MethodSource, ModuleSite, NumeralOperation, Pass, PassError,
-    PendingMethod, Reach, Requirement, Scheme, SuppliedArguments, Symbol, Ty, View,
+    PendingMethod, Reach, Requirement, Scheme, SuppliedArguments, Symbol, Ty, TypePair, View,
     apply_signature, argument_at, counted, extra_arguments, failure, free_variables, given,
-    missing_arguments, n, replaced, show,
+    missing_arguments, n, replaced, show, show_pair,
 };
-use crate::check::miscounted_callback;
+use crate::check::calls::PassedArguments;
+use crate::check::{Callee, Cause, Mismatch, TypedSpan};
 use crate::spelling::closest;
 
 impl Checker<'_> {
@@ -190,16 +191,7 @@ impl Checker<'_> {
             return None;
         }
         let receiver = self.infer.resolve(pending.receiver);
-        let takes = match receiver.view() {
-            View::Named(name, []) => {
-                name == self.prelude.nat
-                    || name == self.prelude.int
-                    || self.prelude.words.iter().any(|word| word.ty == name)
-            }
-            View::Var(_) | View::Rigid(_) => true,
-            _ => false,
-        };
-        if takes {
+        if self.takes_integer_numeral(receiver) {
             return None;
         }
         let shown = show(receiver, self.symbols);
@@ -209,6 +201,11 @@ impl Checker<'_> {
             format!("a numeral cannot be a `{shown}`"),
         )
         .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`");
+        let at = ModuleSite {
+            module: pending.module,
+            span: pending.span,
+        };
+        let error = self.explain_recorded(error, at, Some(receiver));
         Some(match pending.origin {
             Some(ModuleSite { module, span })
                 if (module, span) != (pending.module, pending.span) =>
@@ -866,67 +863,92 @@ impl Checker<'_> {
     /// Point at an ill-typed argument or operator operand, where the caller can
     /// edit it.
     pub(in crate::check) fn misfit(
-        &self,
+        &mut self,
         pending: &PendingMethod,
         misfit: CallMismatch,
         target: Option<Symbol>,
     ) -> PassError {
         let module = pending.module;
-        let (at, expected_type, given) = match misfit {
+        let (at, parameter, parameters, reason) = match misfit {
             CallMismatch::Message(message) => return failure(module, pending.span, message),
             CallMismatch::Argument {
                 at,
-                expected_type,
-                given,
-                callback,
-            } => match callback.zip(argument_at(pending, at)) {
-                Some((counts, argument)) => {
-                    return miscounted_callback(module, argument, counts);
-                }
-                None => (at, expected_type, given),
-            },
+                parameter,
+                parameters,
+                reason,
+            } => (at, parameter, parameters, reason),
+            CallMismatch::Result { returned, reason } => {
+                return self.wrong_result(pending, returned, &reason);
+            }
             CallMismatch::Count {
                 parameter_count,
                 missing,
                 extra,
             } => return self.miscounted_method(pending, parameter_count, &missing, &extra),
         };
-        let written = pending.places.as_ref().and_then(|places| {
-            let argument = *places.arguments.get(at.checked_sub(1)?)?;
-            Some((places, argument))
-        });
-        let Some((places, argument)) = written else {
-            let which = if at == 0 {
-                "the receiver".to_owned()
-            } else {
-                format!("argument {at}")
-            };
-            let name = self.symbols.text(pending.name);
-            return failure(
-                module,
-                pending.span,
-                format!("{which} of `{name}` should be `{expected_type}`, but is `{given}`"),
-            );
+        let (Some(places), Some(argument)) = (&pending.places, argument_at(pending, at)) else {
+            return self.misfit_bound(pending, at, parameter);
         };
-        let error = failure(module, argument, "mismatched types")
-            .expected_found(expected_type.clone(), given);
+        let actual = pending.arguments[at - 1];
+        let error = self.mismatch(module, argument, &actual, &parameter, &reason);
         let Some(member) = places.member else {
-            let receiver = show(self.infer.resolve(pending.receiver), self.symbols);
-            return if receiver == expected_type {
-                error.also(
-                    module,
-                    places.receiver,
-                    format!("expected because this is `{expected_type}`"),
-                )
-            } else {
-                error
+            let receiver = TypedSpan {
+                span: places.receiver,
+                ty: pending.receiver,
             };
+            return self.explain(error, module, Cause::Equal(receiver), Some(parameter));
         };
-        let error = error.also(module, member, "arguments to this method are incorrect");
-        match target.and_then(|target| self.defined.get(&target)) {
-            Some(&ModuleSite { module, span }) => error.also(module, span, "method defined here"),
-            None => error,
+        let passed = PassedArguments {
+            callee: Callee::method(member, target),
+            spans: &places.arguments,
+            types: &pending.arguments,
+            parameters,
+        };
+        self.argument_mismatch(module, error, passed, at - 1)
+    }
+
+    /// A bound's member is called where no argument is written.
+    fn misfit_bound(&self, pending: &PendingMethod, at: usize, parameter: Ty) -> PassError {
+        let (which, actual) = if at == 0 {
+            ("the receiver".to_owned(), pending.receiver)
+        } else {
+            (format!("argument {at}"), pending.arguments[at - 1])
+        };
+        let name = self.symbols.text(pending.name);
+        let TypePair { expected, found } = show_pair(
+            self.infer.resolve(parameter),
+            self.infer.resolve(actual),
+            self.symbols,
+        );
+        failure(
+            pending.module,
+            pending.span,
+            format!("{which} of `{name}` should be `{expected}`, but is `{found}`"),
+        )
+    }
+
+    fn wrong_result(&self, pending: &PendingMethod, returned: Ty, reason: &Mismatch) -> PassError {
+        let at = ModuleSite {
+            module: pending.module,
+            span: pending.span,
+        };
+        if self.causes.contains_key(&at) || matches!(reason, Mismatch::NotAmong { .. }) {
+            let error = self.mismatch(at.module, at.span, &returned, &pending.result, reason);
+            return self.explain_recorded(error, at, Some(pending.result));
         }
+        let TypePair { expected, found } = show_pair(
+            self.infer.resolve(pending.result),
+            self.infer.resolve(returned),
+            self.symbols,
+        );
+        failure(
+            at.module,
+            at.span,
+            format!(
+                "`{}` returns `{found}`, but this call needs `{expected}`",
+                self.symbols.text(pending.name)
+            ),
+        )
     }
 
     pub(in crate::check) fn miscounted_method(

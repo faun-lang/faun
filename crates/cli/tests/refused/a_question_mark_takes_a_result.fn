@@ -1,0 +1,2 @@
+f : Nat -> Result(Nat, Str)
+f(n) -> Ok(n?)

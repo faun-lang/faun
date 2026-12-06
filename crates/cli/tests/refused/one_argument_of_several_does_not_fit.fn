@@ -1,0 +1,5 @@
+greet : (Str, Nat) -> Str
+greet(name, _) -> name
+
+f : Str -> Str
+f(name) -> greet(name, name)

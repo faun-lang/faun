@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_pattern_fits_its_parameter_s_type.fn:2:3
+  |
+1 | f : (Nat, Nat) -> Nat
+  |      --- expected because of this parameter type
+2 | f((a, _), _) -> a
+  |   ^^^^^^ expected `Nat`, found `(_, _)`

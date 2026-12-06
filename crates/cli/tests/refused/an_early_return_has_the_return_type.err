@@ -1,0 +1,8 @@
+error: mismatched types
+ --> an_early_return_has_the_return_type.fn:3:22
+  |
+1 | f : Nat -> Str
+  |            --- expected because of this return type
+...
+3 |   n is 0 else return n
+  |                      ^ expected `Str`, found `Nat`

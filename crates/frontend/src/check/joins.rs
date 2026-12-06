@@ -4,9 +4,9 @@
 //! also has type `[]`. Delay inputs whose types may resolve to `[]`. At
 //! defaulting, constrain remaining unknowns to the join type.
 
-use super::render::{TypePair, rests_tags, show, show_pair};
+use super::render::rests_tags;
 use super::unify::{Mismatch, OTHER_REST};
-use super::{Checker, Marks};
+use super::{Cause, Checker, Marks, ModuleSite};
 use super::{Ty, View};
 use crate::ModuleId;
 use crate::ast::Span;
@@ -19,8 +19,8 @@ pub(super) struct Join {
     span: Span,
     kind: JoinKind,
     pub(super) result_ty: Ty,
-    /// Keep input order so mismatches can point to an earlier branch.
-    inputs: Vec<JoinInput>,
+    /// The first input whose type was known explains a later mismatch.
+    decided_by: Option<Span>,
     /// A signature or a returning input can determine the result.
     result: JoinResult,
     waiting: usize,
@@ -40,18 +40,14 @@ enum JoinPhase {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct JoinInput {
-    span: Span,
-    ty: Ty,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub(super) enum JoinKind {
     Branches,
-    /// The span identifies the matched value.
-    Arms(Span),
+    Arms,
     /// Include the result type's span for a signed clause.
     Returns(Option<Span>),
+    /// The span covers the parameters too.
+    Lambda(Span),
+    Expect,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,12 +115,23 @@ impl Checker<'_> {
             span,
             kind,
             result_ty,
-            inputs: Vec::new(),
+            decided_by: None,
             result,
             waiting: 0,
             phase: JoinPhase::Collecting,
         });
         self.joins.len() - 1
+    }
+
+    pub(super) fn return_kind(&self) -> JoinKind {
+        match self.signature {
+            Some(signature) if signature.result != h::Type::Hole => match signature.source {
+                h::SignatureSource::Written { result, .. } => JoinKind::Returns(Some(result)),
+                h::SignatureSource::Expect => JoinKind::Expect,
+                h::SignatureSource::Implied => JoinKind::Returns(None),
+            },
+            _ => JoinKind::Returns(None),
+        }
     }
 
     pub(super) fn join_type(&self, join: usize) -> Ty {
@@ -150,6 +157,7 @@ impl Checker<'_> {
         if is_never(&resolved) {
             return Ok(());
         }
+        self.record_cause(module, expression, ty, Cause::Join(join));
         if matches!(resolved.view(), View::Var(_)) && may_diverge(expression) {
             self.joins[join].waiting += 1;
             self.pending_join_inputs.push(Some(PendingJoinInput {
@@ -161,7 +169,16 @@ impl Checker<'_> {
             }));
             return Ok(());
         }
-        self.constrain_input(join, module, expression.span, ty, constraint)
+        let input = PendingJoinInput {
+            join,
+            module,
+            span: expression.span,
+            ty: *ty,
+            constraint,
+        };
+        self.constrain_input(input, |checker, result_ty, reason| {
+            checker.mismatch(module, expression.span, ty, result_ty, reason)
+        })
     }
 
     pub(super) fn close_join(&mut self, join: usize) -> Result<(), PassError> {
@@ -171,111 +188,112 @@ impl Checker<'_> {
 
     fn constrain_input(
         &mut self,
-        join: usize,
-        module: ModuleId,
-        span: Span,
-        ty: &Ty,
-        constraint: JoinConstraint,
+        input: PendingJoinInput,
+        mismatch: impl Fn(&Self, &Ty, &Mismatch) -> PassError,
     ) -> Result<(), PassError> {
+        let PendingJoinInput { join, span, ty, .. } = input;
+        let is_known = !matches!(self.infer.resolve(ty).view(), View::Var(_));
         self.joins[join].result = JoinResult::Constrained;
         let result_ty = self.joins[join].result_ty;
-        match constraint {
-            JoinConstraint::Unified => self
+        let joined = match input.constraint {
+            JoinConstraint::Unified => self.infer.unify(ty, result_ty).map(|()| None),
+            JoinConstraint::Subsumed(site) => self
                 .infer
-                .unify(ty, result_ty)
-                .map_err(|reason| self.input_mismatch(join, module, span, ty, &reason))?,
-            JoinConstraint::Subsumed(site) => {
-                let widened = self
-                    .infer
-                    .subsume(ty, result_ty)
-                    .map_err(|reason| self.input_mismatch(join, module, span, ty, &reason))?;
-                if widened {
-                    self.widenings.push(super::TypedSite {
-                        site,
-                        ty: result_ty,
-                    });
-                }
-            }
+                .subsume(ty, result_ty)
+                .map(|widened| widened.then_some(site)),
+        };
+        let widened = joined.map_err(|reason| {
+            let error = mismatch(self, &result_ty, &reason);
+            self.input_mismatch(input, error, &reason)
+        })?;
+        if let Some(site) = widened {
+            self.widenings.push(super::TypedSite {
+                site,
+                ty: result_ty,
+            });
         }
-        self.joins[join].inputs.push(JoinInput { span, ty: *ty });
+        if is_known && self.joins[join].decided_by.is_none() {
+            self.joins[join].decided_by = Some(span);
+        }
         Ok(())
     }
 
-    /// Point to the preceding branch, arms, or signature that fixed the
-    /// expected type.
     fn input_mismatch(
         &self,
-        join: usize,
-        module: ModuleId,
-        span: Span,
-        ty: &Ty,
+        PendingJoinInput {
+            join, module, ty, ..
+        }: PendingJoinInput,
+        error: PassError,
         reason: &Mismatch,
     ) -> PassError {
         let Join {
-            module: at,
             kind,
             ref result_ty,
-            ref inputs,
+            decided_by,
             ..
         } = self.joins[join];
-        let error = self.mismatch(module, span, ty, result_ty, reason);
-        let shown = |ty: &Ty| show(self.infer.resolve(ty), self.symbols);
-        let among = matches!(reason, Mismatch::NotAmong { .. })
-            || self.missing_constructor(ty, result_ty).is_some();
-        match kind {
-            JoinKind::Branches if !among => match inputs.first() {
-                Some(first) => error
-                    .retitled("`if` and `else` have incompatible types")
-                    .also(at, first.span, "expected because of this"),
-                None => error,
-            },
-            JoinKind::Arms(tested) if !among => inputs.iter().fold(
-                error.retitled("`is` arms have incompatible types").also(
-                    at,
-                    tested,
-                    "`is` arms have incompatible types",
-                ),
-                |error, arm| {
-                    error.also(
-                        at,
-                        arm.span,
-                        format!("this is found to be of type `{}`", shown(&arm.ty)),
-                    )
-                },
-            ),
-            JoinKind::Returns(Some(written)) => {
-                let TypePair { expected, .. } = show_pair(
-                    self.infer.resolve(result_ty),
-                    self.infer.resolve(ty),
-                    self.symbols,
-                );
-                let error = error.also(
-                    at,
-                    written,
-                    format!("expected `{expected}` because of return type"),
-                );
-                // Independently quantified signature tails cannot unify.
-                let error = if matches!(reason, Mismatch::Reason(OTHER_REST)) {
-                    let row = if rests_tags(self.infer.resolve(result_ty)) {
-                        "row"
-                    } else {
-                        "record"
-                    };
-                    error.help(format!(
-                        "write `_` as the return type to let the compiler infer the {row}'s rest"
-                    ))
-                } else {
-                    error
-                };
-                if is_never(&self.infer.resolve(result_ty)) {
-                    error.help(
-                        "end the body with a call that never returns, such as `host.exit!(0)`",
-                    )
-                } else {
-                    error
-                }
+        let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
+            || self.missing_constructor(&ty, result_ty).is_some();
+        let title = match kind {
+            JoinKind::Branches => Some("`if` and `else` have incompatible types"),
+            JoinKind::Arms => Some("`is` arms have incompatible types"),
+            JoinKind::Returns(_) | JoinKind::Lambda(_) | JoinKind::Expect => None,
+        };
+        let error = match title {
+            Some(_) if is_missing_tag => return error,
+            Some(title) if decided_by.is_some() => error.retitled(title),
+            _ => error,
+        };
+        let error = self.explain(error, module, Cause::Join(join), None);
+        if !matches!(kind, JoinKind::Returns(Some(_))) {
+            return error;
+        }
+        // Independently quantified signature tails cannot unify.
+        let error = if matches!(reason, Mismatch::Reason(OTHER_REST)) {
+            let row = if rests_tags(self.infer.resolve(result_ty)) {
+                "row"
+            } else {
+                "record"
+            };
+            error.help(format!(
+                "write `_` as the return type to let the compiler infer the {row}'s rest"
+            ))
+        } else {
+            error
+        };
+        if is_never(&self.infer.resolve(result_ty)) {
+            error.help("end the body with a call that never returns, such as `host.exit!(0)`")
+        } else {
+            error
+        }
+    }
+
+    /// The expression whose own cause explains a join that no input decided.
+    pub(super) fn outer_span(&self, join: usize) -> Option<Span> {
+        match self.joins[join].kind {
+            JoinKind::Branches | JoinKind::Arms => Some(self.joins[join].span),
+            JoinKind::Lambda(span) => Some(span),
+            JoinKind::Returns(_) | JoinKind::Expect => None,
+        }
+    }
+
+    pub(super) fn explain_join(&self, error: PassError, join: usize) -> PassError {
+        let Join {
+            module,
+            kind,
+            decided_by,
+            ..
+        } = self.joins[join];
+        match (kind, decided_by, self.outer_span(join)) {
+            (JoinKind::Expect, ..) => error.note("`expect` takes a `Bool`"),
+            (JoinKind::Returns(Some(written)), ..) => {
+                error.also(module, written, "expected because of this return type")
             }
-            JoinKind::Branches | JoinKind::Arms(_) | JoinKind::Returns(None) => error,
+            (_, Some(input), _) => error.also(module, input, "expected because of this"),
+            (_, None, Some(span)) => {
+                self.explain_recorded(error, ModuleSite { module, span }, None)
+            }
+            (_, None, None) => error,
         }
     }
 
@@ -319,13 +337,9 @@ impl Checker<'_> {
                 self.pending_join_inputs[index] = None;
                 self.joins[input.join].waiting -= 1;
                 if !is_never(&resolved) {
-                    self.constrain_input(
-                        input.join,
-                        input.module,
-                        input.span,
-                        &input.ty,
-                        input.constraint,
-                    )?;
+                    self.constrain_input(input, |checker, result_ty, reason| {
+                        checker.mismatch(input.module, input.span, &input.ty, result_ty, reason)
+                    })?;
                 }
                 self.finalize_join(input.join)?;
                 moved = true;

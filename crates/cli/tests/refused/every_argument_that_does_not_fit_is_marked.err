@@ -1,0 +1,11 @@
+error: mismatched types
+ --> every_argument_that_does_not_fit_is_marked.fn:4:14
+  |
+1 | greet : (Str, Nat) -> Str
+  | ------------------------- function defined here
+...
+4 | expect greet(1, "a") == "a"
+  |        ----- ^  --- expected `Nat`, found `Str`
+  |        |     |
+  |        |     expected `Str`, found a numeral
+  |        this function needs other types for arguments 1 and 2

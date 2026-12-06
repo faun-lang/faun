@@ -1,5 +1,7 @@
 error: type `Color` has no constructor `Gren`
  --> a_sealed_constructor_is_not_suggested/main.fn:4:8
   |
+3 | number : Color -> Nat
+  |          ----- expected because of this parameter type
 4 | number(Gren) -> 1
   |        ^^^^

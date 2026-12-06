@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_condition_an_operator_computes_is_a_bool.fn:2:12
+  |
+2 | f(n) -> if n + 1 then 1 else 2
+  |            ^^^^^ expected `Bool`, found `Nat`
+  |
+  = note: an `if` condition is a `Bool`

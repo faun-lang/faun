@@ -1,10 +1,25 @@
 use super::{
-    Advised, BoundMember, BoundSite, Checker, ExpressionSite, HashSet, Mismatch, ModuleId,
-    ModuleSite, PassError, Reach, Scheme, SuppliedArguments, Symbol, Ty, TypePair, UNIT_BLOCK_NOTE,
-    View, WrittenCall, callback_counts, counted, extra_arguments, failure, free_scheme,
-    free_variables, given, h, miscounted_callback, missing_arguments, n, show, show_pair,
+    Advised, BoundMember, BoundSite, Callee, Cause, Checker, ExpressionSite, HashSet, Mismatch,
+    ModuleId, ModuleSite, PassError, Reach, Scheme, SuppliedArguments, Symbol, Ty, TypePair,
+    UNIT_BLOCK_NOTE, View, WrittenCall, callback_counts, counted, extra_arguments, failure,
+    free_scheme, free_variables, given, h, miscounted_callback, missing_arguments, n, show,
+    show_pair,
 };
+use crate::ast::Span;
 use crate::spelling::closest;
+
+#[derive(Clone, Copy)]
+pub(super) struct PassedArguments<'a> {
+    pub(super) callee: Callee,
+    pub(super) spans: &'a [Span],
+    pub(super) types: &'a [Ty],
+    pub(super) parameters: &'a [Ty],
+}
+
+struct WrongArgument {
+    at: usize,
+    label: String,
+}
 
 pub(super) struct MissingConstructor {
     owner: Symbol,
@@ -97,9 +112,10 @@ impl Checker<'_> {
                 ),
             ));
         }
-        for (argument, parameter) in arguments.iter().zip(parameters.iter()) {
+        for (at, (argument, parameter)) in arguments.iter().zip(parameters).enumerate() {
             let given = self.expr(module, argument, locals)?;
-            self.unify_at(module, argument.span, &given, parameter)?;
+            let cause = Callee::of(head).argument(at, arguments.len());
+            self.expect_type(module, argument, &given, parameter, cause)?;
         }
         self.bound_sites.push(BoundSite {
             site,
@@ -108,25 +124,154 @@ impl Checker<'_> {
         Ok(result)
     }
 
-    /// Point at the mismatched argument and the definition declaring its type.
-    pub(super) fn annotate_argument_error(
-        &self,
-        error: PassError,
+    pub(super) fn call(
+        &mut self,
         module: ModuleId,
+        span: Span,
         head: &h::Expr,
+        arguments: &[h::Expr],
+        locals: &mut Vec<Option<Scheme>>,
+    ) -> Result<Ty, PassError> {
+        let head_type = self.expr(module, head, locals)?;
+        let callee = Callee::of(head);
+        let mut argument_types = Vec::with_capacity(arguments.len());
+        for (at, argument) in arguments.iter().enumerate() {
+            let ty = self.expr(module, argument, locals)?;
+            self.record_cause(module, argument, &ty, callee.argument(at, arguments.len()));
+            argument_types.push(ty);
+        }
+        match self.infer.resolve(head_type).view() {
+            View::Function(parameters, _) if parameters.len() != arguments.len() => {
+                let call = WrittenCall {
+                    span,
+                    head,
+                    arguments,
+                    argument_types: &argument_types,
+                };
+                Err(self.miscounted_call(module, call, parameters))
+            }
+            // Report a mismatched argument at its own span when the callee's
+            // type is known.
+            View::Function(parameters, result) => {
+                for (at, argument) in arguments.iter().enumerate() {
+                    let (ty, parameter) = (argument_types[at], parameters[at]);
+                    self.infer.unify(ty, parameter).map_err(|reason| {
+                        let error = self.mismatch(module, argument.span, &ty, &parameter, &reason);
+                        let spans: Vec<_> =
+                            arguments.iter().map(|argument| argument.span).collect();
+                        let passed = PassedArguments {
+                            callee,
+                            spans: &spans,
+                            types: &argument_types,
+                            parameters,
+                        };
+                        self.argument_mismatch(module, error, passed, at)
+                    })?;
+                }
+                Ok(result)
+            }
+            _ => {
+                let result = self.infer.fresh();
+                let function = Ty::function(argument_types, result);
+                self.unify_at(module, span, &function, &head_type)?;
+                Ok(result)
+            }
+        }
+    }
+
+    /// Explain `error`, which is about the argument at `at`. If others are
+    /// wrong too, report them all at once.
+    pub(super) fn argument_mismatch(
+        &mut self,
+        module: ModuleId,
+        error: PassError,
+        passed: PassedArguments<'_>,
+        at: usize,
     ) -> PassError {
-        let error = error.also(
-            module,
-            head.span,
-            "arguments to this function are incorrect",
-        );
-        let defined = match head.kind {
-            h::ExprKind::Global(global) => self.defined.get(&global),
-            _ => None,
+        let PassedArguments { callee, spans, .. } = passed;
+        let wrong: Vec<WrongArgument> = (0..spans.len())
+            .filter_map(|at| {
+                let label = self.wrong_argument(module, passed, at)?;
+                Some(WrongArgument { at, label })
+            })
+            .collect();
+        let [before @ .., last] = &wrong[..] else {
+            return error;
         };
-        match defined {
-            Some(&ModuleSite { module, span }) => error.also(module, span, "function defined here"),
-            None => error,
+        let Some(first) = before.first() else {
+            return self.explain(error, module, callee.argument(at, spans.len()), None);
+        };
+        let error = failure(module, spans[first.at], "mismatched types").label(&first.label);
+        let error = wrong[1..].iter().fold(error, |error, other| {
+            error.also(module, spans[other.at], &other.label)
+        });
+        let positions: Vec<_> = before
+            .iter()
+            .map(|argument| (argument.at + 1).to_string())
+            .collect();
+        let label = format!(
+            "this {} needs other types for arguments {} and {}",
+            callee.kind.noun(),
+            positions.join(", "),
+            last.at + 1
+        );
+        self.point_at_callee(error, module, callee, label)
+    }
+
+    /// Say what is wrong with the argument at `at`, if anything is.
+    fn wrong_argument(
+        &mut self,
+        module: ModuleId,
+        PassedArguments {
+            spans,
+            types,
+            parameters,
+            ..
+        }: PassedArguments<'_>,
+        at: usize,
+    ) -> Option<String> {
+        let (span, actual, parameter) = (spans[at], types[at], parameters[at]);
+        let fitted = self.infer.probe(|trial| {
+            let fits = trial.unify(actual, parameter).is_ok();
+            fits.then(|| trial.resolve(parameter))
+        });
+        let Some(expected) = fitted else {
+            let expected = self.infer.resolve(parameter);
+            let TypePair { expected, found } =
+                show_pair(expected, self.infer.resolve(actual), self.symbols);
+            return Some(format!("expected `{expected}`, found `{found}`"));
+        };
+        let is_numeral = self
+            .pending_numerals
+            .iter()
+            .any(|numeral| numeral.module == module && numeral.span == span);
+        (is_numeral && !self.is_numeric(expected)).then(|| {
+            let expected = show(expected, self.symbols);
+            format!("expected `{expected}`, found a numeral")
+        })
+    }
+
+    /// Whether a numeral of some form can have this type.
+    fn is_numeric(&self, ty: Ty) -> bool {
+        match ty.view() {
+            View::Var(_) | View::Rigid(_) => true,
+            View::Named(name, []) => {
+                self.takes_integer_numeral(ty)
+                    || self.prelude.floats.iter().any(|float| float.ty == name)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn takes_integer_numeral(&self, ty: Ty) -> bool {
+        match ty.view() {
+            View::Named(name, []) => {
+                name == self.prelude.nat
+                    || name == self.prelude.int
+                    || self.prelude.words.iter().any(|word| word.ty == name)
+            }
+            View::Var(_) | View::Rigid(_) => true,
+            _ => false,
         }
     }
 
@@ -175,7 +320,7 @@ impl Checker<'_> {
                 .map(|parameter| show(trial.resolve(parameter), symbols))
                 .collect()
         });
-        let parenthesized = crate::ast::Span {
+        let parenthesized = Span {
             start: head.span.end,
             end: span.end,
         };
@@ -211,7 +356,7 @@ impl Checker<'_> {
     pub(super) fn try_(
         &mut self,
         module: ModuleId,
-        span: crate::ast::Span,
+        span: Span,
         value: &h::Expr,
         locals: &mut Vec<Option<Scheme>>,
     ) -> Result<Ty, PassError> {
@@ -219,7 +364,7 @@ impl Checker<'_> {
         let operand_ty = self.expr(module, value, locals)?;
         let (ok, error) = (self.infer.fresh(), self.infer.fresh());
         let result = Ty::named(self.prelude.result, vec![ok, error]);
-        self.unify_at(module, value.span, &operand_ty, &result)?;
+        self.expect_type(module, value, &operand_ty, &result, Cause::QuestionMark)?;
         // Settle the operand first so the join sees the producer's own row.
         self.settle(marks)?;
         let Some(Some(join)) = self.return_joins.last().copied() else {
@@ -232,11 +377,9 @@ impl Checker<'_> {
         // An early `Err` counts as a result input.
         self.record_return_input(join);
         let join_ty = self.join_type(join);
-        let answered_error = self.infer.fresh();
-        let early_return_ty = Ty::named(
-            self.prelude.result,
-            vec![self.infer.fresh(), answered_error],
-        );
+        let returned_error = self.infer.fresh();
+        let unknown = self.infer.fresh();
+        let early_return_ty = Ty::named(self.prelude.result, vec![unknown, returned_error]);
         self.infer.unify(join_ty, early_return_ty).map_err(|_| {
             failure(
                 module,
@@ -249,15 +392,21 @@ impl Checker<'_> {
             .help("return a `Result` from this body or match the value with `is`")
         })?;
         self.infer
-            .subsume(error, answered_error)
-            .map_err(|reason| failure(module, span, reason.describe(self.symbols)))?;
+            .subsume(error, returned_error)
+            .map_err(|reason| {
+                let returned = Ty::named(self.prelude.result, vec![unknown, error]);
+                let error = self
+                    .mismatch(module, span, &returned, &join_ty, &reason)
+                    .note("`?` returns an `Err` early from this body");
+                self.explain(error, module, Cause::Join(join), None)
+            })?;
         Ok(ok)
     }
 
     pub(super) fn method_symbol(
         &self,
         module: ModuleId,
-        span: crate::ast::Span,
+        span: Span,
         name: &str,
     ) -> Result<Symbol, PassError> {
         self.symbols
@@ -268,7 +417,7 @@ impl Checker<'_> {
     pub(super) fn unify_at(
         &mut self,
         module: ModuleId,
-        span: crate::ast::Span,
+        span: Span,
         actual: &Ty,
         expected: &Ty,
     ) -> Result<(), PassError> {
@@ -281,17 +430,18 @@ impl Checker<'_> {
     pub(super) fn unify_pattern_at(
         &mut self,
         module: ModuleId,
-        span: crate::ast::Span,
+        span: Span,
         matched: &Ty,
         pattern: &Ty,
     ) -> Result<(), PassError> {
         self.unify_at(module, span, pattern, matched)
+            .map_err(|error| self.explain_recorded(error, ModuleSite { module, span }, None))
     }
 
     pub(super) fn mismatch(
         &self,
         module: ModuleId,
-        span: crate::ast::Span,
+        span: Span,
         actual: &Ty,
         expected: &Ty,
         reason: &Mismatch,

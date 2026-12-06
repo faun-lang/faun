@@ -123,6 +123,7 @@ struct Facts {
     unsigned_members: HashMap<(Symbol, Symbol), Symbol>,
 }
 
+mod cause;
 mod components;
 mod declared;
 mod effects;
@@ -136,6 +137,7 @@ mod render;
 mod ty;
 mod unify;
 
+use cause::{Callee, Cause, Collection, TypedSpan};
 use components::{binary_member, components, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
 use render::{TypePair, show, show_pair};
@@ -576,9 +578,14 @@ enum CallMismatch {
     /// Argument positions include the receiver first.
     Argument {
         at: usize,
-        expected_type: String,
-        given: String,
-        callback: Option<CallbackCounts>,
+        parameter: Ty,
+        /// These exclude the receiver's.
+        parameters: &'static [Ty],
+        reason: Mismatch,
+    },
+    Result {
+        returned: Ty,
+        reason: Mismatch,
     },
     Count {
         parameter_count: usize,
@@ -611,6 +618,15 @@ struct PendingTag {
     position: TagPosition,
     result: Ty,
     resolved: bool,
+}
+
+impl PendingTag {
+    const fn at(&self) -> ModuleSite {
+        ModuleSite {
+            module: self.module,
+            span: self.span,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -747,7 +763,9 @@ struct Checker<'a> {
     bound_sites: Vec<BoundSite>,
     /// The innermost result join comes last, and a guard has none.
     return_joins: Vec<Option<usize>>,
-    written_result: Option<super::ast::Span>,
+    /// The signature of the definition being checked.
+    signature: Option<&'a h::SignatureDecl>,
+    causes: HashMap<ModuleSite, Cause>,
     /// A definition's site is its signature or first clause.
     defined: HashMap<Symbol, ModuleSite>,
     clause_marks: Option<Marks>,
@@ -823,29 +841,21 @@ fn apply_signature(
     };
     for (at, (argument, parameter)) in given.into_iter().zip(parameters.iter()).enumerate() {
         let at = at + usize::from(through_type);
-        infer.unify(argument, parameter).map_err(|_| {
-            let (parameter, argument) = (infer.resolve(parameter), infer.resolve(argument));
-            let callback = callback_counts(&parameter, &argument);
-            let TypePair { expected, found } = show_pair(parameter, argument, symbols);
-            CallMismatch::Argument {
+        infer
+            .unify(argument, parameter)
+            .map_err(|reason| CallMismatch::Argument {
                 at,
-                expected_type: expected,
-                given: found,
-                callback,
-            }
-        })?;
+                parameter: *parameter,
+                parameters: &parameters[usize::from(!through_type)..],
+                reason,
+            })?;
     }
-    let expected_type = infer.resolve(pending.result);
-    infer.unify(pending.result, result).map_err(|reason| {
-        if let Mismatch::NotAmong { .. } = reason {
-            return CallMismatch::Message(reason.describe(symbols));
-        }
-        let TypePair { expected, found } = show_pair(expected_type, infer.resolve(result), symbols);
-        CallMismatch::Message(format!(
-            "`{}` returns `{found}`, but this call needs `{expected}`",
-            symbols.text(pending.name),
-        ))
-    })?;
+    infer
+        .unify(pending.result, result)
+        .map_err(|reason| CallMismatch::Result {
+            returned: result,
+            reason,
+        })?;
     Ok(replacements)
 }
 

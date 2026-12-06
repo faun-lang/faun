@@ -1,0 +1,2 @@
+f : {x: Nat, y: Nat} -> {x: Nat, y: Nat}
+f(point) -> {x: "a", *point}

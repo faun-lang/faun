@@ -2,7 +2,7 @@ error: mismatched types
  --> each_star_of_a_tag_row_is_a_rest_of_its_own.fn:6:12
   |
 5 | kept : Kept -> Kept
-  |                ---- expected `[A, B]` because of return type
+  |                ---- expected because of this return type
 6 | kept(x) -> x
   |            ^ expected `[A, B]`, found `[A, B, *]`
   |

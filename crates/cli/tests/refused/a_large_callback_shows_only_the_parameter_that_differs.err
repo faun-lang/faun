@@ -7,4 +7,4 @@ error: mismatched types
 8 | f(_) -> run(step)
   |         --- ^^^^ expected `(…, Nat, …) -> …`, found `(…, Str, …) -> …`
   |         |
-  |         arguments to this function are incorrect
+  |         this function needs another type

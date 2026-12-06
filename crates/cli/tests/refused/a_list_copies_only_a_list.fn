@@ -1,0 +1,2 @@
+f : Str -> List(Nat)
+f(s) -> [*s]

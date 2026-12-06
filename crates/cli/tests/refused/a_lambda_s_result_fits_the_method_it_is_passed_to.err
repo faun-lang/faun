@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_lambda_s_result_fits_the_method_it_is_passed_to.fn:2:24
+  |
+2 | f(xs) -> xs.filter(|x| x + 1)
+  |             ------     ^^^^^ expected `Bool`, found `Nat`
+  |             |
+  |             this method needs another type

@@ -4,7 +4,7 @@ error: mismatched types
 2  | f(n, s) -> n.add(s)
    |              --- ^ expected `Nat`, found `Str`
    |              |
-   |              arguments to this method are incorrect
+   |              this method needs another type
   ::: std/nat.fn:24:3
    |
 24 |   add : (Nat, Nat) -> Nat

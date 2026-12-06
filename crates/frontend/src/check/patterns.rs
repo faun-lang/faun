@@ -1,8 +1,8 @@
 use super::{
-    Advised, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow, Finish,
-    JoinConstraint, JoinKind, Marks, ModuleId, PassError, PendingClosing, PendingNumeral,
-    PendingTag, Scheme, TagPosition, Ty, UNIT_BLOCK_NOTE, View, collect_pattern_locals, counted,
-    failure, h, show,
+    Advised, Cause, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow,
+    Finish, JoinConstraint, Marks, ModuleId, ModuleSite, PassError, PendingClosing, PendingNumeral,
+    PendingTag, Scheme, TagPosition, Ty, TypedSpan, UNIT_BLOCK_NOTE, View, collect_pattern_locals,
+    counted, failure, h, show,
 };
 
 impl Checker<'_> {
@@ -52,6 +52,13 @@ impl Checker<'_> {
         {
             // A derived clause has no written patterns.
             let span = clause.pattern_spans.get(at).copied().unwrap_or(clause.span);
+            let written = self.signature.map(|signature| &signature.source);
+            if let Some(h::SignatureSource::Written { parameters, .. }) = written
+                && let Some(&parameter) = parameters.get(at)
+            {
+                self.causes
+                    .insert(ModuleSite { module, span }, Cause::ParameterType(parameter));
+            }
             self.pattern(module, pattern, parameter, &mut locals, span)?;
         }
         if let Some(guard) = &clause.guard {
@@ -59,10 +66,10 @@ impl Checker<'_> {
             let actual = self.expr(module, guard, &mut locals);
             self.return_joins.pop();
             let actual = actual?;
-            self.unify_at(module, guard.span, &actual, &self.bool_type())?;
+            self.expect_type(module, guard, &actual, &self.bool_type(), Cause::Guard)?;
         }
         let own = join.is_none();
-        let join_kind = JoinKind::Returns(self.written_result);
+        let join_kind = self.return_kind();
         let join = join.unwrap_or_else(|| self.join(module, clause.span, join_kind, result));
         self.return_joins.push(Some(join));
         let checked = self.clause_body(module, clause, &mut locals, ClauseJoin { join, marks });
@@ -82,20 +89,22 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         for binding in bindings {
             let marks = self.marks();
+            // The parser binds a standalone match to an empty record pattern; its
+            // arms can still exit the clause.
+            let is_standalone = matches!(&binding.pattern, h::Pattern::Record(fields, false) if fields.is_empty())
+                && matches!(binding.value.kind, h::ExprKind::Match(..));
+            if is_standalone {
+                self.set_cause(module, &binding.value, Cause::StandaloneMatch);
+            }
             let value = self.expr(module, &binding.value, locals)?;
             let mut bound = Vec::new();
             collect_pattern_locals(&binding.pattern, &mut bound);
             self.pattern(module, &binding.pattern, &value, locals, binding.value.span)
                 .map_err(|mut error| {
-                    // The parser binds a standalone match to an empty record
-                    // pattern; its arms can still exit the clause.
-                    let alone = matches!(&binding.pattern, h::Pattern::Record(fields, false) if fields.is_empty())
-                        && matches!(binding.value.kind, h::ExprKind::Match(..));
-                    if !alone {
-                        return error;
+                    if is_standalone {
+                        error.advice().notes.retain(|note| note != UNIT_BLOCK_NOTE);
                     }
-                    error.advice().notes.retain(|note| note != UNIT_BLOCK_NOTE);
-                    error.note("each arm in a standalone match either returns early or produces `{}`")
+                    error
                 })?;
             self.pending_closings.push(PendingClosing {
                 module,
@@ -157,22 +166,27 @@ impl Checker<'_> {
         module: ModuleId,
         value: &h::Expr,
         locals: &mut Vec<Option<Scheme>>,
-    ) -> Result<Ty, PassError> {
+    ) -> Result<TypedSpan, PassError> {
         let marks = self.marks();
-        let tested = self.expr(module, value, locals)?;
+        let ty = self.expr(module, value, locals)?;
         self.settle(marks)?;
-        Ok(tested)
+        Ok(TypedSpan {
+            span: value.span,
+            ty,
+        })
     }
 
     pub(super) fn tested_pattern(
         &mut self,
         module: ModuleId,
         pattern: &h::Pattern,
-        tested: &Ty,
+        tested: TypedSpan,
         locals: &mut [Option<Scheme>],
         span: crate::ast::Span,
     ) -> Result<(), PassError> {
-        self.pattern(module, pattern, tested, locals, span)?;
+        self.causes
+            .insert(ModuleSite { module, span }, Cause::Containing(tested));
+        self.pattern(module, pattern, &tested.ty, locals, span)?;
         let mut bound = Vec::new();
         collect_pattern_locals(pattern, &mut bound);
         for local in bound {

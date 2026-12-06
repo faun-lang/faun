@@ -1,0 +1,2 @@
+f : Result(Nat, Str) -> Bool
+f(result) -> result is Ok("a")
