@@ -30,8 +30,8 @@ orbit(x, y, re, im, left) -> (
   rr = re * re
   ii = im * im
   if (4.0 - (rr + ii)).sign_bit() return False
-  left is Succ(n) else return True
-  orbit(x, y, rr - ii + x, 2.0 * re * im + y, n)
+  if left == 0 return True
+  orbit(x, y, rr - ii + x, 2.0 * re * im + y, left - 1)
 )
 
 coordinate : (Nat, Nat, F64) -> F64

@@ -17,7 +17,7 @@ harmonic(n) -> List.range(n).fold(Rational.zero, |sum, k| sum + Rational.of_nat(
 # `x` after `steps` of Newton's method for `x * x = 2`.
 root_two : (Rational, Nat) -> Rational
 root_two(x, 0) -> x
-root_two(x, Succ(steps)) -> root_two((x + Rational.of_nat(2) / x) / Rational.of_nat(2), steps)
+root_two(x, steps) -> root_two((x + Rational.of_nat(2) / x) / Rational.of_nat(2), steps - 1)
 
 Tally = {harmonic: Str, digits: Nat, root: Str, root_digits: Nat}
 

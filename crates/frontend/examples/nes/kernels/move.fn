@@ -11,7 +11,7 @@ turned_y(thing) if thing.y >= 220 | thing.y < 8 -> {dy: 0 - thing.dy, *thing}
 turned_y(thing) -> thing
 
 frames(things, 0) -> things
-frames(things, Succ(left)) -> frames(things.map(step), left)
+frames(things, left) -> frames(things.map(step), left - 1)
 
 made : (Nat, List({x: U8, y: U8, dx: U8, dy: U8})) -> List({x: U8, y: U8, dx: U8, dy: U8})
 made(16, things) -> things

@@ -33,9 +33,9 @@ emit!(host, n, seed, draw) -> (
 block : (Nat, Nat, Nat, Generator, List(U8)) -> (Nat, List(U8))
 block(0, _, seed, _, bytes) -> (seed, bytes.append(10))
 block(n, 0, seed, draw, bytes) -> block(n, width, seed, draw, bytes.append(10))
-block(Succ(n), col, seed, draw, bytes) -> (
+block(n, col, seed, draw, bytes) -> (
   (seed, byte) = draw(seed)
-  block(n, col - 1, seed, draw, bytes.append(byte))
+  block(n - 1, col - 1, seed, draw, bytes.append(byte))
 )
 
 # Weights are integers in a common unit. A seed belongs to the first

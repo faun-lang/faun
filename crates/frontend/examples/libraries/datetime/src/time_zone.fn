@@ -264,8 +264,8 @@ rule_change_after(tz, at) -> (
 # than `now`, within `weeks` of them.
 earliest_change : (PosixTz, LocalType, Int, Int, Nat) -> Result(Int, [None])
 earliest_change(_, _, _, _, 0) -> Err(None)
-earliest_change(tz, now, from, probe, Succ(weeks)) if local_type_at(tz, probe) == now ->
-  earliest_change(tz, now, probe, probe + 7 * seconds_per_day, weeks)
+earliest_change(tz, now, from, probe, weeks) if local_type_at(tz, probe) == now ->
+  earliest_change(tz, now, probe, probe + 7 * seconds_per_day, weeks - 1)
 earliest_change(_, _, _, probe, _) -> Ok(probe)
 
 # The first second in `(low, high]` whose clocks read otherwise than

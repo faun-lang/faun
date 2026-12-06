@@ -47,4 +47,4 @@ first_codes(counts, length, code, firsts) -> (
 # The low `length` bits of `code` in the other order, after `done`.
 reversed : (Nat, Nat, Nat) -> Nat
 reversed(_, 0, done) -> done
-reversed(code, Succ(left), done) -> reversed(code / 2, left, done * 2 + code % 2)
+reversed(code, left, done) -> reversed(code / 2, left - 1, done * 2 + code % 2)

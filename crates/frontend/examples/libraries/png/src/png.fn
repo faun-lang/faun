@@ -687,7 +687,7 @@ filtered(pixels, stride, per, filter) ->
 
 filter_rows : (List(U8), List(U8), Nat, Nat, Filter, Nat, List(U8)) -> List(U8)
 filter_rows(_, _, _, _, _, 0, out) -> out
-filter_rows(pixels, above, stride, per, filter, Succ(rows), out) -> (
+filter_rows(pixels, above, stride, per, filter, rows, out) -> (
   row = pixels.take(stride)
   left = List.repeat(0, per).concat(row)
   above_left = List.repeat(0, per).concat(above)
@@ -700,7 +700,7 @@ filter_rows(pixels, above, stride, per, filter, Succ(rows), out) -> (
     Paeth then 4
   )
   done = residuals(row, left, above, above_left, kind, out.append(U8.of_nat(kind)))
-  filter_rows(pixels.drop(stride), row, stride, per, filter, rows, done)
+  filter_rows(pixels.drop(stride), row, stride, per, filter, rows - 1, done)
 )
 
 # The filter whose row of residuals, each taken as signed, sums smallest,

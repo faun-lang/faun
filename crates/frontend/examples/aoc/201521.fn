@@ -34,8 +34,8 @@ combine(left, right) ->
 up_to : (List(Item), Nat) -> List(Item)
 up_to(_, 0) -> [nothing]
 up_to([], _) -> [nothing]
-up_to([first, *rest], Succ(fewer)) ->
-  up_to(rest, fewer).map(|others| combine(first, others)).concat(up_to(rest, Succ(fewer)))
+up_to([first, *rest], count) ->
+  up_to(rest, count - 1).map(|others| combine(first, others)).concat(up_to(rest, count))
 
 loadouts : List(Item)
 loadouts = weapons.flat_map(|weapon|

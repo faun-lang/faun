@@ -91,25 +91,25 @@ Json : [
   int(_) -> Failed(Expected("integer"))
 
   nat : Json -> Decode(Nat)
-  nat(Int(Pos(n))) -> Decoded(n, [])
+  nat(Int(value)) if Nat.from_int(value) is Ok(n) -> Decoded(n, [])
   nat(_) -> Failed(Expected("natural number"))
 
   # The four widths, through each type's own `from_nat`: an integer the type
   # cannot hold is rejected as the wrong kind of value.
   u8 : Json -> Decode(U8)
-  u8(Int(Pos(n))) -> fitted(U8.from_nat(n), "u8")
+  u8(Int(value)) if Nat.from_int(value) is Ok(n) -> fitted(U8.from_nat(n), "u8")
   u8(_) -> Failed(Expected("u8"))
 
   u16 : Json -> Decode(U16)
-  u16(Int(Pos(n))) -> fitted(U16.from_nat(n), "u16")
+  u16(Int(value)) if Nat.from_int(value) is Ok(n) -> fitted(U16.from_nat(n), "u16")
   u16(_) -> Failed(Expected("u16"))
 
   u32 : Json -> Decode(U32)
-  u32(Int(Pos(n))) -> fitted(U32.from_nat(n), "u32")
+  u32(Int(value)) if Nat.from_int(value) is Ok(n) -> fitted(U32.from_nat(n), "u32")
   u32(_) -> Failed(Expected("u32"))
 
   u64 : Json -> Decode(U64)
-  u64(Int(Pos(n))) -> fitted(U64.from_nat(n), "u64")
+  u64(Int(value)) if Nat.from_int(value) is Ok(n) -> fitted(U64.from_nat(n), "u64")
   u64(_) -> Failed(Expected("u64"))
 
   # Any number, an integer rounded to the nearest `F64`.

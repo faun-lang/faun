@@ -8,7 +8,7 @@ step(x) -> (
 
 turns : (Nat, U16) -> U16
 turns(0, x) -> x
-turns(Succ(left), x) -> turns(left, step(x))
+turns(left, x) -> turns(left - 1, step(x))
 
 seed(True) -> 1
 seed(False) -> 0
