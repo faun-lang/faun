@@ -1,0 +1,7 @@
+error: unknown name `txet`
+ --> a_misspelled_receiver_suggests_a_local.fn:2:18
+  |
+2 | encoded(text) -> txet.to_utf8()
+  |                  ^^^^
+  |
+  = help: did you mean `text`?

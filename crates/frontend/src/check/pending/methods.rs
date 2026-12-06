@@ -6,6 +6,7 @@ use super::{
     missing_arguments, n, replaced, show,
 };
 use crate::check::miscounted_callback;
+use crate::spelling::closest;
 
 impl Checker<'_> {
     /// The final pass rejects ambiguity except on a generic receiver, which
@@ -264,7 +265,39 @@ impl Checker<'_> {
             };
             return error.help(help);
         }
-        error
+        error.did_you_mean(self.similar_member(pending, receiver))
+    }
+
+    /// Suggest only for a member the program writes, which an operator's or a
+    /// bound's is not.
+    fn similar_member(&self, pending: &PendingMethod, receiver: &Ty) -> Option<&str> {
+        let written = pending.reach == Reach::Bare
+            || pending
+                .places
+                .as_ref()
+                .is_some_and(|places| places.member.is_some());
+        if !written || pending.required_by.is_some() || pending.parent_requirement.is_some() {
+            return None;
+        }
+        let members: Vec<Symbol> = match receiver.view() {
+            View::Record(fields, _) => fields.iter().map(|(name, _)| *name).collect(),
+            View::Named(owner, _) => {
+                let methods = self.methods.iter().filter(|(_, implementations)| {
+                    implementations.iter().any(|method| method.owner == owner)
+                });
+                let fields = self
+                    .fields
+                    .iter()
+                    .filter(|(_, fields)| fields.iter().any(|field| field.owner == owner));
+                methods
+                    .map(|(name, _)| *name)
+                    .chain(fields.map(|(name, _)| *name))
+                    .collect()
+            }
+            _ => return None,
+        };
+        let members = members.into_iter().map(|member| self.symbols.text(member));
+        closest(self.symbols.text(pending.name), members)
     }
 
     pub(in crate::check) fn unshow(&mut self, root: usize, pending: &PendingMethod) {
@@ -279,7 +312,7 @@ impl Checker<'_> {
         let View::Named(owner, _) = receiver.view() else {
             return None;
         };
-        let data = self.data.get(&owner).or_else(|| self.earlier.get(&owner))?;
+        let data = self.declaration(owner)?;
         let name = self.symbols.spelling(owner);
         let variables: Vec<_> = data
             .parameters

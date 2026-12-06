@@ -1,0 +1,2 @@
+greeting : {name: Str, age: Nat} -> Str
+greeting(person) -> person.nmae

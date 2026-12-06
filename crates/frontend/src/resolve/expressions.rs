@@ -1,6 +1,7 @@
 use super::{
     ClauseResolver, ConstructorSubstitution, HashMap, HashSet, HiddenPlace, MemberKind, NameKind,
-    PassError, ResolveError, Symbol, capitalised, error, h, literal, repeated, s, standing_sum,
+    PassError, ResolveError, Symbol, capitalised, error, h, literal, repeated, s, similar,
+    standing_sum,
 };
 
 struct PathUpdate<'a> {
@@ -202,7 +203,7 @@ impl ClauseResolver<'_> {
                 if let Some(found) = self.static_member(head, member) {
                     self.value_or(expression.span, found?)
                 } else if let Some(variable) = self.type_variable(head) {
-                    h::ExprKind::Associated(variable, self.symbols.intern(member.text(self.source)))
+                    self.associated(variable, member)
                 } else {
                     h::ExprKind::Member(
                         Box::new(self.expr(head)?),
@@ -237,10 +238,7 @@ impl ClauseResolver<'_> {
                         Box::new(h::Expr {
                             site: self.sites.fresh(),
                             span: tree[head].span.through(member.0),
-                            kind: h::ExprKind::Associated(
-                                variable,
-                                self.symbols.intern(member.text(self.source)),
-                            ),
+                            kind: self.associated(variable, member),
                         }),
                         arguments,
                     )
@@ -418,6 +416,7 @@ impl ClauseResolver<'_> {
         } else {
             ResolveError::Unknown {
                 kind: NameKind::Name,
+                similar: similar(&shown, self.values_in_scope(), self.symbols),
                 name: shown,
             }
         };
@@ -507,7 +506,7 @@ impl ClauseResolver<'_> {
 
     /// An otherwise unbound lowercase name can be the type variable in a
     /// `where` bound.
-    pub(super) fn type_variable(&mut self, head: s::ExprId) -> Option<Symbol> {
+    pub(super) fn type_variable(&self, head: s::ExprId) -> Option<s::Name> {
         let s::ExprKind::Name(name) = self.tree[self.tree.bare(head)].kind else {
             return None;
         };
@@ -515,13 +514,35 @@ impl ClauseResolver<'_> {
         if !text.starts_with(|character: char| character.is_ascii_lowercase()) {
             return None;
         }
-        let spelling = self.symbols.intern(text);
+        let Some(spelling) = self.symbols.find(text) else {
+            return Some(name);
+        };
         let named = self.locals.contains_key(&spelling)
             || self.scope.values.contains_key(&spelling)
             || self
                 .methods
                 .is_some_and(|binding| binding.methods.contains_key(&spelling));
-        (!named).then_some(spelling)
+        (!named).then_some(name)
+    }
+
+    fn associated(&mut self, variable: s::Name, member: s::Name) -> h::ExprKind {
+        let text = variable.text(self.source);
+        let candidates = self.values_in_scope().chain(self.scope.types.keys());
+        let similar = similar(text, candidates, self.symbols);
+        h::ExprKind::Associated(Box::new(h::AssociatedMember {
+            variable: self.symbols.intern(text),
+            variable_span: variable.0,
+            member: self.symbols.intern(member.text(self.source)),
+            similar,
+        }))
+    }
+
+    fn values_in_scope(&self) -> impl Iterator<Item = &Symbol> {
+        let methods = self.methods.into_iter().flat_map(|own| own.methods.keys());
+        self.locals
+            .keys()
+            .chain(self.scope.values.keys())
+            .chain(methods)
     }
 
     /// Coalesce updates that share a path prefix. A whole-field replacement
@@ -661,6 +682,11 @@ impl ClauseResolver<'_> {
                             owner: owner.text(self.source).to_owned(),
                             member: member.text(self.source).to_owned(),
                             kind: MemberKind::Method,
+                            similar: similar(
+                                member.text(self.source),
+                                binding.methods.keys(),
+                                self.symbols,
+                            ),
                         },
                     )
                 }),
@@ -676,19 +702,22 @@ impl ClauseResolver<'_> {
     ) -> Result<Symbol, PassError> {
         let owner_spelling = self.symbols.intern(owner.text(self.source));
         let member_spelling = self.symbols.intern(member.text(self.source));
-        self.scope
-            .types
-            .get(&owner_spelling)
-            .ok_or_else(|| {
-                error(
-                    self.module,
-                    owner.0,
-                    ResolveError::Unknown {
-                        kind: NameKind::Type,
-                        name: owner.text(self.source).to_owned(),
-                    },
-                )
-            })?
+        let binding = self.scope.types.get(&owner_spelling).ok_or_else(|| {
+            error(
+                self.module,
+                owner.0,
+                ResolveError::Unknown {
+                    kind: NameKind::Type,
+                    name: owner.text(self.source).to_owned(),
+                    similar: similar(
+                        owner.text(self.source),
+                        self.scope.types.keys(),
+                        self.symbols,
+                    ),
+                },
+            )
+        })?;
+        binding
             .constructors
             .get(&member_spelling)
             .copied()
@@ -700,6 +729,11 @@ impl ClauseResolver<'_> {
                         owner: owner.text(self.source).to_owned(),
                         member: member.text(self.source).to_owned(),
                         kind: MemberKind::Constructor,
+                        similar: similar(
+                            member.text(self.source),
+                            binding.constructors.keys(),
+                            self.symbols,
+                        ),
                     },
                 )
             })

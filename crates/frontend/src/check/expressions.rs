@@ -171,7 +171,7 @@ impl Checker<'_> {
                 let join_ty = self.infer.fresh();
                 let join = self.join(module, expression.span, JoinKind::Arms(value.span), join_ty);
                 for arm in arms {
-                    self.tested_pattern(module, &arm.pattern, &tested, locals, value.span)?;
+                    self.tested_pattern(module, &arm.pattern, &tested, locals, arm.pattern_span)?;
                     if let Some(guard) = &arm.guard {
                         let condition_ty = self.expr(module, guard, locals)?;
                         let bool_ = self.bool_type();

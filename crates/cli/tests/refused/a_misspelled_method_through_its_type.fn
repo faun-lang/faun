@@ -1,0 +1,2 @@
+signed : Nat -> Int
+signed(n) -> Int.of_nta(n)

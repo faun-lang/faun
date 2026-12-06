@@ -10,6 +10,7 @@ pub(super) enum ResolveError {
     Unknown {
         kind: NameKind,
         name: String,
+        similar: Option<String>,
     },
     /// A module imported whole exports the name, and `import` names it.
     UnimportedName {
@@ -30,6 +31,7 @@ pub(super) enum ResolveError {
         owner: String,
         member: String,
         kind: MemberKind,
+        similar: Option<String>,
     },
     /// A test binds the name, but may not have succeeded here.
     UntestedName {
@@ -209,7 +211,12 @@ impl From<ResolveError> for PassError {
     fn from(error: ResolveError) -> Self {
         use ResolveError as E;
         match error {
-            E::Unknown { kind, name } => Self::from(format!("unknown {} `{name}`", kind.noun())),
+            E::Unknown {
+                kind,
+                name,
+                similar,
+            } => Self::from(format!("unknown {} `{name}`", kind.noun()))
+                .did_you_mean(similar.as_deref()),
             E::UnimportedName { name, import } => Self::from(format!("unknown name `{name}`"))
                 .help(format!("import it by name: `{import}`")),
             E::ModuleAsValue { module } => {
@@ -235,14 +242,18 @@ impl From<ResolveError> for PassError {
                 owner,
                 member,
                 kind: MemberKind::Method,
-            } => Self::from(format!("type `{owner}` has no method `{member}`")),
+                similar,
+            } => Self::from(format!("type `{owner}` has no method `{member}`"))
+                .did_you_mean(similar.as_deref()),
             E::MissingMember {
                 owner,
                 member,
                 kind: MemberKind::Constructor,
+                similar,
             } => Self::from(format!(
                 "type `{owner}` has no constructor `{member}` visible here"
-            )),
+            ))
+            .did_you_mean(similar.as_deref()),
             E::UntestedName { name, place } => {
                 let error = Self::from(format!(
                     "`{name}` is in scope only where its pattern test succeeds"

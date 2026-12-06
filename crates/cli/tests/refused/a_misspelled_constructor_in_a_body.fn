@@ -1,0 +1,4 @@
+Color : [Red, Green]
+
+go : Nat -> Color
+go(_) -> Gren

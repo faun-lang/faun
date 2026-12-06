@@ -1,6 +1,7 @@
 use super::{
     Interface, ModuleId, ModuleScope, ModuleSyntax, NameKind, PassError, ResolutionIds,
-    ResolveError, Symbol, Symbols, error, h, method_name, repeated, resolve_clauses, s, twice,
+    ResolveError, Symbol, Symbols, error, h, method_name, repeated, resolve_clauses, s, similar,
+    twice,
 };
 
 pub(super) fn resolve_data(
@@ -25,6 +26,7 @@ pub(super) fn resolve_data(
             ResolveError::Unknown {
                 kind: NameKind::Type,
                 name: data.name.text(source).to_owned(),
+                similar: None,
             },
         )
     })?;
@@ -190,18 +192,17 @@ pub(super) fn resolve_constraint(
             through: None,
         },
         s::Constraint::Alias {
-            span,
-            name,
-            arguments,
+            name, arguments, ..
         } => {
             let spelling = symbols.intern(name.text(source));
             let binding = scope.types.get(&spelling).ok_or_else(|| {
                 error(
                     module,
-                    *span,
+                    name.0,
                     ResolveError::Unknown {
                         kind: NameKind::ConstraintAlias,
                         name: name.text(source).to_owned(),
+                        similar: similar(name.text(source), scope.types.keys(), symbols),
                     },
                 )
             })?;
@@ -293,10 +294,11 @@ fn resolve_type(
                     .ok_or_else(|| {
                         error(
                             module,
-                            span,
+                            name.0,
                             ResolveError::Unknown {
                                 kind: NameKind::Type,
                                 name: name.text(source).to_owned(),
+                                similar: similar(name.text(source), scope.types.keys(), symbols),
                             },
                         )
                     })

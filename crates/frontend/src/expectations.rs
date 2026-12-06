@@ -267,6 +267,7 @@ fn arm(
     ]);
     h::Arm {
         pattern,
+        pattern_span: span,
         guard: None,
         body: result,
     }

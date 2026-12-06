@@ -1,0 +1,2 @@
+encoded : Str -> List(U8)
+encoded(text) -> text.to_utf()

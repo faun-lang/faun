@@ -1,0 +1,7 @@
+Color : [Red, Green]
+
+number : Color -> Nat
+number(color) -> color is (
+  Red then 1
+  Gren then 2
+)

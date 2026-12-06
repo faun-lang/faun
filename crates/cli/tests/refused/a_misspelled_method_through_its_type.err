@@ -1,0 +1,7 @@
+error: type `Int` has no method `of_nta`
+ --> a_misspelled_method_through_its_type.fn:2:18
+  |
+2 | signed(n) -> Int.of_nta(n)
+  |                  ^^^^^^
+  |
+  = help: did you mean `of_nat`?

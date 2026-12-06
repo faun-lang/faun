@@ -219,7 +219,8 @@ impl Checker<'_> {
         } = self.joins[join];
         let error = self.mismatch(module, span, ty, result_ty, reason);
         let shown = |ty: &Ty| show(self.infer.resolve(ty), self.symbols);
-        let among = matches!(reason, Mismatch::NotAmong { .. });
+        let among = matches!(reason, Mismatch::NotAmong { .. })
+            || self.missing_constructor(ty, result_ty).is_some();
         match kind {
             JoinKind::Branches if !among => match inputs.first() {
                 Some(first) => error

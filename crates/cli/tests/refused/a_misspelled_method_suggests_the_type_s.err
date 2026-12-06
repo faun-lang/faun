@@ -1,0 +1,7 @@
+error: `Str` has no field or method `to_utf`
+ --> a_misspelled_method_suggests_the_type_s.fn:2:18
+  |
+2 | encoded(text) -> text.to_utf()
+  |                  ^^^^^^^^^^^^^
+  |
+  = help: did you mean `to_utf8`?

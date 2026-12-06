@@ -11,6 +11,7 @@ use super::diagnostic::{Advised, Diagnostic, PassError, counted};
 use super::hir as h;
 use super::literal;
 use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding};
+use super::spelling::closest;
 use super::{Sources, Symbol, Symbols};
 
 /// Incremental resolution reuses globals and aliases from earlier modules.
@@ -424,9 +425,13 @@ fn resolve_module(
         .collect();
     visible_methods.sort_unstable();
     visible_methods.dedup();
+    let mut visible_constructors: Vec<_> = scope.constructors.values().flatten().copied().collect();
+    visible_constructors.sort_unstable();
+    visible_constructors.dedup();
     Ok(h::Module {
         source: module.id,
         visible_methods,
+        visible_constructors,
         items,
         expectations,
         examples,
@@ -1372,6 +1377,7 @@ fn global_value(
             ResolveError::Unknown {
                 kind: NameKind::Value,
                 name: name.text(source).to_owned(),
+                similar: None,
             },
         )
     })
@@ -1392,9 +1398,19 @@ fn method_name(
             ResolveError::Unknown {
                 kind: NameKind::Method,
                 name: name.text(source).to_owned(),
+                similar: None,
             },
         )
     })
+}
+
+fn similar<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a Symbol>,
+    symbols: &Symbols,
+) -> Option<String> {
+    let spelled = candidates.into_iter().map(|&symbol| symbols.text(symbol));
+    closest(name, spelled).map(str::to_owned)
 }
 
 fn twice(names: impl Iterator<Item = s::Name>, source: &str) -> Option<s::Name> {

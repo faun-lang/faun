@@ -1,0 +1,2 @@
+first : Lst(Nat) -> Nat
+first(_) -> 1

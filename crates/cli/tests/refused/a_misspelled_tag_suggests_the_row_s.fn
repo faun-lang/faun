@@ -1,0 +1,2 @@
+find : Nat -> [NotFound, Denied]
+find(_) -> NotFuond

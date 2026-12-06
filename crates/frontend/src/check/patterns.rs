@@ -48,8 +48,11 @@ impl Checker<'_> {
             ));
         }
         let mut locals = vec![None; usize::try_from(clause.locals).expect("u32 fits usize")];
-        for (pattern, parameter) in clause.patterns.iter().zip(parameters.iter()) {
-            self.pattern(module, pattern, parameter, &mut locals, clause.span)?;
+        for (at, (pattern, parameter)) in clause.patterns.iter().zip(parameters.iter()).enumerate()
+        {
+            // A derived clause has no written patterns.
+            let span = clause.pattern_spans.get(at).copied().unwrap_or(clause.span);
+            self.pattern(module, pattern, parameter, &mut locals, span)?;
         }
         if let Some(guard) = &clause.guard {
             self.return_joins.push(None);

@@ -1,8 +1,8 @@
 error: `'\u{80}'` is not one byte in UTF-8, so it cannot be a `U8`
- --> a_character_range_at_a_u8_is_ascii.fn:4:1
+ --> a_character_range_at_a_u8_is_ascii.fn:4:6
   |
 4 | high('\u{80}'..'\u{ff}') -> True
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |      ^^^^^^^^^^^^^^^^^^
   |
   = note: `'\u{80}'` is 2 bytes in UTF-8: `[0xc2, 0x80]`
   = help: write `0x80` for the byte 128, or `"\u{80}".to_utf8()` for its encoding

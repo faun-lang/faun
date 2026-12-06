@@ -1,0 +1,4 @@
+display_name : Str -> Str
+display_name(name) -> name
+
+expect display_nam("Ada") == "Ada"

@@ -1,0 +1,5 @@
+error: type `Color` has no constructor `Gren`
+ --> a_sealed_constructor_is_not_suggested/main.fn:4:8
+  |
+4 | number(Gren) -> 1
+  |        ^^^^
