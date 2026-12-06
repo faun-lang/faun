@@ -20,6 +20,7 @@ use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
 
+pub(crate) use equations::Equations;
 pub use ty::{Ty, TypeVariable, View};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +128,7 @@ mod declared;
 mod effects;
 mod elaborate;
 mod environment;
+mod equations;
 mod joins;
 mod pending;
 mod precedence;

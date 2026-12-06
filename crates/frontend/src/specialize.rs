@@ -16,7 +16,7 @@ use num_bigint::BigUint;
 
 use crate::blessed::NumeralType;
 use crate::blessed::{LiteralExpr, PreludeIds};
-use crate::check::{InferredBound, InferredScheme, Ty, TypeVariable, View};
+use crate::check::{Equations, InferredBound, InferredScheme, Ty, TypeVariable, View};
 use crate::context::Context;
 use crate::diagnostic::{Advised, Diagnostic, PassError};
 use crate::hir as h;
@@ -549,11 +549,6 @@ struct PatternTests<'a> {
     tests: &'a mut Vec<Expr>,
 }
 
-struct BoundSubstitutions<'a> {
-    known: &'a mut HashMap<TypeVariable, Type>,
-    fixed: &'a mut HashMap<TypeVariable, Type>,
-}
-
 struct Conversion<'a> {
     from_nat: Symbol,
     written: &'a BigUint,
@@ -653,75 +648,6 @@ fn concrete_scheme(scheme: &InferredScheme, symbols: &Symbols) -> Result<Type, P
         return Err(error("entry has an ambiguous polymorphic type"));
     }
     substitute_type(&scheme.ty, &HashMap::default(), symbols)
-}
-
-/// Unify corresponding parts even when the full types differ, so bounds with
-/// widened result rows can still match implementations.
-fn meet(
-    bound: &Ty,
-    implementation: &Ty,
-    BoundSubstitutions { known, fixed }: BoundSubstitutions<'_>,
-    symbols: &Symbols,
-) -> bool {
-    fn learn(
-        template: &Ty,
-        concrete: Type,
-        substitution: &mut HashMap<TypeVariable, Type>,
-    ) -> bool {
-        let mut trial = substitution.clone();
-        if match_type(template, concrete, &mut trial).is_ok() && trial.len() > substitution.len() {
-            *substitution = trial;
-            return true;
-        }
-        false
-    }
-    if let Ok(concrete) = substitute_type(implementation, fixed, symbols)
-        && learn(bound, concrete, known)
-    {
-        return true;
-    }
-    if let Ok(concrete) = substitute_type(bound, known, symbols)
-        && learn(implementation, concrete, fixed)
-    {
-        return true;
-    }
-    let mut learnt = false;
-    let mut each = |bounds: &[Ty], implementations: &[Ty]| {
-        for (bound, implementation) in bounds.iter().zip(implementations) {
-            learnt |= meet(
-                bound,
-                implementation,
-                BoundSubstitutions { known, fixed },
-                symbols,
-            );
-        }
-    };
-    match (bound.view(), implementation.view()) {
-        (View::Named(a, bounds), View::Named(b, implementations))
-            if a == b && bounds.len() == implementations.len() =>
-        {
-            each(bounds, implementations);
-        }
-        (View::Tuple(bounds), View::Tuple(implementations))
-            if bounds.len() == implementations.len() =>
-        {
-            each(bounds, implementations);
-        }
-        (
-            View::Function(bounds, bound_result),
-            View::Function(implementations, implementation_result),
-        ) if bounds.len() == implementations.len() => {
-            each(bounds, implementations);
-            learnt |= meet(
-                &bound_result,
-                &implementation_result,
-                BoundSubstitutions { known, fixed },
-                symbols,
-            );
-        }
-        _ => {}
-    }
-    learnt
 }
 
 thread_local! {
