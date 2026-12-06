@@ -1,0 +1,5 @@
+import {permutations} from std.combinatorics
+import std.combinatorics.{permutations}
+import std.combinatorics (permutations)
+import std::combinatorics
+export double

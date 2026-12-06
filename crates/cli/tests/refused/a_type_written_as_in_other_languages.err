@@ -1,0 +1,63 @@
+error: expected `->` or a new line, found `<`
+ --> a_type_written_as_in_other_languages.fn:1:11
+  |
+1 | sum : List<Nat> -> Nat
+  |           ^
+  |
+  = help: write a type's arguments in parentheses: `List(…)`
+
+error: expected `->` or a new line, found `|`
+ --> a_type_written_as_in_other_languages.fn:2:13
+  |
+2 | Color = Red | Green
+  |             ^
+  |
+  = help: write alternatives as a row of tags: `[A, B]`
+
+error: expected `,` or `]`, found `|`
+ --> a_type_written_as_in_other_languages.fn:3:14
+  |
+3 | paint : [Red | Green] -> Nat
+  |              ^
+  |
+  = help: write alternatives as a row of tags: `[A, B]`
+
+error: this tag row cannot have tags after its `*`
+ --> a_type_written_as_in_other_languages.fn:4:15
+  |
+4 | first : [Red, *, Green] -> Nat
+  |               ^
+  |
+  = help: write `[Red, Green, *]` for these tags or any others
+
+error: this tag row cannot have a second `*`
+ --> a_type_written_as_in_other_languages.fn:5:14
+  |
+5 | second : [*, *] -> Nat
+  |              ^
+  |
+  = help: write `[*]` for any tags
+
+error: this `*` needs a comma before it
+ --> a_type_written_as_in_other_languages.fn:6:14
+  |
+6 | third : [Red *] -> Nat
+  |              ^
+  |
+  = help: write `[Red, *]` for these tags or any others
+
+error: this record type cannot have a second `*`
+ --> a_type_written_as_in_other_languages.fn:7:22
+  |
+7 | fourth : {x: Nat, *, *} -> Nat
+  |                      ^
+  |
+  = help: write `{x: Nat, *}` for these fields or any others
+
+error: this comma has no constraint after it
+ --> a_type_written_as_in_other_languages.fn:8:32
+  |
+8 | fifth : a -> a where a.zero : a,
+  |                                ^
+  |
+  = help: remove the comma

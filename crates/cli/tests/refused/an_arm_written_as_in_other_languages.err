@@ -1,0 +1,39 @@
+error: this arm needs `then`, not `->`
+ --> an_arm_written_as_in_other_languages.fn:2:5
+  |
+2 |   0 -> 1
+  |     ^^
+  |
+  = help: write `then` before an arm's result: `pattern then …`
+
+error: unknown operator `=>`
+ --> an_arm_written_as_in_other_languages.fn:5:5
+  |
+5 |   0 => 1
+  |     ^^
+  |
+  = help: write `then` before an arm's result: `pattern then …`
+
+error: expected `)`, `,`, `then` or a new line, found `:`
+ --> an_arm_written_as_in_other_languages.fn:8:4
+  |
+8 |   0: 1
+  |    ^
+  |
+  = help: write `then` before an arm's result: `pattern then …`
+
+error: expected `)` or a new line, found `,`
+  --> an_arm_written_as_in_other_languages.fn:11:11
+   |
+11 |   0 then 1,
+   |           ^
+   |
+   = help: remove the comma, and write each arm on its own line
+
+error: `==top` cannot compare the whole value
+  --> an_arm_written_as_in_other_languages.fn:16:3
+   |
+16 |   ==top then 2
+   |   ^^^^^
+   |
+   = help: compare the value in a guard: `x if x == top then …`

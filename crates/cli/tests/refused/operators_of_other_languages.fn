@@ -1,0 +1,18 @@
+and(a, b) -> a && b
+or(a, b) -> a || b
+also(a, b) -> a and b
+either(a, b) -> a or b
+negated(a) -> not a
+untested(a) -> a is not 0
+joined(a, b) -> a ++ b
+power(a, b) -> a ** b
+halved(a) -> a // 2
+different(a, b) -> a <> b
+unequal(a, b) -> a /= b
+same(a, b) -> a === b
+piped(a) -> a |> double
+chosen(a) -> a ? 1 : 2
+arrow(a) => a
+mapped(xs) -> xs.map(x => x + 1)
+summed(xs) -> xs.fold(0, (total, x) -> total + x)
+lambda(xs) -> xs.map(\x -> x + 1)

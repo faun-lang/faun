@@ -1,0 +1,143 @@
+error: unknown operator `&&`
+ --> operators_of_other_languages.fn:1:16
+  |
+1 | and(a, b) -> a && b
+  |                ^^
+  |
+  = help: write `&`: `a & b`
+
+error: unknown operator `||`
+ --> operators_of_other_languages.fn:2:15
+  |
+2 | or(a, b) -> a || b
+  |               ^^
+  |
+  = help: write `|`: `a | b`
+
+error: unknown operator `and`
+ --> operators_of_other_languages.fn:3:17
+  |
+3 | also(a, b) -> a and b
+  |                 ^^^
+  |
+  = help: write `&`: `a & b`
+
+error: unknown operator `or`
+ --> operators_of_other_languages.fn:4:19
+  |
+4 | either(a, b) -> a or b
+  |                   ^^
+  |
+  = help: write `|`: `a | b`
+
+error: unknown operator `not`
+ --> operators_of_other_languages.fn:5:15
+  |
+5 | negated(a) -> not a
+  |               ^^^
+  |
+  = help: write `!` before the value: `!a`
+
+error: unknown operator `not`
+ --> operators_of_other_languages.fn:6:21
+  |
+6 | untested(a) -> a is not 0
+  |                     ^^^
+  |
+  = help: negate the whole test: `!(a is b)`
+
+error: unknown operator `++`
+ --> operators_of_other_languages.fn:7:19
+  |
+7 | joined(a, b) -> a ++ b
+  |                   ^^
+  |
+  = help: join two lists or strings with `concat`: `a.concat(b)`
+
+error: unknown operator `**`
+ --> operators_of_other_languages.fn:8:18
+  |
+8 | power(a, b) -> a ** b
+  |                  ^^
+  |
+  = help: call `pow`: `a.pow(b)`
+
+error: unknown operator `//`
+ --> operators_of_other_languages.fn:9:16
+  |
+9 | halved(a) -> a // 2
+  |                ^^
+  |
+  = help: divide with `/`, or start a comment with `#`
+
+error: unknown operator `<>`
+  --> operators_of_other_languages.fn:10:22
+   |
+10 | different(a, b) -> a <> b
+   |                      ^^
+   |
+   = help: compare with `!=`: `a != b`
+
+error: unknown operator `/=`
+  --> operators_of_other_languages.fn:11:20
+   |
+11 | unequal(a, b) -> a /= b
+   |                    ^^
+   |
+   = help: compare with `!=`: `a != b`
+
+error: unknown operator `===`
+  --> operators_of_other_languages.fn:12:17
+   |
+12 | same(a, b) -> a === b
+   |                 ^^^
+   |
+   = help: compare with `==`: `a == b`
+
+error: unknown operator `|>`
+  --> operators_of_other_languages.fn:13:15
+   |
+13 | piped(a) -> a |> double
+   |               ^^
+   |
+   = help: pass the value as an argument: `f(a)`
+
+error: `?` cannot choose between two values
+  --> operators_of_other_languages.fn:14:16
+   |
+14 | chosen(a) -> a ? 1 : 2
+   |                ^
+   |
+   = help: write an `if`: `if condition then a else b`
+
+error: unknown operator `=>`
+  --> operators_of_other_languages.fn:15:10
+   |
+15 | arrow(a) => a
+   |          ^^
+   |
+   = help: write `->` before a function's body: `f(x) -> …`
+
+error: unknown operator `=>`
+  --> operators_of_other_languages.fn:16:24
+   |
+16 | mapped(xs) -> xs.map(x => x + 1)
+   |                        ^^
+   |
+   = help: write a lambda between bars: `|x| …`
+
+error: expected `)` or `,`, found `->`
+  --> operators_of_other_languages.fn:17:37
+   |
+17 | summed(xs) -> xs.fold(0, (total, x) -> total + x)
+   |                                     ^^
+   |
+   = help: write a lambda between bars: `|total, x| …`
+
+error: unknown character `\`
+  --> operators_of_other_languages.fn:18:22
+   |
+18 | lambda(xs) -> xs.map(\x -> x + 1)
+   |                      ^
+   |
+   = help: write a lambda between bars: `|x| …`

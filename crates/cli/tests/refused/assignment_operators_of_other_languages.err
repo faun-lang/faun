@@ -1,0 +1,39 @@
+error: unknown operator `:=`
+ --> assignment_operators_of_other_languages.fn:1:7
+  |
+1 | count := 1
+  |       ^^
+  |
+  = help: write `=`: `count = …`
+
+error: unknown operator `::`
+ --> assignment_operators_of_other_languages.fn:2:7
+  |
+2 | count :: Nat
+  |       ^^
+  |
+  = help: write one `:`: `count : …`
+
+error: unknown operator `::`
+ --> assignment_operators_of_other_languages.fn:3:14
+  |
+3 | color = Color::Red
+  |              ^^
+  |
+  = help: write `.`: `Color.Red`
+
+error: unknown operator `+=`
+ --> assignment_operators_of_other_languages.fn:5:5
+  |
+5 |   n += 1
+  |     ^^
+  |
+  = help: bind the name again: `n = n + …`
+
+error: unknown operator `-=`
+ --> assignment_operators_of_other_languages.fn:9:5
+  |
+9 |   n -= 1
+  |     ^^
+  |
+  = help: bind the name again: `n = n - …`

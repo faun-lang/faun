@@ -1,0 +1,9 @@
+grouped = 1_000
+scaled = 1e5
+octal = 0o17
+hexadecimal = 0xFG
+prefix = 0x
+suffixed = 5u8
+fraction = .5
+float = 1.5f
+whole = 5.

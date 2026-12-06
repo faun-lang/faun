@@ -1,0 +1,87 @@
+error: expected `->`, `:` or `=`, found `n`
+ --> a_definition_written_as_in_other_languages.fn:1:8
+  |
+1 | double n = n * 2
+  |        ^
+  |
+  = help: write the parameters in parentheses: `double(n) -> …`
+
+error: expected `->`, `:` or `=`, found `==`
+ --> a_definition_written_as_in_other_languages.fn:2:7
+  |
+2 | limit == 10
+  |       ^^
+  |
+  = help: define a value with one `=`: `limit = …`
+
+error: expected `)` or `,`, found `:`
+ --> a_definition_written_as_in_other_languages.fn:3:6
+  |
+3 | add(a: Nat, b: Nat) -> a + b
+  |      ^
+  |
+  = help: write the types in a signature above the function: `add : (…) -> …`
+
+error: `Triple` is a type's name, not a function's
+ --> a_definition_written_as_in_other_languages.fn:4:1
+  |
+4 | Triple(n) -> n * 3
+  | ^^^^^^
+  |
+  = help: start a function's name with a lowercase letter
+
+error: this `return` needs a condition
+ --> a_definition_written_as_in_other_languages.fn:5:12
+  |
+5 | half(n) -> return n / 2
+  |            ^^^^^^
+  |
+  = help: remove `return`: a body returns its last value
+
+error: this `return` needs a condition
+ --> a_definition_written_as_in_other_languages.fn:8:3
+  |
+8 |   return m
+  |   ^^^^^^
+  |
+  = help: remove `return`: a body returns its last value
+
+error: this `return` needs a condition
+  --> a_definition_written_as_in_other_languages.fn:10:28
+   |
+10 | fourth(n) -> if n > 0 then return n else 0
+   |                            ^^^^^^
+   |
+   = help: return early on a line of its own: `if condition return …`
+
+error: expected a new line, found `n`
+  --> a_definition_written_as_in_other_languages.fn:11:20
+   |
+11 | quarter(n) -> half n
+   |                    ^
+   |
+   = help: write a call's arguments in parentheses: `half(n)`
+
+error: this line needs a name to define
+  --> a_definition_written_as_in_other_languages.fn:12:1
+   |
+12 | (x, y) = (1, 2)
+   | ^
+   |
+   = help: start with a name: `name = …` or `name(x) -> …`
+
+error: this line defines nothing
+  --> a_definition_written_as_in_other_languages.fn:13:1
+   |
+13 | limit
+   | ^^^^^
+   |
+   = help: give it a value: `limit = …`
+
+error: this line defines nothing
+  --> a_definition_written_as_in_other_languages.fn:14:1
+   |
+14 | println("hello")
+   | ^^^^^^^^^^^^^^^^
+   |
+   = help: call it from a function: `main!(host) -> …`

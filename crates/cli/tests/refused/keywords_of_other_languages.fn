@@ -1,0 +1,21 @@
+def double(n):
+  return n * 2
+
+fn add(a: u32, b: u32) -> u32 { a + b }
+let limit = 10
+let mut count = 0
+type Name = Str
+enum Color { Red, Green }
+struct Point { x: Nat }
+from std.combinatorics import permutations
+pub triple(n) -> n * 3
+name(n) -> match n { 1 => "one" }
+kind(n) -> (
+  let half = n / 2
+  half
+)
+sum(xs) -> (
+  for x in xs do x
+)
+wait(n) -> while n > 0 do n
+sign(n) -> if n == 0 then 0 elif n > 0 then 1 else 2

@@ -1,0 +1,59 @@
+error: `'hello'` is more than one character
+ --> strings_and_characters_of_other_languages.fn:1:12
+  |
+1 | greeting = 'hello'
+  |            ^^^^^^^
+  |
+  = help: write a string in double quotes: `"hello"`
+
+error: `'say "hi"'` is more than one character
+ --> strings_and_characters_of_other_languages.fn:2:10
+  |
+2 | quoted = 'say "hi"'
+  |          ^^^^^^^^^^
+  |
+  = help: write a string in double quotes
+
+error: this character is empty
+ --> strings_and_characters_of_other_languages.fn:3:9
+  |
+3 | empty = ''
+  |         ^^
+  |
+  = help: write an empty string in double quotes: `""`
+
+error: this character needs a closing `'`
+ --> strings_and_characters_of_other_languages.fn:4:10
+  |
+4 | letter = 'a
+  |          ^^
+
+error: unknown character `` ` ``
+ --> strings_and_characters_of_other_languages.fn:5:12
+  |
+5 | template = `hello`
+  |            ^
+  |
+  = help: write a string in double quotes: `"text"`
+
+error: unknown character `;`
+ --> strings_and_characters_of_other_languages.fn:6:10
+  |
+6 | ended = 1;
+  |          ^
+  |
+  = help: remove it
+
+error: unknown character `;`
+ --> strings_and_characters_of_other_languages.fn:7:19
+  |
+7 | first(n) -> (m = n; m)
+  |                   ^
+  |
+  = help: write what follows it on the next line
+
+error: unknown character `@`
+ --> strings_and_characters_of_other_languages.fn:8:6
+  |
+8 | at = @name
+  |      ^
