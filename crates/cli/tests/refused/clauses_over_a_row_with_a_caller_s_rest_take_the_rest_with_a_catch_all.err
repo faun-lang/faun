@@ -2,6 +2,7 @@ error: `describe` does not handle every tag
  --> clauses_over_a_row_with_a_caller_s_rest_take_the_rest_with_a_catch_all.fn:4:1
   |
 4 | describe(NotFound) -> 1
-  | ^^^^^^^^ no clause catches the rest
+  | ^^^^^^^^ no clause matches the other values
   |
-  = help: add a clause that catches the rest: `describe(_) -> …`
+  = note: the caller chooses the tags that `*` stands for
+  = help: add a catch-all clause: `describe(_) -> …`

@@ -4,4 +4,4 @@ error: `verb` does not handle every string
 4 | verb("get") -> 1
   |      ^^^^^ only `"get"` matches
   |
-  = help: add a clause that catches the rest: `verb(_) -> …`
+  = help: add a catch-all clause: `verb(_) -> …`

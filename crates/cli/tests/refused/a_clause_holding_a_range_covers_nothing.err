@@ -4,4 +4,4 @@ error: `small` does not handle every number
 4 | small(0..9) -> 1
   |       ^^^^ only the numbers in this range match
   |
-  = help: add a clause that catches the rest: `small(_) -> …`
+  = help: add a catch-all clause: `small(_) -> …`

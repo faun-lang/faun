@@ -4,5 +4,5 @@ error: this binding does not handle every list
 3 |   [a, b] = pair
   |   ^^^^^^ only lists of exactly two match
   |
-  = note: not handled: `[]`, `[_]`, and lists of three or more, `[_, _, _, *_]`
+  = note: the missing cases are `[]`, `[_]`, and lists of three or more, `[_, _, _, *_]`
   = help: test the value: `value is … else return …`

@@ -1,0 +1,2 @@
+h : [Go, Stop, *] -> Nat
+h(Go) -> 1

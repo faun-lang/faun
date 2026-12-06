@@ -1,0 +1,9 @@
+error: `h` does not handle every tag
+ --> a_row_with_a_caller_s_rest_names_the_tags_its_clauses_miss.fn:2:3
+  |
+2 | h(Go) -> 1
+  |   ^^ only this pattern matches
+  |
+  = note: the missing cases are `Stop` and every other value
+  = note: the caller chooses the tags that `*` stands for
+  = help: add clauses for them, or a catch-all: `h(_) -> …`
