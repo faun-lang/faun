@@ -1,0 +1,2 @@
+kept : [A, B, *] -> [A, B, *]
+kept(x) -> x

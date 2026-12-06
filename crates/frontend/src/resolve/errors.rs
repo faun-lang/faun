@@ -112,6 +112,7 @@ pub(super) enum ResolveError {
     },
 
     MisplacedHole,
+    ResultRest,
     VariableWithArguments {
         variable: String,
     },
@@ -388,6 +389,9 @@ impl From<ResolveError> for PassError {
             ))
             .help("replace the whole field or its parts, not both"),
 
+            E::ResultRest => Self::from("this result row cannot end in `*`")
+                .note("`*` stands for tags the caller chooses, and a definition returns only the tags it names")
+                .help("remove the `*`, or write `_` as the result to let the compiler infer it"),
             E::MisplacedHole => Self::from("`_` cannot be a type here").note(
                 "`_` is a type only in a function's signature, where the compiler infers it from the clauses",
             ),

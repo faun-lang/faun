@@ -1,0 +1,8 @@
+error: this result row cannot end in `*`
+ --> a_result_row_writes_no_star.fn:1:21
+  |
+1 | kept : [A, B, *] -> [A, B, *]
+  |                     ^^^^^^^^^
+  |
+  = note: `*` stands for tags the caller chooses, and a definition returns only the tags it names
+  = help: remove the `*`, or write `_` as the result to let the compiler infer it

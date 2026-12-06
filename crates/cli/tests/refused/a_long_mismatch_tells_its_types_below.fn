@@ -2,7 +2,7 @@ import std.host {Host}
 
 Dir : [North, South]
 
-parse_cmd : Str -> Result((Dir, Nat), [Bad, *])
+parse_cmd : Str -> Result((Dir, Nat), [Bad])
 parse_cmd(text) -> if text == "N" then Ok((North, 1)) else Err(Bad)
 
 parse : List(U8) -> Result(List((Dir, Nat)), [Bad])
