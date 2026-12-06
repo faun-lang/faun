@@ -62,7 +62,7 @@ fn hosts_in_tier_agree() {
 /// expectations, such as the shared poller's bookkeeping.
 #[test]
 fn shared_host_module_passes() {
-    let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/standard");
+    let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["test"])
         .arg(standard.join("hosts/common.fn"))

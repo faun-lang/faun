@@ -74,7 +74,7 @@ nix develop .#nes --command cargo run --release -- \
   run --target mos6502-nes crates/frontend/examples/nes/bricks/main.fn
 ```
 
-[Language notes](notes/README.md) · [Standard library](crates/frontend/standard/README.md) ·
+[Language notes](notes/README.md) · [Standard library](crates/frontend/std/README.md) ·
 [More examples](crates/frontend/examples) · [Example libraries](crates/frontend/examples/libraries) · [Helix highlighting](editors/tree-sitter-faun/README.md)
 
 [0BSD](LICENSE), except where a separate license is noted.

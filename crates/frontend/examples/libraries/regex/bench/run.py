@@ -167,7 +167,7 @@ def main():
                 stdout=out,
                 check=True,
             )
-        chapter = (HERE.parents[3] / "standard" / "README.md").read_bytes() + b"\n"
+        chapter = (HERE.parents[3] / "std" / "README.md").read_bytes() + b"\n"
         prose = work / "prose.txt"
         prose.write_bytes(chapter * (args.prose * 1_000_000 // len(chapter) + 1))
         programs = build(args.faun, args.wasm, work)

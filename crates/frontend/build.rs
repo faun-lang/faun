@@ -1,5 +1,5 @@
 //! Build the standard library into the compiler: a table of every `.fn`
-//! file under `standard/`, by its path there, each included as text, so
+//! file under `std/`, by its path there, each included as text, so
 //! the compiler is one file wherever it is put.
 
 use std::fmt::Write as _;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("standard");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("std");
     println!("cargo:rerun-if-changed={}", root.display());
     let mut files = Vec::new();
     sources(&root, &mut files);
@@ -27,8 +27,8 @@ fn main() {
 
 /// Every `.fn` file under `directory`, at any depth.
 fn sources(directory: &Path, files: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(directory).expect("standard/ is readable") {
-        let path = entry.expect("standard/ is readable").path();
+    for entry in fs::read_dir(directory).expect("std/ is readable") {
+        let path = entry.expect("std/ is readable").path();
         if path.is_dir() {
             sources(&path, files);
         } else if path.extension().is_some_and(|extension| extension == "fn") {
