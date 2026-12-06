@@ -1,17 +1,17 @@
 use super::{
-    Equations, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, ModuleId, ModuleSite,
-    PassError, Signature, Specializer, Symbol, Ty, Type, TypeKind, TypeVariable, View, error,
-    ordinary_variables, substitute_type, surface_type, t,
+    Defect, Equations, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, LocateDefect,
+    ModuleId, ModuleSite, PassError, Signature, Specializer, Symbol, Ty, Type, TypeKind,
+    TypeVariable, View, defect, ordinary_variables, substitute_type, surface_type, t,
 };
 
 pub(super) enum Undischarged<'b> {
     Undetermined(&'b InferredBound),
-    Broken(String),
+    Defect(Defect),
 }
 
-impl From<String> for Undischarged<'_> {
-    fn from(message: String) -> Self {
-        Self::Broken(message)
+impl From<Defect> for Undischarged<'_> {
+    fn from(defect: Defect) -> Self {
+        Self::Defect(defect)
     }
 }
 
@@ -24,7 +24,7 @@ impl Specializer<'_> {
         &self,
         template: &Ty,
         substitution: &HashMap<TypeVariable, Type>,
-    ) -> Result<Type, PassError> {
+    ) -> Result<Type, Defect> {
         let mut free = Vec::new();
         ordinary_variables(template, &mut free);
         free.retain(|variable| !substitution.contains_key(variable));
@@ -40,7 +40,7 @@ impl Specializer<'_> {
 
     /// The type of `owner`'s field `name`, where it is a record having it
     /// or a declared type whose record does.
-    pub(super) fn field_type(&self, owner: Type, name: Symbol) -> Result<Option<Type>, PassError> {
+    pub(super) fn field_type(&self, owner: Type, name: Symbol) -> Result<Option<Type>, Defect> {
         let fields = match owner.kind() {
             TypeKind::Record(fields) => fields.clone(),
             TypeKind::Named(owner, arguments) => {
@@ -76,7 +76,7 @@ impl Specializer<'_> {
         &self,
         target: &t::Target,
         substitution: &HashMap<TypeVariable, Type>,
-    ) -> Result<Symbol, PassError> {
+    ) -> Result<Symbol, Defect> {
         match target {
             t::Target::Direct(name) => Ok(*name),
             t::Target::Bound { owner, member, .. } => {
@@ -96,9 +96,11 @@ impl Specializer<'_> {
         name: Symbol,
         arguments: Vec<Expr>,
     ) -> Result<ExprKind, PassError> {
+        let site = ModuleSite { module, span };
         let key = if let Some((receiver, rest)) = arguments.split_first() {
             let types: Vec<_> = rest.iter().map(|arg| arg.ty).collect();
-            self.method_key(name, receiver.ty, &types, ty)?
+            self.method_key(name, receiver.ty, &types, ty)
+                .or_defect_at(site)?
         } else {
             FunctionKey {
                 name,
@@ -109,24 +111,22 @@ impl Specializer<'_> {
                 instance: Instance::Written,
             }
         };
-        self.request_at(key.clone(), ModuleSite { module, span })?;
+        self.request_at(key.clone(), site)?;
         Ok(ExprKind::DirectCall(key, arguments))
     }
 
     /// Which method of `owner` is its `member`.
-    pub(super) fn implementation(&self, owner: Type, member: Symbol) -> Result<Symbol, PassError> {
+    pub(super) fn implementation(&self, owner: Type, member: Symbol) -> Result<Symbol, Defect> {
         if self.is_structural(member, std::slice::from_ref(&owner)) {
             return Ok(member);
         }
         let TypeKind::Named(name, _) = owner.kind() else {
-            return Err(error(
-                "a `where` bound is met only by a declared type's methods",
-            ));
+            return Err(defect("a type without methods meets a bound"));
         };
         self.members
             .get(&(*name, member))
             .copied()
-            .ok_or_else(|| error("this type lacks a member required by a `where` bound"))
+            .ok_or_else(|| defect("a type lacks a member its bound requires"))
     }
 
     /// Fix what a definition's bounds determine.
@@ -184,24 +184,21 @@ impl Specializer<'_> {
         bound: &InferredBound,
         owner: Type,
         equations: &mut Equations,
-    ) -> Result<(), String> {
+    ) -> Result<(), Defect> {
         let required = equations.own(bound.ty);
         let field = if bound.bare {
-            self.field_type(owner, bound.member)
-                .map_err(|failure| failure.message)?
+            self.field_type(owner, bound.member)?
         } else {
             None
         };
         if let Some(field) = field {
             let View::Function(_, result) = required.view() else {
-                return Err("a field bound reads a value".to_owned());
+                return Err(defect("a field bound is not a function"));
             };
             equations.equate(result, field.to_checked());
             return Ok(());
         }
-        let target = self
-            .implementation(owner, bound.member)
-            .map_err(|failure| failure.message)?;
+        let target = self.implementation(owner, bound.member)?;
         if self.is_structural(target, std::slice::from_ref(&owner)) {
             if let View::Function(_, result) = required.view() {
                 let structural = self.structural_type(target, owner.to_checked(), result);
@@ -213,7 +210,7 @@ impl Specializer<'_> {
             .definitions
             .get(&target)
             .map(|function| &function.scheme)
-            .ok_or("a bound's implementation has no scheme")?;
+            .ok_or_else(|| defect("a bound's implementation has no scheme"))?;
         let implementation = equations.instantiate(scheme.ty);
         let View::Function(parameters, result) = implementation.view() else {
             return Ok(());

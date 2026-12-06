@@ -7,7 +7,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::ast as s;
-use super::diagnostic::{Advised, Diagnostic, PassError, counted, given};
+use super::diagnostic::{Advised, Diagnostic, PassError, Unplaced, counted, given};
 use super::hir as h;
 use super::literal;
 use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding, name_clash};
@@ -1273,7 +1273,7 @@ fn repeated(module: ModuleId, span: s::Span, field: &str) -> PassError {
 }
 
 fn error(module: ModuleId, span: s::Span, problem: ResolveError) -> PassError {
-    PassError::from(problem).placed(module, span)
+    Unplaced::from(problem).at(module, span)
 }
 
 #[cfg(test)]

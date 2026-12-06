@@ -1,10 +1,10 @@
 //! What can be wrong with a name, and how each problem is worded.
 //!
 //! Resolution reports a [`ResolveError`] with the facts. Converting it into a
-//! [`PassError`] is the only place that writes sentences, so the wording of
+//! [`Unplaced`] is the only place that writes sentences, so the wording of
 //! the whole stage is read and edited here, by `notes/diagnostics.md`.
 
-use super::{ALIAS_PARTS, Advised, PassError, RebindingScope, counted, given};
+use super::{ALIAS_PARTS, Advised, RebindingScope, Unplaced, counted, given};
 
 pub(super) enum ResolveError {
     Unknown {
@@ -195,7 +195,7 @@ pub(super) enum HiddenPlace {
     Arguments,
 }
 
-impl From<ResolveError> for PassError {
+impl From<ResolveError> for Unplaced {
     fn from(error: ResolveError) -> Self {
         use ResolveError as E;
         match error {

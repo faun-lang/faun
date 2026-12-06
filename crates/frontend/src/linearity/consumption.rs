@@ -118,7 +118,7 @@ impl Walk<'_, '_> {
         }
         if self.context == WalkContext::Guard {
             self.errors.push(ResourceError {
-                at: Some(at),
+                at,
                 message: "a guard cannot consume a resource".to_owned(),
                 label: "consumed here".to_owned(),
                 also: None,
@@ -216,7 +216,7 @@ impl Walk<'_, '_> {
             format!("this {resource} is used after it was consumed")
         };
         ResourceError {
-            at: Some(place(expr)),
+            at: place(expr),
             message,
             label: "used again here".to_owned(),
             also: Some(SiteLabel {
@@ -354,7 +354,7 @@ impl Walk<'_, '_> {
             ),
         };
         ResourceError {
-            at: Some(at),
+            at,
             message: format!("`{name}` does not consume or return {what} on every path"),
             label: creation_label(created, &resource),
             also: (end != at).then_some(SiteLabel {

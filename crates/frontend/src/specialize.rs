@@ -14,11 +14,12 @@ use std::rc::Rc;
 
 use num_bigint::BigUint;
 
+use crate::ast::Span;
 use crate::blessed::NumeralType;
 use crate::blessed::{LiteralExpr, PreludeIds};
 use crate::check::{Equations, InferredBound, InferredScheme, Ty, TypeVariable, View};
 use crate::context::Context;
-use crate::diagnostic::{Advised, Diagnostic, PassError};
+use crate::diagnostic::{Advised, Defect, LocateDefect, PassError, StepError, defect};
 use crate::hir as h;
 use crate::narrow::{Narrowed, Narrowings};
 use crate::typed as t;
@@ -47,10 +48,10 @@ impl Type {
         Self::new(TypeKind::Record(fields))
     }
 
-    fn into_signature(self) -> Result<Signature, PassError> {
+    fn into_signature(self) -> Result<Signature, Defect> {
         match self.kind() {
             TypeKind::Function(signature) => Ok(signature.clone()),
-            _ => Err(error("a checked function has a non-function type")),
+            _ => Err(defect("a checked function has a non-function type")),
         }
     }
 
@@ -58,18 +59,18 @@ impl Type {
         self,
         data: &HashMap<Symbol, crate::declarations::Data>,
         symbols: &Symbols,
-    ) -> Result<Vec<(Symbol, Vec<Self>)>, PassError> {
+    ) -> Result<Vec<(Symbol, Vec<Self>)>, Defect> {
         if let TypeKind::Variants(tags) = self.kind() {
             return Ok(tags.clone());
         }
         let TypeKind::Named(name, arguments) = self.kind() else {
-            return Err(error("pattern matching requires a named data type"));
+            return Err(defect("a matched type has no constructors"));
         };
         let data = data
             .get(name)
-            .ok_or_else(|| error("named type has no data declaration"))?;
+            .ok_or_else(|| defect("a named type has no data declaration"))?;
         if data.parameters.len() != arguments.len() {
-            return Err(error("type specialization has the wrong argument count"));
+            return Err(defect("a type has the wrong number of arguments"));
         }
         let variables: HashMap<_, _> = data
             .parameters
@@ -85,7 +86,7 @@ impl Type {
                     .fields
                     .iter()
                     .map(|field| surface_type(field, &variables, symbols))
-                    .collect::<Result<_, PassError>>()?,
+                    .collect::<Result<_, Defect>>()?,
             ));
         }
         if let Some(wrapper) = &data.wrapper {
@@ -160,6 +161,8 @@ pub(crate) struct Program<F: Phase = Callable> {
 #[derive(Clone, Debug)]
 pub(crate) struct Function<F: Phase = Callable> {
     pub(crate) key: FunctionKey,
+    /// Where it is written, or first needed if the compiler creates it.
+    pub(crate) site: ModuleSite,
     pub(crate) definition: Definition<F>,
 }
 
@@ -273,12 +276,19 @@ pub(crate) struct Binding<F: Phase = Callable> {
 #[derive(Clone, Debug)]
 pub(crate) struct Expr<F: Phase = Callable> {
     pub(crate) module: ModuleId,
-    pub(crate) span: crate::ast::Span,
+    pub(crate) span: Span,
     pub(crate) ty: Type,
     pub(crate) kind: ExprKind<F>,
 }
 
 impl<F: Phase> Expr<F> {
+    pub(crate) const fn site(&self) -> ModuleSite {
+        ModuleSite {
+            module: self.module,
+            span: self.span,
+        }
+    }
+
     /// Visits children in evaluation order.
     pub(crate) fn for_each_child<'a>(&'a self, mut visit: impl FnMut(&'a Self)) {
         let visited: Result<(), std::convert::Infallible> = self.try_for_each_child(|child| {
@@ -435,7 +445,7 @@ pub(crate) struct Arm<F: Phase = Callable> {
 pub(crate) fn monomorphize_from_entry(
     program: &t::Program,
     cx: &Context,
-    entry: Symbol,
+    entry: &t::Function,
 ) -> Result<Program, PassError> {
     let specializer = Specializer::new(program, cx);
     let entry = specializer.entry_key(entry, None)?;
@@ -458,22 +468,29 @@ pub(crate) fn monomorphize_package(
     program: &t::Program,
     cx: &Context,
     main: Option<&crate::host::Main>,
-) -> Result<Program, Diagnostic> {
-    let specialized = || {
-        let mut specializer = Specializer::new(program, cx);
-        // Check numerals in definitions that specialization may never reach.
-        for written in &program.narrowed {
-            if cx.package.contains(&written.module) {
-                let ty = Type::named(written.ty, Vec::new());
-                specializer.literal(written.module, written.span, &written.numeral, ty)?;
-            }
+) -> Result<Program, PassError> {
+    let mut specializer = Specializer::new(program, cx);
+    // Check numerals in definitions that specialization may never reach.
+    for written in &program.narrowed {
+        if cx.package.contains(&written.module) {
+            let ty = Type::named(written.ty, Vec::new());
+            specializer.literal(written.module, written.span, &written.numeral, ty)?;
         }
-        let entry = main
-            .map(|main| specializer.entry_key(main.symbol, Some(cx.host().host)))
-            .transpose()?;
-        specializer.run(entry, package_roots(program, cx)?)
-    };
-    specialized().map_err(|error| cx.to_diagnostic(error))
+    }
+    let entry = main
+        .map(|main| {
+            let entry = specializer
+                .definitions
+                .get(&main.symbol)
+                .ok_or_else(|| defect("the entry has no definition"))
+                .or_defect_at(ModuleSite {
+                    module: main.module,
+                    span: Span::default(),
+                })?;
+            specializer.entry_key(entry, Some(cx.host().host))
+        })
+        .transpose()?;
+    specializer.run(entry, package_roots(program, cx)?)
 }
 
 fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>, PassError> {
@@ -500,7 +517,9 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
             .filter(|variable| ordinary.contains(variable))
             .map(|variable| (*variable, Type::empty()))
             .collect();
-        let signature = substitute_type(&scheme.ty, &placeholder, &cx.symbols)?.into_signature()?;
+        let signature = substitute_type(&scheme.ty, &placeholder, &cx.symbols)
+            .and_then(Type::into_signature)
+            .or_defect_at(function.site())?;
         if signature.parameters.iter().copied().any(has_function) {
             continue;
         }
@@ -557,6 +576,7 @@ struct Conversion<'a> {
 
 struct Specializer<'a> {
     symbols: &'a Symbols,
+    package: &'a [ModuleId],
     prelude: &'a PreludeIds,
     members: &'a HashMap<(Symbol, Symbol), Symbol>,
     definitions: HashMap<Symbol, &'a t::Function>,
@@ -643,9 +663,9 @@ fn ordinary_variables(ty: &Ty, output: &mut Vec<TypeVariable>) {
     }
 }
 
-fn concrete_scheme(scheme: &InferredScheme, symbols: &Symbols) -> Result<Type, PassError> {
+fn concrete_scheme(scheme: &InferredScheme, symbols: &Symbols) -> Result<Type, Defect> {
     if !scheme.variables.is_empty() {
-        return Err(error("entry has an ambiguous polymorphic type"));
+        return Err(defect("an entry has a polymorphic type"));
     }
     substitute_type(&scheme.ty, &HashMap::default(), symbols)
 }
@@ -659,7 +679,7 @@ fn substitute_type(
     ty: &Ty,
     substitution: &HashMap<TypeVariable, Type>,
     symbols: &Symbols,
-) -> Result<Type, PassError> {
+) -> Result<Type, Defect> {
     if ty.has_variables() {
         return substituted(*ty, substitution, symbols);
     }
@@ -675,8 +695,8 @@ fn substituted(
     ty: Ty,
     substitution: &HashMap<TypeVariable, Type>,
     symbols: &Symbols,
-) -> Result<Type, PassError> {
-    let all = |types: &[Ty]| -> Result<Vec<Type>, PassError> {
+) -> Result<Type, Defect> {
+    let all = |types: &[Ty]| -> Result<Vec<Type>, Defect> {
         types
             .iter()
             .map(|ty| substitute_type(ty, substitution, symbols))
@@ -686,7 +706,7 @@ fn substituted(
         View::Var(_) | View::Rigid(_) => ty
             .as_variable()
             .and_then(|variable| substitution.get(&variable).copied())
-            .ok_or_else(|| error("specialization left an unresolved type variable")),
+            .ok_or_else(|| defect("specialization left an unresolved type variable")),
         View::Named(name, arguments) => Ok(Type::named(name, all(arguments)?)),
         View::Function(parameters, result) => Ok(Type::function(Signature {
             parameters: all(parameters)?,
@@ -698,7 +718,7 @@ fn substituted(
             let mut row = tags
                 .iter()
                 .map(|(label, fields)| Ok((*label, all(fields)?)))
-                .collect::<Result<Vec<_>, PassError>>()?;
+                .collect::<Result<Vec<_>, Defect>>()?;
             let rest = match tail {
                 None => Type::empty(),
                 Some(tail) => match tail.as_variable() {
@@ -710,7 +730,7 @@ fn substituted(
                 },
             };
             let TypeKind::Variants(more) = rest.kind() else {
-                return Err(error("the rest of a tag row is not a row"));
+                return Err(defect("the rest of a tag row is not a row"));
             };
             row.extend(more.iter().cloned());
             Ok(Type::row(row, symbols))
@@ -719,7 +739,7 @@ fn substituted(
             let mut record = fields
                 .iter()
                 .map(|(name, ty)| Ok((*name, substitute_type(ty, substitution, symbols)?)))
-                .collect::<Result<Vec<_>, PassError>>()?;
+                .collect::<Result<Vec<_>, Defect>>()?;
             let empty = || Type::new(TypeKind::Record(Vec::new()));
             let rest = match tail {
                 None => empty(),
@@ -729,7 +749,7 @@ fn substituted(
                 },
             };
             let TypeKind::Record(more) = rest.kind() else {
-                return Err(error("the rest of a record is not a record"));
+                return Err(defect("the rest of a record is not a record"));
             };
             record.extend(more);
             Ok(Type::record(record, symbols))
@@ -742,9 +762,9 @@ fn match_signature(
     template: &Ty,
     concrete: &Signature,
     substitution: &mut HashMap<TypeVariable, Type>,
-) -> Result<(), PassError> {
+) -> Result<(), Defect> {
     let View::Function(parameters, result) = template.view() else {
-        return Err(error("a checked function has a non-function type"));
+        return Err(defect("a checked function has a non-function type"));
     };
     match_parameters(parameters, &result, concrete, substitution)
 }
@@ -754,9 +774,9 @@ fn match_parameters(
     result: &Ty,
     concrete: &Signature,
     substitution: &mut HashMap<TypeVariable, Type>,
-) -> Result<(), PassError> {
+) -> Result<(), Defect> {
     if parameters.len() != concrete.parameters.len() {
-        return Err(error("a concrete use does not match its inferred scheme"));
+        return Err(defect("a concrete use does not match its inferred scheme"));
     }
     for (parameter, concrete) in parameters.iter().zip(&concrete.parameters) {
         match_type(parameter, *concrete, substitution)?;
@@ -768,13 +788,13 @@ fn match_type(
     template: &Ty,
     concrete: Type,
     substitution: &mut HashMap<TypeVariable, Type>,
-) -> Result<(), PassError> {
+) -> Result<(), Defect> {
     match (template.view(), concrete.kind()) {
         (View::Var(_) | View::Rigid(_), _) => {
             let variable = template.as_variable().expect("a variable");
             if let Some(previous) = substitution.get(&variable) {
                 if *previous != concrete {
-                    return Err(error(
+                    return Err(defect(
                         "one type variable received incompatible specializations",
                     ));
                 }
@@ -796,10 +816,10 @@ fn match_type(
             for (label, fields) in tags {
                 let Some((_, concrete_fields)) = concrete.iter().find(|(found, _)| found == label)
                 else {
-                    return Err(error("this concrete tag row is missing a tag used here"));
+                    return Err(defect("a concrete tag row lacks a tag its use has"));
                 };
                 if fields.len() != concrete_fields.len() {
-                    return Err(error("a tag's fields differ between a use and its row"));
+                    return Err(defect("a tag's fields differ between a use and its row"));
                 }
                 for (field, concrete_fields) in fields.iter().zip(concrete_fields) {
                     match_type(field, *concrete_fields, substitution)?;
@@ -813,14 +833,14 @@ fn match_type(
             match tail {
                 Some(tail) => match_type(&tail, Type::new(TypeKind::Variants(rest)), substitution),
                 None if rest.is_empty() => Ok(()),
-                None => Err(error("a closed tag row received more tags")),
+                None => Err(defect("a closed tag row received more tags")),
             }
         }
         (View::Record(fields, tail), TypeKind::Record(concrete)) => {
             for (name, field) in fields {
                 let Some((_, concrete_field)) = concrete.iter().find(|(found, _)| found == name)
                 else {
-                    return Err(error("a concrete record lacks a field its use has"));
+                    return Err(defect("a concrete record lacks a field its use has"));
                 };
                 match_type(field, *concrete_field, substitution)?;
             }
@@ -832,7 +852,7 @@ fn match_type(
             match tail {
                 Some(tail) => match_type(&tail, Type::new(TypeKind::Record(rest)), substitution),
                 None if rest.is_empty() => Ok(()),
-                None => Err(error("a closed record received more fields")),
+                None => Err(defect("a closed record received more fields")),
             }
         }
         (View::Tuple(a), TypeKind::Tuple(b)) if a.len() == b.len() => {
@@ -841,7 +861,7 @@ fn match_type(
             }
             Ok(())
         }
-        _ => Err(error("a concrete use does not match its inferred scheme")),
+        _ => Err(defect("a concrete use does not match its inferred scheme")),
     }
 }
 
@@ -849,9 +869,9 @@ fn scheme_result(
     scheme: &InferredScheme,
     result: Type,
     symbols: &Symbols,
-) -> Result<Signature, PassError> {
+) -> Result<Signature, Defect> {
     let View::Function(_, template_result) = scheme.ty.view() else {
-        return Err(error("literal helper is not a function"));
+        return Err(defect("a literal helper is not a function"));
     };
     let mut substitution = HashMap::default();
     match_type(&template_result, result, &mut substitution)?;
@@ -862,7 +882,7 @@ pub(crate) fn surface_type(
     ty: &h::Type,
     variables: &HashMap<Symbol, Type>,
     symbols: &Symbols,
-) -> Result<Type, PassError> {
+) -> Result<Type, Defect> {
     match ty {
         h::Type::Named(name, arguments) => Ok(Type::named(
             *name,
@@ -874,10 +894,8 @@ pub(crate) fn surface_type(
         h::Type::Variable(variable) => variables
             .get(variable)
             .copied()
-            .ok_or_else(|| error("data field contains an unbound type variable")),
-        h::Type::Hole => Err(error(
-            "`_` is allowed as a type only in a function signature",
-        )),
+            .ok_or_else(|| defect("a data field contains an unbound type variable")),
+        h::Type::Hole => Err(defect("a data field contains `_`")),
         h::Type::Function(parameters, result) => Ok(Type::function(Signature {
             parameters: parameters
                 .iter()
@@ -896,14 +914,14 @@ pub(crate) fn surface_type(
                         .collect::<Result<_, _>>()?;
                     Ok((constructor.name, fields))
                 })
-                .collect::<Result<_, PassError>>()?,
+                .collect::<Result<_, Defect>>()?,
             symbols,
         )),
         h::Type::Record(fields, _) => Ok(Type::record(
             fields
                 .iter()
                 .map(|(name, ty)| Ok((*name, surface_type(ty, variables, symbols)?)))
-                .collect::<Result<_, PassError>>()?,
+                .collect::<Result<_, Defect>>()?,
             symbols,
         )),
         h::Type::Tuple(members) => Ok(Type::tuple(
@@ -988,10 +1006,6 @@ impl Embedding {
     }
 }
 
-fn located(module: ModuleId, span: crate::ast::Span, message: &str) -> PassError {
+fn located(module: ModuleId, span: Span, message: &str) -> PassError {
     PassError::at(module, span, message)
-}
-
-fn error(message: impl Into<String>) -> PassError {
-    PassError::from(message.into())
 }

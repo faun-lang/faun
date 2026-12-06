@@ -1,9 +1,9 @@
 use super::members::Undischarged;
 use super::{
     Advised, CONCRETE, CallSite, Context, Definition, Function, FunctionKey, HashMap,
-    InferredBound, Instance, ModuleSite, Narrowings, Origin, PassError, Program, Rc, Specializer,
-    Symbol, Ty, TypeKind, VecDeque, concrete_scheme, embeds_signature, error, located,
-    match_parameters, t,
+    InferredBound, Instance, LocateDefect, ModuleSite, Narrowings, Origin, PassError, Program, Rc,
+    Specializer, StepError, Symbol, Ty, Type, TypeKind, VecDeque, concrete_scheme, defect,
+    embeds_signature, located, match_parameters, t,
 };
 use crate::ast::Span;
 
@@ -38,6 +38,7 @@ impl<'a> Specializer<'a> {
             .collect();
         Self {
             symbols: &cx.symbols,
+            package: &cx.package,
             prelude: &cx.prelude,
             members: &program.members,
             definitions: program
@@ -62,15 +63,12 @@ impl<'a> Specializer<'a> {
     /// An entry takes no arguments, or exactly one `Host` for an application.
     pub(super) fn entry_key(
         &self,
-        entry: Symbol,
+        entry: &t::Function,
         application_host: Option<Symbol>,
     ) -> Result<FunctionKey, PassError> {
-        let scheme = self
-            .definitions
-            .get(&entry)
-            .map(|function| &function.scheme)
-            .ok_or_else(|| error("entry has no inferred type"))?;
-        let signature = concrete_scheme(scheme, self.symbols)?.into_signature()?;
+        let signature = concrete_scheme(&entry.scheme, self.symbols)
+            .and_then(Type::into_signature)
+            .or_defect_at(entry.site())?;
         let valid_parameters = match (application_host, signature.parameters.as_slice()) {
             (None, []) => true,
             (Some(host), [parameter]) => {
@@ -79,13 +77,14 @@ impl<'a> Specializer<'a> {
             _ => false,
         };
         if !valid_parameters {
-            return Err(error(match application_host {
-                Some(_) => "application entry must take exactly one Host",
-                None => "Barb entry functions cannot take parameters",
-            }));
+            let rule = match application_host {
+                Some(_) => "an application entry takes exactly one `Host`",
+                None => "a Barb entry takes no parameters",
+            };
+            return Err(defect(rule).at(entry.site()));
         }
         Ok(FunctionKey {
-            name: entry,
+            name: entry.name,
             signature,
             instance: Instance::Written,
         })
@@ -105,7 +104,13 @@ impl<'a> Specializer<'a> {
             while let Some(key) = self.queue.pop_front() {
                 let index = self.requested[&key];
                 self.current = Some(index);
-                let function = self.specialize_function(&key)?;
+                let function = self
+                    .specialize_function(&key)
+                    .or_defect_at(
+                        self.nearest_site(index, |_| true)
+                            .expect("a root is defined"),
+                    )
+                    .map_err(|error| self.traced_to_package(error, index))?;
                 self.functions[index] = Some(function);
             }
         }
@@ -119,6 +124,39 @@ impl<'a> Specializer<'a> {
             data: self.data,
         };
         Ok(program)
+    }
+
+    /// The site of the nearest request that `accept` takes, from `index` up
+    /// through its callers.
+    fn nearest_site(
+        &self,
+        index: usize,
+        accept: impl Fn(ModuleSite) -> bool,
+    ) -> Option<ModuleSite> {
+        let mut at = Some(index);
+        while let Some(index) = at {
+            let Origin { key, caller, .. } = &self.origins[index];
+            let written = self.definitions.get(&key.name).map(|found| found.site());
+            let site = self.structural.get(key).copied().or(written);
+            if let Some(site) = site.filter(|site| accept(*site)) {
+                return Some(site);
+            }
+            at = *caller;
+        }
+        None
+    }
+
+    /// Names the package's own definition where an error is in a dependency.
+    fn traced_to_package(&self, error: PassError, index: usize) -> PassError {
+        if self.package.contains(&error.at.module) {
+            return error;
+        }
+        match self.nearest_site(index, |site| self.package.contains(&site.module)) {
+            Some(ModuleSite { module, span }) => {
+                error.also(module, span, "needed by this definition")
+            }
+            None => error,
+        }
     }
 
     pub(super) fn request(&mut self, key: FunctionKey) {
@@ -204,18 +242,19 @@ impl<'a> Specializer<'a> {
         false
     }
 
-    pub(super) fn specialize_function(&mut self, key: &FunctionKey) -> Result<Function, PassError> {
+    pub(super) fn specialize_function(&mut self, key: &FunctionKey) -> Result<Function, StepError> {
         if let Some(&at) = self.structural.get(key) {
-            return self.structural_function(key, at);
+            return Ok(self.structural_function(key, at)?);
         }
         let function = *self
             .definitions
             .get(&key.name)
-            .ok_or_else(|| error("a called definition is missing"))?;
+            .ok_or_else(|| defect("a called definition is missing"))?;
         let clauses = match &function.definition {
             t::Definition::External(provider) => {
                 return Ok(Function {
                     key: key.clone(),
+                    site: function.site(),
                     definition: Definition::External(*provider),
                 });
             }
@@ -224,17 +263,22 @@ impl<'a> Specializer<'a> {
         let module = function.module;
         let mut specialized = Vec::with_capacity(clauses.len());
         for clause in clauses {
+            let site = ModuleSite {
+                module,
+                span: clause.span,
+            };
             let mut substitution = HashMap::default();
             match_parameters(
                 &clause.signature.parameters,
                 &clause.signature.result,
                 &key.signature,
                 &mut substitution,
-            )?;
+            )
+            .or_defect_at(site)?;
             self.discharge(&clause.bounds, &mut substitution)
                 .map_err(|failure| match failure {
                     Undischarged::Undetermined(bound) => self.undetermined(function, clause, bound),
-                    Undischarged::Broken(message) => located(module, clause.span, &message),
+                    Undischarged::Defect(defect) => defect.at(site),
                 })?;
             specialized.extend(self.clause(
                 module,
@@ -245,6 +289,7 @@ impl<'a> Specializer<'a> {
         }
         Ok(Function {
             key: key.clone(),
+            site: function.site(),
             definition: Definition::Body(specialized),
         })
     }
@@ -312,4 +357,50 @@ impl<'a> Specializer<'a> {
 /// Only a written type has rigid variables.
 fn is_signed(ty: Ty) -> bool {
     ty.as_variable().is_some_and(|variable| variable.rigid) || ty.parts().into_iter().any(is_signed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::monomorphize_from_entry;
+    use std::path::Path;
+
+    /// The error for a definition of `utilities.fn` once one it reaches is
+    /// lost.
+    fn error_without(lost: &str, entry: &str) -> String {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let checked = crate::checked_for_test(&root.join("examples/utilities.fn"));
+        let crate::Checked {
+            mut program,
+            mut cx,
+        } = checked;
+        let functions = &mut program.functions;
+        functions.retain(|function| cx.symbols.spelling(function.name) != lost);
+        let mut functions = program.functions.iter();
+        let entry = functions.rfind(|function| cx.symbols.spelling(function.name) == entry);
+        let entry = entry.unwrap();
+        cx.package = vec![entry.module];
+        let error = monomorphize_from_entry(&program, &cx, entry).unwrap_err();
+        cx.to_diagnostic(error).relative_to(root).to_string()
+    }
+
+    #[test]
+    fn locates_defect_at_nearest_definition() {
+        assert_eq!(
+            error_without("increment", "mapped"),
+            "error: this code triggers a compiler bug
+ --> examples/utilities.fn:5:1
+  |
+5 | mapped = [1, 2, 3].map(|n| increment(n))
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: a called definition is missing
+  = help: report the bug with the program that triggers it"
+        );
+    }
+
+    #[test]
+    fn traces_dependency_defect_to_package() {
+        let shown = error_without("Nat.add", "signed_sum");
+        assert!(shown.contains("needed by this definition"), "{shown}");
+    }
 }

@@ -24,6 +24,9 @@ use super::{ParseError, Source, SourceId, Sources, Symbol, Symbols, parse_in};
 pub struct ModuleId(u32);
 
 impl ModuleId {
+    #[cfg(test)]
+    pub(crate) const FIRST: Self = Self(0);
+
     #[must_use]
     pub(crate) fn index(self) -> usize {
         usize::try_from(self.0).expect("u32 fits usize")
