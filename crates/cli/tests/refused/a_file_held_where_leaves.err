@@ -6,4 +6,4 @@ error: `program!` does not consume or return the `File` from `Files.open!` on ev
 14 |   bytes = file.read!(4)?
    |           -------------- not consumed before this `?` returns early
    |
-   = help: consume it before using `?`: bind the step's result, consume the resource, then apply `?` to the result
+   = help: bind the result, consume the `File`, then apply `?` to the result

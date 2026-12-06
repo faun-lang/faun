@@ -176,6 +176,7 @@ pub(crate) enum Definition<F: Phase = Callable> {
 #[derive(Clone, Debug)]
 pub(crate) struct Clause<F: Phase = Callable> {
     pub(crate) patterns: Vec<Pattern>,
+    pub(crate) parameters_span: Span,
     pub(crate) effects: Vec<crate::hir::EffectParameter>,
     pub(crate) guard: Option<Expr<F>>,
     pub(crate) body: Body<F>,

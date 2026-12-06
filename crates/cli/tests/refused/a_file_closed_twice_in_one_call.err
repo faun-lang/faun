@@ -1,4 +1,4 @@
-error: this `File` is used after it was consumed
+error: this `File` is already consumed
   --> a_file_closed_twice_in_one_call.fn:14:24
    |
 14 |   closed = both!(file, file)

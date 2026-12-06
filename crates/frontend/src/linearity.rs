@@ -255,7 +255,11 @@ impl<'a> Facts<'a> {
         let mut contracts = vec![Contract::Unknown; parameters.len()];
         let mut paths: Vec<Path> = Vec::new();
         for clause in clauses {
-            let mut walk = Walk::new(self, known, at, place(result_expr(&clause.body.result)));
+            let parameters_site = Place {
+                module: clause.body.result.module,
+                span: clause.parameters_span,
+            };
+            let mut walk = Walk::new(self, known, at, parameters_site);
             walk.clause(clause, parameters);
             paths.append(&mut walk.paths);
             if let Some(found) = found.as_deref_mut() {
@@ -687,8 +691,7 @@ struct Walk<'f, 'a> {
     errors: Vec<PassError>,
     /// Guards may lend a resource but cannot take it.
     context: WalkContext,
-    /// Use the result site to diagnose ownership from a clause head.
-    return_site: Place,
+    parameters_site: Place,
     /// An early return ends the branch's ownership state.
     flow: BranchFlow,
     destructured: HashSet<Place>,

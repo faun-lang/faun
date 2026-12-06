@@ -296,6 +296,7 @@ impl<'a> Callbacks<'a> {
             }
             clauses.push(d::Clause {
                 patterns,
+                parameters_span: clause.parameters_span,
                 // Direct calls no longer need effect parameters for callbacks.
                 effects: Vec::new(),
                 guard: clause
@@ -374,6 +375,7 @@ impl<'a> Callbacks<'a> {
             site,
             definition: d::Definition::Body(vec![d::Clause {
                 patterns: parameters,
+                parameters_span: site.span,
                 effects: Vec::new(),
                 guard: None,
                 body: d::Body {

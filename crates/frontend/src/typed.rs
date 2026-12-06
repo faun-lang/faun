@@ -77,6 +77,14 @@ impl Clause {
     pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
         self.guard.iter().chain(self.body.exprs())
     }
+
+    pub(crate) fn parameters_span(&self) -> Span {
+        match self.pattern_spans.as_slice() {
+            [first, .., last] => first.through(*last),
+            [only] => *only,
+            [] => self.span,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

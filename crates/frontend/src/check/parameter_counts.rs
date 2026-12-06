@@ -67,10 +67,7 @@ fn point_at_signature(
     };
     let span = match parameters.as_slice() {
         [] => *result,
-        [first, .., last] => Span {
-            start: first.start,
-            end: last.end,
-        },
+        [first, .., last] => first.through(*last),
         [only] => *only,
     };
     let label = has_parameters("the signature", parameters.len());
@@ -87,10 +84,7 @@ fn has_parameters(subject: &str, count: usize) -> String {
 /// The name stands in for the parameters of a clause that has none.
 fn parameters_span(clause: &h::Clause, symbols: &Symbols) -> Span {
     if let (Some(first), Some(last)) = (clause.pattern_spans.first(), clause.pattern_spans.last()) {
-        return Span {
-            start: first.start,
-            end: last.end,
-        };
+        return first.through(*last);
     }
     let name = symbols.spelling(clause.name);
     let written = name.rsplit_once('.').map_or(name, |(_, member)| member);

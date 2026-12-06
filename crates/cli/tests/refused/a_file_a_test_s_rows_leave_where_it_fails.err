@@ -1,4 +1,4 @@
-error: `program!` consumes the `File` in its first parameter on some paths and not others
+error: `program!` consumes the `File` in its first parameter on only some paths
   --> a_file_a_test_s_rows_leave_where_it_fails.fn:13:11
    |
 13 |   pair = (opened, quiet)
@@ -6,4 +6,4 @@ error: `program!` consumes the `File` in its first parameter on some paths and n
 14 |   pair is ((Err(_), _) | (_, True)) else return 1
    |                                          -------- not consumed before `program!` returns
    |
-   = help: consume it on every path, or on none and leave it to the caller
+   = help: consume it on every path, or on none and let the caller consume it

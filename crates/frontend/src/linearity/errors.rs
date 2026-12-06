@@ -91,7 +91,7 @@ impl ResourceError {
 
     fn worded(&self) -> Unplaced {
         match self {
-            Self::ConsumedInGuard => Unplaced::from("a guard cannot consume a resource")
+            Self::ConsumedInGuard => Unplaced::from("this guard cannot consume a resource")
                 .label("consumed here")
                 .help("consume it in the clause's body"),
             Self::UnevenParameter {
@@ -125,9 +125,8 @@ impl ResourceError {
                 ..
             } => dropped(function, resource, creator.as_deref(), *leaving),
             Self::NamedWhole { resource } => Unplaced::from(format!(
-                "this pattern names a value containing a {resource} and destructures it at once"
+                "this pattern names and destructures a value that contains a {resource}"
             ))
-            .label("in this clause")
             .help("name the whole value, or name its parts"),
         }
     }
@@ -148,61 +147,61 @@ fn point_at_end(error: PassError, end: Option<PathEnd>, function: &str) -> PassE
 fn uneven_parameter(function: &str, resource: &str, ordinal: &str, kind: Disagreement) -> Unplaced {
     match kind {
         Disagreement::PartialParameter => Unplaced::from(format!(
-            "`{function}` consumes one {resource} in its {ordinal} parameter and not another"
+            "`{function}` consumes only part of its {ordinal} parameter"
         ))
-        .help("consume all of them, or none and leave them to the caller"),
+        .help(format!(
+            "consume every {resource} in it, or none and let the caller consume them"
+        )),
         Disagreement::BetweenPaths => Unplaced::from(format!(
-            "`{function}` consumes the {resource} in its {ordinal} parameter on some paths and not others"
+            "`{function}` consumes the {resource} in its {ordinal} parameter on only some paths"
         ))
-        .help("consume it on every path, or on none and leave it to the caller"),
+        .help("consume it on every path, or on none and let the caller consume it"),
     }
 }
 
 fn uneven_branches(resource: &str, kind: JoinKind) -> Unplaced {
     match kind {
         JoinKind::Arms => Unplaced::from(format!(
-            "this {resource} is consumed in one arm of an `is` and not another"
+            "only some arms of this `is` consume the {resource}"
         ))
         .help("consume it in every arm, or in none"),
         JoinKind::Branches => Unplaced::from(format!(
-            "this {resource} is consumed in one branch of an `if` and not the other"
+            "only one branch of this `if` consumes the {resource}"
         ))
         .help("consume it in both branches, or in neither"),
     }
 }
 
 fn used_again(resource: &str, by: GoneBy, is_partly_consumed: bool) -> Unplaced {
-    Unplaced::from(match by {
-        GoneBy::Pattern => {
-            format!("this {resource} is used whole after a pattern destructured it")
-        }
-        GoneBy::Consumption if is_partly_consumed => {
-            format!("this value is used whole after a {resource} inside it was consumed")
-        }
-        GoneBy::Consumption => format!("this {resource} is used after it was consumed"),
-    })
+    match by {
+        GoneBy::Pattern => Unplaced::from("this value is already destructured")
+            .help("use the names that the pattern binds"),
+        GoneBy::Consumption if is_partly_consumed => Unplaced::from(format!(
+            "this value contains a {resource} that is already consumed"
+        )),
+        GoneBy::Consumption => Unplaced::from(format!("this {resource} is already consumed")),
+    }
 }
 
 fn dropped(function: &str, resource: &str, creator: Option<&str>, leaving: Leaving) -> Unplaced {
     let creator = creator.map_or_else(
-        || "built here".to_owned(),
+        || "it builds".to_owned(),
         |creator| format!("from `{creator}`"),
     );
     Unplaced::from(format!(
         "`{function}` does not consume or return the {resource} {creator} on every path"
     ))
     .label(format!("this {resource} is created here"))
-    .help(consume_before(leaving))
+    .help(consume_before(leaving, resource))
 }
 
-const fn consume_before(leaving: Leaving) -> &'static str {
+fn consume_before(leaving: Leaving, resource: &str) -> String {
     match leaving {
         Leaving::PropagateError => {
-            "consume it before using `?`: bind the step's result, consume the resource, \
-             then apply `?` to the result"
+            format!("bind the result, consume the {resource}, then apply `?` to the result")
         }
-        Leaving::Return => "consume it, as `close!` does, or return it",
-        Leaving::Ending => "consume it first, as `close!` does",
+        Leaving::Return => "consume it, as `close!` does, or return it".to_owned(),
+        Leaving::Ending => "consume it first, as `close!` does".to_owned(),
     }
 }
 
