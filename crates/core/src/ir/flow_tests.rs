@@ -1,5 +1,7 @@
 use super::evaluate::{self, Config, Error, Host, HostResult, Memory, RejectHost};
 use super::*;
+use barb::constructor;
+use barb::parameter;
 use num_bigint::BigUint;
 
 fn rejects(p: &Program, message: &str) {
@@ -260,15 +262,18 @@ fn source_never_functions_keep_their_contract_without_inlining() {
     let routines = crate::platform::Routines::builtin().with_word(64);
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    source.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let zero = source.ctor_at(nat, 0);
     let world = tests::host(&mut source, nat);
-    let finish = source.declare_named("finish!", &[("host", world.host)], world.never);
+    let finish = source.declare_named("finish!", &[parameter("host", world.host)], world.never);
     source.define(finish, |b, args| {
         let status = b.con(zero, &[]);
         b.call(world.exit, &[args[0], status])
     });
-    let main = source.declare_named("main!", &[("host", world.host)], world.never);
+    let main = source.declare_named("main!", &[parameter("host", world.host)], world.never);
     source.define(main, |b, args| b.call(finish, &[args[0]]));
     source.set_entry(main);
     let p = lower_built(&source, &routines).unwrap();

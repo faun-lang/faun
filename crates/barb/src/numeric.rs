@@ -270,8 +270,8 @@ pub(super) fn extract(
                 }
                 None => {
                     let result = program.function(id).result;
-                    let (external_bounds, name) = assumed.external_result(program, id);
-                    Evaluation::Known(seeds.value(result, external_bounds, name))
+                    let external = assumed.external_result(program, id);
+                    Evaluation::Known(seeds.value(result, external.bounds, external.name))
                 }
                 Some(_) if let Some(operation) = recognised.operations[at] => {
                     Evaluation::Operation(operation, tags(program, operation))
@@ -349,7 +349,7 @@ fn counts(program: &Program, ty: TypeId) -> bool {
     let mut ty = ty;
     for _ in 0..program.types().len() {
         match single_field(program, ty) {
-            Some((_, field)) => ty = field,
+            Some(wrapper) => ty = wrapper.field,
             None => break,
         }
     }

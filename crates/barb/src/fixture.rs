@@ -5,7 +5,7 @@
 //! clause, so recognition, folding and bounds see the same shapes they see
 //! from source. Tests add their own declarations and entry to `program`.
 
-use super::{ConstId, CtorId, FnId, Program, TypeId};
+use super::{ConstId, CtorId, FnId, Program, TypeId, constructor};
 
 #[derive(Debug)]
 pub struct Library {
@@ -41,9 +41,15 @@ impl Library {
     pub fn new() -> Self {
         let mut p = Program::default();
         let nat = p.declare_type("Nat");
-        p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+        p.define_type(
+            nat,
+            &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+        );
         let bool_ = p.declare_type("Bool");
-        p.define_type(bool_, &[("False", &[]), ("True", &[])]);
+        p.define_type(
+            bool_,
+            &[constructor("False", &[]), constructor("True", &[])],
+        );
         let (zero, succ) = (p.ctor_at(nat, 0), p.ctor_at(nat, 1));
         let (false_, true_) = (p.ctor_at(bool_, 0), p.ctor_at(bool_, 1));
         let two = [nat, nat];
@@ -231,7 +237,7 @@ pub fn enter(program: &mut Program, roots: &[FnId]) -> FnId {
         .map(|&id| program.function(id).result)
         .collect();
     let result_type = program.declare_type("Entered");
-    program.define_type(result_type, &[("Entered", &results)]);
+    program.define_type(result_type, &[constructor("Entered", &results)]);
     let result_ctor = program.ctor_at(result_type, 0);
     let params: Vec<TypeId> = roots
         .iter()

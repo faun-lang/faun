@@ -46,16 +46,27 @@ pub(super) fn recognise(program: &Program, length: &[bool]) -> Vec<Option<Sequen
         .collect()
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SequenceConstructors {
+    pub(super) empty: CtorId,
+    pub(super) push: CtorId,
+    pub(super) recursive: usize,
+}
+
 /// The empty constructor of a sequence type, its step, and which of the
 /// step's two fields is the rest.
-pub(super) fn sequence(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId, usize)> {
+pub(super) fn sequence(program: &Program, ty: TypeId) -> Option<SequenceConstructors> {
     match type_shape(program, ty) {
         TypeShape::Sequence {
             empty,
             push,
             recursive,
             ..
-        } => Some((empty, push, recursive)),
+        } => Some(SequenceConstructors {
+            empty,
+            push,
+            recursive,
+        }),
         _ => None,
     }
 }
@@ -69,20 +80,20 @@ pub(super) fn sequence(program: &Program, ty: TypeId) -> Option<(CtorId, CtorId,
 ///   push(x, rest) => r(rest, push(x, onto))
 /// ```
 pub(super) fn reverses(program: &Program, id: FnId) -> bool {
-    let params = program.params(id);
-    let (Some(body), &[list, onto]) = (program.function(id).body(), params) else {
+    let function = program.function(id);
+    let (Some(body), &[list, onto]) = (function.body(), program.params(id)) else {
         return false;
     };
-    let Some((empty, push, recursive)) = sequence(program, list) else {
+    let Some(shape) = sequence(program, list) else {
         return false;
     };
-    if onto != list || program.function(id).result != list {
+    if onto != list || function.result != list {
         return false;
     }
-    let Some((0, arms)) = top_match(program, body) else {
+    let Some(crate::walk::TopMatch { subject: 0, arms }) = top_match(program, body) else {
         return false;
     };
-    let Some([nil_arm, push_arm]) = split_arms(program, arms, empty, push) else {
+    let Some([nil_arm, push_arm]) = split_arms(program, arms, shape.empty, shape.push) else {
         return false;
     };
     if !nil_arm.body.bindings.is_empty()
@@ -90,14 +101,13 @@ pub(super) fn reverses(program: &Program, id: FnId) -> bool {
     {
         return false;
     }
-    let (element, rest) = (2 + (1 - recursive), 2 + recursive);
     let Expr::Call(again, args) = program.expr(push_arm.body.tail) else {
         return false;
     };
     let &[Atom(first), Atom(second)] = program.atoms(args) else {
         return false;
     };
-    if again != id || first.index() != rest {
+    if again != id || first.index() != 2 + shape.recursive {
         return false;
     }
     let Some(pushed) = bound(program, push_arm.body, 4, second.index()) else {
@@ -107,7 +117,9 @@ pub(super) fn reverses(program: &Program, id: FnId) -> bool {
         return false;
     };
     let fields = program.atoms(fields);
-    ctor == push && fields[recursive].0.index() == 1 && fields[1 - recursive].0.index() == element
+    ctor == shape.push
+        && fields[shape.recursive].0.index() == 1
+        && fields[1 - shape.recursive].0.index() == 3 - shape.recursive
 }
 
 /// Whether `id` puts its first sequence's elements before its second's, in
@@ -121,7 +133,7 @@ fn prepends(program: &Program, id: FnId, reversals: &[bool]) -> bool {
     let (Some(body), &[list, onto]) = (program.function(id).body(), params) else {
         return false;
     };
-    let Some((empty, _, _)) = sequence(program, list) else {
+    let Some(SequenceConstructors { empty, .. }) = sequence(program, list) else {
         return false;
     };
     if onto != list || program.function(id).result != list {
@@ -168,7 +180,12 @@ fn appends(program: &Program, id: FnId, prepended: &[bool]) -> bool {
     let (Some(body), &[list, _]) = (program.function(id).body(), params) else {
         return false;
     };
-    let Some((empty, push, recursive)) = sequence(program, list) else {
+    let Some(SequenceConstructors {
+        empty,
+        push,
+        recursive,
+    }) = sequence(program, list)
+    else {
         return false;
     };
     if program.function(id).result != list || program.bindings(body.bindings).len() != 2 {
@@ -216,7 +233,12 @@ fn drops(program: &Program, id: FnId) -> bool {
     let (Some(body), &[list, count]) = (program.function(id).body(), params) else {
         return false;
     };
-    let Some((empty, push, recursive)) = sequence(program, list) else {
+    let Some(SequenceConstructors {
+        empty,
+        push,
+        recursive,
+    }) = sequence(program, list)
+    else {
         return false;
     };
     let TypeShape::Natural {
@@ -230,7 +252,7 @@ fn drops(program: &Program, id: FnId) -> bool {
     if program.function(id).result != list {
         return false;
     }
-    let Some((on, arms)) = top_match(program, body) else {
+    let Some(crate::walk::TopMatch { subject: on, arms }) = top_match(program, body) else {
         return false;
     };
     let is = |body: Body, local: usize| {
@@ -306,7 +328,7 @@ fn takes(program: &Program, id: FnId, reversals: &[bool]) -> bool {
     let (Some(body), &[list, count]) = (program.function(id).body(), program.params(id)) else {
         return false;
     };
-    let Some((empty, _, _)) = sequence(program, list) else {
+    let Some(SequenceConstructors { empty, .. }) = sequence(program, list) else {
         return false;
     };
     let Expr::Call(walk, args) = program.expr(body.tail) else {
@@ -342,7 +364,11 @@ fn taken_onto(program: &Program, id: FnId, reversals: &[bool]) -> bool {
     };
     let (list, count) = (program.params(id)[0], program.params(id)[1]);
     let (
-        Some((empty, push, recursive)),
+        Some(SequenceConstructors {
+            empty,
+            push,
+            recursive,
+        }),
         TypeShape::Natural {
             empty: zero,
             push: succ,
@@ -352,7 +378,7 @@ fn taken_onto(program: &Program, id: FnId, reversals: &[bool]) -> bool {
     else {
         return false;
     };
-    let Some((0, arms)) = top_match(program, body) else {
+    let Some(crate::walk::TopMatch { subject: 0, arms }) = top_match(program, body) else {
         return false;
     };
     let Some([nil, cons]) = split_arms(program, arms, empty, push) else {
@@ -433,7 +459,12 @@ fn replaces(program: &Program, id: FnId) -> bool {
     let (Some(body), &[list, count, value]) = (program.function(id).body(), params) else {
         return false;
     };
-    let Some((empty, push, recursive)) = sequence(program, list) else {
+    let Some(SequenceConstructors {
+        empty,
+        push,
+        recursive,
+    }) = sequence(program, list)
+    else {
         return false;
     };
     let TypeShape::Natural {
@@ -449,7 +480,7 @@ fn replaces(program: &Program, id: FnId) -> bool {
     if program.function(id).result != list || value != element {
         return false;
     }
-    let Some((0, arms)) = top_match(program, body) else {
+    let Some(crate::walk::TopMatch { subject: 0, arms }) = top_match(program, body) else {
         return false;
     };
     let Some([nil, cons]) = split_arms(program, arms, empty, push) else {
@@ -508,8 +539,11 @@ fn replaces(program: &Program, id: FnId) -> bool {
 /// A definition reversing one `list` onto another, in the shape recognized
 /// as [`SequenceOperation::ReverseOnto`].
 pub(super) fn write_reverse_onto(program: &mut Program, list: TypeId) -> FnId {
-    let (empty, push, recursive) =
-        sequence(program, list).expect("a sequence operation is over a sequence");
+    let SequenceConstructors {
+        empty,
+        push,
+        recursive,
+    } = sequence(program, list).expect("a sequence operation is over a sequence");
     let reverse = program.declare("reverse_onto", &[list, list], list);
     program.define(reverse, |b, args| {
         let (from, onto) = (args[0], args[1]);
@@ -536,7 +570,8 @@ pub(super) fn write_reverse_onto(program: &mut Program, list: TypeId) -> FnId {
 /// `p(list, onto) = r(r(list, empty), onto)`, where `r` reverses one `list`
 /// onto another: recognized as [`SequenceOperation::Prepend`].
 pub(super) fn write_prepend(program: &mut Program, list: TypeId, reverse: FnId) -> FnId {
-    let (empty, _, _) = sequence(program, list).expect("a sequence operation is over a sequence");
+    let SequenceConstructors { empty, .. } =
+        sequence(program, list).expect("a sequence operation is over a sequence");
     let prepend = program.declare("prepend", &[list, list], list);
     program.define(prepend, |b, args| {
         let nothing = b.con(empty, &[]);
@@ -554,8 +589,11 @@ pub(super) fn write_append(
     element: TypeId,
     prepend: FnId,
 ) -> FnId {
-    let (empty, push, recursive) =
-        sequence(program, list).expect("a sequence operation is over a sequence");
+    let SequenceConstructors {
+        empty,
+        push,
+        recursive,
+    } = sequence(program, list).expect("a sequence operation is over a sequence");
     let append = program.declare("append", &[list, element], list);
     program.define(append, |b, args| {
         let nothing = b.con(empty, &[]);
@@ -572,7 +610,9 @@ pub(super) fn write_append(
 /// `l(list) = match list: empty => 0; push(_, rest) => l(rest) + 1`, counting
 /// in `count`: recognized as [`SequenceOperation::Length`].
 pub(super) fn write_length(program: &mut Program, list: TypeId, count: TypeId) -> FnId {
-    let (empty, _, recursive) = sequence(program, list).expect("a length is of a sequence");
+    let SequenceConstructors {
+        empty, recursive, ..
+    } = sequence(program, list).expect("a length is of a sequence");
     let TypeShape::Natural {
         empty: zero,
         push: succ,
@@ -598,7 +638,9 @@ pub(super) fn write_length(program: &mut Program, list: TypeId, count: TypeId) -
 /// empty; push(_, rest) => d(rest, m)`: recognized as
 /// [`SequenceOperation::Drop`].
 pub(super) fn write_drop(program: &mut Program, list: TypeId, count: TypeId) -> FnId {
-    let (empty, _, recursive) = sequence(program, list).expect("a drop is of a sequence");
+    let SequenceConstructors {
+        empty, recursive, ..
+    } = sequence(program, list).expect("a drop is of a sequence");
     let TypeShape::Natural { empty: zero, .. } = type_shape(program, count) else {
         unreachable!("a drop counts in a natural");
     };
@@ -625,7 +667,11 @@ pub(super) fn write_drop(program: &mut Program, list: TypeId, count: TypeId) -> 
 /// zero => push(x, rest); step(m) => push(y, s(rest, m, x))`: recognized as
 /// [`SequenceOperation::Replace`].
 pub(super) fn write_replace(program: &mut Program, list: TypeId, count: TypeId) -> FnId {
-    let (empty, push, recursive) = sequence(program, list).expect("a replacement is of a sequence");
+    let SequenceConstructors {
+        empty,
+        push,
+        recursive,
+    } = sequence(program, list).expect("a replacement is of a sequence");
     let TypeShape::Natural { empty: zero, .. } = type_shape(program, count) else {
         unreachable!("a replacement counts in a natural");
     };

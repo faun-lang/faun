@@ -31,6 +31,7 @@
 //! parameter nothing reads is handed is pure work nothing needs, which a pass
 //! may leave out even where it would not have come back.
 
+use super::program::FunctionBody;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
@@ -58,7 +59,7 @@ pub(crate) fn unread(program: &mut Program) {
             }
             other => other,
         };
-        bodies.push((
+        bodies.push(FunctionBody::new(
             id,
             copy::body(program, body, locals, params, Some(&mut edit)),
         ));

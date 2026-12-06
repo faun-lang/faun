@@ -1,4 +1,6 @@
 use super::*;
+use barb::constructor;
+use barb::parameter;
 
 /// What a frontend declares for its host: the authority a program is
 /// handed, a type with no values for what never comes back, and the
@@ -15,7 +17,7 @@ pub(super) struct World {
 /// routine it names.
 pub(super) fn host(program: &mut barb::Program, nat: barb::TypeId) -> World {
     let host = program.declare_type("Host");
-    program.define_type(host, &[("Host", &[])]);
+    program.define_type(host, &[constructor("Host", &[])]);
     let never = program.declare_type("Never");
     program.define_type(never, &[]);
     let exit = program.declare("exit!", &[host, nat], never);
@@ -37,7 +39,11 @@ pub(super) fn bounded(library: &mut barb::fixture::Library, world: &World) -> ba
     let program = &mut library.program;
     let bounded = program.declare_named(
         "bounded!",
-        &[("host", world.host), ("test", bool_), ("n", nat)],
+        &[
+            parameter("host", world.host),
+            parameter("test", bool_),
+            parameter("n", nat),
+        ],
         nat,
     );
     program.define(bounded, |b, args| {
@@ -210,9 +216,15 @@ fn nothing_is_written_after_a_routine_that_does_not_come_back() {
 fn two_names_may_give_the_same_routine() {
     let mut program = barb::Program::default();
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let bool_ = program.declare_type("Bool");
-    program.define_type(bool_, &[("False", &[]), ("True", &[])]);
+    program.define_type(
+        bool_,
+        &[constructor("False", &[]), constructor("True", &[])],
+    );
 
     let declare_provider = |program: &mut barb::Program, name, type_| {
         let id = program.declare(name, &[type_], type_);
@@ -280,9 +292,12 @@ fn a_value_too_wide_for_a_routine_is_refused() {
     let try_lower = |value: u64| {
         let mut program = barb::Program::default();
         let nat = program.declare_type("Nat");
-        program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+        program.define_type(
+            nat,
+            &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+        );
         let unit = program.declare_type("Unit");
-        program.define_type(unit, &[("Only", &[])]);
+        program.define_type(unit, &[constructor("Only", &[])]);
 
         let narrow = program.declare("narrow", &[nat], unit);
         program.set_external_symbol(narrow, "narrow");
@@ -317,9 +332,15 @@ fn a_constructor_that_carries_something_is_not_a_tag() {
     let routines = crate::platform::Routines::builtin();
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    source.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let maybe = source.declare_type("Maybe");
-    source.define_type(maybe, &[("None", &[]), ("Some", &[nat])]);
+    source.define_type(
+        maybe,
+        &[constructor("None", &[]), constructor("Some", &[nat])],
+    );
     let (zero, some) = (source.ctor_at(nat, 0), source.ctor_at(maybe, 1));
     let world = host(&mut source, nat);
     let unwrap = source.declare("unwrap", &[maybe], nat);
@@ -332,7 +353,7 @@ fn a_constructor_that_carries_something_is_not_a_tag() {
             }
         })
     });
-    let main = source.declare_named("main!", &[("host", world.host)], world.never);
+    let main = source.declare_named("main!", &[parameter("host", world.host)], world.never);
     source.define(main, |b, args| {
         let n = b.call(world.input, &[args[0]]);
         let optional = b.con(some, &[n]);
@@ -371,10 +392,10 @@ fn an_effect_hands_over_what_the_routine_reads() {
     let routines = crate::platform::Routines::builtin();
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[])]);
+    source.define_type(nat, &[constructor("Zero", &[])]);
     let zero = source.ctor_at(nat, 0);
     let world = host(&mut source, nat);
-    let main = source.declare_named("main!", &[("host", world.host)], world.never);
+    let main = source.declare_named("main!", &[parameter("host", world.host)], world.never);
     source.define(main, |b, args| {
         let status = b.con(zero, &[]);
         b.call(world.exit, &[args[0], status])
@@ -398,9 +419,10 @@ fn how_wide_a_number_is_held_is_what_it_can_be() {
     let two = library.number(2);
     let (nat, add) = (library.nat, library.add);
     let world = host(&mut library.program, nat);
-    let main = library
-        .program
-        .declare_named("main!", &[("host", world.host)], world.never);
+    let main =
+        library
+            .program
+            .declare_named("main!", &[parameter("host", world.host)], world.never);
     library.program.define(main, |b, args| {
         let two = b.known(two);
         let four = b.call(add, &[two, two]);

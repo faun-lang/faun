@@ -46,11 +46,23 @@ fn variant(renamed: bool, miss: Miss) -> Program {
     let nat = p.declare_type(if renamed { "Count" } else { "Nat" });
     let bool_ = p.declare_type("Bool");
     if renamed {
-        p.define_type(nat, &[("Succ", &[nat]), ("Zero", &[])]);
-        p.define_type(bool_, &[("True", &[]), ("False", &[])]);
+        p.define_type(
+            nat,
+            &[constructor("Succ", &[nat]), constructor("Zero", &[])],
+        );
+        p.define_type(
+            bool_,
+            &[constructor("True", &[]), constructor("False", &[])],
+        );
     } else {
-        p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-        p.define_type(bool_, &[("False", &[]), ("True", &[])]);
+        p.define_type(
+            nat,
+            &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+        );
+        p.define_type(
+            bool_,
+            &[constructor("False", &[]), constructor("True", &[])],
+        );
     }
     let (zero, succ) = (named_ctor(&p, nat, "Zero"), named_ctor(&p, nat, "Succ"));
     let (false_, true_) = (
@@ -420,8 +432,8 @@ fn arithmetic_interval_bounds_contain_every_small_answer() {
                         (Operation::Div, a.quotient(b)),
                         (Operation::Mod, a.remainder(b)),
                         (Operation::And, a.masked(b)),
-                        (Operation::Or, a.merged(b, true)),
-                        (Operation::Xor, a.merged(b, false)),
+                        (Operation::Or, a.merged(b, BitwiseMerge::Or)),
+                        (Operation::Xor, a.merged(b, BitwiseMerge::Xor)),
                         (Operation::Pow, a.power(b)),
                     ] {
                         for x in a0..=a1 {
@@ -443,9 +455,14 @@ fn arithmetic_interval_bounds_contain_every_small_answer() {
     assert_eq!(Bounds::ANY.times(Bounds::at(0)), Bounds::at(0));
     assert_eq!(Bounds::ANY.remainder(Bounds::at(0)), Bounds::ANY);
     assert_eq!(Bounds::ANY.quotient(Bounds::at(0)), Bounds::at(0));
-    assert_eq!(Bounds::at(0).merged(Bounds::at(0), true), Bounds::at(0));
     assert_eq!(
-        Bounds::at(u64::MAX).merged(Bounds::at(1), true).high,
+        Bounds::at(0).merged(Bounds::at(0), BitwiseMerge::Or),
+        Bounds::at(0)
+    );
+    assert_eq!(
+        Bounds::at(u64::MAX)
+            .merged(Bounds::at(1), BitwiseMerge::Or)
+            .high,
         Some(u64::MAX)
     );
     assert_eq!(Bounds::at(2).power(Bounds::at(64)).high, None);
@@ -596,7 +613,7 @@ fn reduced_program(observed: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> P
     let (div, modulo) = (library.div, library.modulo);
     let p = &mut library.program;
     let host = p.declare_type("Host");
-    p.define_type(host, &[("Host", &[])]);
+    p.define_type(host, &[constructor("Host", &[])]);
     let never = p.declare_type("Never");
     p.define_type(never, &[]);
     let exit = p.declare("exit!", &[host, nat], never);
@@ -638,11 +655,21 @@ fn reduced_program(observed: impl FnOnce(&mut Builder<'_>, &Terms) -> Atom) -> P
 fn a_field_holds_what_was_built_into_it() {
     let mut program = Program::default();
     let order = program.declare_type("Order");
-    program.define_type(order, &[("Lt", &[]), ("Eq", &[]), ("Gt", &[])]);
+    program.define_type(
+        order,
+        &[
+            constructor("Lt", &[]),
+            constructor("Eq", &[]),
+            constructor("Gt", &[]),
+        ],
+    );
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let pair = program.declare_type("Pair");
-    program.define_type(pair, &[("Pair", &[order, nat])]);
+    program.define_type(pair, &[constructor("Pair", &[order, nat])]);
     let outcome = program.declare("outcome", &[pair], order);
     program.define(outcome, |b, args| {
         b.match_(args[0], pair, |_, _, fields| fields[0])
@@ -674,13 +701,23 @@ fn a_field_holds_what_was_built_into_it() {
 fn a_field_built_out_of_sight_is_known_only_by_its_type() {
     let mut program = Program::default();
     let order = program.declare_type("Order");
-    program.define_type(order, &[("Lt", &[]), ("Eq", &[]), ("Gt", &[])]);
+    program.define_type(
+        order,
+        &[
+            constructor("Lt", &[]),
+            constructor("Eq", &[]),
+            constructor("Gt", &[]),
+        ],
+    );
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let pair = program.declare_type("Pair");
-    program.define_type(pair, &[("Pair", &[order, nat])]);
+    program.define_type(pair, &[constructor("Pair", &[order, nat])]);
     let pair_ctor = program.ctor_at(pair, 0);
-    let main = program.declare_named("main", &[("handed", pair)], order);
+    let main = program.declare_named("main", &[parameter("handed", pair)], order);
     program.define(main, |b, args| {
         b.match_(args[0], pair, |_, _, fields| fields[0])
     });
@@ -703,7 +740,10 @@ fn a_field_built_out_of_sight_is_known_only_by_its_type() {
 fn a_long_countdown_settles_with_nought_as_its_least() {
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let zero = program.ctor_at(nat, 0);
     let start = program.intern_number(nat, 300).unwrap();
     let down = program.declare("down", &[nat], nat);
@@ -741,7 +781,10 @@ fn a_long_countdown_settles_with_nought_as_its_least() {
 fn a_call_chain_longer_than_the_rounds_still_settles() {
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
-    program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    program.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let (zero, succ) = (program.ctor_at(nat, 0), program.ctor_at(nat, 1));
     let main = program.declare("main", &[], nat);
     let chain: Vec<FnId> = (0..48)
@@ -814,7 +857,7 @@ fn a_field_kept_below_a_width_is_widened_to_that_width() {
     let (zero, one, modulus) = (library.number(0), library.number(1), library.number(4096));
     let program = &mut library.program;
     let boxed = program.declare_type("Box");
-    program.define_type(boxed, &[("Box", &[nat, nat])]);
+    program.define_type(boxed, &[constructor("Box", &[nat, nat])]);
     let make = program.ctor_at(boxed, 0);
     // spin(n, Box(v, w)) steps v modulo 4096, n times.
     let spin = program.declare("spin", &[nat, boxed], boxed);
@@ -881,18 +924,37 @@ enum Step {
     FromOne,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SequenceOrder {
+    ElementFirst,
+    RestFirst,
+}
+
+fn counted_list(p: &mut Program, nat: TypeId, order: SequenceOrder) -> TypeId {
+    let list = p.declare_type("List");
+    let fields = if order == SequenceOrder::RestFirst {
+        [list, nat]
+    } else {
+        [nat, list]
+    };
+    p.define_type(
+        list,
+        &[constructor("Cons", &fields), constructor("Nil", &[])],
+    );
+    list
+}
+
 /// A list declared step first, its rest before its element when
-/// `rest_first`, and a count of it stepping as `step` says.
-fn counted(step: Step, rest_first: bool) -> (Program, FnId) {
+/// `order`, and a count of it stepping as `step` says.
+fn counted(step: Step, order: SequenceOrder) -> (Program, FnId) {
     let mut library = fixture::Library::new();
     let one = library.number(1);
     let (nat, zero, succ, add) = (library.nat, library.zero, library.succ, library.add);
     let p = &mut library.program;
-    let list = p.declare_type("List");
-    let fields = if rest_first { [list, nat] } else { [nat, list] };
-    p.define_type(list, &[("Cons", &fields), ("Nil", &[])]);
+    let list = counted_list(p, nat, order);
     let nil = p.ctor_at(list, 1);
-    let (element, rest) = if rest_first { (1, 0) } else { (0, 1) };
+    let rest = usize::from(order == SequenceOrder::ElementFirst);
+    let element = 1 - rest;
     let count = p.declare("count", &[list], nat);
     p.define(count, |b, args| {
         b.match_(args[0], list, |b, ctor, fields| {
@@ -922,7 +984,7 @@ fn counted(step: Step, rest_first: bool) -> (Program, FnId) {
             }
         })
     });
-    library.program.set_entry(count);
+    p.set_entry(count);
     (library.program, count)
 }
 
@@ -931,8 +993,9 @@ fn counted(step: Step, rest_first: bool) -> (Program, FnId) {
 #[test]
 fn a_count_of_a_list_is_its_length() {
     for step in [Step::Succ, Step::OnePlus, Step::PlusOne] {
-        for rest_first in [false, true] {
-            let (program, count) = counted(step, rest_first);
+        for order in [SequenceOrder::ElementFirst, SequenceOrder::RestFirst] {
+            let rest_first = order == SequenceOrder::RestFirst;
+            let (program, count) = counted(step, order);
             assert_eq!(
                 program.analyze().sequence_operation(count),
                 Some(SequenceOperation::Length),
@@ -947,7 +1010,7 @@ fn a_count_of_a_list_is_its_length() {
 #[test]
 fn a_near_miss_of_a_count_is_not_a_length() {
     for step in [Step::PlusElement, Step::Twice, Step::FromOne] {
-        let (program, count) = counted(step, false);
+        let (program, count) = counted(step, SequenceOrder::ElementFirst);
         assert_eq!(
             program.analyze().sequence_operation(count),
             None,
@@ -964,7 +1027,10 @@ fn counted_walk(step: u64) -> (Program, FnId) {
     let (zero, stepped) = (library.number(0), library.number(step));
     let program = &mut library.program;
     let list = program.declare_type("List");
-    program.define_type(list, &[("Nil", &[]), ("Cons", &[nat, list])]);
+    program.define_type(
+        list,
+        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+    );
     let nil = program.ctor_at(list, 0);
     let walk = program.declare("walk", &[list, nat, nat], nat);
     program.define(walk, |b, args| {
@@ -1052,9 +1118,15 @@ fn boxed_reversal() -> Program {
     let nat = p.declare_type("Nat");
     let list = p.declare_type("List");
     let boxed = p.declare_type("Box");
-    p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-    p.define_type(list, &[("Empty", &[]), ("Push", &[nat, list])]);
-    p.define_type(boxed, &[("Box", &[list])]);
+    p.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
+    p.define_type(
+        list,
+        &[constructor("Empty", &[]), constructor("Push", &[nat, list])],
+    );
+    p.define_type(boxed, &[constructor("Box", &[list])]);
     let empty = named_ctor(&p, list, "Empty");
     let push = named_ctor(&p, list, "Push");
     let box_ = named_ctor(&p, boxed, "Box");
@@ -1098,7 +1170,7 @@ fn octagons_prove_at_least_what_zones_and_intervals_do() {
     use super::solve::{solve, tests::proves_at_least};
     let mut programs = vec![counted_walk(1).0, counted_walk(2).0, boxed_reversal()];
     for step in [Step::Succ, Step::OnePlus, Step::PlusElement, Step::FromOne] {
-        programs.push(counted(step, false).0);
+        programs.push(counted(step, SequenceOrder::ElementFirst).0);
     }
     for program in &programs {
         let numeric = numeric::extract(program, &program.recognition(), &Assumed::default());
@@ -1123,7 +1195,10 @@ fn a_count_walking_a_list_built_without_bound_is_bounded_by_the_longest_list() {
     let (nat, zero, add) = (library.nat, library.zero, library.add);
     let p = &mut library.program;
     let list = p.declare_type("List");
-    p.define_type(list, &[("Cons", &[nat, list]), ("Nil", &[])]);
+    p.define_type(
+        list,
+        &[constructor("Cons", &[nat, list]), constructor("Nil", &[])],
+    );
     let (cons, nil) = (p.ctor_at(list, 0), p.ctor_at(list, 1));
     let grow = p.declare("grow", &[nat, list], list);
     p.define(grow, |b, args| {

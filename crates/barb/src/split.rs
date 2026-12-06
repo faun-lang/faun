@@ -38,6 +38,7 @@
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
+use super::program::FunctionBody;
 use super::{
     Arm, Atom, Body, ConstId, ConstantView, CtorId, Expr, ExprId, FnId, Local, Operation, Program,
     SequenceOperation, TypeId, TypeShape, type_shape, walk,
@@ -49,16 +50,26 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Counted {
     pub most: u64,
-    pub lists: bool,
-    /// The most elements a list can hold, where the target says: a walk
-    /// building a list a step at a time takes no more steps than that.
     pub longest: Option<u64>,
-    /// Whether a front a counted walk builds, joined to what follows as far
-    /// into a list, is written over that list: see `fronts`. The walk
-    /// writing it counts with numbers no list it builds bounds, which a
-    /// target whose lengths fill its word holds as naturals, at a cost in
-    /// room a 16-bit target cannot spare.
-    pub fronts: bool,
+    pub sequences: CountedSequences,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CountedSequences {
+    Preserve,
+    Rewrite,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fallback {
+    Original,
+    OutOfMemory,
+}
+
+struct GuardedWalk {
+    id: FnId,
+    positions: Vec<usize>,
+    fallback: Fallback,
 }
 
 /// `program` with each counted walk split, where it has one.
@@ -67,17 +78,12 @@ pub(crate) struct Counted {
 /// it counts with are at most `most`, and calls a copy of the walk where
 /// they are; nothing comes back where there is no such walk.
 #[must_use]
-pub(crate) fn counted(
-    program: &Program,
-    most: u64,
-    lists: bool,
-    longest: Option<u64>,
-) -> Option<Program> {
+pub(crate) fn counted(program: &Program, options: Counted) -> Option<Program> {
     let recognised = program.recognition();
-    let found: Vec<(FnId, (Vec<usize>, bool))> = (0..program.functions().len())
+    let found: Vec<_> = (0..program.functions().len())
         .map(FnId::at)
         .filter(|&id| id != program.entry())
-        .filter_map(|id| Some((id, guarded(program, &recognised, id, lists)?)))
+        .filter_map(|id| guarded(program, &recognised, id, options.sequences))
         .collect();
     if found.is_empty() {
         return None;
@@ -85,11 +91,14 @@ pub(crate) fn counted(
     let mut split = program.clone();
     let walks: Vec<Walk> = found
         .into_iter()
-        .filter_map(|(id, (positions, fails))| {
+        .filter_map(|found| {
             // A walk building a list a step at a time is handed no more
             // steps than a list holds elements, and a word holds that many.
-            let most = if fails { longest? } else { most };
-            declared(&mut split, &recognised, (id, &positions, fails), most)
+            let most = match found.fallback {
+                Fallback::Original => options.most,
+                Fallback::OutOfMemory => options.longest?,
+            };
+            declared(&mut split, &recognised, &found, most)
         })
         .collect();
     let bodies = redirect_calls(&mut split, &recognised, &walks);
@@ -111,11 +120,13 @@ pub(crate) fn counted(
 fn declared(
     split: &mut Program,
     recognised: &Recognised,
-    (id, positions, fails): (FnId, &[usize], bool),
+    found: &GuardedWalk,
     most: u64,
 ) -> Option<Walk> {
+    let id = found.id;
     let below = most.checked_add(1)?;
-    let tests: Vec<Test> = positions
+    let tests: Vec<Test> = found
+        .positions
         .iter()
         .map(|&at| {
             let ty = split.params(id)[at];
@@ -129,7 +140,8 @@ fn declared(
     let result = split.function(id).result;
     let copy = split.declare(&name, &params, result);
     let dispatch = split.declare(&format!("{name}.asked"), &params, result);
-    let fails = fails.then(|| split.declare(TOO_LONG, &[], result));
+    let fails =
+        (found.fallback == Fallback::OutOfMemory).then(|| split.declare(TOO_LONG, &[], result));
     Some(Walk {
         id,
         copy,
@@ -147,7 +159,7 @@ fn redirect_calls(
     split: &mut Program,
     recognised: &Recognised,
     walks: &[Walk],
-) -> Vec<(FnId, Body)> {
+) -> Vec<FunctionBody> {
     let mut bodies = Vec::new();
     for at in 0..split.functions().len() {
         let id = FnId::at(at);
@@ -171,20 +183,23 @@ fn redirect_calls(
                 .iter()
                 .find(|(call, _)| *call == from)
                 .map(|(_, known)| known.as_slice());
-            match needs_dispatch(program, walk, known_args, walk.most) {
-                Some(true) => Expr::Call(walk.dispatch, args),
-                Some(false) => Expr::Call(walk.copy, args),
-                None if walk.fails.is_some() => Expr::Call(walk.dispatch, args),
-                None => expr,
+            match dispatch_check(program, walk, known_args, walk.most) {
+                DispatchCheck::Unknown => Expr::Call(walk.dispatch, args),
+                DispatchCheck::Fits => Expr::Call(walk.copy, args),
+                DispatchCheck::Outside if walk.fails.is_some() => Expr::Call(walk.dispatch, args),
+                DispatchCheck::Outside => expr,
             }
         };
-        bodies.push((id, copy::body(split, body, locals, arity, Some(&mut edit))));
+        bodies.push(FunctionBody::new(
+            id,
+            copy::body(split, body, locals, arity, Some(&mut edit)),
+        ));
     }
     bodies
 }
 
 /// The copy of a walk: its body, going round on itself.
-fn copied(split: &mut Program, walk: &Walk) -> (FnId, Body) {
+fn copied(split: &mut Program, walk: &Walk) -> FunctionBody {
     let arity = split.params(walk.id).len();
     let locals = (0..arity).map(|at| Atom(Local::at(at))).collect();
     let mut edit = |_: &mut Program, _: &mut Scope, _: ExprId, expr: Expr| match expr {
@@ -192,7 +207,7 @@ fn copied(split: &mut Program, walk: &Walk) -> (FnId, Body) {
         Expr::Call(..) | Expr::Atom(_) | Expr::Con(..) | Expr::Static(_) | Expr::Match(..) => expr,
     };
     let body = split.function(walk.id).body().expect("a walk has a body");
-    (
+    FunctionBody::new(
         walk.copy,
         copy::body(split, body, locals, arity, Some(&mut edit)),
     )
@@ -200,14 +215,14 @@ fn copied(split: &mut Program, walk: &Walk) -> (FnId, Body) {
 
 /// The definition asking of what it is handed, and calling the copy or
 /// the walk.
-fn dispatch(split: &mut Program, walk: &Walk) -> (FnId, Body) {
+fn dispatch(split: &mut Program, walk: &Walk) -> FunctionBody {
     let arity = split.params(walk.id).len();
     let params: Vec<Atom> = (0..arity).map(|at| Atom(Local::at(at))).collect();
     let tests: Vec<&Test> = walk.tests.iter().collect();
     let mut scope = Scope::at(arity);
     let result = build_dispatch(split, &mut scope, walk, &tests, &params);
     let result = copy::push(split, &mut scope, result);
-    (walk.dispatch, copy::close(split, scope, result))
+    FunctionBody::new(walk.dispatch, copy::close(split, scope, result))
 }
 
 /// A walk split, its copy, and what a call of it asks.
@@ -270,30 +285,40 @@ struct Test {
     bound: ConstId,
 }
 
+enum DispatchCheck {
+    Fits,
+    Outside,
+    Unknown,
+}
+
 /// Whether a call must ask, handing what `known` says of each argument,
 /// where it may call the copy at all: not where every number is known and
 /// at most `most`, and no call where one is known and past it.
-fn needs_dispatch(
+fn dispatch_check(
     program: &Program,
     walk: &Walk,
     known: Option<&[Option<ConstId>]>,
     most: u64,
-) -> Option<bool> {
+) -> DispatchCheck {
     let mut needs_check = false;
     for test in &walk.tests {
         match known.and_then(|known| known[test.at]) {
             Some(value) => {
                 let ConstantView::Natural(natural) = program.constant(value).view() else {
-                    return None;
+                    return DispatchCheck::Outside;
                 };
                 if !natural.try_u64().is_ok_and(|value| value <= most) {
-                    return None;
+                    return DispatchCheck::Outside;
                 }
             }
             None => needs_check = true,
         }
     }
-    Some(needs_check)
+    if needs_check {
+        DispatchCheck::Unknown
+    } else {
+        DispatchCheck::Fits
+    }
 }
 
 /// A call of `walk` with `args` that calls its copy where every test asked
@@ -446,8 +471,8 @@ fn guarded(
     program: &Program,
     recognised: &Recognised,
     id: FnId,
-    lists: bool,
-) -> Option<(Vec<usize>, bool)> {
+    sequences: CountedSequences,
+) -> Option<GuardedWalk> {
     if recognised.is_recognised(id) {
         return None;
     }
@@ -469,7 +494,8 @@ fn guarded(
     let keeps_a_sequence = (0..params.len()).any(|at| {
         let original = RecursiveArgument::Local(at);
         matches!(type_shape(program, params[at]), TypeShape::Sequence { .. })
-            && (!lists || calls.iter().all(|call| call[at] == original))
+            && (sequences == CountedSequences::Preserve
+                || calls.iter().all(|call| call[at] == original))
     });
     if keeps_a_sequence {
         return None;
@@ -481,12 +507,31 @@ fn guarded(
     if !(counts_up || fails) {
         return None;
     }
-    let mut guarded: Vec<usize> = (0..params.len())
+    let fallback = if fails {
+        Fallback::OutOfMemory
+    } else {
+        Fallback::Original
+    };
+    Some(GuardedWalk {
+        id,
+        positions: guarded_positions(program, recognised, body, down, &roles)?,
+        fallback,
+    })
+}
+
+fn guarded_positions(
+    program: &Program,
+    recognised: &Recognised,
+    body: Body,
+    down: Option<usize>,
+    roles: &[Option<Role>],
+) -> Option<Vec<usize>> {
+    let mut guarded: Vec<usize> = (0..roles.len())
         .filter(|&at| matches!(roles[at], Some(Role::Up | Role::Down)))
         .collect();
     if down.is_none() {
         // Without a count, a number counted up is compared with one kept.
-        let kept = compared(program, recognised, body, params.len(), &roles);
+        let kept = compared(program, recognised, body, roles.len(), roles);
         if kept.is_empty() {
             return None;
         }
@@ -494,7 +539,7 @@ fn guarded(
         guarded.sort_unstable();
         guarded.dedup();
     }
-    Some((guarded, fails))
+    Some(guarded)
 }
 
 /// Whether a walk taking its count `down` to nought, as each of `calls`
@@ -576,7 +621,7 @@ fn pushes_onto(
 /// itself: a count of steps alone, worked out of nothing and into nothing.
 /// What the match takes off is at level `arity`, past the parameters.
 fn only_counts(program: &Program, body: Body, (on, arity): (usize, usize), calls: usize) -> bool {
-    let Some((_, arms)) = walk::top_match(program, body) else {
+    let Some(walk::TopMatch { arms, .. }) = walk::top_match(program, body) else {
         return false;
     };
     let reads = |level: usize| {
@@ -633,7 +678,7 @@ fn counted_down(
     calls: &[Vec<RecursiveArgument>],
 ) -> Option<usize> {
     let params = program.params(id);
-    let (on, arms) = walk::top_match(program, body)?;
+    let walk::TopMatch { subject: on, arms } = walk::top_match(program, body)?;
     let TypeShape::Natural { empty, push, .. } = type_shape(program, params[on]) else {
         return None;
     };
@@ -748,6 +793,7 @@ mod tests {
     use super::super::fixture::{Library, enter};
     use super::super::{Expr, FnId, Program, validate, walk};
     use super::counted;
+    use crate::constructor;
 
     /// `w(i, n, total)`, taking `n` down while it counts `i` up, adding
     /// `i * 7919` each step; and three callers handing it a count from
@@ -806,7 +852,15 @@ mod tests {
     fn a_counted_walk_is_asked_for_and_its_copy_counts_narrowly() {
         let most = 1000;
         let (program, w, [outside, small, large]) = program(most);
-        let split = counted(&program, most, true, None).expect("a counted walk to split");
+        let split = counted(
+            &program,
+            super::Counted {
+                most,
+                longest: None,
+                sequences: super::CountedSequences::Rewrite,
+            },
+        )
+        .expect("a counted walk to split");
         validate(&split).expect("a valid split program");
         assert_eq!(called(&split, outside), ["w.counted.asked"]);
         assert_eq!(called(&split, small), ["w.counted"]);
@@ -825,7 +879,17 @@ mod tests {
         assert_eq!(facts.parameter_bounds(w)[0].high, None);
         // A walk of numbers alone is split where a walk holding a list is
         // not.
-        assert!(counted(&program, most, false, None).is_some());
+        assert!(
+            counted(
+                &program,
+                super::Counted {
+                    most,
+                    longest: None,
+                    sequences: super::CountedSequences::Preserve
+                }
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -848,7 +912,17 @@ mod tests {
         let entry = enter(p, &[down]);
         p.set_entry(entry);
         validate(p).expect("a valid program");
-        assert!(counted(&lib.program, 1000, true, Some(1 << 20)).is_none());
+        assert!(
+            counted(
+                &lib.program,
+                super::Counted {
+                    most: 1000,
+                    longest: Some(1 << 20),
+                    sequences: super::CountedSequences::Rewrite
+                }
+            )
+            .is_none()
+        );
     }
 
     /// A walk taking a count down to nought, building a list and reading the
@@ -864,7 +938,10 @@ mod tests {
         let (nat, zero) = (lib.nat, lib.zero);
         let p = &mut lib.program;
         let list = p.declare_type("List");
-        p.define_type(list, &[("Nil", &[]), ("Cons", &[nat, list])]);
+        p.define_type(
+            list,
+            &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+        );
         let (nil, cons) = (p.ctor_at(list, 0), p.ctor_at(list, 1));
         let repeat = p.declare("repeat", &[nat, nat, list], list);
         p.define(repeat, |b, args| {
@@ -897,8 +974,15 @@ mod tests {
         let entry = enter(p, &callers);
         p.set_entry(entry);
         validate(p).expect("a valid program");
-        let split =
-            counted(&lib.program, 1000, true, Some(1 << 20)).expect("a counted walk to split");
+        let split = counted(
+            &lib.program,
+            super::Counted {
+                most: 1000,
+                longest: Some(1 << 20),
+                sequences: super::CountedSequences::Rewrite,
+            },
+        )
+        .expect("a counted walk to split");
         assert_eq!(called(&split, callers[0]), ["repeat.counted.asked"]);
         assert_eq!(called(&split, callers[1]), ["placed"]);
     }

@@ -21,6 +21,12 @@ pub struct Bounds {
     pub high: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BitwiseMerge {
+    Or,
+    Xor,
+}
+
 impl Bounds {
     /// Nothing is known, so anything is possible.
     pub const ANY: Self = Self { low: 0, high: None };
@@ -196,10 +202,9 @@ impl Bounds {
     }
 
     /// What a bitwise or, or exclusive or, of the two can be: no bit above
-    /// the wider's highest. `at_least` is whether the answer is at least
-    /// each operand, as an or's is and an exclusive or's is not.
+    /// the wider's highest.
     #[must_use]
-    pub fn merged(self, other: Self, at_least: bool) -> Self {
+    pub fn merged(self, other: Self, operation: BitwiseMerge) -> Self {
         if self.is_nothing() || other.is_nothing() {
             return Self::NOTHING;
         }
@@ -208,7 +213,10 @@ impl Bounds {
             u64::MAX.checked_shr(widest.leading_zeros()).unwrap_or(0)
         });
         Self {
-            low: if at_least { self.low.max(other.low) } else { 0 },
+            low: match operation {
+                BitwiseMerge::Or => self.low.max(other.low),
+                BitwiseMerge::Xor => 0,
+            },
             high,
         }
     }

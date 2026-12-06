@@ -4,6 +4,7 @@
 //! end to end, by the fuel the cli tests' programs spend; one round trip's
 //! counts are recorded exactly: lower them when ownership or representation
 //! improves, and explain any rise.
+use barb::constructor;
 use num_bigint::BigUint;
 
 use super::evaluate::{self, Counts, RejectHost};
@@ -73,10 +74,16 @@ fn cost(source: &barb::Program) -> Cost {
 fn round_trip(n: u64) -> barb::Program {
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    source.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let (zero, succ) = (source.ctor_at(nat, 0), source.ctor_at(nat, 1));
     let list = source.declare_type("List");
-    source.define_type(list, &[("Nil", &[]), ("Cons", &[nat, list])]);
+    source.define_type(
+        list,
+        &[constructor("Nil", &[]), constructor("Cons", &[nat, list])],
+    );
     let (nil, cons) = (source.ctor_at(list, 0), source.ctor_at(list, 1));
     let count = source.intern_number(nat, n).unwrap();
     let zero_value = source.intern_number(nat, 0).unwrap();

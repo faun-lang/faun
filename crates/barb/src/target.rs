@@ -7,7 +7,7 @@
 //! target says those, and nothing else: whether a recognized operation is
 //! an instruction there or a body walked is the machine tier's to choose.
 
-use super::split::Counted;
+use super::split::{Counted, CountedSequences};
 use super::{Assumed, Bounds, ExternalValueBounds};
 
 /// What a target says of a program's values from outside it, and of its
@@ -23,10 +23,16 @@ pub struct Target {
     pub longest: u64,
     /// What each routine a declaration with no body reaches answers, by the
     /// routine's name. A routine not named here could answer anything.
-    pub routines: Vec<(String, ExternalValueBounds)>,
+    pub routines: Vec<RoutineBounds>,
     /// What the target hands the entry, one for each of its parameters: a
     /// Faun program's entry takes one, the host.
     pub entry: Vec<ExternalValueBounds>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutineBounds {
+    pub name: String,
+    pub result: ExternalValueBounds,
 }
 
 impl Target {
@@ -65,9 +71,12 @@ impl Target {
         let half = (1u64 << (self.word / 2)) - 1;
         Counted {
             most: self.longest.min(half),
-            lists: self.word >= 32,
             longest: Some(self.longest),
-            fronts: self.word >= 32,
+            sequences: if self.word >= 32 {
+                CountedSequences::Rewrite
+            } else {
+                CountedSequences::Preserve
+            },
         }
     }
 }

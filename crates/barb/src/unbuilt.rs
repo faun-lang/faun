@@ -52,7 +52,7 @@ pub(crate) fn constructions(program: &mut Program) {
         .map(|at| recognised.is_recognised(FnId::at(at)))
         .collect();
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).0;
+    let reached = super::sweep::reached(program, entry).functions;
     let once = super::once::find_single_calls(program, entry, &reached);
     let mut unbuilt = Unbuilt {
         recognized_functions,
@@ -356,7 +356,7 @@ impl Unbuilt<'_> {
         }
         let result = copy::into(self.program, body, locals, &mut scope, None);
         let written = copy::close(self.program, scope, result);
-        self.program.replace_bodies(vec![(copy, written)]);
+        self.program.replace_body(copy, written);
         super::normalize::resimplify(self.program, &[copy]);
         let simplified = self
             .program

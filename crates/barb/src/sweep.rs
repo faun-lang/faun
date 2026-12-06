@@ -16,7 +16,10 @@ use crate::index::Pool;
 /// Keep only the definitions the entry reaches.
 pub(crate) fn sweep(program: &mut Program) {
     let entry = program.entry();
-    let (reached, calls) = reached(program, entry);
+    let Reachability {
+        functions: reached,
+        calls,
+    } = reached(program, entry);
     if reached.iter().all(|&kept| kept) {
         return;
     }
@@ -39,9 +42,14 @@ pub(crate) fn sweep(program: &mut Program) {
     program.redefined();
 }
 
+pub(super) struct Reachability {
+    pub(super) functions: Vec<bool>,
+    pub(super) calls: Vec<ExprId>,
+}
+
 /// Which definitions `entry` reaches, by function, and every call in them,
 /// each once however many bodies share it.
-pub(super) fn reached(program: &Program, entry: FnId) -> (Vec<bool>, Vec<ExprId>) {
+pub(super) fn reached(program: &Program, entry: FnId) -> Reachability {
     let mut reached = vec![false; program.functions.len()];
     let mut seen = vec![false; program.terms.exprs_count()];
     let mut calls = Vec::new();
@@ -74,5 +82,8 @@ pub(super) fn reached(program: &Program, entry: FnId) -> (Vec<bool>, Vec<ExprId>
             }
         }
     }
-    (reached, calls)
+    Reachability {
+        functions: reached,
+        calls,
+    }
 }

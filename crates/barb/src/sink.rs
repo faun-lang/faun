@@ -25,6 +25,7 @@
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
+use super::program::FunctionBody;
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program};
 
 /// The most expressions a run put in each arm may hold.
@@ -46,7 +47,7 @@ pub(crate) fn sink(program: &mut Program) {
         }
         let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
         let rebuilt = write(program, &recognised, body, locals, (params, params));
-        bodies.push((id, rebuilt));
+        bodies.push(FunctionBody::new(id, rebuilt));
     }
     program.replace_bodies(bodies);
 }

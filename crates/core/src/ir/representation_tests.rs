@@ -1,7 +1,9 @@
 use super::tests::{World, host};
 use super::*;
 use crate::platform::Routines;
+use barb::constructor;
 use barb::fixture::Library;
+use barb::parameter;
 
 fn bodies(program: &Program) -> usize {
     program
@@ -57,10 +59,13 @@ impl Standard {
         let (one, two) = (library.number(1), library.number(2));
         let p = &mut library.program;
         let u8_type = p.declare_type("U8");
-        p.define_type(u8_type, &[("U8", &[bool_; 8])]);
+        p.define_type(u8_type, &[constructor("U8", &[bool_; 8])]);
         let byte = p.ctor_at(u8_type, 0);
         let int = p.declare_type("Int");
-        p.define_type(int, &[("Pos", &[nat]), ("NegSucc", &[nat])]);
+        p.define_type(
+            int,
+            &[constructor("Pos", &[nat]), constructor("NegSucc", &[nat])],
+        );
         let (pos, neg) = (p.ctor_at(int, 0), p.ctor_at(int, 1));
 
         let flags = |p: &mut barb::Program, name: &str, flag: barb::CtorId| {
@@ -167,10 +172,11 @@ impl Standard {
         body: impl FnOnce(&mut barb::Builder<'_>, barb::Atom, &Self) -> barb::Atom,
     ) -> barb::Program {
         let world = &self.world;
-        let main =
-            self.library
-                .program
-                .declare_named("main!", &[("host", world.host)], world.never);
+        let main = self.library.program.declare_named(
+            "main!",
+            &[parameter("host", world.host)],
+            world.never,
+        );
         let mut program = std::mem::take(&mut self.library.program);
         program.define(main, |b, args| body(b, args[0], &self));
         program.set_entry(main);
@@ -292,7 +298,13 @@ fn tagged_union_slots_are_as_wide_as_what_is_built_there() {
     let (nat, zero) = (standard.library.nat, standard.library.zero);
     let p = &mut standard.library.program;
     let pair = p.declare_type("Pair");
-    p.define_type(pair, &[("NoPair", &[]), ("MkPair", &[nat, nat])]);
+    p.define_type(
+        pair,
+        &[
+            constructor("NoPair", &[]),
+            constructor("MkPair", &[nat, nat]),
+        ],
+    );
     let mk_pair = p.ctor_at(pair, 1);
     let first = p.declare("first", &[pair], nat);
     p.define(first, |b, args| {
@@ -413,7 +425,7 @@ fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
     let p = &mut standard.library.program;
     let select = p.declare_named(
         "select!",
-        &[("host", host_type), ("x", owner)],
+        &[parameter("host", host_type), parameter("x", owner)],
         standard.world.never,
     );
     p.define(select, |b, args| {
@@ -456,14 +468,17 @@ fn recognized_definition_bodies_do_not_demand_runtime_representations() {
     let routines = routines();
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-    let int = source.declare_type("Int");
-    source.define_type(int, &[("Pos", &[nat]), ("NegSucc", &[nat])]);
-    let (zero, succ, pos) = (
-        source.ctor_at(nat, 0),
-        source.ctor_at(nat, 1),
-        source.ctor_at(int, 0),
+    source.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
     );
+    let int = source.declare_type("Int");
+    let fields = [nat];
+    let variants = [constructor("Pos", &fields), constructor("NegSucc", &fields)];
+    source.define_type(int, &variants);
+    let zero = source.ctor_at(nat, 0);
+    let succ = source.ctor_at(nat, 1);
+    let pos = source.ctor_at(int, 0);
     let world = host(&mut source, nat);
     // add(a, Zero) -> ignored = Pos(a) a
     // add(a, Succ(b)) -> Succ(add(a, b))
@@ -479,7 +494,7 @@ fn recognized_definition_bodies_do_not_demand_runtime_representations() {
             }
         })
     });
-    let main = source.declare_named("main!", &[("host", world.host)], world.never);
+    let main = source.declare_named("main!", &[parameter("host", world.host)], world.never);
     source.define(main, |b, args| {
         let n = b.call(world.input, &[args[0]]);
         let zero_value = b.con(zero, &[]);
@@ -511,7 +526,7 @@ fn unsupported_values_after_nonreturning_bindings_are_not_lowered() {
         // stop!(h, Zero) -> exit!(h, Zero); stop!(h, Succ(n)) -> exit!(h, Zero)
         let stop = p.declare_named(
             "stop!",
-            &[("host", host_type), ("n", nat)],
+            &[parameter("host", host_type), parameter("n", nat)],
             standard.world.never,
         );
         p.define(stop, |b, args| {
@@ -578,9 +593,9 @@ fn a_wrapper_around_a_product_stays_transparent_when_matched() {
     let nat = standard.library.nat;
     let p = &mut standard.library.program;
     let pair = p.declare_type("Pair");
-    p.define_type(pair, &[("MkPair", &[nat, nat])]);
+    p.define_type(pair, &[constructor("MkPair", &[nat, nat])]);
     let boxed = p.declare_type("Boxed");
-    p.define_type(boxed, &[("MkBoxed", &[pair])]);
+    p.define_type(boxed, &[constructor("MkBoxed", &[pair])]);
     let (mk_pair, mk_boxed) = (p.ctor_at(pair, 0), p.ctor_at(boxed, 0));
     let unbox = p.declare("unbox", &[boxed], pair);
     p.define(unbox, |b, args| {
@@ -638,7 +653,13 @@ fn cell_fields_are_held_at_the_class_their_projection_reads() {
     let p = &mut standard.library.program;
     // It reaches itself, so no run of slots bounds it and it is a cell.
     let pair = p.declare_type("Pair");
-    p.define_type(pair, &[("NoPair", &[]), ("MkPair", &[nat, nat, pair])]);
+    p.define_type(
+        pair,
+        &[
+            constructor("NoPair", &[]),
+            constructor("MkPair", &[nat, nat, pair]),
+        ],
+    );
     let (no_pair, mk_pair) = (p.ctor_at(pair, 0), p.ctor_at(pair, 1));
     let first = p.declare("first", &[pair], nat);
     p.define(first, |b, args| {

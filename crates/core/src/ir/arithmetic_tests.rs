@@ -1,4 +1,6 @@
 use super::*;
+use barb::constructor;
+use barb::parameter;
 use num_bigint::BigUint;
 
 #[test]
@@ -88,7 +90,7 @@ fn runtime_arithmetic_survives_barb_lowering_as_operations() {
         let world = tests::host(&mut library.program, nat);
         let bounded = tests::bounded(&mut library, &world);
         let program = &mut library.program;
-        let main = program.declare_named("main!", &[("host", world.host)], world.never);
+        let main = program.declare_named("main!", &[parameter("host", world.host)], world.never);
         program.define(main, |b, args| {
             let count = b.call(world.input, &[args[0]]);
             let two = b.known(two);
@@ -145,7 +147,7 @@ fn an_early_exit_refines_the_continuation() {
     let (add, less_than) = (library.add, library.less_than);
     let p = &mut library.program;
     let host = p.declare_type("Host");
-    p.define_type(host, &[("Host", &[])]);
+    p.define_type(host, &[constructor("Host", &[])]);
     let never = p.declare_type("Never");
     p.define_type(never, &[]);
     let exit = p.declare("exit!", &[host, nat], never);
@@ -163,7 +165,7 @@ fn an_early_exit_refines_the_continuation() {
             }
         })
     });
-    let main = p.declare_named("main!", &[("host", host)], never);
+    let main = p.declare_named("main!", &[parameter("host", host)], never);
     p.define(main, |b, args| {
         let count = b.call(input, &[args[0]]);
         let two = b.known(two);

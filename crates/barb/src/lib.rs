@@ -162,8 +162,8 @@ mod unread;
 mod validate;
 mod walk;
 
-pub use affine::Affine;
-pub use bounds::Bounds;
+pub use affine::{Affine, AffineTerm};
+pub use bounds::{BitwiseMerge, Bounds};
 pub(crate) use budget::FoldLimits;
 pub use const_eval::{ConstEvalError, ConstEvaluator, EvaluatedConstant};
 // A constant too large to build says so through `ConstructionError`.
@@ -185,7 +185,7 @@ pub use float_compare::FloatComparison;
 pub use rotation::Rotation;
 pub(crate) use split::Counted;
 pub use split::{AS_LENGTH, TOO_LONG};
-pub use target::Target;
+pub use target::{RoutineBounds, Target};
 pub use tree::TreeRole;
 
 pub(crate) use inline::InlineLimits;
@@ -203,8 +203,10 @@ pub(crate) use normalize::structural;
 pub(crate) use optimize::schedule;
 pub use optimize::{Optimized, optimize};
 pub(crate) use program::shape;
-pub use program::{Program, type_shape};
-pub use program::{single_field, single_field_constant};
+pub use program::{
+    ConstructorDeclaration, NamedParameter, Program, constructor, parameter, type_shape,
+};
+pub use program::{SingleField, single_field, single_field_constant};
 pub use types::TypeShape;
 pub use validate::ValidationError;
 pub(crate) use validate::validate;
