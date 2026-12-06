@@ -587,6 +587,8 @@ enum CallMismatch {
         returned: Ty,
         reason: Mismatch,
     },
+    /// The member has no parameters, so it belongs to its type.
+    TypeMember,
     Count {
         parameter_count: usize,
         missing: Vec<String>,
@@ -804,6 +806,9 @@ fn apply_signature(
     // value of that type.
     let through_type = pending.reach == Reach::Type;
     let receiver = usize::from(!through_type);
+    if parameters.len() < receiver {
+        return Err(CallMismatch::TypeMember);
+    }
     if parameters.len() != pending.arguments.len() + receiver {
         // What it takes beyond what it is passed is shown as far as what it
         // is passed says, as its receiver says what `a` is.

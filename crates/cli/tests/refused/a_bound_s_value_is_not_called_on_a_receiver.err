@@ -1,0 +1,7 @@
+error: `a.empty` is a value, not a method
+ --> a_bound_s_value_is_not_called_on_a_receiver.fn:2:9
+  |
+2 | f(b) -> b.empty()
+  |         ^^^^^^^^^
+  |
+  = help: write it without a receiver: `a.empty`
