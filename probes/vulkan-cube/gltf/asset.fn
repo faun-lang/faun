@@ -8,7 +8,7 @@ package {
 import json {Json.*}
 import png {decode, read_info}
 
-export {import_glb, import_geometry, import_textured, Geometry, TexturedScene, Image, Material, Problem}
+export {import_glb, import_geometry, import_textured, import_png, Geometry, TexturedScene, Image, Material, Problem}
 
 Problem = [Invalid(Str)]
 Asset = {root: Json, bytes: List(U8)}
@@ -105,7 +105,11 @@ image(asset, entry) -> (
   _ = need(mime == Json.String("image/png"), "only embedded PNG is supported")?
   id = nat(entry, "bufferView")?
   bytes = view(asset, id)?
-  encoded = asset.bytes.drop(bytes.offset).take(bytes.count)
+  import_png(asset.bytes.drop(bytes.offset).take(bytes.count))
+)
+
+import_png : List(U8) -> Result(Image, Problem)
+import_png(encoded) -> (
   info = read_info(encoded).err_as(Invalid("invalid PNG header"))?
   _ = need(info.width <= 1024 & info.height <= 1024, "PNG is too large")?
   decoded = decode(encoded).err_as(Invalid("invalid PNG data"))?

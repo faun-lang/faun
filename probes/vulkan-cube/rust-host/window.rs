@@ -11,8 +11,10 @@ use std::{
     rc::Rc,
 };
 
+#[cfg(faun_window_test)]
+mod capture;
 mod texture;
-use texture::Texture;
+use texture::{Texture, TextureEntry};
 
 const FRAME_LIMIT: u64 = 2;
 const RESOURCE_LIMIT: usize = 16; // bounded spike, handles are never reused
@@ -130,9 +132,11 @@ struct Window {
     extent: (u32, u32),
     meshes: Vec<Option<Mesh>>,
     pipelines: Vec<Pipeline>,
-    textures: Vec<Option<Texture>>,
+    textures: Vec<Option<TextureEntry>>,
     samplers: Vec<Handle>,
     depth: [DepthSlot; FRAME_LIMIT as usize],
+    #[cfg(faun_window_test)]
+    capture: capture::Capture,
 }
 
 impl Window {
@@ -185,6 +189,8 @@ impl Window {
             textures: Vec::new(),
             samplers: Vec::new(),
             depth: Default::default(),
+            #[cfg(faun_window_test)]
+            capture: Default::default(),
         };
         if id == 0
             || !unsafe { (result.gpu.sdl.frames_in_flight)(result.gpu.device, FRAME_LIMIT as u32) }
@@ -276,6 +282,10 @@ impl Window {
                 Ok(self.gpu.completed)
             }
             // A separate build-time fixture control, never part of the Faun window API.
+            #[cfg(faun_window_test)]
+            [b't', command @ (b'c' | b'g' | b'p'), id, 0] => {
+                self.capture_control(*command, usize::from(*id))
+            }
             #[cfg(faun_window_test)]
             [b't', command, a, b] => self.test_control(*command, *a, *b),
             _ => Ok(ERROR),
@@ -387,9 +397,12 @@ impl Window {
         }
         let mut items = Vec::with_capacity(draws.len() / 32);
         for entry in draws.chunks_exact(32) {
-            let [Some(pipeline), Some(mesh), Some(texture), Some(sampler)] =
-                [0, 4, 8, 12].map(|i| self.slot(entry[i..i + 4].try_into().unwrap()))
+            let [Some(pipeline), Some(mesh), Some(sampler)] =
+                [0, 4, 12].map(|i| self.slot(entry[i..i + 4].try_into().unwrap()))
             else {
+                return Ok(ERROR);
+            };
+            let Some(texture) = self.texture_slot(entry[8..12].try_into().unwrap()) else {
                 return Ok(ERROR);
             };
             let Some(&pipeline) = self.pipelines.get(pipeline).filter(|p| p.textured) else {
@@ -401,8 +414,8 @@ impl Window {
                 .and_then(Option::as_ref)
                 .is_some_and(|mesh| mesh.textured)
                 || !matches!(
-                    self.textures.get(texture),
-                    Some(Some(Texture::Resident { .. }))
+                    self.textures[texture].as_ref().map(|entry| &entry.state),
+                    Some(Texture::Resident { .. })
                 )
                 || sampler >= self.samplers.len()
                 || !finite_floats(&entry[16..])
@@ -465,14 +478,8 @@ impl Window {
         Ok(slot.handle)
     }
 
-    fn present(&mut self, color: [u8; 3], draw: Option<Draw>) -> Result<u64, String> {
-        let sdl = self.gpu.sdl.clone();
-        if self.gpu.submitted - self.gpu.completed >= FRAME_LIMIT
-            || unsafe { (sdl.window_flags)(self.window) } & HIDDEN_OR_MINIMIZED != 0
-        {
-            return Ok(0);
-        }
-        let commands = self.gpu.commands()?;
+    fn acquire_target(&self, commands: Handle) -> Result<Option<(Handle, u32, u32)>, String> {
+        let sdl = &self.gpu.sdl;
         let (mut texture, mut width, mut height) = (ptr::null_mut(), 0, 0);
         let acquired = unsafe {
             (sdl.acquire_swapchain)(commands, self.window, &mut texture, &mut width, &mut height)
@@ -482,8 +489,30 @@ impl Window {
             if !unsafe { (sdl.cancel_commands)(commands) } {
                 return Err(sdl.fail("cancel unused frame"));
             }
-            return error.map_or(Ok(0), Err);
+            return error.map_or(Ok(None), Err);
         }
+        Ok(Some((texture, width, height)))
+    }
+
+    fn present(&mut self, color: [u8; 3], draw: Option<Draw>) -> Result<u64, String> {
+        let sdl = self.gpu.sdl.clone();
+        if self.gpu.submitted - self.gpu.completed >= FRAME_LIMIT
+            || unsafe { (sdl.window_flags)(self.window) } & HIDDEN_OR_MINIMIZED != 0
+        {
+            return Ok(0);
+        }
+        let commands = self.gpu.commands()?;
+        #[cfg(faun_window_test)]
+        let capture = self.capture_target();
+        #[cfg(not(faun_window_test))]
+        let capture = None;
+        let (texture, width, height) = match capture {
+            Some(target) => target,
+            None => match self.acquire_target(commands)? {
+                Some(target) => target,
+                None => return Ok(0),
+            },
+        };
         let [r, g, b] = color.map(|c| f32::from(c) / 255.0);
         let target = ColorTarget {
             texture,
@@ -545,11 +574,13 @@ impl Window {
                 }
                 if let Some(sample) = &item.sample {
                     let Some(Texture::Resident { handle, .. }) = self.textures[sample.texture]
+                        .as_ref()
+                        .map(|entry| &entry.state)
                     else {
                         unreachable!("preflight texture");
                     };
                     let binding = SampleBinding {
-                        texture: handle,
+                        texture: *handle,
                         sampler: self.samplers[sample.sampler],
                     };
                     unsafe {
@@ -580,15 +611,24 @@ impl Window {
         unsafe {
             (sdl.end_render)(pass);
         }
+        #[cfg(faun_window_test)]
+        if let Err(error) = self.record_capture(commands) {
+            // No swapchain was acquired for a test snapshot.
+            unsafe { (sdl.cancel_commands)(commands) };
+            return Err(error);
+        }
         let serial = self.gpu.enqueue(commands)?;
+        #[cfg(faun_window_test)]
+        self.submitted_capture(serial);
         if depth.is_some() {
             self.depth[depth_index].last_use = serial;
         }
         if let Some(draw) = draw {
             for item in draw.items {
                 if let Some(sample) = item.sample {
-                    if let Some(Texture::Resident { last_use, .. }) =
-                        &mut self.textures[sample.texture]
+                    if let Some(Texture::Resident { last_use, .. }) = self.textures[sample.texture]
+                        .as_mut()
+                        .map(|entry| &mut entry.state)
                     {
                         *last_use = serial;
                     }
@@ -886,6 +926,8 @@ impl Drop for Window {
             if self.gpu.completed != self.gpu.submitted {
                 (sdl.idle)(self.gpu.device);
             }
+            #[cfg(faun_window_test)]
+            self.release_captures();
             for mesh in self.meshes.iter().flatten() {
                 (sdl.release_buffer)(self.gpu.device, mesh.buffer);
                 if let Some((buffer, _)) = mesh.index {
@@ -896,7 +938,7 @@ impl Drop for Window {
                 (sdl.release_graphics)(self.gpu.device, pipeline.handle);
             }
             for texture in self.textures.iter().flatten() {
-                if let Texture::Resident { handle, .. } = texture {
+                if let Texture::Resident { handle, .. } = &texture.state {
                     (sdl.release_texture)(self.gpu.device, *handle);
                 }
             }

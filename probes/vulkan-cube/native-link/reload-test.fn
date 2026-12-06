@@ -1,0 +1,160 @@
+package {uses: {window: "window", upload: "texture-upload", common: "viewer-common"}}
+
+import window {open!, abort!, collect!, begin_texture!, append_texture!, cancel_texture!, finish_texture!,
+  retire_texture!, textured_pipeline!, textured_mesh!, sampler!, draw_textured!}
+import upload {stage!, finish_upload!, replace_texture}
+import common {check, read!, await_done!, float_bytes, stop!, test_control!}
+
+main!(host) -> (
+  tested = run!(host)
+  finish!(host, tested)
+)
+finish!(host, Ok(_)) -> host.exit!(0)
+finish!(host, Err(why)) -> (
+  _ = abort!(host)
+  _ = host.println!("Native texture reload failed: ${why}")
+  host.exit!(1)
+)
+
+run!(host) -> (
+  _ = open!(host, 256, 256)?
+  vertex = read!(host, "scene.vert.bin")?
+  fragment = read!(host, "scene.frag.bin")?
+  pipeline = textured_pipeline!(host, vertex, fragment, False)?
+  vertices = [-0.9,-0.9,0.0,0.0,0.0, 0.9,-0.9,0.0,1.0,0.0, 0.0,0.9,0.0,0.5,1.0].flat_map(float_bytes)
+  uploaded = textured_mesh!(host, vertices, [0,0,1,0,2,0])?
+  mesh = mesh_handle!(host, uploaded)?
+  sampler = sampler!(host, Clamp, Clamp, Linear, Linear, LinearMip)?
+  uniform = [0.0,0.0,0.0,1.0,0.0,0.0,1.0,0.0].flat_map(float_bytes)
+  red = stage!(host, {width: 1, height: 1, pixels: [255,0,0,255]})?
+  old = finish_upload!(host, red, 5000)?
+  blue = stage!(host, {width: 2, height: 2, pixels: [0,0,255,255, 0,0,255,255, 0,0,255,255, 0,0,255,255]})?
+  (replacement, uploaded) = require_texture!(host, blue)?
+  _ = await_done!(host, uploaded, 5000)?
+  draws = [{pipeline, mesh, texture: old, sampler, factor: [1.0,1.0,1.0,1.0]}]
+  _ = failed_reload!(host)?
+  retained = capture!(host, 0, draws, uniform)?
+  _ = await_done!(host, retained, 5000)?
+  retained_color = sample!(host, 0)?
+  _ = check(retained_color == 0xff0000ff, "failed reload changed live color")?
+  first = capture!(host, 0, draws, uniform)?
+  second = capture!(host, 1, draws, uniform)?
+  _ = check(second == first + 1, "two uncollected old frames")?
+
+  # A failed and a deferred candidate must never change the live binding.
+  _ = failed_reload!(host)?
+  candidate = stage!(host, {width: 1, height: 1, pixels: [0,255,0,255]})?
+  deferred = finish_texture!(host, candidate)?
+  _ = pending(deferred)?
+  dropped = cancel_texture!(host, candidate)?
+  _ = check(dropped, "deferred upload could not be cancelled")?
+
+  # Rebind the already submitted blue version while both red frames own the
+  # old handle. Its last fence, not just the first frame, controls retirement.
+  rebound = replace_texture(draws, old, replacement)
+  blocked = draw_textured!(host, rebound, uniform, 0, 0, 0)?
+  _ = check(blocked == Deferred, "new draw bypassed the frame budget")?
+  _ = check_busy!(host, old)?
+  unread = sample!(host, 1)?
+  _ = check(unread == 0, "snapshot visible before fence collection")?
+  _ = await_one!(host, first, 5000)?
+  _ = check_busy!(host, old)?
+  third = capture!(host, 2, rebound, uniform)?
+  _ = check(third == second + 1, "replacement not used by next submission")?
+  _ = await_one!(host, second, 5000)?
+  retired = retire_texture!(host, old)?
+  _ = check(retired, "old texture did not retire after final use")?
+  _ = await_done!(host, third, 5000)?
+  a = sample!(host, 0)?
+  b = sample!(host, 1)?
+  c = sample!(host, 2)?
+  _ = check(a == 0xff0000ff & b == 0xff0000ff & c == 0xffff0000, "expected red/red/blue from independent snapshots")?
+
+  # More successful replacements than the table capacity. Test stale draw
+  # and retire against a newly occupied slot, not just an empty one.
+  _ = repeat!(host, uniform, rebound, replacement, [old], 64)?
+  _ = host.println!("Native texture reload passed: red/red/blue, failed reload preserved red, 64 replacements, stale handles rejected.")
+  stop!(host, 5000)
+)
+
+mesh_handle!(_, UploadDeferred) -> Err("initial mesh upload deferred")
+mesh_handle!(host, Uploaded(mesh, serial)) -> (
+  _ = await_done!(host, serial, 5000)?
+  Ok(mesh)
+)
+
+require_texture!(host, upload) -> (
+  result = finish_texture!(host, upload)?
+  texture_serial(result)
+)
+texture_serial(TextureReady(texture, serial)) -> Ok((texture, serial))
+texture_serial(_) -> Err("expected upload capacity")
+
+failed_reload!(host) -> (
+  broken = begin_texture!(host, 2, 2, True)?
+  bad = finish_texture!(host, broken)
+  _ = check(bad.is_err(), "incomplete replacement was accepted")?
+  cancelled = cancel_texture!(host, broken)?
+  _ = check(cancelled, "failed replacement could not be cancelled")?
+  Ok({})
+)
+
+pending(TextureDeferred) -> Ok({})
+pending(_) -> Err("upload bypassed frame queue")
+
+capture!(host, slot, draws, uniform) -> (
+  _ = test_control!(host, 'c', slot, 0)?
+  frame = draw_textured!(host, draws, uniform, 0, 0, 0)?
+  submitted(frame)
+)
+submitted(Presented(serial)) -> Ok(serial)
+submitted(_) -> Err("snapshot frame unexpectedly deferred")
+
+check_busy!(host, old) -> (
+  retired = retire_texture!(host, old)?
+  check(!retired, "retired texture still used by frame")
+)
+
+test_reply(0xffffffffffffffff) -> Err("texture snapshot control failed")
+test_reply(value) -> Ok(value)
+sample!(host, id) -> (
+  value = host.nogfx_probe!(['W','t','g',id,0])
+  test_reply(value)
+)
+await_one!(_, _, 0) -> Err("fence timed out")
+await_one!(host, serial, budget) -> (
+  value = host.nogfx_probe!(['W','t','p',0,0])
+  done = test_reply(value)?
+  wait_one!(host, done, serial, budget)
+)
+wait_one!(_, done, serial, _) if done >= serial -> check(done == serial, "collected past gated fence")
+wait_one!(host, _, serial, budget) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  await_one!(host, serial, budget - 1)
+)
+
+repeat!(_, _, _, _, _, 0) -> Ok({})
+repeat!(host, uniform, draws, previous, stale, count) -> (
+  upload = stage!(host, {width: 1, height: 1, pixels: [0,255,0,255]})?
+  new = finish_upload!(host, upload, 5000)?
+  _ = check(!stale.contains(new) & new != previous, "reused texture identity")?
+  _ = reject_stale!(host, uniform, draws, previous, stale)?
+  updated = replace_texture(draws, previous, new)
+  retired = retire_texture!(host, previous)?
+  _ = check(retired, "previous texture still owned after collected frame")?
+  # Every new binding is actually submitted, not just allocated.
+  _ = collect!(host)?
+  serial = capture!(host, 0, updated, uniform)?
+  _ = await_done!(host, serial, 5000)?
+  color = sample!(host, 0)?
+  _ = check(color == 0xff00ff00, "replacement draw did not use its new texture")?
+  repeat!(host, uniform, updated, new, stale.prepend(previous), count - 1)
+)
+
+reject_stale!(_, _, _, _, []) -> Ok({})
+reject_stale!(host, uniform, draws, current, [stale,*more]) -> (
+  invalid = draw_textured!(host, replace_texture(draws, current, stale), uniform, 0, 0, 0)
+  retirement = retire_texture!(host, stale)
+  _ = check(invalid.is_err() & retirement.is_err(), "stale handle addressed a new texture")?
+  reject_stale!(host, uniform, draws, current, more)
+)

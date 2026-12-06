@@ -91,8 +91,9 @@ generation where requested) only when the full image is present. Finish
 returns a fence serial or defers without discarding staging. A draw can
 reference an already-submitted upload on the same GPU queue without a CPU
 wait. Retiring a texture defers until its last referencing submission is
-collected. Handles are not recycled within a window. Current probe limits:
-16 draws/meshes, 32 texture handles and 32 sampler handles per window,
+collected. Texture slots can be reused, but their identifying tokens cannot.
+Current probe limits: 16 draws/meshes, 32 live or staged textures, 32
+sampler handles per window,
 1024×1024 per image, 8 MiB of concurrent CPU texture staging, and calls
 bounded by the existing 32 KiB native effect. Large assets and parallel,
 reusable staging are not covered.
@@ -112,12 +113,42 @@ python3 -B probes/vulkan-cube/native-link/verify-textured.py /path/to/TextureSet
 The Apple Silicon executable and Rust object cross-build and the shaders
 translate to Metal. The windowed path still needs a physical Metal run.
 
+## Fourth slice: live texture reload
+
+```sh
+./probes/vulkan-cube/native-link/check-window.sh --window model.glb replacement.png
+```
+
+Press **R** to reread the replacement PNG and update every draw that
+shares the first base-color image used by a draw (not the fallback white
+texture). The file can change size. The current scene remains drawable
+while a replacement is staged; a bad file or failed upload leaves the
+current binding alone. After a successful upload submission, Faun binds
+the new texture and retires the old one only after its last frame fence
+is collected. **R** is ignored while a replacement or its retirement is
+pending. This is manual reload, not filesystem watching. The PNG directory
+must be writable: the launcher puts the viewer's temporary shader and GLB
+files beneath it to stay within Faun's file-access boundary. The replacement
+PNG itself is not copied or changed.
+
+The test harness uses the same native draw path with a test-only
+offscreen target and three independent, fenced readbacks. It submits
+two red draws, switches the binding while both are still uncollected,
+collects only the first fence, then submits blue from a larger mipmapped
+texture. The old texture still cannot retire until the second fence is
+collected. Finally it reads red/red/blue from the three snapshots. A
+failed replacement leaves the next draw red. A further 64 successful
+replacements exceed the 32-slot table, with stale draw and retire
+requests rejected after slots are reused. No device-wide wait is used
+to replace or retire a texture. This test runs with `--test` even
+without a GLB fixture.
+
 ## Next renderer slices
 
-1. Run this same textured smoke on physical Metal and Vulkan.
-2. Exercise live texture replacement with two frames outstanding and measure
-   CPU preparation, upload bytes, and GPU time separately. Then exercise
-   instancing, a shadow pass and a post-process through the same APIs.
+1. Exercise instancing, then a shadow pass and a post-process through
+   this same API. Measure CPU preparation and GPU work separately.
+2. Batch the hardware checks, including the window and reload paths,
+   on physical Vulkan and Metal.
 
 The design keeps SDL, the C ABI and raw GPU handles on the host side.
 Faun owns the scene, validates asset data, chooses passes, and decides when

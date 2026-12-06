@@ -143,7 +143,9 @@ mesh_bytes(Mesh(mesh)) -> (
 # The upload handle cannot be bound as a texture before its full base level
 # is submitted. A deferred finish consumes nothing and can be retried.
 TextureUpload : U32
-Texture : U32
+Texture : U32.(
+  equals : (Texture, Texture) -> Bool
+)
 FinishTexture = [TextureDeferred, TextureReady(Texture, U64)]
 Sampler : U32
 Wrap = [Repeat, Clamp, Mirror]
