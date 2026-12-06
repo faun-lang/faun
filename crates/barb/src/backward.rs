@@ -297,7 +297,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "drawing operands, intervals and answers, and checking each"
     )]
-    fn narrowing_an_answer_keeps_every_operand_that_reaches_it() {
+    fn preserves_feasible_operands() {
         let (yes, no) = (CtorId::at(1), CtorId::at(0));
         let operations = [
             Operation::Add,
@@ -359,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_power_bounds_its_exponent() {
+    fn bounds_exponent_from_power() {
         let two = Bounds::at(2);
         let result_bounds = Bounds {
             low: 0,
@@ -377,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn a_product_bounds_a_factor_by_the_other() {
+    fn bounds_factors_from_product() {
         let result_bounds = Bounds {
             low: 0,
             high: Some(99),
@@ -401,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quotient_bounds_its_dividend() {
+    fn bounds_dividend_from_quotient() {
         let result_bounds = Bounds {
             low: 0,
             high: Some(9),
@@ -411,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn a_difference_of_nought_bounds_the_first_by_the_second() {
+    fn zero_monus_bounds_minuend() {
         let (a, _) = operands(
             Operation::Monus,
             Bounds::at(0),

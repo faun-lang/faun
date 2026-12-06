@@ -31,7 +31,7 @@ pub(super) fn nat(program: &Program, id: TypeId, value: u64) -> Value {
 }
 
 #[test]
-fn a_spine_is_recognised_and_a_branching_type_is_not() {
+fn distinguishes_spines_from_branching_types() {
     let (mut program, nat, _, list) = types();
     assert!(matches!(shape(&program, nat), Shape::Spine { .. }));
     assert!(matches!(shape(&program, list), Shape::Spine { .. }));
@@ -105,7 +105,7 @@ fn declare_aggregate_shapes(program: &mut Program, nat: TypeId) -> AggregateShap
 }
 
 #[test]
-fn runtime_shapes_distinguish_sequences_from_other_spines_and_aggregates() {
+fn distinguishes_runtime_type_shapes() {
     let (mut program, nat, byte, list) = types();
     assert!(matches!(
         type_shape(&program, nat),
@@ -145,7 +145,7 @@ fn runtime_shapes_distinguish_sequences_from_other_spines_and_aggregates() {
 }
 
 #[test]
-fn addition_is_recognised_and_its_near_miss_is_not() {
+fn recognizes_only_valid_addition() {
     // 2 + 2.
     let mut library = fixture::Library::new();
     let two = library.number(2);
@@ -187,7 +187,7 @@ fn addition_is_recognised_and_its_near_miss_is_not() {
 
 /// Recognized arithmetic works on the compact magnitude, not the unary tree.
 #[test]
-fn large_arithmetic_does_not_expand_constructor_spines() {
+fn avoids_expanding_large_naturals() {
     let mut program = Program::default();
     let nat = program.declare_type("Nat");
     program.define_type(
@@ -235,7 +235,7 @@ fn large_arithmetic_does_not_expand_constructor_spines() {
 /// Nothing asks whether a definition stops: one going round on what it was
 /// handed, which never comes back, is a program all the same.
 #[test]
-fn a_definition_that_never_stops_is_valid() {
+fn accepts_nonterminating_definitions() {
     let (mut program, nat, _, _) = types();
     let swap = program.declare("swap", &[nat, nat], nat);
     program.define(swap, |b, args| b.call(swap, &[args[1], args[0]]));
@@ -249,7 +249,7 @@ fn a_definition_that_never_stops_is_valid() {
 /// it calls but those it goes round with. Of a round of three calling each
 /// other in a ring, one is kept whole so the other two may be copied in.
 #[test]
-fn a_round_is_every_name_that_goes_round_together() {
+fn groups_mutually_recursive_functions() {
     // one(n) -> two(n), two(n) -> three(n), three(n) -> one(n), and a
     // main calling one.
     let mut lib = fixture::Library::new();

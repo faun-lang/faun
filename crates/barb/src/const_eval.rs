@@ -135,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn a_narrowing_past_any_machine_word_is_answered_from_its_operands() {
+    fn narrows_constants_beyond_word_width() {
         let (evaluator, narrow, too_big, fits) = narrowing();
         // Walked as `Succ` chains, either comparison would never end.
         let limit = BigUint::from(1_u8) << 64_u32;

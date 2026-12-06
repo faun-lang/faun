@@ -132,7 +132,7 @@ mod tests {
     use super::{Float, Format, Operation};
 
     #[test]
-    fn a_pattern_is_answered_as_the_host_rounds_it() {
+    fn matches_host_float_rounding() {
         let add = Float {
             operation: Operation::Add,
             format: Format::Binary64,

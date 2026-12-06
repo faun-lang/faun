@@ -495,7 +495,7 @@ mod tests {
     index!(Probe);
 
     #[test]
-    fn a_bit_set_lists_members_in_order_across_word_boundaries() {
+    fn iterates_set_bits_in_order() {
         let mut set = BitSet::new(130);
         for at in [129, 0, 64, 63, 1] {
             set.insert(Probe::at(at));

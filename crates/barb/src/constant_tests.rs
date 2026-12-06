@@ -7,7 +7,7 @@ use super::constant::OwnedConstant;
 use super::{ConstantView, FoldLimits, Program, TooWide, TypeId, Value, decode};
 
 #[test]
-fn bounded_queries_agree_with_bigints_at_every_bit_boundary() {
+fn bounded_reads_match_bigints_at_bit_boundaries() {
     let (mut program, nat, _, _) = super::tests::types();
     for bit in 0usize..=256 {
         let power = BigUint::from(1u8) << bit;
@@ -52,7 +52,7 @@ fn check_view(program: &mut Program, owner: TypeId, value: &Value) {
 }
 
 #[test]
-fn views_agree_with_the_tree_codec_for_products_sums_and_nested_spines() {
+fn views_match_tree_codec() {
     let (mut program, nat, _, _) = super::tests::types();
     let pair = program.declare_type("Pair");
     program.define_type(pair, &[constructor("Pair", &[nat, nat])]);

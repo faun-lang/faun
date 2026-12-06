@@ -269,7 +269,7 @@ mod tests {
     use crate::Operation;
 
     #[test]
-    fn every_operation_is_recognised_from_its_equations() {
+    fn recognizes_fixture_arithmetic() {
         let mut library = Library::new();
         let operations = [
             library.add,
@@ -303,7 +303,7 @@ mod tests {
 
     /// A program built on the library folds to what its arithmetic says.
     #[test]
-    fn a_program_on_the_library_answers_its_arithmetic() {
+    fn evaluates_fixture_arithmetic() {
         let mut library = Library::new();
         let (two, three) = (library.number(2), library.number(3));
         let (nat, bool_) = (library.nat, library.bool_);

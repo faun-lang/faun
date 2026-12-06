@@ -210,7 +210,7 @@ fn same(actual: &OwnedConstant, expected: &OwnedConstant) {
 /// Evaluation reads a definition's equations when nothing about it is
 /// recognised, and answers what recognised arithmetic would.
 #[test]
-fn small_library_calls_also_evaluate_without_arithmetic_recognition() {
+fn evaluates_without_arithmetic_recognition() {
     let mut lib = Library::new();
     lib.operations.fill(None);
     for a in -3i64..=3 {
@@ -232,7 +232,7 @@ fn small_library_calls_also_evaluate_without_arithmetic_recognition() {
 }
 
 #[test]
-fn library_products_sums_and_large_magnitudes_fold_as_ordinary_calls() {
+fn folds_aggregates_and_large_magnitudes() {
     let mut lib = Library::new();
     let huge = BigUint::from(1u8) << 100usize;
     let expected = lib.construct("Pos", &[lib.natural((&huge + 1u8) * (&huge + 1u8))]);
@@ -312,7 +312,7 @@ fn assert_calls_fold(lib: &mut Library, cases: &[(&str, Vec<OwnedConstant>)]) {
 /// A probe over renamed types whose constructors are declared in another
 /// order folds to what the same probe does over the usual ones.
 #[test]
-fn library_meaning_does_not_depend_on_names_or_constructor_order() {
+fn ignores_names_and_constructor_order() {
     for renamed in [false, true] {
         let (mut program, probe) = naming_probe(renamed);
         normalize_with_limits(&mut program, InlineLimits::default());

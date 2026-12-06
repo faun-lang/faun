@@ -149,7 +149,7 @@ fn walk(kind: Walk) -> (Program, FnId, FnId) {
 }
 
 #[test]
-fn a_walk_started_from_its_identity_is_its_operation() {
+fn recognizes_bitwise_walks_from_identity() {
     for (kind, op) in [
         (Walk::And, Operation::And),
         (Walk::Or, Operation::Or),
@@ -165,7 +165,7 @@ fn a_walk_started_from_its_identity_is_its_operation() {
 }
 
 #[test]
-fn a_near_miss_of_a_walk_is_no_operation() {
+fn rejects_near_miss_bitwise_walks() {
     for kind in [
         Walk::OrForgettingTheRest,
         Walk::XorByThree,
@@ -179,7 +179,7 @@ fn a_near_miss_of_a_walk_is_no_operation() {
 }
 
 #[test]
-fn a_recognized_walk_folds_to_its_operation() {
+fn folds_recognized_bitwise_walks() {
     for (kind, op) in [
         (Walk::And, Operation::And),
         (Walk::Or, Operation::Or),

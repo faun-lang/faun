@@ -29,7 +29,7 @@ fn fixture() -> (Program, FnId, FnId) {
 }
 
 #[test]
-fn structural_normalization_removes_aliases_without_expanding_or_discarding_calls() {
+fn removes_aliases_and_preserves_calls() {
     let (mut program, helper, effect) = fixture();
     structural(&mut program);
     validate(&program).unwrap();
@@ -46,7 +46,7 @@ fn structural_normalization_removes_aliases_without_expanding_or_discarding_call
 }
 
 #[test]
-fn callers_expand_original_bodies_not_already_expanded_callees() {
+fn inlines_from_original_bodies() {
     let (mut program, nat, _, _) = super::tests::types();
     let effect = program.declare("effect", &[], nat);
     let mut chain = vec![];
@@ -76,7 +76,7 @@ fn callers_expand_original_bodies_not_already_expanded_callees() {
 }
 
 #[test]
-fn each_zero_inline_limit_uses_structural_rebuilding_without_an_inlining_plan() {
+fn rebuilds_structurally_with_zero_inline_limits() {
     let (original, _, _) = fixture();
     let mut expected = original.clone();
     structural(&mut expected);
@@ -110,7 +110,7 @@ fn each_zero_inline_limit_uses_structural_rebuilding_without_an_inlining_plan() 
 /// A match that asks which constructor it has and answers with the one it
 /// has is the value it asked about.
 #[test]
-fn a_match_that_puts_back_what_it_took_apart_is_what_it_took_apart() {
+fn eliminates_identity_matches() {
     let (mut program, nat, _, _) = super::tests::types();
     let id = program.declare("id", &[nat], nat);
     program.define(id, |b, args| {
@@ -133,7 +133,7 @@ fn a_match_that_puts_back_what_it_took_apart_is_what_it_took_apart() {
 /// other fields, is not. Both are what the rule would get wrong if it read
 /// only the shape and not the fields.
 #[test]
-fn a_match_that_puts_back_something_else_stays() {
+fn keeps_matches_that_change_values() {
     let mut program = Program::default();
     let bool_ = program.declare_type("Bool");
     program.define_type(
@@ -175,7 +175,7 @@ fn a_match_that_puts_back_something_else_stays() {
 /// And one whose arms work before answering stays, since the work is what
 /// the match is for.
 #[test]
-fn a_match_whose_arms_do_something_stays() {
+fn keeps_matches_with_effects() {
     let (mut program, nat, _, _) = super::tests::types();
     let effect = program.declare("effect", &[], nat);
     let function = program.declare("held", &[nat], nat);
@@ -199,7 +199,7 @@ fn a_match_whose_arms_do_something_stays() {
 /// program may say: this is why the rule asks, and why nothing it runs on
 /// can answer yes.
 #[test]
-fn a_match_on_a_type_with_no_constructors_is_not_a_program() {
+fn rejects_matches_on_uninhabited_types() {
     let mut program = Program::default();
     let never = program.declare_type("Never");
     program.define_type(never, &[]);
@@ -233,7 +233,7 @@ fn declare_order(program: &mut Program) -> crate::TypeId {
 /// Composed, the question asked is the comparison's own truth, which is
 /// what range analysis reads a branch on.
 #[test]
-fn a_truth_turned_into_tags_and_back_is_the_truth_itself() {
+fn collapses_boolean_tag_round_trip() {
     let library = super::fixture::Library::new();
     let (nat, bool_, less_than) = (library.nat, library.bool_, library.less_than);
     let (false_, true_) = (library.false_, library.true_);
@@ -284,7 +284,7 @@ fn a_truth_turned_into_tags_and_back_is_the_truth_itself() {
     clippy::too_many_lines,
     reason = "the byte, the order and the question are each built by hand"
 )]
-fn at_most_is_one_comparison_the_other_way_round() {
+fn reduces_at_most_to_one_comparison() {
     let library = super::fixture::Library::new();
     let (nat, bool_, less_than, equals) = (
         library.nat,

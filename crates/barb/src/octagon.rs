@@ -841,7 +841,7 @@ mod tests {
     /// constraints meets the closed matrix, every entry is reached by one
     /// of them, and the matrix is empty just where no point is.
     #[test]
-    fn closing_is_exact_over_small_integers() {
+    fn closure_is_exact_for_small_integers() {
         let mut random = Lcg(7);
         let (variables, limit) = (3, 5);
         let space = points(variables, limit);
@@ -885,7 +885,7 @@ mod tests {
     /// Adding a constraint to a closed matrix and closing in square time
     /// gives what closing it all afresh does.
     #[test]
-    fn adding_one_constraint_closes_as_closing_afresh_does() {
+    fn incremental_constraint_matches_full_closure() {
         let mut random = Lcg(11);
         let variables = 4;
         for _ in 0..400 {
@@ -914,7 +914,7 @@ mod tests {
 
     /// `i < len`, then `len <= 10` found later: the bound reaches `i`.
     #[test]
-    fn a_bound_found_later_reaches_through_a_guard() {
+    fn propagates_later_bounds_through_guards() {
         let (i, len) = (0, 1);
         let mut octagon = Octagon::top(2);
         octagon.bound(i, Bounds::ANY);
@@ -942,7 +942,7 @@ mod tests {
     /// `s = bit + 9` and `s <= total`, `total <= 100`: `bit <= 91`, with no
     /// walk back through the sum.
     #[test]
-    fn a_guard_on_a_sum_bounds_its_operand() {
+    fn bounds_operands_from_sum_guards() {
         let (bit, sum, total) = (0, 1, 2);
         let mut octagon = Octagon::top(3);
         for variable in 0..3 {
@@ -967,7 +967,7 @@ mod tests {
 
     /// Joining keeps what both said, as tight as either allows.
     #[test]
-    fn a_join_holds_both() {
+    fn join_preserves_shared_sum() {
         let mut first = Octagon::top(2);
         first.bound(0, Bounds::at(0));
         first.bound(1, Bounds::at(5));
@@ -997,7 +997,7 @@ mod tests {
     /// from the rest, so the sum holds: widening leaves it, and with it the
     /// count's bound, while the count's own bound grows to a threshold.
     #[test]
-    fn a_count_beside_a_walk_survives_widening() {
+    fn widening_preserves_count_relation() {
         let (count, rest) = (0, 1);
         let mut entry = Octagon::top(2);
         entry.bound(count, Bounds::at(0));
@@ -1045,7 +1045,7 @@ mod tests {
     /// A growing bound widens to the next machine width, and past the
     /// widest to none; a least that falls goes to nought.
     #[test]
-    fn widening_goes_to_machine_widths() {
+    fn widens_to_machine_widths() {
         let mut stored = Octagon::top(1);
         stored.bound(0, Bounds::at(300));
         let mut found = Octagon::top(1);
@@ -1076,7 +1076,7 @@ mod tests {
 
     /// Introducing a forgotten variable's bounds closes as adding them does.
     #[test]
-    fn introducing_a_variable_closes_as_adding_its_bounds_does() {
+    fn introducing_variable_matches_full_closure() {
         let mut random = Lcg(5);
         for _ in 0..200 {
             let constraints = random_constraints(&mut random, 3, 4);
@@ -1112,7 +1112,7 @@ mod tests {
     /// Assigning a fresh variable from another, moved by an interval,
     /// closes as adding the two constraints does.
     #[test]
-    fn assigning_closes_as_adding_does() {
+    fn assignment_matches_full_closure() {
         let mut random = Lcg(17);
         for _ in 0..400 {
             let constraints = random_constraints(&mut random, 3, 4);
@@ -1152,7 +1152,7 @@ mod tests {
 
     /// Narrowing a variable to bounds closes as adding each end does.
     #[test]
-    fn narrowing_closes_as_adding_both_ends_does() {
+    fn narrowing_matches_full_closure() {
         let mut random = Lcg(23);
         for _ in 0..300 {
             let constraints = random_constraints(&mut random, 3, 4);
@@ -1188,7 +1188,7 @@ mod tests {
 
     /// Forgetting a variable keeps what the others say, closed.
     #[test]
-    fn forgetting_keeps_the_rest() {
+    fn forgetting_preserves_other_bounds() {
         let mut octagon = Octagon::top(3);
         octagon.bound(0, Bounds::at(2));
         octagon.assume(Constraint::difference(1, 0, 3));
