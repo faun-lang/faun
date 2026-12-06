@@ -1,0 +1,7 @@
+error: unknown module `geometry.shape`
+ --> a_misspelled_nested_module_suggests_a_file/main.fn:1:8
+  |
+1 | import geometry.shape {area}
+  |        ^^^^^^^^^^^^^^
+  |
+  = help: did you mean `geometry.shapes`?

@@ -1,0 +1,7 @@
+error: unknown module `shape`
+ --> a_misspelled_module_suggests_a_file/main.fn:1:8
+  |
+1 | import shape {area}
+  |        ^^^^^
+  |
+  = help: did you mean `shapes`?

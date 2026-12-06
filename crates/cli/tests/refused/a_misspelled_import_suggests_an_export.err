@@ -1,0 +1,7 @@
+error: `std.combinatorics` does not export `permutatons`
+ --> a_misspelled_import_suggests_an_export.fn:1:27
+  |
+1 | import std.combinatorics {permutatons}
+  |                           ^^^^^^^^^^^
+  |
+  = help: did you mean `permutations`?

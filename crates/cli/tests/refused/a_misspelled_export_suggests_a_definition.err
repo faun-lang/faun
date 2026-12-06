@@ -1,0 +1,7 @@
+error: unknown name `duble`
+ --> a_misspelled_export_suggests_a_definition.fn:1:9
+  |
+1 | export {duble}
+  |         ^^^^^
+  |
+  = help: did you mean `double`?

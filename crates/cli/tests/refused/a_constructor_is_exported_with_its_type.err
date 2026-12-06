@@ -1,0 +1,7 @@
+error: `Red` is a constructor, not a definition
+ --> a_constructor_is_exported_with_its_type.fn:1:9
+  |
+1 | export {Red}
+  |         ^^^
+  |
+  = help: export it with its type: `export {Color.*}`

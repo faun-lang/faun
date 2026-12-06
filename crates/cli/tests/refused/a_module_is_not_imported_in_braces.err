@@ -1,0 +1,7 @@
+error: `std` does not export `combinatorics`
+ --> a_module_is_not_imported_in_braces.fn:1:13
+  |
+1 | import std {combinatorics}
+  |             ^^^^^^^^^^^^^
+  |
+  = help: import the module: `import std.combinatorics`

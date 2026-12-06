@@ -1,0 +1,7 @@
+error: `shapes` does not export `area`
+ --> a_name_its_module_keeps_private/main.fn:1:16
+  |
+1 | import shapes {area}
+  |                ^^^^
+  |
+  = help: export it from `shapes`: `export {area}`
