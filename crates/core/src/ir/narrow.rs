@@ -93,7 +93,7 @@ impl Found {
                         .collect();
                     self.decide(source, &branches, results);
                     if let [then, otherwise] = branches.as_slice() {
-                        self.lesser(source, condition, (then, otherwise), results);
+                        self.lesser(source, condition, [then, otherwise], results);
                     }
                 }
                 Op::Loop { body, .. } => {
@@ -140,7 +140,7 @@ impl Found {
         &mut self,
         source: &Program,
         condition: ValueId,
-        (then, otherwise): (&[ValueId], &[ValueId]),
+        [then, otherwise]: [&[ValueId]; 2],
         results: &[ValueId],
     ) {
         let Some(Op::Compare {
@@ -295,6 +295,11 @@ fn reads_back(rebuild: &Rebuild<'_>, result: ValueId) -> bool {
     rebuild.source().class(result) != Class::Natural
 }
 
+struct ResultPlan {
+    narrowed: Vec<Option<Class>>,
+    classes: Vec<Class>,
+}
+
 impl Narrow {
     /// The `if` on `condition` with `arms`, each narrowed answer held
     /// narrow and made a natural after it.
@@ -306,7 +311,7 @@ impl Narrow {
         arms: [RegionId; 2],
         results: &[ValueId],
     ) {
-        let (narrowed, classes) = self.classes(rebuild.source(), results);
+        let ResultPlan { narrowed, classes } = self.result_plan(rebuild.source(), results);
         self.arms.push(narrowed.clone());
         let condition = rebuild.value(condition);
         let fresh = {
@@ -334,7 +339,7 @@ impl Narrow {
         results: &[ValueId],
     ) {
         let source = rebuild.source();
-        let (narrowed, classes) = self.classes(source, results);
+        let ResultPlan { narrowed, classes } = self.result_plan(source, results);
         // A loop iterates at the classes it was written with.
         let params = source.values(source.region(body).params);
         let initial: Vec<ValueId> = rebuild
@@ -360,7 +365,7 @@ impl Narrow {
 
     /// Which of `results` are narrowed, to what, and the class each is
     /// answered at.
-    fn classes(&self, source: &Program, results: &[ValueId]) -> (Vec<Option<Class>>, Vec<Class>) {
+    fn result_plan(&self, source: &Program, results: &[ValueId]) -> ResultPlan {
         let narrowed: Vec<Option<Class>> = results
             .iter()
             .map(|&result| {
@@ -374,7 +379,7 @@ impl Narrow {
             .zip(&narrowed)
             .map(|(&result, class)| class.unwrap_or_else(|| source.class(result)))
             .collect();
-        (narrowed, classes)
+        ResultPlan { narrowed, classes }
     }
 
     /// Say what stands for each of `results`, answered as `fresh`: a

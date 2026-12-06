@@ -147,7 +147,11 @@ fn tied_cross_bank_input_survives_overwrite() {
         RegSet::EMPTY,
     );
     halt(&mut code);
-    let (live, allocation, states) = allocate_recording(&code).unwrap();
+    let Recorded {
+        liveness: live,
+        allocation,
+        states,
+    } = allocate_recording(&code).unwrap();
     assert!(
         allocation.operands[code.instructions[float].operands.range()]
             .iter()
@@ -274,7 +278,11 @@ fn call_clobber_spills_and_reloads_floats() {
         );
     }
     halt(&mut code);
-    let (live, allocation, states) = allocate_recording(&code).unwrap();
+    let Recorded {
+        liveness: live,
+        allocation,
+        states,
+    } = allocate_recording(&code).unwrap();
     let written = written_from(&allocation);
     assert_eq!(written.len(), 5);
     assert!(written.iter().all(|&reg| FP.contains(reg)));
@@ -336,7 +344,11 @@ fn back_edge_and_condition_cross_banks() {
         },
     );
     block(&mut code, &[], 2, 2, Terminator::Halt);
-    let (live, allocation, states) = allocate_recording(&code).unwrap();
+    let Recorded {
+        liveness: live,
+        allocation,
+        states,
+    } = allocate_recording(&code).unwrap();
     assert!(
         matches!(states.location(&live, live.blocks[1].terminator, VReg::at(3)), Some(Location::Register(reg)) if GP.contains(reg))
     );
@@ -416,7 +428,11 @@ fn tied_chain_takes_consumer_bank() {
         RegSet::EMPTY,
     );
     halt(&mut code);
-    let (live, _, states) = allocate_recording(&code).unwrap();
+    let Recorded {
+        liveness: live,
+        states,
+        ..
+    } = allocate_recording(&code).unwrap();
     for (at, value) in [0, 1, 2].into_iter().enumerate() {
         assert!(
             matches!(states.location(&live, live.blocks[0].instructions[at].late, VReg::at(value)), Some(Location::Register(reg)) if FP.contains(reg))
@@ -484,7 +500,11 @@ fn loop_head_spills_unread_mixed_bank_value() {
         RegSet::EMPTY,
     );
     block(&mut code, &[], 3, 4, Terminator::Halt);
-    let (live, _, states) = allocate_recording(&code).unwrap();
+    let Recorded {
+        liveness: live,
+        states,
+        ..
+    } = allocate_recording(&code).unwrap();
     let head = states.location(&live, live.blocks[1].entry, VReg::at(0));
     assert!(
         !matches!(head, Some(Location::Register(reg)) if GP.contains(reg)),

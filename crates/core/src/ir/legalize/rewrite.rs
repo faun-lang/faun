@@ -4,7 +4,7 @@ use super::{
     Terminator, ValueId, Width, Word, always_small, cell, constant_factor, helper_for, managed,
     natural, region, representation, sequence, word,
 };
-use crate::ir::{BufferMove, BufferSlice};
+use crate::ir::{BufferMove, BufferPosition, BufferSlice};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -25,6 +25,23 @@ pub(super) struct Field {
 struct Destructure {
     claims: Vec<(usize, ValueId)>,
     release: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Payload {
+    object: ValueId,
+    offset: u64,
+}
+
+impl Payload {
+    const fn new(object: ValueId, offset: u64) -> Self {
+        Self { object, offset }
+    }
+}
+
+struct PackedField<'a> {
+    layout: &'a Packed,
+    index: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -132,8 +149,7 @@ impl Pass<'_> {
             .as_ref()
             .expect("buffer helpers were requested");
         let element = self.shapes.packed(shape);
-        let own =
-            sequence::Library::own_front(b, (onto.buffer, onto.start), (from.start, from.len));
+        let own = sequence::Library::own_front(b, onto, from);
         let joined = b.if_(
             own,
             &[Class::Address, Class::Word],
@@ -143,7 +159,7 @@ impl Pass<'_> {
             },
             |b| {
                 if sequences.copied_width(element).is_some() {
-                    let joined = sequences.prepend_fresh(b, element, onto, (from.start, from.len));
+                    let joined = sequences.prepend_fresh(b, element, onto, from);
                     b.yield_(&joined);
                     return;
                 }
@@ -207,7 +223,7 @@ impl Pass<'_> {
             );
         }
         let fields = self.fields_at();
-        Self::store_leaves(b, (object, fields), packed, claimed);
+        Self::store_leaves(b, Payload::new(object, fields), packed, claimed);
         object
     }
 
@@ -221,7 +237,12 @@ impl Pass<'_> {
         let bytes = b.constant(Class::Word, size);
         let chunks = self.chunks.expect("region constructor");
         let object = b.call_one(chunks.allocate, &[bytes]);
-        Self::store_leaves(b, (object, chunks.payload_offset), packed, fields);
+        Self::store_leaves(
+            b,
+            Payload::new(object, chunks.payload_offset),
+            packed,
+            fields,
+        );
         object
     }
 
@@ -234,7 +255,7 @@ impl Pass<'_> {
     /// `object`.
     fn store_leaves(
         b: &mut Builder,
-        (object, at): (ValueId, u64),
+        Payload { object, offset: at }: Payload,
         packed: &Packed,
         values: &[ValueId],
     ) {
@@ -251,15 +272,10 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         old_result: ValueId,
-        (object, at): (ValueId, u64),
-        (packed, index): (&Packed, u32),
+        payload: Payload,
+        field: PackedField<'_>,
     ) -> ValueId {
-        Self::load_leaf_as(
-            b,
-            self.source.class(old_result),
-            (object, at),
-            (packed, index),
-        )
+        Self::load_leaf_as(b, self.source.class(old_result), payload, field)
     }
 
     /// The leaf `index` of `packed`, `at` bytes past `object`, read as
@@ -267,8 +283,11 @@ impl Pass<'_> {
     fn load_leaf_as(
         b: &mut Builder,
         class: Class,
-        (object, at): (ValueId, u64),
-        (packed, index): (&Packed, u32),
+        Payload { object, offset: at }: Payload,
+        PackedField {
+            layout: packed,
+            index,
+        }: PackedField<'_>,
     ) -> ValueId {
         let leaf = packed.leaves[usize::try_from(index).expect("checked leaf index")];
         let represented = representation(class);
@@ -311,7 +330,7 @@ impl Pass<'_> {
             .expect("buffer helpers were requested");
         let [room, front] = sequences.room(b, packed, sequence);
         let element = sequences.element(b, room, packed.size, front);
-        Self::store_leaves(b, (element, 0), packed, claimed);
+        Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
         [room, front]
     }
 
@@ -330,7 +349,7 @@ impl Pass<'_> {
             .as_ref()
             .expect("buffer helpers were requested");
         let [room, start, element] = sequences.after(b, packed, sequence);
-        Self::store_leaves(b, (element, 0), packed, claimed);
+        Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
         [room, start]
     }
 
@@ -357,7 +376,7 @@ impl Pass<'_> {
         } else {
             sequences.replace(b, packed, sequence, index)
         };
-        Self::store_leaves(b, (element, 0), packed, claimed);
+        Self::store_leaves(b, Payload::new(element, 0), packed, claimed);
         [owned, front]
     }
 
@@ -397,8 +416,9 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         old_result: ValueId,
-        (buffer, start): (ValueId, ValueId),
-        (shape, index): (ShapeId, u32),
+        BufferPosition { buffer, start }: BufferPosition,
+        shape: ShapeId,
+        index: u32,
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let sequences = self
@@ -407,7 +427,15 @@ impl Pass<'_> {
             .expect("buffer helpers were requested");
         let start = word(b, start);
         let element = sequences.element(b, buffer, packed.size, start);
-        self.load_leaf(b, old_result, (element, 0), (packed, index))
+        self.load_leaf(
+            b,
+            old_result,
+            Payload::new(element, 0),
+            PackedField {
+                layout: packed,
+                index,
+            },
+        )
     }
 
     fn cell_field(
@@ -415,7 +443,8 @@ impl Pass<'_> {
         b: &mut Builder,
         old_result: ValueId,
         cell: ValueId,
-        (shape, index): (ShapeId, u32),
+        shape: ShapeId,
+        index: u32,
     ) -> ValueId {
         let packed = self.shapes.packed(shape);
         let fields = if self.plan.nullable.cells.contains_key(&cell) {
@@ -423,7 +452,15 @@ impl Pass<'_> {
         } else {
             self.fields_at()
         };
-        self.load_leaf(b, old_result, (self.value(cell), fields), (packed, index))
+        self.load_leaf(
+            b,
+            old_result,
+            Payload::new(self.value(cell), fields),
+            PackedField {
+                layout: packed,
+                index,
+            },
+        )
     }
 
     /// Walk one region, writing each instruction for the target, a claim
@@ -522,7 +559,7 @@ impl Pass<'_> {
             unique,
             &[],
             |b| {
-                self.free_destructured_cell(b, (object, shape), claimed, &fields);
+                self.free_destructured_cell(b, object, shape, claimed, &fields);
                 b.yield_(&[]);
             },
             |b| {
@@ -540,7 +577,8 @@ impl Pass<'_> {
     fn free_destructured_cell(
         &self,
         b: &mut Builder,
-        (object, shape): (ValueId, ShapeId),
+        object: ValueId,
+        shape: ShapeId,
         claimed: &[ValueId],
         fields: &BTreeMap<ValueId, Field>,
     ) {
@@ -561,7 +599,15 @@ impl Pass<'_> {
                 }
             } else {
                 let at = self.fields_at();
-                let value = Self::load_leaf_as(b, class, (object, at), (packed, index));
+                let value = Self::load_leaf_as(
+                    b,
+                    class,
+                    Payload::new(object, at),
+                    PackedField {
+                        layout: packed,
+                        index,
+                    },
+                );
                 self.release(b, class, value);
             }
         }
@@ -624,7 +670,7 @@ impl Pass<'_> {
                 self.fields
                     .borrow_mut()
                     .insert(results[0], Field { cell, shape, index });
-                self.cell_field(b, results[0], cell, (shape, index))
+                self.cell_field(b, results[0], cell, shape, index)
             }
             Op::BufferEmpty { shape } => self.shapes.empty(b, shape),
             Op::Known(id) => self.shapes.statics.address(b, id),
@@ -639,7 +685,16 @@ impl Pass<'_> {
                 let stride = b.constant(Class::Word, size);
                 let none = b.constant(Class::Word, 0);
                 let fresh = |b: &mut Builder| {
-                    sequence::allocate(b, allocate, (stride, none), count, self.word_bytes)
+                    sequence::allocate(
+                        b,
+                        allocate,
+                        sequence::StoredLayout {
+                            stride,
+                            descriptor: none,
+                        },
+                        count,
+                        self.word_bytes,
+                    )
                 };
                 if let Some(storage) = storage {
                     sequence::acquire_input(b, storage.data, storage.capacity, fresh)
@@ -768,7 +823,13 @@ impl Pass<'_> {
                 start,
                 index,
                 shape,
-            } => self.buffer_field(b, results[0], (v(buffer), v(start)), (shape, index)),
+            } => self.buffer_field(
+                b,
+                results[0],
+                BufferPosition::new(v(buffer), v(start)),
+                shape,
+                index,
+            ),
             Op::Binary { op, left, right } if self.source.class(left) == Class::Natural => match op
             {
                 Binary::Add => self.library.inline(b, Inline::Add, v(left), v(right)),
@@ -777,7 +838,7 @@ impl Pass<'_> {
                 }
                 Binary::Mul if let Some(scaled) = constant_factor(&self.divisors, left, right) => {
                     self.library
-                        .scaled(b, (v(left), v(right)), (v(scaled.0), scaled.1))
+                        .scaled(b, v(left), v(right), v(scaled.other), scaled.factor)
                 }
                 Binary::ShiftUp | Binary::ShiftDown => {
                     let function = self.library.require(helper_for(op, right, &self.divisors));
@@ -836,7 +897,7 @@ impl Pass<'_> {
                                 })
                             });
                         self.library
-                            .by_word(b, (op, function), (v(left), divisor), small)
+                            .by_word(b, op, function, v(left), divisor, small)
                     } else {
                         b.call_one(function, &[v(left), divisor])
                     }

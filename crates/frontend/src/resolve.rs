@@ -670,12 +670,24 @@ fn expand_constraints(
     Ok(expansion.members)
 }
 
+#[derive(PartialEq, Eq)]
+struct AliasApplication {
+    name: Symbol,
+    arguments: String,
+}
+
+#[derive(Clone, Copy)]
+struct AppliedAlias {
+    name: Symbol,
+    variable: Symbol,
+}
+
 struct Expansion<'a> {
     aliases: &'a ConstraintAliases,
-    applications: Vec<(Symbol, String)>,
+    applications: Vec<AliasApplication>,
     applied: HashSet<usize>,
     expanding: Vec<Symbol>,
-    through: Option<(Symbol, Symbol)>,
+    through: Option<AppliedAlias>,
     members: Vec<h::Constraint>,
 }
 
@@ -711,8 +723,8 @@ impl Expansion<'_> {
             None => {
                 let through = self
                     .through
-                    .filter(|&(_, applied)| applied == variable)
-                    .map(|(alias, _)| alias);
+                    .filter(|alias| alias.variable == variable)
+                    .map(|alias| alias.name);
                 self.members.push(h::Constraint::Member {
                     variable,
                     member,
@@ -745,7 +757,10 @@ impl Expansion<'_> {
         if self.expanding.contains(&name) {
             return Err(format!("constraint alias `{spelled}` applies itself"));
         }
-        let application = (name, format!("{arguments:?}"));
+        let application = AliasApplication {
+            name,
+            arguments: format!("{arguments:?}"),
+        };
         let index = self
             .applications
             .iter()
@@ -794,7 +809,10 @@ impl Expansion<'_> {
         }
         let outermost = self.expanding.is_empty();
         if outermost && let [h::Type::Variable(applied)] = arguments {
-            self.through = Some((name, *applied));
+            self.through = Some(AppliedAlias {
+                name,
+                variable: *applied,
+            });
         }
         self.expanding.push(name);
         for constraint in &alias.constraints {

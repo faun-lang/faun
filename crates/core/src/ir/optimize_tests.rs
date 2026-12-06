@@ -556,8 +556,8 @@ fn preserves_non_power_of_two_remainder() {
 #[test]
 fn narrows_contiguous_low_bit_mask() {
     for (mask, bits) in [(255u64, 8), (7, 3), (1, 1)] {
-        for mask_first in [false, true] {
-            let held = settled(&masked(mask, 300, mask_first));
+        for position in [MaskPosition::Right, MaskPosition::Left] {
+            let held = settled(&masked(mask, 300, position));
             let ands = count(&held, |op| {
                 matches!(
                     *op,
@@ -583,7 +583,7 @@ fn narrows_contiguous_low_bit_mask() {
 
 #[test]
 fn preserves_mask_with_gap() {
-    let held = settled(&masked(5, 300, false));
+    let held = settled(&masked(5, 300, MaskPosition::Right));
     let ands = count(&held, |op| {
         matches!(
             *op,
@@ -703,8 +703,8 @@ fn extracts_low_bits_for_natural_remainder() {
     ];
     for bits in [8u16, 16, 32, 64] {
         for value in &values {
-            for as_natural in [false, true] {
-                let held = settled(&natural_remainder(bits, value, as_natural));
+            for result in [Remainder::Fixed, Remainder::Natural] {
+                let held = settled(&natural_remainder(bits, value, result));
                 let divides = count(&held, |op| {
                     matches!(
                         *op,
@@ -714,11 +714,8 @@ fn extracts_low_bits_for_natural_remainder() {
                         }
                     )
                 });
-                assert_eq!(
-                    divides, 0,
-                    "{value} mod 2^{bits}, as a natural: {as_natural}"
-                );
-                let expected = if as_natural {
+                assert_eq!(divides, 0, "{value} mod 2^{bits}, result: {result:?}");
+                let expected = if result == Remainder::Natural {
                     BigUint::from(1u8)
                 } else {
                     value % (BigUint::from(1u8) << bits)
@@ -729,7 +726,13 @@ fn extracts_low_bits_for_natural_remainder() {
     }
 }
 
-fn natural_remainder(bits: u16, value: &BigUint, as_natural: bool) -> Program {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Remainder {
+    Fixed,
+    Natural,
+}
+
+fn natural_remainder(bits: u16, value: &BigUint, result: Remainder) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -754,7 +757,7 @@ fn natural_remainder(bits: u16, value: &BigUint, as_natural: bool) -> Program {
             b.natural(&(BigUint::from(1u8) << bits))
         };
         let low = b.binary(Binary::Mod, held, modulus);
-        if as_natural {
+        if result == Remainder::Natural {
             let expected = b.natural(&(value % (BigUint::from(1u8) << bits)));
             let same = b.compare(Relation::Equal, low, expected);
             b.ret(&[same]);
@@ -767,13 +770,19 @@ fn natural_remainder(bits: u16, value: &BigUint, as_natural: bool) -> Program {
     p
 }
 
-fn masked(mask: u64, value: u64, mask_first: bool) -> Program {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaskPosition {
+    Left,
+    Right,
+}
+
+fn masked(mask: u64, value: u64, position: MaskPosition) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let class = Class::fixed(9);
         let held = unknown(b, class, value);
         let mask = b.constant(class, mask);
-        let (left, right) = if mask_first {
+        let (left, right) = if position == MaskPosition::Left {
             (mask, held)
         } else {
             (held, mask)

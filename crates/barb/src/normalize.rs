@@ -24,43 +24,69 @@ use super::{
 
 const LONG_REST: usize = 1024;
 
-#[derive(Clone, Copy, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent switches, one per rule a walk applies"
-)]
-struct Rules {
-    identities: bool,
-    algebra: bool,
-    evaluate: bool,
-    share: bool,
+#[derive(Clone, Copy)]
+enum Rules {
+    Structural,
+    Recognition,
+    #[cfg(test)]
+    Identities,
+    Inline,
+    #[cfg(any(test, feature = "test-support"))]
+    Fold,
+    Simplify,
+}
+
+impl Rules {
+    const fn identities(self) -> bool {
+        match self {
+            #[cfg(test)]
+            Self::Identities => true,
+            Self::Inline | Self::Simplify => true,
+            _ => false,
+        }
+    }
+
+    const fn evaluates(self) -> bool {
+        match self {
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Fold => true,
+            Self::Simplify => true,
+            _ => false,
+        }
+    }
+
+    const fn shares_calls(self) -> bool {
+        matches!(self, Self::Inline | Self::Simplify)
+    }
+
     /// Share constructions, matches and pure calls only after fusion, because a
     /// second reader prevents fusion.
-    values: bool,
-    blind: bool,
+    const fn simplifies(self) -> bool {
+        matches!(self, Self::Simplify)
+    }
 }
 
 /// Canonicalize definitions independently so recognition is insensitive to
 /// aliases, record reads and decided matches.
 pub(crate) fn canonical(program: &mut Program) {
-    let rules = Rules {
-        blind: true,
-        ..Rules::default()
-    };
+    let rules = Rules::Recognition;
     rewrite(program, None, rules, FoldLimits::default(), None);
     program.redefined();
 }
 
 pub(crate) fn structural(program: &mut Program) {
-    rewrite(program, None, Rules::default(), FoldLimits::default(), None);
+    rewrite(
+        program,
+        None,
+        Rules::Structural,
+        FoldLimits::default(),
+        None,
+    );
 }
 
 #[cfg(test)]
 pub(super) fn identities(program: &mut Program) {
-    let rules = Rules {
-        identities: true,
-        ..Rules::default()
-    };
+    let rules = Rules::Identities;
     rewrite(program, None, rules, FoldLimits::default(), None);
 }
 
@@ -71,7 +97,7 @@ pub(crate) fn normalize_with_limits(program: &mut Program, limits: InlineLimits)
     rewrite(
         program,
         inlining,
-        Rules::default(),
+        Rules::Structural,
         FoldLimits::default(),
         None,
     );
@@ -79,11 +105,7 @@ pub(crate) fn normalize_with_limits(program: &mut Program, limits: InlineLimits)
 
 pub(super) fn inline_with_identities(program: &mut Program, limits: InlineLimits) {
     let inlining = Inlining::new(program, limits);
-    let rules = Rules {
-        identities: true,
-        share: true,
-        ..Rules::default()
-    };
+    let rules = Rules::Inline;
     rewrite(program, inlining, rules, FoldLimits::default(), None);
 }
 
@@ -92,11 +114,7 @@ pub(super) fn reinline(program: &mut Program, changed: &[FnId]) {
         return;
     }
     let inlining = Inlining::new(program, InlineLimits::default());
-    let rules = Rules {
-        identities: true,
-        share: true,
-        ..Rules::default()
-    };
+    let rules = Rules::Inline;
     rewrite(
         program,
         inlining,
@@ -113,7 +131,7 @@ pub(super) fn join_rounds(program: &mut Program) {
     rewrite(
         program,
         inlining,
-        Rules::default(),
+        Rules::Structural,
         FoldLimits::default(),
         None,
     );
@@ -129,15 +147,12 @@ pub(crate) fn fold_with_limits(program: &mut Program, limits: FoldLimits) {
     if limits.work == 0 || limits.work_per_function == 0 {
         return;
     }
-    let rules = Rules {
-        evaluate: true,
-        ..Rules::default()
-    };
+    let rules = Rules::Fold;
     rewrite(program, None, rules, limits, None);
 }
 
 pub(super) fn simplify(program: &mut Program) {
-    rewrite(program, None, SIMPLIFY, FoldLimits::default(), None);
+    rewrite(program, None, Rules::Simplify, FoldLimits::default(), None);
 }
 
 pub(super) fn resimplify(program: &mut Program, changed: &[FnId]) {
@@ -147,20 +162,11 @@ pub(super) fn resimplify(program: &mut Program, changed: &[FnId]) {
     rewrite(
         program,
         None,
-        SIMPLIFY,
+        Rules::Simplify,
         FoldLimits::default(),
         Some(changed),
     );
 }
-
-const SIMPLIFY: Rules = Rules {
-    identities: true,
-    algebra: true,
-    evaluate: true,
-    share: true,
-    values: true,
-    blind: false,
-};
 
 /// An empty match diverges, so replacing it with its scrutinee would change the
 /// result.
@@ -234,7 +240,7 @@ fn order(program: &Program, rules: Rules, only: Option<&[FnId]>) -> Vec<FnId> {
             .into_iter()
             .filter(|id| ids.contains(id))
             .collect(),
-        None if rules.evaluate => super::calls::callees_first(program),
+        None if rules.evaluates() => super::calls::callees_first(program),
         None => (0..program.functions().len()).map(FnId::at).collect(),
     }
 }
@@ -245,10 +251,10 @@ fn call_rules<'a>() -> [CallRule<'a>; 10] {
         true
     }
     const fn identities(rewrite: &Rewrite<'_>) -> bool {
-        rewrite.rules.identities
+        rewrite.rules.identities()
     }
     const fn algebra(rewrite: &Rewrite<'_>) -> bool {
-        rewrite.rules.algebra
+        rewrite.rules.simplifies()
     }
     [
         Rule::new(always, Rewrite::evaluated_call),
@@ -348,12 +354,12 @@ impl<'a> Rewrite<'a> {
         rules: Rules,
         limits: FoldLimits,
     ) -> Self {
-        let recognised = if rules.blind {
+        let recognised = if matches!(rules, Rules::Recognition) {
             Recognised::none(program.functions().len())
         } else {
             program.recognised().clone()
         };
-        let pure = if rules.values {
+        let pure = if rules.simplifies() {
             super::calls::pure(program, &recognised)
         } else {
             Vec::new()
@@ -394,7 +400,7 @@ impl Rewrite<'_> {
         let result = write(self, &mut scope);
         let tail = if result.0.index() + 1 == scope.level && !scope.bindings.is_empty() {
             scope.bindings.pop().expect("the last binding")
-        } else if let Some(value) = self.known(result).filter(|_| self.rules.evaluate) {
+        } else if let Some(value) = self.known(result).filter(|_| self.rules.evaluates()) {
             // Other arms may leave the binding unread when the selected arm
             // returns its value.
             self.program.terms.push(Expr::Static(value))
@@ -550,7 +556,7 @@ impl Rewrite<'_> {
     /// Compare arm bindings relative to `base` so alpha-equivalent matches
     /// share a shape.
     fn shape(&self, expr: Expr, base: usize) -> Option<Vec<usize>> {
-        if !self.rules.values || matches!(expr, Expr::Atom(_) | Expr::Static(_)) {
+        if !self.rules.simplifies() || matches!(expr, Expr::Atom(_) | Expr::Static(_)) {
             return None;
         }
         let mut shape = Vec::new();
@@ -939,7 +945,7 @@ impl Rewrite<'_> {
         scope: &mut Scope,
         evaluate: impl FnOnce(&Evaluator, Vec<OwnedConstant>, &mut Budget) -> Evaluation,
     ) -> Option<Atom> {
-        if !self.rules.evaluate || self.budget.remaining == 0 {
+        if !self.rules.evaluates() || self.budget.remaining == 0 {
             return None;
         }
         let known = args
@@ -1010,7 +1016,9 @@ impl Rewrite<'_> {
 
     /// Purity and totality let equal operands identify equivalent calls.
     fn sharing(&self, called: FnId, args: &[Atom]) -> Option<Call> {
-        if !self.rules.share || !(self.recognised.is_recognised(called) || self.shareable(called)) {
+        if !self.rules.shares_calls()
+            || !(self.recognised.is_recognised(called) || self.shareable(called))
+        {
             return None;
         }
         let mut operands: Vec<_> = args

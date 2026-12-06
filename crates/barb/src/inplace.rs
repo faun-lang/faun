@@ -225,6 +225,12 @@ pub(super) struct Steps<'r> {
     rounds: Vec<RecursiveCall>,
     unsupported_tail: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExpressionPosition {
+    Binding,
+    Tail,
+}
+
 impl<'r> Steps<'r> {
     pub(super) fn new(
         WalkStep {
@@ -313,8 +319,12 @@ impl Steps<'_> {
                     *self.reads.entry(*tracked).or_insert(0) += 1;
                 }
             }
-            let tail = at == bindings.len();
-            let bound = self.expr(program, expr, tail, scope);
+            let position = if at == bindings.len() {
+                ExpressionPosition::Tail
+            } else {
+                ExpressionPosition::Binding
+            };
+            let bound = self.expr(program, expr, position, scope);
             scope.truncate(level);
             scope.push(bound);
         }
@@ -325,7 +335,7 @@ impl Steps<'_> {
         &mut self,
         program: &Program,
         expr: ExprId,
-        tail: bool,
+        position: ExpressionPosition,
         scope: &mut Vec<Option<TrackedValue>>,
     ) -> Option<TrackedValue> {
         let tracked = |atom: Atom| scope.get(atom.0.index()).copied().flatten();
@@ -349,12 +359,12 @@ impl Steps<'_> {
                     && program.atoms(args)[0].0.index() == self.acc =>
             {
                 // An unbound append cannot participate in the recursive step.
-                self.unsupported_tail |= tail;
+                self.unsupported_tail |= position == ExpressionPosition::Tail;
                 self.appends.push(expr);
                 Some(TrackedValue::Append(self.appends.len() - 1))
             }
             Expr::Call(callee, args) if self.inner_call(program, callee, args, scope) => {
-                self.unsupported_tail |= tail;
+                self.unsupported_tail |= position == ExpressionPosition::Tail;
                 self.inners.push(InnerCall { expr, callee });
                 Some(TrackedValue::Inner(self.inners.len() - 1))
             }

@@ -13,6 +13,11 @@ use super::Facts;
 use crate::Symbol;
 use crate::specialize::{Pattern, Split, Type, TypeKind};
 
+struct Form {
+    constructor: Option<Symbol>,
+    fields: Vec<Type>,
+}
+
 /// A pattern as narrowing reads it, a list's as its constructors.
 #[derive(Clone, Debug)]
 enum Shape {
@@ -140,39 +145,47 @@ impl Facts<'_> {
         let Some(parts) = parts else {
             return self.escapes_whole(rows, columns, need);
         };
-        parts.into_iter().any(|(constructor, fields)| {
-            let rows = rows
-                .iter()
-                .filter_map(|row| {
-                    Some(
-                        [
-                            opened(&row[0], constructor, *ty, fields.len())?,
-                            row[1..].to_vec(),
-                        ]
-                        .concat(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let columns = [fields.as_slice(), &columns[1..]].concat();
-            match need {
-                Some(0) => {
-                    (0..fields.len()).any(|at| self.escapes(rows.clone(), &columns, Some(at)))
+        parts.into_iter().any(
+            |Form {
+                 constructor,
+                 fields,
+             }| {
+                let rows = rows
+                    .iter()
+                    .filter_map(|row| {
+                        Some(
+                            [
+                                opened(&row[0], constructor, *ty, fields.len())?,
+                                row[1..].to_vec(),
+                            ]
+                            .concat(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let columns = [fields.as_slice(), &columns[1..]].concat();
+                match need {
+                    Some(0) => {
+                        (0..fields.len()).any(|at| self.escapes(rows.clone(), &columns, Some(at)))
+                    }
+                    need => self.escapes(rows, &columns, need.map(|at| at - 1 + fields.len())),
                 }
-                need => self.escapes(rows, &columns, need.map(|at| at - 1 + fields.len())),
-            }
-        })
+            },
+        )
     }
 
     /// How a value of `ty` is built, where `rows` tell its ways apart: a
     /// tuple's or a record's one way, by its fields, or each constructor
     /// by its own. `None` where nothing in the rows destructures it.
-    fn forms(&self, ty: Type, rows: &[Vec<Shape>]) -> Option<Vec<(Option<Symbol>, Vec<Type>)>> {
+    fn forms(&self, ty: Type, rows: &[Vec<Shape>]) -> Option<Vec<Form>> {
         match ty.kind() {
-            TypeKind::Tuple(members) => Some(vec![(None, members.clone())]),
-            TypeKind::Record(fields) => Some(vec![(
-                None,
-                fields.iter().map(|(_, field)| *field).collect(),
-            )]),
+            TypeKind::Tuple(members) => Some(vec![Form {
+                constructor: None,
+                fields: members.clone(),
+            }]),
+            TypeKind::Record(fields) => Some(vec![Form {
+                constructor: None,
+                fields: fields.iter().map(|(_, field)| *field).collect(),
+            }]),
             _ if rows
                 .iter()
                 .any(|row| matches!(row[0], Shape::Constructor(..))) =>
@@ -180,7 +193,12 @@ impl Facts<'_> {
                 self.constructors_of(ty).and_then(|constructors| {
                     constructors
                         .into_iter()
-                        .map(|each| Some((Some(each), self.fields(each, ty)?)))
+                        .map(|each| {
+                            Some(Form {
+                                constructor: Some(each),
+                                fields: self.fields(each, ty)?,
+                            })
+                        })
                         .collect()
                 })
             }

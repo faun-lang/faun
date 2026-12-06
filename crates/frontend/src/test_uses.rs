@@ -80,20 +80,23 @@ struct Definition {
     names: Vec<Named>,
 }
 
-/// A name a definition writes, and where; or, where it is not `written`,
-/// one a word it writes may stand for, which only widens what it reaches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameOrigin {
+    Written,
+    Candidate,
+}
 #[derive(Clone, Copy)]
 struct Named {
     name: Symbol,
     at: Span,
-    written: bool,
+    origin: NameOrigin,
 }
 
 const fn written(name: Symbol, at: Span) -> Named {
     Named {
         name,
         at,
-        written: true,
+        origin: NameOrigin::Written,
     }
 }
 
@@ -101,7 +104,7 @@ const fn may_be(name: Symbol, at: Span) -> Named {
     Named {
         name,
         at,
-        written: false,
+        origin: NameOrigin::Candidate,
     }
 }
 
@@ -132,7 +135,7 @@ pub(crate) fn check(program: &h::Program, cx: &Context, facts: &Facts) -> Result
         if let Some(named) = definition
             .names
             .iter()
-            .find(|named| named.written && facts.test.contains(&named.name))
+            .find(|named| named.origin == NameOrigin::Written && facts.test.contains(&named.name))
         {
             return Err(test_dependency_error(
                 cx,

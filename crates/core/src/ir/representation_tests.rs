@@ -351,12 +351,18 @@ fn sizes_tagged_union_slots_for_constructed_values() {
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoundTrip {
+    Byte,
+    Signed,
+}
+
 /// A byte converted from a count and back, or a count made signed and its
 /// magnitude taken; each answers zero.
-fn runtime_product(byte: bool) -> barb::Program {
+fn runtime_product(conversion: RoundTrip) -> barb::Program {
     Standard::new().main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
-        if byte {
+        if conversion == RoundTrip::Byte {
             let byte = b.call(s.u8_from_nat, &[n]);
             b.call(s.u8_to_nat, &[byte]);
         } else {
@@ -369,8 +375,8 @@ fn runtime_product(byte: bool) -> barb::Program {
 
 #[test]
 fn lowers_runtime_products_in_default_pipeline() {
-    for byte in [true, false] {
-        let mut source = runtime_product(byte);
+    for conversion in [RoundTrip::Byte, RoundTrip::Signed] {
+        let mut source = runtime_product(conversion);
         barb::test_support::schedule(&mut source);
         let machine = crate::lower_built_to_machine_ir(&source, &routines()).unwrap();
         validate(&machine).unwrap();
@@ -387,8 +393,8 @@ fn preserves_unused_bindings_when_lowering_products_and_sums() {
         s.exit_zero(b, host)
     });
     for (source, cells) in [
-        (runtime_product(true), false),
-        (runtime_product(false), false),
+        (runtime_product(RoundTrip::Byte), false),
+        (runtime_product(RoundTrip::Signed), false),
         (zero_byte, false),
     ] {
         let machine = lower_program(&source).unwrap();
@@ -406,13 +412,19 @@ fn preserves_unused_bindings_when_lowering_products_and_sums() {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Nat,
+    Bool,
+}
+
 /// `select!(host, x)` leaves with zero where `x` is built by `good` and
 /// evaluates a byte's value where it is anything else, and `main!` calls it
 /// with a value built by `argument`.
-fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
+fn selected(owner_type: Selection, good: usize, argument: usize) -> barb::Program {
     let mut standard = Standard::new();
     let lib = &standard.library;
-    let (owner, tags) = if owner_is_nat {
+    let (owner, tags) = if owner_type == Selection::Nat {
         (lib.nat, [lib.zero, lib.succ])
     } else {
         (lib.bool_, [lib.false_, lib.true_])
@@ -439,7 +451,7 @@ fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
         })
     });
     standard.main(|b, host, s| {
-        let value = if owner_is_nat {
+        let value = if owner_type == Selection::Nat {
             s.nat(b, u64::try_from(argument).unwrap())
         } else {
             b.con(tags[argument], &[])
@@ -451,8 +463,12 @@ fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
 #[test]
 fn skips_storage_and_functions_in_impossible_arms() {
     // Zero is `Zero`, one is `Succ(Zero)`, and the Bool case takes `True`.
-    for (owner_is_nat, good, argument) in [(true, 0, 0), (true, 1, 1), (false, 1, 1)] {
-        let source = selected(owner_is_nat, good, argument);
+    for (owner_type, good, argument) in [
+        (Selection::Nat, 0, 0),
+        (Selection::Nat, 1, 1),
+        (Selection::Bool, 1, 1),
+    ] {
+        let source = selected(owner_type, good, argument);
         // No folding or inlining: the lowering's own reachability must agree
         // between function discovery, type demand, and branch emission.
         let machine = lower_program(&source).unwrap();

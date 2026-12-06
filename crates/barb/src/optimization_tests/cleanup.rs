@@ -179,9 +179,15 @@ fn top_level(program: &Program, test: FnId) -> Vec<Expr> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum Readers {
+    ZeroArm,
+    BothArms,
+}
+
 /// `sunk(a, b)` builds `b + 2` ahead of a match on `a` and reads it only
-/// where `a` is zero; with `both`, the other arm reads it as well.
-fn built_ahead(both: bool) -> (Program, FnId, TypeId) {
+/// where `a` is zero; with both arms selected, the other arm reads it as well.
+fn built_ahead(readers: Readers) -> (Program, FnId, TypeId) {
     let (mut program, ty, _, _) = crate::tests::types();
     let zero_ctor = program.ctor_at(ty, 0);
     let succ = program.ctor_at(ty, 1);
@@ -193,7 +199,7 @@ fn built_ahead(both: bool) -> (Program, FnId, TypeId) {
         b.match_(args[0], ty, |b, built, _| {
             if built == zero_ctor {
                 twice
-            } else if both {
+            } else if matches!(readers, Readers::BothArms) {
                 b.con(succ, &[twice])
             } else {
                 b.known(zero)
@@ -208,7 +214,7 @@ fn built_ahead(both: bool) -> (Program, FnId, TypeId) {
 /// work it depends on with it, so the other arm evaluates none of it.
 #[test]
 fn sinks_inert_work_into_one_arm() {
-    let (original, test, ty) = built_ahead(false);
+    let (original, test, ty) = built_ahead(Readers::ZeroArm);
     let mut program = original.clone();
     crate::cleanup::cleanup(&mut program);
     validate(&program).unwrap();
@@ -324,7 +330,7 @@ fn sinks_pure_calls_without_moving_effects() {
 
 #[test]
 fn keeps_work_shared_by_arms() {
-    let (mut program, test, _) = built_ahead(true);
+    let (mut program, test, _) = built_ahead(Readers::BothArms);
     crate::cleanup::cleanup(&mut program);
     validate(&program).unwrap();
     assert_eq!(

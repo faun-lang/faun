@@ -270,8 +270,27 @@ struct MethodImpl {
     owner: Symbol,
     target: Symbol,
     scheme: Scheme,
-    /// A bound has no concrete implementation until specialization.
-    bound: bool,
+    #[serde(rename = "bound")]
+    source: MethodSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "bool", into = "bool")]
+enum MethodSource {
+    Definition,
+    Bound,
+}
+
+impl From<bool> for MethodSource {
+    fn from(bound: bool) -> Self {
+        if bound { Self::Bound } else { Self::Definition }
+    }
+}
+
+impl From<MethodSource> for bool {
+    fn from(source: MethodSource) -> Self {
+        source == MethodSource::Bound
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

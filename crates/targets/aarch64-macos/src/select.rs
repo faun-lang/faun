@@ -19,8 +19,8 @@ use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
 use faun_core::ir::natural::Run;
 use faun_core::ir::{
-    Binary, Class, DataId, Exit, FunctionId, Offset, Op as SourceOp, Program, RegionId, Relation,
-    Terminator as SourceTerminator, ValueId, Width,
+    Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op as SourceOp, Program, RegionId,
+    Relation, Terminator as SourceTerminator, ValueId, Width,
 };
 
 use faun_regalloc::FunctionId as Owner;
@@ -245,7 +245,7 @@ enum Immediate {
         scale: u8,
     },
     Shift {
-        up: bool,
+        direction: Direction,
         by: u8,
         bits: u16,
     },
@@ -660,7 +660,7 @@ impl Indexed {
                     }
                     (
                         &SourceOp::Shift {
-                            direction: faun_core::ir::Direction::Up,
+                            direction: Direction::Up,
                             value,
                             by: by @ 0..=3,
                         },
@@ -910,22 +910,34 @@ impl Selector<'_> {
         reason = "every read counted, then one rewrite"
     )]
     fn float_constants(&mut self) {
-        let mut floats = vec![None::<bool>; self.widths.len()];
-        let mut read = |value: VReg, float: bool| {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum ReadKind {
+            Float,
+            Other,
+        }
+
+        let mut floats = vec![None; self.widths.len()];
+        let mut read = |value: VReg, kind| {
             let seen = &mut floats[value.index()];
-            *seen = Some(seen.unwrap_or(true) && float);
+            if kind == ReadKind::Other || seen.is_none() {
+                *seen = Some(kind);
+            }
         };
         for block in &self.blocks {
             for &id in &block.instructions {
                 let inst = self.instructions[id];
-                let float = matches!(inst.opcode, Opcode::Float | Opcode::FloatNotAbove);
+                let kind = if matches!(inst.opcode, Opcode::Float | Opcode::FloatNotAbove) {
+                    ReadKind::Float
+                } else {
+                    ReadKind::Other
+                };
                 for &operand in &self.operands[inst.operands.range()] {
-                    read(operand, float);
+                    read(operand, kind);
                 }
             }
             let mut edge = |range: Range| {
                 for &operand in &self.operands[range.range()] {
-                    read(operand, false);
+                    read(operand, ReadKind::Other);
                 }
             };
             match block.terminator {
@@ -938,7 +950,7 @@ impl Selector<'_> {
                 }) => {
                     edge(then_args);
                     edge(else_args);
-                    read(condition, false);
+                    read(condition, ReadKind::Other);
                 }
                 Some(Terminator::Return { values, .. }) => edge(values),
                 Some(Terminator::Halt) | None => {}
@@ -947,7 +959,7 @@ impl Selector<'_> {
         for inst in &mut self.instructions {
             if inst.opcode == Opcode::Constant
                 && let Some(result) = inst.result
-                && floats[result.index()] == Some(true)
+                && floats[result.index()] == Some(ReadKind::Float)
             {
                 inst.opcode = Opcode::FloatConstant;
             }
@@ -1386,7 +1398,7 @@ impl Selector<'_> {
                     results.first().copied(),
                     &[value],
                     Immediate::Shift {
-                        up: matches!(direction, faun_core::ir::Direction::Up),
+                        direction,
                         by: u8::try_from(by).map_err(|_| "aarch64 shift distance exceeds 255")?,
                         bits: source.class(results[0]).bits(WORD_BITS),
                     },

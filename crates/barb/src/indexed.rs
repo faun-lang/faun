@@ -100,11 +100,16 @@ struct Read {
     item: super::TypeId,
 }
 
+struct ReaderCall {
+    id: FnId,
+    reads: Reader,
+}
+
 impl Read {
     fn rewritten(
         &self,
         program: &mut Program,
-        (reader, reads): (FnId, Reader),
+        ReaderCall { id: reader, reads }: ReaderCall,
         dropped: &mut HashMap<usize, Atom>,
         scope: &Scope,
         expr: Expr,
@@ -745,7 +750,16 @@ impl Indexed<'_> {
         };
         let mut dropped: HashMap<usize, Atom> = HashMap::default();
         let mut edit = |program: &mut Program, scope: &mut Scope, _: ExprId, expr: Expr| {
-            read.rewritten(program, (site.reader, reader), &mut dropped, scope, expr)
+            read.rewritten(
+                program,
+                ReaderCall {
+                    id: site.reader,
+                    reads: reader,
+                },
+                &mut dropped,
+                scope,
+                expr,
+            )
         };
         let body = program.function(site.reader).body().expect("a reader");
         let copied = copy::body(program, body, locals, types.len(), Some(&mut edit));

@@ -146,6 +146,21 @@ pub(crate) struct Grouping<'s> {
     first_error: Option<SyntaxError>,
 }
 
+pub(crate) struct Grouped {
+    pub(crate) items: Vec<Item>,
+    pub(crate) first_error: Option<SyntaxError>,
+}
+
+struct ClauseHead {
+    name: Name,
+    arguments: Run<ExprId>,
+}
+
+struct TypeHead {
+    name: Name,
+    params: Option<Vec<Name>>,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Above {
     name: Name,
@@ -171,8 +186,11 @@ impl<'s> Grouping<'s> {
         self
     }
 
-    pub(crate) fn finish(self) -> (Vec<Item>, Option<SyntaxError>) {
-        (self.items, self.first_error)
+    pub(crate) fn finish(self) -> Grouped {
+        Grouped {
+            items: self.items,
+            first_error: self.first_error,
+        }
     }
 
     pub(crate) fn add_line(&mut self, tree: &mut Tree, line: Option<Line>, span: Span) {
@@ -197,7 +215,7 @@ impl<'s> Grouping<'s> {
             Line::Typed(head, typed) => self.typed(tree, head, typed),
             Line::Alias(head, ty) => {
                 let span = tree[head].span.through(tree[ty].span());
-                let (name, params) = self.type_head(tree, head)?;
+                let TypeHead { name, params } = self.type_head(tree, head)?;
                 self.item(
                     span,
                     Item::Alias(AliasDecl {
@@ -243,7 +261,7 @@ impl<'s> Grouping<'s> {
         guard: Option<ExprId>,
         value: ExprId,
     ) -> Result<(), SyntaxError> {
-        let (name, arguments) = self.clause_head(tree, head)?;
+        let ClauseHead { name, arguments } = self.clause_head(tree, head)?;
         if arguments.is_empty() {
             let text = name.text(self.source);
             let message = if text.ends_with('!') {
@@ -302,7 +320,11 @@ impl<'s> Grouping<'s> {
         list: WhereList,
     ) -> Result<(), SyntaxError> {
         let span = tree[head].span;
-        let (name, Some(parameters)) = self.type_head(tree, head)? else {
+        let TypeHead {
+            name,
+            params: Some(parameters),
+        } = self.type_head(tree, head)?
+        else {
             return Err(SyntaxError::new(
                 span,
                 "a constraint alias takes parameters: `Name(a) = where ...`",
@@ -374,13 +396,13 @@ impl<'s> Grouping<'s> {
             })
     }
 
-    fn clause_head(&self, tree: &Tree, head: ExprId) -> Result<(Name, Run<ExprId>), SyntaxError> {
+    fn clause_head(&self, tree: &Tree, head: ExprId) -> Result<ClauseHead, SyntaxError> {
         let Expr { span, kind } = tree[head];
         if let ExprKind::Call(callee, arguments) = kind
             && let ExprKind::Name(name) = tree[callee].kind
             && !is_type_name(name, self.source)
         {
-            return Ok((name, arguments));
+            return Ok(ClauseHead { name, arguments });
         }
         Err(SyntaxError::new(
             span,
@@ -395,14 +417,10 @@ impl<'s> Grouping<'s> {
         }
     }
 
-    fn type_head(
-        &self,
-        tree: &Tree,
-        head: ExprId,
-    ) -> Result<(Name, Option<Vec<Name>>), SyntaxError> {
+    fn type_head(&self, tree: &Tree, head: ExprId) -> Result<TypeHead, SyntaxError> {
         let Expr { span, kind } = tree[head];
         if let Some(name) = self.type_name(tree, head) {
-            return Ok((name, None));
+            return Ok(TypeHead { name, params: None });
         }
         let ExprKind::Call(callee, arguments) = kind else {
             return Err(SyntaxError::new(
@@ -431,7 +449,10 @@ impl<'s> Grouping<'s> {
                 )),
             })
             .collect::<Result<_, _>>()?;
-        Ok((name, Some(parameters)))
+        Ok(TypeHead {
+            name,
+            params: Some(parameters),
+        })
     }
 
     fn typed(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
@@ -473,7 +494,7 @@ impl<'s> Grouping<'s> {
 
     fn data(&mut self, tree: &mut Tree, head: ExprId, typed: Typed) -> Result<(), SyntaxError> {
         let span = tree[head].span.through(typed.end(tree));
-        let (name, params) = self.type_head(tree, head)?;
+        let TypeHead { name, params } = self.type_head(tree, head)?;
         if let Some(&parameter) = tree[typed.parameters].first() {
             return Err(SyntaxError::new(
                 tree[parameter].span(),
@@ -500,7 +521,7 @@ impl<'s> Grouping<'s> {
     }
 
     fn methods(&mut self, tree: &mut Tree, owner: Name, lines: Vec<Read>) -> Run<MethodItem> {
-        let (items, first_error) = Grouping::new(self.source, Some(owner))
+        let Grouped { items, first_error } = Grouping::new(self.source, Some(owner))
             .group(tree, lines)
             .finish();
         if let Some(first_error) = first_error {

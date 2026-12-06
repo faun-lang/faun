@@ -46,6 +46,30 @@ use super::{
     Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, SequenceOperation, TypeShape,
 };
 
+#[derive(Clone, Copy)]
+struct Walks<'a> {
+    recognised: &'a Recognised,
+    walks: &'a HashMap<FnId, Counted>,
+}
+
+struct CountedParameters {
+    count: usize,
+    accumulator: usize,
+}
+
+struct LocatedBindings<'a> {
+    body: Body,
+    depth: usize,
+    written: &'a [Option<ExprId>],
+}
+
+#[derive(Clone, Copy)]
+struct PlacedWalk<'a> {
+    walk: &'a Counted,
+    operations: Operations,
+    id: FnId,
+}
+
 /// `program` with every such join rewritten, where it has one.
 pub(crate) fn fronts(program: &Program) -> Option<Program> {
     let recognised = program.recognition().into_owned();
@@ -57,14 +81,18 @@ pub(crate) fn fronts(program: &Program) -> Option<Program> {
     if walks.is_empty() {
         return None;
     }
-    let joins = every_join(program, (&recognised, &walks));
+    let walks = Walks {
+        recognised: &recognised,
+        walks: &walks,
+    };
+    let joins = every_join(program, walks);
     if joins.is_empty() {
         return None;
     }
     let mut written = program.clone();
     let mut callers: Vec<FnId> = joins.iter().map(|join| join.caller).collect();
     callers.dedup();
-    rewrite(&mut written, (&recognised, &walks), joins);
+    rewrite(&mut written, walks, joins);
     // Each join's entry is small enough to be written where it is called,
     // and the walk building the front there, and what it dropped, are
     // read no more.
@@ -80,10 +108,7 @@ pub(crate) fn fronts(program: &Program) -> Option<Program> {
 
 /// Every join in `program` of a front one of `walks` builds, each with the
 /// definition it is in.
-fn every_join(
-    program: &Program,
-    (recognised, walks): (&Recognised, &HashMap<FnId, Counted>),
-) -> Vec<Join> {
+fn every_join(program: &Program, context: Walks<'_>) -> Vec<Join> {
     let mut joins = Vec::new();
     for at in 0..program.functions().len() {
         let Some(body) = program.function(FnId::at(at)).body() else {
@@ -91,7 +116,7 @@ fn every_join(
         };
         let mut written = vec![None; program.params(FnId::at(at)).len()];
         let before = joins.len();
-        found(program, (recognised, walks), body, &mut written, &mut joins);
+        found(program, context, body, &mut written, &mut joins);
         for join in &mut joins[before..] {
             join.caller = FnId::at(at);
         }
@@ -100,11 +125,8 @@ fn every_join(
 }
 
 /// Send each join to the entry of its walk's rewriting.
-fn rewrite(
-    program: &mut Program,
-    (recognised, walks): (&Recognised, &HashMap<FnId, Counted>),
-    joins: Vec<Join>,
-) {
+fn rewrite(program: &mut Program, context: Walks<'_>, joins: Vec<Join>) {
+    let Walks { recognised, walks } = context;
     let mut entries: HashMap<FnId, Option<FnId>> = HashMap::default();
     for join in joins {
         let walk = &walks[&join.walk];
@@ -112,7 +134,7 @@ fn rewrite(
             let list = program.params(join.walk)[walk.acc];
             let ops = Operations::for_list(program, recognised, list)?;
             (ops.count == program.params(join.walk)[walk.count])
-                .then(|| entry(program, (join.walk, walk), ops))
+                .then(|| entry(program, join.walk, walk, ops))
         });
         let Some(entry) = entry else {
             continue;
@@ -158,9 +180,18 @@ impl Counted {
         {
             return None;
         }
-        (0..arity)
-            .filter(|&acc| acc != count)
-            .find_map(|acc| Self::building(program, recognised, id, (count, acc), [zero, succ]))
+        (0..arity).filter(|&acc| acc != count).find_map(|acc| {
+            Self::building(
+                program,
+                recognised,
+                id,
+                CountedParameters {
+                    count,
+                    accumulator: acc,
+                },
+                [zero, succ],
+            )
+        })
     }
 
     /// The walk `id` counting down its parameter `count`, building in
@@ -169,7 +200,10 @@ impl Counted {
         program: &Program,
         recognised: &Recognised,
         id: FnId,
-        (count, acc): (usize, usize),
+        CountedParameters {
+            count,
+            accumulator: acc,
+        }: CountedParameters,
         [zero, succ]: [Arm; 2],
     ) -> Option<Self> {
         let arity = program.params(id).len();
@@ -242,20 +276,24 @@ struct Join {
 /// binding did.
 fn found(
     program: &Program,
-    (recognised, walks): (&Recognised, &HashMap<FnId, Counted>),
+    context: Walks<'_>,
     body: Body,
     written: &mut Vec<Option<ExprId>>,
     joins: &mut Vec<Join>,
 ) {
     let depth = written.len();
+    let recognised = context.recognised;
     for &expr in program.bindings(body.bindings).iter().chain([&body.tail]) {
         match program.expr(expr) {
             Expr::Call(concat, args)
                 if recognised.sequences[concat.index()] == Some(SequenceOperation::Prepend) =>
             {
-                let read = (body, depth, written.as_slice());
-                if let Some(join) = joined(program, (recognised, walks), read, program.atoms(args))
-                {
+                let read = LocatedBindings {
+                    body,
+                    depth,
+                    written,
+                };
+                if let Some(join) = joined(program, context, read, program.atoms(args)) {
                     joins.push(Join { expr, ..join });
                 }
             }
@@ -263,7 +301,7 @@ fn found(
                 for arm in program.arms(arms) {
                     let fields = program.fields(arm.ctor).len();
                     written.extend(std::iter::repeat_n(None, fields));
-                    found(program, (recognised, walks), arm.body, written, joins);
+                    found(program, context, arm.body, written, joins);
                     written.truncate(written.len() - fields);
                 }
             }
@@ -280,8 +318,12 @@ fn found(
 /// and read nowhere else in it: the join but for where it is.
 fn joined(
     program: &Program,
-    (recognised, walks): (&Recognised, &HashMap<FnId, Counted>),
-    (body, depth, written): (Body, usize, &[Option<ExprId>]),
+    Walks { recognised, walks }: Walks<'_>,
+    LocatedBindings {
+        body,
+        depth,
+        written,
+    }: LocatedBindings<'_>,
     joined: &[Atom],
 ) -> Option<Join> {
     let &[front, rest] = joined else {
@@ -355,8 +397,8 @@ fn counts(program: &Program, written: &[Option<ExprId>], n: Atom, many: Atom) ->
 /// into a list, which it takes after the walk's own parameters: the walk
 /// rewritten over the list where the list is that long, and the front
 /// alone where it is not.
-fn entry(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) -> FnId {
-    let placed = placed(program, (id, walk), ops);
+fn entry(program: &mut Program, id: FnId, walk: &Counted, ops: Operations) -> FnId {
+    let placed = placed(program, id, walk, ops);
     let list = program.params(id)[walk.acc];
     let entry = program.declare_variant(id, "over", |params| {
         params.push(parameter("list".to_owned(), list));
@@ -387,7 +429,7 @@ fn entry(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) -
 /// built, and then where the next is written, counted up as the count
 /// goes down: a target running the walk with narrow numbers narrows it
 /// too.
-fn placed(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) -> FnId {
+fn placed(program: &mut Program, id: FnId, walk: &Counted, ops: Operations) -> FnId {
     let arity = program.params(id).len();
     let placed = program.declare_variant(id, "place", |params| {
         "whole".clone_into(&mut params[walk.acc].name);
@@ -399,8 +441,13 @@ fn placed(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) 
     let mut inner = own;
     inner.push(param(arity + 1));
     let arguments = [param(walk.acc), param(arity)];
+    let writing = PlacedWalk {
+        walk,
+        operations: ops,
+        id: placed,
+    };
     let mut edit = |program: &mut Program, scope: &mut Scope, source: ExprId, expr: Expr| {
-        written(program, scope, (walk, ops, placed), source, expr, arguments)
+        written(program, scope, writing, source, expr, arguments)
     };
     let step = copy::body(program, walk.succ.body, inner, arity + 2, Some(&mut edit));
     let arms = [
@@ -427,7 +474,11 @@ fn placed(program: &mut Program, (id, walk): (FnId, &Counted), ops: Operations) 
 fn written(
     program: &mut Program,
     scope: &mut Scope,
-    (walk, ops, placed): (&Counted, Operations, FnId),
+    PlacedWalk {
+        walk,
+        operations: ops,
+        id: placed,
+    }: PlacedWalk<'_>,
     source: ExprId,
     expr: Expr,
     [whole, at]: [Atom; 2],

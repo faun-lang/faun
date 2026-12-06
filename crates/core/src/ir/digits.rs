@@ -12,6 +12,22 @@ use super::{Binary, Builder, Class, Direction, Relation, ValueId};
 
 const W: Class = Class::Word;
 
+pub(super) struct CarriedDigit {
+    pub(super) digit: ValueId,
+    pub(super) carry: ValueId,
+}
+
+impl CarriedDigit {
+    pub(super) const fn new(digit: ValueId, carry: ValueId) -> Self {
+        Self { digit, carry }
+    }
+}
+
+pub(super) struct WideProduct {
+    pub(super) low: ValueId,
+    pub(super) high: ValueId,
+}
+
 /// `x + y + carry` for words: the word of the sum, and what it carries,
 /// which is zero, one or two. Each add wraps, and came out less than what
 /// it added exactly where it carried. Where `carry` is at most one, at most
@@ -21,12 +37,15 @@ pub(super) fn add_carry(
     x: ValueId,
     y: ValueId,
     carry: ValueId,
-) -> (ValueId, ValueId) {
+) -> CarriedDigit {
     let partial = b.binary(Binary::Add, x, y);
     let first = b.compare(Relation::Less, partial, x);
     let sum = b.binary(Binary::Add, partial, carry);
     let second = b.compare(Relation::Less, sum, partial);
-    (sum, b.binary(Binary::Add, first, second))
+    CarriedDigit {
+        digit: sum,
+        carry: b.binary(Binary::Add, first, second),
+    }
 }
 
 /// `x - y - borrow` for words: the word of the difference, and what it
@@ -36,24 +55,27 @@ pub(super) fn sub_borrow(
     x: ValueId,
     y: ValueId,
     borrow: ValueId,
-) -> (ValueId, ValueId) {
+) -> CarriedDigit {
     let partial = b.binary(Binary::Sub, x, y);
     let first = b.compare(Relation::Less, x, y);
     let difference = b.binary(Binary::Sub, partial, borrow);
     let second = b.compare(Relation::Less, partial, borrow);
-    (difference, b.binary(Binary::Add, first, second))
+    CarriedDigit {
+        digit: difference,
+        carry: b.binary(Binary::Add, first, second),
+    }
 }
 
 /// The two words of `x * y`, low then high: the product at the word, which
 /// is its low word, and the high word a target multiplying two words into
 /// two answers in the same instruction. A target without one has it written
 /// as the products of halves: see [`high_of_halves`].
-pub(super) fn mul_wide(b: &mut Builder<'_>, x: ValueId, y: ValueId) -> (ValueId, ValueId) {
+pub(super) fn mul_wide(b: &mut Builder<'_>, x: ValueId, y: ValueId) -> WideProduct {
     // The high word first: written as halves, it evaluates the low word on
     // the way, which the product after it then is.
     let high = b.binary(Binary::MulHigh, x, y);
     let low = b.binary(Binary::Mul, x, y);
-    (low, high)
+    WideProduct { low, high }
 }
 
 /// The two words of `x * y`, low then high, on a target whose word is
@@ -64,7 +86,7 @@ pub(super) fn mul_halves(
     x: ValueId,
     y: ValueId,
     word_bits: u16,
-) -> (ValueId, ValueId) {
+) -> WideProduct {
     let bits = word_bits / 2;
     let half = b.constant(W, 1 << bits);
     let [x0, y0] = [x, y].map(|v| b.binary(Binary::Mod, v, half));
@@ -84,5 +106,8 @@ pub(super) fn mul_halves(
     let carried = b.shift(W, Direction::Up, middle_carry, bits);
     let hi = b.binary(Binary::Add, high, upper);
     let hi = b.binary(Binary::Add, hi, carried);
-    (lo, b.binary(Binary::Add, hi, low_carry))
+    WideProduct {
+        low: lo,
+        high: b.binary(Binary::Add, hi, low_carry),
+    }
 }

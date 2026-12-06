@@ -30,10 +30,16 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::{Builder, Class, Op, Program, Relation, ValueId, rewrite};
 
+#[derive(Clone, Copy)]
+struct BuiltFront {
+    op: Op,
+    start: ValueId,
+}
+
 /// Rewrite every such front in `source`.
 pub(super) fn fronts(source: &Program) -> Program {
     let uses = source.use_counts();
-    let mut built: HashMap<ValueId, (Op, ValueId)> = HashMap::default();
+    let mut built: HashMap<ValueId, BuiltFront> = HashMap::default();
     let mut found: HashMap<ValueId, Op> = HashMap::default();
     for function in source.functions() {
         let Some(body) = function.body() else {
@@ -44,14 +50,20 @@ pub(super) fn fronts(source: &Program) -> Program {
                 && plain(source, shape)
                 && results.iter().all(|&result| uses[result.index()] == 1)
             {
-                built.insert(results[0], (*op, results[1]));
+                built.insert(
+                    results[0],
+                    BuiltFront {
+                        op: *op,
+                        start: results[1],
+                    },
+                );
             }
             if let Op::BufferExtend { operands, .. } = *op {
                 let operands = source.values(operands);
-                if let Some(&(front, start)) = built.get(&operands[0])
-                    && rebuilt(source, (front, start), operands)
+                if let Some(&front) = built.get(&operands[0])
+                    && rebuilt(source, front, operands)
                 {
-                    found.insert(operands[0], front);
+                    found.insert(operands[0], front.op);
                 }
             }
         }
@@ -73,7 +85,11 @@ fn plain(source: &Program, shape: super::ShapeId) -> bool {
 /// Whether a join of what `front` built, answered at `start`, and a run of
 /// the buffer it was built from is a front built again: the first joined
 /// is what the front answered, and the second a run of its buffer.
-fn rebuilt(source: &Program, (front, start): (Op, ValueId), joined: &[ValueId]) -> bool {
+fn rebuilt(
+    source: &Program,
+    BuiltFront { op: front, start }: BuiltFront,
+    joined: &[ValueId],
+) -> bool {
     let (Op::BufferPush { operands, .. } | Op::BufferAppend { operands, .. }) = front else {
         return false;
     };

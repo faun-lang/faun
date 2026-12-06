@@ -270,25 +270,52 @@ fn drop_redundant(code: &mut Code<Inst>) -> bool {
     dropped
 }
 
+struct Comparison {
+    instruction: Inst,
+    untaken: Vec<Condition>,
+}
+
+impl Comparison {
+    const fn new(instruction: Inst) -> Self {
+        Self {
+            instruction,
+            untaken: Vec::new(),
+        }
+    }
+
+    fn record_jump(&mut self, condition: Condition) -> bool {
+        if self.untaken.contains(&condition) {
+            return false;
+        }
+        self.untaken.push(condition);
+        true
+    }
+}
+
+struct Registers {
+    left: Reg,
+    right: Option<Reg>,
+}
+
 /// Two shifts by one distance each test whether it is under the word size,
 /// and the two tests are written one after the other, with the first
 /// branch between them.
 fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
     let labelled = landed_on(code);
     let mut kept = vec![true; code.insts().len()];
-    let mut flags: Option<(Inst, Vec<Condition>)> = None;
+    let mut flags = None::<Comparison>;
     for (at, &inst) in code.insts().iter().enumerate() {
         if labelled[at] {
             flags = None;
         }
         if compared_registers(inst).is_some() {
             match &flags {
-                Some((comparison, _)) if *comparison == inst => kept[at] = false,
-                _ => flags = Some((inst, Vec::new())),
+                Some(comparison) if comparison.instruction == inst => kept[at] = false,
+                _ => flags = Some(Comparison::new(inst)),
             }
             continue;
         }
-        let Some((comparison, untaken)) = &mut flags else {
+        let Some(comparison) = &mut flags else {
             continue;
         };
         match inst {
@@ -296,15 +323,11 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
                 condition: Some(condition),
                 ..
             } => {
-                if untaken.contains(&condition) {
-                    kept[at] = false;
-                } else {
-                    untaken.push(condition);
-                }
+                kept[at] = comparison.record_jump(condition);
             }
             _ => match quiet_write(inst) {
                 Quiet::Nothing => {}
-                Quiet::Writes(reg) if !has_operand(*comparison, reg) => {}
+                Quiet::Writes(reg) if !has_operand(comparison.instruction, reg) => {}
                 Quiet::Writes(_) | Quiet::Loud => flags = None,
             },
         }
@@ -316,25 +339,32 @@ fn drop_repeated_compares(code: &mut Code<Inst>) -> bool {
     dropped
 }
 
-const fn compared_registers(inst: Inst) -> Option<(Reg, Option<Reg>)> {
+const fn compared_registers(inst: Inst) -> Option<Registers> {
     match inst {
         Inst::Alu {
             op: Alu::Compare | Alu::Test,
             dst,
             src,
             ..
-        } => Some((dst, Some(src))),
+        } => Some(Registers {
+            left: dst,
+            right: Some(src),
+        }),
         Inst::AluImmediate {
             op: Alu::Compare | Alu::Test,
             dst,
             ..
-        } => Some((dst, None)),
+        } => Some(Registers {
+            left: dst,
+            right: None,
+        }),
         _ => None,
     }
 }
 
 fn has_operand(inst: Inst, reg: Reg) -> bool {
-    compared_registers(inst).is_some_and(|(left, right)| left == reg || right == Some(reg))
+    compared_registers(inst)
+        .is_some_and(|Registers { left, right }| left == reg || right == Some(reg))
 }
 
 /// What an instruction writes when it leaves the flags and control flow

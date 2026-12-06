@@ -39,6 +39,24 @@ struct Expand {
     register_shifts: RegisterShifts,
 }
 
+#[derive(Clone, Copy)]
+struct Shift {
+    op: Binary,
+    class: Class,
+}
+
+#[derive(Clone, Copy)]
+struct Operands {
+    value: ValueId,
+    count: ValueId,
+}
+
+impl Operands {
+    const fn new(value: ValueId, count: ValueId) -> Self {
+        Self { value, count }
+    }
+}
+
 impl Pass for Expand {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         let Op::Binary {
@@ -50,9 +68,11 @@ impl Pass for Expand {
             return false;
         };
         let class = rebuild.source().class(results[0]);
+        let operands = Operands::new(left, right);
         if class == Class::Natural {
-            return self.natural(rebuild, b, op, (left, right), results[0]);
+            return self.natural(rebuild, b, op, operands, results[0]);
         }
+        let shift = Shift { op, class };
         let bits = class.width().unwrap_or(self.word_bits);
         let wide = bits > self.word_bits;
         let most = rebuild
@@ -69,15 +89,15 @@ impl Pass for Expand {
             && !wide
             && (op == Binary::ShiftUp || below)
         {
-            return self.in_one(rebuild, b, (op, class), (left, right), results[0]);
+            return self.in_one(rebuild, b, shift, operands, results[0]);
         }
         let direction = direction(op);
         let value = at_class(b, rebuild.value(left), class);
         let count = rebuild.value(right);
         let result = if most.is_some_and(|most| most < u64::from(bits)) {
-            self.moved(b, direction, (op, class), value, count)
+            self.moved(b, direction, shift, value, count)
         } else {
-            self.clamped(b, direction, (op, class), value, count)
+            self.clamped(b, direction, shift, value, count)
         };
         rebuild.stands_for(results[0], result);
         true
@@ -94,7 +114,10 @@ impl Expand {
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
         op: Binary,
-        (left, right): (ValueId, ValueId),
+        Operands {
+            value: left,
+            count: right,
+        }: Operands,
         result: ValueId,
     ) -> bool {
         let by = rebuild.value(right);
@@ -117,8 +140,11 @@ impl Expand {
         &self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
-        (op, class): (Binary, Class),
-        (left, right): (ValueId, ValueId),
+        Shift { op, class }: Shift,
+        Operands {
+            value: left,
+            count: right,
+        }: Operands,
         result: ValueId,
     ) -> bool {
         let distance_class = b.class(rebuild.value(right));
@@ -143,10 +169,11 @@ impl Expand {
         &self,
         b: &mut Builder,
         direction: Direction,
-        (op, class): (Binary, Class),
+        shift: Shift,
         value: ValueId,
         count: ValueId,
     ) -> ValueId {
+        let class = shift.class;
         let bits = class.width().unwrap_or(self.word_bits);
         let width = b.constant(Class::fixed(16), u64::from(bits));
         let near = super::arithmetic::compare(b, Relation::Less, count, width);
@@ -157,7 +184,7 @@ impl Expand {
                 let needed = (u16::BITS - (bits - 1).leading_zeros()).max(1);
                 let narrow = Class::fixed(u16::try_from(needed).expect("a width's bits"));
                 let count = b.convert(narrow, count);
-                let moved = self.moved(b, direction, (op, class), value, count);
+                let moved = self.moved(b, direction, shift, value, count);
                 b.yield_(&[moved]);
             },
             |b| {
@@ -173,7 +200,7 @@ impl Expand {
         &self,
         b: &mut Builder,
         direction: Direction,
-        (op, class): (Binary, Class),
+        Shift { op, class }: Shift,
         value: ValueId,
         count: ValueId,
     ) -> ValueId {

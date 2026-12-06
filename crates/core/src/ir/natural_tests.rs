@@ -922,12 +922,23 @@ fn reuses_and_coalesces_blocks_before_growth() {
     }
 }
 
+struct Region {
+    address: ValueId,
+    bytes: u64,
+}
+
 /// Whether the `length` bytes from `left` and those from `right` share
 /// none.
 fn apart(
     b: &mut Builder<'_>,
-    (left, left_bytes): (ValueId, u64),
-    (right, right_bytes): (ValueId, u64),
+    Region {
+        address: left,
+        bytes: left_bytes,
+    }: Region,
+    Region {
+        address: right,
+        bytes: right_bytes,
+    }: Region,
 ) -> ValueId {
     let (left, right) = (b.convert(WORD, left), b.convert(WORD, right));
     let ends = |b: &mut Builder<'_>, at: ValueId, bytes: u64| {
@@ -946,11 +957,7 @@ fn apart(
 /// Ask for the blocks [`resumes_free_list_search_after_coalescing`]
 /// asks for, `word` bytes a word, and answer whether the last two share no
 /// memory.
-fn joined_and_over(
-    b: &mut Builder<'_>,
-    (lib, allocate): (&Library, FunctionId),
-    word: u64,
-) -> ValueId {
+fn joined_and_over(b: &mut Builder<'_>, lib: &Library, allocate: FunctionId, word: u64) -> ValueId {
     // Two blocks too large for a list, three small enough, and the rest of
     // the arena's blocks, after its header of two words.
     let (big, small) = (53, 23);
@@ -981,7 +988,17 @@ fn joined_and_over(
         b.store(super::Width::Word, joined, super::Offset::Words(at), one);
     }
     let other = allocate_words(b, over);
-    apart(b, (joined, requested * word), (other, over * word))
+    apart(
+        b,
+        Region {
+            address: joined,
+            bytes: requested * word,
+        },
+        Region {
+            address: other,
+            bytes: over * word,
+        },
+    )
 }
 
 /// A search that finds no room iterates every arena, joining free blocks
@@ -1007,7 +1024,7 @@ fn resumes_free_list_search_after_coalescing() {
         let allocate = lib.require(Helper::Allocate);
         let check = p.declare("check", &[], &[WORD]);
         p.define(check, |b, _| {
-            let apart = joined_and_over(b, (&lib, allocate), u64::from(bits / 8));
+            let apart = joined_and_over(b, &lib, allocate, u64::from(bits / 8));
             b.ret(&[apart]);
         });
         let ObservedRun { evaluation, .. } = run(&p, check, &[], bits);

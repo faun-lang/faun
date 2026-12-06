@@ -437,7 +437,7 @@ impl Reading<'_> {
         &mut self,
         ctor: CtorId,
         types: &[TypeId],
-        (test, rest): (Test, Option<usize>),
+        test: Test,
         elements: Option<&Elements>,
     ) -> Vec<FieldBinding> {
         types
@@ -446,7 +446,7 @@ impl Reading<'_> {
             .map(|(at, &ty)| {
                 let field = match test {
                     Test::Wrapper | Test::Empty => Field::Whole,
-                    _ if rest == Some(at) => Field::Rest,
+                    Test::Step(rest) if rest == at => Field::Rest,
                     _ => Field::Slot {
                         slot: super::ranges::slot(self.program, ctor, at),
                         tags: tag_count(self.program, ty),
@@ -612,20 +612,20 @@ impl Reading<'_> {
         let elements = elements.filter(|elements| elements.cons == ctor);
         let owner = self.program.ctor(ctor).owner;
         let types = self.program.fields(ctor).to_vec();
-        let (test, rest) = if single_field(self.program, owner).is_some() {
-            (Test::Wrapper, None)
+        let test = if single_field(self.program, owner).is_some() {
+            Test::Wrapper
         } else {
             match shape(self.program, owner) {
-                Shape::Spine { nil, .. } if ctor == nil => (Test::Empty, None),
-                Shape::Spine { recursive, .. } => (Test::Step(recursive), Some(recursive)),
-                Shape::Tagged => (Test::Tag(u64::from(self.program.tag(ctor))), None),
+                Shape::Spine { nil, .. } if ctor == nil => Test::Empty,
+                Shape::Spine { recursive, .. } => Test::Step(recursive),
+                Shape::Tagged => Test::Tag(u64::from(self.program.tag(ctor))),
             }
         };
-        let fields = self.fields(ctor, &types, (test, rest), elements);
+        let fields = self.fields(ctor, &types, test, elements);
         let level = self.known.len();
         self.known.resize(level + types.len(), None);
         self.elements.resize(level + types.len(), None);
-        if let (Some(elements), Some(rest)) = (elements, rest) {
+        if let (Some(elements), Test::Step(rest)) = (elements, test) {
             self.elements[level + rest] = Some(Rc::new(elements.clone()));
         }
         let body = self.block(body);

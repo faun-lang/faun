@@ -30,10 +30,10 @@ fn match_rules<'a, 'l>() -> [MatchRule<'a, 'l>; 4] {
         true
     }
     const fn evaluates(rewrite: &Rewrite<'_>) -> bool {
-        rewrite.rules.evaluate
+        rewrite.rules.evaluates()
     }
     const fn recognises(rewrite: &Rewrite<'_>) -> bool {
-        !rewrite.rules.blind
+        !matches!(rewrite.rules, super::Rules::Recognition)
     }
     [
         Rule::new(always, Rewrite::selected),

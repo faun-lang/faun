@@ -917,7 +917,7 @@ impl<H: Host> Machine<'_, H> {
                     .iter()
                     .map(|&id| self.value(id))
                     .collect::<Result<Vec<_>, _>>()?;
-                let rest = self.elements((sequence[0], sequence[1], sequence[2]))?;
+                let rest = self.elements(Sequence::read(sequence))?;
                 let mut elements = Vec::with_capacity(rest.len() + 1);
                 elements.push(first);
                 elements.extend_from_slice(rest);
@@ -932,9 +932,7 @@ impl<H: Host> Machine<'_, H> {
                     .iter()
                     .map(|&id| self.value(id))
                     .collect::<Result<Vec<_>, _>>()?;
-                let mut elements = self
-                    .elements((sequence[0], sequence[1], sequence[2]))?
-                    .to_vec();
+                let mut elements = self.elements(Sequence::read(sequence))?.to_vec();
                 elements.push(last);
                 self.buffers.push(elements);
                 let sequence = [Number::from(self.buffers.len()), Number::ZERO];
@@ -948,9 +946,7 @@ impl<H: Host> Machine<'_, H> {
                     .map(|&id| self.value(id))
                     .collect::<Result<Vec<_>, _>>()?;
                 let index = self.value(sequence[3])?;
-                let mut elements = self
-                    .elements((sequence[0], sequence[1], sequence[2]))?
-                    .to_vec();
+                let mut elements = self.elements(Sequence::read(sequence))?.to_vec();
                 let slot = index
                     .index()
                     .and_then(|index| elements.get_mut(index))
@@ -962,9 +958,7 @@ impl<H: Host> Machine<'_, H> {
             }
             Op::BufferMove { operands, .. } => {
                 let operands = self.ids(operands)?.to_vec();
-                let mut elements = self
-                    .elements((operands[0], operands[1], operands[2]))?
-                    .to_vec();
+                let mut elements = self.elements(Sequence::read(&operands))?.to_vec();
                 let counts = [3, 4, 5].map(|at| {
                     self.value(operands[at])
                         .ok()
@@ -986,8 +980,7 @@ impl<H: Host> Machine<'_, H> {
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = self.ids(operands)?.to_vec();
-                let [first, then] =
-                    [0, 3].map(|at| (operands[at], operands[at + 1], operands[at + 2]));
+                let [first, then] = [0, 3].map(|at| Sequence::read(&operands[at..]));
                 let (first, then) = if matches!(op, Op::BufferPrepend { .. }) {
                     (then, first)
                 } else {
@@ -1076,10 +1069,7 @@ impl<H: Host> Machine<'_, H> {
         self.bind(results, std::slice::from_ref(&value))
     }
 
-    fn elements(
-        &self,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
-    ) -> Result<&[Vec<Number>], Error> {
+    fn elements(&self, Sequence { buffer, start, len }: Sequence) -> Result<&[Vec<Number>], Error> {
         let elements = self.buffer(buffer)?;
         let start = self
             .value(start)?
@@ -1262,10 +1252,19 @@ impl<H: Host> Machine<'_, H> {
                 Run::MulAdd | Run::MulSub => self.digit(at)?,
                 Run::Mul => 0,
             };
-            let (digit, next) = digit_step(run, bits, (x, y, u128::from(other)), carry);
-            let bytes = digit.to_le_bytes();
+            let step = digit_step(
+                run,
+                bits,
+                DigitOperands {
+                    input: x,
+                    other: y,
+                    multiplier: u128::from(other),
+                },
+                carry,
+            );
+            let bytes = step.digit.to_le_bytes();
             self.memory.write(at, &bytes[..usize::from(bits / 8)])?;
-            carry = next;
+            carry = step.carry;
         }
         u64::try_from(carry).map_err(|_| invalid("a carry wider than a word"))
     }
@@ -1281,36 +1280,68 @@ impl<H: Host> Machine<'_, H> {
     }
 }
 
-/// One digit of a digit run on words `bits` wide: from `x`, the digit of
-/// the run read, `y`, the digit of the other run or the one already where
-/// the digit is written, and `by`, the digit multiplying, with `carry` in,
-/// the digit written and what carries on.
-fn digit_step(run: Run, bits: u16, (x, y, by): (u128, u128, u128), carry: u128) -> (u128, u128) {
+struct Sequence {
+    buffer: ValueId,
+    start: ValueId,
+    len: ValueId,
+}
+
+impl Sequence {
+    const fn read(values: &[ValueId]) -> Self {
+        Self {
+            buffer: values[0],
+            start: values[1],
+            len: values[2],
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DigitOperands {
+    input: u128,
+    other: u128,
+    multiplier: u128,
+}
+
+struct DigitStep {
+    digit: u128,
+    carry: u128,
+}
+
+impl DigitStep {
+    const fn from_total(total: u128, base: u128) -> Self {
+        Self {
+            digit: total % base,
+            carry: total / base,
+        }
+    }
+}
+
+fn digit_step(run: Run, bits: u16, operands: DigitOperands, carry: u128) -> DigitStep {
+    let DigitOperands {
+        input,
+        other,
+        multiplier,
+    } = operands;
     let base = 1u128 << bits;
     match run {
-        Run::Add => {
-            let sum = x + y + carry;
-            (sum % base, sum / base)
-        }
+        Run::Add => DigitStep::from_total(input + other + carry, base),
         Run::Sub => {
-            let subtrahend = y + carry;
-            ((x + base - subtrahend) % base, u128::from(x < subtrahend))
+            let subtrahend = other + carry;
+            DigitStep {
+                digit: (input + base - subtrahend) % base,
+                carry: u128::from(input < subtrahend),
+            }
         }
-        Run::Mul => {
-            let product = x * by + carry;
-            (product % base, product / base)
-        }
-        Run::MulAdd => {
-            let sum = x * by + y + carry;
-            (sum % base, sum / base)
-        }
+        Run::Mul => DigitStep::from_total(input * multiplier + carry, base),
+        Run::MulAdd => DigitStep::from_total(input * multiplier + other + carry, base),
         Run::MulSub => {
-            let product = x * by + carry;
+            let product = input * multiplier + carry;
             let low = product % base;
-            (
-                (y + base - low) % base,
-                product / base + u128::from(y < low),
-            )
+            DigitStep {
+                digit: (other + base - low) % base,
+                carry: product / base + u128::from(other < low),
+            }
         }
     }
 }

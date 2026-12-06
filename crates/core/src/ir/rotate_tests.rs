@@ -8,12 +8,18 @@ fn opaque(b: &mut Builder, value: u64) -> ValueId {
     b.loop_(&[value], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Constant,
+    Runtime,
+}
+
 /// The numbers from `start` to fifteen added up, the start known before
 /// the program runs or not.
-fn count(start: u64, known: bool) -> Program {
+fn count(start: u64, source: Start) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
-        let start = if known {
+        let start = if source == Start::Constant {
             b.constant(Class::Word, start)
         } else {
             opaque(b, start)
@@ -43,10 +49,10 @@ fn count(start: u64, known: bool) -> Program {
 
 /// Where `expected` is among the numbers from `start` to fifteen, or
 /// sixteen: a walk that stops at what it seeks or at the end.
-fn search(start: u64, known: bool, expected: u64) -> Program {
+fn search(start: u64, source: Start, expected: u64) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
-        let start = if known {
+        let start = if source == Start::Constant {
             b.constant(Class::Word, start)
         } else {
             opaque(b, start)
@@ -114,7 +120,7 @@ fn laid_out(p: &Program) -> (bool, bool) {
 
 #[test]
 fn rotates_guaranteed_loop_without_entry_check() {
-    let source = count(0, true);
+    let source = count(0, Start::Constant);
     validate(&source).unwrap();
     let value = rotate(&source);
     validate(&value).unwrap();
@@ -126,7 +132,7 @@ fn rotates_guaranteed_loop_without_entry_check() {
 #[test]
 fn retains_entry_check_for_optional_loop() {
     for start in [0, 5, 16, 20] {
-        let source = count(start, false);
+        let source = count(start, Start::Runtime);
         validate(&source).unwrap();
         let value = rotate(&source);
         validate(&value).unwrap();
@@ -142,7 +148,7 @@ fn retains_entry_check_for_optional_loop() {
 #[test]
 fn rotates_guaranteed_search_to_latch_check() {
     for expected in [0, 1, 7, 15, 16, 99] {
-        let source = search(0, true, expected);
+        let source = search(0, Start::Constant, expected);
         validate(&source).unwrap();
         let value = rotate(&source);
         validate(&value).unwrap();
@@ -160,7 +166,7 @@ fn rotates_guaranteed_search_to_latch_check() {
 #[test]
 fn leaves_optional_search_unrotated() {
     for (start, expected) in [(0, 3), (5, 3), (16, 3), (20, 20), (4, 4)] {
-        let source = search(start, false, expected);
+        let source = search(start, Start::Runtime, expected);
         validate(&source).unwrap();
         let value = rotate(&source);
         validate(&value).unwrap();

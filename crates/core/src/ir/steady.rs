@@ -41,8 +41,12 @@ pub fn steady(source: &Program) -> Program {
     )
 }
 
-/// Which of each loop's parameters go, by the loop's body, and what each
-/// that goes is the same as.
+struct LoopEntry {
+    initial: Vec<ValueId>,
+    body: RegionId,
+}
+
+/// Loop parameters that can be replaced by their initial values.
 struct Found {
     dropped: HashMap<RegionId, Vec<bool>>,
     same: Vec<Option<ValueId>>,
@@ -54,25 +58,28 @@ impl Found {
             dropped: HashMap::default(),
             same: vec![None; source.values_count()],
         };
-        let loops: Vec<(Vec<ValueId>, RegionId)> = source
+        let loops: Vec<LoopEntry> = source
             .functions()
             .iter()
             .filter_map(super::Function::body)
             .flat_map(|body| source.walk_within(body))
             .filter_map(|(op, _)| match *op {
-                Op::Loop { initial, body } => Some((source.values(initial).to_vec(), body)),
+                Op::Loop { initial, body } => Some(LoopEntry {
+                    initial: source.values(initial).to_vec(),
+                    body,
+                }),
                 _ => None,
             })
             .collect();
         let rounds: Vec<Vec<Vec<ValueId>>> = loops
             .iter()
-            .map(|&(_, body)| continues(source, body))
+            .map(|entry| continues(source, entry.body))
             .collect();
         while loops
             .iter()
             .zip(&rounds)
-            .fold(false, |changed, ((initial, body), rounds)| {
-                found.settle(source, (initial, *body), rounds) || changed
+            .fold(false, |changed, (entry, rounds)| {
+                found.settle(source, entry, rounds) || changed
             })
         {}
         found
@@ -89,15 +96,10 @@ impl Found {
     /// Drop every parameter of the loop of `body`, started with `initial`
     /// and passed `rounds` where it iterates, that each round hands
     /// itself or what started it. Whether any went.
-    fn settle(
-        &mut self,
-        source: &Program,
-        (initial, body): (&[ValueId], RegionId),
-        rounds: &[Vec<ValueId>],
-    ) -> bool {
-        let params = source.values(source.region(body).params);
+    fn settle(&mut self, source: &Program, entry: &LoopEntry, rounds: &[Vec<ValueId>]) -> bool {
+        let params = source.values(source.region(entry.body).params);
         let mut changed = false;
-        for (at, (&param, &start)) in params.iter().zip(initial).enumerate() {
+        for (at, (&param, &start)) in params.iter().zip(&entry.initial).enumerate() {
             if self.same[param.index()].is_some() {
                 continue;
             }
@@ -109,7 +111,7 @@ impl Found {
             if steady {
                 self.same[param.index()] = Some(start);
                 self.dropped
-                    .entry(body)
+                    .entry(entry.body)
                     .or_insert_with(|| vec![false; params.len()])[at] = true;
                 changed = true;
             }

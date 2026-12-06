@@ -380,33 +380,44 @@ impl<'a> Facts<'a> {
     }
 
     /// Pair each subpattern with the corresponding field or list part type.
-    fn parts<'p>(&self, pattern: &'p Pattern, ty: Type) -> Vec<(&'p Pattern, Type)> {
+    fn parts<'p>(&self, pattern: &'p Pattern, ty: Type) -> Vec<TypedPart<'p>> {
         match (pattern, ty.kind()) {
             (Pattern::Constructor(constructor, patterns), _) => patterns
                 .iter()
                 .zip(self.fields(*constructor, ty).unwrap_or_default())
+                .map(|(pattern, ty)| TypedPart { pattern, ty })
                 .collect(),
-            (Pattern::Product(patterns), TypeKind::Tuple(members)) => {
-                patterns.iter().zip(members.iter().copied()).collect()
-            }
+            (Pattern::Product(patterns), TypeKind::Tuple(members)) => patterns
+                .iter()
+                .zip(members.iter().copied())
+                .map(|(pattern, ty)| TypedPart { pattern, ty })
+                .collect(),
             (Pattern::List(elements, rest), TypeKind::Named(_, arguments)) => {
                 let element = arguments.first().copied();
                 elements
                     .iter()
-                    .filter_map(|pattern| Some((pattern, element?)))
-                    .chain(rest.as_deref().map(|rest| (rest, ty)))
+                    .filter_map(|pattern| {
+                        Some(TypedPart {
+                            pattern,
+                            ty: element?,
+                        })
+                    })
+                    .chain(rest.as_deref().map(|pattern| TypedPart { pattern, ty }))
                     .collect()
             }
             (Pattern::Split(split), TypeKind::Named(_, arguments)) => {
                 let element = arguments.first().copied();
-                std::iter::once((&split.front, ty))
-                    .chain(
-                        split
-                            .last
-                            .iter()
-                            .filter_map(|pattern| Some((pattern, element?))),
-                    )
-                    .collect()
+                std::iter::once(TypedPart {
+                    pattern: &split.front,
+                    ty,
+                })
+                .chain(split.last.iter().filter_map(|pattern| {
+                    Some(TypedPart {
+                        pattern,
+                        ty: element?,
+                    })
+                }))
+                .collect()
             }
             _ => Vec::new(),
         }
@@ -590,11 +601,26 @@ impl Outcome {
     }
 }
 
+struct TypedPart<'a> {
+    pattern: &'a Pattern,
+    ty: Type,
+}
+
+struct ScrutineeState {
+    slot: usize,
+    state: State,
+}
+
+struct PartBinding {
+    local: LocalId,
+    slot: usize,
+}
+
 #[derive(Default)]
 struct Apart {
-    took: Vec<(usize, State)>,
+    took: Vec<ScrutineeState>,
     parts: Vec<usize>,
-    bound: Vec<(LocalId, usize)>,
+    bound: Vec<PartBinding>,
 }
 
 impl Apart {
@@ -607,8 +633,8 @@ impl Apart {
 
     /// Restore the scrutinees and release their parts after a failed condition.
     fn undone(&self, mut states: Vec<State>) -> Vec<State> {
-        for (whole, state) in &self.took {
-            states[*whole] = *state;
+        for saved in &self.took {
+            states[saved.slot] = saved.state;
         }
         for part in &self.parts {
             states[*part] = State::Empty;

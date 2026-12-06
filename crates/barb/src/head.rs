@@ -44,7 +44,8 @@ pub(crate) fn heads(program: &mut Program) {
             let copy = copies[&(producer, reader)];
             let head = Head::of(
                 program,
-                (producer, copy),
+                producer,
+                copy,
                 found.producers[&producer]
                     .expect("a requested copy must refer to a recognized producer"),
                 reader,
@@ -188,7 +189,7 @@ struct Head {
 }
 
 impl Head {
-    fn of(program: &Program, (producer, copy): (FnId, FnId), shape: Shape, reader: Reader) -> Self {
+    fn of(program: &Program, producer: FnId, copy: FnId, shape: Shape, reader: Reader) -> Self {
         let arity = program.params(producer).len();
         let total = program.params(copy).len();
         let result_type = program.function(copy).result;
@@ -595,6 +596,28 @@ fn constructor(program: &Program, expr: ExprId) -> Option<CtorId> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct JoinBody<'a> {
+    bindings: &'a [ExprId],
+    tail: ExprId,
+    base: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Fallback<'a> {
+    bindings: &'a [ExprId],
+    base: usize,
+    first_bindings: &'a HashSet<usize>,
+    result: Atom,
+    use_count: UseCount,
+}
+
+#[derive(Clone, Copy)]
+enum UseCount {
+    Once,
+    Other,
+}
+
 struct Rewrite<'a> {
     recognised: &'a Recognised,
     sites: &'a HashMap<ExprId, Site>,
@@ -663,10 +686,14 @@ impl Rewrite<'_> {
             return self.joined(
                 program,
                 head,
-                (&bindings, body.tail),
-                (locals, base),
+                JoinBody {
+                    bindings: &bindings,
+                    tail: body.tail,
+                    base,
+                },
+                locals,
                 scope,
-                (first, then),
+                [first, then],
             );
         }
         for &binding in &bindings {
@@ -675,45 +702,57 @@ impl Rewrite<'_> {
         }
         match program.expr(body.tail) {
             Expr::Match(on, arms) => {
-                let mut rebuilt = Vec::new();
-                for arm in program.arms(arms).to_vec() {
-                    let fields = program.fields(arm.ctor).len();
-                    let mut inner = locals.clone();
-                    inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
-                    let mut arm_scope = Scope::at(scope.level + fields);
-                    let result = self.headed(program, head, arm.body, inner, &mut arm_scope);
-                    rebuilt.push(Arm {
-                        ctor: arm.ctor,
-                        body: copy::close(program, arm_scope, result),
-                    });
-                }
-                let arms = program.terms.store_arms(&rebuilt);
+                let arms = self.headed_arms(program, head, arms, &locals, scope);
                 copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
             }
             _ => self.headed_expr(program, head, body.tail, &locals, scope),
         }
     }
 
+    fn headed_arms(
+        &self,
+        program: &mut Program,
+        head: &Head,
+        arms: super::Range,
+        locals: &[Atom],
+        scope: &Scope,
+    ) -> super::Range {
+        let mut rebuilt = Vec::new();
+        for arm in program.arms(arms).to_vec() {
+            let fields = program.fields(arm.ctor).len();
+            let mut inner = locals.to_vec();
+            inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
+            let mut arm_scope = Scope::at(scope.level + fields);
+            let result = self.headed(program, head, arm.body, inner, &mut arm_scope);
+            rebuilt.push(Arm {
+                ctor: arm.ctor,
+                body: copy::close(program, arm_scope, result),
+            });
+        }
+        program.terms.store_arms(&rebuilt)
+    }
+
     fn joined(
         &self,
         program: &mut Program,
         head: &Head,
-        (bindings, tail): (&[ExprId], ExprId),
-        (mut locals, base): (Vec<Atom>, usize),
+        body: JoinBody<'_>,
+        mut locals: Vec<Atom>,
         scope: &mut Scope,
-        (first, then): (Atom, Atom),
+        [first, then]: [Atom; 2],
     ) -> Atom {
+        let JoinBody { bindings, base, .. } = body;
         // A binding needed by the first list need not be copied again for the
         // fallback.
         let firsts = needs(program, bindings, base, first.0.index());
-        let first_once = read_once(program, (bindings, tail), base, first.0.index());
-        let then_once = read_once(program, (bindings, tail), base, then.0.index());
+        let first_once = read_count(program, &body, first.0.index());
+        let then_once = read_count(program, &body, then.0.index());
         for (at, &binding) in bindings.iter().enumerate() {
             let level = base + at;
             let value = if !firsts.contains(&level) {
                 UNREAD
             } else if level == first.0.index() {
-                self.rewrite_result(program, head, binding, (&locals, first_once), scope)
+                self.rewrite_result(program, head, binding, &locals, first_once, scope)
             } else {
                 self.copied(program, binding, &locals, scope)
             };
@@ -724,17 +763,21 @@ impl Rewrite<'_> {
         } else {
             locals[first.0.index()]
         };
-        let moved = |level: usize| !firsts.contains(&level);
         let after = scope.level + program.fields(head.nothing).len();
         let otherwise = self.otherwise(
             program,
             head,
-            (bindings, base, &moved),
+            Fallback {
+                bindings,
+                base,
+                first_bindings: &firsts,
+                result: then,
+                use_count: then_once,
+            },
             locals,
-            (then, then_once),
             after,
         );
-        let arms = tried_arms(program, head, (tried, otherwise), scope.level);
+        let arms = tried_arms(program, head, tried, otherwise, scope.level);
         copy::push(program, scope, Expr::Match(tried, arms))
     }
 
@@ -742,22 +785,28 @@ impl Rewrite<'_> {
         &self,
         program: &mut Program,
         head: &Head,
-        (bindings, base, moved): (&[ExprId], usize, &dyn Fn(usize) -> bool),
+        fallback: Fallback<'_>,
         mut locals: Vec<Atom>,
-        (then, then_once): (Atom, bool),
         level: usize,
     ) -> Body {
+        let Fallback {
+            bindings,
+            base,
+            first_bindings,
+            result: then,
+            use_count,
+        } = fallback;
         let mut scope = Scope::at(level);
         for (at, &binding) in bindings.iter().enumerate() {
             let level = base + at;
-            if !moved(level) {
+            if first_bindings.contains(&level) {
                 continue;
             }
             // An arm can bind levels that belong to later locals in the
             // enclosing body.
             let before = &locals[..level];
             locals[level] = if level == then.0.index() {
-                self.rewrite_result(program, head, binding, (before, then_once), &mut scope)
+                self.rewrite_result(program, head, binding, before, use_count, &mut scope)
             } else {
                 self.copied(program, binding, before, &mut scope)
             };
@@ -775,10 +824,11 @@ impl Rewrite<'_> {
         program: &mut Program,
         head: &Head,
         id: ExprId,
-        (locals, once): (&[Atom], bool),
+        locals: &[Atom],
+        use_count: UseCount,
         scope: &mut Scope,
     ) -> Atom {
-        if once {
+        if matches!(use_count, UseCount::Once) {
             self.headed_expr(program, head, id, locals, scope)
         } else {
             let value = self.copied(program, id, locals, scope);
@@ -810,7 +860,7 @@ impl Rewrite<'_> {
                 copy::push(program, scope, Expr::Call(head.copy, args))
             }
             Expr::Con(ctor, fields) if ctor == head.shape.push && head.reader == Reader::Head => {
-                pushed_onto_nothing(program, head, (ctor, fields), locals, scope)
+                pushed_onto_nothing(program, head, fields, locals, scope)
             }
             _ => {
                 let value = self.copied(program, id, locals, scope);
@@ -858,7 +908,7 @@ fn leaf(program: &mut Program, head: &Head, list: Atom, scope: &mut Scope) -> At
 fn pushed_onto_nothing(
     program: &mut Program,
     head: &Head,
-    (ctor, fields): (CtorId, super::Range),
+    fields: super::Range,
     locals: &[Atom],
     scope: &mut Scope,
 ) -> Atom {
@@ -881,13 +931,14 @@ fn pushed_onto_nothing(
         })
         .collect();
     let fields = program.terms.store_atoms(fields.into_iter());
-    copy::push(program, scope, Expr::Con(ctor, fields))
+    copy::push(program, scope, Expr::Con(head.shape.push, fields))
 }
 
 fn tried_arms(
     program: &mut Program,
     head: &Head,
-    (tried, otherwise): (Atom, Body),
+    tried: Atom,
+    otherwise: Body,
     level: usize,
 ) -> super::Range {
     let arms: Vec<Arm> = (0..program.ctors(head.result_type).len())
@@ -905,18 +956,22 @@ fn tried_arms(
     program.terms.store_arms(&arms)
 }
 
-fn read_once(
-    program: &Program,
-    (bindings, tail): (&[ExprId], ExprId),
-    base: usize,
-    level: usize,
-) -> bool {
+fn read_count(program: &Program, body: &JoinBody<'_>, level: usize) -> UseCount {
+    let JoinBody {
+        bindings,
+        tail,
+        base,
+    } = *body;
     let Some(at) = level.checked_sub(base).filter(|&at| at < bindings.len()) else {
-        return false;
+        return UseCount::Other;
     };
     let mut after = bindings[at + 1..].to_vec();
     after.push(tail);
-    walk::reads(program, walk::nested(program, after), level) == 1
+    if walk::reads(program, walk::nested(program, after), level) == 1 {
+        UseCount::Once
+    } else {
+        UseCount::Other
+    }
 }
 
 fn joins(recognised: &Recognised, id: FnId) -> bool {

@@ -555,10 +555,7 @@ fn again_expr(program: &Numeric) -> usize {
     clippy::too_many_lines,
     reason = "two definitions and the sum, written out"
 )]
-fn counted_down(
-    (count, code): (u64, u64),
-    step: impl Fn(&mut Terms) -> (Vec<Term>, Term),
-) -> Numeric {
+fn counted_down(count: u64, code: u64, step: impl Fn(&mut Terms) -> (Vec<Term>, Term)) -> Numeric {
     let mut terms = Terms(0);
     let main = Block {
         statements: statements(vec![terms.constant(count), terms.constant(code)], 1),
@@ -625,7 +622,7 @@ fn counted_down(
 /// call joined would widen the code without end.
 #[test]
 fn evaluates_small_countdown_exactly() {
-    let program = counted_down((3, 0), |terms| {
+    let program = counted_down(3, 0, |terms| {
         // 3 the code doubled, 4 one, 5 that and one.
         let doubled = terms.call(2, vec![1, 1], Some(Operation::Add));
         let one = terms.constant(1);
@@ -650,7 +647,7 @@ fn evaluates_small_countdown_exactly() {
 /// that reaches it.
 #[test]
 fn reuses_duplicate_countdown_analysis() {
-    let program = counted_down((40, 1), |terms| {
+    let program = counted_down(40, 1, |terms| {
         // 3 and 4 the rest's answer twice, 5 their sum.
         let first = terms.call(1, vec![2, 1], None);
         let second = terms.call(1, vec![2, 1], None);
@@ -661,7 +658,7 @@ fn reuses_duplicate_countdown_analysis() {
     // Forty is more than is walked apart: the joined walk answers.
     let solution = solve::<Octagon>(&program);
     assert!(solution.result_bounds[0].is_some());
-    let program = counted_down((16, 1), |terms| {
+    let program = counted_down(16, 1, |terms| {
         let first = terms.call(1, vec![2, 1], None);
         let second = terms.call(1, vec![2, 1], None);
         let sum = terms.call(2, vec![3, 4], Some(Operation::Add));

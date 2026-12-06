@@ -6,8 +6,8 @@ use super::Ty;
 use super::View;
 use super::unify::{Scheme, Variance, free_variables};
 use super::{
-    Bound, Checker, Environment, Facts, FieldImpl, MethodImpl, Reach, UnsignedMethod, failure,
-    first_order, has_hole, passable,
+    Bound, Checker, Environment, Facts, FieldImpl, MethodImpl, MethodSource, Reach, UnsignedMethod,
+    failure, first_order, has_hole, passable,
 };
 use crate::blessed::PreludeIds;
 use crate::declarations as n;
@@ -283,7 +283,7 @@ impl<'a> Checker<'a> {
                     owner,
                     target: signature.name,
                     scheme,
-                    bound: false,
+                    source: MethodSource::Definition,
                 });
         }
         Ok(())
@@ -353,7 +353,7 @@ impl<'a> Checker<'a> {
             owner: method.owner,
             target: name,
             scheme,
-            bound: false,
+            source: MethodSource::Definition,
         });
     }
 

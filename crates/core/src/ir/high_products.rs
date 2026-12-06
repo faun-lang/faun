@@ -54,7 +54,8 @@ impl Pass for Halves {
         let (x, y) = (rebuild.value(left), rebuild.value(right));
         match op {
             Binary::MulHigh => {
-                let (low, high) = super::digits::mul_halves(b, x, y, self.word_bits);
+                let super::digits::WideProduct { low, high } =
+                    super::digits::mul_halves(b, x, y, self.word_bits);
                 self.lows.insert((x, y), low);
                 rebuild.stands_for(results[0], high);
                 true

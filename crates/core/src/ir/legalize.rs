@@ -224,15 +224,22 @@ fn managed_runtime(
             release,
             library,
             cells,
-            growths(source, config.join_routines)
-                .into_iter()
-                .map(|(growth, shape)| {
-                    (
-                        growth,
-                        shapes.packed[shape.index()].clone(),
-                        shapes.descriptors[shape.index()],
-                    )
-                }),
+            growths(
+                source,
+                if config.join_routines {
+                    JoinRoutines::Include
+                } else {
+                    JoinRoutines::Omit
+                },
+            )
+            .into_iter()
+            .map(|(growth, shape)| {
+                (
+                    growth,
+                    shapes.packed[shape.index()].clone(),
+                    shapes.descriptors[shape.index()],
+                )
+            }),
             config,
         )
     });
@@ -285,13 +292,21 @@ fn word(b: &mut Builder, value: ValueId) -> ValueId {
     }
 }
 
+#[derive(Clone, Copy)]
+enum JoinRoutines {
+    Include,
+    Omit,
+}
+
 /// Each way a program grows a sequence, and the shape of its elements, each
-/// once. With `joins`, a join of two sequences is made a routine of its own.
-fn growths(source: &Program, joins: bool) -> BTreeSet<(Growth, ShapeId)> {
+/// once. A join can be emitted as its own routine.
+fn growths(source: &Program, joins: JoinRoutines) -> BTreeSet<(Growth, ShapeId)> {
     shapes_of(source, |op| match op {
         Op::BufferPush { shape, .. } => Some((Growth::Push, shape)),
         Op::BufferPrepend { shape, .. } => Some((Growth::Prepend, shape)),
-        Op::BufferExtend { shape, .. } if joins => Some((Growth::Join, shape)),
+        Op::BufferExtend { shape, .. } if matches!(joins, JoinRoutines::Include) => {
+            Some((Growth::Join, shape))
+        }
         Op::BufferAppend { shape, .. } | Op::BufferExtend { shape, .. } => {
             Some((Growth::Extend, shape))
         }
@@ -484,6 +499,11 @@ fn check_classes(source: &Program, config: Config) -> Result<(), String> {
     Ok(())
 }
 
+struct ConstantFactor {
+    other: ValueId,
+    factor: u64,
+}
+
 /// The helper a natural operation calls: one dividing by a word where the
 /// divisor is known to be one.
 /// The factor of a product known before the program runs, and the other,
@@ -492,10 +512,16 @@ fn constant_factor(
     divisors: &BTreeMap<ValueId, Word>,
     left: ValueId,
     right: ValueId,
-) -> Option<(ValueId, u64)> {
+) -> Option<ConstantFactor> {
     match (divisors.get(&left), divisors.get(&right)) {
-        (_, Some(&Word::Constant(factor))) => Some((left, factor)),
-        (Some(&Word::Constant(factor)), _) => Some((right, factor)),
+        (_, Some(&Word::Constant(factor))) => Some(ConstantFactor {
+            other: left,
+            factor,
+        }),
+        (Some(&Word::Constant(factor)), _) => Some(ConstantFactor {
+            other: right,
+            factor,
+        }),
         _ => None,
     }
 }

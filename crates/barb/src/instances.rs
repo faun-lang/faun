@@ -500,15 +500,15 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
         ..Flow::default()
     };
     let rounds = super::calls::rounds(&super::calls::graph(program));
-    let copied = copied_per_family(program);
+    let policies = copy_policies(program);
     let mut within = vec![false; count];
     for round in &rounds {
         for &id in round {
             within[id.index()] = true;
-            interface(program, layouts, &mut flow, (id, copied[id.index()]));
+            interface(program, layouts, &mut flow, id, policies[id.index()]);
         }
         for &id in round {
-            followed(program, layouts, (&within, &mut flow), id);
+            followed(program, layouts, &within, &mut flow, id);
         }
         for &id in round {
             within[id.index()] = false;
@@ -521,7 +521,7 @@ fn solve(program: &Program, layouts: &Layouts) -> Flow {
     flow
 }
 
-fn followed(program: &Program, layouts: &Layouts, (within, flow): (&[bool], &mut Flow), id: FnId) {
+fn followed(program: &Program, layouts: &Layouts, within: &[bool], flow: &mut Flow, id: FnId) {
     let Some(body) = program.function(id).body() else {
         return;
     };
@@ -544,7 +544,7 @@ fn followed(program: &Program, layouts: &Layouts, (within, flow): (&[bool], &mut
     flow.sites[id.index()] = sites;
 }
 
-fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, (id, copied): (FnId, bool)) {
+fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, id: FnId, policy: CopyPolicy) {
     let mut leaves = Vec::new();
     let mut starts = Vec::new();
     for &ty in program.params(id) {
@@ -555,7 +555,7 @@ fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, (id, copied)
     leaves.extend(flow.fresh_leaves(layouts, program.function(id).result));
     if program.function(id).body().is_none() && !super::split::never_returns(program, id) {
         flow.pin(&leaves);
-    } else if !copied {
+    } else if policy == CopyPolicy::Shared {
         for (at, &node) in leaves.iter().enumerate() {
             let ty = flow.types[node];
             let shared = flow.global(Global::Shared(id, at), ty);
@@ -565,23 +565,34 @@ fn interface(program: &Program, layouts: &Layouts, flow: &mut Flow, (id, copied)
     flow.interfaces[id.index()] = Interface { leaves, starts };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyPolicy {
+    PerFamily,
+    Shared,
+}
+
 const COPIED: usize = 24;
 
 /// Analyze a large definition once to avoid spending more on its copies than
 /// specialization saves.
-fn copied_per_family(program: &Program) -> Vec<bool> {
+fn copy_policies(program: &Program) -> Vec<CopyPolicy> {
     let recognised = program.recognition();
     program
         .function_ids()
         .map(|id| {
             let Some(body) = program.function(id).body() else {
-                return false;
+                return CopyPolicy::Shared;
             };
-            recognised
+            if recognised
                 .sequences
                 .get(id.index())
                 .is_some_and(Option::is_some)
                 || super::walk::within(program, body).take(COPIED + 1).count() <= COPIED
+            {
+                CopyPolicy::PerFamily
+            } else {
+                CopyPolicy::Shared
+            }
         })
         .collect()
 }
@@ -1100,7 +1111,7 @@ fn emit(program: &Program, found: &Analysis, canon: &dyn Fn(Class) -> Class) -> 
         order: Vec::new(),
         seen: HashSet::default(),
     };
-    let (ids, first) = declared(program, found, &mut typed, &mut out);
+    let Declarations { ids, first } = declared(program, found, &mut typed, &mut out);
     retype_fields(program, found, &mut typed, &mut out);
     let Analysis {
         layouts,
@@ -1108,7 +1119,7 @@ fn emit(program: &Program, found: &Analysis, canon: &dyn Fn(Class) -> Class) -> 
         walks,
     } = found;
     let mut bodies = Vec::new();
-    for (at, id) in first {
+    for WrittenDefinition { walk: at, id } in first {
         let walked = &walks.walked[at];
         let body = program
             .function(walked.id)
@@ -1133,6 +1144,16 @@ fn emit(program: &Program, found: &Analysis, canon: &dyn Fn(Class) -> Class) -> 
     }
 }
 
+struct Declarations {
+    ids: Vec<FnId>,
+    first: Vec<WrittenDefinition>,
+}
+
+struct WrittenDefinition {
+    walk: usize,
+    id: FnId,
+}
+
 /// For each canonical context, the first walk determines the emitted
 /// definition.
 fn declared(
@@ -1140,7 +1161,7 @@ fn declared(
     analysis: &Analysis,
     typed: &mut Typed<'_>,
     out: &mut Program,
-) -> (Vec<FnId>, Vec<(usize, FnId)>) {
+) -> Declarations {
     let walks = &analysis.walks;
     let mut written: HashMap<(FnId, Vec<Class>), FnId> = HashMap::default();
     let mut used = vec![false; program.functions().len()];
@@ -1157,7 +1178,7 @@ fn declared(
             ids.push(id);
             continue;
         }
-        let signature = signature(program, analysis, walked, (typed, out));
+        let signature = signature(program, analysis, walked, typed, out);
         let (params, result) = signature.split_at(signature.len() - 1);
         let id = if used[walked.id.index()] {
             out.copy_function(walked.id, &format!("#{at}"), params, result[0])
@@ -1168,9 +1189,9 @@ fn declared(
         };
         written.insert(key, id);
         ids.push(id);
-        first.push((at, id));
+        first.push(WrittenDefinition { walk: at, id });
     }
-    (ids, first)
+    Declarations { ids, first }
 }
 
 fn signature(
@@ -1181,7 +1202,8 @@ fn signature(
         walks,
     }: &Analysis,
     walked: &Walked,
-    (typed, out): (&mut Typed<'_>, &mut Program),
+    typed: &mut Typed<'_>,
+    out: &mut Program,
 ) -> Vec<TypeId> {
     let Interface { leaves, starts } = &flow.interfaces[walked.id.index()];
     let classes: Vec<Class> = leaves

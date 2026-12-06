@@ -69,8 +69,14 @@ pub struct Type {
     pub name: Symbol,
     /// Whether diagnostic rendering writes this type at each use rather than
     /// as a separate declaration.
-    pub(super) inline: bool,
+    pub(super) display: TypeDisplay,
     pub(super) definition: TypeDefinition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TypeDisplay {
+    Inline,
+    Declaration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +89,7 @@ impl Type {
     /// Return whether diagnostic rendering omits a separate declaration.
     #[must_use]
     pub const fn is_inline(&self) -> bool {
-        self.inline
+        matches!(self.display, TypeDisplay::Inline)
     }
 
     /// Constructors are assigned once, including an empty run for an empty type.

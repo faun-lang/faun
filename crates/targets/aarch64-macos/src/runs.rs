@@ -8,7 +8,7 @@
 //! overwrites x0 to x7, as selection declares. It counts down with `sub` and
 //! `cbnz`, which leave the carry unchanged.
 
-use crate::machine::{Builder, Inst, Reg, RegisterWidth};
+use crate::machine::{Builder, Inst, ProductOp, Reg, RegisterWidth, ZeroTest};
 use faun_core::ir::natural::Run;
 
 pub(crate) fn emit(asm: &mut Builder, run: Run) {
@@ -62,7 +62,7 @@ fn count_down(asm: &mut Builder, reg: Reg, again: crate::machine::Label) {
     asm.add_imm(reg, reg, -1, RegisterWidth::Word);
     asm.push(Inst::JumpZero {
         reg,
-        nonzero: true,
+        test: ZeroTest::Nonzero,
         width: RegisterWidth::Word,
         target: again,
     });
@@ -77,7 +77,7 @@ fn pairs(asm: &mut Builder, sign: Sign) {
     let (again, none, done) = (asm.label(), asm.label(), asm.label());
     asm.push(Inst::JumpZero {
         reg: n,
-        nonzero: false,
+        test: ZeroTest::Zero,
         width: RegisterWidth::Word,
         target: none,
     });
@@ -112,7 +112,7 @@ fn products(asm: &mut Builder, run: Run) {
     asm.mov_imm(carry, 0);
     asm.push(Inst::JumpZero {
         reg: n,
-        nonzero: false,
+        test: ZeroTest::Zero,
         width: RegisterWidth::Word,
         target: done,
     });
@@ -123,7 +123,7 @@ fn products(asm: &mut Builder, run: Run) {
         left: high,
         right: x,
         add: Reg::ZR,
-        sub: false,
+        op: ProductOp::Add,
         width: RegisterWidth::Word,
     });
     asm.push(Inst::UMulHigh {

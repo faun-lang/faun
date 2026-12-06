@@ -15,8 +15,8 @@ use crate::{ARG_COUNT, WORD_BITS};
 use barb::index::{Pool, Range};
 use faun_core::ir::natural::Run;
 use faun_core::ir::{
-    Binary, Class, DataId, Exit, FunctionId, Offset, Op as SourceOp, Program, RegionId, Relation,
-    Terminator as SourceTerminator, ValueId, Width,
+    Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op as SourceOp, Program, RegionId,
+    Relation, Terminator as SourceTerminator, ValueId, Width,
 };
 
 use faun_regalloc::FunctionId as Owner;
@@ -537,7 +537,7 @@ enum Immediate {
         scale: u8,
     },
     Shift {
-        up: bool,
+        direction: Direction,
         by: u8,
         bits: u16,
     },
@@ -1826,7 +1826,7 @@ impl Indexed {
                     }
                     (
                         &SourceOp::Shift {
-                            direction: faun_core::ir::Direction::Up,
+                            direction: Direction::Up,
                             value,
                             by: by @ 0..=3,
                         },
@@ -2358,7 +2358,7 @@ impl Selector<'_> {
                     results.first().copied(),
                     &[value],
                     Immediate::Shift {
-                        up: matches!(direction, faun_core::ir::Direction::Up),
+                        direction,
                         by: u8::try_from(by).map_err(|_| "x86 shift distance exceeds 255")?,
                         bits: source.class(results[0]).bits(WORD_BITS),
                     },

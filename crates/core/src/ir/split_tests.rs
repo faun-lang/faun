@@ -88,12 +88,17 @@ fn joined(words: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> 
         .collect()
 }
 
+struct Signature<'a> {
+    params: &'a [Class],
+    results: &'a [Class],
+}
+
 /// That `test` answers the same for every one of `cases`, whole and split,
 /// at every narrow word.
 fn same(
     p: &Program,
     test: FunctionId,
-    (params, results): (&[Class], &[Class]),
+    Signature { params, results }: Signature<'_>,
     cases: &[Vec<BigUint>],
 ) {
     for word_bits in [16, 32] {
@@ -174,7 +179,15 @@ fn preserves_arithmetic_after_word_splitting() {
             .filter(|(x, y)| op != Binary::Sub || x >= y)
             .map(|(x, y)| vec![x, y])
             .collect();
-        same(&p, test, (&[a, c], &[result]), &cases);
+        same(
+            &p,
+            test,
+            Signature {
+                params: &[a, c],
+                results: &[result],
+            },
+            &cases,
+        );
     }
 }
 
@@ -194,7 +207,15 @@ fn preserves_division_after_word_splitting() {
                 .into_iter()
                 .map(|(x, y)| vec![x, y])
                 .collect();
-            same(&p, test, (&[a, divisor], &[a]), &cases);
+            same(
+                &p,
+                test,
+                Signature {
+                    params: &[a, divisor],
+                    results: &[a],
+                },
+                &cases,
+            );
         }
     }
 }
@@ -208,7 +229,15 @@ fn preserves_ordering_after_word_splitting() {
         });
         let mut cases: Vec<_> = pairs(40, 36).into_iter().map(|(x, y)| vec![x, y]).collect();
         cases.extend(numbers(36, 3).into_iter().map(|x| vec![x.clone(), x]));
-        same(&p, test, (&[a, c], &[Class::Word]), &cases);
+        same(
+            &p,
+            test,
+            Signature {
+                params: &[a, c],
+                results: &[Class::Word],
+            },
+            &cases,
+        );
     }
 }
 
@@ -228,7 +257,15 @@ fn preserves_shifts_after_word_splitting() {
             vec![b.shift(result, direction, args[0], by)]
         });
         let cases: Vec<_> = numbers(40, 5).into_iter().map(|x| vec![x]).collect();
-        same(&p, test, (&[a], &[result]), &cases);
+        same(
+            &p,
+            test,
+            Signature {
+                params: &[a],
+                results: &[result],
+            },
+            &cases,
+        );
     }
 }
 
@@ -246,7 +283,15 @@ fn preserves_conversions_after_word_splitting() {
     ] {
         let (p, test) = program(&[a], &[result], |b, args| vec![b.convert(result, args[0])]);
         let cases: Vec<_> = numbers(40, 13).into_iter().map(|x| vec![x]).collect();
-        same(&p, test, (&[a], &[result]), &cases);
+        same(
+            &p,
+            test,
+            Signature {
+                params: &[a],
+                results: &[result],
+            },
+            &cases,
+        );
     }
 }
 
@@ -260,7 +305,15 @@ fn passes_split_values_through_regions_calls_and_fields() {
         .into_iter()
         .flat_map(|x| [0u8, 1, 5, 8].map(|n| vec![x.clone(), BigUint::from(n)]))
         .collect();
-    same(&p, test, (&[wide, Class::Word], &[wide, wide]), &cases);
+    same(
+        &p,
+        test,
+        Signature {
+            params: &[wide, Class::Word],
+            results: &[wide, wide],
+        },
+        &cases,
+    );
 }
 
 /// A function taking a `wide` number and a count, iterating a loop with
@@ -278,7 +331,7 @@ fn crossing(wide: Class) -> (Program, FunctionId) {
     });
     let test = p.declare("test", &[wide, Class::Word], &[wide, wide]);
     p.define(test, |b, args| {
-        let looped = halving(b, [args[0], args[1]], (wide, twice));
+        let looped = halving(b, [args[0], args[1]], wide, twice);
         // Into a cell beside a word, and a buffer, and back.
         let shape = b.shape(&[Class::Word, wide]);
         let seven = b.constant(Class::Word, 7);
@@ -298,7 +351,7 @@ fn crossing(wide: Class) -> (Program, FunctionId) {
 
 /// Down from `count`, halving `x` where the count is odd and doubling a
 /// quarter of it by a call to `twice` where not, all at `wide`.
-fn halving(b: &mut Builder, start: [ValueId; 2], (wide, twice): (Class, FunctionId)) -> ValueId {
+fn halving(b: &mut Builder, start: [ValueId; 2], wide: Class, twice: FunctionId) -> ValueId {
     let zero = b.constant(Class::Word, 0);
     b.loop_(&start, &[wide], |b, state| {
         let [x, n] = [state[0], state[1]];

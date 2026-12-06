@@ -5,6 +5,16 @@ use super::{
     convert_pattern, error, h, located, t,
 };
 
+struct ConstructorPattern<'a> {
+    constructor: Symbol,
+    fields: Vec<PatternField<'a>>,
+}
+
+struct PatternField<'a> {
+    pattern: &'a t::Pattern,
+    ty: Type,
+}
+
 impl Specializer<'_> {
     /// Expand pattern alternatives into separate clauses sharing the same guard
     /// and body.
@@ -187,10 +197,17 @@ impl Specializer<'_> {
             });
             return Ok(Pattern::Bind(local));
         }
-        let fields: Option<(Symbol, Vec<(&t::Pattern, Type)>)> = match (pattern, ty.kind()) {
+        let fields = match (pattern, ty.kind()) {
             (t::Pattern::Constructor(constructor, fields), TypeKind::Named(..)) => {
                 let types = self.constructor_fields(*constructor, ty)?;
-                Some((*constructor, fields.iter().zip(types).collect()))
+                Some(ConstructorPattern {
+                    constructor: *constructor,
+                    fields: fields
+                        .iter()
+                        .zip(types)
+                        .map(|(pattern, ty)| PatternField { pattern, ty })
+                        .collect(),
+                })
             }
             (
                 t::Pattern::Tag(label, fields) | t::Pattern::Constructor(label, fields),
@@ -201,17 +218,28 @@ impl Specializer<'_> {
                     .find(|(found, _)| found == label)
                     .map(|(_, types)| types.clone())
                     .unwrap_or_default();
-                Some((*label, fields.iter().zip(types).collect()))
+                Some(ConstructorPattern {
+                    constructor: *label,
+                    fields: fields
+                        .iter()
+                        .zip(types)
+                        .map(|(pattern, ty)| PatternField { pattern, ty })
+                        .collect(),
+                })
             }
             _ => None,
         };
-        if let Some((constructor, fields)) = fields {
+        if let Some(ConstructorPattern {
+            constructor,
+            fields,
+        }) = fields
+        {
             let fields = fields
                 .into_iter()
-                .map(|(field, ty)| {
+                .map(|PatternField { pattern, ty }| {
                     self.tested(
                         ModuleSite { module, span },
-                        field,
+                        pattern,
                         ty,
                         PatternTests { next, tests },
                     )

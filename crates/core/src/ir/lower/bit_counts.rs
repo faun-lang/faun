@@ -1,13 +1,21 @@
 use super::{Binary, Class, ValueId};
 use crate::ir::Builder;
 
-fn bits_of(
-    b: &mut Builder,
-    count: barb::BitCount,
-    value: ValueId,
-    (word, has_native_count): (u16, bool),
-) -> ValueId {
-    if has_native_count {
+#[derive(Clone, Copy)]
+pub(super) struct CountPlan {
+    pub(super) word: u16,
+    pub(super) method: CountMethod,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CountMethod {
+    Native,
+    Software,
+}
+
+fn bits_of(b: &mut Builder, count: barb::BitCount, value: ValueId, plan: CountPlan) -> ValueId {
+    let CountPlan { word, method } = plan;
+    if matches!(method, CountMethod::Native) {
         return b.count(count, value);
     }
     let bits = count.bits;
@@ -114,8 +122,9 @@ fn word_counts(
     b: &mut Builder,
     count: barb::BitCount,
     value: ValueId,
-    (word, has_native_count): (u16, bool),
+    plan: CountPlan,
 ) -> Vec<ValueId> {
+    let word = plan.word;
     let part = barb::BitCount {
         count: count.count,
         bits: word,
@@ -129,7 +138,7 @@ fn word_counts(
                 b.shift(class, crate::ir::Direction::Down, value, at * word)
             };
             let piece = b.convert(Class::fixed(word), moved);
-            bits_of(b, part, piece, (word, has_native_count))
+            bits_of(b, part, piece, plan)
         })
         .collect()
 }
@@ -139,16 +148,17 @@ pub(super) fn bits_counted(
     b: &mut Builder,
     count: barb::BitCount,
     value: ValueId,
-    (word, has_native_count): (u16, bool),
+    plan: CountPlan,
 ) -> ValueId {
+    let word = plan.word;
     if count.bits <= word {
-        return bits_of(b, count, value, (word, has_native_count));
+        return bits_of(b, count, value, plan);
     }
     let most = Class::Bounded(barb::Bounds {
         low: 0,
         high: Some(u64::from(count.bits)),
     });
-    let counts = word_counts(b, count, value, (word, has_native_count));
+    let counts = word_counts(b, count, value, plan);
     let onward = |b: &mut Builder, here: ValueId, after: ValueId| {
         let class = b.class(here);
         let whole = b.shift(

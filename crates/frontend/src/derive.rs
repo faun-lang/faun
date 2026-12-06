@@ -249,16 +249,29 @@ fn derive(
     Ok(clauses)
 }
 
+struct ConstructorShape {
+    constructor: Symbol,
+    arity: usize,
+}
+
 /// Treat a wrapper as one constructor with one field.
-fn constructors(data: &n::Data) -> Vec<(Symbol, usize)> {
+fn constructors(data: &n::Data) -> Vec<ConstructorShape> {
     data.wrapper.as_ref().map_or_else(
         || {
             data.constructors
                 .iter()
-                .map(|constructor| (constructor.name, constructor.fields.len()))
+                .map(|constructor| ConstructorShape {
+                    constructor: constructor.name,
+                    arity: constructor.fields.len(),
+                })
                 .collect()
         },
-        |wrapper| vec![(wrapper.constructor, 1)],
+        |wrapper| {
+            vec![ConstructorShape {
+                constructor: wrapper.constructor,
+                arity: 1,
+            }]
+        },
     )
 }
 
@@ -301,9 +314,13 @@ struct Writer<'a> {
 
 impl Writer<'_> {
     /// Equality compares fields only within the same constructor.
-    fn equals(&mut self, constructors: &[(Symbol, usize)]) -> Vec<h::Clause> {
+    fn equals(&mut self, constructors: &[ConstructorShape]) -> Vec<h::Clause> {
         let mut clauses = Vec::with_capacity(constructors.len() + 1);
-        for &(constructor, count) in constructors {
+        for &ConstructorShape {
+            constructor,
+            arity: count,
+        } in constructors
+        {
             let (left, right) = pair(constructor, count);
             let mut result = None;
             for index in 0..count {
@@ -329,9 +346,16 @@ impl Writer<'_> {
     }
 
     /// Order constructors by declaration and their fields lexicographically.
-    fn cmp(&mut self, constructors: &[(Symbol, usize)]) -> Vec<h::Clause> {
+    fn cmp(&mut self, constructors: &[ConstructorShape]) -> Vec<h::Clause> {
         let mut clauses = Vec::with_capacity(constructors.len() * 3);
-        for (at, &(constructor, count)) in constructors.iter().enumerate() {
+        for (
+            at,
+            &ConstructorShape {
+                constructor,
+                arity: count,
+            },
+        ) in constructors.iter().enumerate()
+        {
             let (left, right) = pair(constructor, count);
             let mut result = None;
             for index in 0..count {
@@ -360,13 +384,20 @@ impl Writer<'_> {
 
     /// Hash the constructor index before its fields when there are several
     /// constructors.
-    fn hash_into(&mut self, constructors: &[(Symbol, usize)]) -> Vec<h::Clause> {
+    fn hash_into(&mut self, constructors: &[ConstructorShape]) -> Vec<h::Clause> {
         let write_u64 = self
             .prelude
             .write_u64
             .expect("deriving `hash_into` requires `write_u64`");
         let mut clauses = Vec::with_capacity(constructors.len());
-        for (at, &(constructor, count)) in constructors.iter().enumerate() {
+        for (
+            at,
+            &ConstructorShape {
+                constructor,
+                arity: count,
+            },
+        ) in constructors.iter().enumerate()
+        {
             let mut fed = self.local(count);
             if constructors.len() > 1 {
                 let place = self.expr(h::ExprKind::Number(at.into()));

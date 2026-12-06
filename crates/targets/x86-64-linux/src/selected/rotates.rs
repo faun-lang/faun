@@ -21,6 +21,33 @@ pub(super) struct Rotate {
     pub count: Count,
 }
 
+struct Join {
+    result: ValueId,
+    left: ValueId,
+    right: ValueId,
+}
+
+impl Join {
+    const fn new(result: ValueId, left: ValueId, right: ValueId) -> Self {
+        Self {
+            result,
+            left,
+            right,
+        }
+    }
+}
+
+struct HighPart {
+    value: ValueId,
+    shift: u16,
+}
+
+#[derive(PartialEq, Eq)]
+struct Shifted {
+    value: ValueId,
+    count: Count,
+}
+
 #[derive(Default)]
 pub(super) struct Plan {
     pub roots: HashMap<ValueId, Rotate>,
@@ -41,7 +68,7 @@ impl Plan {
                         right,
                     } = *op
                     {
-                        joins.push((result, left, right));
+                        joins.push(Join::new(result, left, right));
                     }
                 }
             }
@@ -51,7 +78,12 @@ impl Plan {
             defs: &defs,
         };
         let mut plan = Self::default();
-        for (result, left, right) in joins {
+        for Join {
+            result,
+            left,
+            right,
+        } in joins
+        {
             if let Some(rotate) = shapes
                 .join(left, right)
                 .or_else(|| shapes.join(right, left))
@@ -114,7 +146,7 @@ impl Shapes<'_> {
         self.program.class(value).bits(WORD_BITS)
     }
 
-    fn high_part(&self, high: ValueId) -> Option<(ValueId, u16)> {
+    fn high_part(&self, high: ValueId) -> Option<HighPart> {
         let (high_shift, kept) = match self.op(high) {
             Some(Op::Convert { value }) => (value, self.bits(high)),
             _ => (high, WORD_BITS),
@@ -127,14 +159,20 @@ impl Shapes<'_> {
         else {
             return None;
         };
-        (kept >= self.bits(moved).saturating_sub(by)).then_some((moved, by))
+        (kept >= self.bits(moved).saturating_sub(by)).then_some(HighPart {
+            value: moved,
+            shift: by,
+        })
     }
 
     /// Matches `low_w(x << n) + ((x << n) >> w)` or complementary shifts.
     ///
     /// The parts have disjoint bits, so XOR and OR agree.
     fn join(&self, low: ValueId, high: ValueId) -> Option<Rotate> {
-        let (moved, by) = self.high_part(high)?;
+        let HighPart {
+            value: moved,
+            shift: by,
+        } = self.high_part(high)?;
         let (low_shift, bits) = match self.op(low)? {
             Op::Convert { value } => (value, self.bits(low)),
             // A 64-bit left shift already drops the bits above the word.
@@ -147,12 +185,13 @@ impl Shapes<'_> {
         if !matches!(bits, 8 | 16 | 32 | 64) {
             return None;
         }
-        let (value, count) = self.shifted(low_shift)?;
+        let shift = self.shifted(low_shift)?;
+        let Shifted { value, count } = shift;
         if self.bits(value) > bits {
             return None;
         }
         if by == bits && bits < WORD_BITS {
-            if self.shifted(moved)? != (value, count) {
+            if self.shifted(moved)? != shift {
                 return None;
             }
         } else if !(moved == value
@@ -169,18 +208,24 @@ impl Shapes<'_> {
         bounded.then_some(Rotate { value, bits, count })
     }
 
-    fn shifted(&self, shifted: ValueId) -> Option<(ValueId, Count)> {
+    fn shifted(&self, shifted: ValueId) -> Option<Shifted> {
         match self.op(shifted)? {
             Op::Shift {
                 direction: Direction::Up,
                 value,
                 by,
-            } => Some((value, Count::Immediate(u8::try_from(by).ok()?))),
+            } => Some(Shifted {
+                value,
+                count: Count::Immediate(u8::try_from(by).ok()?),
+            }),
             Op::Binary {
                 op: Binary::ShiftUp,
                 left,
                 right,
-            } => Some((left, Count::Register(right))),
+            } => Some(Shifted {
+                value: left,
+                count: Count::Register(right),
+            }),
             Op::Binary {
                 op: Binary::Mul,
                 left,
@@ -192,7 +237,7 @@ impl Shapes<'_> {
         }
     }
 
-    fn scaled(&self, value: ValueId, power: ValueId) -> Option<(ValueId, Count)> {
+    fn scaled(&self, value: ValueId, power: ValueId) -> Option<Shifted> {
         let Op::Binary {
             op: Binary::ShiftUp,
             left,
@@ -201,8 +246,10 @@ impl Shapes<'_> {
         else {
             return None;
         };
-        matches!(self.op(left), Some(Op::Constant { value: 1 }))
-            .then_some((value, Count::Register(right)))
+        matches!(self.op(left), Some(Op::Constant { value: 1 })).then_some(Shifted {
+            value,
+            count: Count::Register(right),
+        })
     }
 }
 

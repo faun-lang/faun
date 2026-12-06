@@ -12,8 +12,8 @@ use super::numeric::{
     Block, Call, CallRecognition, Evaluation, Field, FieldBinding, Kind, Numeric, ParameterTest,
     SlotBounds, Term, Test,
 };
-use super::octagon::{Bound, Constraint, Domain, INFINITE, node};
-use super::packs::{Layout, Place};
+use super::octagon::{Bound, Constraint, Domain, INFINITE, Sign, node};
+use super::packs::{Layout, LayoutContext, PackPosition, Recursion};
 use crate::Bounds;
 
 mod state;
@@ -387,7 +387,15 @@ impl<D: Domain> Plan<D> {
                 Evaluation::Body(body) if relates => super::packs::layout(
                     function,
                     body,
-                    (at, &rank, recursive[at]),
+                    LayoutContext {
+                        id: at,
+                        rounds: &rank,
+                        recursion: if recursive[at] {
+                            Recursion::Recursive
+                        } else {
+                            Recursion::Acyclic
+                        },
+                    },
                     &numeric.functions,
                 ),
                 _ => Layout::default(),
@@ -1218,14 +1226,14 @@ fn walk_narrowing<D: Domain>(
 fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>> {
     let values: Vec<Bounds> = entry.values.iter().copied().collect::<Option<_>>()?;
     let params = values.len();
-    let places: Vec<Place> = (0..params).map(|at| layout.place(at)).collect();
+    let places: Vec<Option<PackPosition>> = (0..params).map(|at| layout.place(at)).collect();
     let mut members: Vec<Vec<usize>> = layout
         .sizes
         .iter()
         .map(|&size| vec![usize::MAX; size])
         .collect();
     for (level, place) in places.iter().enumerate() {
-        if let Some((pack, at)) = *place {
+        if let Some(PackPosition { pack, slot: at }) = *place {
             members[pack][at] = level;
         }
     }
@@ -1281,7 +1289,12 @@ fn started<D: Domain>(layout: &Layout, entry: &Entry) -> Option<InitialState<D>>
 }
 
 /// The four ways two values' nodes pair.
-const SIGNS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
+const SIGNS: [(Sign, Sign); 4] = [
+    (Sign::Positive, Sign::Positive),
+    (Sign::Positive, Sign::Negative),
+    (Sign::Negative, Sign::Positive),
+    (Sign::Negative, Sign::Negative),
+];
 
 /// Widen `stored` by `found`, answering whether that changed it. Where
 /// `widen` says, a bound that grows is widened in the direction it grew.

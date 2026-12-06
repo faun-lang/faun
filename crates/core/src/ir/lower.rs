@@ -6,7 +6,7 @@
 //! passing a byte string as an address and length.
 
 mod bit_counts;
-use bit_counts::bits_counted;
+use bit_counts::{CountMethod, CountPlan, bits_counted};
 mod demand;
 use demand::Demand;
 use demand::field_carried;
@@ -349,7 +349,7 @@ enum Callee<'a> {
     Instruction(barb::Operation),
     Float(barb::float::Float),
     Rotation(barb::Rotation),
-    Count(barb::BitCount, u16, bool),
+    Count(barb::BitCount, CountPlan),
     Sequence(barb::SequenceOperation),
     Function(FunctionId),
     TooLong(FunctionId),
@@ -432,11 +432,17 @@ fn declare<'a>(
             continue;
         }
         if let Some(count) = facts.bit_count(id) {
-            let word = routines.word();
+            let method = if routines.counts().has(count.count) {
+                CountMethod::Native
+            } else {
+                CountMethod::Software
+            };
             callees.push(Callee::Count(
                 count,
-                word,
-                routines.counts().has(count.count),
+                CountPlan {
+                    word: routines.word(),
+                    method,
+                },
             ));
             continue;
         }
@@ -1217,7 +1223,7 @@ impl Lowering<'_> {
             }
             if !deferred.is_empty() {
                 let inputs = modular.at(at).map_or(Vec::new(), |inputs| inputs.to_vec());
-                self.build_read(b, (binding, &inputs), &mut deferred, locals, statics);
+                self.build_read(b, binding, &inputs, &mut deferred, locals, statics);
             }
             let value = match self.body_expr(b, binding, modular.at(at), locals, statics) {
                 ReturnValue::Value(value) => {
@@ -1236,7 +1242,7 @@ impl Lowering<'_> {
             let inputs = modular
                 .at(bindings.len())
                 .map_or(Vec::new(), |inputs| inputs.to_vec());
-            self.build_read(b, (body.tail, &inputs), &mut deferred, locals, statics);
+            self.build_read(b, body.tail, &inputs, &mut deferred, locals, statics);
         }
         self.body_expr(b, body.tail, modular.at(bindings.len()), locals, statics)
     }

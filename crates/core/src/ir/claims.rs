@@ -53,6 +53,22 @@ enum ScopeKind {
     Loop,
 }
 
+#[derive(Clone, Copy)]
+enum JoinKind {
+    Prepend,
+    Extend,
+}
+
+impl JoinKind {
+    const fn from_op(op: Op) -> Self {
+        if matches!(op, Op::BufferPrepend { .. }) {
+            Self::Prepend
+        } else {
+            Self::Extend
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Scope {
     claim: Vec<ValueId>,
@@ -63,6 +79,29 @@ struct Scope {
 
 const fn top(scopes: &mut [Scope]) -> &mut Scope {
     scopes.last_mut().expect("a region being walked")
+}
+
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    live: &'a Liveness,
+    index: usize,
+}
+
+impl<'a> Site<'a> {
+    const fn new(live: &'a Liveness, index: usize) -> Self {
+        Self { live, index }
+    }
+}
+
+struct Branch {
+    condition: ValueId,
+    then_region: RegionId,
+    else_region: RegionId,
+}
+
+struct Loop {
+    initial: super::Range,
+    body: RegionId,
 }
 
 struct Placing<'a> {
@@ -149,7 +188,7 @@ impl Placing<'_> {
         self.release_dead(b, scopes, &live, None);
         let len = source.ops(region).len();
         for (at, (op, results)) in source.walk(region).enumerate() {
-            self.op(b, *op, results, scopes, (&live, at));
+            self.op(b, *op, results, scopes, Site::new(&live, at));
             for &result in results {
                 if self.contains(result) {
                     top(scopes).claim.push(result);
@@ -192,7 +231,7 @@ impl Placing<'_> {
         at: usize,
         old: ValueId,
     ) {
-        self.take_times(b, scopes, live, (at, 1), old);
+        self.take_times(b, scopes, live, at, 1, old);
     }
 
     /// Repeated operands require separate claims even at their last use.
@@ -207,7 +246,7 @@ impl Placing<'_> {
         for (place, &old) in olds.iter().enumerate() {
             let times = olds.iter().filter(|&&other| other == old).count();
             if olds.iter().position(|&other| other == old) == Some(place) {
-                self.take_times(b, scopes, live, (at, times), old);
+                self.take_times(b, scopes, live, at, times, old);
             } else {
                 self.claim(b, old);
             }
@@ -219,12 +258,13 @@ impl Placing<'_> {
         &self,
         b: &mut Builder,
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
-        prepends: bool,
+        live: &Liveness,
+        at: usize,
+        join: JoinKind,
         buffers: [ValueId; 2],
     ) {
-        if prepends && buffers[0] == buffers[1] {
-            self.take_times(b, scopes, live, (at, 2), buffers[0]);
+        if matches!(join, JoinKind::Prepend) && buffers[0] == buffers[1] {
+            self.take_times(b, scopes, live, at, 2, buffers[0]);
         } else {
             self.take_all(b, scopes, live, at, &buffers);
         }
@@ -235,7 +275,8 @@ impl Placing<'_> {
         b: &mut Builder,
         scopes: &mut [Scope],
         live: &Liveness,
-        (at, times): (usize, usize),
+        at: usize,
+        times: usize,
         old: ValueId,
     ) {
         let scope = top(scopes);
@@ -299,7 +340,7 @@ impl Placing<'_> {
         op: Op,
         results: &[ValueId],
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
+        site: Site<'_>,
     ) {
         let source = self.source();
         let fresh = match op {
@@ -309,16 +350,20 @@ impl Placing<'_> {
                 else_region,
             } => self.branch(
                 b,
-                (condition, then_region, else_region),
+                Branch {
+                    condition,
+                    then_region,
+                    else_region,
+                },
                 results,
                 scopes,
-                (live, at),
+                site,
             ),
             Op::Loop { initial, body } => {
-                self.looped(b, (initial, body), results, scopes, (live, at))
+                self.looped(b, Loop { initial, body }, results, scopes, site)
             }
             _ => {
-                self.takes(b, op, results, scopes, (live, at));
+                self.takes(b, op, results, scopes, site);
                 let fresh = self.rebuild.plain(b, op, results);
                 // A managed field read can outlive its source object.
                 if matches!(op, Op::BufferField { .. } | Op::CellField { .. })
@@ -339,7 +384,7 @@ impl Placing<'_> {
         op: Op,
         results: &[ValueId],
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
+        Site { live, index: at }: Site<'_>,
     ) {
         let source = self.source();
         let taken: Vec<ValueId> = match op {
@@ -354,8 +399,8 @@ impl Placing<'_> {
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
-                let prepends = matches!(op, Op::BufferPrepend { .. });
-                self.take_joined(b, scopes, (live, at), prepends, [operands[0], operands[3]]);
+                let join = JoinKind::from_op(op);
+                self.take_joined(b, scopes, live, at, join, [operands[0], operands[3]]);
                 return;
             }
             Op::Convert { value }
@@ -384,10 +429,14 @@ impl Placing<'_> {
     fn branch(
         &self,
         b: &mut Builder,
-        (condition, then_region, else_region): (ValueId, RegionId, RegionId),
+        Branch {
+            condition,
+            then_region,
+            else_region,
+        }: Branch,
         results: &[ValueId],
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
+        Site { live, index: at }: Site<'_>,
     ) -> Vec<ValueId> {
         let scope = top(scopes);
         let (passed, kept): (Vec<_>, Vec<_>) = scope
@@ -418,10 +467,10 @@ impl Placing<'_> {
     fn looped(
         &self,
         b: &mut Builder,
-        (initial, body): (super::Range, RegionId),
+        Loop { initial, body }: Loop,
         results: &[ValueId],
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
+        Site { live, index: at }: Site<'_>,
     ) -> Vec<ValueId> {
         let source = self.source();
         let params = source.values(source.region(body).params);

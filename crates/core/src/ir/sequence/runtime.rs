@@ -19,6 +19,66 @@ pub(super) struct Runtime {
     pub(super) claiming: FunctionId,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ElementLayout<'a> {
+    pub(super) element: &'a Packed,
+    pub(super) descriptor: Option<DataId>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::ir) struct StoredLayout {
+    pub(in crate::ir) stride: ValueId,
+    pub(in crate::ir) descriptor: ValueId,
+}
+
+pub(super) struct Destination {
+    pub(super) fresh: ValueId,
+    pub(super) capacity: ValueId,
+    layout: StoredLayout,
+}
+
+#[derive(Clone, Copy)]
+enum ClaimAction {
+    Retain,
+    Release,
+}
+
+#[derive(Clone, Copy)]
+struct ElementCopy {
+    source: ValueId,
+    destination: ValueId,
+    stride: ValueId,
+}
+
+#[derive(Clone, Copy)]
+struct Exchange {
+    low: ValueId,
+    high: ValueId,
+}
+
+struct Chunk {
+    width: Width,
+    bytes: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Span {
+    from: ValueId,
+    to: ValueId,
+}
+
+impl Chunk {
+    const fn new(width: Width, bytes: u64) -> Self {
+        Self { width, bytes }
+    }
+}
+
+impl Span {
+    const fn new(from: ValueId, to: ValueId) -> Self {
+        Self { from, to }
+    }
+}
+
 impl Runtime {
     pub(super) const fn word_bits(self) -> u16 {
         self.claims.word_bits
@@ -28,23 +88,24 @@ impl Runtime {
     fn release_elements(
         self,
         b: &mut Builder<'_>,
-        (object, descriptor): (ValueId, ValueId),
-        (from, to): (ValueId, ValueId),
+        object: ValueId,
+        descriptor: ValueId,
+        span: Span,
     ) {
-        b.call(self.giving, &[object, descriptor, from, to]);
+        b.call(self.giving, &[object, descriptor, span.from, span.to]);
     }
 
     /// Count elements `from` up to `to` of `object` as holding claims from
     /// now on, giving up what any of them held before.
-    fn claim_slots(self, b: &mut Builder<'_>, object: ValueId, (from, to): (ValueId, ValueId)) {
+    fn claim_slots(self, b: &mut Builder<'_>, object: ValueId, span: Span) {
         let low = b.load(Width::Word, object, Offset::Words(LOW));
         let high = b.load(Width::Word, object, Offset::Words(HIGH));
         let descriptor = b.load(Width::Word, object, Offset::Words(DESCRIPTOR));
-        let stale_from = greater(b, low, from);
-        let stale_to = lesser(b, high, to);
-        self.release_elements(b, (object, descriptor), (stale_from, stale_to));
-        let low = lesser(b, low, from);
-        let high = greater(b, high, to);
+        let stale_from = greater(b, low, span.from);
+        let stale_to = lesser(b, high, span.to);
+        self.release_elements(b, object, descriptor, Span::new(stale_from, stale_to));
+        let low = lesser(b, low, span.from);
+        let high = greater(b, high, span.to);
         b.store(Width::Word, object, Offset::Words(LOW), low);
         b.store(Width::Word, object, Offset::Words(HIGH), high);
     }
@@ -54,9 +115,12 @@ impl Runtime {
         self,
         b: &mut Builder,
         total: ValueId,
-        (element, description): (&Packed, Option<DataId>),
-    ) -> (ValueId, ValueId, ValueId, ValueId) {
-        let (stride, descriptor) = static_layout(b, element, description);
+        ElementLayout {
+            element,
+            descriptor: description,
+        }: ElementLayout<'_>,
+    ) -> Destination {
+        let layout @ StoredLayout { stride, descriptor } = static_layout(b, element, description);
         let two = number(b, 2);
         let doubled = b.binary(Binary::Mul, total, two);
         let least = number(b, minimum_capacity(element.size));
@@ -76,7 +140,11 @@ impl Runtime {
         b.store(Width::Word, fresh, Offset::Words(CAPACITY), capacity);
         b.store(Width::Word, fresh, Offset::Words(STRIDE), stride);
         b.store(Width::Word, fresh, Offset::Words(DESCRIPTOR), descriptor);
-        (fresh, capacity, stride, descriptor)
+        Destination {
+            fresh,
+            capacity,
+            layout,
+        }
     }
 
     /// A buffer of `layout` with room for `total` elements and as many
@@ -93,10 +161,15 @@ impl Runtime {
             len,
         }: BufferSlice,
         total: ValueId,
-        layout: (&Packed, Option<DataId>),
+        layout: ElementLayout<'_>,
         placed: Placed,
     ) -> ValueId {
-        let (fresh, capacity, stride, descriptor) = self.destination(b, total, layout);
+        let Destination {
+            fresh,
+            capacity,
+            layout: stored,
+        } = self.destination(b, total, layout);
+        let stride = stored.stride;
         // Use the buffer end or element count directly to avoid recomputing the
         // end.
         let (first, at, high) = match placed {
@@ -109,16 +182,16 @@ impl Runtime {
                 (zero, zero, total)
             }
         };
-        if layout.1.is_some() {
+        if layout.descriptor.is_some() {
             b.store(Width::Word, fresh, Offset::Words(LOW), first);
             b.store(Width::Word, fresh, Offset::Words(HIGH), high);
         }
-        let from = element_at(b, object, (stride, start), self.word_bits());
-        let to = element_at(b, fresh, (stride, at), self.word_bits());
+        let from = element_at(b, object, stride, start, self.word_bits());
+        let to = element_at(b, fresh, stride, at, self.word_bits());
         let bytes = b.binary(Binary::Mul, len, stride);
         b.call(self.moving, &[from, to, bytes]);
-        if layout.1.is_some() {
-            claim_run(b, self, (to, len), (stride, descriptor));
+        if layout.descriptor.is_some() {
+            claim_run(b, self, to, len, stored);
         }
         b.call(self.release, &[object]);
         fresh
@@ -235,7 +308,8 @@ fn lesser(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
 pub(super) fn element_at(
     b: &mut Builder<'_>,
     object: ValueId,
-    (stride, index): (ValueId, ValueId),
+    stride: ValueId,
+    index: ValueId,
     word_bits: u16,
 ) -> ValueId {
     let header = number(b, ELEMENTS * u64::from(word_bits / 8));
@@ -361,7 +435,7 @@ fn buffer_bytes(b: &mut Builder, capacity: ValueId, stride: ValueId, word_bytes:
 pub(in crate::ir) fn allocate(
     b: &mut Builder<'_>,
     allocate: FunctionId,
-    (stride, descriptor): (ValueId, ValueId),
+    StoredLayout { stride, descriptor }: StoredLayout,
     capacity: ValueId,
     word_bytes: u64,
 ) -> ValueId {
@@ -387,7 +461,7 @@ pub(super) fn define_move(program: &mut Program, word_bits: u16) -> FunctionId {
         let whole = number(b, word);
         let tail = b.binary(Binary::Mod, bytes, whole);
         let words = b.binary(Binary::Sub, bytes, tail);
-        let copy = |b: &mut Builder<'_>, (from, to): (ValueId, ValueId), width, step| {
+        let copy = |b: &mut Builder<'_>, Span { from, to }: Span, width, step| {
             b.loop_(&[from], &[], |b, state| {
                 let at = state[0];
                 let done = b.compare(Relation::Equal, at, to);
@@ -401,8 +475,8 @@ pub(super) fn define_move(program: &mut Program, word_bits: u16) -> FunctionId {
                 b.continue_(&[next]);
             });
         };
-        copy(b, (zero, words), Width::Word, word);
-        copy(b, (words, bytes), Width::Byte, 1);
+        copy(b, Span::new(zero, words), Width::Word, word);
+        copy(b, Span::new(words, bytes), Width::Byte, 1);
         b.ret(&[]);
     });
     id
@@ -421,7 +495,7 @@ pub(super) fn define_release(program: &mut Program, runtime: Runtime) {
             b.when(descriptor, |b| {
                 let low = b.load(Width::Word, object, Offset::Words(LOW));
                 let high = b.load(Width::Word, object, Offset::Words(HIGH));
-                runtime.release_elements(b, (object, descriptor), (low, high));
+                runtime.release_elements(b, object, descriptor, Span::new(low, high));
             });
         });
         b.call(runtime.block, &[object]);
@@ -433,7 +507,7 @@ pub(super) fn define_release(program: &mut Program, runtime: Runtime) {
 pub(super) fn define_reserve(
     program: &mut Program,
     id: FunctionId,
-    (element, descriptor): (&Packed, Option<DataId>),
+    layout: ElementLayout<'_>,
     runtime: Runtime,
 ) {
     program.define(id, |b, args| {
@@ -451,15 +525,15 @@ pub(super) fn define_reserve(
             |b| {
                 // The unshared buffer can still own a claim left by a longer
                 // sequence.
-                if descriptor.is_some() {
+                if layout.descriptor.is_some() {
                     let slot = b.binary(Binary::Sub, start, one);
-                    runtime.claim_slots(b, object, (slot, start));
+                    runtime.claim_slots(b, object, Span::new(slot, start));
                 }
                 b.yield_(&[object]);
             },
             |b| {
                 // Copy when the buffer is shared or lacks space at the front.
-                let layout = (element, descriptor);
+
                 let total = b.binary(Binary::Add, len, one);
                 let fresh = runtime.grown(
                     b,
@@ -479,7 +553,7 @@ fn static_layout(
     b: &mut Builder<'_>,
     element: &Packed,
     descriptor: Option<DataId>,
-) -> (ValueId, ValueId) {
+) -> StoredLayout {
     let stride = number(b, element.size);
     let described = match descriptor {
         Some(data) => {
@@ -488,7 +562,10 @@ fn static_layout(
         }
         None => number(b, 0),
     };
-    (stride, described)
+    StoredLayout {
+        stride,
+        descriptor: described,
+    }
 }
 
 pub(super) fn define_copies(program: &mut Program, runtime: Runtime, reversed: &[u64]) -> Copies {
@@ -517,7 +594,7 @@ pub(super) fn define_copies(program: &mut Program, runtime: Runtime, reversed: &
 pub(super) fn define_room(
     program: &mut Program,
     id: FunctionId,
-    (element, descriptor): (&Packed, Option<DataId>),
+    layout: ElementLayout<'_>,
     runtime: Runtime,
 ) {
     program.define(id, |b, args| {
@@ -531,12 +608,12 @@ pub(super) fn define_room(
         });
         b.exit_if(both, |b| {
             let first = b.binary(Binary::Sub, start, count);
-            if descriptor.is_some() {
-                runtime.claim_slots(b, target, (first, start));
+            if layout.descriptor.is_some() {
+                runtime.claim_slots(b, target, Span::new(first, start));
             }
             b.ret(&[target]);
         });
-        let layout = (element, descriptor);
+
         let total = b.binary(Binary::Add, len, count);
         let fresh = runtime.grown(
             b,
@@ -562,7 +639,7 @@ pub(super) fn define_room(
 pub(super) fn define_after(
     program: &mut Program,
     id: FunctionId,
-    (element, descriptor): (&Packed, Option<DataId>),
+    layout: ElementLayout<'_>,
     runtime: Runtime,
 ) {
     program.define(id, |b, args| {
@@ -578,12 +655,12 @@ pub(super) fn define_after(
             b.binary(Binary::Sub, one, short)
         });
         b.exit_if(both, |b| {
-            if descriptor.is_some() {
-                runtime.claim_slots(b, object, (end, past));
+            if layout.descriptor.is_some() {
+                runtime.claim_slots(b, object, Span::new(end, past));
             }
             b.ret(&[object]);
         });
-        let layout = (element, descriptor);
+
         let total = b.binary(Binary::Add, len, count);
         let fresh = runtime.grown(
             b,
@@ -600,7 +677,7 @@ pub(super) fn define_after(
 pub(super) fn define_own(
     program: &mut Program,
     id: FunctionId,
-    (element, descriptor): (&Packed, Option<DataId>),
+    layout: ElementLayout<'_>,
     runtime: Runtime,
 ) {
     program.define(id, |b, args| {
@@ -614,7 +691,6 @@ pub(super) fn define_own(
                 &[A, W],
                 |b| b.yield_(&[object, start]),
                 |b| {
-                    let layout = (element, descriptor);
                     let fresh = runtime.grown(
                         b,
                         BufferSlice::new(object, start, len),
@@ -629,11 +705,11 @@ pub(super) fn define_own(
             );
             (result[0], result[1])
         };
-        if descriptor.is_some() {
+        if layout.descriptor.is_some() {
             let described = b.load(Width::Word, owned, Offset::Words(DESCRIPTOR));
             let at = b.binary(Binary::Add, first, index);
             let past = b.binary(Binary::Add, at, one);
-            runtime.release_elements(b, (owned, described), (at, past));
+            runtime.release_elements(b, owned, described, Span::new(at, past));
         }
         b.ret(&[owned]);
     });
@@ -649,7 +725,16 @@ fn define_copy(program: &mut Program, id: FunctionId, runtime: Runtime) {
         let described = b.load(Width::Word, like, Offset::Words(DESCRIPTOR));
         let bytes = b.binary(Binary::Mul, count, stride);
         b.call(runtime.moving, &[source, dest, bytes]);
-        claim_run(b, runtime, (dest, count), (stride, described));
+        claim_run(
+            b,
+            runtime,
+            dest,
+            count,
+            StoredLayout {
+                stride,
+                descriptor: described,
+            },
+        );
         b.ret(&[]);
     });
 }
@@ -672,12 +757,30 @@ fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime,
             let read = b.binary(Binary::Sub, read, distance);
             let read = b.convert(A, read);
             let write = byte_offset(b, dest, distance);
-            moved(b, runtime, (read, write), (stride, strides));
+            moved(
+                b,
+                runtime,
+                ElementCopy {
+                    source: read,
+                    destination: write,
+                    stride,
+                },
+                strides,
+            );
             let one = number(b, 1);
             let next = b.binary(Binary::Add, at, one);
             b.continue_(&[next]);
         });
-        claim_run(b, runtime, (dest, count), (stride, described));
+        claim_run(
+            b,
+            runtime,
+            dest,
+            count,
+            StoredLayout {
+                stride,
+                descriptor: described,
+            },
+        );
         b.ret(&[]);
     });
 }
@@ -690,38 +793,45 @@ fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime,
 /// one, two, four or a word's bytes wide, of the widths `strides` says
 /// elements copied so have, is read and written as one, and any other moved
 /// by a call.
-fn moved(
-    b: &mut Builder<'_>,
-    runtime: Runtime,
-    (read, write): (ValueId, ValueId),
-    (stride, strides): (ValueId, &[u64]),
-) {
+fn moved(b: &mut Builder<'_>, runtime: Runtime, copy: ElementCopy, strides: &[u64]) {
     // On a 16-bit target, the call is smaller than the width tests it replaces.
-    let widths: Vec<(u64, Width)> = [
-        (1, Width::Byte),
-        (2, Width::Bits16),
-        (4, Width::Bits32),
-        (8, Width::Word),
+    let widths: Vec<Chunk> = [
+        Chunk {
+            bytes: 1,
+            width: Width::Byte,
+        },
+        Chunk {
+            bytes: 2,
+            width: Width::Bits16,
+        },
+        Chunk {
+            bytes: 4,
+            width: Width::Bits32,
+        },
+        Chunk {
+            bytes: 8,
+            width: Width::Word,
+        },
     ]
     .into_iter()
-    .filter(|&(bytes, _)| {
+    .filter(|&Chunk { bytes, .. }| {
         runtime.word_bits() >= 32
             && bytes * 8 <= u64::from(runtime.word_bits())
             && strides.contains(&bytes)
     })
     .collect();
-    each(b, runtime, (read, write, stride), &widths);
+    each(b, runtime, copy, &widths);
 }
 
 /// `moved` by the first of `widths` from the last, and by a call where
 /// none is as wide as an element.
-fn each(
-    b: &mut Builder<'_>,
-    runtime: Runtime,
-    (read, write, stride): (ValueId, ValueId, ValueId),
-    widths: &[(u64, Width)],
-) {
-    let Some((&(bytes, width), rest)) = widths.split_last() else {
+fn each(b: &mut Builder<'_>, runtime: Runtime, copy: ElementCopy, widths: &[Chunk]) {
+    let ElementCopy {
+        source: read,
+        destination: write,
+        stride,
+    } = copy;
+    let Some((&Chunk { bytes, width }, rest)) = widths.split_last() else {
         b.call(runtime.moving, &[read, write, stride]);
         return;
     };
@@ -736,7 +846,7 @@ fn each(
             b.yield_(&[]);
         },
         |b| {
-            each(b, runtime, (read, write, stride), rest);
+            each(b, runtime, copy, rest);
             b.yield_(&[]);
         },
     );
@@ -762,8 +872,19 @@ fn define_reverse(program: &mut Program, id: FunctionId, word_bits: u16) {
             let (low_at, high_at) = (b.convert(W, low), b.convert(W, high));
             let met = b.compare(Relation::Less, low_at, high_at);
             b.exit_unless(met, |b| b.break_(&[]));
-            exchange(b, (low, high), (zero, words), (Width::Word, word));
-            exchange(b, (low, high), (words, stride), (Width::Byte, 1));
+            let ends = Exchange { low, high };
+            exchange(
+                b,
+                ends,
+                Span::new(zero, words),
+                Chunk::new(Width::Word, word),
+            );
+            exchange(
+                b,
+                ends,
+                Span::new(words, stride),
+                Chunk::new(Width::Byte, 1),
+            );
             let low_next = b.binary(Binary::Add, low_at, stride);
             let high_next = b.binary(Binary::Sub, high_at, stride);
             let low_next = b.convert(A, low_next);
@@ -776,9 +897,9 @@ fn define_reverse(program: &mut Program, id: FunctionId, word_bits: u16) {
 
 fn exchange(
     b: &mut Builder<'_>,
-    (low, high): (ValueId, ValueId),
-    (from, to): (ValueId, ValueId),
-    (width, step): (Width, u64),
+    Exchange { low, high }: Exchange,
+    Span { from, to }: Span,
+    Chunk { width, bytes: step }: Chunk,
 ) {
     b.loop_(&[from], &[], |b, state| {
         let at = state[0];
@@ -801,8 +922,12 @@ fn exchange(
 fn claim_run(
     b: &mut Builder<'_>,
     runtime: Runtime,
-    (dest, count): (ValueId, ValueId),
-    (stride, described): (ValueId, ValueId),
+    dest: ValueId,
+    count: ValueId,
+    StoredLayout {
+        stride,
+        descriptor: described,
+    }: StoredLayout,
 ) {
     let zero = number(b, 0);
     let none = b.compare(Relation::Equal, described, zero);
@@ -811,21 +936,22 @@ fn claim_run(
     });
 }
 
-/// Take or give up, as `giving` says, the claims each element from `from`
+/// Retain or release the claims each element from `from`
 /// up to `to` holds, where `element` says each lies, as the descriptor at
 /// `descriptor` lists them. Where it lists one claim alone, a natural, as a
 /// list of naturals' does, where it lies and what it is are read once
 /// rather than once an element, and an immediate costs one test.
 fn each_claim(
     b: &mut Builder<'_>,
-    (claims, giving): (Claims, bool),
+    claims: Claims,
+    action: ClaimAction,
     descriptor: ValueId,
-    (from, to): (ValueId, ValueId),
+    span: Span,
     element: &dyn Fn(&mut Builder<'_>, ValueId) -> ValueId,
 ) {
     let single = one_natural(b, descriptor);
     let walk = |b: &mut Builder<'_>, each: &mut dyn FnMut(&mut Builder<'_>, ValueId)| {
-        each_element(b, (from, to), element, each);
+        each_element(b, span, element, each);
     };
     b.if_(
         single,
@@ -835,7 +961,7 @@ fn each_claim(
             walk(b, &mut |b, place| {
                 let place = byte_offset(b, place, leaf);
                 let value = b.load(Width::Word, place, Offset::Words(0));
-                if giving {
+                if matches!(action, ClaimAction::Release) {
                     claims.release(b, NATURAL, value);
                 } else {
                     let natural = number(b, NATURAL);
@@ -846,8 +972,8 @@ fn each_claim(
         },
         |b| {
             walk(b, &mut |b, place| {
-                claims.each(b, (descriptor, place), &mut |b, kind, value| {
-                    if giving {
+                claims.each(b, descriptor, place, &mut |b, kind, value| {
+                    if matches!(action, ClaimAction::Release) {
                         claims.release_by_kind(b, kind, value);
                     } else {
                         claims.claim(b, kind, value);
@@ -872,7 +998,7 @@ fn one_natural(b: &mut Builder<'_>, descriptor: ValueId) -> ValueId {
 
 fn each_element(
     b: &mut Builder<'_>,
-    (from, to): (ValueId, ValueId),
+    Span { from, to }: Span,
     element: &dyn Fn(&mut Builder<'_>, ValueId) -> ValueId,
     each: &mut dyn FnMut(&mut Builder<'_>, ValueId),
 ) {
@@ -897,10 +1023,11 @@ pub(super) fn define_claims(program: &mut Program, runtime: Runtime) {
         let stride = b.load(Width::Word, object, Offset::Words(STRIDE));
         each_claim(
             b,
-            (runtime.claims, true),
+            runtime.claims,
+            ClaimAction::Release,
             descriptor,
-            (from, to),
-            &|b, at| element_at(b, object, (stride, at), word_bits),
+            Span::new(from, to),
+            &|b, at| element_at(b, object, stride, at, word_bits),
         );
         b.ret(&[]);
     });
@@ -910,9 +1037,10 @@ pub(super) fn define_claims(program: &mut Program, runtime: Runtime) {
         let zero = number(b, 0);
         each_claim(
             b,
-            (runtime.claims, false),
+            runtime.claims,
+            ClaimAction::Retain,
             descriptor,
-            (zero, count),
+            Span::new(zero, count),
             &|b, at| {
                 let distance = b.binary(Binary::Mul, at, stride);
                 byte_offset(b, dest, distance)

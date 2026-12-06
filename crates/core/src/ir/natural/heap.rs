@@ -3,9 +3,33 @@ use super::{
     add, address, declare, eq, header, lt, number, set_length, size64, sub,
 };
 
+#[derive(Clone, Copy)]
+pub(super) struct CountRoutines {
+    pub(super) retain: FunctionId,
+    pub(super) release: FunctionId,
+    pub(super) fail: FunctionId,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Arena {
+    pub(super) word: usize,
+    pub(super) max: u64,
+    pub(super) empty: DataId,
+    pub(super) fail: FunctionId,
+}
+
+struct ClassLookup {
+    class: ValueId,
+    kept: ValueId,
+}
+
 pub(super) fn counting(
     p: &mut Program,
-    (retain, release, fail): (FunctionId, FunctionId, FunctionId),
+    CountRoutines {
+        retain,
+        release,
+        fail,
+    }: CountRoutines,
     max: u64,
     classes: Option<SizeClasses>,
 ) {
@@ -141,14 +165,13 @@ fn allocator(
 pub(super) fn allocation(
     program: &mut Program,
     config: Config,
-    (word, max): (usize, u64),
-    (zero, fail): (DataId, FunctionId),
+    arena: Arena,
     classes: Option<SizeClasses>,
 ) -> Result<FunctionId, String> {
     if config.growth == HeapGrowth::Dynamic {
-        Ok(growing(program, config, (word, max), (zero, fail), classes))
+        Ok(growing(program, config, arena, classes))
     } else {
-        allocator(program, config, word, zero, fail)
+        allocator(program, config, arena.word, arena.empty, arena.fail)
     }
 }
 
@@ -183,8 +206,12 @@ const NARROW_GROWTH: u64 = 4;
 fn growing(
     p: &mut Program,
     config: Config,
-    (word, max): (usize, u64),
-    (zero, fail): (DataId, FunctionId),
+    Arena {
+        word,
+        max,
+        empty: zero,
+        fail,
+    }: Arena,
     classes: Option<SizeClasses>,
 ) -> FunctionId {
     let padding = (word - p.globals().len() % word) % word;
@@ -229,7 +256,7 @@ fn growing(
         let units = b.binary(Binary::Div, size, unit);
         let requested = b.binary(Binary::Mul, units, unit);
         if let Some(classes) = classes {
-            classes.take(b, (requested, cap), claim);
+            classes.take(b, requested, cap, claim);
         }
         let first = b.address_of(heap);
         let kept = b.address_of(kept_at);
@@ -524,21 +551,21 @@ impl SizeClasses {
 
     /// The list a block of `size` bytes is kept on, and whether it is kept
     /// on one: a size below the smallest wraps past the last class.
-    pub(super) fn class(self, b: &mut Builder<'_>, size: ValueId) -> (ValueId, ValueId) {
+    fn class(self, b: &mut Builder<'_>, size: ValueId) -> ClassLookup {
         let unit = number(b, size64(self.word));
         let words = b.binary(Binary::Div, size, unit);
         let smallest = number(b, SMALLEST_BLOCK);
         let class = sub(b, words, smallest);
         let classes = number(b, SIZE_CLASSES);
         let kept = lt(b, class, classes);
-        (class, kept)
+        ClassLookup { class, kept }
     }
 
     /// Put the block at `block`, whose last claim is going, on its size's
     /// list, and return, where it has one.
     pub(super) fn put(self, b: &mut Builder<'_>, block: ValueId) {
         let size = b.load(Width::Word, block, Offset::Words(0));
-        let (class, kept) = self.class(b, size);
+        let ClassLookup { class, kept } = self.class(b, size);
         b.exit_if(kept, |b| {
             let slot = Self::slot(b, self.heads, class, self.word);
             let first = b.load(Width::Word, slot, Offset::Words(0));
@@ -556,10 +583,11 @@ impl SizeClasses {
     pub(super) fn take(
         self,
         b: &mut Builder<'_>,
-        (requested, cap): (ValueId, ValueId),
+        requested: ValueId,
+        cap: ValueId,
         claim: FunctionId,
     ) {
-        let (class, kept) = self.class(b, requested);
+        let ClassLookup { class, kept } = self.class(b, requested);
         b.when(kept, |b| {
             let slot = Self::slot(b, self.heads, class, self.word);
             let first = b.load(Width::Word, slot, Offset::Words(0));

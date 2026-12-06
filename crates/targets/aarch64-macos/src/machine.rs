@@ -3,6 +3,7 @@
 //! Instructions name physical registers; labels, frame offsets and data
 //! references stay symbolic until [`crate::encode`] lays the words out.
 
+use barb::float::Format;
 use faun_core::ir::{DataId, FunctionId};
 use faun_core::targets::code::Code;
 
@@ -110,6 +111,32 @@ pub(crate) enum Alu {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AddOp {
+    Add,
+    Adds,
+    Sub,
+    Subs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImmediateShift {
+    None,
+    Twelve,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BitfieldKind {
+    Unsigned,
+    Signed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProductOp {
+    Add,
+    Subtract,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShiftKind {
     Lsl,
     Lsr,
@@ -179,11 +206,41 @@ pub(crate) enum FloatOp {
     Sqrt,
 }
 
-/// Where `scaled` is set, the index is scaled by the access's size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndexScale {
+    Bytes,
+    AccessWidth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectOp {
+    Copy,
+    IncrementRight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZeroTest {
+    Zero,
+    Nonzero,
+}
+
+impl ZeroTest {
+    pub(crate) const fn invert(self) -> Self {
+        match self {
+            Self::Zero => Self::Nonzero,
+            Self::Nonzero => Self::Zero,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Address {
     Offset(Reg, i64),
-    Indexed { base: Reg, index: Reg, scaled: bool },
+    Indexed {
+        base: Reg,
+        index: Reg,
+        scale: IndexScale,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,16 +264,12 @@ pub(crate) enum Inst {
         by: u8,
         width: RegisterWidth,
     },
-    /// `imm` has twelve bits and is shifted left by twelve where `high` is set.
-    ///
     /// `dst` and `left` may be the stack pointer.
     AddImm {
         dst: Reg,
         left: Reg,
-        imm: u16,
-        high: bool,
-        sub: bool,
-        flags: bool,
+        immediate: AddImmediate,
+        op: AddOp,
         width: RegisterWidth,
     },
     /// `imm` is a bitmask immediate, and `op` is `And`, `Ands`, `Orr` or `Eor`.
@@ -229,7 +282,7 @@ pub(crate) enum Inst {
     },
     /// Encoded as `ubfm` or `sbfm`, which shifts and extensions also use.
     Bitfield {
-        signed: bool,
+        kind: BitfieldKind,
         dst: Reg,
         src: Reg,
         immr: u8,
@@ -257,7 +310,7 @@ pub(crate) enum Inst {
         left: Reg,
         right: Reg,
         add: Reg,
-        sub: bool,
+        op: ProductOp,
         width: RegisterWidth,
     },
     UMulHigh {
@@ -281,7 +334,7 @@ pub(crate) enum Inst {
         src: Reg,
         width: RegisterWidth,
     },
-    /// Encoded as `csel`, or `csinc` where `increment` is set.
+    /// Encoded as `csel` or `csinc`.
     ///
     /// It computes `dst = cond ? left : right (+1)`.
     Select {
@@ -289,7 +342,7 @@ pub(crate) enum Inst {
         left: Reg,
         right: Reg,
         cond: Cond,
-        increment: bool,
+        op: SelectOp,
         width: RegisterWidth,
     },
     Load {
@@ -320,13 +373,13 @@ pub(crate) enum Inst {
     },
     Float {
         op: FloatOp,
-        double: bool,
+        format: Format,
         dst: Reg,
         left: Reg,
         right: Reg,
     },
     FloatCompare {
-        double: bool,
+        format: Format,
         left: Reg,
         right: Reg,
     },
@@ -362,7 +415,7 @@ pub(crate) enum Inst {
     /// Encoded as `cbz` or `cbnz`.
     JumpZero {
         reg: Reg,
-        nonzero: bool,
+        test: ZeroTest,
         width: RegisterWidth,
         target: Label,
     },
@@ -370,7 +423,7 @@ pub(crate) enum Inst {
     TestBit {
         reg: Reg,
         bit: u8,
-        set: bool,
+        test: ZeroTest,
         target: Label,
     },
 }
@@ -418,20 +471,17 @@ impl Inst {
                 target,
             },
             Self::JumpZero {
-                reg,
-                nonzero,
-                width,
-                ..
+                reg, test, width, ..
             } => Self::JumpZero {
                 reg,
-                nonzero: !nonzero,
+                test: test.invert(),
                 width,
                 target,
             },
-            Self::TestBit { reg, bit, set, .. } => Self::TestBit {
+            Self::TestBit { reg, bit, test, .. } => Self::TestBit {
                 reg,
                 bit,
-                set: !set,
+                test: test.invert(),
                 target,
             },
             _ => return None,
@@ -440,10 +490,16 @@ impl Inst {
 }
 
 #[derive(Debug)]
+pub(crate) struct FunctionLabel {
+    pub(crate) function: FunctionId,
+    pub(crate) label: Label,
+}
+
+#[derive(Debug)]
 pub(crate) struct Allocated {
     pub(crate) code: Code<Inst>,
     /// Each label marks where its function's code starts, for the symbol table.
-    pub(crate) functions: Vec<(FunctionId, Label)>,
+    pub(crate) functions: Vec<FunctionLabel>,
 }
 
 impl Allocated {
@@ -459,7 +515,7 @@ impl Allocated {
 #[derive(Debug, Default)]
 pub(crate) struct Builder {
     pub(crate) code: Code<Inst>,
-    functions: Vec<(FunctionId, Label)>,
+    functions: Vec<FunctionLabel>,
 }
 
 /// The scratch register for addresses that one instruction cannot reach.
@@ -475,7 +531,7 @@ impl Builder {
     }
 
     pub(crate) fn starts(&mut self, function: FunctionId, label: Label) {
-        self.functions.push((function, label));
+        self.functions.push(FunctionLabel { function, label });
     }
 
     pub(crate) fn finish(self) -> Result<Allocated, String> {
@@ -483,7 +539,11 @@ impl Builder {
             return Err(format!("aarch64 label l{} is not bound", label.index()));
         }
         let mut code = self.code;
-        let kept: Vec<Label> = self.functions.iter().map(|&(_, label)| label).collect();
+        let kept: Vec<Label> = self
+            .functions
+            .iter()
+            .map(|function| function.label)
+            .collect();
         crate::jumps::thread(&mut code, &kept);
         Ok(Allocated {
             code,
@@ -554,10 +614,11 @@ impl Builder {
                     self.push(Inst::AddImm {
                         dst,
                         left,
-                        imm: 0,
-                        high: false,
-                        sub: false,
-                        flags: false,
+                        immediate: AddImmediate {
+                            imm: 0,
+                            shift: ImmediateShift::None,
+                        },
+                        op: AddOp::Add,
                         width: RegisterWidth::Word,
                     });
                 } else {
@@ -566,16 +627,14 @@ impl Builder {
             }
             return;
         }
-        let sub = value < 0;
+        let op = if value < 0 { AddOp::Sub } else { AddOp::Add };
         let magnitude = value.unsigned_abs();
-        if let Some(AddImmediate { imm, high }) = add_immediate(magnitude) {
+        if let Some(immediate) = add_immediate(magnitude) {
             self.push(Inst::AddImm {
                 dst,
                 left,
-                imm,
-                high,
-                sub,
-                flags: false,
+                immediate,
+                op,
                 width,
             });
         } else if magnitude < 1 << 24 {
@@ -584,25 +643,27 @@ impl Builder {
             self.push(Inst::AddImm {
                 dst,
                 left,
-                imm: high,
-                high: true,
-                sub,
-                flags: false,
+                immediate: AddImmediate {
+                    imm: high,
+                    shift: ImmediateShift::Twelve,
+                },
+                op,
                 width,
             });
             self.push(Inst::AddImm {
                 dst,
                 left: dst,
-                imm: low,
-                high: false,
-                sub,
-                flags: false,
+                immediate: AddImmediate {
+                    imm: low,
+                    shift: ImmediateShift::None,
+                },
+                op,
                 width,
             });
         } else {
             self.mov_imm(ADDRESS_SCRATCH, magnitude);
             self.alu(
-                if sub { Alu::Sub } else { Alu::Add },
+                if value < 0 { Alu::Sub } else { Alu::Add },
                 dst,
                 left,
                 ADDRESS_SCRATCH,
@@ -616,26 +677,20 @@ impl Builder {
     }
 
     pub(crate) fn compare_imm(&mut self, left: Reg, value: u64, width: RegisterWidth) {
-        if let Some(AddImmediate { imm, high }) = add_immediate(value) {
+        if let Some(immediate) = add_immediate(value) {
             self.push(Inst::AddImm {
                 dst: Reg::ZR,
                 left,
-                imm,
-                high,
-                sub: true,
-                flags: true,
+                immediate,
+                op: AddOp::Subs,
                 width,
             });
-        } else if let Some(AddImmediate { imm, high }) =
-            add_immediate(value.wrapping_neg() & mask(width))
-        {
+        } else if let Some(immediate) = add_immediate(value.wrapping_neg() & mask(width)) {
             self.push(Inst::AddImm {
                 dst: Reg::ZR,
                 left,
-                imm,
-                high,
-                sub: false,
-                flags: true,
+                immediate,
+                op: AddOp::Adds,
                 width,
             });
         } else {
@@ -678,7 +733,7 @@ impl Builder {
         let by = by % size;
         match kind {
             ShiftKind::Lsl => self.push(Inst::Bitfield {
-                signed: false,
+                kind: BitfieldKind::Unsigned,
                 dst,
                 src,
                 immr: (size - by) % size,
@@ -686,7 +741,11 @@ impl Builder {
                 width,
             }),
             ShiftKind::Lsr | ShiftKind::Asr => self.push(Inst::Bitfield {
-                signed: kind == ShiftKind::Asr,
+                kind: if kind == ShiftKind::Asr {
+                    BitfieldKind::Signed
+                } else {
+                    BitfieldKind::Unsigned
+                },
                 dst,
                 src,
                 immr: by,
@@ -718,7 +777,7 @@ impl Builder {
                 width: RegisterWidth::Low32,
             }),
             _ => self.push(Inst::Bitfield {
-                signed: false,
+                kind: BitfieldKind::Unsigned,
                 dst,
                 src,
                 immr: 0,
@@ -754,7 +813,7 @@ impl Builder {
         Address::Indexed {
             base,
             index: ADDRESS_SCRATCH,
-            scaled: false,
+            scale: IndexScale::Bytes,
         }
     }
 
@@ -772,7 +831,7 @@ impl Builder {
             left: Reg::ZR,
             right: Reg::ZR,
             cond: cond.invert(),
-            increment: true,
+            op: SelectOp::IncrementRight,
             width: RegisterWidth::Low32,
         });
     }
@@ -833,10 +892,10 @@ pub(crate) const fn mask(width: RegisterWidth) -> u64 {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AddImmediate {
     pub(crate) imm: u16,
-    pub(crate) high: bool,
+    pub(crate) shift: ImmediateShift,
 }
 
 /// An `add` or `sub` immediate has twelve bits, shifted left by twelve or not.
@@ -844,12 +903,12 @@ pub(crate) fn add_immediate(value: u64) -> Option<AddImmediate> {
     if value < 1 << 12 {
         Some(AddImmediate {
             imm: u16::try_from(value).ok()?,
-            high: false,
+            shift: ImmediateShift::None,
         })
     } else if value.trailing_zeros() >= 12 && value < 1 << 24 {
         Some(AddImmediate {
             imm: u16::try_from(value >> 12).ok()?,
-            high: true,
+            shift: ImmediateShift::Twelve,
         })
     } else {
         None

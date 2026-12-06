@@ -50,22 +50,51 @@ impl Leaf {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Member {
+    index: usize,
+    shift: u16,
+}
+
+impl Member {
+    const fn unshifted(index: usize) -> Self {
+        Self { index, shift: 0 }
+    }
+}
+
+struct Item {
+    bytes: u64,
+    members: Vec<Member>,
+}
+
+struct Group {
+    bits: u16,
+    members: Vec<Member>,
+}
+
+#[derive(Clone, Copy)]
+struct Storage {
+    offset: u64,
+    bytes: u64,
+    word_bits: u16,
+}
+
 /// A store may combine several small scalar leaves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Unit {
     pub offset: u64,
     pub width: Width,
     /// Members refer to the shape's leaf indices.
-    pub leaves: Vec<(usize, u16)>,
+    leaves: Vec<Member>,
 }
 
 impl Unit {
     pub(super) fn value(&self, b: &mut Builder, values: &[ValueId]) -> ValueId {
-        if let [(index, _)] = self.leaves[..] {
+        if let [Member { index, .. }] = self.leaves[..] {
             return values[index];
         }
         let mut whole = None;
-        for &(index, shift) in &self.leaves {
+        for &Member { index, shift } in &self.leaves {
             let mut value = values[index];
             if b.class(value) != Class::Word {
                 value = b.convert(Class::Word, value);
@@ -106,8 +135,11 @@ impl Packed {
         let mut items: Vec<_> = classes
             .iter()
             .enumerate()
-            .map(|(index, &class)| (bytes_of(class, word_bits), vec![(index, 0)]))
-            .filter(|&(bytes, _)| bytes > 0)
+            .map(|(index, &class)| Item {
+                bytes: bytes_of(class, word_bits),
+                members: vec![Member::unshifted(index)],
+            })
+            .filter(|item| item.bytes > 0)
             .collect();
         widest_first(&mut items);
         Self::laid(classes, items, word_bits)
@@ -117,17 +149,17 @@ impl Packed {
     fn by_bits(classes: &[Class], word_bits: u16) -> Self {
         let groups = groups(classes, word_bits);
         let mut grouped = vec![false; classes.len()];
-        for (_, members) in &groups {
-            for &(index, _) in members {
+        for Group { members, .. } in &groups {
+            for &Member { index, .. } in members {
                 grouped[index] = true;
             }
         }
         let word = u64::from(word_bits / 8);
-        let mut items: Vec<(u64, Vec<(usize, u16)>)> = groups
+        let mut items: Vec<Item> = groups
             .into_iter()
-            .map(|(used, members)| {
-                let bytes = u64::from(used.div_ceil(8)).next_power_of_two().min(word);
-                (bytes, members)
+            .map(|Group { bits, members }| {
+                let bytes = u64::from(bits.div_ceil(8)).next_power_of_two().min(word);
+                Item { bytes, members }
             })
             .collect();
         items.extend(
@@ -135,29 +167,32 @@ impl Packed {
                 .iter()
                 .enumerate()
                 .filter(|&(index, _)| !grouped[index])
-                .map(|(index, &class)| (bytes_of(class, word_bits), vec![(index, 0)]))
-                .filter(|&(bytes, _)| bytes > 0),
+                .map(|(index, &class)| Item {
+                    bytes: bytes_of(class, word_bits),
+                    members: vec![Member::unshifted(index)],
+                })
+                .filter(|item| item.bytes > 0),
         );
         widest_first(&mut items);
         Self::laid(classes, items, word_bits)
     }
 
     /// Each item starts at its required alignment.
-    fn laid(classes: &[Class], items: Vec<(u64, Vec<(usize, u16)>)>, word_bits: u16) -> Self {
+    fn laid(classes: &[Class], items: Vec<Item>, word_bits: u16) -> Self {
         let mut leaves = vec![Leaf::NOTHING; classes.len()];
         let mut units = Vec::with_capacity(items.len());
         let mut offset: u64 = 0;
         let mut align: u64 = 1;
-        for (bytes, members) in items {
+        for Item { bytes, members } in items {
             offset = offset.next_multiple_of(bytes);
             align = align.max(bytes);
-            for &(index, shift) in &members {
-                leaves[index] = read(
-                    (offset, bytes, word_bits),
-                    &members,
-                    (index, shift),
-                    classes,
-                );
+            let storage = Storage {
+                offset,
+                bytes,
+                word_bits,
+            };
+            for &member in &members {
+                leaves[member.index] = read(storage, &members, member, classes);
             }
             units.push(Unit {
                 offset,
@@ -202,7 +237,7 @@ impl Packed {
         let mut laid = vec![0; usize::try_from(self.size).expect("a size fits the host")];
         for unit in &self.units {
             let mut whole: u64 = 0;
-            for &(index, shift) in &unit.leaves {
+            for &Member { index, shift } in &unit.leaves {
                 let value = values.get(index).copied().unwrap_or(0);
                 whole |= value << shift;
             }
@@ -215,12 +250,12 @@ impl Packed {
 }
 
 /// Equal-size items retain their relative order.
-fn widest_first(items: &mut [(u64, Vec<(usize, u16)>)]) {
-    items.sort_by_key(|(bytes, members)| (std::cmp::Reverse(*bytes), members[0].0));
+fn widest_first(items: &mut [Item]) {
+    items.sort_by_key(|item| (std::cmp::Reverse(item.bytes), item.members[0].index));
 }
 
 /// Each scalar uses the first group with enough space.
-fn groups(classes: &[Class], word_bits: u16) -> Vec<(u16, Vec<(usize, u16)>)> {
+fn groups(classes: &[Class], word_bits: u16) -> Vec<Group> {
     let mut small: Vec<(usize, u16)> = classes
         .iter()
         .enumerate()
@@ -233,23 +268,36 @@ fn groups(classes: &[Class], word_bits: u16) -> Vec<(u16, Vec<(usize, u16)>)> {
         })
         .collect();
     small.sort_by_key(|&(index, bits)| (std::cmp::Reverse(bits), index));
-    let mut groups: Vec<(u16, Vec<(usize, u16)>)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     for (index, bits) in small {
-        match groups.iter_mut().find(|group| group.0 + bits <= word_bits) {
+        match groups
+            .iter_mut()
+            .find(|group| group.bits + bits <= word_bits)
+        {
             Some(group) => {
-                group.1.push((index, group.0));
-                group.0 += bits;
+                group.members.push(Member {
+                    index,
+                    shift: group.bits,
+                });
+                group.bits += bits;
             }
-            None => groups.push((bits, vec![(index, 0)])),
+            None => groups.push(Group {
+                bits,
+                members: vec![Member::unshifted(index)],
+            }),
         }
     }
     groups
 }
 
 fn read(
-    (offset, bytes, word_bits): (u64, u64, u16),
-    members: &[(usize, u16)],
-    (index, shift): (usize, u16),
+    Storage {
+        offset,
+        bytes,
+        word_bits,
+    }: Storage,
+    members: &[Member],
+    Member { index, shift }: Member,
     classes: &[Class],
 ) -> Leaf {
     let bits_of = |at: usize| classes[at].width().unwrap_or(word_bits);
@@ -264,12 +312,14 @@ fn read(
             mask: None,
         };
     }
-    let others = || members.iter().filter(move |&&(other, _)| other != index);
+    let others = || members.iter().filter(move |member| member.index != index);
     if shift % 8 == 0 {
         let alone = u16::try_from(u64::from(bits.div_ceil(8)).next_power_of_two() * 8)
             .expect("a leaf's bits fit 16 bits");
         let fits = (shift / 8) % (alone / 8) == 0 && shift + alone <= total;
-        let shared = others().any(|&(other, at)| at < shift + alone && shift < at + bits_of(other));
+        let shared = others().any(|member| {
+            member.shift < shift + alone && shift < member.shift + bits_of(member.index)
+        });
         if fits && !shared {
             return Leaf {
                 offset: offset + u64::from(shift / 8),
@@ -280,7 +330,7 @@ fn read(
             };
         }
     }
-    let above = others().any(|&(_, at)| at > shift);
+    let above = others().any(|member| member.shift > shift);
     Leaf {
         offset,
         width: Some(width(bytes, word_bits)),
