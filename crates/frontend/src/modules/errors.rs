@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use super::{Namespace, Source, Span};
 use crate::diagnostic::{Advised, Diagnostic, Unplaced};
+use crate::packages::PackageError;
 
 pub(super) enum LoadError {
     Unreadable {
@@ -38,10 +39,7 @@ pub(super) enum LoadError {
     RepeatedDependency {
         name: String,
     },
-    DependencyUrl {
-        name: String,
-        problem: String,
-    },
+    Dependency(PackageError),
     UnfetchedDependency {
         name: String,
     },
@@ -121,7 +119,6 @@ pub(super) enum OtherName {
     Declaration,
     ImportedName,
     Module,
-    Elsewhere,
 }
 
 /// The module's files are named from the directory its path is relative to.
@@ -131,13 +128,14 @@ pub(crate) enum ModuleFileError {
 }
 
 impl ModuleFileError {
-    fn describe(&self, subject: &str) -> String {
+    fn describe(self, subject: &str, files: &str) -> Unplaced {
         match self {
-            Self::Missing { flat, nested } => {
-                format!("{subject} finds neither `{flat}` nor `{nested}`")
-            }
+            Self::Missing { flat, nested } => Unplaced::from(format!("{subject} has no {files}"))
+                .note(format!("neither `{flat}` nor `{nested}` exists")),
             Self::Ambiguous { flat, nested } => {
-                format!("{subject} is ambiguous between `{flat}` and `{nested}`")
+                Unplaced::from(format!("{subject} has two {files}s"))
+                    .note(format!("both `{flat}` and `{nested}` exist"))
+                    .help("rename or remove one of them")
             }
         }
     }
@@ -164,69 +162,66 @@ impl From<LoadError> for Unplaced {
                 Self::from(format!("cannot read `{}`: {reason}", path.display()))
             }
             E::HostImportsItself => {
-                Self::from("the host module cannot import `std.host`, which is itself")
+                Self::from("this module cannot import `std.host`").note("`std.host` is this module")
             }
             E::ImportCycle { modules } => Self::from("this import creates a cycle")
                 .note(import_chain(&modules))
                 .help("move what the modules share into another module"),
 
-            E::HeaderInsidePackage => {
-                Self::from("only a package's root module has a `package` header")
-                    .label("this module is inside its package")
-            }
+            E::HeaderInsidePackage => Self::from("this module cannot have a `package` header")
+                .note("only a package's root module has one")
+                .help("move the header to the root module"),
             E::UnknownHeaderField { field } => {
-                Self::from(format!("a header has no field `{field}`"))
-                    .note("a header's fields are `faun`, `uses` and `test_uses`")
+                Self::from(format!("unknown header field `{field}`"))
+                    .note("the fields are `faun`, `uses` and `test_uses`")
             }
             E::RepeatedHeaderField { field } => {
-                Self::from(format!("the header names `{field}` more than once"))
+                Self::from(format!("this header names `{field}` twice")).label("named again here")
             }
-            E::VersionAsPackages => Self::from("`faun` is a language version, not packages")
-                .help("write it as a string, as `faun: \"0.1\"`"),
+            E::VersionAsPackages => Self::from("`faun` needs a version, not packages")
+                .help("write the version in a string: `faun: \"0.1\"`"),
             E::NotVersion { written } => {
                 Self::from(format!("`{written}` is not a language version"))
-                    .help("write a version as `MAJOR.MINOR`, as `faun: \"0.1\"`")
+                    .help("write the major and minor version: `faun: \"0.1\"`")
             }
             E::NewerVersion { written, installed } => Self::from(format!(
-                "the package is written for Faun {written}, newer than this compiler's {installed}"
+                "this package needs Faun {written}, but the compiler is for Faun {installed}"
             ))
-            .help(format!(
-                "build it with a compiler for Faun {written} or later"
-            )),
-            E::PackagesAsText { field } => Self::from(format!(
-                "`{field}` requires a set of package dependencies"
-            ))
-            .help(format!(
-                "name each package and its path, as `{field}: {{md5: \"../md5/src/md5\"}}`"
-            )),
+            .help(format!("build it with Faun {written} or later")),
+            E::PackagesAsText { field } => {
+                Self::from(format!("`{field}` needs packages, not a string")).help(format!(
+                    "write each package's name and path: `{field}: {{md5: \"../md5/src/md5\"}}`"
+                ))
+            }
             E::RepeatedDependency { name } => {
-                Self::from(format!("the package depends on `{name}` more than once"))
+                Self::from(format!("this header names dependency `{name}` twice"))
+                    .label("named again here")
             }
-            E::DependencyUrl { name, problem } => {
-                Self::from(format!("dependency `{name}` {problem}"))
+            E::Dependency(error) => Self::from(error),
+            E::UnfetchedDependency { name } => {
+                Self::from(format!("dependency `{name}` is not downloaded"))
+                    .help("run `faun fetch` to download it")
             }
-            E::UnfetchedDependency { name } => Self::from(format!(
-                "dependency `{name}` is not fetched"
-            ))
-            .help("fetch it with `faun fetch`, or build with the `faun` command, which fetches"),
             E::DependencyModule { name, error } => {
-                Self::from(error.describe(&format!("dependency `{name}`")))
+                error.describe(&format!("dependency `{name}`"), "root module")
             }
 
+            E::ImportedModule {
+                path,
+                error: ModuleFileError::Missing { flat, nested },
+            } => Self::from(format!("unknown module `{path}`"))
+                .note(format!("neither `{flat}` nor `{nested}` exists")),
             E::ImportedModule { path, error } => {
-                Self::from(error.describe(&format!("import `{path}`")))
+                error.describe(&format!("module `{path}`"), "file")
             }
             E::PrivateModule { package, module } => {
-                Self::from(format!("the module `{module}` is private to `{package}`"))
-                    .label(format!("this module is not exported by `{package}`"))
+                Self::from(format!("`{package}` does not export module `{module}`"))
             }
             E::MissingModule { package, module } => {
                 Self::from(format!("`{package}` has no module `{module}`"))
-                    .label(format!("this is not a module `{package}` exports"))
             }
             E::NotExported { module, name } => {
-                Self::from(format!("`{name}` is not exported by `{module}`"))
-                    .label(format!("`{module}` does not export this"))
+                Self::from(format!("`{module}` does not export `{name}`"))
             }
             E::RenamedToOtherCase {
                 exported,
@@ -234,49 +229,41 @@ impl From<LoadError> for Unplaced {
                 fixed,
                 is_rename_needless,
             } => {
-                let (case, label) = if exported.starts_with(|c: char| c.is_ascii_uppercase()) {
-                    ("capitalised", "a type or constructor is named in capitals")
+                let letter = if exported.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    "an uppercase"
                 } else {
-                    ("lowercase", "a value or function is named in lowercase")
+                    "a lowercase"
                 };
-                Self::from(format!(
-                    "`{exported}` is imported as `{local}`, which is not {case}"
-                ))
-                .label(label)
-                .note("a capitalised word names a type or constructor, and a lowercase one a value or function")
-                .help(if is_rename_needless {
-                    format!("import it under its own name, as `{{{fixed}}}`")
-                } else {
-                    format!("rename it as `{{{fixed}}}`")
-                })
+                Self::from(format!("`{exported}` cannot be renamed to `{local}`"))
+                    .label(format!("this needs {letter} first letter"))
+                    .note("types and constructors start with an uppercase letter, values and functions with a lowercase one")
+                    .help(if is_rename_needless {
+                        format!("import it under its own name: `{{{fixed}}}`")
+                    } else {
+                        format!("keep its first letter's case: `{{{fixed}}}`")
+                    })
             }
 
             E::RepeatedType { name } => {
-                Self::from(format!("type `{name}` is declared more than once"))
+                Self::from(format!("this module declares type `{name}` twice"))
                     .label("declared again here")
             }
-            E::RepeatedConstructor { owner, constructor } => Self::from(format!(
-                "type `{owner}` declares constructor `{constructor}` more than once"
-            ))
-            .label("declared again here"),
+            E::RepeatedConstructor { owner, constructor } => {
+                Self::from(format!("type `{owner}` declares `{constructor}` twice"))
+                    .label("declared again here")
+            }
             E::ExportedAliasConstructors { name } => {
-                Self::from(format!("`{name}` is an alias, which owns no constructors"))
-                    .label("`.*` exports a type's constructors")
-                    .help(format!("export `{name}` without `.*`"))
+                Self::from(format!("alias `{name}` has no constructors to export"))
+                    .help(format!("remove the `.*`: `export {{{name}}}`"))
             }
-            E::UnknownExport { name } => {
-                Self::from(format!("`{name}` is not visible and cannot be exported"))
-            }
+            E::UnknownExport { name } => Self::from(format!("unknown name `{name}`")),
 
-            E::ImportedTwice {
-                namespace: Namespace::Type,
-                name,
-            } => Self::from(format!(
-                "imported type `{name}` conflicts with an existing type"
-            )),
-            E::ImportedTwice { name, .. } => Self::from(format!(
-                "imported value `{name}` conflicts with another declaration"
-            )),
+            E::ImportedTwice { namespace, name } => Self::from(format!(
+                "this module imports two {}s named `{name}`",
+                namespace.noun()
+            ))
+            .label("imported again here")
+            .help("import one of them under another name"),
             E::NameOfModule { name, other } => {
                 let error = Self::from(format!(
                     "`{name}` is already the name of an imported module"
@@ -286,20 +273,21 @@ impl From<LoadError> for Unplaced {
                     OtherName::ImportedName => error.label("this import needs another name"),
                     OtherName::Module => error
                         .label("this import binds the same name")
-                        .help("import names from one of them, in braces"),
-                    OtherName::Elsewhere => error,
+                        .help("import the names of one of them in braces"),
                 }
             }
             E::DeclaredInPrelude { namespace, name } => Self::from(in_prelude(namespace, &name))
                 .label("declared here")
                 .note(PRELUDE_SCOPE)
-                .help("name it something else"),
+                .help("choose another name"),
             E::ImportedInPrelude { namespace, name } => Self::from(in_prelude(namespace, &name))
                 .label("imported here")
                 .note(PRELUDE_SCOPE)
                 .help("import it under another name"),
             E::ModuleInPrelude { name } => Self::from(in_prelude(Namespace::Value, &name))
-                .label("this import binds the same name"),
+                .label("this import binds the same name")
+                .note(PRELUDE_SCOPE)
+                .help("import the module's names in braces"),
             E::ImportedAndDeclared {
                 namespace,
                 name,
@@ -309,13 +297,13 @@ impl From<LoadError> for Unplaced {
                 namespace.noun()
             ))
             .label("declared here")
-            .help(format!("import it under another name, as `{{{renamed}}}`")),
+            .help(format!("import it under another name: `{{{renamed}}}`")),
         }
     }
 }
 
 fn in_prelude(namespace: Namespace, name: &str) -> String {
-    format!("the prelude already has a {} `{name}`", namespace.noun())
+    format!("`{name}` is already a {} in the prelude", namespace.noun())
 }
 
 fn import_chain(modules: &[String]) -> String {

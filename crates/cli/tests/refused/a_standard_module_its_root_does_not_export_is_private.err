@@ -1,5 +1,5 @@
-error: the module `mixer` is private to `std`
+error: `std` does not export module `mixer`
  --> a_standard_module_its_root_does_not_export_is_private.fn:1:12
   |
 1 | import std.mixer {mixer_seeded}
-  |            ^^^^^ this module is not exported by `std`
+  |            ^^^^^

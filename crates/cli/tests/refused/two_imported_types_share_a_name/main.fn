@@ -1,0 +1,2 @@
+import circles {Shape}
+import squares {Shape}

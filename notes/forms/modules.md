@@ -59,7 +59,7 @@ modules may import, as the arena's `arena.fn` does:
 export {Player, Tally, Score, play, pairs, tournament}
 ```
 
-Importing anything else is rejected: "`one` is not exported by `helper`".
+Importing anything else is rejected: "`helper` does not export `one`".
 A type exported as `T` takes its methods with it and keeps its constructors
 private. Exported as `T.*`, its constructors are public, and an importer
 may take one alone, `import std.host {Read}`. A private constructor cannot

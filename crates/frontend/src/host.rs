@@ -32,25 +32,29 @@ impl HostIds {
             .public
             .types
             .get(&host_name)
-            .ok_or_else(|| Diagnostic::new("the selected host module must export `Host`"))?;
+            .ok_or_else(|| Diagnostic::new("the host module needs to export `Host`"))?;
         let exposes_constructor = program.modules.iter().any(|module| {
             module.public.types.values().any(|candidate| {
                 candidate.canonical == binding.canonical && !candidate.constructors.is_empty()
             })
         });
         if exposes_constructor {
-            return Err(Diagnostic::new(
-                "the `Host` constructor must not be publicly exposed",
-            ));
+            return Err(
+                Diagnostic::new("the host module cannot export the constructor of `Host`")
+                    .help("remove the `.*`: `export {Host}`"),
+            );
         }
         let exit_name = symbol(program, "exit!")?;
-        let exit = binding.methods.get(&exit_name).copied().ok_or_else(|| {
-            Diagnostic::new("the selected host's `Host` must have an `exit!` method")
-        })?;
+        let exit = binding
+            .methods
+            .get(&exit_name)
+            .copied()
+            .ok_or_else(|| Diagnostic::new("type `Host` needs a method `exit!`"))?;
         if has_method_clause(program, program.host, "exit!")? {
-            return Err(Diagnostic::new(
-                "the selected host must declare `exit!` bodyless",
-            ));
+            return Err(
+                Diagnostic::new("method `exit!` of `Host` cannot have clauses")
+                    .note("the target supplies its body"),
+            );
         }
         Ok(Self {
             host: binding.canonical,
@@ -119,8 +123,7 @@ pub(crate) fn check_application_abi(
         .get(&host.host)
         .and_then(|data| data.wrapper.as_ref());
     if !wrapper.is_some_and(|wrapper| matches!(wrapper.field, h::Type::Record(..))) {
-        let message = "the application ABI requires `Host` to wrap a record of startup values";
-        return Err(diagnostic(message.to_owned()));
+        return Err(diagnostic(NOT_STARTUP_RECORD.to_owned()));
     }
     let named = |name| Ty::named(name, Vec::new());
     let required = [
@@ -142,12 +145,15 @@ pub(crate) fn check_application_abi(
                 && function.scheme.ty == expected
         });
         if !meets {
-            let message = format!("the application ABI requires `{written}`");
+            let spelled = cx.symbols.spelling(name);
+            let message = format!("`{spelled}` needs the signature `{written}`");
             return Err(diagnostic(message));
         }
     }
     Ok(())
 }
+
+const NOT_STARTUP_RECORD: &str = "type `Host` needs to be a record of startup values";
 
 fn effect(parameters: Vec<Ty>) -> Ty {
     Ty::function(parameters, Ty::variants(Vec::new(), None))
@@ -219,7 +225,7 @@ fn has_method_clause(
     let source = program
         .sources
         .get(module.source)
-        .ok_or_else(|| Diagnostic::new("the selected host module has no loaded source"))?
+        .ok_or_else(|| Diagnostic::compiler_bug("a loaded module has a source"))?
         .text();
     Ok(module.syntax.items.iter().any(|item| {
         matches!(item, Item::Data(data) if module.syntax.tree[data.methods].iter().any(|method| {
@@ -233,7 +239,7 @@ fn symbol(program: &LoadedProgram, name: &str) -> Result<Symbol, Diagnostic> {
     program
         .symbols
         .find(name)
-        .ok_or_else(|| Diagnostic::new(format!("host name `{name}` was never declared")))
+        .ok_or_else(|| Diagnostic::new(format!("the host module needs to declare `{name}`")))
 }
 
 #[cfg(test)]
@@ -280,13 +286,13 @@ mod tests {
             ENTRY,
         ))
         .unwrap_err();
-        assert!(exported.message.contains("must not be publicly exposed"));
+        assert!(exported.message.contains("cannot export the constructor"));
 
         let bodyful = HostIds::find_in(&fixture.load_hosted(
                 "export {Host}\nHost : {argc: Nat}.(\n  exit! : (Host, Nat) -> []\n  exit!(host, code) -> host.exit!(code)\n)\n",
                 ENTRY,
             ))
             .unwrap_err();
-        assert!(bodyful.message.contains("bodyless"));
+        assert!(bodyful.message.contains("cannot have clauses"));
     }
 }

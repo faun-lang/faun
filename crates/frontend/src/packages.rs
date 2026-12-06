@@ -9,6 +9,8 @@
 //!
 //! [`resolve`] gets unpacked bundles through [`Fetch`].
 
+mod errors;
+
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,9 +19,12 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::ast::Item;
-use crate::diagnostic::{Diagnostic, Location};
+use crate::diagnostic::{Diagnostic, Location, Unplaced};
 use crate::modules::{HeaderDependency, decoded, header_fields, module_base};
 use crate::{Sources, parse_in};
+
+pub(crate) use errors::PackageError;
+pub use errors::UrlError;
 
 /// The Bitcoin alphabet excludes easily confused characters.
 const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -130,26 +135,23 @@ impl PackageUrl {
     /// # Errors
     /// Rejects unsupported schemes, invalid hashes, queries or fragments, and
     /// multiple versions.
-    pub fn parse(written: &str) -> Result<Self, String> {
+    pub fn parse(written: &str) -> Result<Self, UrlError> {
         let rest = after_scheme(written)?;
         if rest.contains(['?', '#']) {
-            return Err("has a query or a fragment, which a bundle's URL does not".to_owned());
+            return Err(UrlError::QueryOrFragment);
         }
-        let (before, last) = rest
-            .rsplit_once('/')
-            .ok_or_else(|| "names no bundle: its last segment is `HASH.tar.zst`".to_owned())?;
+        let (before, last) = rest.rsplit_once('/').unwrap_or(("", rest));
         let hash = last
             .strip_suffix(".tar.zst")
+            .filter(|_| rest.contains('/'))
             .and_then(from_base58)
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-            .ok_or_else(|| {
-                format!(
-                    "names no bundle: its last segment, `{last}`, is not a BLAKE3 hash in base58 followed by `.tar.zst`"
-                )
+            .ok_or_else(|| UrlError::NotBundle {
+                last: last.to_owned(),
             })?;
         let versions = versions(before);
         if versions.len() > 1 {
-            return Err("contains more than one version".to_owned());
+            return Err(UrlError::TwoVersions);
         }
         let scheme = &written[..written.len() - rest.len()];
         let (version, package) = match versions.first() {
@@ -182,21 +184,21 @@ impl PackageUrl {
 }
 
 /// Allow plain `http` only for local test bundles.
-fn after_scheme(written: &str) -> Result<&str, String> {
+fn after_scheme(written: &str) -> Result<&str, UrlError> {
     if let Some(rest) = written.strip_prefix("https://") {
         return Ok(rest);
     }
     if let Some(rest) = written.strip_prefix("http://") {
         let host = rest.split(['/', ':']).next().unwrap_or_default();
         if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
-            return Err("is plain `http`, which only `localhost` may serve".to_owned());
+            return Err(UrlError::PlainHttp);
         }
         return Ok(rest);
     }
-    let scheme = crate::modules::url_scheme(written).unwrap_or("?");
-    Err(format!(
-        "is a `{scheme}://` URL, and only `https` is fetched"
-    ))
+    let scheme = crate::modules::url_scheme(written).unwrap_or(written);
+    Err(UrlError::OtherScheme {
+        scheme: scheme.to_owned(),
+    })
 }
 
 struct VersionMatch {
@@ -328,9 +330,7 @@ pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnost
         }
         chosen = next;
     }
-    Err(Diagnostic::new(
-        "choosing versions does not settle: each choice brings in packages that want another",
-    ))
+    Err(Unplaced::from(PackageError::UnstableVersions).without_place())
 }
 
 /// Keep the root's requested version unless another mention requires a higher
@@ -343,19 +343,19 @@ fn choose(
         let highest = highest(&mentioned)?;
         let own = mentioned
             .iter()
-            .find(|mention| mention.position == PackagePosition::Entry);
+            .find(|mention| mention.origin.position == PackagePosition::Entry);
         if let Some(own) = own
             && own.url.version < highest.url.version
         {
-            return Err(Diagnostic::new(format!(
-                "{} requires `{}`, newer than the declared dependency `{}`",
-                highest.chain.join(" → "),
-                highest.url.written,
-                own.url.written,
-            ))
-            .help(
-                "update the dependency or use an older version of the package that requires it",
-            ));
+            let needing = &highest.origin.chain;
+            let error = PackageError::OlderThanNeeded {
+                dependency: own.dependency().to_owned(),
+                chain: needing[..needing.len() - 1].to_vec(),
+                needed: highest.url.written.clone(),
+            };
+            return Err(Unplaced::from(error)
+                .without_place()
+                .at_location(own.origin.location.clone()));
         }
         chosen.insert(group, own.unwrap_or(highest).url.clone());
     }
@@ -372,19 +372,38 @@ fn highest(mentioned: &[Mention]) -> Result<&Mention, Diagnostic> {
         mention.url.version == highest.url.version && mention.url.hash != highest.url.hash
     }) {
         let version = highest.url.version.expect("a group's versions are written");
-        return Err(Diagnostic::new(format!(
-            "version {version} is named by two bundles: `{}` and `{}`",
-            highest.url.written, other.url.written
-        ))
-        .note("a version is one bundle, so its hash names it"));
+        let error = PackageError::TwoBundles {
+            dependency: highest.dependency().to_owned(),
+            version,
+            urls: [highest.url.written.clone(), other.url.written.clone()],
+        };
+        return Err(Unplaced::from(error)
+            .without_place()
+            .at_location(highest.origin.location.clone()));
     }
     Ok(highest)
 }
 
 struct Mention {
     url: PackageUrl,
+    origin: Origin,
+}
+
+impl Mention {
+    fn dependency(&self) -> &str {
+        self.origin
+            .chain
+            .last()
+            .expect("a chain ends with the dependency")
+    }
+}
+
+/// Where a package names a dependency.
+struct Origin {
+    /// The packages from the one being built to the dependency itself.
     chain: Vec<String>,
     position: PackagePosition,
+    location: Location,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -436,10 +455,12 @@ impl Walk<'_> {
         {
             let selection = VersionSelection::for_dependency(position, scope);
             let SelectedModule { module, chosen } = if PackageUrl::is_url(&written) {
-                let mut dependency_chain = chain.clone();
-                dependency_chain.push(format!("`{name}`"));
-                self.url(&written, dependency_chain, position, selection)
-                    .map_err(|diagnostic| diagnostic.or_at_location(at.clone()))?
+                let origin = Origin {
+                    chain: [&chain[..], &[format!("`{name}`")]].concat(),
+                    position,
+                    location: at.clone(),
+                };
+                self.url(&name, &written, origin, selection)?
             } else {
                 // The loader reports paths that do not lead to a module.
                 let Ok(module) = module_base(directory, &directory.join(&written)) else {
@@ -485,14 +506,19 @@ impl From<PathBuf> for SelectedModule {
 impl Walk<'_> {
     fn url(
         &mut self,
+        name: &str,
         written: &str,
-        chain: Vec<String>,
-        position: PackagePosition,
+        origin: Origin,
         selection: VersionSelection,
     ) -> Result<SelectedModule, Diagnostic> {
-        let name = chain.last().cloned().unwrap_or_default();
-        let url = PackageUrl::parse(written)
-            .map_err(|message| Diagnostic::new(format!("dependency {name} {message}")))?;
+        let url = PackageUrl::parse(written).map_err(|error| {
+            Unplaced::from(PackageError::Url {
+                dependency: name.to_owned(),
+                error,
+            })
+            .without_place()
+            .at_location(origin.location.clone())
+        })?;
         let group = url
             .group()
             .filter(|_| selection == VersionSelection::Unified);
@@ -501,14 +527,18 @@ impl Walk<'_> {
             .and_then(|group| self.chosen.get(group))
             .unwrap_or(&url)
             .clone();
+        let location = origin.location.clone();
         if let Some(group) = group {
             self.mentions.entry(group).or_default().push(Mention {
                 url: url.clone(),
-                chain,
-                position,
+                origin,
             });
         }
-        let module = self.fetch.fetch(&used)?.join("main.fn");
+        let directory = self
+            .fetch
+            .fetch(&used)
+            .map_err(|diagnostic| diagnostic.or_at_location(location))?;
+        let module = directory.join("main.fn");
         self.urls.insert(written.to_owned(), module.clone());
         let chosen = (used.version != url.version)
             .then_some(used.version)
@@ -580,7 +610,7 @@ mod tests {
         assert_eq!(from_base58("0OIl"), None);
     }
 
-    fn url(written: &str) -> Result<PackageUrl, String> {
+    fn url(written: &str) -> Result<PackageUrl, UrlError> {
         PackageUrl::parse(written)
     }
 
@@ -705,12 +735,12 @@ mod tests {
         let wanting = world.bundle("wants", "1.0.0", 3, &format!("lib: \"{new}\""));
         let entry = world.package("app", &format!("lib: \"{old}\", wants: \"{wanting}\""));
         let error = resolve(&entry, &mut world).unwrap_err();
-        assert!(
-            error.message.contains("`wants` → `lib` requires"),
-            "{}",
-            error.message
+        assert_eq!(
+            error.message,
+            "dependency `lib` is older than `wants` needs"
         );
-        assert!(error.message.contains("newer than"), "{}", error.message);
+        assert_eq!(error.help, [format!("update the dependency: `{new}`")]);
+        assert!(error.location().unwrap().text.contains(&old));
         let fine = world.package("fine", &format!("lib: \"{new}\", wants: \"{wanting}\""));
         resolve(&fine, &mut world).unwrap();
     }
@@ -729,10 +759,9 @@ mod tests {
             ),
         );
         let error = resolve(&entry, &mut world).unwrap_err();
-        assert!(
-            error.message.contains("named by two bundles"),
-            "{}",
-            error.message
+        assert_eq!(
+            error.message,
+            "dependency `lib` has two bundles of version 1.0.0"
         );
     }
 
@@ -754,28 +783,42 @@ mod tests {
     #[test]
     fn rejects_invalid_bundle_urls() {
         let hash = base58(&[7; 32]);
+        let not_bundle = |last: &str| UrlError::NotBundle {
+            last: last.to_owned(),
+        };
         for (written, expected) in [
             (
                 format!("http://example.com/{hash}.tar.zst"),
-                "only `localhost`",
+                UrlError::PlainHttp,
             ),
-            (format!("ftp://example.com/{hash}.tar.zst"), "only `https`"),
+            (
+                format!("ftp://example.com/{hash}.tar.zst"),
+                UrlError::OtherScheme {
+                    scheme: "ftp".to_owned(),
+                },
+            ),
             (
                 "https://example.com/pcg.tar.zst".to_owned(),
-                "not a BLAKE3 hash",
+                not_bundle("pcg.tar.zst"),
+            ),
+            (
+                format!("https://{hash}.tar.zst"),
+                not_bundle(&format!("{hash}.tar.zst")),
             ),
             (
                 format!("https://example.com/{hash}.zip"),
-                "not a BLAKE3 hash",
+                not_bundle(&format!("{hash}.zip")),
             ),
             (
                 format!("https://example.com/1.0.0/2.0.0/{hash}.tar.zst"),
-                "more than one version",
+                UrlError::TwoVersions,
             ),
-            (format!("https://example.com/{hash}.tar.zst?x=1"), "query"),
+            (
+                format!("https://example.com/{hash}.tar.zst?x=1"),
+                UrlError::QueryOrFragment,
+            ),
         ] {
-            let error = url(&written).unwrap_err();
-            assert!(error.contains(expected), "{written}: {error}");
+            assert_eq!(url(&written).unwrap_err(), expected, "{written}");
         }
         assert!(versions("1.2.3.4").is_empty());
     }
