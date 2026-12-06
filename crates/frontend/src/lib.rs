@@ -39,9 +39,10 @@ use std::path::{Path, PathBuf};
 
 use context::Context;
 use host::Main;
-use library::{Earlier, Library};
+use library::{Earlier, Library, LoadedWithLibrary};
 use modules::{LoadedProgram, Loader};
 use packages::Packages;
+use platform::DebugMode;
 
 pub mod ast;
 mod barb_lower;
@@ -159,10 +160,16 @@ fn check_package_from(
     packages: &Packages,
     snapshot: Option<&[u8]>,
 ) -> Result<Package, Diagnostic> {
-    let (loaded, mut earlier) = load_after_library_from(source, platform, packages, snapshot)?;
+    let LoadedWithLibrary {
+        loaded,
+        mut earlier,
+    } = load_after_library_from(source, platform, packages, snapshot)?;
     let main = Main::find_in(&loaded)?;
     let facts = test_uses::Facts::of(&loaded);
-    let (program, cx) = resolve_after(loaded, &mut earlier, platform.debug())?;
+    let ResolvedProgram {
+        program,
+        context: cx,
+    } = resolve_after(loaded, &mut earlier, platform.debug())?;
     test_uses::check(&program, &cx, &facts)?;
     let program = host::sign_main(program, &cx, main.as_ref());
     lower(program, cx, earlier, main.as_ref(), platform)
@@ -231,7 +238,14 @@ pub struct TestResults<'a> {
 pub struct Failure<'a> {
     pub expectation: &'a Expectation,
     /// Both sides, where its last line is a comparison.
-    pub sides: Option<(Side, Side)>,
+    pub sides: Option<Comparison>,
+}
+
+/// The two operands of a failed comparison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    pub left: Side,
+    pub right: Side,
 }
 
 /// A side of a comparison that does not hold.
@@ -280,19 +294,26 @@ impl Tests {
             if passed {
                 continue;
             }
-            let side = |unit: &str| {
-                unit.strip_prefix('\0').map_or_else(
-                    || Side::Shown(unit.to_owned()),
-                    |named| Side::Unshown(named.to_owned()),
-                )
-            };
-            let sides = match (units.next(), units.next()) {
-                (Some(left), Some(right)) => Some((side(left), side(right))),
-                _ => None,
-            };
+            let sides = parse_comparison(&mut units);
             results.failed.push(Failure { expectation, sides });
         }
         Ok(results)
+    }
+}
+
+fn parse_comparison<'a>(units: &mut impl Iterator<Item = &'a str>) -> Option<Comparison> {
+    let side = |unit: &str| {
+        unit.strip_prefix('\0').map_or_else(
+            || Side::Shown(unit.to_owned()),
+            |named| Side::Unshown(named.to_owned()),
+        )
+    };
+    match (units.next(), units.next()) {
+        (Some(left), Some(right)) => Some(Comparison {
+            left: side(left),
+            right: side(right),
+        }),
+        _ => None,
     }
 }
 
@@ -320,14 +341,23 @@ pub fn lower_tests_to_barb_using(
     packages: &Packages,
     reporting: Reporting,
 ) -> Result<Tests, Diagnostic> {
-    let (mut loaded, mut earlier) = load_after_library(source, platform, packages)?;
+    let LoadedWithLibrary {
+        mut loaded,
+        mut earlier,
+    } = load_after_library(source, platform, packages)?;
     let application = Main::find_in(&loaded)?;
     let main = expectations::main(&mut loaded);
     let facts = test_uses::Facts::of(&loaded);
-    let (program, mut cx) = resolve_after(loaded, &mut earlier, platform.debug())?;
+    let ResolvedProgram {
+        program,
+        context: mut cx,
+    } = resolve_after(loaded, &mut earlier, platform.debug())?;
     test_uses::check(&program, &cx, &facts)?;
     let program = host::sign_main(program, &cx, application.as_ref());
-    let (program, expectations) = expectations::enter(program, &mut cx, &main, reporting);
+    let expectations::TestProgram {
+        program,
+        expectations,
+    } = expectations::enter(program, &mut cx, &main, reporting);
     let Package::Application(barb) = lower(program, cx, earlier, Some(&main), platform)? else {
         unreachable!("the expectations' runner is an application")
     };
@@ -356,7 +386,7 @@ fn load_after_library(
     source: &Path,
     platform: &Platform,
     packages: &Packages,
-) -> Result<(LoadedProgram, Earlier), Diagnostic> {
+) -> Result<LoadedWithLibrary, Diagnostic> {
     load_after_library_from(source, platform, packages, standard::snapshot())
 }
 
@@ -367,7 +397,7 @@ fn load_after_library_from(
     platform: &Platform,
     packages: &Packages,
     snapshot: Option<&[u8]>,
-) -> Result<(LoadedProgram, Earlier), Diagnostic> {
+) -> Result<LoadedWithLibrary, Diagnostic> {
     let host = host_path(platform)?;
     if let Some(snapshot) = snapshot {
         let library = Library::read(snapshot)?;
@@ -378,12 +408,19 @@ fn load_after_library_from(
     }
     let loader = Loader::standard(standard_path())?;
     if loader.contains(source) {
-        return Ok((
-            loader.load_package(source, &host, packages)?,
-            Earlier::default(),
-        ));
+        return Ok(LoadedWithLibrary {
+            loaded: loader.load_package(source, &host, packages)?,
+            earlier: Earlier::default(),
+        });
     }
     Library::check(loader)?.load_package(source, &host, packages)
+}
+
+/// A source module and the text to write when bundling it.
+#[derive(Debug)]
+pub struct ModuleSource {
+    pub path: PathBuf,
+    pub text: String,
 }
 
 /// The modules of the package at `source`, its root first, each with its
@@ -398,7 +435,7 @@ pub fn package_modules(
     source: &Path,
     platform: &Platform,
     packages: &Packages,
-) -> Result<Vec<(PathBuf, String)>, Diagnostic> {
+) -> Result<Vec<ModuleSource>, Diagnostic> {
     let loaded = load(source, platform, packages)?;
     let mut modules = vec![loaded.entry];
     modules.extend(loaded.package.iter().filter(|&&id| id != loaded.entry));
@@ -412,9 +449,19 @@ pub fn package_modules(
                 .expect("a loaded module has its source")
                 .text()
                 .to_owned();
-            (module.path.clone(), text)
+            ModuleSource {
+                path: module.path.clone(),
+                text,
+            }
         })
         .collect())
+}
+
+/// Resolved HIR and the context its symbols and source sites refer to.
+#[derive(Debug)]
+pub struct ResolvedProgram {
+    pub program: hir::Program,
+    pub context: Context,
 }
 
 /// Name every global and local `loaded` writes, and write its record
@@ -424,8 +471,8 @@ pub fn package_modules(
 /// # Errors
 /// Reports a standard package or host missing what literals and the entry
 /// are made of, and a name nothing declares or two declarations share.
-pub fn resolve(loaded: LoadedProgram) -> Result<(hir::Program, Context), Diagnostic> {
-    resolve_after(loaded, &mut Earlier::default(), false)
+pub fn resolve(loaded: LoadedProgram) -> Result<ResolvedProgram, Diagnostic> {
+    resolve_after(loaded, &mut Earlier::default(), DebugMode::Disabled)
 }
 
 /// [`resolve()`] the modules of `loaded` after those `earlier` holds, which
@@ -434,8 +481,8 @@ pub fn resolve(loaded: LoadedProgram) -> Result<(hir::Program, Context), Diagnos
 fn resolve_after(
     mut loaded: LoadedProgram,
     earlier: &mut Earlier,
-    debug: bool,
-) -> Result<(hir::Program, Context), Diagnostic> {
+    debug: DebugMode,
+) -> Result<ResolvedProgram, Diagnostic> {
     let prelude = match earlier.prelude.take() {
         Some(prelude) => prelude,
         None => blessed::PreludeIds::find_in(&loaded)?,
@@ -443,12 +490,15 @@ fn resolve_after(
     let host = host::HostIds::find_in(&loaded)?;
     let dbg = debug::written_as(&loaded, debug);
     let mut sites = std::mem::take(&mut earlier.sites);
-    let modules = earlier.resolution.resolve(
-        (&loaded.modules, earlier.modules),
-        (loaded.prelude, dbg),
-        &loaded.sources,
-        (&mut loaded.symbols, &mut sites),
-    )?;
+    let modules = earlier.resolution.resolve(resolve::ResolutionInput {
+        modules: &loaded.modules,
+        from: earlier.modules,
+        prelude: loaded.prelude,
+        dbg,
+        sources: &loaded.sources,
+        symbols: &mut loaded.symbols,
+        sites: &mut sites,
+    })?;
     earlier.modules = loaded.modules.len();
     let mut cx = Context {
         sources: loaded.sources,
@@ -465,7 +515,10 @@ fn resolve_after(
         debug::locate(&mut program, dbg, &mut cx);
     }
     let program = builders::desugar(program, &mut cx, &mut earlier.pairings);
-    Ok((program, cx))
+    Ok(ResolvedProgram {
+        program,
+        context: cx,
+    })
 }
 
 /// Check `program`, after what `earlier` holds, and lower the whole to
@@ -579,7 +632,7 @@ const TEST_ROUTINES: [&str; 30] = [
 fn test_platform() -> Platform {
     let routine = |name: &str| platform::Routine {
         name: name.to_owned(),
-        consumes: matches!(
+        effect: if matches!(
             name,
             "fd_close!"
                 | "socket_close!"
@@ -587,7 +640,11 @@ fn test_platform() -> Platform {
                 | "poller_close!"
                 | "stream_held!"
                 | "listener_held!"
-        ),
+        ) {
+            platform::ResourceEffect::Consume
+        } else {
+            platform::ResourceEffect::Retain
+        },
     };
     let names = TEST_ROUTINES;
     Platform::new("x86_64-linux", names.map(routine))
@@ -606,7 +663,10 @@ pub(crate) struct Checked {
 #[cfg(test)]
 pub(crate) fn checked_for_test(entry: &Path) -> Checked {
     let loaded = modules::load_program(entry, standard_path(), &test_host()).unwrap();
-    let (program, mut cx) = resolve(loaded).unwrap();
+    let ResolvedProgram {
+        program,
+        context: mut cx,
+    } = resolve(loaded).unwrap();
     let program = checked(program, &mut cx).unwrap();
     Checked { program, cx }
 }

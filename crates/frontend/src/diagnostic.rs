@@ -128,6 +128,18 @@ pub(crate) fn given(count: usize) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ModuleSite {
+    pub(crate) module: crate::ModuleId,
+    pub(crate) span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SiteLabel {
+    pub(crate) site: ModuleSite,
+    pub(crate) text: String,
+}
+
 /// Why a pass after loading refuses a program: what it says, where, and
 /// what else helps. Places are a module and a span, so a refusal is made
 /// without the sources at hand and told as a [`Diagnostic`] by whoever holds
@@ -137,12 +149,12 @@ pub(crate) struct PassError {
     pub message: String,
     /// Where it happened. A refusal made where that is not known is placed
     /// by whoever knows it; one never placed is told without a place.
-    pub at: Option<(crate::ModuleId, Span)>,
+    pub at: Option<ModuleSite>,
     /// Boxed, as it is only filled on the way out, so a `Result` carrying
     /// the refusal stays small on the path that succeeds.
     pub advice: Box<Advice>,
     /// Other places explaining it, and what is at each.
-    pub secondary: Vec<((crate::ModuleId, Span), String)>,
+    pub secondary: Vec<SiteLabel>,
 }
 
 impl PassError {
@@ -154,7 +166,7 @@ impl PassError {
     /// The same, at `span` in `module`.
     #[must_use]
     pub(crate) const fn placed(mut self, module: crate::ModuleId, span: Span) -> Self {
-        self.at = Some((module, span));
+        self.at = Some(ModuleSite { module, span });
         self
     }
 
@@ -166,7 +178,10 @@ impl PassError {
         span: Span,
         text: impl Into<String>,
     ) -> Self {
-        self.secondary.push(((module, span), text.into()));
+        self.secondary.push(SiteLabel {
+            site: ModuleSite { module, span },
+            text: text.into(),
+        });
         self
     }
 
@@ -184,11 +199,15 @@ impl PassError {
     ) -> Diagnostic {
         let diagnostic = Diagnostic::new(self.message);
         let diagnostic = match self.at {
-            Some((module, span)) => diagnostic.at(source(module), span),
+            Some(ModuleSite { module, span }) => diagnostic.at(source(module), span),
             None => diagnostic,
         };
         let mut diagnostic = diagnostic.advised(*self.advice);
-        for ((module, span), text) in self.secondary {
+        for SiteLabel {
+            site: ModuleSite { module, span },
+            text,
+        } in self.secondary
+        {
             diagnostic = diagnostic.secondary(source(module), span, text);
         }
         diagnostic
@@ -471,22 +490,18 @@ impl Diagnostic {
         gutter: &str,
         paint: Paint,
     ) -> fmt::Result {
-        let mut files: Vec<(&Path, Vec<(bool, &Label)>)> = Vec::new();
-        for (index, label) in self.labels.iter().enumerate() {
-            let path = label.location.path.as_path();
-            let primary = index == 0;
-            match files.iter_mut().find(|(file, _)| *file == path) {
-                Some((_, labels)) => labels.push((primary, label)),
-                None => files.push((path, vec![(primary, label)])),
-            }
-        }
         let bar = paint.with(GUTTER, " |");
-        for (index, (path, mut labels)) in files.into_iter().enumerate() {
-            labels.sort_by_key(|(primary, label)| {
-                (label.location.line, !primary, label.location.column)
+        for (index, FileLabels { path, mut labels }) in self.group_labels().into_iter().enumerate()
+        {
+            labels.sort_by_key(|entry| {
+                (
+                    entry.label.location.line,
+                    entry.kind,
+                    entry.label.location.column,
+                )
             });
             if index > 0 {
-                let first = &labels[0].1.location;
+                let first = &labels[0].label.location;
                 write!(
                     f,
                     "\n{gutter}{} {}:{}:{}",
@@ -498,8 +513,8 @@ impl Diagnostic {
             }
             write!(f, "\n{gutter}{bar}")?;
             let mut previous: Option<usize> = None;
-            for line in labels.chunk_by(|a, b| a.1.location.line == b.1.location.line) {
-                let at = &line[0].1.location;
+            for line in labels.chunk_by(|a, b| a.label.location.line == b.label.location.line) {
+                let at = &line[0].label.location;
                 if previous.is_some_and(|number| at.line > number + 1) {
                     write!(f, "\n{}", paint.with(GUTTER, "..."))?;
                 }
@@ -511,6 +526,27 @@ impl Diagnostic {
             }
         }
         Ok(())
+    }
+
+    fn group_labels(&self) -> Vec<FileLabels<'_>> {
+        let mut files: Vec<FileLabels<'_>> = Vec::new();
+        for (index, label) in self.labels.iter().enumerate() {
+            let path = label.location.path.as_path();
+            let kind = if index == 0 {
+                LabelKind::Primary
+            } else {
+                LabelKind::Secondary
+            };
+            let label = SnippetLabel { kind, label };
+            match files.iter_mut().find(|file| file.path == path) {
+                Some(file) => file.labels.push(label),
+                None => files.push(FileLabels {
+                    path,
+                    labels: vec![label],
+                }),
+            }
+        }
+        files
     }
 
     /// Write its notes, then its help. One of several lines is aligned
@@ -570,18 +606,38 @@ pub struct Colored<'a>(&'a Diagnostic);
 
 impl fmt::Display for Colored<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.render(f, Paint(true))
+        self.0.render(f, Paint::Ansi)
     }
 }
 
 /// Whether a rendering is coloured, and how text is when it is: an ANSI
 /// select-graphic-rendition code around it.
 #[derive(Clone, Copy)]
-struct Paint(bool);
+enum Paint {
+    Plain,
+    Ansi,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LabelKind {
+    Primary,
+    Secondary,
+}
+
+#[derive(Clone, Copy)]
+struct SnippetLabel<'a> {
+    kind: LabelKind,
+    label: &'a Label,
+}
+
+struct FileLabels<'a> {
+    path: &'a Path,
+    labels: Vec<SnippetLabel<'a>>,
+}
 
 impl Paint {
     fn with(self, style: &str, text: impl fmt::Display) -> String {
-        if self.0 {
+        if matches!(self, Self::Ansi) {
             format!("\x1b[{style}m{text}\x1b[0m")
         } else {
             text.to_string()
@@ -590,8 +646,15 @@ impl Paint {
 
     /// The style of a place's marks and what it says: where it happened,
     /// or another place.
-    fn of(self, primary: bool, text: impl fmt::Display) -> String {
-        self.with(if primary { ERROR } else { GUTTER }, text)
+    fn of(self, kind: LabelKind, text: impl fmt::Display) -> String {
+        self.with(
+            if kind == LabelKind::Primary {
+                ERROR
+            } else {
+                GUTTER
+            },
+            text,
+        )
     }
 }
 
@@ -610,35 +673,30 @@ const HELP: &str = "1;96";
 fn write_marks(
     f: &mut fmt::Formatter<'_>,
     gutter: &str,
-    labels: &[(bool, &Label)],
+    labels: &[SnippetLabel<'_>],
     paint: Paint,
 ) -> fmt::Result {
     let mut labels = labels.to_vec();
-    labels.sort_by_key(|(_, label)| label.location.display_marks().0);
+    labels.sort_by_key(|entry| entry.label.location.display_marks().0);
     let apart = labels.windows(2).all(|pair| {
-        let (left, width) = pair[0].1.location.display_marks();
-        let (right, _) = pair[1].1.location.display_marks();
+        let (left, width) = pair[0].label.location.display_marks();
+        let (right, _) = pair[1].label.location.display_marks();
         left + width <= right
     });
     let bar = paint.with(GUTTER, " | ");
     if !apart {
-        for (primary, label) in labels {
+        for entry in labels {
             write!(f, "\n{gutter}{bar}")?;
-            write_row(
-                f,
-                &[(primary, label)],
-                (primary, label.text.as_str()),
-                paint,
-            )?;
+            write_row(f, &[entry], entry, paint)?;
         }
         return Ok(());
     }
     let (rightmost, hung) = labels.split_last().expect("a line has a place");
     write!(f, "\n{gutter}{bar}")?;
-    write_row(f, &labels, (rightmost.0, rightmost.1.text.as_str()), paint)?;
+    write_row(f, &labels, *rightmost, paint)?;
     let hung: Vec<_> = hung
         .iter()
-        .filter(|(_, label)| !label.text.is_empty())
+        .filter(|entry| !entry.label.text.is_empty())
         .collect();
     if hung.is_empty() {
         return Ok(());
@@ -647,7 +705,7 @@ fn write_marks(
     write_pipes(f, &hung, "", paint)?;
     for index in (0..hung.len()).rev() {
         write!(f, "\n{gutter}{bar}")?;
-        let text = &hung[index].1.text;
+        let text = &hung[index].label.text;
         write_pipes(f, &hung[..=index], text, paint)?;
     }
     Ok(())
@@ -657,24 +715,28 @@ fn write_marks(
 /// then `text` after them, in the style of the place that says it.
 fn write_row(
     f: &mut fmt::Formatter<'_>,
-    labels: &[(bool, &Label)],
-    (said_by_primary, text): (bool, &str),
+    labels: &[SnippetLabel<'_>],
+    message: SnippetLabel<'_>,
     paint: Paint,
 ) -> fmt::Result {
     let mut written = 1;
-    for (primary, label) in labels {
+    for SnippetLabel { kind, label } in labels {
         let (column, width) = label.location.display_marks();
-        let mark = if *primary { "^" } else { "-" };
+        let mark = if *kind == LabelKind::Primary {
+            "^"
+        } else {
+            "-"
+        };
         write!(
             f,
             "{}{}",
             " ".repeat(column - written),
-            paint.of(*primary, mark.repeat(width))
+            paint.of(*kind, mark.repeat(width))
         )?;
         written = column + width;
     }
-    if !text.is_empty() {
-        write!(f, " {}", paint.of(said_by_primary, text))?;
+    if !message.label.text.is_empty() {
+        write!(f, " {}", paint.of(message.kind, &message.label.text))?;
     }
     Ok(())
 }
@@ -683,12 +745,12 @@ fn write_row(
 /// where there is one.
 fn write_pipes(
     f: &mut fmt::Formatter<'_>,
-    labels: &[&(bool, &Label)],
+    labels: &[&SnippetLabel<'_>],
     text: &str,
     paint: Paint,
 ) -> fmt::Result {
     let mut written = 1;
-    for (index, (primary, label)) in labels.iter().enumerate() {
+    for (index, SnippetLabel { kind, label }) in labels.iter().enumerate() {
         let (column, _) = label.location.display_marks();
         let last = index + 1 == labels.len();
         let mark = if last && !text.is_empty() { text } else { "|" };
@@ -696,7 +758,7 @@ fn write_pipes(
             f,
             "{}{}",
             " ".repeat(column - written),
-            paint.of(*primary, mark)
+            paint.of(*kind, mark)
         )?;
         written = column + 1;
     }
@@ -705,7 +767,7 @@ fn write_pipes(
 
 impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.render(f, Paint(false))
+        self.render(f, Paint::Plain)
     }
 }
 

@@ -10,9 +10,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use faun_core::targets::Target;
+use faun_frontend::ModuleSource;
 use faun_frontend::ast::{HeaderValue, Item};
 use faun_frontend::diagnostic::Diagnostic;
-use faun_frontend::packages::{self, PackageUrl};
+use faun_frontend::packages::{self, DependencySpec, PackageUrl};
 
 use crate::fetch::Fetcher;
 
@@ -27,7 +28,7 @@ pub(crate) fn bundle(
     let packages = Fetcher::new()?.resolve(source)?;
     let modules =
         faun_frontend::package_modules(source, &faun_driver::platform(target), &packages)?;
-    for (name, written, _, _) in packages::dependencies(&modules[0].0)? {
+    for DependencySpec { name, written, .. } in packages::dependencies(&modules[0].path)? {
         if !PackageUrl::is_url(&written) {
             return Err(Diagnostic::new(format!(
                 "the package depends on `{name}` by a path, `{written}`, which a bundle cannot hold"
@@ -58,14 +59,17 @@ struct File {
     text: String,
 }
 
-fn collect_files(modules: &[(PathBuf, String)]) -> Result<Vec<File>, Diagnostic> {
-    let (root, root_text) = &modules[0];
+fn collect_files(modules: &[ModuleSource]) -> Result<Vec<File>, Diagnostic> {
+    let ModuleSource {
+        path: root,
+        text: root_text,
+    } = &modules[0];
     let base = root.parent().unwrap_or_else(|| Path::new("."));
     let mut files = vec![File {
         path: "main.fn".to_owned(),
         text: add_language_version(root_text)?,
     }];
-    for (path, text) in &modules[1..] {
+    for ModuleSource { path, text } in &modules[1..] {
         let relative = path
             .strip_prefix(base)
             .map_err(|_| {

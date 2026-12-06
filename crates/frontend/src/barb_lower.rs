@@ -893,15 +893,8 @@ fn emit_decision(
             equal,
             otherwise,
         } => {
-            if let Some((run, others, rest)) = dense_run(decision) {
-                return emit_dense(
-                    context,
-                    builder,
-                    *subject,
-                    (&run, &others, rest),
-                    values,
-                    outer,
-                );
+            if let Some(cases) = dense_run(decision) {
+                return emit_dense(context, builder, *subject, &cases, values, outer);
             }
             let equals = context
                 .numerals
@@ -909,7 +902,17 @@ fn emit_decision(
                 .equals;
             let known = numeral(context, builder, number);
             let test = builder.call(equals, &[values[subject], known]);
-            emit_if(context, builder, test, (equal, otherwise), values, outer)
+            emit_if(
+                context,
+                builder,
+                test,
+                DecisionBranches {
+                    yes: equal,
+                    no: otherwise,
+                },
+                values,
+                outer,
+            )
         }
         Decision::Split {
             subject,
@@ -952,22 +955,44 @@ fn emit_decision(
 /// of each is as quick.
 const SEARCHED: usize = 4;
 
-/// Numeral tests of one value, each number with the arm it is taken for.
-type Numbered<'d> = Vec<(&'d num_bigint::BigUint, &'d Decision)>;
+#[derive(Clone, Copy)]
+struct NumeralCase<'d> {
+    number: &'d num_bigint::BigUint,
+    matched: &'d Decision,
+}
 
-/// The same, borrowed.
-type NumeralCases<'d> = [(&'d num_bigint::BigUint, &'d Decision)];
+struct DenseCases<'d> {
+    run: Vec<NumeralCase<'d>>,
+    others: Vec<NumeralCase<'d>>,
+    rest: &'d Decision,
+}
+
+#[derive(Clone, Copy)]
+struct NumeralTest {
+    subject: Value,
+    compare: FnId,
+}
+
+struct RemainingCases<'a, 'd> {
+    numbered: &'a [NumeralCase<'d>],
+    rest: &'d Decision,
+}
+
+struct DecisionBranches<'d> {
+    yes: &'d Decision,
+    no: &'d Decision,
+}
 
 /// Where a run of numeral tests of one value asks for every number from
 /// one to another, at least [`SEARCHED`] of them: those numbers in order,
 /// to be searched rather than asked one at a time, the chain's other
 /// numbers, and what is left where none is. A number asked again is taken
 /// by its first arm, as a test of each in turn would.
-fn dense_run(decision: &Decision) -> Option<(Numbered<'_>, Numbered<'_>, &Decision)> {
+fn dense_run(decision: &Decision) -> Option<DenseCases<'_>> {
     let Decision::Numeral { subject, .. } = decision else {
         return None;
     };
-    let mut cases: Numbered<'_> = Vec::new();
+    let mut cases: Vec<NumeralCase<'_>> = Vec::new();
     let mut at = decision;
     while let Decision::Numeral {
         subject: tested,
@@ -979,17 +1004,20 @@ fn dense_run(decision: &Decision) -> Option<(Numbered<'_>, Numbered<'_>, &Decisi
         if tested != subject {
             break;
         }
-        if !cases.iter().any(|(seen, _)| *seen == number) {
-            cases.push((number, equal));
+        if !cases.iter().any(|case| case.number == number) {
+            cases.push(NumeralCase {
+                number,
+                matched: equal,
+            });
         }
         at = otherwise;
     }
     let mut sorted = cases.clone();
-    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    sorted.sort_by(|a, b| a.number.cmp(b.number));
     // The longest stretch of numbers each one more than the last.
     let (mut best, mut from) = (0..0, 0);
     for end in 1..=sorted.len() {
-        if end == sorted.len() || *sorted[end].0 != sorted[end - 1].0 + 1u32 {
+        if end == sorted.len() || *sorted[end].number != sorted[end - 1].number + 1u32 {
             if end - from > best.len() {
                 best = from..end;
             }
@@ -1000,12 +1028,16 @@ fn dense_run(decision: &Decision) -> Option<(Numbered<'_>, Numbered<'_>, &Decisi
         return None;
     }
     let run = sorted[best].to_vec();
-    let (low, high) = (run[0].0, run[run.len() - 1].0);
+    let (low, high) = (run[0].number, run[run.len() - 1].number);
     let others = cases
         .into_iter()
-        .filter(|(number, _)| *number < low || *number > high)
+        .filter(|case| case.number < low || case.number > high)
         .collect();
-    Some((run, others, at))
+    Some(DenseCases {
+        run,
+        others,
+        rest: at,
+    })
 }
 
 /// A run from `dense_run`: one test that the value lies within the run,
@@ -1017,22 +1049,25 @@ fn emit_dense(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
     subject: Value,
-    (run, others, rest): (&NumeralCases<'_>, &NumeralCases<'_>, &Decision),
+    DenseCases { run, others, rest }: &DenseCases<'_>,
     values: &HashMap<Value, Atom>,
     outer: &HashMap<LocalId, Atom>,
 ) -> Atom {
     let numerals = context
         .numerals
         .expect("a numeral's test is written before it is read");
-    let first = numeral(context, builder, run[0].0);
-    let end = numeral(context, builder, &(run[run.len() - 1].0 + 1u32));
+    let first = numeral(context, builder, run[0].number);
+    let end = numeral(context, builder, &(run[run.len() - 1].number + 1u32));
     let within = builder.call(numerals.within, &[values[&subject], first, end]);
     branch(context, builder, within, |builder, matched| {
         if matched {
             emit_search(
                 context,
                 builder,
-                (subject, numerals.less),
+                NumeralTest {
+                    subject,
+                    compare: numerals.less,
+                },
                 run,
                 values,
                 outer,
@@ -1041,8 +1076,14 @@ fn emit_dense(
             emit_each(
                 context,
                 builder,
-                (subject, numerals.equals),
-                (others, rest),
+                NumeralTest {
+                    subject,
+                    compare: numerals.equals,
+                },
+                RemainingCases {
+                    numbered: others,
+                    rest,
+                },
                 values,
                 outer,
             )
@@ -1055,25 +1096,35 @@ fn emit_dense(
 fn emit_each(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
-    (subject, equals): (Value, FnId),
-    (numbered, rest): (&NumeralCases<'_>, &Decision),
+    test: NumeralTest,
+    RemainingCases { numbered, rest }: RemainingCases<'_, '_>,
     values: &HashMap<Value, Atom>,
     outer: &HashMap<LocalId, Atom>,
 ) -> Atom {
-    let Some(((number, equal), later)) = numbered.split_first() else {
+    let Some((
+        NumeralCase {
+            number,
+            matched: equal,
+        },
+        later,
+    )) = numbered.split_first()
+    else {
         return emit_decision(context, builder, rest, values, outer);
     };
     let known = numeral(context, builder, number);
-    let test = builder.call(equals, &[values[&subject], known]);
-    branch(context, builder, test, |builder, matched| {
+    let result = builder.call(test.compare, &[values[&test.subject], known]);
+    branch(context, builder, result, |builder, matched| {
         if matched {
             emit_decision(context, builder, equal, values, outer)
         } else {
             emit_each(
                 context,
                 builder,
-                (subject, equals),
-                (later, rest),
+                test,
+                RemainingCases {
+                    numbered: later,
+                    rest,
+                },
                 values,
                 outer,
             )
@@ -1086,20 +1137,20 @@ fn emit_each(
 fn emit_search(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
-    (subject, less): (Value, FnId),
-    run: &NumeralCases<'_>,
+    test: NumeralTest,
+    run: &[NumeralCase<'_>],
     values: &HashMap<Value, Atom>,
     outer: &HashMap<LocalId, Atom>,
 ) -> Atom {
-    if let [(_, only)] = run {
+    if let [NumeralCase { matched: only, .. }] = run {
         return emit_decision(context, builder, only, values, outer);
     }
     let (low, high) = run.split_at(run.len() / 2);
-    let pivot = numeral(context, builder, high[0].0);
-    let below = builder.call(less, &[values[&subject], pivot]);
+    let pivot = numeral(context, builder, high[0].number);
+    let below = builder.call(test.compare, &[values[&test.subject], pivot]);
     branch(context, builder, below, |builder, matched| {
         let half = if matched { low } else { high };
-        emit_search(context, builder, (subject, less), half, values, outer)
+        emit_search(context, builder, test, half, values, outer)
     })
 }
 
@@ -1121,7 +1172,7 @@ fn emit_if(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
     test: Atom,
-    (yes, no): (&Decision, &Decision),
+    DecisionBranches { yes, no }: DecisionBranches<'_>,
     values: &HashMap<Value, Atom>,
     outer: &HashMap<LocalId, Atom>,
 ) -> Atom {

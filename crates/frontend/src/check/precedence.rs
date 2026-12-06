@@ -18,7 +18,7 @@ use crate::hir as h;
 /// bitwise operator whose other side, or whose right, is an unparenthesized
 /// comparison.
 pub(super) fn add_hint(mut error: PassError, program: &n::Program, cx: &Context) -> PassError {
-    let Some((module, at)) = error.at else {
+    let Some(crate::diagnostic::ModuleSite { module, span: at }) = error.at else {
         return error;
     };
     let text = cx.source(module).text();

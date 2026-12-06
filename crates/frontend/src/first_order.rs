@@ -20,3 +20,4 @@ pub(crate) type Binding = s::Binding<FirstOrder>;
 pub(crate) type Expr = s::Expr<FirstOrder>;
 pub(crate) type ExprKind = s::ExprKind<FirstOrder>;
 pub(crate) type Arm = s::Arm<FirstOrder>;
+pub(crate) type GuardedPattern = s::GuardedPattern<FirstOrder>;

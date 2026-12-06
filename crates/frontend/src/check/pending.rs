@@ -4,6 +4,7 @@
 //! is. Each is settled once unification has said what it can, at the end
 //! of a binding, a clause, or a group of definitions inferred together.
 
+use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::joins::is_never;
@@ -13,7 +14,10 @@ use super::{
     PendingNumeral, PendingTag, Places, Reach, Reading, apply_signature, extra_arguments, failure,
     missing_arguments,
 };
-use super::{Ty, View};
+use super::{
+    BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
+    Requirement, SuppliedArguments, Ty, TypedSite, View,
+};
 use crate::blessed::{self, NumeralType};
 use crate::declarations as n;
 use crate::diagnostic::{Advised, PassError, counted, given};
@@ -32,7 +36,7 @@ struct ConstructorRecord {
 /// How far a pass over pending methods goes with one whose receiver is
 /// not yet known.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Pass {
+pub(super) enum Pass {
     /// Partway through a definition: it waits, as what follows may say
     /// what the receiver is.
     Waiting,
@@ -43,6 +47,12 @@ enum Pass {
     Final,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagResolution {
+    Wait,
+    Default,
+}
+
 impl Checker<'_> {
     /// A claimed word at a position whose type will decide its reading.
     pub(super) fn defer_tag(
@@ -51,7 +61,7 @@ impl Checker<'_> {
         span: crate::ast::Span,
         dual: &h::Dual,
         fields: Option<Vec<Ty>>,
-        field_sites: Vec<(h::SiteId, crate::ast::Span)>,
+        field_sites: Vec<ExpressionSite>,
     ) -> Ty {
         let result = self.infer.fresh();
         self.pending_tags.push(PendingTag {
@@ -76,7 +86,7 @@ impl Checker<'_> {
         field: &Ty,
         expected_type: &Ty,
     ) -> Result<(), PassError> {
-        let Some(&(site, span)) = pending.field_sites.get(at) else {
+        let Some(&ExpressionSite { site, span }) = pending.field_sites.get(at) else {
             return self.unify_at(pending.module, pending.span, field, expected_type);
         };
         let widened = self
@@ -84,8 +94,10 @@ impl Checker<'_> {
             .subsume(field, expected_type)
             .map_err(|reason| self.mismatch(pending.module, span, field, expected_type, &reason))?;
         if widened {
-            self.widenings
-                .push((pending.module, span, site, *expected_type));
+            self.widenings.push(TypedSite {
+                site,
+                ty: *expected_type,
+            });
         }
         Ok(())
     }
@@ -101,8 +113,12 @@ impl Checker<'_> {
     pub(super) fn method(
         &mut self,
         module: ModuleId,
-        (site, span): (h::SiteId, crate::ast::Span),
-        (receiver, name, member): (&h::Expr, Symbol, Option<crate::ast::Span>),
+        site: ExpressionSite,
+        MethodName {
+            receiver,
+            name,
+            member,
+        }: MethodName<'_>,
         arguments: &[h::Expr],
         locals: &mut Vec<Option<Scheme>>,
     ) -> Result<Ty, PassError> {
@@ -116,18 +132,30 @@ impl Checker<'_> {
         for argument in arguments {
             argument_types.push(self.expr(module, argument, locals)?);
         }
-        let how = (false, Some(places));
-        Ok(self.defer_method(module, (site, span), receiver, name, argument_types, how))
+        Ok(self.defer_method(
+            module,
+            site,
+            MethodCall {
+                receiver,
+                name,
+                arguments: argument_types,
+                reach: Reach::Called,
+                places: Some(places),
+            },
+        ))
     }
 
     pub(super) fn defer_method(
         &mut self,
         module: ModuleId,
-        (site, span): (h::SiteId, crate::ast::Span),
-        receiver: Ty,
-        name: Symbol,
-        arguments: Vec<Ty>,
-        (member, places): (bool, Option<Places>),
+        ExpressionSite { site, span }: ExpressionSite,
+        MethodCall {
+            receiver,
+            name,
+            arguments,
+            reach,
+            places,
+        }: MethodCall,
     ) -> Ty {
         let result = self.infer.fresh();
         self.pending_methods.push(PendingMethod {
@@ -138,7 +166,7 @@ impl Checker<'_> {
             receiver,
             arguments,
             result,
-            reach: if member { Reach::Bare } else { Reach::Called },
+            reach,
             resolved: false,
             required_by: None,
             parent_requirement: None,
@@ -182,7 +210,7 @@ impl Checker<'_> {
                 bound.member,
                 definition,
                 &required_ty,
-                (module, span),
+                ModuleSite { module, span },
             )? {
                 continue;
             }
@@ -202,7 +230,10 @@ impl Checker<'_> {
                     Reach::Called
                 },
                 resolved: false,
-                required_by: Some((definition, bound.through)),
+                required_by: Some(Requirement {
+                    definition,
+                    through: bound.through,
+                }),
                 parent_requirement: self.resolving_requirement,
                 numeral: bound.numeral,
                 origin: bound.origin,
@@ -226,7 +257,7 @@ impl Checker<'_> {
         member: Symbol,
         definition: Symbol,
         required_ty: &Ty,
-        (module, span): (ModuleId, crate::ast::Span),
+        ModuleSite { module, span }: ModuleSite,
     ) -> Result<bool, PassError> {
         let mut parent_requirement = self.resolving_requirement;
         while let Some(index) = parent_requirement {
@@ -234,7 +265,7 @@ impl Checker<'_> {
             if pending.name == member
                 && pending
                     .required_by
-                    .is_some_and(|(owner, _)| owner == definition)
+                    .is_some_and(|requirement| requirement.definition == definition)
             {
                 let earlier = self.infer.resolve(Ty::function(
                     std::iter::once(pending.receiver)
@@ -328,7 +359,7 @@ impl Checker<'_> {
         self.settle_by(marks, pass, &open)?;
         // A way into a join whose type nothing decided answers the join's
         // type, before anything takes a default.
-        if self.resolve_join_inputs(marks, true)? {
+        if self.resolve_join_inputs(marks, super::joins::JoinResolution::Flush)? {
             self.settle_by(marks, pass, &open)?;
         }
         // A word nothing decided takes its one declared reading, before a
@@ -353,7 +384,7 @@ impl Checker<'_> {
         if matches!(finish, Finish::Binding) {
             return self.finish_binding(marks);
         }
-        if self.settle_bare(true)? {
+        if self.settle_bare(TagResolution::Default)? {
             self.settle_by(marks, pass, &open)?;
         }
         let mut generic = match finish {
@@ -380,46 +411,54 @@ impl Checker<'_> {
         // says: in `fail!(host) -> host.exit!(1)` the `1` is whatever
         // `exit!` takes where `host` is known.
         loop {
-            let undecided = |negative: bool| {
+            let undecided = |sign: Sign| {
                 (numeral_start..self.pending_numerals.len()).find(|&index| {
                     let numeral = &self.pending_numerals[index];
                     !numeral.resolved
-                        && numeral.negative == negative
+                        && numeral.sign == sign
                         && matches!(self.infer.resolve(numeral.ty).view(), View::Var(_))
                         && !is_generic(self, &generic, &numeral.ty)
                 })
             };
-            let conversion = |negative: bool| {
+            let conversion = |sign: Sign| {
                 (method_start..self.pending_methods.len()).find(|&index| {
                     let pending = &self.pending_methods[index];
                     pending.numeral.is_some()
                         && !pending.resolved
-                        && (pending.numeral == Some(NumeralOperation::Negation)) == negative
+                        && (pending.numeral == Some(NumeralOperation::Negation))
+                            == sign.is_negative()
                         && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_))
                         && !is_generic(self, &generic, &pending.receiver)
                 })
             };
             // Where it stands, its type, whether it is a decimal, and
             // where it is written.
-            let next = |negative: bool| {
-                let written = undecided(negative).map(|index| {
+            let next = |sign: Sign| {
+                let written = undecided(sign).map(|index| {
                     let numeral = &self.pending_numerals[index];
                     let decimal = numeral.scale.is_some();
-                    let at = (numeral.module, numeral.span);
+                    let at = ModuleSite {
+                        module: numeral.module,
+                        span: numeral.span,
+                    };
                     (numeral.module, numeral.span, numeral.ty, decimal, at)
                 });
                 let carried = || {
-                    let pending = &self.pending_methods[conversion(negative)?];
+                    let pending = &self.pending_methods[conversion(sign)?];
                     let ty = pending.receiver;
                     let decimal = self.requires_decimal(method_start, &ty);
-                    let at = pending.origin.unwrap_or((pending.module, pending.span));
+                    let at = pending.origin.unwrap_or(ModuleSite {
+                        module: pending.module,
+                        span: pending.span,
+                    });
                     Some((pending.module, pending.span, ty, decimal, at))
                 };
                 written.or_else(carried)
             };
-            let negative = next(true);
+            let negative = next(Sign::Negative);
             let negated = negative.is_some();
-            let Some((module, span, ty, decimal, written)) = negative.or_else(|| next(false))
+            let Some((module, span, ty, decimal, written)) =
+                negative.or_else(|| next(Sign::Nonnegative))
             else {
                 break;
             };
@@ -478,12 +517,7 @@ impl Checker<'_> {
     /// default and what it settles decide is its doing, so one the type
     /// then cannot meet says which numeral chose it; [`Self::unmark`]
     /// clears the mark on those it left undecided.
-    fn mark_defaulted(
-        &mut self,
-        start: usize,
-        written: (ModuleId, crate::ast::Span),
-        default: &Ty,
-    ) -> Vec<usize> {
+    fn mark_defaulted(&mut self, start: usize, written: ModuleSite, default: &Ty) -> Vec<usize> {
         let mut marked = Vec::new();
         for index in start..self.pending_methods.len() {
             let pending = &self.pending_methods[index];
@@ -491,7 +525,10 @@ impl Checker<'_> {
                 && pending.defaulted.is_none()
                 && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_))
             {
-                self.pending_methods[index].defaulted = Some((written, *default));
+                self.pending_methods[index].defaulted = Some(Defaulted {
+                    written,
+                    ty: *default,
+                });
                 marked.push(index);
             }
         }
@@ -537,7 +574,7 @@ impl Checker<'_> {
                 if let Some(site) = numeral.site {
                     self.checked.literals.insert(
                         site,
-                        blessed::decimal(numeral.magnitude.clone(), scale, numeral.negative, float),
+                        blessed::decimal(numeral.magnitude.clone(), scale, numeral.sign, float),
                     );
                 }
                 return Ok(());
@@ -610,14 +647,16 @@ impl Checker<'_> {
         let elaboration_error = |error: blessed::LiteralElaborationError| {
             error.advise(failure(numeral.module, numeral.span, error.to_string()))
         };
-        if numeral.character {
+        if numeral.notation == Notation::Character {
             blessed::character(&numeral.magnitude, kind, self.prelude)
                 .map_err(elaboration_error)?;
         }
         let value = blessed::numeral(
-            numeral.magnitude.clone(),
-            numeral.negative,
-            numeral.character,
+            IntegerLiteral {
+                magnitude: numeral.magnitude.clone(),
+                sign: numeral.sign,
+                notation: numeral.notation,
+            },
             kind,
             self.prelude,
         )
@@ -795,7 +834,7 @@ impl Checker<'_> {
             places: None,
             shown: None,
         });
-        if numeral.negative {
+        if numeral.sign.is_negative() {
             let neg = self.method_symbol(numeral.module, numeral.span, "neg")?;
             self.pending_methods.push(PendingMethod {
                 site: None,
@@ -821,9 +860,9 @@ impl Checker<'_> {
                 site,
                 crate::typed::Numeral {
                     magnitude: numeral.magnitude.clone(),
-                    negative: numeral.negative,
+                    sign: numeral.sign,
                     scale: numeral.scale,
-                    character: numeral.character,
+                    notation: numeral.notation,
                 },
             );
         }
@@ -866,12 +905,20 @@ impl Checker<'_> {
                     bare: pending.reach == Reach::Bare,
                     through: None,
                     numeral: pending.numeral,
-                    origin: pending.origin.or(Some((pending.module, pending.span))),
+                    origin: pending.origin.or(Some(ModuleSite {
+                        module: pending.module,
+                        span: pending.span,
+                    })),
                 }),
             }
             if let Some(site) = pending.site {
-                self.bound_sites
-                    .push((pending.module, pending.span, site, owner, pending.name));
+                self.bound_sites.push(BoundSite {
+                    site,
+                    binding: BoundMember {
+                        owner,
+                        member: pending.name,
+                    },
+                });
             }
             self.pending_methods[index].resolved = true;
         }
@@ -896,7 +943,8 @@ impl Checker<'_> {
         loop {
             self.settle_methods(marks.methods, pass, generic)?;
             let tags = self.settle_tags(marks.tags)?;
-            let joins_changed = self.resolve_join_inputs(marks, false)?;
+            let joins_changed =
+                self.resolve_join_inputs(marks, super::joins::JoinResolution::Known)?;
             if !tags && !joins_changed {
                 return Ok(());
             }
@@ -907,7 +955,7 @@ impl Checker<'_> {
     /// a tag row takes the tag, anything else a declared constructor.
     /// Answers whether any did.
     fn settle_tags(&mut self, start: usize) -> Result<bool, PassError> {
-        let mut progress = self.settle_bare(false)?;
+        let mut progress = self.settle_bare(TagResolution::Wait)?;
         for index in start..self.pending_tags.len() {
             if self.pending_tags[index].resolved {
                 continue;
@@ -951,7 +999,7 @@ impl Checker<'_> {
     /// function's answer is the tag with the function's parameters as its
     /// fields, anything else the tag with none. Where nothing decided, and
     /// `default` says so, it is the tag with none.
-    fn settle_bare(&mut self, default: bool) -> Result<bool, PassError> {
+    fn settle_bare(&mut self, resolution: TagResolution) -> Result<bool, PassError> {
         let mut progress = false;
         for index in 0..self.pending_bare.len() {
             let pending = self.pending_bare[index].clone();
@@ -959,7 +1007,7 @@ impl Checker<'_> {
                 continue;
             }
             let expected_type = match self.infer.resolve(pending.ty).view() {
-                View::Var(_) if !default => continue,
+                View::Var(_) if resolution == TagResolution::Wait => continue,
                 View::Function(parameters, _) => {
                     let row = self.tag(pending.label, parameters.to_vec());
                     Ty::function(parameters.to_vec(), row)
@@ -1144,7 +1192,7 @@ impl Checker<'_> {
                     next.push(index);
                     continue;
                 }
-                match self.structural(&pending, final_pass)? {
+                match self.structural(&pending, pass)? {
                     Some(true) => {
                         self.pending_methods[index].resolved = true;
                         progress = true;
@@ -1329,7 +1377,9 @@ impl Checker<'_> {
         )
         .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`");
         Some(match pending.origin {
-            Some((module, span)) if (module, span) != (pending.module, pending.span) => {
+            Some(ModuleSite { module, span })
+                if (module, span) != (pending.module, pending.span) =>
+            {
                 error.also(module, span, format!("this numeral would be a `{shown}`"))
             }
             _ => error,
@@ -1345,8 +1395,17 @@ impl Checker<'_> {
         let shown = show(receiver, self.symbols);
         let message = format!("`{shown}` has no field or method `{name}`");
         let error = match &pending.defaulted {
-            Some(((module, span), default)) => {
-                let (at_module, at_span) = pending.origin.unwrap_or((pending.module, pending.span));
+            Some(Defaulted {
+                written: ModuleSite { module, span },
+                ty: default,
+            }) => {
+                let ModuleSite {
+                    module: at_module,
+                    span: at_span,
+                } = pending.origin.unwrap_or(ModuleSite {
+                    module: pending.module,
+                    span: pending.span,
+                });
                 let default = show(default, self.symbols);
                 failure(at_module, at_span, message).also(
                     *module,
@@ -1464,7 +1523,10 @@ impl Checker<'_> {
         let record = show(receiver, self.symbols);
         // A derived member's clauses are written at its signature, where
         // nothing else is.
-        let at = (pending.module, pending.span);
+        let at = ModuleSite {
+            module: pending.module,
+            span: pending.span,
+        };
         let deriving = self
             .methods
             .values()
@@ -1650,7 +1712,11 @@ impl Checker<'_> {
             || format!("give it `{member}` with a `where` bound in the signature"),
             |bound| format!("write `{bound}` in the signature's `where`"),
         );
-        let Some((definition, through)) = pending.required_by else {
+        let Some(Requirement {
+            definition,
+            through,
+        }) = pending.required_by
+        else {
             return error.help(help);
         };
         let definition = self.symbols.spelling(definition);
@@ -1818,7 +1884,7 @@ impl Checker<'_> {
     fn structural(
         &mut self,
         pending: &PendingMethod,
-        final_pass: bool,
+        pass: Pass,
     ) -> Result<Option<bool>, PassError> {
         let receiver = self.infer.resolve(pending.receiver);
         let components = match receiver.view() {
@@ -1851,7 +1917,7 @@ impl Checker<'_> {
             return Ok(Some(false));
         };
         if let View::Record(_, Some(tail)) = receiver.view() {
-            if !final_pass && matches!(tail.view(), View::Var(_)) {
+            if pass != Pass::Final && matches!(tail.view(), View::Var(_)) {
                 return Ok(None);
             }
             return Err(failure(
@@ -1866,7 +1932,7 @@ impl Checker<'_> {
         // filled yet until checking is done.
         if let View::Variants(_, Some(tail)) = receiver.view() {
             match tail.view() {
-                View::Var(_) if !final_pass => return Ok(None),
+                View::Var(_) if pass != Pass::Final => return Ok(None),
                 View::Var(_) => {}
                 _ => {
                     return Err(failure(
@@ -2053,7 +2119,7 @@ impl Checker<'_> {
         };
         let error = error.also(module, member, "arguments to this method are incorrect");
         match target.and_then(|target| self.defined.get(&target)) {
-            Some(&(at, span)) => error.also(at, span, "method defined here"),
+            Some(&ModuleSite { module, span }) => error.also(module, span, "method defined here"),
             None => error,
         }
     }
@@ -2088,7 +2154,10 @@ impl Checker<'_> {
                     "remove the extra arguments"
                 });
             }
-            let supplied = (name, pending.arguments.len());
+            let supplied = SuppliedArguments {
+                name,
+                argument_count: pending.arguments.len(),
+            };
             return missing_arguments(error, module, None, supplied, missing);
         };
         let error = failure(module, member, message);
@@ -2104,7 +2173,10 @@ impl Checker<'_> {
             start: member.end,
             end: pending.span.end,
         };
-        let supplied = (name, pending.arguments.len());
+        let supplied = SuppliedArguments {
+            name,
+            argument_count: pending.arguments.len(),
+        };
         missing_arguments(error, module, Some(parenthesized), supplied, missing)
     }
 
@@ -2125,13 +2197,13 @@ impl Checker<'_> {
         // of an implementation owes that implementation's own bounds.
         if implementation.bound {
             if let Some(site) = pending.site {
-                self.bound_sites.push((
-                    pending.module,
-                    pending.span,
+                self.bound_sites.push(BoundSite {
                     site,
-                    pending.receiver,
-                    pending.name,
-                ));
+                    binding: BoundMember {
+                        owner: pending.receiver,
+                        member: pending.name,
+                    },
+                });
             }
         } else {
             if let Some(site) = pending.site {

@@ -5,6 +5,7 @@
 //! need to be consulted after this boundary. [`SiteId`] identifies written and
 //! generated occurrences independently of their diagnostic spans.
 
+use crate::literal::{Notation, Sign};
 use rustc_hash::FxHashSet as HashSet;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -290,9 +291,9 @@ pub struct Dual {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bound {
     pub magnitude: BigUint,
-    pub negative: bool,
+    pub sign: Sign,
     /// Whether it was written as a character literal.
-    pub character: bool,
+    pub notation: Notation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,9 +309,9 @@ pub enum Pattern<D = Dual> {
     Dual(D, Vec<Self>),
     Number {
         magnitude: BigUint,
-        negative: bool,
+        sign: Sign,
         /// Whether it was written as a character literal.
-        character: bool,
+        notation: Notation,
     },
     /// `lo..hi`, inclusive, either end open where it is `None`.
     Range(Option<Bound>, Option<Bound>),

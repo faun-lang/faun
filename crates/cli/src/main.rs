@@ -18,8 +18,8 @@ use args::{Color, Command, Invocation, Stage};
 use faun_aarch64_macos::Aarch64Macos;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
-use faun_frontend::packages::Packages;
-use faun_frontend::{Failure, Reporting, Side};
+use faun_frontend::packages::{DependencyScope, Packages};
+use faun_frontend::{Comparison, Failure, Reporting, Side};
 use faun_mos6502_sim65::{Mos6502Nes, Mos6502Sim65};
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
@@ -180,7 +180,7 @@ fn build(
 ) -> Result<(), Diagnostic> {
     let faun_frontend::Package::Application(barb) = faun_frontend::check_package_using(
         source,
-        &faun_driver::platform(target).with_debug(debug),
+        &faun_driver::platform(target).with_debug(debug.into()),
         &resolve_packages(source)?,
     )?
     else {
@@ -208,7 +208,7 @@ fn run(
     let image = faun_driver::compile_barb(
         faun_frontend::lower_to_barb_using(
             source,
-            &faun_driver::platform(target).with_debug(debug),
+            &faun_driver::platform(target).with_debug(debug.into()),
             &resolve_packages(source)?,
         )?,
         target,
@@ -246,7 +246,7 @@ fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result
     let packages = resolve_packages(source)?;
     let mut tests = faun_frontend::lower_tests_to_barb_using(
         source,
-        &faun_driver::platform(target).with_debug(debug),
+        &faun_driver::platform(target).with_debug(debug.into()),
         &packages,
         Reporting::Each,
     )?;
@@ -289,12 +289,24 @@ fn report_failures(failed: &[Failure<'_>], color: Color) {
             diagnostic = diagnostic.note(format!("an example of `{definition}`"));
         }
         match &failure.sides {
-            Some((Side::Shown(left), Side::Shown(right))) => {
+            Some(Comparison {
+                left: Side::Shown(left),
+                right: Side::Shown(right),
+            }) => {
                 diagnostic = diagnostic
                     .note(format!("left:  {left}"))
                     .note(format!("right: {right}"));
             }
-            Some((Side::Unshown(ty), _) | (_, Side::Unshown(ty))) => {
+            Some(
+                Comparison {
+                    left: Side::Unshown(ty),
+                    ..
+                }
+                | Comparison {
+                    right: Side::Unshown(ty),
+                    ..
+                },
+            ) => {
                 diagnostic =
                     diagnostic.note(format!("neither side is shown: `{ty}` has no `to_str`"));
             }
@@ -418,7 +430,11 @@ fn print_uses(source: &Path) -> Result<(), Diagnostic> {
     println!("{}", source.display());
     for used in &packages.tree {
         let indent = "  ".repeat(used.depth + 1);
-        let tests = if used.for_tests { " (tests)" } else { "" };
+        let tests = if used.scope == DependencyScope::Tests {
+            " (tests)"
+        } else {
+            ""
+        };
         let chosen = used
             .chosen
             .map(|version| format!(" (uses {version})"))

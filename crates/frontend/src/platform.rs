@@ -14,7 +14,7 @@
 pub struct Platform {
     name: String,
     routines: Vec<Routine>,
-    debug: bool,
+    debug: DebugMode,
 }
 
 /// A routine a target answers for, as the frontend reads one.
@@ -27,7 +27,31 @@ pub struct Routine {
     /// as an open file, of which nothing may be asked afterwards. A type
     /// some routine uses up is a resource, which a program must use up
     /// exactly once.
-    pub consumes: bool,
+    pub effect: ResourceEffect,
+}
+
+/// Whether generated code emits debug output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugMode {
+    Disabled,
+    Enabled,
+}
+
+impl From<bool> for DebugMode {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
+/// How a routine uses its first argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceEffect {
+    Retain,
+    Consume,
 }
 
 impl Platform {
@@ -38,21 +62,21 @@ impl Platform {
         Self {
             name: name.into(),
             routines: routines.into_iter().collect(),
-            debug: false,
+            debug: DebugMode::Disabled,
         }
     }
 
     /// The same, with each `dbg` writing what it is handed on standard
     /// error, as `--debug` asks: see `notes/forms/debugging.md`.
     #[must_use]
-    pub const fn with_debug(mut self, debug: bool) -> Self {
+    pub const fn with_debug(mut self, debug: DebugMode) -> Self {
         self.debug = debug;
         self
     }
 
     /// Whether each `dbg` writes what it is handed.
     #[must_use]
-    pub const fn debug(&self) -> bool {
+    pub const fn debug(&self) -> DebugMode {
         self.debug
     }
 

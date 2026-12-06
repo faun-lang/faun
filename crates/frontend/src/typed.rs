@@ -4,6 +4,7 @@
 //! specialization. No source syntax or site-indexed inference tables are needed
 //! to interpret an expression. Patterns cannot contain an ambiguous constructor.
 
+use crate::literal::{Notation, Sign};
 use rustc_hash::FxHashMap as HashMap;
 use serde::{Deserialize, Serialize};
 
@@ -204,10 +205,10 @@ pub enum Target {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Numeral {
     pub magnitude: num_bigint::BigUint,
-    pub negative: bool,
+    pub sign: Sign,
     pub scale: Option<u32>,
     /// Whether it was written as a character literal.
-    pub character: bool,
+    pub notation: Notation,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

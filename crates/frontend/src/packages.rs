@@ -17,13 +17,15 @@
 //! from there.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::ast::Item;
 use crate::diagnostic::{Diagnostic, Location};
-use crate::modules::{decoded, header_fields, module_base};
+use crate::modules::{HeaderDependency, decoded, header_fields, module_base};
 use crate::{Sources, parse_in};
 
 /// The base58 alphabet Bitcoin uses, which has no `0`, `O`, `I` or `l`.
@@ -91,11 +93,17 @@ pub struct Version {
 impl Version {
     /// What a compatible version shares: its major, or below `1.0.0` its
     /// minor too.
-    const fn compatibility(self) -> (u64, u64) {
+    const fn compatibility(self) -> Compatibility {
         if self.major == 0 {
-            (0, self.minor)
+            Compatibility {
+                major: 0,
+                minor: self.minor,
+            }
         } else {
-            (self.major, 0)
+            Compatibility {
+                major: self.major,
+                minor: 0,
+            }
         }
     }
 }
@@ -162,9 +170,13 @@ impl PackageUrl {
         }
         let scheme = &written[..written.len() - rest.len()];
         let (version, package) = match versions.first() {
-            Some(&(start, end, version)) => (
-                Some(version),
-                format!("{scheme}{}*{}", &before[..start], &before[end..]),
+            Some(VersionMatch { range, version }) => (
+                Some(*version),
+                format!(
+                    "{scheme}{}*{}",
+                    &before[..range.start],
+                    &before[range.end..]
+                ),
             ),
             None => (None, format!("{scheme}{before}/{last}")),
         };
@@ -180,7 +192,10 @@ impl PackageUrl {
     /// version, which is its own package.
     fn group(&self) -> Option<Group> {
         let version = self.version?;
-        Some((self.package.clone(), version.compatibility()))
+        Some(Group {
+            package: self.package.clone(),
+            compatibility: version.compatibility(),
+        })
     }
 }
 
@@ -205,7 +220,12 @@ fn after_scheme(written: &str) -> Result<&str, String> {
 
 /// Every `MAJOR.MINOR.PATCH` in `text`, where it starts and ends, each not
 /// part of a longer run of digits and dots.
-fn versions(text: &str) -> Vec<(usize, usize, Version)> {
+struct VersionMatch {
+    range: Range<usize>,
+    version: Version,
+}
+
+fn versions(text: &str) -> Vec<VersionMatch> {
     let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut at = 0;
@@ -223,15 +243,14 @@ fn versions(text: &str) -> Vec<(usize, usize, Version)> {
         if let [major, minor, patch] = parts[..]
             && let (Ok(major), Ok(minor), Ok(patch)) = (major.parse(), minor.parse(), patch.parse())
         {
-            found.push((
-                at,
-                end,
-                Version {
+            found.push(VersionMatch {
+                range: at..end,
+                version: Version {
                     major,
                     minor,
                     patch,
                 },
-            ));
+            });
         }
         at = end;
     }
@@ -264,6 +283,13 @@ impl Packages {
     }
 }
 
+/// Where a package may use a dependency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DependencyScope {
+    Build,
+    Tests,
+}
+
 /// One dependency in the tree of what a package uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Use {
@@ -278,12 +304,22 @@ pub struct Use {
     /// Whether it was shown before, so its own dependencies are not again.
     pub shown: bool,
     /// Whether its header names it in `test_uses`.
-    pub for_tests: bool,
+    pub scope: DependencyScope,
 }
 
 /// Which versions a versioned URL is chosen among: what every version of
 /// its package shares, and what its compatible versions share.
-type Group = (String, (u64, u64));
+#[derive(Debug, PartialOrd, Ord, PartialEq, Eq)]
+struct Group {
+    package: String,
+    compatibility: Compatibility,
+}
+
+#[derive(Debug, PartialOrd, Ord, PartialEq, Eq)]
+struct Compatibility {
+    major: u64,
+    minor: u64,
+}
 
 /// How many times choosing may go round before it is refused as not
 /// settling.
@@ -312,7 +348,12 @@ pub fn resolve(entry: &Path, fetch: &mut dyn Fetch) -> Result<Packages, Diagnost
             visited: HashSet::default(),
             tree: Vec::new(),
         };
-        walk.package(entry, &mut vec![root_name(entry)], 0, true)?;
+        walk.package(
+            entry,
+            &mut vec![root_name(entry)],
+            0,
+            PackagePosition::Entry,
+        )?;
         let Walk {
             mentions,
             urls,
@@ -338,7 +379,9 @@ fn choose(
     let mut chosen = BTreeMap::new();
     for (group, mentioned) in mentions {
         let highest = highest(&mentioned)?;
-        let own = mentioned.iter().find(|mention| mention.by_root);
+        let own = mentioned
+            .iter()
+            .find(|mention| mention.position == PackagePosition::Entry);
         if let Some(own) = own
             && own.url.version < highest.url.version
         {
@@ -379,7 +422,29 @@ fn highest(mentioned: &[Mention]) -> Result<&Mention, Diagnostic> {
 struct Mention {
     url: PackageUrl,
     chain: Vec<String>,
-    by_root: bool,
+    position: PackagePosition,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PackagePosition {
+    Entry,
+    Dependency,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VersionSelection {
+    Unified,
+    Written,
+}
+
+impl VersionSelection {
+    fn for_dependency(position: PackagePosition, scope: DependencyScope) -> Self {
+        if position == PackagePosition::Entry || scope == DependencyScope::Build {
+            Self::Unified
+        } else {
+            Self::Written
+        }
+    }
 }
 
 /// One round of choosing: every package the chosen versions reach.
@@ -399,17 +464,21 @@ impl Walk<'_> {
         root: &Path,
         chain: &mut Vec<String>,
         depth: usize,
-        is_root: bool,
+        position: PackagePosition,
     ) -> Result<(), Diagnostic> {
         let directory = root.parent().unwrap_or_else(|| Path::new("."));
-        for (name, written, for_tests, at) in dependencies(root)? {
-            // A dependency's tests are its own, so what they use is fetched
-            // as written and chooses nothing.
-            let chooses = is_root || !for_tests;
+        for DependencySpec {
+            name,
+            written,
+            scope,
+            location: at,
+        } in dependencies(root)?
+        {
+            let selection = VersionSelection::for_dependency(position, scope);
             let (module, chosen) = if PackageUrl::is_url(&written) {
                 let mut dependency_chain = chain.clone();
                 dependency_chain.push(format!("`{name}`"));
-                self.url(&written, dependency_chain, is_root, chooses)
+                self.url(&written, dependency_chain, position, selection)
                     .map_err(|diagnostic| match diagnostic.location() {
                         Some(_) => diagnostic,
                         None => diagnostic.at_location(at),
@@ -429,11 +498,11 @@ impl Walk<'_> {
                 written,
                 chosen,
                 shown,
-                for_tests,
+                scope,
             });
             if !shown {
                 chain.push(format!("`{name}`"));
-                self.package(&module, chain, depth + 1, false)?;
+                self.package(&module, chain, depth + 1, PackagePosition::Dependency)?;
                 chain.pop();
             }
         }
@@ -449,13 +518,15 @@ impl Walk<'_> {
         &mut self,
         written: &str,
         chain: Vec<String>,
-        by_root: bool,
-        chooses: bool,
+        position: PackagePosition,
+        selection: VersionSelection,
     ) -> Result<(PathBuf, Option<Version>), Diagnostic> {
         let name = chain.last().cloned().unwrap_or_default();
         let url = PackageUrl::parse(written)
             .map_err(|message| Diagnostic::new(format!("dependency {name} {message}")))?;
-        let group = url.group().filter(|_| chooses);
+        let group = url
+            .group()
+            .filter(|_| selection == VersionSelection::Unified);
         let used = group
             .as_ref()
             .and_then(|group| self.chosen.get(group))
@@ -465,7 +536,7 @@ impl Walk<'_> {
             self.mentions.entry(group).or_default().push(Mention {
                 url: url.clone(),
                 chain,
-                by_root,
+                position,
             });
         }
         let module = self.fetch.fetch(&used)?.join("main.fn");
@@ -482,6 +553,15 @@ fn root_name(entry: &Path) -> String {
     format!("`{}`", entry.display())
 }
 
+/// A dependency declared by a package header.
+#[derive(Debug)]
+pub struct DependencySpec {
+    pub name: String,
+    pub written: String,
+    pub scope: DependencyScope,
+    pub location: Location,
+}
+
 /// The dependencies the header of the root module at `root` names: each
 /// one's name, how it is written, whether it is in `test_uses`, and where
 /// the header names it.
@@ -494,7 +574,7 @@ fn root_name(entry: &Path) -> String {
 ///
 /// # Panics
 /// Never: the source it reads is the one it adds.
-pub fn dependencies(root: &Path) -> Result<Vec<(String, String, bool, Location)>, Diagnostic> {
+pub fn dependencies(root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
     let text = std::fs::read_to_string(root)
         .map_err(|error| Diagnostic::new(format!("cannot read `{}`: {error}", root.display())))?;
     let mut sources = Sources::default();
@@ -513,15 +593,15 @@ pub fn dependencies(root: &Path) -> Result<Vec<(String, String, bool, Location)>
     };
     header_fields(header, &module.tree, file)?
         .into_iter()
-        .map(|(dependency, for_tests)| {
+        .map(|HeaderDependency { dependency, scope }| {
             let written = decoded(&module.tree[dependency.path], file)
                 .map_err(|message| Diagnostic::new(message).at(file, dependency.span))?;
-            Ok((
-                dependency.name.text(&text).to_owned(),
+            Ok(DependencySpec {
+                name: dependency.name.text(&text).to_owned(),
                 written,
-                for_tests,
-                Location::of(file, dependency.span),
-            ))
+                scope,
+                location: Location::of(file, dependency.span),
+            })
         })
         .collect()
 }

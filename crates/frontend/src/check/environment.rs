@@ -22,7 +22,7 @@ impl<'a> Checker<'a> {
     /// whose types are `earlier`.
     pub(super) fn new(
         environment: Environment,
-        (program, earlier): (&'a n::Program, &'a HashMap<Symbol, n::Data>),
+        super::InferenceProgram { program, earlier }: super::InferenceProgram<'a>,
         symbols: &'a Symbols,
         prelude: &'a PreludeIds,
         sites: &'a h::Sites,
@@ -88,9 +88,13 @@ impl<'a> Checker<'a> {
             if let Some(span) =
                 introduced.or_else(|| function.clauses.first().map(|clause| clause.span))
             {
-                checker
-                    .defined
-                    .insert(function.name, (function.module, span));
+                checker.defined.insert(
+                    function.name,
+                    super::ModuleSite {
+                        module: function.module,
+                        span,
+                    },
+                );
             }
         }
         checker.validate_literal_protocols(program)?;

@@ -98,6 +98,12 @@ pub(super) fn may_diverge(expression: &h::Expr) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum JoinResolution {
+    Known,
+    Flush,
+}
+
 impl Checker<'_> {
     /// A join answering `answer`, at `span`. An answer already decided,
     /// as a signature's is, counts as a way of its type.
@@ -190,7 +196,10 @@ impl Checker<'_> {
                     .subsume(ty, result_ty)
                     .map_err(|reason| self.input_mismatch(join, module, span, ty, &reason))?;
                 if widened {
-                    self.widenings.push((module, span, site, result_ty));
+                    self.widenings.push(super::TypedSite {
+                        site,
+                        ty: result_ty,
+                    });
                 }
             }
         }
@@ -304,7 +313,7 @@ impl Checker<'_> {
     pub(super) fn resolve_join_inputs(
         &mut self,
         marks: Marks,
-        flush: bool,
+        resolution: JoinResolution,
     ) -> Result<bool, PassError> {
         let mut progress = false;
         loop {
@@ -315,7 +324,7 @@ impl Checker<'_> {
                     continue;
                 }
                 let resolved = self.infer.resolve(input.ty);
-                if matches!(resolved.view(), View::Var(_)) && !flush {
+                if matches!(resolved.view(), View::Var(_)) && resolution == JoinResolution::Known {
                     continue;
                 }
                 self.pending_join_inputs[index].resolved = true;

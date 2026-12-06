@@ -7,6 +7,7 @@
 //! private `Str`/`List`/`U8` representation. Canonical identities are discovered once from the loaded
 //! standard package instead of compared by spelling throughout later passes.
 
+use crate::literal::{IntegerLiteral, Notation, Sign};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -227,7 +228,7 @@ pub enum LiteralExpr {
         from_nat: Symbol,
         written: BigUint,
         /// Written as a character literal, which is how a refusal names it.
-        character: bool,
+        notation: Notation,
     },
 }
 
@@ -235,7 +236,7 @@ pub enum LiteralExpr {
 /// its `of_decimal`, negated through its `neg` where it is written with a
 /// `-`.
 #[must_use]
-pub fn decimal(digits: BigUint, scale: u32, negative: bool, float: &Float) -> LiteralExpr {
+pub fn decimal(digits: BigUint, scale: u32, sign: Sign, float: &Float) -> LiteralExpr {
     let value = LiteralExpr::Call(
         float.of_decimal,
         vec![
@@ -243,7 +244,7 @@ pub fn decimal(digits: BigUint, scale: u32, negative: bool, float: &Float) -> Li
             LiteralExpr::Natural(BigUint::from(scale)),
         ],
     );
-    if negative {
+    if sign.is_negative() {
         LiteralExpr::Call(float.neg, vec![value])
     } else {
         value
@@ -257,15 +258,17 @@ pub fn decimal(digits: BigUint, scale: u32, negative: bool, float: &Float) -> Li
 /// # Errors
 ///
 /// Rejects a negative `Nat`; callers cannot accidentally erase its sign.
-pub fn numeral(
-    magnitude: BigUint,
-    negative: bool,
-    character: bool,
+pub(crate) fn numeral(
+    IntegerLiteral {
+        magnitude,
+        sign,
+        notation,
+    }: IntegerLiteral,
     ty: NumeralType<'_>,
     prelude: &PreludeIds,
 ) -> Result<LiteralExpr, LiteralElaborationError> {
     if let NumeralType::Word(word) = ty {
-        if negative {
+        if sign.is_negative() {
             return Err(LiteralElaborationError::Negative(word.name.clone()));
         }
         // Whether the word takes the number is its `from_nat`'s to say,
@@ -273,19 +276,19 @@ pub fn numeral(
         return Ok(LiteralExpr::Narrowed {
             from_nat: word.from_nat,
             written: magnitude,
-            character,
+            notation,
         });
     }
     let integer = |written| LiteralExpr::Narrowed {
         from_nat: prelude.int_from_nat,
         written,
-        character,
+        notation,
     };
-    match (ty, negative) {
-        (NumeralType::Nat, false) => Ok(LiteralExpr::Natural(magnitude)),
-        (NumeralType::Nat, true) => Err(LiteralElaborationError::NegativeNat),
-        (NumeralType::Int, false) => Ok(integer(magnitude)),
-        (NumeralType::Int, true) => {
+    match (ty, sign) {
+        (NumeralType::Nat, Sign::Nonnegative) => Ok(LiteralExpr::Natural(magnitude)),
+        (NumeralType::Nat, Sign::Negative) => Err(LiteralElaborationError::NegativeNat),
+        (NumeralType::Int, Sign::Nonnegative) => Ok(integer(magnitude)),
+        (NumeralType::Int, Sign::Negative) => {
             Ok(LiteralExpr::Call(prelude.int_neg, vec![integer(magnitude)]))
         }
         (NumeralType::Word(_), _) => unreachable!("a word is elaborated above"),
@@ -329,7 +332,7 @@ pub enum LiteralElaborationError {
     TooLarge {
         written: BigUint,
         /// Written as a character literal, whose scalar `written` is.
-        character: bool,
+        notation: Notation,
         name: String,
         /// What `from_nat` answered, as the source would write it.
         result: String,
@@ -349,7 +352,7 @@ impl fmt::Display for LiteralElaborationError {
             Self::Negative(name) => write!(f, "a `{name}` has no negative numerals"),
             Self::TooLarge {
                 written,
-                character: true,
+                notation: Notation::Character,
                 name,
                 ..
             } => {
@@ -544,23 +547,34 @@ mod tests {
     fn int_numerals_use_library_conversions() {
         let loaded = loaded();
         let ids = PreludeIds::find_in(&loaded).unwrap();
+        let elaborate = |magnitude: u8, sign, ty| {
+            numeral(
+                IntegerLiteral {
+                    magnitude: magnitude.into(),
+                    sign,
+                    notation: Notation::Numeric,
+                },
+                ty,
+                &ids,
+            )
+        };
         assert_eq!(
-            numeral(BigUint::from(42u8), true, false, NumeralType::Int, &ids).unwrap(),
+            elaborate(42u8, Sign::Negative, NumeralType::Int).unwrap(),
             LiteralExpr::Call(
                 ids.int_neg,
                 vec![LiteralExpr::Narrowed {
                     from_nat: ids.int_from_nat,
                     written: BigUint::from(42u8),
-                    character: false,
+                    notation: Notation::Numeric,
                 }]
             )
         );
         assert_eq!(
-            numeral(BigUint::from(42u8), false, false, NumeralType::Nat, &ids).unwrap(),
+            elaborate(42u8, Sign::Nonnegative, NumeralType::Nat).unwrap(),
             LiteralExpr::Natural(BigUint::from(42u8))
         );
         assert_eq!(
-            numeral(BigUint::from(1u8), true, false, NumeralType::Nat, &ids),
+            elaborate(1u8, Sign::Negative, NumeralType::Nat),
             Err(LiteralElaborationError::NegativeNat)
         );
     }
