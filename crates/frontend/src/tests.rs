@@ -2,14 +2,14 @@ use super::ast::{BinaryOp, Clause, ExprId, ExprKind, Item, Pattern, Statement, T
 use super::parse;
 
 #[test]
-fn errors_report_the_source_position() {
+fn reports_token_position() {
     let error = parse("id(x) -> x\nnext(x) -> @").unwrap_err();
     assert_eq!((error.line, error.column), (2, 12));
     assert!(error.message.contains("invalid token `@`"));
 }
 
 #[test]
-fn an_unfinished_type_lists_what_could_come_next() {
+fn lists_expected_type_tokens() {
     let error = parse("main! : Host -> \n").unwrap_err();
     assert_eq!(
         error.message,
@@ -35,13 +35,13 @@ fn lines(tree: &Tree, body: ExprId) -> Vec<Statement> {
 }
 
 #[test]
-fn items_and_statements_end_with_their_lines() {
+fn requires_newline_between_items() {
     let error = parse("main! : Host -> [] main!(host) -> host.exit!(0)").unwrap_err();
     assert!(error.message.contains("a new line"), "{}", error.message);
 }
 
 #[test]
-fn a_body_of_several_lines_is_a_block() {
+fn requires_multiline_body_block() {
     for (source, said) in [
         ("f(x) ->\n  y = x\n  y\n", "a binding belongs to a block"),
         (
@@ -60,7 +60,7 @@ fn a_body_of_several_lines_is_a_block() {
 }
 
 #[test]
-fn a_definition_of_no_parameters_is_a_value() {
+fn parses_parameterless_values() {
     let (_, read) = clauses("origin = (0, 0)\n");
     assert!(read[0].patterns.is_empty());
     for (source, said) in [
@@ -79,7 +79,7 @@ fn a_definition_of_no_parameters_is_a_value() {
 }
 
 #[test]
-fn an_update_names_a_field_of_a_field_by_its_path() {
+fn parses_nested_field_updates() {
     let (tree, written) = body("f(c) -> {asm.macros: m, depth, *c}\n");
     let ExprKind::Update(fields, _) = tree[written].kind else {
         panic!("an update, found {:?}", tree[written].kind);
@@ -99,7 +99,7 @@ fn an_update_names_a_field_of_a_field_by_its_path() {
 }
 
 #[test]
-fn a_block_stands_wherever_an_expression_does() {
+fn accepts_block_expressions() {
     let (tree, written) = body("f(x) -> [1].map(|y| (\n  z = y\n  z + x\n))\n");
     let ExprKind::Method { arguments, .. } = tree[written].kind else {
         panic!("a method call, found {:?}", tree[written].kind);
@@ -126,7 +126,7 @@ fn a_block_stands_wherever_an_expression_does() {
 }
 
 #[test]
-fn a_body_is_its_lines_and_its_last_line_is_its_answer() {
+fn preserves_block_statement_order() {
     let (tree, written) = body("f(x) -> (\n  log!(x)\n  y = x\n  -y\n)\n");
     let written = lines(&tree, written);
     assert!(matches!(
@@ -137,7 +137,7 @@ fn a_body_is_its_lines_and_its_last_line_is_its_answer() {
 }
 
 #[test]
-fn a_line_goes_on_after_an_arrow_or_an_operator_and_into_a_chain() {
+fn continues_multiline_expressions() {
     let (tree, written) = body("f(x) ->\n  x\n    .g()\n    + 1 *\n    2\n");
     assert!(matches!(
         tree[written].kind,
@@ -157,7 +157,7 @@ fn a_line_goes_on_after_an_arrow_or_an_operator_and_into_a_chain() {
 }
 
 #[test]
-fn a_where_list_s_constraints_are_parted_by_commas() {
+fn parses_comma_separated_bounds() {
     let module = parse("f : a -> a where a.zero : a, Show(a), a.add : (a, a) -> a\n").unwrap();
     assert!(matches!(
         &module.items[0],
@@ -179,7 +179,7 @@ fn a_where_list_s_constraints_are_parted_by_commas() {
 }
 
 #[test]
-fn elements_are_parted_by_commas_however_they_are_spaced() {
+fn requires_commas_between_elements() {
     let (tree, written) = body("f(a, b) ->\n  [a - b, a- b, a-b,]\n");
     assert!(matches!(
         tree[written].kind,
@@ -218,7 +218,7 @@ fn elements_are_parted_by_commas_however_they_are_spaced() {
 }
 
 #[test]
-fn parentheses_nest_without_trying_each_reading_again() {
+fn parses_deep_parentheses() {
     let depth = 200;
     let source = format!("f(x) -> {}x{}\n", "(".repeat(depth), ")".repeat(depth));
     let (tree, written) = body(&source);
@@ -252,7 +252,7 @@ fn rows(source: &str) -> Vec<(usize, bool)> {
 /// A tag row may end in `*`, as a record does: last, once, unnamed, with
 /// or without a comma after it, and alone.
 #[test]
-fn a_tag_row_may_end_in_a_star() {
+fn accepts_open_tag_rows() {
     assert_eq!(
         rows("f : ([A, B(Nat), *], [A, *,], [*], [A], [A,], []) -> Nat\n"),
         [
@@ -293,7 +293,7 @@ fn patterns(source: &str) -> Vec<Pattern> {
 }
 
 #[test]
-fn a_pattern_is_the_expression_that_builds_what_it_matches() {
+fn parses_pattern_forms() {
     let written = patterns(
         "f(x, _, Some(y), Opt.None, [a, *], [b, *rest], {c, *}, {d, e: 1}, (g, h), 1..9, -2, 'z', \"s\", A | B) -> x\n",
     );
@@ -337,7 +337,7 @@ fn a_pattern_is_the_expression_that_builds_what_it_matches() {
 }
 
 #[test]
-fn what_is_not_a_pattern_or_only_a_pattern_says_so() {
+fn rejects_misplaced_patterns() {
     for (source, said) in [
         ("f(x + 1) -> x\n", "`x + 1` is not a pattern"),
         ("f(g(x)) -> x\n", "`g(x)` is not a pattern"),
@@ -361,7 +361,7 @@ fn what_is_not_a_pattern_or_only_a_pattern_says_so() {
 }
 
 #[test]
-fn every_line_that_cannot_be_read_is_told_at_once() {
+fn reports_multiple_parse_errors() {
     let error =
         parse("f(x) -> x .y\ng(y) -> y\nh(z) -> [z w]\nk(w) -> w)\nm(v) -> v\n").unwrap_err();
     let messages: Vec<_> = std::iter::once(&error)
@@ -391,7 +391,7 @@ fn assert_errors(cases: &[(&str, &str, &str)]) {
 /// one with no comma before it, or tags after it, is told so with the row
 /// written as it should be, not with a list's advice.
 #[test]
-fn a_tag_row_s_star_is_one_rest_after_a_comma() {
+fn validates_tag_row_rest() {
     let any = "for these tags or any others, write";
     assert_errors(&[
         (
@@ -430,7 +430,7 @@ fn a_tag_row_s_star_is_one_rest_after_a_comma() {
 /// A signature written with a definition's parameters is told to name the
 /// function alone, rather than read as a type's head.
 #[test]
-fn a_signature_names_the_function_without_its_parameters() {
+fn rejects_signature_parameter_names() {
     let help = "write `parse : ...` with the parameters' types, and the parameters where it is defined, `parse(...) -> ...`";
     assert_errors(&[
         (
@@ -448,7 +448,7 @@ fn a_signature_names_the_function_without_its_parameters() {
 
 /// A record type's `*` is told as a tag row's is, of its fields.
 #[test]
-fn a_record_type_s_star_is_one_rest_after_a_comma() {
+fn validates_record_type_rest() {
     let any = "for these fields or any others, write";
     assert_errors(&[
         (
@@ -490,7 +490,7 @@ fn a_record_type_s_star_is_one_rest_after_a_comma() {
 /// A file that is not Faun is read for its first twenty errors and no
 /// further, each of which would otherwise cost as much as the text before it.
 #[test]
-fn a_file_is_read_no_further_than_its_first_twenty_errors() {
+fn caps_parse_errors_at_twenty() {
     let error = parse(&"x = )\n".repeat(25)).unwrap_err();
     assert_eq!(error.also.len() + 1, 20);
     assert_eq!(error.also.last().map(|last| last.line), Some(20));
@@ -508,7 +508,7 @@ fn a_file_is_read_no_further_than_its_first_twenty_errors() {
 /// An error inside a block passes over the rest of the line holding it,
 /// so the block's later lines are not read as lines of the file.
 #[test]
-fn an_error_inside_a_block_passes_over_its_line_whole() {
+fn recovers_after_bad_block_line() {
     let error = parse(
         "f(x) -> (\n  y = x is (\n    0 then (\n      z = 1 1\n    )\n    _ then 2\n  )\n  y\n)\ng(y) -> y +\n",
     )
@@ -537,7 +537,7 @@ fn clauses(source: &str) -> (Tree, Vec<Clause>) {
 }
 
 #[test]
-fn a_guard_stands_between_a_clause_s_patterns_and_its_arrow() {
+fn parses_clause_guard() {
     let (tree, read) = clauses(
         "f(Some(x), y) if x > 1 & y.ok() | !x -> (\n  z = x\n  z\n)\nf(_, _) -> 0\ng(x) if\n  x -> x\n",
     );
@@ -560,7 +560,7 @@ fn a_guard_stands_between_a_clause_s_patterns_and_its_arrow() {
 }
 
 #[test]
-fn a_guard_is_one_expression_and_only_a_clause_has_one() {
+fn rejects_invalid_guards() {
     for (source, said) in [
         ("f(x) if -> x\n", "expected an expression, found `->`"),
         ("f(x) if x\n", "expected `->`"),
@@ -575,7 +575,7 @@ fn a_guard_is_one_expression_and_only_a_clause_has_one() {
 }
 
 #[test]
-fn a_range_s_ends_may_be_negated_or_left_open() {
+fn accepts_open_and_negative_ranges() {
     let written = patterns("f(_..-1, -3..5, 0.._, -2..-1) -> 1\n");
     let ends: Vec<_> = written
         .iter()
@@ -599,7 +599,7 @@ fn a_range_s_ends_may_be_negated_or_left_open() {
 }
 
 #[test]
-fn decimal_limits_do_not_depend_on_other_literals_in_the_file() {
+fn validates_decimal_limits_independently() {
     for suffix in ["", "\ntext = \"text\"", "\ncharacter = 'x'"] {
         for exponent in ["10001", "-10001", "4294967296"] {
             let source = format!("number = 1.0e{exponent}{suffix}");
@@ -614,7 +614,7 @@ fn decimal_limits_do_not_depend_on_other_literals_in_the_file() {
 }
 
 #[test]
-fn literal_validation_reaches_every_syntactic_position() {
+fn validates_literals_in_all_positions() {
     for source in [
         r#"value = "\q""#,
         r#"match("\q") -> 0"#,
@@ -638,7 +638,7 @@ fn literal_validation_reaches_every_syntactic_position() {
 }
 
 #[test]
-fn literal_errors_cover_the_literal_at_its_unicode_source_position() {
+fn locates_literal_after_unicode() {
     let source = "value = (\"é\", '\\q')";
     let error = parse(source).unwrap_err();
     let start = source.find("'\\q'").unwrap();
@@ -647,7 +647,7 @@ fn literal_errors_cover_the_literal_at_its_unicode_source_position() {
 }
 
 #[test]
-fn a_discarded_value_must_be_an_effect_in_every_kind_of_body() {
+fn requires_effect_for_discard() {
     for source in [
         "value(x) -> (\n  x\n  x\n)",
         "value(x) -> (\n  f(x)\n  x\n)",
@@ -680,7 +680,7 @@ fn a_discarded_value_must_be_an_effect_in_every_kind_of_body() {
 /// An `if` takes everything after its `else`, so as an operand it is
 /// refused, saying to put it in parentheses, and in parentheses it is read.
 #[test]
-fn an_if_as_an_operand_is_written_in_parentheses() {
+fn requires_parenthesized_if_operand() {
     let error = parse("offset(late) -> 1 + if late then 10 else 0").unwrap_err();
     assert!(error.message.contains("written in parentheses"), "{error}");
     assert!(parse("offset(late) -> 1 + (if late then 10 else 0)").is_ok());
@@ -689,7 +689,7 @@ fn an_if_as_an_operand_is_written_in_parentheses() {
 /// A test answers a `Bool`, so testing it again or comparing it is refused,
 /// each saying what to write instead.
 #[test]
-fn a_test_is_not_tested_again_or_compared() {
+fn rejects_chained_pattern_tests() {
     let error = parse("f(x) -> x is A is B").unwrap_err();
     assert!(error.message.contains("join tests with `&`"), "{error}");
     let error = parse("f(x) -> x is 3 == y").unwrap_err();
@@ -701,7 +701,7 @@ fn a_test_is_not_tested_again_or_compared() {
 /// refused at the second operator, offering both groupings, which are
 /// read.
 #[test]
-fn xor_takes_parentheses_beside_and_or_or() {
+fn requires_grouped_xor() {
     for (source, first, second) in [
         ("f(a, b, c) -> a ^ b & c", "^", "&"),
         ("f(a, b, c) -> a & b ^ c", "&", "^"),
@@ -731,7 +731,7 @@ fn xor_takes_parentheses_beside_and_or_or() {
 /// nearest operator on the left being the one it stands beside, and falls
 /// on a line beginning with the second, which goes on with the line before.
 #[test]
-fn xor_beside_and_or_or_is_refused_as_written() {
+fn suggests_xor_groupings() {
     let error = parse("f(x, y) -> x == 1 ^ y < 2 ^ !x & y").unwrap_err();
     assert!(
         error
@@ -757,7 +757,7 @@ fn xor_beside_and_or_or_is_refused_as_written() {
 /// `&` binds tighter than `|` without parentheses, and each of `&`, `|`
 /// and `^` chains with itself, left first.
 #[test]
-fn and_binds_before_or_and_each_chains() {
+fn and_binds_before_or() {
     for (source, outer, inner_left) in [
         ("f(a, b, c) -> a & b | c", BinaryOp::Or, Some(BinaryOp::And)),
         ("f(a, b, c) -> a | b & c", BinaryOp::Or, None),
@@ -802,7 +802,7 @@ fn and_binds_before_or_and_each_chains() {
 /// conditions join without parentheses, and parenthesized and broken
 /// across lines they are read.
 #[test]
-fn and_or_and_xor_join_comparisons() {
+fn combines_comparisons_with_connectives() {
     for source in [
         "f(x, y) -> x == 3 & y == 5",
         "f(x, y) -> x + 1 < y * 2 | x - 1 >= y % 3",
@@ -846,7 +846,7 @@ fn and_or_and_xor_join_comparisons() {
 /// beside any of them unparenthesized it is refused at the second
 /// operator, either way round, offering both groupings, which are read.
 #[test]
-fn a_shift_takes_parentheses_beside_arithmetic_and_bits() {
+fn requires_grouped_shift() {
     for shift in ["<<", ">>"] {
         for other in ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"] {
             if other == shift {
@@ -878,7 +878,7 @@ fn a_shift_takes_parentheses_beside_arithmetic_and_bits() {
 /// A shift does not chain: `x << a << b` is refused at the second, which
 /// offers the grouping a chain would read.
 #[test]
-fn a_shift_does_not_chain() {
+fn rejects_chained_shifts() {
     for shift in ["<<", ">>"] {
         let source = format!("f(x, a, b) -> x {shift} a {shift} b");
         let error = parse(&source).unwrap_err();
@@ -902,7 +902,7 @@ fn a_shift_does_not_chain() {
 /// beginning with it; one a comparison takes in is ordered by it, on
 /// either side.
 #[test]
-fn a_shift_is_refused_as_written() {
+fn suggests_shift_groupings() {
     for (source, message) in [
         (
             "f(x, y) -> x.low() << 8 | y",
@@ -956,7 +956,7 @@ const SHIFTS_BESIDE_COMPARISONS: [&str; 13] = [
 /// prefix, so a comparison of shifts, and shifts joined by comparisons,
 /// need no parentheses, and parenthesized shifts mix with anything.
 #[test]
-fn a_shift_binds_tighter_than_a_comparison() {
+fn shifts_bind_before_comparisons() {
     for source in SHIFTS_BESIDE_COMPARISONS {
         parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
@@ -994,7 +994,7 @@ fn a_shift_binds_tighter_than_a_comparison() {
 /// A block answers its last line where that is a value, and `{}` where it
 /// is a binding or a leaving line.
 #[test]
-fn a_block_ending_in_no_value_answers_nothing() {
+fn accepts_blocks_without_tail_value() {
     for source in [
         "f(x) -> (\n  y = x\n)",
         "f(x) -> (y = x)",
@@ -1016,7 +1016,7 @@ fn a_block_ending_in_no_value_answers_nothing() {
 /// values, so a binding, a leaving line or a loop before a `,` or `->` is
 /// refused, saying where it stands.
 #[test]
-fn a_tuple_s_member_and_an_arm_s_pattern_are_values() {
+fn rejects_statements_in_value_positions() {
     for source in [
         "f(x) -> (y = x, 2)",
         "f(x) -> (x > 0 else return 0, 2)",
@@ -1039,7 +1039,7 @@ fn a_tuple_s_member_and_an_arm_s_pattern_are_values() {
 /// A lambda stands only as an argument, with a parameter or more, and a
 /// list holds one rest; each refusal says what to write instead.
 #[test]
-fn a_lambda_is_an_argument_and_a_list_holds_one_rest() {
+fn validates_lambdas_and_list_rests() {
     let error = parse("f(n) -> (|x| x + 1)(n)\n").unwrap_err();
     assert!(
         error.message.contains("only as a call's argument"),
@@ -1057,7 +1057,7 @@ fn a_lambda_is_an_argument_and_a_list_holds_one_rest() {
 /// `==name` compares a part, so an arm cannot begin with one, and the
 /// message says how to compare the whole value.
 #[test]
-fn an_arm_does_not_begin_with_equals() {
+fn rejects_equality_at_arm_start() {
     let error = parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").unwrap_err();
     assert!(error.message.contains("no line begins"), "{error}");
     assert!(parse("f(n) -> n is (\n  0 then 1\n    == 2\n  _ then 3\n)").is_ok());
@@ -1066,7 +1066,7 @@ fn an_arm_does_not_begin_with_equals() {
 /// A body leaves only by a leaving line, whose `else` is followed by a
 /// leave: `return` stands nowhere else, and an `else` going on is refused.
 #[test]
-fn a_body_leaves_only_by_a_leaving_line() {
+fn rejects_misplaced_returns() {
     let error = parse("f(n) -> return n").unwrap_err();
     assert!(error.message.contains("only by a leaving line"), "{error}");
     let error = parse("f(n) -> (\n  n > 0 else 0\n  n\n)").unwrap_err();
@@ -1083,7 +1083,7 @@ fn a_body_leaves_only_by_a_leaving_line() {
 /// line's value or a body's answer; on a line of its own, arms go on with
 /// `{}`.
 #[test]
-fn an_arm_answers_after_then_or_leaves() {
+fn parses_arm_values_and_returns() {
     let bound = "f(r) -> (\n  y = r is (\n    Ok(v) then v\n    Err(e) return 0\n  )\n  y\n)\n";
     assert!(parse(bound).is_ok());
     let alone = "f(x) -> (\n  x is (\n    0 return 1\n    _ then {}\n  )\n  0\n)\n";

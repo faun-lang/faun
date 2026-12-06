@@ -690,7 +690,7 @@ mod tests {
     use crate::source::Sources;
 
     #[test]
-    fn a_located_diagnostic_shows_its_line_and_span() {
+    fn marks_primary_span() {
         let mut sources = Sources::default();
         let id = sources.add(
             "main.fn",
@@ -716,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn a_diagnostic_points_too_at_what_explains_it() {
+    fn marks_secondary_span() {
         let mut sources = Sources::default();
         let text = "f : Nat -> Nat\nf(n) ->\n  n\n\n\n\n\n\n\nx = f(True)\n";
         let id = sources.add("main.fn", text);
@@ -746,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn places_on_one_line_share_a_row() {
+    fn groups_spans_on_one_line() {
         let mut sources = Sources::default();
         let text = "x = both!(file, file)\n";
         let id = sources.add("main.fn", text);
@@ -768,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_mismatch_tells_its_types_below() {
+    fn moves_wide_mismatch_to_note() {
         let mut sources = Sources::default();
         let text = "x = parse(\"some long text\", 12345, name)\n";
         let id = sources.add("main.fn", text);
@@ -802,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn places_side_by_side_share_a_row() {
+    fn joins_adjacent_span_marks() {
         let mut sources = Sources::default();
         let text = "x = xs.blocks()\n";
         let id = sources.add("main.fn", text);
@@ -825,7 +825,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unplaced_diagnostic_is_its_message() {
+    fn omits_snippet_without_location() {
         assert_eq!(Diagnostic::new("no entry").to_string(), "error: no entry");
     }
 }

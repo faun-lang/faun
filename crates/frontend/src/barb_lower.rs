@@ -1582,7 +1582,7 @@ mod tests {
     }
 
     #[test]
-    fn lowers_literals_to_valid_barb() {
+    fn lowers_literals() {
         let checked = checked_example("literals.fn");
         for suffix in ["$$natural", "$$integer", "$$text"] {
             let entry = named(&checked, suffix);
@@ -1602,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn lowers_the_host_entry_as_written() {
+    fn preserves_host_entry() {
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/main.fn");
         let loaded =
             crate::modules::load_program(&entry, crate::standard_path(), &crate::test_host())
@@ -1633,7 +1633,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_target_without_exit() {
+    fn requires_host_exit() {
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/main.fn");
         let platform = Platform::new("x86_64-linux", []);
         let error = crate::lower_to_barb(&entry, &platform).unwrap_err();
@@ -1644,7 +1644,7 @@ mod tests {
     }
 
     #[test]
-    fn folds_standard_division_remainder_and_their_zero_cases() {
+    fn folds_division_and_remainder() {
         let checked = checked_example("arithmetic.fn");
         for (suffix, expected) in [("$$natural_arithmetic", 14), ("$$signed_arithmetic", 8)] {
             let entry = named(&checked, suffix);
@@ -1663,7 +1663,7 @@ mod tests {
     }
 
     #[test]
-    fn specializes_polymorphic_data_and_lambdas_for_their_callbacks() {
+    fn specializes_callbacks() {
         let checked = checked_example("utilities.fn");
         for suffix in ["$$mapped", "$$combined", "$$signed_sum"] {
             let entry = named(&checked, suffix);

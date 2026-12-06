@@ -544,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn int_numerals_use_library_conversions() {
+    fn converts_int_numerals() {
         let loaded = loaded();
         let ids = PreludeIds::find_in(&loaded).unwrap();
         let elaborate = |magnitude: u8, sign, ty| {
@@ -582,7 +582,7 @@ mod tests {
     /// A string is its UTF-8 bytes behind the private wrapper, held whole
     /// rather than a constructor per byte.
     #[test]
-    fn strings_are_their_utf8_bytes_behind_the_wrapper() {
+    fn wraps_utf8_bytes() {
         let loaded = loaded();
         let ids = PreludeIds::find_in(&loaded).unwrap();
         let value = string("é".as_bytes(), &ids);

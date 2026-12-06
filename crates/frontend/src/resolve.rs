@@ -3283,7 +3283,7 @@ mod tests {
     use crate::scratch::Scratch as Fixture;
 
     #[test]
-    fn resolves_prelude_types_constructors_and_static_methods() {
+    fn resolves_prelude_names() {
         let fixture = Fixture::new("resolve");
         let entry = fixture.write(
             "main.fn",
@@ -3311,7 +3311,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_an_unresolved_name_at_its_span() {
+    fn locates_unresolved_name() {
         let fixture = Fixture::new("resolve");
         let entry = fixture.write("main.fn", "f = missing\n");
         let loaded =

@@ -160,7 +160,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn checking_a_program_after_the_library_leaves_the_library_as_it_was() {
+    fn preserves_checked_library() {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
         let checked = library.earlier.typed.clone();
         let entry =
@@ -193,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn the_library_checked_alone_leaves_out_its_expectations() {
+    fn omits_library_expectations() {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
         let symbols = &library.loader.symbols;
         let expectations = (library.earlier.typed.functions.iter())
@@ -211,13 +211,13 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_read_back_is_the_library_written() {
+    fn round_trips_library_snapshot() {
         let written = snapshot();
         assert_eq!(Library::read(&written).unwrap().write(), written);
     }
 
     #[test]
-    fn the_examples_compile_alike_from_a_snapshot_and_from_text() {
+    fn snapshot_preserves_compiler_output() {
         let snapshot = snapshot();
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
         let mut entries = Vec::new();
