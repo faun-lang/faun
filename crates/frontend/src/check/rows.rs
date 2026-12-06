@@ -1,5 +1,5 @@
 use super::unify::contains;
-use super::{Checker, Coverage, CoverageRow, Mismatch, Reading, Symbol, Ty, View, h, show};
+use super::{Checker, Coverage, CoverageRow, Mismatch, Reading, Symbol, Ty, View, h};
 
 impl Checker<'_> {
     /// Report a pattern's tag that no value of `ty` can have.
@@ -93,12 +93,9 @@ impl Checker<'_> {
                     Ty::variants(tags, None)
                 };
                 match tail.map(Ty::view) {
-                    Some(View::Rigid(_)) if tagged => {
-                        return Err(format!(
-                            "matching `{}` needs a catch-all for tags the caller can add",
-                            show(self.infer.resolve(ty), &self.names)
-                        ));
-                    }
+                    // Only coverage can tell whether a catch-all matches the
+                    // tags the caller chooses.
+                    Some(View::Rigid(_)) => {}
                     Some(_) if tagged => {
                         let resolved = self.infer.resolve(ty);
                         self.infer

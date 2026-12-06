@@ -5,7 +5,7 @@
 
 use super::{
     Alone, Coverage, ENUMERATED, ListEnd, NAMED, Pattern, Unreachable, ending, is_irrefutable,
-    spanning, unwrapped,
+    is_open, spanning, unwrapped,
 };
 use crate::ast::Span;
 use crate::check::{Ty, View, failure};
@@ -125,12 +125,12 @@ impl Coverage<'_> {
             && let Some(guarded) = clauses.iter().find(|clause| clause.guard.is_some())
         {
             error = error.note(if compares_in_head(guarded) {
-                "a clause whose head compares values covers nothing here, since they may differ"
+                "a comparison can fail, so a clause with one does not cover its values"
             } else {
-                "a clause with a guard covers nothing here, since the guard may fail"
+                "a guard can fail, so a clause with one does not cover its values"
             });
         }
-        error.help(cases.help("clause", &catch))
+        explain_open_row(error, columns).help(cases.help("clause", &catch))
     }
 
     pub(super) fn uncovered_match(
@@ -150,9 +150,9 @@ impl Coverage<'_> {
             error = error.note(note);
         }
         if arms.iter().any(|arm| arm.guard.is_some()) {
-            error = error.note("an arm with a guard covers nothing here, since the guard may fail");
+            error = error.note("a guard can fail, so an arm with one does not cover its values");
         }
-        error.help(cases.help("arm", "`_ then …`"))
+        explain_open_row(error, &[value.ty]).help(cases.help("arm", "`_ then …`"))
     }
 
     fn every(&self, ty: Ty) -> String {
@@ -169,7 +169,7 @@ impl Coverage<'_> {
                         .get(&name)
                         .is_some_and(|variants| variants.len() > 1) =>
             {
-                format!("every tag of `{}`", self.symbols.spelling(name))
+                format!("every constructor of `{}`", self.symbols.spelling(name))
             }
             View::Variants(..) => "every tag".to_owned(),
             _ => "every case".to_owned(),
@@ -183,6 +183,9 @@ impl Coverage<'_> {
             return Missing::Rest;
         }
         let case = |row: &Vec<Pattern>| {
+            if row.iter().all(|pattern| matches!(pattern, Pattern::Wild)) {
+                return "every other value".to_owned();
+            }
             let written = self.render_row(row, ends, self.symbols);
             match row.as_slice() {
                 [pattern] => open_length(pattern, self.prelude.list_cons).map_or_else(
@@ -211,7 +214,7 @@ impl Coverage<'_> {
             let label = if compares_in_head(clause) {
                 "only equal values match"
             } else {
-                "matches only when its guard evaluates to `True`"
+                "this matches only when its guard is `True`"
             };
             return (spanning(spans), label.to_owned());
         }
@@ -388,6 +391,15 @@ impl Coverage<'_> {
     }
 }
 
+fn explain_open_row(error: PassError, columns: &[Ty]) -> PassError {
+    match columns {
+        [only] if is_open(&Some(*only)) => {
+            error.note("the caller chooses the tags that `*` stands for")
+        }
+        _ => error,
+    }
+}
+
 enum Missing {
     Rest,
     One(String),
@@ -398,7 +410,7 @@ impl Missing {
     fn note(&self) -> Option<String> {
         match self {
             Self::Rest => None,
-            Self::One(case) => Some(format!("not handled: {case}")),
+            Self::One(case) => Some(format!("the missing case is {case}")),
             Self::Several(cases, more) => {
                 let mut items = cases.clone();
                 match more {
@@ -406,14 +418,14 @@ impl Missing {
                     Some(more) => items.push(format!("{more} more")),
                     None => items.push("more".to_owned()),
                 }
-                Some(format!("not handled: {}", listed(&items)))
+                Some(format!("the missing cases are {}", listed(&items)))
             }
         }
     }
 
     fn label(&self, what: &str) -> String {
         match self {
-            Self::Rest => format!("no {what} catches the rest"),
+            Self::Rest => format!("no {what} matches the other values"),
             Self::One(case) => format!("no {what} matches {case}"),
             Self::Several(cases, Some(more)) => {
                 format!("no {what} matches the {} cases below", cases.len() + more)
@@ -424,14 +436,9 @@ impl Missing {
 
     fn help(&self, what: &str, catch: &str) -> String {
         match self {
-            Self::Rest => format!("add {} that catches the rest: {catch}", article(what)),
-            Self::One(_) => format!(
-                "add {} for it, or one that catches the rest: {catch}",
-                article(what)
-            ),
-            Self::Several(..) => {
-                format!("add {what}s for them, or one that catches the rest: {catch}")
-            }
+            Self::Rest => format!("add a catch-all {what}: {catch}"),
+            Self::One(_) => format!("add {} for it, or a catch-all: {catch}", article(what)),
+            Self::Several(..) => format!("add {what}s for them, or a catch-all: {catch}"),
         }
     }
 }

@@ -4,4 +4,4 @@ error: `pick` does not handle every case
 2 | pick(True, _) -> 0
   | ^^^^ no clause matches `(False, False)`
   |
-  = help: add a clause for it, or one that catches the rest: `pick(_, _) -> …`
+  = help: add a clause for it, or a catch-all: `pick(_, _) -> …`

@@ -1,8 +1,8 @@
-error: this `is` does not handle every tag of `Shape`
+error: this `is` does not handle every constructor of `Shape`
  --> arms_cover_every_case.fn:6:16
   |
 6 | area(shape) -> shape is (
   |                ^^^^^ no arm matches `Square(_)`
   |
-  = note: an arm with a guard covers nothing here, since the guard may fail
-  = help: add an arm for it, or one that catches the rest: `_ then …`
+  = note: a guard can fail, so an arm with one does not cover its values
+  = help: add an arm for it, or a catch-all: `_ then …`

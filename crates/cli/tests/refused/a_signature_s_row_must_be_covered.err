@@ -4,4 +4,4 @@ error: `g` does not handle every tag
 4 | g(A) -> 1
   | ^ no clause matches `C`
   |
-  = help: add a clause for it, or one that catches the rest: `g(_) -> …`
+  = help: add a clause for it, or a catch-all: `g(_) -> …`

@@ -4,5 +4,5 @@ error: `first` does not handle every list
 2 | first([x, *rest]) -> x
   |       ^^^^^^^^^^ only lists of one or more match
   |
-  = note: not handled: `[]`
-  = help: add a clause for it, or one that catches the rest: `first(_) -> …`
+  = note: the missing case is `[]`
+  = help: add a clause for it, or a catch-all: `first(_) -> …`

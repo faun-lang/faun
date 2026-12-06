@@ -1,0 +1,4 @@
+Shape : [Circle(Nat), Square(Nat)]
+h : Shape -> Nat
+h(Circle(n)) if n > 3 -> 1
+h(Square(n)) -> n

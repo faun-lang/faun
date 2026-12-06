@@ -4,4 +4,4 @@ error: `both` does not handle every case
 4 | both((True, True)) -> 1
   | ^^^^ no clause matches `(True, False)`
   |
-  = help: add a clause for it, or one that catches the rest: `both(_) -> …`
+  = help: add a clause for it, or a catch-all: `both(_) -> …`
