@@ -1,0 +1,3 @@
+all(functions) -> functions.map(|f| f(1))
+
+expect all([]) == []

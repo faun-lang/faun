@@ -19,7 +19,10 @@ use std::collections::VecDeque;
 use crate::ModuleId;
 use crate::context::Context;
 use crate::diagnostic::{Advised, Diagnostic, PassError};
-use crate::specialize::{Clause, Definition, Expr, ExprKind, FunctionKey, Program, TypeKind};
+use crate::hir::LocalId;
+use crate::specialize::{
+    Clause, Definition, Expr, ExprKind, FunctionKey, Pattern, Program, TypeKind,
+};
 
 /// Reject the first function value held anywhere but a call's argument,
 /// and the first effectful one passed to a parameter that is no callback.
@@ -124,9 +127,10 @@ fn check_function_values(program: &Program, package: &[ModuleId]) -> Result<(), 
             continue;
         };
         for clause in clauses {
+            let passed = passed_locals(clause);
             if let Err(error) = clause
                 .exprs()
-                .try_for_each(|expression| value(expression, Position::Value))
+                .try_for_each(|expression| value(expression, Position::Value, &passed))
             {
                 return Err(blamed(program, package, &function.key, error));
             }
@@ -200,6 +204,27 @@ fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<CallSite<'_>>> {
     callers
 }
 
+/// The locals that are whole parameters, of the clause or of a lambda in it.
+fn passed_locals(clause: &Clause) -> HashSet<LocalId> {
+    let mut locals = HashSet::default();
+    let mut pass = |patterns: &[Pattern]| {
+        for pattern in patterns {
+            if let Pattern::Bind(local) | Pattern::As(local, _) = pattern {
+                locals.insert(*local);
+            }
+        }
+    };
+    pass(&clause.patterns);
+    for expression in clause.exprs() {
+        expression.for_each_within(&mut |inner| {
+            if let ExprKind::Lambda(_, patterns, ..) = &inner.kind {
+                pass(patterns);
+            }
+        });
+    }
+    locals
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Position {
     Call,
@@ -208,14 +233,28 @@ enum Position {
 
 /// Check a function value where a call may use it as its head or argument.
 /// A block answers a value: a function stands in none of its lines.
-fn value(expression: &Expr, position: Position) -> Result<(), PassError> {
+fn value(
+    expression: &Expr,
+    position: Position,
+    passed: &HashSet<LocalId>,
+) -> Result<(), PassError> {
     placed(expression, position)?;
+    if let (ExprKind::Local(local), TypeKind::Function(_)) =
+        (&expression.kind, expression.ty.kind())
+        && !passed.contains(local)
+    {
+        return Err(
+            located(expression, "this function cannot be stored in a value")
+                .label("taken out of a value here")
+                .note("a function can only be passed to a call"),
+        );
+    }
     match &expression.kind {
         ExprKind::DirectCall(..) | ExprKind::Invoke(..) => {
-            expression.try_for_each_child(|inner| value(inner, Position::Call))
+            expression.try_for_each_child(|inner| value(inner, Position::Call, passed))
         }
-        ExprKind::Widen(inner) => value(inner, position),
-        _ => expression.try_for_each_child(|inner| value(inner, Position::Value)),
+        ExprKind::Widen(inner) => value(inner, position, passed),
+        _ => expression.try_for_each_child(|inner| value(inner, Position::Value, passed)),
     }
 }
 

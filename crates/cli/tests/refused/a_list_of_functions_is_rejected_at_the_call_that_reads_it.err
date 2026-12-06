@@ -1,0 +1,11 @@
+error: this function cannot be stored in a value
+  --> a_list_of_functions_is_rejected_at_the_call_that_reads_it.fn:1:19
+   |
+1  | all(functions) -> functions.map(|f| f(1))
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^ this call passes a function that would be stored
+  ::: std/list.fn:50:31
+   |
+50 |   map([head, *tail], f) -> [f(head), *map(tail, f)]
+   |                               ---- this function would be stored here
+   |
+   = note: a function can only be passed to a call
