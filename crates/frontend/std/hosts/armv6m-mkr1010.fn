@@ -1,0 +1,114 @@
+# This module provides `std.host` for an Arduino MKR WiFi 1010. The board
+# has no operating system, so there are no streams, files or arguments: a
+# program gets the board's light and a timer.
+
+import bounds {Printable}
+
+export {Host, Led, Timer}
+
+Host : {}.(
+  # Stop with `status` and restart the board in its loader, ready for the
+  # next program. The status stays in memory, where a test reads it.
+  exit! : (Host, U8) -> []
+
+  # The orange light beside the 5V pin.
+  led : Host -> Led
+  led(_) -> Led
+
+  timer : Host -> Timer
+  timer(_) -> Timer
+)
+
+# The light is off until a program turns it on.
+Led : [Led].(
+  on! : Led -> {}
+  on!(_) -> (
+    poke32!(Bus, port_direction_set, led_pin)
+    poke32!(Bus, port_output_set, led_pin)
+  )
+
+  off! : Led -> {}
+  off!(_) -> (
+    poke32!(Bus, port_direction_set, led_pin)
+    poke32!(Bus, port_output_clear, led_pin)
+  )
+)
+
+Timer : [Timer].(
+  # Return after this many thousandths of a second.
+  sleep_ms! : (Timer, U32) -> {}
+  sleep_ms!(_, ms) -> (
+    poke32!(Bus, tick_reload, cycles_per_ms - 1)
+    poke32!(Bus, tick_current, 0)
+    poke32!(Bus, tick_control, tick_enabled)
+    ticks!(Bus, ms)
+    poke32!(Bus, tick_control, 0)
+  )
+)
+
+# What the chip's registers are reached with. Only this module makes one, so
+# no program reads or writes an address of its own choosing.
+Bus : [Bus]
+
+# Each reads or writes a register once, at its own width.
+peek8! : (Bus, U32) -> U8
+peek16! : (Bus, U32) -> U16
+peek32! : (Bus, U32) -> U32
+poke8! : (Bus, U32, U8) -> {}
+poke16! : (Bus, U32, U16) -> {}
+poke32! : (Bus, U32, U32) -> {}
+
+# The timer's counted flag is set each time it reaches zero, and reading it
+# clears it.
+ticks! : (Bus, U32) -> {}
+ticks!(_, 0) -> {}
+ticks!(bus, left) -> (
+  control = peek32!(bus, tick_control)
+  ticks!(bus, if control.and(tick_counted) == 0 then left else left - 1)
+)
+
+# The start of the program sets the processor's clock to 8 MHz.
+cycles_per_ms : U32
+cycles_per_ms = 8000
+
+# The processor's own timer, SysTick, in the Armv6-M manual.
+tick_control : U32
+tick_control = 0xE000E010
+
+tick_reload : U32
+tick_reload = 0xE000E014
+
+tick_current : U32
+tick_current = 0xE000E018
+
+# Counting, at the processor's clock, without an interrupt.
+tick_enabled : U32
+tick_enabled = 5
+
+tick_counted : U32
+tick_counted = 0x10000
+
+# The first group of pins, in the SAM D21 datasheet's PORT chapter. A one
+# written to a register changes that pin and leaves the others alone.
+port_direction_set : U32
+port_direction_set = 0x41004408
+
+port_output_clear : U32
+port_output_clear = 0x41004414
+
+port_output_set : U32
+port_output_set = 0x41004418
+
+# The light is on pin PA20.
+led_pin : U32
+led_pin = 0x100000
+
+# What `dbg(value)` is in a build asked for with `--debug`: `value`. The
+# board has nowhere to write it.
+dbg_shown : (Str, a) -> a where Printable(a)
+dbg_shown(_, value) -> value
+
+# What `dbg(value)` is in any other build: `value`, which must be one a
+# build with `--debug` could write.
+dbg_hidden : (Str, a) -> a where Printable(a)
+dbg_hidden(_, value) -> value

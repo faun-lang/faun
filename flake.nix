@@ -27,6 +27,8 @@
           cc65
           gzip
         ];
+      # Unicorn is the processor the armv6m-mkr1010 tests run images on.
+      testPython = pkgs: pkgs.python3.withPackages (python: [ python.unicorn ]);
     in
     {
       packages = forAllSystems (
@@ -50,7 +52,7 @@
               "--workspace"
               "--no-fail-fast"
             ];
-            nativeCheckInputs = testTools pkgs ++ [ pkgs.python3 ];
+            nativeCheckInputs = testTools pkgs ++ [ (testPython pkgs) ];
             # wasmtime keeps a cache under the home, which the sandbox has
             # none of.
             preCheck = ''
@@ -127,7 +129,7 @@
         in
         {
           default = pkgs.mkShell {
-            packages = tools ++ [ pkgs.python3 ];
+            packages = tools ++ [ (testPython pkgs) ];
           };
           # What `just eval` measures with, as RATCHET.md says: kept out of
           # the default shell so that everyday work and CI need not fetch a
@@ -147,6 +149,13 @@
             packages = tools ++ [
               pkgs.python3
               pkgs.mesen
+            ];
+          };
+          # What writes a program to an Arduino MKR WiFi 1010.
+          mkr1010 = pkgs.mkShell {
+            packages = tools ++ [
+              (testPython pkgs)
+              pkgs.bossa
             ];
           };
         }

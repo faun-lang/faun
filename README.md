@@ -74,6 +74,12 @@ nix develop .#nes --command cargo run --release -- \
   run --target mos6502-nes crates/frontend/examples/nes/bricks/main.fn
 ```
 
+`--target armv6m-mkr1010` builds for an Arduino MKR WiFi 1010, a
+microcontroller board with no operating system. It has no heap yet, so a
+program for it cannot build a list. Its
+[README](crates/targets/armv6m-mkr1010/README.md) says how to load
+[blink](crates/frontend/examples/mkr1010/blink.fn).
+
 [Language notes](notes/README.md) · [Standard library](crates/frontend/std/README.md) ·
 [More examples](crates/frontend/examples) · [Example libraries](crates/frontend/examples/libraries) · [Helix highlighting](editors/tree-sitter-faun/README.md)
 

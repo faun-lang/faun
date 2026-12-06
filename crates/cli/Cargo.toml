@@ -16,6 +16,7 @@ doc = false
 blake3 = "1.8.7"
 bpaf = "0.9"
 faun-aarch64-macos.workspace = true
+faun-armv6m-mkr1010.workspace = true
 faun-barb.workspace = true
 faun-core.workspace = true
 faun-driver.workspace = true

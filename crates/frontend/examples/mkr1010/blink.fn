@@ -1,0 +1,17 @@
+# Two quick flashes of an Arduino MKR WiFi 1010's light, every second.
+
+flash!(host) -> (
+  host.led.on!()
+  host.timer.sleep_ms!(100)
+  host.led.off!()
+  host.timer.sleep_ms!(100)
+)
+
+blink!(host) -> (
+  flash!(host)
+  flash!(host)
+  host.timer.sleep_ms!(600)
+  blink!(host)
+)
+
+main!(host) -> blink!(host)

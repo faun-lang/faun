@@ -16,6 +16,7 @@ use std::process::{Command as Process, ExitCode};
 
 use args::{Color, Command, Invocation, Stage};
 use faun_aarch64_macos::Aarch64Macos;
+use faun_armv6m_mkr1010::Armv6mMkr1010;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{DependencyScope, Packages};
@@ -32,12 +33,13 @@ use fetch::Fetcher;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const TARGETS: [&dyn Target; 5] = [
+const TARGETS: [&dyn Target; 6] = [
     &X86_64Linux,
     &Wasm32Wasi,
     &Mos6502Sim65,
     &Mos6502Nes,
     &Aarch64Macos,
+    &Armv6mMkr1010,
 ];
 
 const NATIVE: Option<&dyn Target> = if cfg!(all(target_arch = "x86_64", target_os = "linux")) {

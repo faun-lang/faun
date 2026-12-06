@@ -1,0 +1,13 @@
+[package]
+name = "faun-armv6m-mkr1010"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The armv6m-mkr1010 target for Faun"
+
+[dependencies]
+faun-core.workspace = true
+faun-thumb.workspace = true
+
+[lints]
+workspace = true

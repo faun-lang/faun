@@ -246,6 +246,7 @@ dependencies = [
  "blake3",
  "bpaf",
  "faun-aarch64-macos",
+ "faun-armv6m-mkr1010",
  "faun-barb",
  "faun-core",
  "faun-driver",
@@ -273,6 +274,14 @@ dependencies = [
  "faun-regalloc",
  "rustc-hash",
  "sha2",
+]
+
+[[package]]
+name = "faun-armv6m-mkr1010"
+version = "0.1.0"
+dependencies = [
+ "faun-core",
+ "faun-thumb",
 ]
 
 [[package]]
