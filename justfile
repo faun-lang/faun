@@ -103,7 +103,7 @@ bless:
 
 # Run the standard library's expectations, read from its source so an edit needs no rebuild
 test-std:
-    FAUN_STD=crates/frontend/standard cargo run -q -- test crates/frontend/standard/standard.fn
+    FAUN_STD=crates/frontend/std cargo run -q -- test crates/frontend/std/std.fn
 
 # Build the release binary
 build:

@@ -179,7 +179,7 @@ def benchmark(work, args, compilers, name, checked, size, fasta):
             [compiler, "build", "--target=x86_64-linux", src, "-o", image],
             env={
                 **os.environ,
-                "FAUN_STD": str(REPOSITORY / "crates/frontend/standard"),
+                "FAUN_STD": str(REPOSITORY / "crates/frontend/std"),
             },
             check=True,
             timeout=120,

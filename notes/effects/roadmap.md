@@ -1,7 +1,7 @@
 # Roadmap: from today's host modules to the mature shape
 
 **Status: proposal.** How the current host modules
-(`crates/frontend/standard/hosts/*.fn`) compare with the other notes, the small
+(`crates/frontend/std/hosts/*.fn`) compare with the other notes, the small
 fixes worth making now, and the order to add effects in.
 
 ## Where we are

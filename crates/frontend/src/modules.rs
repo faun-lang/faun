@@ -280,7 +280,7 @@ pub(crate) struct LoadedSources<'a> {
 }
 
 impl Loader {
-    /// Load the standard package from its root, `standard.fn`. What every
+    /// Load the standard package from its root, `std.fn`. What every
     /// module sees without an import is what its `prelude.fn` exports.
     pub(crate) fn standard(root_path: &Path) -> Result<Self, Diagnostic> {
         let mut loader = Self::default();
@@ -794,7 +794,7 @@ impl Loader {
                 .with_extension("")
                 .to_string_lossy()
                 .replace(['/', '\\', '-'], "_");
-            if name == "standard" {
+            if name == "std" {
                 name = "root".to_string();
             }
             return format!("Mstd_{name}");
@@ -1452,7 +1452,7 @@ mod tests {
         /// package so it does not claim the fixture's namespaces.
         fn empty_prelude(&self) -> PathBuf {
             self.write("prelude/prelude.fn", "export {}\n");
-            self.write("prelude/standard.fn", "package {}\nexport {}\n")
+            self.write("prelude/std.fn", "package {}\nexport {}\n")
         }
 
         /// A host exporting `Host`, beside the fixture's own package.
@@ -1521,7 +1521,7 @@ mod tests {
         fixture.write("nat.fn", "export {Nat.*}\nNat : [Zero, Succ(Nat)]\n");
         fixture.write("prelude.fn", "import nat {Nat.*}\nexport {Nat.*}\n");
         let root = fixture.write(
-            "standard.fn",
+            "std.fn",
             "package {}\nimport prelude {Nat.*}\nexport {Nat.*}\n",
         );
         let entry = fixture.write("main.fn", "id(x) -> x\n");

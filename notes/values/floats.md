@@ -87,7 +87,7 @@ equal values hash alike.
 
 ## How floats run
 
-`F32` and `F64` are Faun source under `standard/float/`. The core,
+`F32` and `F64` are Faun source under `std/float/`. The core,
 `format.fn`, takes a format as a record: the precision, the exponent range,
 the sign bit. It unpacks each operand into sign, mantissa and exponent,
 computes the exact result on unbounded naturals, and rounds once. `f32.fn`

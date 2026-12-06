@@ -440,11 +440,11 @@ fn standard_library_passes() {
 ))]
 #[test]
 fn checks_standard_library_source() {
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/standard");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/std");
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .env("FAUN_STD", &source)
         .arg("test")
-        .arg(source.join("standard.fn"))
+        .arg(source.join("std.fn"))
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&output.stdout);

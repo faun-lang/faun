@@ -119,7 +119,7 @@ syntax shown on purpose, marks its fence `` ```ruby ignore ``.
   `## Rationale` of `### Why …?` and `### Why not …?` questions. Each answer
   gives the reason, the cost accepted and, where there is one, the recourse.
 - **The source is authoritative for mechanics.** The
-  [standard library README](../crates/frontend/standard/README.md), the
+  [standard library README](../crates/frontend/std/README.md), the
   [grammar](../crates/frontend/src/grammar.ebnf) and the rejected programs in
   `crates/cli/tests/refused/` say exactly what is accepted. Where a note and
   the compiler disagree, the note is wrong.

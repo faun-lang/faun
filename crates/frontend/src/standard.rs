@@ -28,13 +28,13 @@ pub(crate) fn root_module() -> &'static Path {
     ROOT.get_or_init(|| {
         std::env::var_os("FAUN_STD")
             .map_or_else(|| PathBuf::from(BUILT_IN), PathBuf::from)
-            .join("standard.fn")
+            .join("std.fn")
     })
 }
 
 /// The built-in library's root module, whatever `FAUN_STD` says.
 pub(crate) fn built_in_root() -> PathBuf {
-    Path::new(BUILT_IN).join("standard.fn")
+    Path::new(BUILT_IN).join("std.fn")
 }
 
 /// Read the built-in library from `snapshot` from now on.

@@ -11,7 +11,7 @@ what a `Map`'s key or a `Set`'s member needs. A signature writes
 `where Ordered(k)`, and the library's own signatures do.
 
 `prelude.fn` chooses what every module sees without an import.
-`standard.fn` is the package's public API: the prelude's names, and the
+`std.fn` is the package's public API: the prelude's names, and the
 modules it exports, which a program imports by path. `combinatorics.fn` has
 permutations, combinations and Cartesian products of lists:
 `import std.combinatorics {combinations2}`.
@@ -865,7 +865,7 @@ of each that does not hold.
 The standard library is a package too, and holds expectations of its own.
 It is built into the compiler; `FAUN_STD` names a directory to read it from
 instead, so the copy being edited is the one asked:
-`FAUN_STD=crates/frontend/standard faun test crates/frontend/standard/standard.fn`.
+`FAUN_STD=crates/frontend/std faun test crates/frontend/std/std.fn`.
 `faun test` runs that for the machine it is on and says where each failing
 expectation was written; what the compiler settled while compiling, it
 settled before the program ran.

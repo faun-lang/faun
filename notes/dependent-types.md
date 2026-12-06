@@ -119,7 +119,7 @@ CDLE `forall A.` with `gen(A) ->` in the body.
 Every core also excludes general recursion, since a checker that normalizes
 terms must know they stop. QTT's core cannot define addition; MLTT's
 defines it through an eliminator and a separately declared motive. Faun's
-`Nat.add` is two clauses (`standard/nat.fn`):
+`Nat.add` is two clauses (`std/nat.fn`):
 
 ```ruby
 add(0, y) -> y
