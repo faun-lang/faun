@@ -19,6 +19,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use super::Signature;
 use crate::Symbol;
+use crate::check::Ty;
 
 /// A concrete type: a handle to the structure [`Type::kind`] reads.
 #[derive(Clone, Copy)]
@@ -52,6 +53,31 @@ static TYPES: LazyLock<Mutex<HashMap<&'static TypeKind, Type>>> =
     LazyLock::new(|| Mutex::new(HashMap::default()));
 
 impl Type {
+    /// This type as checking writes one.
+    pub(crate) fn to_checked(self) -> Ty {
+        let all = |types: &[Self]| types.iter().map(|ty| ty.to_checked()).collect();
+        match self.kind() {
+            TypeKind::Named(name, arguments) => Ty::named(*name, all(arguments)),
+            TypeKind::Function(signature) => {
+                Ty::function(all(&signature.parameters), signature.result.to_checked())
+            }
+            TypeKind::Variants(tags) => Ty::variants(
+                tags.iter()
+                    .map(|(tag, fields)| (*tag, all(fields)))
+                    .collect(),
+                None,
+            ),
+            TypeKind::Record(fields) => Ty::record(
+                fields
+                    .iter()
+                    .map(|(name, ty)| (*name, ty.to_checked()))
+                    .collect(),
+                None,
+            ),
+            TypeKind::Tuple(members) => Ty::tuple(all(members)),
+        }
+    }
+
     /// The type made of `kind`: the one already made, or a new one.
     pub(crate) fn new(kind: TypeKind) -> Self {
         let mut types = TYPES

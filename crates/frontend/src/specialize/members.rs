@@ -1,7 +1,7 @@
 use super::{
-    BoundSubstitutions, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, ModuleId,
-    ModuleSite, PassError, Signature, Specializer, Symbol, Ty, Type, TypeKind, TypeVariable, View,
-    error, match_type, meet, ordinary_variables, substitute_type, surface_type, t,
+    Equations, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, ModuleId, ModuleSite,
+    PassError, Signature, Specializer, Symbol, Ty, Type, TypeKind, TypeVariable, View, error,
+    ordinary_variables, substitute_type, surface_type, t,
 };
 
 impl Specializer<'_> {
@@ -118,98 +118,109 @@ impl Specializer<'_> {
             .ok_or_else(|| error("this type lacks a member required by a `where` bound"))
     }
 
-    /// Fix what a definition's bounds determine: once an owner is known, its
-    /// member's implementation says the types of the member's other
-    /// positions, which may be all that says what a variable is. The bound's
-    /// shape and the implementation's signature are met from both sides, so
-    /// a position either one knows fixes the other's. Runs until nothing
-    /// more is determined; a bound still open then names a variable nothing
-    /// determines, which is rejected rather than guessed.
+    /// Fix what a definition's bounds determine.
+    ///
+    /// Once an owner is known, its member's implementation gives the types of
+    /// the member's other positions, which may be all that gives a variable
+    /// its type. A variable that nothing determines is rejected, not guessed.
     pub(super) fn discharge(
         &self,
         bounds: &[InferredBound],
         substitution: &mut HashMap<TypeVariable, Type>,
     ) -> Result<(), String> {
+        if bounds.is_empty() {
+            return Ok(());
+        }
+        let mut equations = Equations::default();
+        for (variable, ty) in &*substitution {
+            let variable = equations.own(variable.to_type());
+            equations.equate(variable, ty.to_checked());
+        }
         let mut open: Vec<&InferredBound> = bounds.iter().collect();
-        loop {
-            let before = substitution.len();
+        while !open.is_empty() {
+            let before = open.len();
             let mut waiting = Vec::new();
             for bound in open {
-                let Ok(owner) = substitute_type(&bound.owner, substitution, self.symbols) else {
-                    waiting.push(bound);
-                    continue;
-                };
-                // A field read: what the owner's field is, the bound answers.
-                let field = if bound.bare {
-                    self.field_type(owner, bound.member)
-                        .map_err(|failure| failure.message)?
-                } else {
-                    None
-                };
-                if let Some(field) = field {
-                    let View::Function(_, result) = bound.ty.view() else {
-                        return Err("a field bound reads a value".to_owned());
-                    };
-                    match_type(&result, field, substitution).map_err(|failure| failure.message)?;
-                    continue;
-                }
-                let target = self
-                    .implementation(owner, bound.member)
-                    .map_err(|failure| failure.message)?;
-                // A record's or a tuple's own member takes two of it: the
-                // owner says all there is.
-                if self.is_structural(target, std::slice::from_ref(&owner)) {
-                    continue;
-                }
-                let scheme = self
-                    .definitions
-                    .get(&target)
-                    .map(|function| &function.scheme)
-                    .ok_or("a bound's implementation has no scheme")?;
-                let View::Function(parameters, result) = scheme.ty.view() else {
-                    continue;
-                };
-                let result = &result;
-                // The implementation at this owner: fixed by its receiver,
-                // or for a member of the type, by what it answers where
-                // that is the type itself. A member answering the type
-                // inside something else, as `from_nat` answers a `Result`
-                // of it, is fixed by meeting the bound, which names the
-                // owner where the member does.
-                let mut fixed = HashMap::default();
-                if bound.associated {
-                    if match_type(result, owner, &mut fixed).is_err() {
-                        fixed.clear();
-                    }
-                } else if parameters
-                    .first()
-                    .is_some_and(|receiver| match_type(receiver, owner, &mut fixed).is_err())
-                {
-                    continue;
-                }
-                while meet(
-                    &bound.ty,
-                    &scheme.ty,
-                    BoundSubstitutions {
-                        known: substitution,
-                        fixed: &mut fixed,
-                    },
-                    self.symbols,
-                ) {}
-                if substitute_type(&bound.ty, substitution, self.symbols).is_err() {
-                    waiting.push(bound);
+                let owner = equations.own(bound.owner);
+                match self.concrete(equations.resolve(owner)) {
+                    Some(concrete) => self.meet(bound, concrete, &mut equations)?,
+                    None => waiting.push(bound),
                 }
             }
-            if waiting.is_empty() {
-                return Ok(());
-            }
-            if substitution.len() == before {
-                return Err(format!(
-                    "nothing determines the types a `where` bound's member `{}` takes here",
-                    self.symbols.text(waiting[0].member)
-                ));
+            if waiting.len() == before {
+                return Err(self.undetermined(waiting[0]));
             }
             open = waiting;
         }
+        for (variable, ty) in equations.solutions() {
+            if let Some(ty) = self.concrete(ty) {
+                substitution.entry(variable).or_insert(ty);
+            }
+        }
+        let undetermined = bounds
+            .iter()
+            .find(|bound| substitute_type(&bound.ty, substitution, self.symbols).is_err());
+        undetermined.map_or(Ok(()), |bound| Err(self.undetermined(bound)))
+    }
+
+    fn concrete(&self, ty: Ty) -> Option<Type> {
+        substitute_type(&ty, &HashMap::default(), self.symbols).ok()
+    }
+
+    fn undetermined(&self, bound: &InferredBound) -> String {
+        format!(
+            "nothing determines the types a `where` bound's member `{}` takes here",
+            self.symbols.text(bound.member)
+        )
+    }
+
+    /// Equate a bound with the member of `owner` that implements it.
+    fn meet(
+        &self,
+        bound: &InferredBound,
+        owner: Type,
+        equations: &mut Equations,
+    ) -> Result<(), String> {
+        let required = equations.own(bound.ty);
+        let field = if bound.bare {
+            self.field_type(owner, bound.member)
+                .map_err(|failure| failure.message)?
+        } else {
+            None
+        };
+        if let Some(field) = field {
+            let View::Function(_, result) = required.view() else {
+                return Err("a field bound reads a value".to_owned());
+            };
+            equations.equate(result, field.to_checked());
+            return Ok(());
+        }
+        let target = self
+            .implementation(owner, bound.member)
+            .map_err(|failure| failure.message)?;
+        // A record's or a tuple's own member takes two of it, so the owner
+        // gives every type.
+        if self.is_structural(target, std::slice::from_ref(&owner)) {
+            return Ok(());
+        }
+        let scheme = self
+            .definitions
+            .get(&target)
+            .map(|function| &function.scheme)
+            .ok_or("a bound's implementation has no scheme")?;
+        let implementation = equations.instantiate(scheme.ty);
+        let View::Function(parameters, result) = implementation.view() else {
+            return Ok(());
+        };
+        // The receiver fixes a method. A member of the type is fixed by its
+        // result where that is the type itself.
+        let own = equations.own(bound.owner);
+        if bound.associated {
+            equations.equate(result, own);
+        } else if let Some(receiver) = parameters.first() {
+            equations.equate(*receiver, own);
+        }
+        equations.equate(required, implementation);
+        Ok(())
     }
 }

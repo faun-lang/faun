@@ -86,6 +86,17 @@ pub struct TypeVariable {
     pub rigid: bool,
 }
 
+impl TypeVariable {
+    #[must_use]
+    pub(crate) const fn to_type(self) -> Ty {
+        if self.rigid {
+            Ty::rigid(self.index)
+        } else {
+            Ty::var(self.index)
+        }
+    }
+}
+
 /// Every type made, by what it is made of.
 static INTERNED_TYPES: LazyLock<Mutex<HashMap<&'static Kind, &'static Node>>> =
     LazyLock::new(|| Mutex::new(HashMap::default()));
