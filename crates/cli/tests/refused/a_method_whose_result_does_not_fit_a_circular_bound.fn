@@ -1,0 +1,9 @@
+Square : [Square(Nat)].(
+  area(Square(side)) -> scaled(side)
+)
+
+total : List(a) -> Nat where a.area : a -> Nat
+total(shapes) -> shapes.map(|shape| shape.area()).sum()
+
+scaled(0) -> "none"
+scaled(side) -> total([Square(side - 1)]).to_str()
