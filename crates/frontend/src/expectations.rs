@@ -236,6 +236,9 @@ fn record_comparison(clause: &mut h::Clause, cx: &mut Context, record: &Record) 
     let pair = cx
         .sites
         .expr(span, h::ExprKind::Tuple(vec![*first, *second]));
+    if matches!(operator, BinaryOp::Equal | BinaryOp::NotEqual) {
+        cx.sites.compare(pair.site);
+    }
     let arm = arm(&mut cx.sites, span, operator, &both, record);
     last.kind = h::ExprKind::Match(Box::new(pair), vec![arm]);
     clause.locals += 2;

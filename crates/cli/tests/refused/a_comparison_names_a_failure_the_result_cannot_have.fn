@@ -1,0 +1,5 @@
+status : Nat -> [Done, Failed]
+status(n) -> if n == 0 then Done else Failed
+load : Nat -> Result(Nat, [Missing, Denied(Str)])
+load(n) -> if n == 0 then Err(Missing) else Ok(n)
+expect load(0) == Err(Mising)
