@@ -849,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn a_counted_walk_is_asked_for_and_its_copy_counts_narrowly() {
+    fn guards_narrow_counted_copy() {
         let most = 1000;
         let (program, w, [outside, small, large]) = program(most);
         let split = counted(
@@ -893,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_but_a_walk_counting_is_split() {
+    fn splits_only_counted_loops() {
         let mut lib = Library::new();
         let nat = lib.nat;
         let p = &mut lib.program;
@@ -933,7 +933,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "two walks building lists, one counting alone, and their callers"
     )]
-    fn a_list_built_by_counting_alone_is_split() {
+    fn splits_counted_list_producer() {
         let mut lib = Library::new();
         let (nat, zero) = (lib.nat, lib.zero);
         let p = &mut lib.program;

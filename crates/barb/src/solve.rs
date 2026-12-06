@@ -3079,7 +3079,7 @@ pub(super) mod tests {
     /// long: `count + rest` holds round the recursion, an octagon's sum.
     /// Neither intervals nor differences alone keep it.
     #[test]
-    fn a_count_beside_a_walk_is_bounded_by_its_length() {
+    fn bounds_count_by_traversed_length() {
         let program = counting(1000);
         let (octagons, zones, intervals) = (
             solve::<Octagon>(&program),
@@ -3108,7 +3108,7 @@ pub(super) mod tests {
         clippy::too_many_lines,
         reason = "a numeric program written out by hand"
     )]
-    fn a_guard_on_a_sum_bounds_its_operand() {
+    fn bounds_operands_from_sum_guards() {
         let mut terms = Terms(0);
         // Values: 0 bit, 1 total, 2 nine, 3 bit + 9, 4 sum < total.
         let nine = terms.constant(9);
@@ -3183,7 +3183,7 @@ pub(super) mod tests {
     /// the count it is handed, and the count is widened first, bounded by
     /// the list through their sum, so the answer is never widened past it.
     #[test]
-    fn an_answer_growing_with_what_is_handed_waits_for_it_to_be_widened() {
+    fn widens_result_with_growing_input() {
         let solution = solve::<Octagon>(&counting(10));
         assert_eq!(
             solution.result_bounds[0].and_then(|computed| computed.high),
@@ -3297,7 +3297,7 @@ pub(super) mod tests {
     /// the climb works out grow, since nothing reads what an operation's
     /// definition answers.
     #[test]
-    fn a_recursion_settles_before_what_reads_it_is_walked_again() {
+    fn settles_recursion_before_revisiting_callers() {
         for solution in [
             solve::<Octagon>(&climbing()),
             solve::<Intervals>(&climbing()),
@@ -3407,7 +3407,7 @@ pub(super) mod tests {
     /// it its number from outside, so it is not taken for a climb and
     /// widened.
     #[test]
-    fn many_recursions_handing_one_definition_more_are_no_climb() {
+    fn preserves_bounds_from_multiple_recursions() {
         let solution = solve::<Octagon>(&many_walks(12));
         let inputs = solution.parameter_bounds[3].clone().expect("handed")[0];
         assert_eq!((inputs.low, inputs.high), (1, Some(12)));
@@ -3503,7 +3503,7 @@ pub(super) mod tests {
     /// small count is walked apart, as deep as the count goes, where every
     /// call joined would widen the code without end.
     #[test]
-    fn a_small_count_down_is_walked_apart_as_deep_as_it_goes() {
+    fn evaluates_small_countdown_exactly() {
         let program = counted_down((3, 0), |terms| {
             // 3 the code doubled, 4 one, 5 that and one.
             let doubled = terms.call(2, vec![1, 1], Some(Operation::Add));
@@ -3526,7 +3526,7 @@ pub(super) mod tests {
     /// what each walk apart found is shared, not copied into every walk
     /// that reaches it.
     #[test]
-    fn a_count_down_calling_itself_twice_is_walked_once_a_step() {
+    fn reuses_duplicate_countdown_analysis() {
         let program = counted_down((40, 1), |terms| {
             // 3 and 4 the rest's answer twice, 5 their sum.
             let first = terms.call(1, vec![2, 1], None);

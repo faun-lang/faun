@@ -119,7 +119,7 @@ mod tests {
     use crate::{Ctor, CtorId, Symbol, Type};
 
     #[test]
-    fn a_pool_needs_only_declarations_not_a_program_or_name_table() {
+    fn encodes_constants_from_declarations() {
         let mut types = Pool::default();
         let nat = types.push(Type {
             name: Symbol::at(0),

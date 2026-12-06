@@ -141,7 +141,7 @@ fn arithmetic_probes() -> (Program, Vec<FnId>) {
 }
 
 #[test]
-fn schedule_ablations_preserve_small_arithmetic_and_recognition() {
+fn ablation_preserves_arithmetic_and_recognition() {
     let (original, probes) = arithmetic_probes();
     let ty = original.params(named(&original, "add"))[0];
     let recognized = arithmetic::recognise(&original);
@@ -176,7 +176,7 @@ fn schedule_ablations_preserve_small_arithmetic_and_recognition() {
 }
 
 #[test]
-fn algebraic_arithmetic_collects_constants_in_safe_directions() {
+fn collects_constants_using_safe_laws() {
     let mut original = library();
     let add = named(&original, "add");
     let mul = named(&original, "mul");
@@ -207,7 +207,7 @@ fn algebraic_arithmetic_collects_constants_in_safe_directions() {
 }
 
 #[test]
-fn affine_facts_collect_shared_linear_terms_without_synthesizing_calls() {
+fn summarizes_shared_linear_terms() {
     let mut program = library();
     let add = named(&program, "add");
     let ty = program.params(add)[0];
@@ -236,7 +236,7 @@ fn affine_facts_collect_shared_linear_terms_without_synthesizing_calls() {
 }
 
 #[test]
-fn affine_facts_stop_at_nonlinear_products_and_the_term_limit() {
+fn limits_affine_summaries() {
     let mut program = library();
     let add = named(&program, "add");
     let mul = named(&program, "mul");
@@ -331,7 +331,7 @@ fn assert_normalized_arithmetic(
 }
 
 #[test]
-fn self_division_is_not_one_and_misleading_names_do_not_earn_laws() {
+fn keeps_self_division_and_unrecognized_calls() {
     let mut program = library();
     let div = named(&program, "div");
     let ty = program.params(div)[0];
@@ -380,7 +380,7 @@ fn effect_program() -> Program {
 }
 
 #[test]
-fn eager_effects_survive_folding_inlining_laws_and_cleanup() {
+fn preserves_eager_effects() {
     let original = effect_program();
     let helper = named(&original, "effect_then_zero");
     let ty = original.function(helper).result;
@@ -417,7 +417,7 @@ fn eager_effects_survive_folding_inlining_laws_and_cleanup() {
 }
 
 #[test]
-fn normalization_and_cleanup_keep_effects_on_their_original_paths() {
+fn preserves_effect_paths() {
     let (mut program, ty, _, _) = super::tests::types();
     let first = program.declare("zero_effect", &[], ty);
     let second = program.declare("successor_effect", &[], ty);
@@ -444,7 +444,7 @@ fn normalization_and_cleanup_keep_effects_on_their_original_paths() {
 }
 
 #[test]
-fn folding_a_known_match_does_not_erase_effects_in_its_selected_arm() {
+fn preserves_effects_in_selected_arm() {
     let (mut program, ty, _, _) = super::tests::types();
     let effect = program.declare("effect", &[], ty);
     let zero = program.intern_number(ty, 0).unwrap();
@@ -469,7 +469,7 @@ fn folding_a_known_match_does_not_erase_effects_in_its_selected_arm() {
 }
 
 #[test]
-fn unknown_nonreturning_bindings_are_not_folded_away() {
+fn preserves_unknown_nonreturning_bindings() {
     let (mut program, ty, _, _) = super::tests::types();
     let looping = program.declare("looping", &[], ty);
     program.define(looping, |b, _| b.call(looping, &[]));
@@ -491,7 +491,7 @@ fn unknown_nonreturning_bindings_are_not_folded_away() {
 }
 
 #[test]
-fn refolding_only_rewrites_selected_functions() {
+fn refolds_only_selected_functions() {
     let mut program = library();
     let mul = named(&program, "mul");
     let ty = program.params(mul)[0];
@@ -535,7 +535,7 @@ fn refolding_only_rewrites_selected_functions() {
 }
 
 #[test]
-fn refolding_several_definitions_still_orders_callees_first() {
+fn refolds_callees_before_callers() {
     let (mut program, ty, _, _) = super::tests::types();
     let zero = program.intern_number(ty, 0).unwrap();
     // Evaluating this chain at once exceeds the depth limit. Folding its
@@ -566,7 +566,7 @@ fn refolding_several_definitions_still_orders_callees_first() {
 /// of the outer body: taking the same value apart again takes the same
 /// arm, and the same sum over what it holds is the sum already worked out.
 #[test]
-fn what_a_nested_arm_works_out_is_shared_with_the_rest_of_the_body() {
+fn reuses_results_across_nested_matches() {
     let library = super::fixture::Library::new();
     let (nat, add, mul) = (library.nat, library.add, library.mul);
     let mut p = library.program;
@@ -609,7 +609,7 @@ fn what_a_nested_arm_works_out_is_shared_with_the_rest_of_the_body() {
 }
 
 #[test]
-fn fold_fuel_is_shared_across_the_whole_program() {
+fn shares_fold_fuel_across_definitions() {
     let mut program = library();
     let mul = named(&program, "mul");
     let ty = program.params(mul)[0];
@@ -652,7 +652,7 @@ fn fold_fuel_is_shared_across_the_whole_program() {
     clippy::too_many_lines,
     reason = "size refusal, work refusal, and success for the same arithmetic expression"
 )]
-fn bigint_size_and_work_are_guarded_before_native_operations() {
+fn checks_bigint_limits_before_operating() {
     let mut program = library();
     let mul = named(&program, "mul");
     let ty = program.params(mul)[0];
@@ -741,7 +741,7 @@ fn inline_program() -> Program {
 }
 
 #[test]
-fn inline_budgets_charge_copied_nodes_per_callee_caller_and_program() {
+fn charges_each_inline_budget() {
     let original = inline_program();
     let helper = named(&original, "helper");
     let effect = named(&original, "effect");
@@ -779,7 +779,7 @@ fn inline_budgets_charge_copied_nodes_per_callee_caller_and_program() {
 }
 
 #[test]
-fn large_helpers_and_deep_helper_chains_are_not_blindly_copied() {
+fn avoids_expanding_large_or_deep_helpers() {
     let (mut program, ty, _, _) = super::tests::types();
     let zero = program.intern_number(ty, 0).unwrap();
     let wide = program.declare("wide", &[], ty);
@@ -816,7 +816,7 @@ fn large_helpers_and_deep_helper_chains_are_not_blindly_copied() {
 }
 
 #[test]
-fn constructor_size_is_checked_before_concatenating_fields() {
+fn checks_constructor_size_before_concatenating() {
     let (mut program, ty, _, _) = super::tests::types();
     let record = program.declare_type("Pair");
     program.define_type(record, &[constructor("Pair", &[ty, ty])]);
@@ -892,7 +892,7 @@ fn expressions(program: &Program, id: FnId) -> Vec<Expr> {
 }
 
 #[test]
-fn cleanup_preserves_nested_captures_and_eager_constructor_arguments() {
+fn cleanup_preserves_captures_and_eager_arguments() {
     let original = nested_capture_program();
     let test = original.entry();
     let ty = original.function(test).result;
@@ -925,7 +925,7 @@ fn cleanup_preserves_nested_captures_and_eager_constructor_arguments() {
 }
 
 #[test]
-fn cleanup_substitutes_aliases_captured_across_removed_bindings() {
+fn cleanup_substitutes_captured_aliases() {
     let (mut program, ty, _, _) = super::tests::types();
     let one = program.intern_number(ty, 1).unwrap();
     let succ = program.ctor_at(ty, 1);
@@ -963,7 +963,7 @@ fn cleanup_substitutes_aliases_captured_across_removed_bindings() {
 }
 
 #[test]
-fn cleanup_retains_unused_calls_and_matches_in_order() {
+fn cleanup_keeps_effectful_terms_in_order() {
     let (mut program, ty, _, _) = super::tests::types();
     let first = program.declare("first", &[], ty);
     let second = program.declare("second", &[], ty);
@@ -1000,7 +1000,7 @@ fn cleanup_retains_unused_calls_and_matches_in_order() {
 }
 
 #[test]
-fn cleanup_removes_a_wide_dead_constructor_chain_in_one_pass() {
+fn cleanup_removes_dead_constructor_chain() {
     let (mut program, ty, _, _) = super::tests::types();
     let zero = program.intern_number(ty, 0).unwrap();
     let succ = program.ctor_at(ty, 1);
@@ -1065,7 +1065,7 @@ fn built_ahead(both: bool) -> (Program, FnId, TypeId) {
 /// Inert work read in one arm of a match is worked out only there, the
 /// work it depends on with it, so the other arm works out none of it.
 #[test]
-fn cleanup_sinks_inert_work_into_the_one_arm_that_reads_it() {
+fn sinks_inert_work_into_one_arm() {
     let (original, test, ty) = built_ahead(false);
     let mut program = original.clone();
     super::cleanup::cleanup(&mut program);
@@ -1095,7 +1095,7 @@ fn cleanup_sinks_inert_work_into_the_one_arm_that_reads_it() {
 /// A match moved into an arm still reads its own fields where it binds
 /// them, beneath the arm's.
 #[test]
-fn cleanup_sinks_a_match_with_its_fields() {
+fn sinks_match_with_its_fields() {
     let (mut original, ty, _, _) = super::tests::types();
     let zero_ctor = original.ctor_at(ty, 0);
     let succ = original.ctor_at(ty, 1);
@@ -1140,7 +1140,7 @@ fn cleanup_sinks_a_match_with_its_fields() {
 /// moves into the one arm reading it; one reaching an external routine,
 /// however far down, stays and happens on every path.
 #[test]
-fn cleanup_sinks_a_pure_call_and_keeps_one_reaching_an_effect() {
+fn sinks_pure_calls_without_moving_effects() {
     let (mut original, ty, _, _) = super::tests::types();
     let zero_ctor = original.ctor_at(ty, 0);
     let succ = original.ctor_at(ty, 1);
@@ -1182,7 +1182,7 @@ fn cleanup_sinks_a_pure_call_and_keeps_one_reaching_an_effect() {
 
 /// Work two arms read stays where it was built, worked out once.
 #[test]
-fn cleanup_keeps_work_two_arms_read_ahead_of_them() {
+fn keeps_work_shared_by_arms() {
     let (mut program, test, _) = built_ahead(true);
     super::cleanup::cleanup(&mut program);
     validate(&program).unwrap();
@@ -1198,7 +1198,7 @@ fn cleanup_keeps_work_two_arms_read_ahead_of_them() {
 /// A call of unknown meaning read in one arm may have effects, so it stays
 /// where it was, and happens on every path.
 #[test]
-fn cleanup_keeps_a_call_one_arm_reads_where_it_was() {
+fn keeps_effectful_call_before_match() {
     let (mut program, ty, _, _) = super::tests::types();
     let zero_ctor = program.ctor_at(ty, 0);
     let first = program.declare("first", &[], ty);
@@ -1230,7 +1230,7 @@ fn cleanup_keeps_a_call_one_arm_reads_where_it_was() {
 }
 
 #[test]
-fn zero_fold_budget_is_an_exact_noop() {
+fn zero_fold_budget_preserves_program() {
     let mut program = library();
     let original = program.clone();
     fold_with_limits(
@@ -1268,7 +1268,7 @@ fn counting(tail: bool) -> (Program, FnId, TypeId) {
 }
 
 #[test]
-fn a_loop_longer_than_the_depth_limit_still_evaluates() {
+fn evaluates_loops_beyond_depth_limit() {
     let (program, count, ty) = counting(true);
     let value = OwnedConstant::number(program.type_info(), ty, &num_bigint::BigUint::from(1000u32));
     let ops = arithmetic::recognise(&program);
@@ -1292,7 +1292,7 @@ fn a_loop_longer_than_the_depth_limit_still_evaluates() {
 }
 
 #[test]
-fn deep_evaluation_declines_without_exhausting_aggregate_fuel() {
+fn rejects_deep_evaluation_without_spending_all_fuel() {
     let (program, count, ty) = counting(false);
     let value = OwnedConstant::number(
         program.type_info(),
@@ -1486,7 +1486,7 @@ fn callees(program: &Program, id: FnId) -> Vec<FnId> {
 /// two become one walk over what the first walks, and a chain of them
 /// fuses a link at a time.
 #[test]
-fn a_list_built_and_walked_once_is_never_built() {
+fn fuses_single_use_list_producer() {
     let (mut p, w) = walks();
     // total(bump(xs [])) and index_over(running(bump(xs []) 0 []) 5 0).
     let summed = p.declare("summed", &[w.list], w.nat);
@@ -1574,7 +1574,7 @@ fn below(p: &mut Program, w: &Walks, appended: bool) -> FnId {
     clippy::too_many_lines,
     reason = "four chains built, fused and compared on several lists"
 )]
-fn a_filtered_list_walked_once_is_never_built() {
+fn fuses_single_use_filter() {
     let (mut p, w) = walks();
     let filtered = filter_at_least(&mut p, &w);
     let small = below(&mut p, &w, false);
@@ -1642,7 +1642,7 @@ fn a_filtered_list_walked_once_is_never_built() {
 /// once; but a list two calls build is two lists as written, and both are
 /// built.
 #[test]
-fn a_pure_call_made_twice_is_made_once_unless_it_builds_a_structure() {
+fn shares_scalar_calls_without_sharing_structures() {
     let (mut p, w) = walks();
     let five = p.intern_number(w.nat, 5).unwrap();
     let searched = p.declare("searched", &[w.list], w.nat);
@@ -1689,7 +1689,7 @@ fn a_pure_call_made_twice_is_made_once_unless_it_builds_a_structure() {
     clippy::too_many_lines,
     reason = "a walk over two lists built, fused and compared on lists of each length"
 )]
-fn a_walk_stopping_early_is_fused_where_it_builds_in_order() {
+fn fuses_early_ending_ordered_producer() {
     let (mut p, w) = walks();
     let (list, nil, add) = (w.list, w.nil, w.add);
     let prepend = super::sequence::write_prepend(&mut p, list, w.reverse);
@@ -1752,7 +1752,7 @@ fn a_walk_stopping_early_is_fused_where_it_builds_in_order() {
 /// reads it, the list is built no more, and the number is handed to the
 /// fused walk through the declaration saying it was a list's length.
 #[test]
-fn a_number_walked_into_a_list_is_handed_on_as_a_length() {
+fn forwards_unbuilt_list_length() {
     let (mut p, w) = walks();
     let prepend = super::sequence::write_prepend(&mut p, w.list, w.reverse);
     let append = super::sequence::write_append(&mut p, w.list, w.nat, prepend);
@@ -1788,7 +1788,7 @@ fn a_number_walked_into_a_list_is_handed_on_as_a_length() {
 /// A list read twice is built once and read twice: fusing it into one
 /// reader would leave the other nothing to read.
 #[test]
-fn a_list_read_twice_is_built() {
+fn materializes_list_read_twice() {
     let (mut p, w) = walks();
     let twice = p.declare("twice", &[w.list], w.nat);
     p.define(twice, |b, args| {
@@ -1808,7 +1808,7 @@ fn a_list_read_twice_is_built() {
 /// A walk reaching something outside may do something while it walks, so
 /// what it does is neither interleaved with another walk nor cut short.
 #[test]
-fn a_walk_reaching_a_bodyless_call_is_not_fused() {
+fn keeps_effectful_walks_separate() {
     let (mut p, w) = walks();
     let effect = p.declare("effect!", &[w.nat], w.nat);
     let noisy = p.declare("noisy", &[w.list, w.nat], w.nat);
@@ -1844,7 +1844,7 @@ fn a_walk_reaching_a_bodyless_call_is_not_fused() {
     clippy::too_many_lines,
     reason = "two definitions of the shape, rewritten and compared on every small pair"
 )]
-fn a_descent_of_two_numbers_is_their_differences() {
+fn reduces_parallel_descent_to_differences() {
     let library = super::fixture::Library::new();
     let (nat, zero, succ, bool_) = (library.nat, library.zero, library.succ, library.bool_);
     let (false_, true_) = (library.false_, library.true_);
@@ -1905,7 +1905,7 @@ fn a_descent_of_two_numbers_is_their_differences() {
 /// A match on a value written as a constructor takes that constructor's
 /// arm, and one whose arms bind nothing and say the same is that arm.
 #[test]
-fn a_decided_match_is_its_arm() {
+fn simplifies_known_and_identical_match_arms() {
     let library = super::fixture::Library::new();
     let (nat, zero, succ) = (library.nat, library.zero, library.succ);
     let (bool_, add) = (library.bool_, library.add);
@@ -1954,7 +1954,7 @@ fn a_decided_match_is_its_arm() {
 /// reversed again, are recognized by their equations: what a buffer does
 /// in one step. A walk doing anything else to what it moves is neither.
 #[test]
-fn reversals_and_prepends_are_recognized() {
+fn recognizes_reversals_and_prepends() {
     let (mut p, w) = walks();
     let extend = p.declare("extend", &[w.list, w.list], w.list);
     p.define(extend, |b, args| {
@@ -1974,7 +1974,7 @@ fn reversals_and_prepends_are_recognized() {
 /// replaced is recognized as one element written over. One that writes
 /// anything but the value it was handed is not.
 #[test]
-fn replacements_are_recognized() {
+fn recognizes_replacements() {
     let (mut p, w) = walks();
     let replace = |p: &mut Program, name: &str, bumped: bool| {
         let id = p.declare(name, &[w.list, w.nat, w.nat], w.list);
@@ -2014,7 +2014,7 @@ fn replacements_are_recognized() {
 /// A list reversed onto nothing and read once, by a reversal onto another,
 /// is never built: the two are one prepend in order.
 #[test]
-fn a_list_reversed_twice_is_prepended() {
+fn combines_two_reversals_into_prepend() {
     let (mut p, w) = walks();
     let joined = p.declare("joined", &[w.list, w.list], w.nat);
     p.define(joined, |b, args| {
@@ -2049,7 +2049,7 @@ fn a_list_reversed_twice_is_prepended() {
 /// A list reversed onto nothing and read once, as the first of two put one
 /// before the other, is never built: it is reversed onto the second.
 #[test]
-fn a_list_reversed_then_put_first_is_reversed_onto_the_other() {
+fn combines_reverse_prepend_into_reverse_onto() {
     let (mut p, w) = walks();
     let join = super::sequence::write_prepend(&mut p, w.list, w.reverse);
     let joined = p.declare("joined", &[w.list, w.list], w.nat);
@@ -2127,7 +2127,7 @@ fn first_leaf(p: &mut Program, w: &Walks, tree: FnId) -> FnId {
 /// half and the second only where the first is empty, so a tree of depth
 /// thirty, a billion leaves, answers its first in thirty calls.
 #[test]
-fn a_list_read_for_its_first_element_is_built_no_further() {
+fn builds_only_first_element() {
     let (mut p, w) = walks();
     let tree = declare_leaf_list(&mut p, &w, None);
     let first = first_leaf(&mut p, &w, tree);
@@ -2152,7 +2152,7 @@ fn a_list_read_for_its_first_element_is_built_no_further() {
 
 /// A list whose rest is read is the whole list, and is built whole.
 #[test]
-fn a_list_whose_rest_is_read_is_built_whole() {
+fn builds_entire_list_when_tail_is_used() {
     let (mut p, w) = walks();
     let tree = declare_leaf_list(&mut p, &w, None);
     let summed = p.declare("summed", &[w.nat], w.nat);
@@ -2171,7 +2171,7 @@ fn a_list_whose_rest_is_read_is_built_whole() {
 /// A definition reaching something outside may do something for every
 /// element it builds, so it is never cut short.
 #[test]
-fn a_list_reaching_a_bodyless_call_is_built_whole() {
+fn materializes_list_passed_to_external_call() {
     let (mut p, w) = walks();
     let effect = p.declare("effect!", &[w.nat], w.nat);
     let tree = declare_leaf_list(&mut p, &w, Some(effect));
@@ -2333,13 +2333,13 @@ fn walked_no_further(walk: fn(&mut Program, &Walks) -> FnId, name: &str, deep: (
 /// each list it does not join is filtered, and the second only where the
 /// first kept nothing.
 #[test]
-fn a_filter_read_for_its_first_element_walks_no_further() {
+fn stops_filter_at_first_element() {
     walked_no_further(filter_at_least, "tree+kept", (5, 5));
 }
 
 /// So is a map.
 #[test]
-fn a_map_read_for_its_first_element_walks_no_further() {
+fn stops_map_at_first_element() {
     walked_no_further(bumped, "tree+bumped", (0, 1));
 }
 
@@ -2347,7 +2347,7 @@ fn a_map_read_for_its_first_element_walks_no_further() {
 /// list what walking the second from where the first left off need not,
 /// so it is not pushed into what joins, and the list is built whole.
 #[test]
-fn a_walk_stopping_early_is_not_pushed_into_a_join() {
+fn keeps_early_stopping_walk_outside_join() {
     let (mut p, w) = walks();
     let tree = declare_leaf_list(&mut p, &w, None);
     let walk = upto(&mut p, &w);
@@ -2385,7 +2385,7 @@ fn any_from(p: &mut Program, w: &Walks) -> FnId {
 /// list what it answers on the first, or where that found nothing, on the
 /// second, so it too is pushed into what joins.
 #[test]
-fn a_search_over_a_joined_list_stops_at_what_it_accepts() {
+fn stops_joined_list_search_at_match() {
     let (mut p, w) = walks();
     let tree = declare_leaf_list(&mut p, &w, None);
     let any = any_from(&mut p, &w);
@@ -2427,7 +2427,7 @@ fn a_search_over_a_joined_list_stops_at_what_it_accepts() {
 }
 
 #[test]
-fn short_reversal_preserves_shared_values_and_effect_order() {
+fn short_reversal_preserves_sharing_and_effects() {
     let (mut p, w) = walks();
     let observe = p.declare("observe", &[w.list], w.nat);
     let first = p.declare("first", &[], w.nat);
@@ -2505,7 +2505,7 @@ fn recursive_arguments(program: &Program, id: FnId) -> Vec<Vec<super::Atom>> {
 }
 
 #[test]
-fn a_parameter_only_handed_round_is_handed_on_as_it_came() {
+fn forwards_unchanged_recursive_arguments() {
     let (original, count) = counted(false);
     let mut p = original.clone();
     super::unread::unread(&mut p);
@@ -2532,7 +2532,7 @@ fn a_parameter_only_handed_round_is_handed_on_as_it_came() {
 }
 
 #[test]
-fn a_parameter_an_effect_reads_is_still_worked_out() {
+fn evaluates_arguments_used_by_effects() {
     let (original, count) = counted(true);
     let mut p = original.clone();
     super::unread::unread(&mut p);
@@ -2574,7 +2574,7 @@ fn one_less(two: bool) -> (Program, FnId) {
 }
 
 #[test]
-fn one_less_than_a_step_is_what_the_step_took() {
+fn cancels_successor_and_predecessor() {
     for two in [false, true] {
         let (original, less) = one_less(two);
         let mut p = original.clone();

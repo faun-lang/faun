@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn a_count_answers_as_rusts_integers_do_at_every_width() {
+fn bit_counts_match_rust_at_each_width() {
     let values = [
         0u64,
         1,
@@ -47,7 +47,7 @@ fn a_count_answers_as_rusts_integers_do_at_every_width() {
 }
 
 #[test]
-fn a_set_of_counts_holds_what_it_was_given() {
+fn count_sets_track_membership() {
     let zeros = Counts::NONE
         .with(Count::TrailingZeros)
         .with(Count::LeadingZeros);
