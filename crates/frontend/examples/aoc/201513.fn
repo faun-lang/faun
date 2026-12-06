@@ -15,13 +15,7 @@
 # that way. So part two is part one's ring minus its weakest pair, and both
 # returns come out of the same 5040 seatings.
 
-package {
-  uses: {
-    combinatorics: "../libraries/combinatorics/src/combinatorics"
-  }
-}
-
-import combinatorics {permutations}
+import std.combinatorics {permutations}
 
 Rule : [Rule(Str, Str, Int)]
 

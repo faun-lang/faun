@@ -12,7 +12,9 @@ what a `Map`'s key or a `Set`'s member needs. A signature writes
 
 `prelude.fn` chooses what every module sees without an import.
 `standard.fn` is the package's public API: the prelude's names, and the
-modules it exports, which a program imports by path.
+modules it exports, which a program imports by path. `combinatorics.fn` has
+permutations, combinations and Cartesian products of lists:
+`import std.combinatorics {combinations2}`.
 
 A numeral takes its type from its position, as in Ori, and may be only a
 `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`; nothing else is made numeric by the

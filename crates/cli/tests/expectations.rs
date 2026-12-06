@@ -295,40 +295,6 @@ fn unknown_read_defaults_to_empty_row() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(3));
 }
 
-/// A package's public modules are those its root exports, and those they
-/// export in turn: `shapes.area.units` is reached through both exports.
-#[test]
-fn a_dependency_s_exported_modules_are_imported_by_path() {
-    let package = Package::new(
-        "exported-modules",
-        "package {uses: {shapes: \"vendor/shapes/shapes\"}}
-
-         import shapes.area {square}
-         import shapes.area.units {metres}
-
-         expect square(3) == 9
-         expect metres(2) == 2000",
-    );
-    let vendor = package.entry().with_file_name("vendor/shapes");
-    fs::create_dir_all(&vendor).unwrap();
-    fs::write(
-        vendor.join("shapes.fn"),
-        "package {}\n\nimport area\n\nexport {area}\n",
-    )
-    .unwrap();
-    fs::write(
-        vendor.join("area.fn"),
-        "import units\n\nexport {square, units}\n\nsquare : Nat -> Nat\nsquare(n) -> n * n\n",
-    )
-    .unwrap();
-    fs::write(
-        vendor.join("units.fn"),
-        "export {metres}\n\nmetres : Nat -> Nat\nmetres(kilometres) -> kilometres * 1000\n",
-    )
-    .unwrap();
-    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
-}
-
 /// Ori imports `Read` from the host this way.
 ///
 /// A constructor exported without `.*` is rejected: see `refused/`.
@@ -492,6 +458,54 @@ fn checks_standard_library_source() {
         }),
         "{said}"
     );
+}
+
+/// A package's public modules are those its root exports, and those they
+/// export in turn: `shapes.area.units` is reached through both exports.
+#[test]
+fn a_dependency_s_exported_modules_are_imported_by_path() {
+    let package = Package::new(
+        "exported-modules",
+        "package {uses: {shapes: \"vendor/shapes/shapes\"}}
+
+         import shapes.area {square}
+         import shapes.area.units {metres}
+
+         expect square(3) == 9
+         expect metres(2) == 2000",
+    );
+    let vendor = package.entry().with_file_name("vendor/shapes");
+    fs::create_dir_all(&vendor).unwrap();
+    fs::write(
+        vendor.join("shapes.fn"),
+        "package {}\n\nimport area\n\nexport {area}\n",
+    )
+    .unwrap();
+    fs::write(
+        vendor.join("area.fn"),
+        "import units\n\nexport {square, units}\n\nsquare : Nat -> Nat\nsquare(n) -> n * n\n",
+    )
+    .unwrap();
+    fs::write(
+        vendor.join("units.fn"),
+        "export {metres}\n\nmetres : Nat -> Nat\nmetres(kilometres) -> kilometres * 1000\n",
+    )
+    .unwrap();
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
+}
+
+/// A standard module the prelude does not export is imported by its path
+/// under `std`.
+#[test]
+fn a_standard_module_is_imported_under_std() {
+    let package = Package::new(
+        "std-import",
+        "import std.combinatorics {combinations2, permutations}
+
+         expect combinations2([1, 2, 3]).map(|(a, b)| a * b) == [2, 3, 6]
+         expect permutations([1, 2], 2) == [[1, 2], [2, 1]]",
+    );
+    assert_eq!(support::test_file(&package.entry()), Checked::all_passed(2));
 }
 
 /// These live here, not in the standard library that every target runs,
