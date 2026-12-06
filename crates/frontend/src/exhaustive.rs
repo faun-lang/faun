@@ -3,6 +3,9 @@
 //! Coverage runs before specialization so unused generic definitions are
 //! checked. It uses Maranget's usefulness algorithm. A guard or scalar test
 //! cannot cover a constructor completely.
+//!
+//! The same algorithm finds a clause or arm that earlier ones leave nothing
+//! to match.
 
 // Keeping exhaustive matches together exposes omitted pattern variants.
 #![allow(clippy::too_many_lines)]
@@ -61,6 +64,10 @@ fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), PassEr
             let text = cx.source(function.module).text();
             return Err(checker.uncovered_function(function, clauses, &missing, &ends, text));
         }
+        let heads: Vec<_> = clauses.iter().map(Head::of_clause).collect();
+        if let Some(found) = checker.unreachable(&heads, &columns) {
+            return Err(unreachable_head(function.module, "clause", &found));
+        }
         let mut found = Vec::new();
         for expression in clauses.iter().flat_map(t::Clause::exprs) {
             expression.for_each_within(&mut |inner| {
@@ -82,9 +89,44 @@ fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), PassEr
             if !missing.is_empty() {
                 return Err(checker.uncovered_match(function.module, value, arms, &missing, &ends));
             }
+            let heads: Vec<_> = arms.iter().map(Head::of_arm).collect();
+            if let Some(found) = checker.unreachable(&heads, &column) {
+                return Err(unreachable_head(function.module, "arm", &found));
+            }
         }
     }
     Ok(())
+}
+
+/// What a clause or an arm matches.
+struct Head<'a> {
+    patterns: &'a [t::Pattern],
+    guarded: bool,
+    span: Span,
+}
+
+impl<'a> Head<'a> {
+    fn of_clause(clause: &'a t::Clause) -> Self {
+        Self {
+            patterns: &clause.patterns,
+            guarded: clause.guard.is_some(),
+            span: spanning(&clause.pattern_spans).unwrap_or(clause.span),
+        }
+    }
+
+    const fn of_arm(arm: &'a t::Arm) -> Self {
+        Self {
+            patterns: std::slice::from_ref(&arm.pattern),
+            guarded: arm.guard.is_some(),
+            span: arm.pattern_span,
+        }
+    }
+}
+
+struct Unreachable {
+    span: Span,
+    /// The one earlier clause or arm that matches all it does.
+    covered_by: Option<Span>,
 }
 
 enum Missing {
@@ -256,7 +298,7 @@ fn is_irrefutable(pattern: &t::Pattern) -> bool {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Pattern {
     Wild,
     Constructor(Symbol, Vec<Self>),
@@ -267,6 +309,8 @@ enum Pattern {
     Number(BigUint, Sign),
     /// A range covers no constructor wholly.
     Range,
+    /// A string covers only itself.
+    Text(Vec<u8>),
     /// The fields are ordered by name. Omitted fields match any value.
     Record(Vec<(Symbol, Self)>),
     Tuple(Vec<Self>),
@@ -358,8 +402,8 @@ impl<'a> Coverage<'a> {
             t::Pattern::Number {
                 magnitude, sign, ..
             } => Pattern::Number(magnitude.clone(), *sign),
-            // A string or range test covers no constructor wholly.
-            t::Pattern::Range(_, _) | t::Pattern::String(_) => Pattern::Range,
+            t::Pattern::Range(_, _) => Pattern::Range,
+            t::Pattern::String(bytes) => Pattern::Text(bytes.clone()),
             t::Pattern::List(elements, rest) => {
                 let mut tail = rest.as_ref().map_or_else(
                     || Pattern::Constructor(self.prelude.list_nil, Vec::new()),
@@ -644,7 +688,7 @@ impl<'a> Coverage<'a> {
     fn as_constructor(&self, head: &Pattern, owner: Symbol) -> Option<Pattern> {
         match head {
             Pattern::Number(magnitude, sign) => self.numeral(magnitude, *sign, owner),
-            Pattern::Range => None,
+            Pattern::Range | Pattern::Text(_) => None,
             other => Some(other.clone()),
         }
     }
@@ -781,7 +825,9 @@ impl<'a> Coverage<'a> {
 
     fn render(&self, pattern: &Pattern, symbols: &Symbols) -> String {
         match pattern {
-            Pattern::Wild | Pattern::Range | Pattern::Number(..) => "_".to_owned(),
+            Pattern::Wild | Pattern::Range | Pattern::Text(_) | Pattern::Number(..) => {
+                "_".to_owned()
+            }
             Pattern::Constructor(name, fields) if *name == self.prelude.list_nil => {
                 debug_assert!(fields.is_empty());
                 "[]".to_owned()
@@ -814,6 +860,241 @@ impl<'a> Coverage<'a> {
             ),
         }
     }
+}
+
+impl Coverage<'_> {
+    /// The first head that earlier unguarded ones leave nothing to match.
+    /// Clauses copied from one share its span, and only fail together.
+    fn unreachable(&self, heads: &[Head<'_>], columns: &[Column]) -> Option<Unreachable> {
+        let written: Vec<_> = heads
+            .iter()
+            .flat_map(|head| t::Pattern::rows(head.patterns))
+            .collect();
+        let ends = from_the_end(&written, columns.len());
+        let mut covering: Vec<Span> = Vec::new();
+        let mut earlier: Vec<Vec<Pattern>> = Vec::new();
+        for same in heads.chunk_by(|a, b| a.span == b.span) {
+            let mut reached = false;
+            let mut covered_by = None;
+            for head in same {
+                let rows: Vec<_> = t::Pattern::rows(head.patterns)
+                    .iter()
+                    .map(|row| self.row(row, &ends))
+                    .collect();
+                let is_covered = |before: &[Vec<Pattern>]| {
+                    !rows.iter().any(|row| self.is_useful(before, row, columns))
+                };
+                if !is_covered(&earlier) {
+                    reached = true;
+                } else if covered_by.is_none() {
+                    let alone = earlier.iter().zip(&covering);
+                    covered_by = alone
+                        .filter(|(row, _)| is_covered(std::slice::from_ref(*row)))
+                        .map(|(_, span)| *span)
+                        .next();
+                }
+                if !head.guarded {
+                    covering.extend(rows.iter().map(|_| head.span));
+                    earlier.extend(rows);
+                }
+            }
+            if !reached {
+                return Some(Unreachable {
+                    span: same[0].span,
+                    covered_by,
+                });
+            }
+        }
+        None
+    }
+
+    /// Whether `row` matches a value that no row of `earlier` does. A range is
+    /// read as matching anything, so it is never wrongly called unreachable.
+    fn is_useful(&self, earlier: &[Vec<Pattern>], row: &[Pattern], columns: &[Column]) -> bool {
+        let Some(head) = row.first() else {
+            return earlier.is_empty();
+        };
+        if *head == Pattern::Range {
+            let mut widened = row.to_vec();
+            widened[0] = Pattern::Wild;
+            return self.is_useful(earlier, &widened, columns);
+        }
+        let shapes = match head {
+            Pattern::Range => unreachable!("a range was widened"),
+            Pattern::Wild => {
+                let shapes = self.shapes(earlier, &columns[0]);
+                if shapes.is_empty() || is_open(&columns[0]) {
+                    let rest = after(earlier, |found| matches!(found, Pattern::Wild));
+                    if self.is_useful(&rest, &row[1..], &columns[1..]) {
+                        return true;
+                    }
+                }
+                shapes
+            }
+            Pattern::Number(..) | Pattern::Text(_) => {
+                let rest = after(earlier, |found| {
+                    matches!(found, Pattern::Wild) || found == head
+                });
+                return self.is_useful(&rest, &row[1..], &columns[1..]);
+            }
+            Pattern::Constructor(name, fields) => vec![Shape::Constructor(*name, fields.len())],
+            Pattern::Tag(label, fields) => vec![Shape::Tag(*label, fields.len())],
+            Pattern::Tuple(members) => vec![Shape::Tuple(members.len())],
+            Pattern::Record(_) => {
+                let written = earlier.iter().map(|row| &row[0]).chain([head]);
+                vec![Shape::Record(field_names(written))]
+            }
+        };
+        shapes.iter().any(|shape| {
+            let Some(row) = self.opened(row, shape) else {
+                return false;
+            };
+            let earlier: Vec<_> = earlier
+                .iter()
+                .filter_map(|row| self.opened(row, shape))
+                .collect();
+            let mut nested = self.shape_columns(&columns[0], shape);
+            nested.extend(columns[1..].iter().copied());
+            self.is_useful(&earlier, &row, &nested)
+        })
+    }
+
+    /// The shapes a value of the column can have, where `rows` look inside it.
+    fn shapes(&self, rows: &[Vec<Pattern>], column: &Column) -> Vec<Shape> {
+        let heads = || rows.iter().map(|row| &row[0]);
+        heads()
+            .find_map(|head| match head {
+                Pattern::Constructor(name, _) => {
+                    let owner = self.owners.get(name)?;
+                    let constructors = self.constructors[owner].iter();
+                    Some(
+                        constructors
+                            .map(|&(name, arity)| Shape::Constructor(name, arity))
+                            .collect(),
+                    )
+                }
+                Pattern::Tag(..) => match column.map(Ty::view) {
+                    Some(View::Variants(tags, _)) => Some(
+                        tags.iter()
+                            .map(|(label, fields)| Shape::Tag(*label, fields.len()))
+                            .collect(),
+                    ),
+                    _ => None,
+                },
+                Pattern::Tuple(members) => Some(vec![Shape::Tuple(members.len())]),
+                Pattern::Record(_) => Some(vec![Shape::Record(field_names(heads()))]),
+                Pattern::Wild | Pattern::Number(..) | Pattern::Range | Pattern::Text(_) => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Replace a row's first pattern by the ones inside it, where it can match
+    /// a value of this shape.
+    fn opened(&self, row: &[Pattern], shape: &Shape) -> Option<Vec<Pattern>> {
+        let head = match shape {
+            Shape::Constructor(name, _) => {
+                let owner = self.owners.get(name)?;
+                self.as_constructor(&row[0], *owner)?
+            }
+            _ => row[0].clone(),
+        };
+        let mut fields = match (head, shape) {
+            (Pattern::Constructor(found, fields), Shape::Constructor(name, _))
+            | (Pattern::Tag(found, fields), Shape::Tag(name, _)) => {
+                (found == *name).then_some(fields)?
+            }
+            (Pattern::Tuple(members), Shape::Tuple(_)) => members,
+            (Pattern::Record(fields), Shape::Record(names)) => names
+                .iter()
+                .map(|name| {
+                    let written = fields.iter().find(|(found, _)| found == name);
+                    written.map_or(Pattern::Wild, |(_, field)| field.clone())
+                })
+                .collect(),
+            (Pattern::Wild, shape) => vec![Pattern::Wild; shape.arity()],
+            _ => return None,
+        };
+        fields.extend(row[1..].iter().cloned());
+        Some(fields)
+    }
+
+    fn shape_columns(&self, column: &Column, shape: &Shape) -> Vec<Column> {
+        let known = match (shape, column.map(Ty::view)) {
+            (Shape::Constructor(name, arity), _) => {
+                return self.field_types(column, *name, *arity);
+            }
+            (Shape::Tag(label, _), Some(View::Variants(tags, _))) => tags
+                .iter()
+                .find(|(found, _)| found == label)
+                .map(|(_, fields)| fields.iter().copied().map(Some).collect()),
+            (Shape::Tuple(_), Some(View::Tuple(members))) => {
+                Some(members.iter().copied().map(Some).collect())
+            }
+            (Shape::Record(names), Some(View::Record(fields, _))) => Some(
+                names
+                    .iter()
+                    .map(|name| {
+                        let field = fields.iter().find(|(found, _)| found == name);
+                        field.map(|(_, ty)| *ty)
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        };
+        known
+            .filter(|columns: &Vec<Column>| columns.len() == shape.arity())
+            .unwrap_or_else(|| vec![None; shape.arity()])
+    }
+}
+
+enum Shape {
+    Constructor(Symbol, usize),
+    Tag(Symbol, usize),
+    Tuple(usize),
+    Record(Vec<Symbol>),
+}
+
+impl Shape {
+    const fn arity(&self) -> usize {
+        match self {
+            Self::Constructor(_, arity) | Self::Tag(_, arity) | Self::Tuple(arity) => *arity,
+            Self::Record(names) => names.len(),
+        }
+    }
+}
+
+fn after(rows: &[Vec<Pattern>], keep: impl Fn(&Pattern) -> bool) -> Vec<Vec<Pattern>> {
+    rows.iter()
+        .filter(|row| keep(&row[0]))
+        .map(|row| row[1..].to_vec())
+        .collect()
+}
+
+fn is_open(column: &Column) -> bool {
+    matches!(column.map(Ty::view), Some(View::Variants(_, Some(_))))
+}
+
+fn field_names<'p>(patterns: impl Iterator<Item = &'p Pattern>) -> Vec<Symbol> {
+    let mut names: Vec<_> = patterns
+        .filter_map(|pattern| match pattern {
+            Pattern::Record(fields) => Some(fields.iter().map(|(name, _)| *name)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+fn unreachable_head(module: crate::ModuleId, what: &str, found: &Unreachable) -> PassError {
+    let error = failure(module, found.span, format!("this {what} cannot run"))
+        .label(format!("earlier {what}s match all of these values"));
+    let error = match found.covered_by {
+        Some(span) => error.also(module, span, "this matches them"),
+        None => error,
+    };
+    error.help(format!("remove this {what}, or move it up"))
 }
 
 impl Coverage<'_> {

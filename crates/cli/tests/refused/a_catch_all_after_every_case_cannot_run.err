@@ -1,0 +1,7 @@
+error: this clause cannot run
+ --> a_catch_all_after_every_case_cannot_run.fn:6:3
+  |
+6 | f(_, _) -> 4
+  |   ^^^^ earlier clauses match all of these values
+  |
+  = help: remove this clause, or move it up
