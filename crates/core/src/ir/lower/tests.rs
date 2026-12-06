@@ -9,7 +9,7 @@ use num_bigint::BigUint;
     clippy::too_many_lines,
     reason = "one case table comparing suffix joins against the old fold and counting body visits"
 )]
-fn tag_planning_visits_each_body_once_and_preserves_every_suffix_join() {
+fn plans_tag_suffix_joins_in_one_visit() {
     use ReturnValue::{Never, Nothing, Value};
     for expected in [
         vec![],
@@ -61,7 +61,7 @@ fn tag_planning_visits_each_body_once_and_preserves_every_suffix_join() {
     clippy::too_many_lines,
     reason = "one fixture covers product construction, sum tags, projection, calls, and evaluation"
 )]
-fn payload_sums_hold_their_products_flat() {
+fn flattens_products_inside_tagged_unions() {
     for reaching in [false, true] {
         let mut source = barb::Program::default();
         let nat = source.declare_type("Nat");
@@ -260,7 +260,7 @@ fn selection() -> Program {
 }
 
 #[test]
-fn nested_tagged_matches_keep_narrow_suffixes_and_local_scopes() {
+fn preserves_suffix_widths_and_match_scopes() {
     let machine = selection();
     let select = FunctionId::at(
         machine
@@ -306,7 +306,7 @@ fn nested_tagged_matches_keep_narrow_suffixes_and_local_scopes() {
     reason = "exercise scratch restoration after both a returning and a nonreturning arm"
 )]
 #[test]
-fn answer_analysis_restores_locals_after_nonreturning_bindings() {
+fn restores_local_scope_after_nonreturning_binding() {
     let mut source = barb::Program::default();
     let unit = source.declare_type("Unit");
     source.define_type(unit, &[constructor("Unit", &[])]);
@@ -377,7 +377,7 @@ fn answer_analysis_restores_locals_after_nonreturning_bindings() {
     clippy::too_many_lines,
     reason = "the fixture covers nested construction, projection, bounds, and evaluation"
 )]
-fn one_field_products_are_transparent_through_machine_lowering() {
+fn lowers_single_field_products_transparently() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let record = source.declare_inline_type("{argc: Nat}");
@@ -427,7 +427,7 @@ fn one_field_products_are_transparent_through_machine_lowering() {
 }
 
 #[test]
-fn known_one_field_products_lower_as_their_field() {
+fn lowers_known_single_field_product_to_field() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let record = source.declare_type("Record");
@@ -459,7 +459,7 @@ fn known_one_field_products_lower_as_their_field() {
 }
 
 #[test]
-fn unused_parameters_do_not_demand_unsupported_representations() {
+fn skips_representing_unused_parameters() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let pair = source.declare_type("Pair");
@@ -479,7 +479,7 @@ fn unused_parameters_do_not_demand_unsupported_representations() {
 }
 
 #[test]
-fn parameters_read_only_in_impossible_arms_are_unused() {
+fn ignores_parameter_reads_in_impossible_arms() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let zero = source.ctor_at(nat, 0);
@@ -512,7 +512,7 @@ fn parameters_read_only_in_impossible_arms_are_unused() {
 }
 
 #[test]
-fn parameters_read_only_after_a_nonreturning_call_are_unused() {
+fn ignores_parameter_reads_after_nonreturning_call() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let never = source.declare_type("Never");
@@ -545,7 +545,7 @@ fn parameters_read_only_after_a_nonreturning_call_are_unused() {
 }
 
 #[test]
-fn external_parameter_names_survive_machine_lowering() {
+fn preserves_external_parameter_names() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let zero = source.ctor_at(nat, 0);
@@ -584,7 +584,7 @@ fn external_parameter_names_survive_machine_lowering() {
 }
 
 #[test]
-fn unused_parameters_leave_machine_signatures_and_calls_together() {
+fn drops_unused_parameters_and_arguments() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let zero = source.ctor_at(nat, 0);
@@ -638,7 +638,7 @@ use crate::ir::test_support::returned as run;
     clippy::too_many_lines,
     reason = "one fixture covers nested construction, matching, calls, and evaluation"
 )]
-fn products_are_held_flat_across_calls_and_nesting() {
+fn keeps_nested_products_flat_across_calls() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let flag = source.declare_type("Flag");
@@ -714,7 +714,7 @@ fn products_are_held_flat_across_calls_and_nesting() {
 /// A product with more leaves than a flat one may have is a cell, and so is
 /// one that holds itself through products alone.
 #[test]
-fn wide_and_self_holding_products_are_cells() {
+fn boxes_wide_and_recursive_products() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let wide = source.declare_type("Wide");
@@ -763,7 +763,7 @@ fn wide_and_self_holding_products_are_cells() {
     clippy::too_many_lines,
     reason = "one fixture declares its types, builds its values, and checks facts and evaluation"
 )]
-fn a_constant_holding_a_product_widens_its_fields() {
+fn includes_constant_products_in_field_bounds() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let (zero, succ) = (source.ctor_at(nat, 0), source.ctor_at(nat, 1));
@@ -841,7 +841,7 @@ fn a_constant_holding_a_product_widens_its_fields() {
     clippy::too_many_lines,
     reason = "one fixture declares its types, builds its values, and checks facts and evaluation"
 )]
-fn a_product_field_grown_by_recursion_is_held_whole() {
+fn keeps_recursively_growing_product_field_wide() {
     let mut source = barb::Program::default();
     let nat = declare_natural(&mut source);
     let (zero, succ) = (source.ctor_at(nat, 0), source.ctor_at(nat, 1));
@@ -922,7 +922,7 @@ fn wrapped_bytes(
 
 /// `write!` is handed the bytes inside: the wrapper is read through.
 #[test]
-fn a_wrapped_byte_string_is_handed_over_as_its_bytes() {
+fn passes_wrapped_string_as_bytes() {
     let mut source = barb::Program::default();
     let host = source.declare_type("Host");
     source.define_type(host, &[constructor("Host", &[])]);
@@ -958,7 +958,7 @@ fn a_wrapped_byte_string_is_handed_over_as_its_bytes() {
 /// named for that field, and is as wide as the target's startup table says,
 /// though nothing in the program bounds it: the target supplies it by name.
 #[test]
-fn a_startup_field_names_and_bounds_what_the_entry_is_handed() {
+fn derives_entry_parameters_from_startup_fields() {
     let mut library = barb::fixture::Library::new();
     let nat = library.nat;
     let p = &mut library.program;

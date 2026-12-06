@@ -95,7 +95,7 @@ impl Target for Provider {
 }
 
 #[test]
-fn returning_unit_and_never_are_not_interchangeable() {
+fn distinguishes_unit_and_never_returns() {
     for returns in [Returns::Never, Returns::Values([].as_slice())] {
         let mut p = program();
         let effect = p.external("host", &[], returns);
@@ -123,7 +123,7 @@ fn returning_unit_and_never_are_not_interchangeable() {
 }
 
 #[test]
-fn target_contracts_check_parameters_results_and_returning_behavior() {
+fn validates_external_signatures_and_return_behavior() {
     for (params, returns) in [
         (&[][..], Returns::Never),
         (&[Class::Address][..], Returns::Never),
@@ -144,7 +144,7 @@ fn target_contracts_check_parameters_results_and_returning_behavior() {
 }
 
 #[test]
-fn word_results_and_exact_target_widths_share_an_abi_but_narrower_claims_do_not() {
+fn accepts_only_target_word_width_for_abi() {
     for bits in [16, 32, 64] {
         for class in [Class::Word, Class::fixed(bits)] {
             let mut p = program();
@@ -165,7 +165,7 @@ fn word_results_and_exact_target_widths_share_an_abi_but_narrower_claims_do_not(
 }
 
 #[test]
-fn source_externals_check_unit_against_nonreturning_provider_contracts() {
+fn rejects_unit_declaration_for_terminal_provider() {
     use crate::platform;
     for returns in [platform::Returns::Unit, platform::Returns::Never] {
         let mut source = barb::Program::default();

@@ -4,7 +4,7 @@ use super::{BigUint, Binary, Class, Op, Program, count, returns, settled};
 use crate::ir::{BufferPosition, BufferSlice};
 
 #[test]
-fn reversing_a_fresh_group_onto_a_sequence_writes_each_element_directly() {
+fn prepends_reversed_fresh_elements_directly() {
     // Each case builds [1, 2, ..., n], takes a view, reverses it onto [9],
     // then reads back the result as decimal digits. A shared group also
     // contributes its original head, so that snapshot has to stay live.

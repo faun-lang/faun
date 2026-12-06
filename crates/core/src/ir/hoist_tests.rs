@@ -55,7 +55,7 @@ fn rounds() -> Program {
 }
 
 #[test]
-fn a_list_built_from_constants_every_round_is_built_once_before_the_loop() {
+fn hoists_constant_list_construction() {
     let source = rounds();
     validate(&source).unwrap();
     let pushes = |op: &Op| matches!(op, Op::BufferPush { .. });

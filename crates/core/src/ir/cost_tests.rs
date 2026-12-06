@@ -142,7 +142,7 @@ fn round_trip(n: u64) -> barb::Program {
 
 /// The exact counts at one size. Lower these when the compiler improves.
 #[test]
-fn a_list_round_trip_costs_what_is_recorded() {
+fn matches_list_round_trip_cost() {
     assert_eq!(
         cost(&round_trip(100)),
         Cost {
@@ -158,7 +158,7 @@ fn a_list_round_trip_costs_what_is_recorded() {
 /// an accumulator grows is consumed into each new step, while the list a
 /// walk only takes apart is borrowed, and so is a count.
 #[test]
-fn only_what_a_function_consumes_is_owned() {
+fn owns_only_consumed_parameters() {
     // Called from one place, `build` would be the loop that place goes
     // round; called from two, it is a function of its own.
     let mut source = round_trip(3);
@@ -216,7 +216,7 @@ fn only_what_a_function_consumes_is_owned() {
     clippy::too_many_lines,
     reason = "one fixture builds the branch, legalizes it, and finds each arm"
 )]
-fn a_claim_read_last_by_a_branch_is_released_in_each_arm() {
+fn releases_last_use_in_each_branch() {
     let (mut p, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     p.define(main, |b, params| {
         let count = params[0];
@@ -418,7 +418,7 @@ fn run_machine_counting(
 /// one, and call out to give one up only where it may be the last; what
 /// is allocated and answered is the same, and all of it is freed.
 #[test]
-fn claims_counted_in_place_call_out_only_to_free() {
+fn calls_runtime_only_to_free_inline_claims() {
     let program = pushes(100);
     let (result, called) = run_machine(&program);
     let (evaluated_result, counted) =
@@ -474,7 +474,7 @@ fn destructured() -> Program {
 /// claimed where something does: either way the answer is the same and
 /// everything is freed.
 #[test]
-fn a_cell_taken_apart_passes_its_claims_where_it_is_held_once() {
+fn transfers_field_claims_from_unique_cell() {
     let program = destructured();
     let (result, called) = run_machine(&program);
     let (evaluated_result, counted) =

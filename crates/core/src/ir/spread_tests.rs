@@ -68,7 +68,7 @@ fn summed(b: &mut Builder, result: ValueId, pair: ShapeId) -> ValueId {
 }
 
 #[test]
-fn a_cell_a_loop_leaves_with_only_to_be_taken_apart_is_never_built() {
+fn flattens_cell_projected_after_loop() {
     let source = left_with_a_pair();
     validate(&source).unwrap();
     assert_eq!(built(&source), 2);

@@ -287,7 +287,7 @@ mod tests {
     use super::Code;
 
     #[test]
-    fn a_dropped_instruction_leaves_its_labels_before_what_followed_it() {
+    fn moves_labels_to_next_retained_instruction() {
         let mut code = Code::default();
         let first = code.label();
         let middle = code.label();
@@ -320,7 +320,7 @@ mod tests {
     /// run shrinking the code, first, one growing it, and one as long as
     /// what it replaces.
     #[test]
-    fn runs_replaced_together_are_runs_replaced_one_by_one() {
+    fn groups_instruction_replacements_without_changing_output() {
         let build = || {
             let mut code = Code::default();
             let labels: Vec<_> = (0..6).map(|_| code.label()).collect();
@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "a label is bound once")]
-    fn a_label_is_bound_once() {
+    fn rejects_duplicate_label_binding() {
         let mut code = Code::<u8>::default();
         let label = code.label();
         code.bind(label);

@@ -21,7 +21,7 @@ fn count(p: &Program, predicate: impl Fn(&Op) -> bool) -> usize {
 }
 
 #[test]
-fn identical_element_addresses_share_arithmetic_but_not_literal_instructions() {
+fn shares_identical_element_address_computations() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let start = b.constant(Class::Word, 9);
@@ -62,7 +62,7 @@ fn identical_element_addresses_share_arithmetic_but_not_literal_instructions() {
 }
 
 #[test]
-fn sibling_arms_and_their_join_do_not_share_local_values() {
+fn confines_local_values_to_their_branches() {
     for condition in [0, 1] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -99,7 +99,7 @@ fn sibling_arms_and_their_join_do_not_share_local_values() {
 }
 
 #[test]
-fn loads_stay_distinct_across_stores() {
+fn keeps_loads_distinct_across_stores() {
     let (mut p, main) = Program::new("main");
     let data = p.global(&[0; 8]);
     p.define(main, |b, _| {
@@ -119,7 +119,7 @@ fn loads_stay_distinct_across_stores() {
 }
 
 #[test]
-fn calls_are_not_common_expressions_even_with_the_same_operands() {
+fn keeps_identical_calls_distinct() {
     let (mut p, main) = Program::new("main");
     let opaque = p.declare("opaque", &[Class::Word], &[Class::Word]);
     p.define(opaque, |b, args| b.ret(&[args[0]]));
@@ -135,7 +135,7 @@ fn calls_are_not_common_expressions_even_with_the_same_operands() {
 }
 
 #[test]
-fn widths_are_part_of_an_expressions_identity() {
+fn distinguishes_expressions_by_width() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let value = b.constant(Class::Word, 300);
@@ -151,7 +151,7 @@ fn widths_are_part_of_an_expressions_identity() {
 }
 
 #[test]
-fn float_expressions_share_only_with_the_same_operand_order() {
+fn distinguishes_float_operand_order() {
     use barb::float::{Float, Format, Operation};
     let subtract = Float {
         format: Format::Binary64,

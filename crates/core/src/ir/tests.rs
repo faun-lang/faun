@@ -75,7 +75,7 @@ pub(super) fn machine(
 /// nought. Needing more is the mistake, and `Convert` is what says where a
 /// value is taken modulo a width rather than assumed to fit one.
 #[test]
-fn a_value_wider_than_what_reads_it_is_rejected() {
+fn rejects_value_wider_than_use() {
     let narrow = |bits| {
         let (mut program, main) = Program::new("main");
         let accepts_value = program.declare("takes", &[Class::fixed(8)], &[]);
@@ -108,7 +108,7 @@ fn a_value_wider_than_what_reads_it_is_rejected() {
 /// fewer bits already reads as one needing more. Wider than what reads it is
 /// the mistake: the bits above would be dropped without anything saying so.
 #[test]
-fn an_operand_wider_than_what_reads_it_is_rejected() {
+fn rejects_operand_wider_than_instruction() {
     let try_copy = |left: Class, right: Class| {
         let (mut program, main) = Program::new("main");
         program.define(main, |b, _| {
@@ -131,7 +131,7 @@ fn an_operand_wider_than_what_reads_it_is_rejected() {
 }
 
 #[test]
-fn an_instruction_stays_small() {
+fn bounds_instruction_size() {
     assert!(size_of::<Op>() <= 24, "{} bytes", size_of::<Op>());
 }
 
@@ -139,7 +139,7 @@ fn an_instruction_stays_small() {
 /// wrong class is read as something it is not. Nothing below this tier
 /// checks, and a target would compile it in silence.
 #[test]
-fn a_call_gives_a_name_what_it_takes() {
+fn validates_internal_call_arity_and_classes() {
     let bad = |args: usize, class: Class| {
         let (mut program, main) = Program::new("main");
         let identity = program.declare("takes_one", &[Class::Word], &[Class::Word]);
@@ -165,7 +165,7 @@ fn a_call_gives_a_name_what_it_takes() {
 /// The same of a routine a target answers for, whose signature is the only
 /// thing saying what it reads.
 #[test]
-fn a_platform_call_gives_a_routine_what_it_takes() {
+fn validates_platform_call_contract() {
     let (mut program, main) = Program::new("main");
     let exit = crate::platform::Routines::builtin().declare(&mut program, "exit!");
     program.define(main, |b, _| {
@@ -182,7 +182,7 @@ fn a_platform_call_gives_a_routine_what_it_takes() {
 /// that carries on after one is saying something no target can lay out,
 /// and the mistake is in the saying rather than in any of the three.
 #[test]
-fn nothing_is_written_after_a_routine_that_does_not_come_back() {
+fn rejects_instructions_after_terminal_routine() {
     let (mut program, main) = Program::new("main");
     let exit = crate::platform::Routines::builtin().declare(&mut program, "exit!");
     program.define(main, |b, _| {
@@ -213,7 +213,7 @@ fn nothing_is_written_after_a_routine_that_does_not_come_back() {
     clippy::too_many_lines,
     reason = "one program declared, its routine written down, and what is lowered read back"
 )]
-fn two_names_may_give_the_same_routine() {
+fn resolves_multiple_declarations_to_same_provider() {
     let mut program = barb::Program::default();
     let nat = program.declare_type("Nat");
     program.define_type(
@@ -277,7 +277,7 @@ fn two_names_may_give_the_same_routine() {
 /// fitting one is a program this tier cannot lower rather than a value to
 /// quietly make fit.
 #[test]
-fn a_value_too_wide_for_a_routine_is_refused() {
+fn rejects_external_argument_outside_signature_width() {
     let mut routines = crate::platform::Routines::builtin();
     routines.push(crate::platform::Routine {
         name: "narrow".to_owned(),
@@ -328,7 +328,7 @@ fn a_value_too_wide_for_a_routine_is_refused() {
     clippy::too_many_lines,
     reason = "one fixture declares its types and host, builds the program, and checks its signature"
 )]
-fn a_constructor_that_carries_something_is_not_a_tag() {
+fn retains_constructor_payload() {
     let routines = crate::platform::Routines::builtin();
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
@@ -388,7 +388,7 @@ fn a_constructor_that_carries_something_is_not_a_tag() {
 /// than another, so it carries no bits and is not passed at all -- which
 /// leaves `exit!` with no status to leave with.
 #[test]
-fn an_effect_hands_over_what_the_routine_reads() {
+fn rejects_host_call_missing_arguments() {
     let routines = crate::platform::Routines::builtin();
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
@@ -413,7 +413,7 @@ fn an_effect_hands_over_what_the_routine_reads() {
 /// nothing wraps: a value needing three bits is held in three bits, and a
 /// value nothing bounds is held in a machine word.
 #[test]
-fn how_wide_a_number_is_held_is_what_it_can_be() {
+fn chooses_scalar_width_from_value_bounds() {
     let routines = crate::platform::Routines::builtin();
     let mut library = barb::fixture::Library::new();
     let two = library.number(2);

@@ -149,7 +149,7 @@ fn observe_and_release(b: &mut Builder<'_>, lib: &Library, observer: FunctionId,
 }
 
 #[test]
-fn static_layout_configuration_and_pruning() {
+fn configures_static_layout_and_prunes_helpers() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
         let word = usize::from(bits / 8);
@@ -179,7 +179,7 @@ fn static_layout_configuration_and_pruning() {
 }
 
 #[test]
-fn every_helper_subset_resolves_exactly_its_requested_handles() {
+fn resolves_requested_helper_handles() {
     for mask in 0u32..(1 << Helper::ALL.len()) {
         let mut needs = Needs::default();
         for (at, helper) in Helper::ALL.into_iter().enumerate() {
@@ -200,7 +200,7 @@ fn every_helper_subset_resolves_exactly_its_requested_handles() {
 }
 
 #[test]
-fn unused_arithmetic_families_are_not_generated() {
+fn omits_unused_arithmetic_families() {
     for bits in [16, 32, 64] {
         let (p, _, _) = program(config(bits), Needs::from([Helper::Add]));
         let names: Vec<_> = p.functions().iter().map(|f| p.name(f.name)).collect();
@@ -213,7 +213,7 @@ fn unused_arithmetic_families_are_not_generated() {
 }
 
 #[test]
-fn invalid_configurations_are_rejected() {
+fn rejects_invalid_runtime_configurations() {
     let bad = |word_bits, heap_bytes| Config {
         word_bits,
         heap_bytes,
@@ -300,7 +300,7 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
 }
 
 #[test]
-fn all_arithmetic_matches_biguint_at_every_word_width() {
+fn matches_biguint_arithmetic_at_each_width() {
     // Each width both with the digit runs written here and with them left
     // to a target, as the evaluator runs them.
     for (bits, digit_runs) in [16, 32, 64]
@@ -341,7 +341,7 @@ fn all_arithmetic_matches_biguint_at_every_word_width() {
 /// A program dividing only by words carries no long division: none of the
 /// routines it calls are there.
 #[test]
-fn division_by_a_word_carries_no_long_division() {
+fn divides_by_word_without_long_division() {
     for bits in [16, 32, 64] {
         let (p, _, _) = program(
             config(bits),
@@ -364,7 +364,7 @@ fn division_by_a_word_carries_no_long_division() {
 /// Dividing by a word answers what dividing by that number does, for every
 /// dividend: by nought, across the immediate boundary, and by the largest.
 #[test]
-fn division_by_a_word_matches_biguint() {
+fn matches_biguint_division_by_word() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
         let (mut p, lib, _) = program(conf, Needs::from([Helper::DivWord, Helper::ModWord]));
@@ -420,7 +420,7 @@ fn word_division_checks(p: &mut Program, lib: &Library) -> Vec<(Binary, Function
 /// and doubles: for one product of two 160-bit numbers, 48 bytes, a 16-bit
 /// heap of 64 takes what the product wants and a 32-bit one all 1024.
 #[test]
-fn a_narrow_heap_takes_about_what_it_holds() {
+fn allocates_small_heap_for_bigint_product() {
     for bits in [16, 32] {
         let conf = Config {
             word_bits: bits,
@@ -518,7 +518,7 @@ fn model(op: Binary, a: &BigUint, c: &BigUint) -> BigUint {
 }
 
 #[test]
-fn comparison_and_explicit_low_word_conversion() {
+fn compares_bigints_and_extracts_low_words() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
         let (mut p, lib, _) = program(conf, Needs::from([Helper::Compare, Helper::ToWord]));
@@ -551,7 +551,7 @@ fn comparison_and_explicit_low_word_conversion() {
 }
 
 #[test]
-fn exhaustion_halts_without_corrupting_the_heap() {
+fn halts_on_exhaustion_without_heap_corruption() {
     for bits in [16, 32, 64] {
         let word = usize::from(bits / 8);
         let conf = Config {
@@ -594,7 +594,7 @@ fn exhaustion_halts_without_corrupting_the_heap() {
 }
 
 #[test]
-fn oversized_results_halt_before_allocation() {
+fn rejects_oversized_results_before_allocation() {
     for bits in [16, 32, 64] {
         let word = usize::from(bits / 8);
         let conf = Config {
@@ -621,7 +621,7 @@ fn oversized_results_halt_before_allocation() {
 }
 
 #[test]
-fn reference_count_exhaustion_does_not_create_an_immortal_object() {
+fn rejects_reference_count_overflow() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
         let (mut p, lib, _) = program(conf, Needs::from([Helper::FromWord]));
@@ -691,7 +691,7 @@ fn sentinel_pair(b: &mut Builder<'_>, first: DataId, last: DataId) -> ValueId {
 }
 
 #[test]
-fn preexisting_and_unaligned_pools_keep_their_sentinels() {
+fn preserves_preexisting_and_unaligned_pool_sentinels() {
     for bits in [16, 32, 64] {
         let word = usize::from(bits / 8);
         let conf = Config {
@@ -778,7 +778,7 @@ fn isolated_family(bits: u16, op: Option<Binary>) {
 }
 
 #[test]
-fn isolated_sub_div_mod_mul_and_promotion_include_all_dependencies() {
+fn includes_dependencies_for_isolated_helpers() {
     for bits in [16, 32, 64] {
         for op in [
             Some(Binary::Sub),
@@ -793,7 +793,7 @@ fn isolated_sub_div_mod_mul_and_promotion_include_all_dependencies() {
 }
 
 #[test]
-fn retain_and_release_reject_zero_counts_without_resurrecting_storage() {
+fn rejects_retain_and_release_of_dead_objects() {
     for bits in [16, 32, 64] {
         let conf = config(bits);
         for retaining in [false, true] {
@@ -820,7 +820,7 @@ fn retain_and_release_reject_zero_counts_without_resurrecting_storage() {
 /// to the search before the heap grows: three small blocks freed and one
 /// large enough to want them fits the first arena rather than a second.
 #[test]
-fn listed_blocks_are_reused_and_joined_before_the_heap_grows() {
+fn reuses_and_coalesces_blocks_before_growth() {
     for bits in [32, 64] {
         let word = u64::from(bits / 8);
         let conf = Config {
@@ -884,7 +884,7 @@ fn apart(
     b.binary(Binary::Or, before, after)
 }
 
-/// Ask for the blocks [`a_search_after_the_lists_are_given_back_begins_at_a_block`]
+/// Ask for the blocks [`resumes_free_list_search_after_coalescing`]
 /// asks for, `word` bytes a word, and answer whether the last two share no
 /// memory.
 fn joined_and_over(
@@ -932,7 +932,7 @@ fn joined_and_over(
 /// handed out while the joined one, which still counts it, is handed out
 /// again over it.
 #[test]
-fn a_search_after_the_lists_are_given_back_begins_at_a_block() {
+fn resumes_free_list_search_after_coalescing() {
     for bits in [32, 64] {
         let conf = Config {
             heap_bytes: 4096,

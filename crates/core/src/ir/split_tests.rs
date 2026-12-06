@@ -154,7 +154,7 @@ fn pairs(left: u16, right: u16) -> Vec<(BigUint, BigUint)> {
 /// A sum, a difference, a monus and a product: each wide, each answering
 /// what it does whole, where it fits.
 #[test]
-fn arithmetic_on_words_answers_what_it_does_whole() {
+fn preserves_arithmetic_after_word_splitting() {
     let (a, c) = (Class::fixed(40), Class::fixed(24));
     for (op, result) in [
         (Binary::Add, Class::fixed(41)),
@@ -179,7 +179,7 @@ fn arithmetic_on_words_answers_what_it_does_whole() {
 /// short division, and by wider ones, which go through a natural; by nought
 /// as a word's quotient is.
 #[test]
-fn division_on_words_answers_what_it_does_whole() {
+fn preserves_division_after_word_splitting() {
     let a = Class::fixed(48);
     for divisor in [Class::fixed(7), Class::fixed(8), Class::fixed(40)] {
         for op in [Binary::Div, Binary::Mod] {
@@ -197,7 +197,7 @@ fn division_on_words_answers_what_it_does_whole() {
 }
 
 #[test]
-fn orders_on_words_answer_what_they_do_whole() {
+fn preserves_ordering_after_word_splitting() {
     let (a, c) = (Class::fixed(40), Class::fixed(36));
     for relation in [Relation::Equal, Relation::Less] {
         let (p, test) = program(&[a, c], &[Class::Word], |b, args| {
@@ -210,7 +210,7 @@ fn orders_on_words_answer_what_they_do_whole() {
 }
 
 #[test]
-fn shifts_on_words_answer_what_they_do_whole() {
+fn preserves_shifts_after_word_splitting() {
     let a = Class::fixed(40);
     for (direction, by, result) in [
         (Direction::Up, 3, Class::fixed(43)),
@@ -232,7 +232,7 @@ fn shifts_on_words_answer_what_they_do_whole() {
 /// Read at a wider class, a number is itself; at a narrower one, what that
 /// class holds of it; as a word, its lowest word's worth.
 #[test]
-fn conversions_on_words_answer_what_they_do_whole() {
+fn preserves_conversions_after_word_splitting() {
     let a = Class::fixed(40);
     for result in [
         Class::fixed(60),
@@ -250,7 +250,7 @@ fn conversions_on_words_answer_what_they_do_whole() {
 /// Wide state goes round a loop, through an `if` and a call, and into a
 /// cell and a buffer and back out, as it does whole.
 #[test]
-fn wide_values_cross_regions_calls_and_fields() {
+fn passes_split_values_through_regions_calls_and_fields() {
     let wide = Class::fixed(48);
     let (p, test) = crossing(wide);
     let cases: Vec<_> = numbers(48, 17)
@@ -355,7 +355,7 @@ impl evaluate::Host for ReturnHost {
 /// handed is not split. A program adding one to what it answered answers
 /// the same whole and split.
 #[test]
-fn a_routine_answers_a_wide_number_in_words() {
+fn returns_wide_external_result_as_words() {
     let wide = Class::fixed(64);
     let (p, routine, main) = one_after_the_clock(wide);
     let value = 0x0123_4567_89ab_cdef;
@@ -467,7 +467,7 @@ impl evaluate::Host for ArgumentHost {
 /// the least significant first, after what it is handed before it, and its
 /// declaration says so.
 #[test]
-fn a_routine_is_handed_a_wide_number_in_words() {
+fn passes_wide_external_argument_as_words() {
     let wide = Class::fixed(64);
     let deadline = 0x0123_4567_89ab_cdef_u64;
     let (mut p, entry) = Program::new("main");

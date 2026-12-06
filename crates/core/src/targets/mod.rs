@@ -692,7 +692,7 @@ mod reading {
     use super::*;
 
     #[test]
-    fn a_program_reads_against_the_routines_of_one_target() {
+    fn checks_external_contracts_against_target() {
         let spartan = tests::Spartan.routines();
         assert!(spartan.get("exit!").is_some());
         assert!(
@@ -741,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn abstract_cells_require_preparation_before_raw_emission() {
+    fn rejects_abstract_cells_during_raw_emission() {
         let (mut program, main) = Program::new("main");
         program.define(main, |b, _| {
             let field = b.constant(Class::Word, 1);
@@ -759,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_bigints_are_rejected_instead_of_wrapping() {
+    fn rejects_unsupported_bigints() {
         let (mut program, main) = Program::new("main");
         program.define(main, |b, _| {
             b.natural(&(num_bigint::BigUint::from(1u8) << 100usize));
@@ -779,7 +779,7 @@ mod tests {
     /// anything else is refused by name, rather than found out by a backend
     /// part way through writing a file it cannot finish.
     #[test]
-    fn a_target_refuses_a_routine_it_does_not_answer_for() {
+    fn rejects_missing_external_provider() {
         let try_emit = |routine: &str| {
             let (mut program, main) = Program::new("main");
             let called = crate::platform::Routines::builtin().declare(&mut program, routine);

@@ -388,7 +388,7 @@ mod tests {
     /// after it, so nothing waits for an offset and the whole is sixteen
     /// bytes, where in the order named it would be twenty-four.
     #[test]
-    fn the_widest_leaf_lies_first() {
+    fn packs_widest_leaf_first() {
         let packed = Packed::plain(&[Class::fixed(8), Class::Word, Class::fixed(1)], 64);
         let offsets: Vec<_> = packed.leaves.iter().map(|leaf| leaf.offset).collect();
         assert_eq!(offsets, [8, 0, 9]);
@@ -398,7 +398,7 @@ mod tests {
     /// Leaves of one width lie in the order the shape names them, so the
     /// layout is the shape's alone.
     #[test]
-    fn leaves_as_wide_lie_in_the_order_named() {
+    fn preserves_order_at_equal_width() {
         let packed = Packed::plain(
             &[
                 Class::fixed(8),
@@ -416,7 +416,7 @@ mod tests {
     /// Whatever the shape, its leaves lie end to end with no bytes between
     /// them, and only the end is rounded up, to its widest leaf.
     #[test]
-    fn no_shape_is_padded_between_its_leaves() {
+    fn packs_leaves_without_internal_padding() {
         let classes = [
             Class::fixed(0),
             Class::fixed(1),
@@ -453,7 +453,7 @@ mod tests {
 
     /// Bytes are bytes: a list of them is a run of them.
     #[test]
-    fn a_byte_is_one_apart_from_the_next() {
+    fn packs_contiguous_bytes() {
         let packed = Packed::of(&[Class::fixed(8)], 64);
         assert_eq!((packed.size, packed.align), (1, 1));
         assert_eq!(packed.leaves[0].width, Some(Width::Byte));
@@ -463,7 +463,7 @@ mod tests {
     /// is a word, and a pattern of sixty-four is eight bytes where the word
     /// holds it.
     #[test]
-    fn no_leaf_is_wider_than_a_word() {
+    fn limits_leaf_to_word_width() {
         let wide = Packed::of(&[Class::fixed(20)], 16);
         assert_eq!((wide.size, wide.leaves[0].width), (2, Some(Width::Word)));
         let float = Packed::of(&[Class::fixed(64), Class::fixed(16)], 64);
@@ -473,7 +473,7 @@ mod tests {
 
     /// A number that can only be nought takes no room.
     #[test]
-    fn nought_takes_nothing() {
+    fn packs_zero_without_storage() {
         let packed = Packed::of(&[Class::fixed(0), Class::fixed(8)], 64);
         assert_eq!(packed.leaves[0].width, None);
         assert_eq!(packed.size, 1);
@@ -482,7 +482,7 @@ mod tests {
     /// Only a shape holding a claim has a descriptor, which counts them and
     /// says where each is.
     #[test]
-    fn a_descriptor_says_where_the_claims_are() {
+    fn records_claim_locations_in_descriptor() {
         assert_eq!(Packed::of(&[Class::fixed(8)], 16).descriptor(16), None);
         // The cell, a word, lies before the byte, and the descriptor says so.
         let packed = Packed::of(&[Class::fixed(8), Class::Cell], 16);
@@ -500,7 +500,7 @@ mod tests {
     /// nothing, as for a byte, a word and a bit, which lie in sixteen bytes
     /// either way, the leaves keep bytes of their own.
     #[test]
-    fn small_numbers_share_bytes_where_that_is_shorter() {
+    fn packs_small_numbers_into_shared_bytes() {
         let nibbles = [Class::fixed(4), Class::fixed(4)];
         assert_eq!(Packed::plain(&nibbles, 64).size, 2);
         let packed = Packed::of(&nibbles, 64);
@@ -520,7 +520,7 @@ mod tests {
     /// is read by itself, the length moved down and kept to its nine bits,
     /// and the tag, which lies above both, moved down.
     #[test]
-    fn a_small_tag_and_its_fields_share_a_word() {
+    fn packs_small_tag_with_fields() {
         let symbol = [
             Class::fixed(1),
             Class::Bounded(barb::Bounds {
@@ -562,7 +562,7 @@ mod tests {
     /// Nothing that holds a claim shares its bytes, and nothing is packed
     /// where packing saves nothing.
     #[test]
-    fn claims_and_shapes_packing_saves_nothing_stay_as_they_were() {
+    fn preserves_layout_when_packing_saves_nothing() {
         let classes = [Class::fixed(8), Class::fixed(8)];
         assert_eq!(Packed::of(&classes, 64), Packed::plain(&classes, 64));
         let claims = [Class::fixed(1), Class::Natural, Class::Natural];

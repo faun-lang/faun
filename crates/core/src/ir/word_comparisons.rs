@@ -240,7 +240,7 @@ mod tests {
     use crate::programs::comparisons;
 
     #[test]
-    fn comparison_only_parameters_use_unsigned_words_across_branches() {
+    fn uses_unsigned_words_for_comparison_only_parameters() {
         let (p, order) = comparisons::of_words();
         let lowered = lower(&p, 64).unwrap();
         assert_eq!(
@@ -256,12 +256,12 @@ mod tests {
     }
 
     #[test]
-    fn one_arbitrary_precision_call_preserves_the_comparison_for_every_caller() {
+    fn keeps_bigint_comparison_for_mixed_callers() {
         assert!(lower(&comparisons::one_past_a_word(), 64).is_none());
     }
 
     #[test]
-    fn comparison_parameters_stay_natural_when_their_peer_escapes() {
+    fn keeps_natural_parameters_when_comparison_peer_escapes() {
         assert!(lower(&comparisons::a_compared_peer_escapes(), 64).is_none());
     }
 }

@@ -1628,7 +1628,7 @@ mod tests {
     }
 
     #[test]
-    fn skeleton_keeps_metadata_but_does_not_clone_discarded_instruction_storage() {
+    fn copies_metadata_without_instruction_storage() {
         let p = source();
         let out = skeleton(&p);
         assert_eq!(out.layout, p.layout);
@@ -1663,7 +1663,7 @@ mod tests {
     }
 
     #[test]
-    fn skeleton_preserves_function_ids_and_rebuilds_parameter_and_result_classes() {
+    fn rebuilds_signatures_without_renumbering_functions() {
         let p = source();
         let out = skeleton(&p);
         assert_eq!(out.functions.len(), p.functions.len());

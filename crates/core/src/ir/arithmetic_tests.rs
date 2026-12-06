@@ -4,7 +4,7 @@ use barb::parameter;
 use num_bigint::BigUint;
 
 #[test]
-fn unknown_or_overflowing_bounds_never_choose_a_machine_word() {
+fn uses_naturals_for_unknown_or_overflowing_bounds() {
     for magnitude in [BigUint::from(u64::MAX), BigUint::from(1u8) << 100usize] {
         let mut source = crate::programs::two_and_two_in_barb();
         let add = barb::FnId::at(0);
@@ -38,7 +38,7 @@ fn unknown_or_overflowing_bounds_never_choose_a_machine_word() {
 }
 
 #[test]
-fn an_unbounded_entry_result_is_not_silently_truncated() {
+fn rejects_unbounded_entry_result() {
     let mut source = crate::programs::two_and_two_in_barb();
     let nat = source.params(barb::FnId::at(0))[0];
     let value = source
@@ -50,7 +50,7 @@ fn an_unbounded_entry_result_is_not_silently_truncated() {
 }
 
 #[test]
-fn a_natural_constant_is_compact_and_does_not_alias_a_word() {
+fn keeps_natural_and_word_constants_distinct() {
     let (mut program, main) = Program::new("main");
     let magnitude = BigUint::from(1u8) << 200usize;
     program.define(main, |b, _| {
@@ -70,7 +70,7 @@ fn a_natural_constant_is_compact_and_does_not_alias_a_word() {
     clippy::too_many_lines,
     reason = "build, lower and inspect each operation's program"
 )]
-fn runtime_arithmetic_survives_barb_lowering_as_operations() {
+fn lowers_runtime_arithmetic_to_operations() {
     let routines = crate::platform::Routines::builtin();
     for (name, expected) in [
         ("sub", Binary::Monus),
@@ -138,7 +138,7 @@ fn runtime_arithmetic_survives_barb_lowering_as_operations() {
     clippy::too_many_lines,
     reason = "the guard, its entry and the lowering check are one program"
 )]
-fn an_early_exit_refines_the_continuation() {
+fn refines_bounds_after_early_exit() {
     let routines = crate::platform::Routines::builtin();
     let mut library = barb::fixture::Library::new();
     let two = library.number(2);
