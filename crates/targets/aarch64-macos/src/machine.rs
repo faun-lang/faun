@@ -129,6 +129,25 @@ impl ShiftKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RegisterWidth {
+    Low32,
+    Word,
+}
+
+impl RegisterWidth {
+    pub(crate) const fn for_bits(bits: u16) -> Self {
+        if bits > 32 { Self::Word } else { Self::Low32 }
+    }
+
+    pub(crate) const fn size_bit(self) -> u32 {
+        match self {
+            Self::Low32 => 0,
+            Self::Word => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemWidth {
     B8,
     B16,
@@ -177,7 +196,7 @@ pub(crate) enum Inst {
     MoveImm {
         dst: Reg,
         value: u64,
-        wide: bool,
+        width: RegisterWidth,
     },
     Alu {
         op: Alu,
@@ -186,7 +205,7 @@ pub(crate) enum Inst {
         right: Reg,
         shift: ShiftKind,
         by: u8,
-        wide: bool,
+        width: RegisterWidth,
     },
     /// `imm` has twelve bits and is shifted left by twelve where `high` is set.
     ///
@@ -198,7 +217,7 @@ pub(crate) enum Inst {
         high: bool,
         sub: bool,
         flags: bool,
-        wide: bool,
+        width: RegisterWidth,
     },
     /// `imm` is a bitmask immediate, and `op` is `And`, `Ands`, `Orr` or `Eor`.
     LogicImm {
@@ -206,7 +225,7 @@ pub(crate) enum Inst {
         dst: Reg,
         left: Reg,
         imm: u64,
-        wide: bool,
+        width: RegisterWidth,
     },
     /// Encoded as `ubfm` or `sbfm`, which shifts and extensions also use.
     Bitfield {
@@ -215,7 +234,7 @@ pub(crate) enum Inst {
         src: Reg,
         immr: u8,
         imms: u8,
-        wide: bool,
+        width: RegisterWidth,
     },
     /// Encoded as `extr`, which rotates when `high` and `low` are the same.
     Extract {
@@ -223,14 +242,14 @@ pub(crate) enum Inst {
         high: Reg,
         low: Reg,
         lsb: u8,
-        wide: bool,
+        width: RegisterWidth,
     },
     ShiftReg {
         kind: ShiftKind,
         dst: Reg,
         src: Reg,
         by: Reg,
-        wide: bool,
+        width: RegisterWidth,
     },
     /// `dst = add ± left * right`, so `add` is the addend.
     MulAdd {
@@ -239,7 +258,7 @@ pub(crate) enum Inst {
         right: Reg,
         add: Reg,
         sub: bool,
-        wide: bool,
+        width: RegisterWidth,
     },
     UMulHigh {
         dst: Reg,
@@ -250,17 +269,17 @@ pub(crate) enum Inst {
         dst: Reg,
         left: Reg,
         right: Reg,
-        wide: bool,
+        width: RegisterWidth,
     },
     Clz {
         dst: Reg,
         src: Reg,
-        wide: bool,
+        width: RegisterWidth,
     },
     Rbit {
         dst: Reg,
         src: Reg,
-        wide: bool,
+        width: RegisterWidth,
     },
     /// Encoded as `csel`, or `csinc` where `increment` is set.
     ///
@@ -271,7 +290,7 @@ pub(crate) enum Inst {
         right: Reg,
         cond: Cond,
         increment: bool,
-        wide: bool,
+        width: RegisterWidth,
     },
     Load {
         width: MemWidth,
@@ -315,7 +334,7 @@ pub(crate) enum Inst {
         dst: Reg,
         src: Reg,
         scratch: Reg,
-        wide: bool,
+        width: RegisterWidth,
     },
     Svc,
     Raw(u32),
@@ -344,7 +363,7 @@ pub(crate) enum Inst {
     JumpZero {
         reg: Reg,
         nonzero: bool,
-        wide: bool,
+        width: RegisterWidth,
         target: Label,
     },
     /// Encoded as `tbz` or `tbnz`.
@@ -399,11 +418,14 @@ impl Inst {
                 target,
             },
             Self::JumpZero {
-                reg, nonzero, wide, ..
+                reg,
+                nonzero,
+                width,
+                ..
             } => Self::JumpZero {
                 reg,
                 nonzero: !nonzero,
-                wide,
+                width,
                 target,
             },
             Self::TestBit { reg, bit, set, .. } => Self::TestBit {
@@ -498,16 +520,20 @@ impl Builder {
             }
             return;
         }
-        let wide = u32::try_from(value).is_err();
+        let width = if u32::try_from(value).is_ok() {
+            RegisterWidth::Low32
+        } else {
+            RegisterWidth::Word
+        };
         // One load from the pool replaces three or four `movz` and `movk`.
-        if crate::encode::immediate_words(value, wide) > 2 {
+        if crate::encode::immediate_words(value, width) > 2 {
             self.push(Inst::LoadLiteral { dst, value });
         } else {
-            self.push(Inst::MoveImm { dst, value, wide });
+            self.push(Inst::MoveImm { dst, value, width });
         }
     }
 
-    pub(crate) fn alu(&mut self, op: Alu, dst: Reg, left: Reg, right: Reg, wide: bool) {
+    pub(crate) fn alu(&mut self, op: Alu, dst: Reg, left: Reg, right: Reg, width: RegisterWidth) {
         self.push(Inst::Alu {
             op,
             dst,
@@ -515,13 +541,13 @@ impl Builder {
             right,
             shift: ShiftKind::Lsl,
             by: 0,
-            wide,
+            width,
         });
     }
 
     #[expect(clippy::too_many_lines, reason = "one form per size of number")]
     /// A large `value` passes through [`ADDRESS_SCRATCH`].
-    pub(crate) fn add_imm(&mut self, dst: Reg, left: Reg, value: i64, wide: bool) {
+    pub(crate) fn add_imm(&mut self, dst: Reg, left: Reg, value: i64, width: RegisterWidth) {
         if value == 0 {
             if dst != left {
                 if dst == Reg::SP || left == Reg::SP {
@@ -532,7 +558,7 @@ impl Builder {
                         high: false,
                         sub: false,
                         flags: false,
-                        wide: true,
+                        width: RegisterWidth::Word,
                     });
                 } else {
                     self.mov(dst, left);
@@ -550,7 +576,7 @@ impl Builder {
                 high,
                 sub,
                 flags: false,
-                wide,
+                width,
             });
         } else if magnitude < 1 << 24 {
             let low = u16::try_from(magnitude & 0xFFF).expect("twelve bits");
@@ -562,7 +588,7 @@ impl Builder {
                 high: true,
                 sub,
                 flags: false,
-                wide,
+                width,
             });
             self.push(Inst::AddImm {
                 dst,
@@ -571,7 +597,7 @@ impl Builder {
                 high: false,
                 sub,
                 flags: false,
-                wide,
+                width,
             });
         } else {
             self.mov_imm(ADDRESS_SCRATCH, magnitude);
@@ -580,16 +606,16 @@ impl Builder {
                 dst,
                 left,
                 ADDRESS_SCRATCH,
-                wide,
+                width,
             );
         }
     }
 
-    pub(crate) fn compare(&mut self, left: Reg, right: Reg, wide: bool) {
-        self.alu(Alu::Subs, Reg::ZR, left, right, wide);
+    pub(crate) fn compare(&mut self, left: Reg, right: Reg, width: RegisterWidth) {
+        self.alu(Alu::Subs, Reg::ZR, left, right, width);
     }
 
-    pub(crate) fn compare_imm(&mut self, left: Reg, value: u64, wide: bool) {
+    pub(crate) fn compare_imm(&mut self, left: Reg, value: u64, width: RegisterWidth) {
         if let Some(AddImmediate { imm, high }) = add_immediate(value) {
             self.push(Inst::AddImm {
                 dst: Reg::ZR,
@@ -598,10 +624,10 @@ impl Builder {
                 high,
                 sub: true,
                 flags: true,
-                wide,
+                width,
             });
         } else if let Some(AddImmediate { imm, high }) =
-            add_immediate(value.wrapping_neg() & mask(wide))
+            add_immediate(value.wrapping_neg() & mask(width))
         {
             self.push(Inst::AddImm {
                 dst: Reg::ZR,
@@ -610,31 +636,45 @@ impl Builder {
                 high,
                 sub: false,
                 flags: true,
-                wide,
+                width,
             });
         } else {
             self.mov_imm(ADDRESS_SCRATCH, value);
-            self.compare(left, ADDRESS_SCRATCH, wide);
+            self.compare(left, ADDRESS_SCRATCH, width);
         }
     }
 
-    pub(crate) fn logic_imm(&mut self, op: Alu, dst: Reg, left: Reg, value: u64, wide: bool) {
-        if logical_immediate(value, wide).is_some() {
+    pub(crate) fn logic_imm(
+        &mut self,
+        op: Alu,
+        dst: Reg,
+        left: Reg,
+        value: u64,
+        width: RegisterWidth,
+    ) {
+        if logical_immediate(value, width).is_some() {
             self.push(Inst::LogicImm {
                 op,
                 dst,
                 left,
                 imm: value,
-                wide,
+                width,
             });
         } else {
             self.mov_imm(ADDRESS_SCRATCH, value);
-            self.alu(op, dst, left, ADDRESS_SCRATCH, wide);
+            self.alu(op, dst, left, ADDRESS_SCRATCH, width);
         }
     }
 
-    pub(crate) fn shift(&mut self, kind: ShiftKind, dst: Reg, src: Reg, by: u8, wide: bool) {
-        let size = if wide { 64 } else { 32 };
+    pub(crate) fn shift(
+        &mut self,
+        kind: ShiftKind,
+        dst: Reg,
+        src: Reg,
+        by: u8,
+        width: RegisterWidth,
+    ) {
+        let size = if width == RegisterWidth::Word { 64 } else { 32 };
         let by = by % size;
         match kind {
             ShiftKind::Lsl => self.push(Inst::Bitfield {
@@ -643,7 +683,7 @@ impl Builder {
                 src,
                 immr: (size - by) % size,
                 imms: size - 1 - by,
-                wide,
+                width,
             }),
             ShiftKind::Lsr | ShiftKind::Asr => self.push(Inst::Bitfield {
                 signed: kind == ShiftKind::Asr,
@@ -651,14 +691,14 @@ impl Builder {
                 src,
                 immr: by,
                 imms: size - 1,
-                wide,
+                width,
             }),
             ShiftKind::Ror => self.push(Inst::Extract {
                 dst,
                 high: src,
                 low: src,
                 lsb: by,
-                wide,
+                width,
             }),
         }
     }
@@ -675,7 +715,7 @@ impl Builder {
                 right: src,
                 shift: ShiftKind::Lsl,
                 by: 0,
-                wide: false,
+                width: RegisterWidth::Low32,
             }),
             _ => self.push(Inst::Bitfield {
                 signed: false,
@@ -683,7 +723,7 @@ impl Builder {
                 src,
                 immr: 0,
                 imms: u8::try_from(bits - 1).expect("below 64"),
-                wide: bits > 32,
+                width: RegisterWidth::for_bits(bits),
             }),
         }
     }
@@ -733,7 +773,7 @@ impl Builder {
             right: Reg::ZR,
             cond: cond.invert(),
             increment: true,
-            wide: false,
+            width: RegisterWidth::Low32,
         });
     }
 
@@ -786,8 +826,11 @@ fn float_immediate(value: u64) -> Option<u32> {
 /// A copy from memory to memory, or a cycle of moves, passes through `COPY`.
 pub(crate) const COPY: Reg = Reg::x(16);
 
-pub(crate) const fn mask(wide: bool) -> u64 {
-    if wide { u64::MAX } else { 0xFFFF_FFFF }
+pub(crate) const fn mask(width: RegisterWidth) -> u64 {
+    match width {
+        RegisterWidth::Low32 => 0xFFFF_FFFF,
+        RegisterWidth::Word => u64::MAX,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -828,8 +871,8 @@ pub(crate) struct BitmaskImmediate {
 }
 
 /// A bitmask immediate is a rotated run of ones, repeated across the register.
-pub(crate) fn logical_immediate(value: u64, wide: bool) -> Option<BitmaskImmediate> {
-    let value = if wide {
+pub(crate) fn logical_immediate(value: u64, width: RegisterWidth) -> Option<BitmaskImmediate> {
+    let value = if width == RegisterWidth::Word {
         value
     } else {
         let low = value & 0xFFFF_FFFF;
@@ -901,7 +944,7 @@ mod tests {
     #[test]
     fn bitmask_immediates() {
         assert_eq!(
-            logical_immediate(0xFF, true),
+            logical_immediate(0xFF, RegisterWidth::Word),
             Some(BitmaskImmediate {
                 n: 1,
                 immr: 0,
@@ -909,7 +952,7 @@ mod tests {
             })
         );
         assert_eq!(
-            logical_immediate(0xFF, false),
+            logical_immediate(0xFF, RegisterWidth::Low32),
             Some(BitmaskImmediate {
                 n: 0,
                 immr: 0,
@@ -917,7 +960,7 @@ mod tests {
             })
         );
         assert_eq!(
-            logical_immediate(0x5555_5555_5555_5555, true),
+            logical_immediate(0x5555_5555_5555_5555, RegisterWidth::Word),
             Some(BitmaskImmediate {
                 n: 0,
                 immr: 0,
@@ -925,13 +968,13 @@ mod tests {
             })
         );
         assert_eq!(
-            logical_immediate(0x8000_0000_0000_0000, true),
+            logical_immediate(0x8000_0000_0000_0000, RegisterWidth::Word),
             Some(BitmaskImmediate {
                 n: 1,
                 immr: 1,
                 imms: 0
             })
         );
-        assert_eq!(logical_immediate(0x1234, true), None);
+        assert_eq!(logical_immediate(0x1234, RegisterWidth::Word), None);
     }
 }

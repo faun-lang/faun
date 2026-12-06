@@ -29,14 +29,32 @@ pub(super) struct Join {
     /// What the join answers.
     result_ty: Ty,
     /// Each way that met the answer, and its type, in the order they met.
-    inputs: Vec<(Span, Ty)>,
+    inputs: Vec<JoinInput>,
     /// Whether a way of a type other than `[]` met the answer, or the
     /// answer was decided before any way did, as a signature decides it.
-    met: bool,
+    result: JoinResult,
     /// How many ways wait for their type.
     waiting: usize,
     /// Whether every way is in.
-    closed: bool,
+    phase: JoinPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinResult {
+    Unconstrained,
+    Constrained,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinPhase {
+    Collecting,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct JoinInput {
+    span: Span,
+    ty: Ty,
 }
 
 /// What a join's ways are, which says why one that does not fit was
@@ -63,14 +81,13 @@ pub(super) enum JoinConstraint {
 }
 
 /// A way whose type was not known where it stood.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct PendingJoinInput {
     join: usize,
     module: ModuleId,
     span: Span,
     ty: Ty,
     constraint: JoinConstraint,
-    resolved: bool,
 }
 
 /// Whether `ty`, resolved, is `[]`.
@@ -114,16 +131,20 @@ impl Checker<'_> {
         kind: JoinKind,
         result_ty: Ty,
     ) -> usize {
-        let met = !matches!(self.infer.resolve(result_ty).view(), View::Var(_));
+        let result = if matches!(self.infer.resolve(result_ty).view(), View::Var(_)) {
+            JoinResult::Unconstrained
+        } else {
+            JoinResult::Constrained
+        };
         self.joins.push(Join {
             module,
             span,
             kind,
             result_ty,
             inputs: Vec::new(),
-            met,
+            result,
             waiting: 0,
-            closed: false,
+            phase: JoinPhase::Collecting,
         });
         self.joins.len() - 1
     }
@@ -135,7 +156,7 @@ impl Checker<'_> {
     /// Note that a way of another type than `[]` met `join`'s answer, as a
     /// `?` does when it answers an `Err` early.
     pub(super) fn record_return_input(&mut self, join: usize) {
-        self.joins[join].met = true;
+        self.joins[join].result = JoinResult::Constrained;
     }
 
     /// The way `expression`, of type `ty`, into `join`: skipped where it
@@ -155,14 +176,13 @@ impl Checker<'_> {
         }
         if matches!(resolved.view(), View::Var(_)) && may_diverge(expression) {
             self.joins[join].waiting += 1;
-            self.pending_join_inputs.push(PendingJoinInput {
+            self.pending_join_inputs.push(Some(PendingJoinInput {
                 join,
                 module,
                 span: expression.span,
                 ty: *ty,
                 constraint,
-                resolved: false,
-            });
+            }));
             return Ok(());
         }
         self.constrain_input(join, module, expression.span, ty, constraint)
@@ -170,7 +190,7 @@ impl Checker<'_> {
 
     /// Every way of `join` is in: where none waits, it is decided.
     pub(super) fn close_join(&mut self, join: usize) -> Result<(), PassError> {
-        self.joins[join].closed = true;
+        self.joins[join].phase = JoinPhase::Closed;
         self.finalize_join(join)
     }
 
@@ -183,7 +203,7 @@ impl Checker<'_> {
         ty: &Ty,
         constraint: JoinConstraint,
     ) -> Result<(), PassError> {
-        self.joins[join].met = true;
+        self.joins[join].result = JoinResult::Constrained;
         let result_ty = self.joins[join].result_ty;
         match constraint {
             JoinConstraint::Unified => self
@@ -203,7 +223,7 @@ impl Checker<'_> {
                 }
             }
         }
-        self.joins[join].inputs.push((span, *ty));
+        self.joins[join].inputs.push(JoinInput { span, ty: *ty });
         Ok(())
     }
 
@@ -230,9 +250,9 @@ impl Checker<'_> {
         let among = matches!(reason, Mismatch::NotAmong { .. });
         match kind {
             JoinKind::Branches if !among => match inputs.first() {
-                Some((first, _)) => error
+                Some(first) => error
                     .retitled("`if` and `else` have incompatible types")
-                    .also(at, *first, "expected because of this"),
+                    .also(at, first.span, "expected because of this"),
                 None => error,
             },
             JoinKind::Arms(tested) if !among => inputs.iter().fold(
@@ -241,11 +261,11 @@ impl Checker<'_> {
                     tested,
                     "`is` arms have incompatible types",
                 ),
-                |error, (arm, ty)| {
+                |error, arm| {
                     error.also(
                         at,
-                        *arm,
-                        format!("this is found to be of type `{}`", shown(ty)),
+                        arm.span,
+                        format!("this is found to be of type `{}`", shown(&arm.ty)),
                     )
                 },
             ),
@@ -296,12 +316,12 @@ impl Checker<'_> {
             module,
             span,
             ref result_ty,
-            met,
+            result,
             waiting,
-            closed,
+            phase,
             ..
         } = self.joins[join];
-        if !closed || waiting > 0 || met {
+        if phase != JoinPhase::Closed || waiting > 0 || result == JoinResult::Constrained {
             return Ok(());
         }
         let result_ty = *result_ty;
@@ -321,15 +341,14 @@ impl Checker<'_> {
         loop {
             let mut moved = false;
             for index in marks.join_inputs..self.pending_join_inputs.len() {
-                let input = self.pending_join_inputs[index].clone();
-                if input.resolved {
+                let Some(input) = self.pending_join_inputs[index] else {
                     continue;
-                }
+                };
                 let resolved = self.infer.resolve(input.ty);
                 if matches!(resolved.view(), View::Var(_)) && resolution == JoinResolution::Known {
                     continue;
                 }
-                self.pending_join_inputs[index].resolved = true;
+                self.pending_join_inputs[index] = None;
                 self.joins[input.join].waiting -= 1;
                 if !is_never(&resolved) {
                     self.constrain_input(

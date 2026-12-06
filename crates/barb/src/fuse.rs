@@ -121,7 +121,20 @@ struct Pair {
     arity: usize,
     /// Each consumer the consumer's step hands the rest of its list to, the
     /// parameter it takes it as, and the walk fusing the producer into it.
-    onward: Vec<(FnId, usize, FnId)>,
+    onward: Vec<Continuation>,
+}
+
+struct Continuation {
+    consumer: FnId,
+    argument: usize,
+    fused: FnId,
+}
+
+#[derive(Clone, Copy)]
+struct ConsumerStep {
+    rest: Atom,
+    step: Arm,
+    empty: Arm,
 }
 
 /// A producer's call, held back until its one reader is written.
@@ -569,26 +582,24 @@ impl Fusion<'_> {
     fn fuse_pair(&mut self, producer: FnId, consumer: FnId, pair: &mut Pair) {
         let p_body = self.program.function(producer).body().expect("a producer");
         let c_body = self.program.function(consumer).body().expect("a consumer");
-        let list = pair.list;
         let walk::TopMatch { arms: p_arms, .. } =
             walk::top_match(self.program, p_body).expect("a producer's match");
         let walk::TopMatch { arms: c_arms, .. } =
             walk::top_match(self.program, c_body).expect("a consumer's match");
-        let walks = self.program.params(producer)[list];
+        let walks = self.program.params(producer)[pair.list];
         let (empty, push, _) = walked(self.program, walks).expect("a list or a number");
         let taken = self.program.params(consumer)[pair.taken];
         let sequence = super::sequence::sequence(self.program, taken).expect("a list");
         let [_, p_step] = walk::split_arms(self.program, p_arms, empty, push).expect("two arms");
         let [c_nil, c_step] = walk::split_arms(self.program, c_arms, sequence.empty, sequence.push)
             .expect("two arms");
-        // Each consumer the step hands the rest to goes on as the walk
-        // fusing the producer into it.
         let rest = self.program.params(consumer).len() + sequence.recursive;
-        for onward in self.consumer_calls(c_step.body, rest, Some((consumer, pair.taken))) {
-            let Consumer { list } = self.consumers[&onward].expect("a consumer");
-            let fused = self.fused(producer, onward);
-            pair.onward.push((onward, list, fused));
-        }
+        self.add_continuations(producer, pair, c_step.body, rest);
+        let step = ConsumerStep {
+            rest: REST,
+            step: c_step,
+            empty: c_nil,
+        };
         let mut arms = Vec::new();
         for arm in self.program.arms(p_arms).to_vec() {
             let body = if arm.ctor == empty {
@@ -596,7 +607,7 @@ impl Fusion<'_> {
                 let locals = pair.c_locals.clone();
                 copy::body(self.program, c_nil.body, locals, pair.arity, None)
             } else {
-                self.step(pair, p_step, (c_step, c_nil))
+                self.step(pair, p_step, step)
             };
             arms.push(Arm {
                 ctor: arm.ctor,
@@ -607,9 +618,23 @@ impl Fusion<'_> {
         let tail = self
             .program
             .terms
-            .push(Expr::Match(pair.p_locals[list], arms));
+            .push(Expr::Match(pair.p_locals[pair.list], arms));
         let body = self.program.terms.store_body(&[], tail);
         self.program.replace_body(pair.id, body);
+    }
+
+    fn add_continuations(&mut self, producer: FnId, pair: &mut Pair, body: Body, rest: usize) {
+        // Each consumer the step hands the rest to goes on as the walk
+        // fusing the producer into it.
+        for onward in self.consumer_calls(body, rest, Some((pair.consumer, pair.taken))) {
+            let Consumer { list } = self.consumers[&onward].expect("a consumer");
+            let fused = self.fused(producer, onward);
+            pair.onward.push(Continuation {
+                consumer: onward,
+                argument: list,
+                fused,
+            });
+        }
     }
 
     /// Declare the walk fusing `producer` into `consumer`, and say where each
@@ -647,7 +672,11 @@ impl Fusion<'_> {
             p_locals: placed(self.program.params(producer).len(), acc, 0),
             c_locals: placed(self.program.params(consumer).len(), taken, before),
             arity: params.len(),
-            onward: vec![(consumer, taken, id)],
+            onward: vec![Continuation {
+                consumer,
+                argument: taken,
+                fused: id,
+            }],
         }
     }
 
@@ -656,18 +685,12 @@ impl Fusion<'_> {
     /// going on with the fused walk wherever the consumer went on with
     /// itself, and ending as the consumer ends wherever the producer stops
     /// early.
-    fn step(&mut self, pair: &Pair, p_step: Arm, (c_step, c_nil): (Arm, Arm)) -> Body {
+    fn step(&mut self, pair: &Pair, p_step: Arm, consumer: ConsumerStep) -> Body {
         let arity = pair.arity;
         let fields = self.program.fields(p_step.ctor).len();
         let mut locals = pair.p_locals.clone();
         locals.extend((0..fields).map(|at| Atom(Local::at(arity + at))));
-        self.step_body(
-            pair,
-            p_step.body,
-            locals,
-            arity + fields,
-            (REST, c_step, c_nil),
-        )
+        self.step_body(pair, p_step.body, locals, arity + fields, consumer)
     }
 
     /// The producer's step `body`, whose locals so far `locals` maps, its
@@ -687,15 +710,14 @@ impl Fusion<'_> {
         body: Body,
         mut locals: Vec<Atom>,
         level: usize,
-        consumer: (Atom, Arm, Arm),
+        consumer: ConsumerStep,
     ) -> Body {
-        let (rest, c_step, c_nil) = consumer;
         let mut scope = Scope::at(level);
         let tail = self.program.expr(body.tail);
         if let Expr::Call(_, again) = tail {
             let again = self.program.atoms(again);
             if again[pair.acc].0.index() != pair.acc {
-                return self.pushing(pair, body, locals, scope, (rest, c_step));
+                return self.pushing(pair, body, locals, scope, consumer);
             }
         }
         for binding in self.program.bindings(body.bindings).to_vec() {
@@ -729,7 +751,7 @@ impl Fusion<'_> {
             }
             Expr::Atom(_) => {
                 let locals = pair.c_locals.clone();
-                copy::into(self.program, c_nil.body, locals, &mut scope, None)
+                copy::into(self.program, consumer.empty.body, locals, &mut scope, None)
             }
             _ => unreachable!(
                 "a producer step must end in matches leading to a recursive call or a result"
@@ -768,7 +790,7 @@ impl Fusion<'_> {
         body: Body,
         mut locals: Vec<Atom>,
         mut scope: Scope,
-        (rest, c_step): (Atom, Arm),
+        ConsumerStep { rest, step, .. }: ConsumerStep,
     ) -> Body {
         let crate::sequence::SequenceConstructors { recursive, .. } =
             super::sequence::sequence(self.program, self.program.params(pair.consumer)[pair.taken])
@@ -811,19 +833,22 @@ impl Fusion<'_> {
                 return expr;
             };
             let atoms = program.atoms(args).to_vec();
-            let Some(&(_, taken, fused)) = onward
+            let Some(continuation) = onward
                 .iter()
-                .find(|&&(consumer, taken, _)| consumer == callee && atoms[taken] == rest)
+                .find(|entry| entry.consumer == callee && atoms[entry.argument] == rest)
             else {
                 return expr;
             };
             let mut going = recursive_args.clone();
-            going.extend(but(&atoms, taken));
-            Expr::Call(fused, program.terms.store_atoms(going.into_iter()))
+            going.extend(but(&atoms, continuation.argument));
+            Expr::Call(
+                continuation.fused,
+                program.terms.store_atoms(going.into_iter()),
+            )
         };
         let result = copy::into(
             self.program,
-            c_step.body,
+            step.body,
             consumed,
             &mut scope,
             Some(&mut redirect),

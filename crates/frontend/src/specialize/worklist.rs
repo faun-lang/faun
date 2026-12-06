@@ -1,7 +1,7 @@
 use super::{
-    Advised, CONCRETE, Context, Definition, Function, FunctionKey, HashMap, Instance, ModuleId,
-    Narrowings, Origin, PassError, Program, Rc, Specializer, Symbol, TypeKind, VecDeque,
-    concrete_scheme, embeds_signature, error, located, match_parameters, t,
+    Advised, CONCRETE, CallSite, Context, Definition, Function, FunctionKey, HashMap, Instance,
+    ModuleSite, Narrowings, Origin, PassError, Program, Rc, Specializer, Symbol, TypeKind,
+    VecDeque, concrete_scheme, embeds_signature, error, located, match_parameters, t,
 };
 
 impl<'a> Specializer<'a> {
@@ -146,11 +146,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// Ask for `key`, which the expression at `at` calls.
-    pub(super) fn request_at(
-        &mut self,
-        key: FunctionKey,
-        at: (ModuleId, crate::ast::Span),
-    ) -> Result<(), PassError> {
+    pub(super) fn request_at(&mut self, key: FunctionKey, at: ModuleSite) -> Result<(), PassError> {
         if self.is_structural(key.name, &key.signature.parameters) {
             self.structural.entry(key.clone()).or_insert(at);
         }
@@ -165,14 +161,17 @@ impl<'a> Specializer<'a> {
     pub(super) fn request_from(
         &mut self,
         key: FunctionKey,
-        at: (ModuleId, crate::ast::Span),
+        at: ModuleSite,
     ) -> Result<(), PassError> {
         if self.requested.contains_key(&key) {
             return Ok(());
         }
         // Only a definition this call made first can be one it makes again
         // larger, and only where this one is reached through it.
-        let site = (key.name, at);
+        let site = CallSite {
+            name: key.name,
+            location: at,
+        };
         let grows = self
             .instances_by_call_site
             .get(&site)
@@ -185,7 +184,7 @@ impl<'a> Specializer<'a> {
         if grows {
             let name = self.symbols.spelling(key.name);
             let message = format!("this recursive call uses `{name}` at a larger type");
-            return Err(located(at.0, at.1, &message)
+            return Err(located(at.module, at.span, &message)
                 .note("each recursive call would require another definition")
                 .help("recurse at the types the definition was given"));
         }

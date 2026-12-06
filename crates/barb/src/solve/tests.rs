@@ -4,7 +4,10 @@ use super::super::octagon::{Intervals, Octagon, Zone};
 use super::{Solution, WIDEN, solve};
 use crate::Bounds;
 use crate::facts::Operation;
-use crate::numeric::{Arm, Block, Evaluation, Field, Kind, Numeric, Term, Test, Var};
+use crate::numeric::{
+    ArithmeticRecognition, Arm, Block, Call, CallExit, CallRecognition, ComparisonTags, Evaluation,
+    Field, FieldBinding, Kind, MatchImplications, Numeric, Term, Test, Var,
+};
 
 /// Whether `tight` proves at least what `loose` does: every bound it
 /// gives within the other's, nothing reached counting as no bound.
@@ -63,15 +66,19 @@ impl Terms {
     }
 
     fn call(&mut self, callee: usize, args: Vec<Var>, operation: Option<Operation>) -> Term {
-        self.term(Kind::Call {
+        self.term(Kind::Call(Call {
             callee,
             args,
-            operation,
-            tags: (1, 0),
-            sequence: None,
+            recognition: CallRecognition {
+                arithmetic: operation.map(|operation| ArithmeticRecognition {
+                    operation,
+                    tags: ComparisonTags { yes: 1, no: 0 },
+                }),
+                sequence: None,
+            },
             float: None,
-            never: false,
-        })
+            exit: CallExit::Returns,
+        }))
     }
 
     fn constant(&mut self, value: u64) -> Term {
@@ -138,20 +145,23 @@ fn counting(most: u64) -> Numeric {
                 Arm {
                     ctor: 1,
                     test: Test::Step(0),
-                    fields: vec![(2, Field::Rest)],
+                    fields: vec![FieldBinding {
+                        site: 2,
+                        field: Field::Rest,
+                    }],
                     body: Block {
                         statements: statements(vec![one, stepped], 3),
                         tail: again,
                     },
                 },
             ],
-            tracks_implications: false,
+            implications: MatchImplications::Ignore,
         }),
     };
     let operation = |operation| Function {
         counts: vec![true, true],
         entry_inputs: None,
-        evaluation: Evaluation::Operation(operation, (1, 0)),
+        evaluation: Evaluation::Operation(operation, ComparisonTags { yes: 1, no: 0 }),
     };
     Numeric {
         functions: vec![
@@ -242,13 +252,13 @@ fn bounds_operands_from_sum_guards() {
                     },
                 },
             ],
-            tracks_implications: false,
+            implications: MatchImplications::Ignore,
         }),
     };
     let operation = |operation| Function {
         counts: vec![true, true],
         entry_inputs: None,
-        evaluation: Evaluation::Operation(operation, (1, 0)),
+        evaluation: Evaluation::Operation(operation, ComparisonTags { yes: 1, no: 0 }),
     };
     let program = Numeric {
         functions: vec![
@@ -349,7 +359,7 @@ fn climbing() -> Numeric {
                         },
                     },
                 ],
-                tracks_implications: false,
+                implications: MatchImplications::Ignore,
             }),
         }
     };
@@ -370,7 +380,7 @@ fn climbing() -> Numeric {
     let operation = |operation| Function {
         counts: vec![true, true],
         entry_inputs: None,
-        evaluation: Evaluation::Operation(operation, (1, 0)),
+        evaluation: Evaluation::Operation(operation, ComparisonTags { yes: 1, no: 0 }),
     };
     let functions = vec![
         body(
@@ -464,7 +474,7 @@ fn many_walks(loops: u64) -> Numeric {
                             },
                         },
                     ],
-                    tracks_implications: false,
+                    implications: MatchImplications::Ignore,
                 }),
             }
         })
@@ -473,7 +483,7 @@ fn many_walks(loops: u64) -> Numeric {
     let operation = |operation| Function {
         counts: vec![true, true],
         entry_inputs: None,
-        evaluation: Evaluation::Operation(operation, (1, 0)),
+        evaluation: Evaluation::Operation(operation, ComparisonTags { yes: 1, no: 0 }),
     };
     let mut functions = vec![
         Function {
@@ -573,14 +583,17 @@ fn counted_down(
                 Arm {
                     ctor: 1,
                     test: Test::Step(0),
-                    fields: vec![(2, Field::Rest)],
+                    fields: vec![FieldBinding {
+                        site: 2,
+                        field: Field::Rest,
+                    }],
                     body: Block {
                         statements: statements(worked, 3),
                         tail,
                     },
                 },
             ],
-            tracks_implications: false,
+            implications: MatchImplications::Ignore,
         }),
     };
     Numeric {
@@ -598,7 +611,7 @@ fn counted_down(
             Function {
                 counts: vec![true, true],
                 entry_inputs: None,
-                evaluation: Evaluation::Operation(Operation::Add, (1, 0)),
+                evaluation: Evaluation::Operation(Operation::Add, ComparisonTags { yes: 1, no: 0 }),
             },
         ],
         terms: terms.0,

@@ -96,11 +96,12 @@ fn prepare_pass<'a>(
         Plan::default()
     };
     let remaining = plan.remaining_claims(source, &shapes.packed);
-    let (cells, sequences) = managed_runtime(
+    let ManagedRuntime { cells, sequences } = managed_runtime(
         output,
         source,
         &library,
-        (config, &shapes),
+        config,
+        &shapes,
         remaining.as_deref(),
     );
     let constants = constants(source, output, config)?;
@@ -197,15 +198,21 @@ fn input_storage(
     })
 }
 
+struct ManagedRuntime {
+    cells: Option<CellLibrary>,
+    sequences: Option<SequenceLibrary>,
+}
+
 /// The cell and sequence routines a program needs, beside its naturals'.
 /// A program holding buffers has cells' too, since a buffer may hold one.
 fn managed_runtime(
     output: &mut Program,
     source: &Program,
     library: &Library,
-    (config, shapes): (Config, &Shapes),
+    config: Config,
+    shapes: &Shapes,
     remaining: Option<&[(u64, u64)]>,
-) -> (Option<CellLibrary>, Option<SequenceLibrary>) {
+) -> ManagedRuntime {
     let has_buffers = has_class(source, Class::Buffer);
     let has_cells = has_class(source, Class::Cell) || has_buffers;
     let buffers = has_buffers.then(|| sequence::declare(output));
@@ -229,7 +236,7 @@ fn managed_runtime(
             config,
         )
     });
-    (cells, sequences)
+    ManagedRuntime { cells, sequences }
 }
 
 /// Whether any value or signature in `source` is held at `class`.

@@ -1189,13 +1189,13 @@ fn resolve_clause(
         alternative: None,
         shadowing: None,
         compared: Some(Vec::new()),
-        choosing: false,
-        matching: false,
+        alternatives: PatternAlternatives::Outside,
+        pattern_context: PatternContext::Ordinary,
         hidden: HashSet::default(),
         tested: Vec::new(),
         hidden_in_arguments: Vec::new(),
         conditional: 0,
-        binding: false,
+        binding_context: BindingContext::Outside,
         nested: 0,
         rebound: Vec::new(),
         read: HashSet::default(),
@@ -1297,7 +1297,36 @@ struct Rebinding {
     local: h::LocalId,
     span: s::Span,
     name: Symbol,
-    nested: bool,
+    scope: RebindingScope,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PatternAlternatives {
+    Outside,
+    Inside,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PatternContext {
+    Ordinary,
+    Match,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingContext {
+    Outside,
+    Binding,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RebindingScope {
+    Clause,
+    Nested,
+}
+
+struct Alternatives {
+    left: h::Expr,
+    right: h::Expr,
 }
 
 struct ClauseResolver<'a> {
@@ -1327,7 +1356,7 @@ struct ClauseResolver<'a> {
     /// test's, an arm's or a `for`'s element: its names in scope are bound
     /// again as by `=`, though a lambda's shadow the body's around it, and
     /// in a test one written twice asks its parts equal.
-    matching: bool,
+    pattern_context: PatternContext,
     /// Names out of sight here, bound by a test not known to have held:
     /// what a use of one is told.
     hidden: HashSet<Symbol>,
@@ -1341,12 +1370,12 @@ struct ClauseResolver<'a> {
     /// `|`. Elsewhere, a pattern compares nothing.
     compared: Option<Vec<Compared>>,
     /// Whether an alternative of an `|` pattern is being resolved.
-    choosing: bool,
+    alternatives: PatternAlternatives,
     /// How deep in what may not be worked out, a condition or the right of
     /// `&` or `|`, resolution is: where an assignment is refused.
     conditional: u32,
     /// Whether a binding's pattern, `pattern = value`, is being resolved.
-    binding: bool,
+    binding_context: BindingContext,
     /// How many branches, arms, blocks and lambdas around here resolution
     /// is inside.
     nested: u32,

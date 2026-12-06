@@ -9,8 +9,8 @@
 //! over a `jmp`. Widths depend on addresses and addresses depend on widths,
 //! so the widths are settled first by measuring, without writing any bytes.
 
-use faun_core::targets::code::Code;
 pub(crate) use faun_core::targets::code::Label;
+use faun_core::targets::code::{self, BranchWidth, Code, Layout};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Cc {
@@ -348,10 +348,10 @@ impl Inst {
         )
     }
 
-    const fn len(self, far: bool) -> usize {
+    const fn len(self, width: BranchWidth) -> usize {
         match self {
             Self::Op { operand, .. } => 1 + operand.len(),
-            Self::Branch { .. } if far => 5,
+            Self::Branch { .. } if width.is_long() => 5,
             Self::Absolute { .. } => 3,
             Self::Branch { .. } | Self::Half { .. } | Self::Word(_) | Self::Address(_) => 2,
             Self::Byte(_) => 1,
@@ -968,19 +968,21 @@ impl Assembler {
         self.drop_unread_stores();
         self.thread_jumps();
         self.drop_repeated_jumps();
-        let (far, at) = self.settled();
+        let layout = self.settle_widths();
+        let at = layout.offsets();
         let end = usize::from(self.origin) + at.last().copied().unwrap_or(0);
         if end > 0x1_0000 {
             return Err(end);
         }
         let mut bytes = Vec::with_capacity(at.last().copied().unwrap_or(0));
         for (id, inst) in self.code.insts().iter().enumerate() {
-            self.write(*inst, id, &far, &at, &mut bytes);
+            self.write(*inst, id, &layout, &mut bytes);
         }
         Ok(bytes)
     }
 
-    fn write(&self, inst: Inst, id: usize, far: &[bool], at: &[usize], bytes: &mut Vec<u8>) {
+    fn write(&self, inst: Inst, id: usize, layout: &Layout, bytes: &mut Vec<u8>) {
+        let at = layout.offsets();
         match inst {
             Inst::Op { mnemonic, operand } => {
                 bytes.push(opcode(mnemonic, operand));
@@ -1008,7 +1010,7 @@ impl Assembler {
                 bytes.extend_from_slice(&[0xA9, byte]);
             }
             Inst::Branch { cc, to } => {
-                if far[id] {
+                if layout.width(id).is_long() {
                     // The inverse branch hops over a three-byte `jmp`.
                     bytes.extend_from_slice(&[cc.inverse_opcode(), 3, 0x4C]);
                     bytes.extend_from_slice(&self.address(at, to).to_le_bytes());
@@ -1119,10 +1121,10 @@ impl Assembler {
         read
     }
 
-    fn settled(&self) -> (Vec<bool>, Vec<usize>) {
+    fn settle_widths(&self) -> Layout {
         let insts = self.code.insts();
-        let len = |id: usize, far| insts[id].len(far);
-        faun_core::targets::code::settled(insts.len(), len, |at, id| {
+        let len = |id: usize, width| insts[id].len(width);
+        code::settle(insts.len(), len, |at, id| {
             let Inst::Branch { to, .. } = insts[id] else {
                 return false;
             };

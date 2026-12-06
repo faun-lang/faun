@@ -3,6 +3,12 @@ use super::{
     RegionId, Relation, Simplify, ValueId, high_word, rewrite, wrap,
 };
 
+struct OffsetTerm {
+    rest: Option<ValueId>,
+    index: ValueId,
+    offset: u64,
+}
+
 impl Simplify {
     /// A number known before the program runs, converted: the number the
     /// conversion keeps, known for whatever reads it, and written as a
@@ -562,7 +568,11 @@ impl Simplify {
         if self.uses[address.index()] != 1 || self.uses[sum.index()] != 1 {
             return None;
         }
-        let (rest, index, by) = self.known_term(sum)?;
+        let OffsetTerm {
+            rest,
+            index,
+            offset: by,
+        } = self.known_term(sum)?;
         // A small number forward, so it is the same number on every word
         // and no target reads an offset back from where it starts.
         if at < 0 || by >= 1 << 14 {
@@ -585,21 +595,37 @@ impl Simplify {
     /// known number in that: `c + y` is nothing else, `y` and `c`, and
     /// `x + (c + y)`, with an inner sum nothing else reads, is `x`, `y`
     /// and `c`.
-    fn known_term(&self, sum: ValueId) -> Option<(Option<ValueId>, ValueId, u64)> {
+    fn known_term(&self, sum: ValueId) -> Option<OffsetTerm> {
         let (left, right) = self.word_sum(sum)?;
         if let Some(by) = self.number(left) {
-            return Some((None, right, by));
+            return Some(OffsetTerm {
+                rest: None,
+                index: right,
+                offset: by,
+            });
         }
         if let Some(by) = self.number(right) {
-            return Some((None, left, by));
+            return Some(OffsetTerm {
+                rest: None,
+                index: left,
+                offset: by,
+            });
         }
         let (rest, inner) = [(left, right), (right, left)]
             .into_iter()
             .find(|&(_, inner)| self.word_sum(inner).is_some() && self.uses[inner.index()] == 1)?;
         let (first, second) = self.word_sum(inner)?;
         match (self.number(first), self.number(second)) {
-            (Some(by), _) => Some((Some(rest), second, by)),
-            (_, Some(by)) => Some((Some(rest), first, by)),
+            (Some(by), _) => Some(OffsetTerm {
+                rest: Some(rest),
+                index: second,
+                offset: by,
+            }),
+            (_, Some(by)) => Some(OffsetTerm {
+                rest: Some(rest),
+                index: first,
+                offset: by,
+            }),
             _ => None,
         }
     }

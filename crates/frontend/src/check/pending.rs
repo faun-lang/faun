@@ -199,7 +199,7 @@ impl Checker<'_> {
             let View::Function(parameters, result) = bound.ty.view() else {
                 continue;
             };
-            let skipped = usize::from(!bound.associated);
+            let skipped = usize::from(bound.reach != Reach::Type);
             let required_ty = self.infer.resolve(Ty::function(
                 std::iter::once(bound.owner)
                     .chain(parameters.iter().skip(skipped).copied())
@@ -222,13 +222,7 @@ impl Checker<'_> {
                 receiver: bound.owner,
                 arguments: parameters.iter().skip(skipped).copied().collect(),
                 result,
-                reach: if bound.associated {
-                    Reach::Type
-                } else if bound.bare {
-                    Reach::Bare
-                } else {
-                    Reach::Called
-                },
+                reach: bound.reach,
                 resolved: false,
                 required_by: Some(Requirement {
                     definition,

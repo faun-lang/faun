@@ -403,7 +403,7 @@ impl Specializer<'_> {
                     signature: ty.into_signature()?,
                     instance: Instance::Written,
                 };
-                self.request_from(key.clone(), (module, span))?;
+                self.request_from(key.clone(), ModuleSite { module, span })?;
                 ExprKind::Function(key, Callable)
             }
             t::ExprKind::Constructor(name) => {

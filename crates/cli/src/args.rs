@@ -7,6 +7,7 @@ use bpaf::{
     Args, Doc, OptionParser, ParseFailure, Parser, choice, construct, long, positional, short,
 };
 use faun_core::targets::{Favour, SymbolTable, Target};
+use faun_frontend::platform::DebugMode;
 
 use crate::{NATIVE, TARGETS};
 
@@ -22,19 +23,19 @@ pub(crate) enum Command {
         output: PathBuf,
         favour: Favour,
         symbols: SymbolTable,
-        debug: bool,
+        debug: DebugMode,
     },
     Run {
         target: &'static dyn Target,
         source: PathBuf,
-        debug: bool,
+        debug: DebugMode,
         /// The program's arguments, after its own name.
         args: Vec<String>,
     },
     Test {
         target: &'static dyn Target,
         source: PathBuf,
-        debug: bool,
+        debug: DebugMode,
     },
     Emit {
         target: &'static dyn Target,
@@ -375,10 +376,11 @@ fn uses() -> impl Parser<Invocation> {
         .command("uses")
 }
 
-fn debug() -> impl Parser<bool> {
+fn debug() -> impl Parser<DebugMode> {
     long("debug")
         .help("Write what each `dbg` is handed on standard error")
         .switch()
+        .map(DebugMode::from)
 }
 
 fn with_color(command: impl Parser<Command>) -> impl Parser<Invocation> {

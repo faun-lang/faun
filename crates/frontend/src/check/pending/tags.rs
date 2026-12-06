@@ -25,10 +25,10 @@ impl Checker<'_> {
                 parameters.insert(0, owner);
             }
             let ty = Ty::function(parameters, pending.result);
+            let member = pending.name;
             match bounds.iter().position(|bound| {
-                bound.member == pending.name
-                    && bound.associated == (pending.reach == Reach::Type)
-                    && bound.bare == (pending.reach == Reach::Bare)
+                bound.member == member
+                    && bound.reach == pending.reach
                     && self.infer.resolve(bound.owner) == owner
             }) {
                 Some(at) => {
@@ -40,8 +40,7 @@ impl Checker<'_> {
                     owner,
                     member: pending.name,
                     ty,
-                    associated: pending.reach == Reach::Type,
-                    bare: pending.reach == Reach::Bare,
+                    reach: pending.reach,
                     through: None,
                     numeral: pending.numeral,
                     origin: pending.origin.or(Some(ModuleSite {

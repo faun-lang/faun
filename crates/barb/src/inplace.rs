@@ -73,16 +73,23 @@ pub(crate) fn in_place(program: &mut Program) {
             continue;
         };
         let inner = match walk.inner {
-            Some((call, callee)) => {
+            Some(InnerCall { expr, callee }) => {
                 let Some(&inner) = placings.get(&callee) else {
                     continue;
                 };
-                Some((call, inner))
+                Some(RewrittenCall {
+                    expr,
+                    placement: inner,
+                })
             }
             None => None,
         };
         let placed = placed(program, *id, walk, ops, inner);
-        let at = (walk.walked, walk.acc, placed);
+        let at = Placement {
+            walked: walk.walked,
+            acc: walk.acc,
+            function: placed,
+        };
         placings.insert(*id, at);
         entries.insert(*id, (walk.acc, entry(program, *id, walk, ops, placed)));
     }
@@ -152,7 +159,7 @@ struct Walk {
     cons: Arm,
     appends: Vec<ExprId>,
     rounds: Vec<ExprId>,
-    inner: Option<(ExprId, FnId)>,
+    inner: Option<InnerCall>,
     accumulator_result: Option<AccumulatorResult>,
 }
 
@@ -164,18 +171,13 @@ impl Walk {
         known: &HashMap<FnId, Known>,
     ) -> Option<Self> {
         let body = program.function(id).body()?;
-        let crate::walk::TopMatch {
-            subject: walked,
-            arms,
-        } = super::walk::top_match(program, body)?;
+        let matched = super::walk::top_match(program, body)?;
+        let walked = matched.subject;
         let params = program.params(id);
         let list = params[walked];
-        let crate::sequence::SequenceConstructors {
-            empty,
-            push,
-            recursive,
-        } = super::sequence::sequence(program, list)?;
-        let [nil, cons] = super::walk::split_arms(program, arms, empty, push)?;
+        let shape = super::sequence::sequence(program, list)?;
+        let (empty, push) = (shape.empty, shape.push);
+        let [nil, cons] = super::walk::split_arms(program, matched.arms, empty, push)?;
         let arity = params.len();
         // What it walks is read nowhere else, so neither arm reads it.
         if read(program, nil.body, walked) + read(program, cons.body, walked) != 0 {
@@ -185,11 +187,15 @@ impl Walk {
             .filter(|&acc| acc != walked && params[acc] == list)
             .find_map(|acc| {
                 // The walk binds the push's fields after its parameters.
-                let rest = arity + recursive;
-                let mut steps = Steps::new((id, walked, acc, rest, empty), recognised, known);
-                let mut scope = vec![None; arity + 2];
-                steps.body(program, cons.body, &mut scope);
-                let (appends, rounds, inner) = steps.builds(program, cons.body)?;
+                let rest = arity + shape.recursive;
+                let walk = WalkStep {
+                    id,
+                    walked,
+                    acc,
+                    rest,
+                    empty,
+                };
+                let edits = scan_step(program, recognised, known, walk, cons.body)?;
                 Some(Self {
                     list,
                     walked,
@@ -198,13 +204,26 @@ impl Walk {
                     push,
                     nil,
                     cons,
-                    appends,
-                    rounds,
-                    inner,
+                    appends: edits.appends,
+                    rounds: edits.rounds,
+                    inner: edits.inner,
                     accumulator_result: find_accumulator_result(program, nil.body, acc),
                 })
             })
     }
+}
+
+fn scan_step(
+    program: &Program,
+    recognised: &Recognised,
+    known: &HashMap<FnId, Known>,
+    walk: WalkStep,
+    body: Body,
+) -> Option<StepEdits> {
+    let mut scope = vec![None; program.params(walk.id).len() + 2];
+    let mut steps = Steps::new(walk, recognised, known);
+    steps.body(program, body, &mut scope);
+    steps.builds(program, body)
 }
 
 /// Where the base case `body` answers what was built at `acc`, reading it
@@ -268,9 +287,9 @@ pub(super) struct Steps<'r> {
     recognised: &'r Recognised,
     known: &'r HashMap<FnId, Known>,
     appends: Vec<ExprId>,
-    inners: Vec<(ExprId, FnId)>,
+    inners: Vec<InnerCall>,
     reads: HashMap<TrackedValue, usize>,
-    rounds: Vec<(ExprId, Option<usize>, Option<Going>)>,
+    rounds: Vec<RecursiveCall>,
     /// An append or a call of another walk that nothing binds.
     unsupported_tail: bool,
 }
@@ -279,7 +298,13 @@ impl<'r> Steps<'r> {
     /// in `acc`, binding the rest at `rest`, over a list whose empty one is
     /// `empty`, before anything of it is read.
     pub(super) fn new(
-        (id, walked, acc, rest, empty): (FnId, usize, usize, usize, CtorId),
+        WalkStep {
+            id,
+            walked,
+            acc,
+            rest,
+            empty,
+        }: WalkStep,
         recognised: &'r Recognised,
         known: &'r HashMap<FnId, Known>,
     ) -> Self {
@@ -307,28 +332,20 @@ impl Steps<'_> {
     /// once, on what one call of another walk made of the rest, reading
     /// that and the rest nowhere else: the appends, the calls going round,
     /// and that other call.
-    #[expect(
-        clippy::type_complexity,
-        reason = "the three things a rewriting edits, each by where it was written"
-    )]
-    pub(super) fn builds(
-        self,
-        program: &Program,
-        body: Body,
-    ) -> Option<(Vec<ExprId>, Vec<ExprId>, Option<(ExprId, FnId)>)> {
+    pub(super) fn builds(self, program: &Program, body: Body) -> Option<StepEdits> {
         let reads = |tracked: TrackedValue| self.reads.get(&tracked).copied().unwrap_or(0);
         let consumed = (0..self.appends.len()).all(|at| {
             reads(TrackedValue::Append(at)) == 1
-                && self.rounds.iter().any(|round| round.1 == Some(at))
+                && self.rounds.iter().any(|round| round.appended == Some(at))
         });
         let only_appended = read(program, body, self.acc) == self.appends.len();
         let rest_read = read(program, body, self.rest);
-        let going: Option<Vec<Going>> = self.rounds.iter().map(|round| round.2).collect();
+        let going: Option<Vec<Going>> = self.rounds.iter().map(|round| round.going).collect();
         let going = going?;
         let shaped = match going.as_slice() {
             [] => false,
             [Going::Inner(at)] => {
-                let callee = self.inners[*at].1;
+                let callee = self.inners[*at].callee;
                 let read_once = match self.known[&callee].accumulator_result {
                     AccumulatorResult::Whole => reads(TrackedValue::Inner(*at)) == 1,
                     AccumulatorResult::Field(ctor, field) => {
@@ -341,7 +358,7 @@ impl Steps<'_> {
             all => all.iter().all(|&going| going == Going::Rest) && rest_read == all.len(),
         };
         let ok = !self.unsupported_tail
-            && self.rounds.iter().all(|round| round.1.is_some())
+            && self.rounds.iter().all(|round| round.appended.is_some())
             && consumed
             && only_appended
             && shaped;
@@ -349,12 +366,10 @@ impl Steps<'_> {
             [Going::Inner(at)] => Some(self.inners[*at]),
             _ => None,
         };
-        ok.then(|| {
-            (
-                self.appends,
-                self.rounds.into_iter().map(|(expr, ..)| expr).collect(),
-                inner,
-            )
+        ok.then(|| StepEdits {
+            appends: self.appends,
+            rounds: self.rounds.into_iter().map(|call| call.expr).collect(),
+            inner,
         })
     }
 
@@ -401,7 +416,11 @@ impl Steps<'_> {
                     _ => None,
                 };
                 let going = self.going(program, expr, scope);
-                self.rounds.push((expr, appended, going));
+                self.rounds.push(RecursiveCall {
+                    expr,
+                    appended,
+                    going,
+                });
                 None
             }
             Expr::Call(callee, args)
@@ -416,7 +435,7 @@ impl Steps<'_> {
             }
             Expr::Call(callee, args) if self.inner_call(program, callee, args, scope) => {
                 self.unsupported_tail |= tail;
-                self.inners.push((expr, callee));
+                self.inners.push(InnerCall { expr, callee });
                 Some(TrackedValue::Inner(self.inners.len() - 1))
             }
             Expr::Con(ctor, _) if ctor == self.empty => Some(TrackedValue::Empty),
@@ -494,10 +513,10 @@ impl Steps<'_> {
             return Some(Going::Rest);
         }
         match scope.get(walked.0.index()).copied().flatten()? {
-            TrackedValue::Inner(at) => (self.known[&self.inners[at].1].accumulator_result
+            TrackedValue::Inner(at) => (self.known[&self.inners[at].callee].accumulator_result
                 == AccumulatorResult::Whole)
                 .then_some(Going::Inner(at)),
-            TrackedValue::Field(at, ctor, field) => (self.known[&self.inners[at].1]
+            TrackedValue::Field(at, ctor, field) => (self.known[&self.inners[at].callee]
                 .accumulator_result
                 == AccumulatorResult::Field(ctor, field))
             .then_some(Going::Inner(at)),
@@ -579,7 +598,7 @@ fn placed(
     id: FnId,
     walk: &Walk,
     ops: Operations,
-    inner: Option<(ExprId, Placing)>,
+    inner: Option<RewrittenCall>,
 ) -> FnId {
     let arity = program.params(id).len();
     let placed = program.declare_variant(id, "place", |params| {
@@ -625,11 +644,55 @@ struct Rewriting<'w> {
     locals: Vec<Atom>,
     /// The call of another walk the step goes on with what it made of the
     /// rest, and that walk's rewriting.
-    inner: Option<(ExprId, Placing)>,
+    inner: Option<RewrittenCall>,
 }
 
 /// A walk's rewriting, and where it walks and builds.
-type Placing = (usize, usize, FnId);
+#[derive(Clone, Copy)]
+struct Placement {
+    walked: usize,
+    acc: usize,
+    function: FnId,
+}
+
+#[derive(Clone, Copy)]
+struct RewrittenCall {
+    expr: ExprId,
+    placement: Placement,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct InnerCall {
+    expr: ExprId,
+    callee: FnId,
+}
+
+struct RecursiveCall {
+    expr: ExprId,
+    appended: Option<usize>,
+    going: Option<Going>,
+}
+
+pub(super) struct WalkStep {
+    pub id: FnId,
+    pub walked: usize,
+    pub acc: usize,
+    pub rest: usize,
+    pub empty: CtorId,
+}
+
+pub(super) struct StepEdits {
+    pub appends: Vec<ExprId>,
+    pub rounds: Vec<ExprId>,
+    pub inner: Option<InnerCall>,
+}
+
+#[derive(Clone, Copy)]
+struct RewrittenOperands {
+    whole: Atom,
+    replaced: Atom,
+    fewer: Atom,
+}
 
 impl Rewriting<'_> {
     /// The walk's base case, whose first binding takes `level`.
@@ -659,8 +722,13 @@ impl Rewriting<'_> {
         let level = scope.level;
         let mut inner = self.locals.clone();
         inner.extend((0..2).map(|at| param(level + at)));
+        let operands = RewrittenOperands {
+            whole,
+            replaced,
+            fewer,
+        };
         let mut edit = |program: &mut Program, scope: &mut Scope, source: ExprId, expr: Expr| {
-            rewritten(program, scope, self, source, expr, (whole, replaced, fewer))
+            rewritten(program, scope, self, source, expr, operands)
         };
         let taken = copy::body(
             program,
@@ -698,7 +766,11 @@ fn rewritten(
     rewriting: &Rewriting<'_>,
     source: ExprId,
     expr: Expr,
-    (whole, replaced, fewer): (Atom, Atom, Atom),
+    RewrittenOperands {
+        whole,
+        replaced,
+        fewer,
+    }: RewrittenOperands,
 ) -> Expr {
     let walk = rewriting.walk;
     let Expr::Call(_, args) = expr else {
@@ -708,12 +780,13 @@ fn rewritten(
     if walk.appends.contains(&source) {
         return Expr::Atom(going[1]);
     }
-    if let Some((call, (walked, acc, placed))) = rewriting.inner
-        && call == source
-    {
-        going[walked] = whole;
-        going[acc] = fewer;
-        return Expr::Call(placed, program.terms.store_atoms(going.into_iter()));
+    if let Some(call) = rewriting.inner.filter(|call| call.expr == source) {
+        going[call.placement.walked] = whole;
+        going[call.placement.acc] = fewer;
+        return Expr::Call(
+            call.placement.function,
+            program.terms.store_atoms(going.into_iter()),
+        );
     }
     if !walk.rounds.contains(&source) {
         return expr;

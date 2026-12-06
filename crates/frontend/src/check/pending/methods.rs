@@ -862,7 +862,7 @@ impl Checker<'_> {
             .iter()
             .filter(|bound| {
                 bound.member == pending.name
-                    && bound.associated == (pending.reach == Reach::Type)
+                    && (bound.reach == Reach::Type) == (pending.reach == Reach::Type)
                     && match receiver.view() {
                         View::Rigid(_) => self.infer.resolve(bound.owner) == receiver,
                         View::Var(_) => true,

@@ -105,7 +105,7 @@ impl Specializer<'_> {
             .implementation(ty, cmp)
             .map_err(|_| located(module, span, "a range is tested with its type's `cmp`"))?;
         let compare = self.method_key(target, ty, std::slice::from_ref(&ty), order)?;
-        self.request_at(compare.clone(), (module, span))?;
+        self.request_at(compare.clone(), ModuleSite { module, span })?;
         let view = self.method_key(self.prelude.order_le, order, &[], bool_ty)?;
         self.request(view.clone());
         let compared = Expr {

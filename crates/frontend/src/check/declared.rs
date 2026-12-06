@@ -75,12 +75,13 @@ fn check_regular_recursion(
     declarations.sort_by_key(|declared| (declared.module, declared.span));
     for declared in declarations {
         for parameter in 0..declared.parameters.len() {
-            let from = (declared.name, parameter);
-            let grows = edges
-                .get(&from)
-                .into_iter()
-                .flatten()
-                .any(|&(to, wrapped)| wrapped && reaches(&edges, to, from));
+            let from = Parameter {
+                owner: declared.name,
+                index: parameter,
+            };
+            let grows = edges.get(&from).into_iter().flatten().any(|edge| {
+                edge.argument == ArgumentShape::Wrapped && reaches(&edges, edge.target, from)
+            });
             if grows {
                 let name = symbols.spelling(declared.name);
                 return Err(failure(
@@ -171,7 +172,24 @@ fn can_construct(ty: &h::Type, data: &HashMap<Symbol, n::Data>, built: &HashSet<
 /// Each declared type's parameter, by position, and the parameters of the
 /// declared types it is handed to, with whether it is wrapped in another
 /// type there rather than handed on whole.
-type ParameterEdges = HashMap<(Symbol, usize), Vec<((Symbol, usize), bool)>>;
+type ParameterEdges = HashMap<Parameter, Vec<ParameterEdge>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Parameter {
+    owner: Symbol,
+    index: usize,
+}
+
+struct ParameterEdge {
+    target: Parameter,
+    argument: ArgumentShape,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArgumentShape {
+    Direct,
+    Wrapped,
+}
 
 /// Record what `declared` hands each of its parameters to within `ty`.
 fn collect_parameter_edges(
@@ -186,11 +204,24 @@ fn collect_parameter_edges(
         for (at, argument) in arguments.iter().enumerate() {
             for (index, parameter) in declared.parameters.iter().enumerate() {
                 if mentions(argument, *parameter) {
-                    let wrapped = *argument != h::Type::Variable(*parameter);
+                    let shape = if *argument == h::Type::Variable(*parameter) {
+                        ArgumentShape::Direct
+                    } else {
+                        ArgumentShape::Wrapped
+                    };
                     edges
-                        .entry((declared.name, index))
+                        .entry(Parameter {
+                            owner: declared.name,
+                            index,
+                        })
                         .or_default()
-                        .push(((*name, at), wrapped));
+                        .push(ParameterEdge {
+                            target: Parameter {
+                                owner: *name,
+                                index: at,
+                            },
+                            argument: shape,
+                        });
                 }
             }
         }
@@ -211,7 +242,7 @@ fn mentions(ty: &h::Type, variable: Symbol) -> bool {
 
 /// Whether a parameter handed on from `from` arrives, by any number of
 /// steps, at `to`.
-fn reaches(edges: &ParameterEdges, from: (Symbol, usize), to: (Symbol, usize)) -> bool {
+fn reaches(edges: &ParameterEdges, from: Parameter, to: Parameter) -> bool {
     let mut seen = HashSet::default();
     let mut pending = vec![from];
     while let Some(at) = pending.pop() {
@@ -219,7 +250,7 @@ fn reaches(edges: &ParameterEdges, from: (Symbol, usize), to: (Symbol, usize)) -
             return true;
         }
         if seen.insert(at) {
-            pending.extend(edges.get(&at).into_iter().flatten().map(|&(next, _)| next));
+            pending.extend(edges.get(&at).into_iter().flatten().map(|edge| edge.target));
         }
     }
     false

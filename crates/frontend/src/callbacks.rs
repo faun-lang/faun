@@ -119,8 +119,18 @@ struct LambdaSite<'a> {
 /// next local no one has.
 struct Frame {
     owner: FunctionKey,
-    functions: HashMap<LocalId, (Callback, Vec<(LocalId, Type)>)>,
+    functions: HashMap<LocalId, CallbackValue<LocalCapture>>,
     next: u32,
+}
+
+struct CallbackValue<T> {
+    callback: Callback,
+    carried: Vec<T>,
+}
+
+struct LocalCapture {
+    local: LocalId,
+    ty: Type,
 }
 
 impl Frame {
@@ -148,13 +158,13 @@ impl Frame {
     }
 
     /// Fresh locals for what `callback` carries.
-    fn carry(&mut self, callback: &Callback, lambdas: &Lambdas) -> Vec<(LocalId, Type)> {
+    fn carry(&mut self, callback: &Callback, lambdas: &Lambdas) -> Vec<LocalCapture> {
         carried(callback, lambdas)
             .into_iter()
             .map(|ty| {
                 let local = LocalId(self.next);
                 self.next += 1;
-                (local, ty)
+                LocalCapture { local, ty }
             })
             .collect()
     }
@@ -170,8 +180,14 @@ impl Frame {
     ) {
         let carried = self.carry(callback, lambdas);
         if let Pattern::Bind(local) | Pattern::As(local, _) = pattern {
-            parameters.extend(carried.iter().map(|(local, _)| Pattern::Bind(*local)));
-            self.functions.insert(*local, (callback.clone(), carried));
+            parameters.extend(carried.iter().map(|capture| Pattern::Bind(capture.local)));
+            self.functions.insert(
+                *local,
+                CallbackValue {
+                    callback: callback.clone(),
+                    carried,
+                },
+            );
         } else {
             parameters.extend(carried.iter().map(|_| Pattern::Wild));
         }
@@ -350,7 +366,7 @@ impl<'a> Callbacks<'a> {
         for pattern in patterns {
             pattern.for_each_bound(&mut |local| highest = highest.max(local.0));
         }
-        for (local, _) in &captures {
+        for LocalCapture { local, .. } in &captures {
             highest = highest.max(local.0);
         }
         let mut frame = Frame {
@@ -360,7 +376,7 @@ impl<'a> Callbacks<'a> {
         };
         let mut provided = callbacks.iter();
         let mut parameters = Vec::new();
-        for (local, ty) in &captures {
+        for LocalCapture { local, ty } in &captures {
             if matches!(ty.kind(), TypeKind::Function(..)) {
                 let callback = provided
                     .next()
@@ -517,7 +533,7 @@ impl<'a> Callbacks<'a> {
             ),
             ExprKind::DirectCall(key, arguments) => self.call(frame, key, arguments)?,
             ExprKind::Invoke(head, arguments, _) => {
-                let (callback, carried) = callback(frame, head)?;
+                let CallbackValue { callback, carried } = callback(frame, head)?;
                 self.invoke(frame, callback, carried, arguments, expression.ty)?
             }
         };
@@ -602,7 +618,7 @@ impl<'a> Callbacks<'a> {
         };
         for argument in arguments {
             if matches!(argument.ty.kind(), TypeKind::Function(..)) {
-                let (callback, carried) = callback(frame, argument)?;
+                let CallbackValue { callback, carried } = callback(frame, argument)?;
                 lowered.callbacks.push(callback);
                 lowered.arguments.extend(carried);
             } else {
@@ -614,37 +630,46 @@ impl<'a> Callbacks<'a> {
 }
 
 /// The callback a function value is, and what it carries.
-fn callback(frame: &Frame, expression: &Expr) -> Result<(Callback, Vec<d::Expr>), PassError> {
-    let local = |(local, ty): &(LocalId, Type)| d::Expr {
+fn callback(frame: &Frame, expression: &Expr) -> Result<CallbackValue<d::Expr>, PassError> {
+    let local = |LocalCapture { local, ty }: &LocalCapture| d::Expr {
         module: expression.module,
         span: expression.span,
         ty: *ty,
         kind: d::ExprKind::Local(*local),
     };
     match &expression.kind {
-        ExprKind::Function(key, _) => Ok((Callback::Function(key.clone()), Vec::new())),
-        ExprKind::ConstructorFunction(constructor, _) => Ok((
-            Callback::Constructor(*constructor, expression.ty),
-            Vec::new(),
-        )),
+        ExprKind::Function(key, _) => Ok(CallbackValue {
+            callback: Callback::Function(key.clone()),
+            carried: Vec::new(),
+        }),
+        ExprKind::ConstructorFunction(constructor, _) => Ok(CallbackValue {
+            callback: Callback::Constructor(*constructor, expression.ty),
+            carried: Vec::new(),
+        }),
         ExprKind::Local(id) => {
-            let (callback, carried) = frame
+            let CallbackValue { callback, carried } = frame
                 .functions
                 .get(id)
                 .ok_or_else(|| located(expression, "a function value no callback is known for"))?;
-            Ok((callback.clone(), carried.iter().map(local).collect()))
+            Ok(CallbackValue {
+                callback: callback.clone(),
+                carried: carried.iter().map(local).collect(),
+            })
         }
         ExprKind::Lambda(site, patterns, body, _) => {
             let site = *site;
             let mut callbacks = Vec::new();
             let mut carried = Vec::new();
-            for (captured, ty) in captures(patterns, body) {
-                match frame.functions.get(&captured) {
-                    Some((callback, captured)) => {
+            for capture in captures(patterns, body) {
+                match frame.functions.get(&capture.local) {
+                    Some(CallbackValue {
+                        callback,
+                        carried: captured,
+                    }) => {
                         callbacks.push(callback.clone());
                         carried.extend(captured.iter().map(local));
                     }
-                    None => carried.push(local(&(captured, ty))),
+                    None => carried.push(local(&capture)),
                 }
             }
             if callbacks
@@ -661,7 +686,10 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<(Callback, Vec<d::Expr>)
                 site,
                 callbacks,
             };
-            Ok((Callback::Lambda(Box::new(lambda)), carried))
+            Ok(CallbackValue {
+                callback: Callback::Lambda(Box::new(lambda)),
+                carried,
+            })
         }
         _ => Err(located(
             expression,
@@ -680,7 +708,7 @@ fn carried(callback: &Callback, lambdas: &Lambdas) -> Vec<Type> {
     let site = &lambdas[&(lambda.owner.clone(), lambda.site)];
     let mut callbacks = lambda.callbacks.iter();
     let mut types = Vec::new();
-    for (_, ty) in captures(site.patterns, site.body) {
+    for LocalCapture { ty, .. } in captures(site.patterns, site.body) {
         if matches!(ty.kind(), TypeKind::Function(..)) {
             if let Some(callback) = callbacks.next() {
                 types.extend(carried(callback, lambdas));
@@ -732,7 +760,7 @@ fn internal(what: &str) -> PassError {
 /// The locals a lambda's body reads that it does not bind, each at its
 /// type, in order. Locals are numbered apart across a clause, so one bound
 /// anywhere in the lambda is never the one of the same number outside.
-fn captures(patterns: &[Pattern], body: &Expr) -> Vec<(LocalId, Type)> {
+fn captures(patterns: &[Pattern], body: &Expr) -> Vec<LocalCapture> {
     let mut bound = HashSet::default();
     for pattern in patterns {
         pattern.for_each_bound(&mut |local| {
@@ -750,6 +778,7 @@ fn captures(patterns: &[Pattern], body: &Expr) -> Vec<(LocalId, Type)> {
     });
     read.into_iter()
         .filter(|(local, _)| !bound.contains(local))
+        .map(|(local, ty)| LocalCapture { local, ty })
         .collect()
 }
 

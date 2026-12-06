@@ -40,12 +40,12 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 
 use crate::context::Context;
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, ModuleSite as Place, SiteLabel};
 use crate::first_order::{self as d, ExprKind};
 use crate::hir::LocalId;
 use crate::platform::Platform;
 use crate::specialize::{Connective, FunctionKey, Pattern, Type, TypeKind, surface_type};
-use crate::{ModuleId, Symbol, Symbols};
+use crate::{Symbol, Symbols};
 
 mod shapes;
 
@@ -324,7 +324,8 @@ impl<'a> Facts<'a> {
         let taken = paths.iter().find_map(|path| {
             path.taken
                 .iter()
-                .find_map(|(at, place)| place.filter(|_| *at == parameter))
+                .find(|entry| entry.parameter == parameter)
+                .map(|entry| entry.site)
         });
         let kept = paths
             .iter()
@@ -342,19 +343,19 @@ impl<'a> Facts<'a> {
         } else {
             "not consumed here".to_owned()
         };
-        let (message, help) = disagreeing(name, &resource, parameter, partly.is_some());
+        let kind = if partly.is_some() {
+            Disagreement::PartialParameter
+        } else {
+            Disagreement::BetweenPaths
+        };
+        let Advice { message, help } = disagreeing(name, &resource, parameter, kind);
         ResourceError {
-            at: taken.or_else(|| kept.map(|(at, _)| at)),
+            at: taken.or_else(|| kept.map(|end| end.site)),
             message,
             label,
-            also: kept.filter(|_| taken.is_some()).map(|(at, leaving)| {
-                let still = match leaving {
-                    Leaving::PropagateError => "not consumed before this `?` returns early".into(),
-                    Leaving::Return => format!("not consumed before `{name}` returns"),
-                    Leaving::Ending => "not consumed before this call, which never returns".into(),
-                };
-                (at, still)
-            }),
+            also: kept
+                .filter(|_| taken.is_some())
+                .map(|end| end.unconsumed(name)),
             help: Some(help.to_owned()),
         }
     }
@@ -574,12 +575,12 @@ impl<'a> Facts<'a> {
 
     fn diagnostic(&self, error: ResourceError) -> Diagnostic {
         let mut diagnostic = match error.at {
-            Some((module, span)) => self.cx.diagnostic(module, span, error.message),
+            Some(Place { module, span }) => self.cx.diagnostic(module, span, error.message),
             None => Diagnostic::new(error.message),
         };
         diagnostic = diagnostic.label(error.label);
-        if let Some(((module, span), text)) = error.also {
-            let location = self.cx.location(module, span);
+        if let Some(SiteLabel { site, text }) = error.also {
+            let location = self.cx.location(site.module, site.span);
             diagnostic = diagnostic.secondary_at(location, text);
         }
         if let Some(help) = error.help {
@@ -588,9 +589,6 @@ impl<'a> Facts<'a> {
         diagnostic
     }
 }
-
-/// Where something was written.
-type Place = (ModuleId, crate::ast::Span);
 
 /// Where a held resource came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -705,17 +703,76 @@ impl Apart {
 /// One way a function goes on, to its answer or out by `?`: which
 /// parameters' resources it took, where, and which it kept.
 struct Path {
-    end: (Place, Leaving),
-    taken: Vec<(usize, Option<Place>)>,
+    end: PathEnd,
+    taken: Vec<Consumption>,
     kept: Vec<usize>,
     /// Parameters a record of which is held in part: a field used up and
     /// another still held.
     partly: Vec<usize>,
 }
 
+#[derive(Clone, Copy)]
+struct PathEnd {
+    site: Place,
+    kind: Leaving,
+}
+
+impl PathEnd {
+    fn unconsumed(self, name: &str) -> SiteLabel {
+        let text = match self.kind {
+            Leaving::PropagateError => "not consumed before this `?` returns early".into(),
+            Leaving::Return => format!("not consumed before `{name}` returns"),
+            Leaving::Ending => "not consumed before this call, which never returns".into(),
+        };
+        SiteLabel {
+            site: self.site,
+            text,
+        }
+    }
+}
+
+struct Consumption {
+    parameter: usize,
+    site: Place,
+}
+
+struct DroppedResource {
+    site: Place,
+    resource: Created,
+}
+
+#[derive(Clone, Copy)]
+enum Disagreement {
+    PartialParameter,
+    BetweenPaths,
+}
+
+struct Advice {
+    message: String,
+    help: &'static str,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum BranchFlow {
+    #[default]
+    Continues,
+    Exits,
+}
+
+struct BranchState {
+    slots: Vec<State>,
+    flow: BranchFlow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WalkContext {
+    Body,
+    Guard,
+}
+
 impl Path {
     fn contract(&self, parameter: usize) -> Contract {
-        let taken = self.taken.iter().any(|(at, _)| *at == parameter);
+        let taken = self.taken.iter().any(|entry| entry.parameter == parameter);
         let kept = self.kept.contains(&parameter);
         match (taken, kept) {
             (true, true) => Contract::Disagrees,
@@ -733,7 +790,7 @@ struct ResourceError {
     /// What is at `at`.
     label: String,
     /// Another place explaining it, and what is there.
-    also: Option<(Place, String)>,
+    also: Option<SiteLabel>,
     help: Option<String>,
 }
 
@@ -747,12 +804,12 @@ struct Walk<'f, 'a> {
     paths: Vec<Path>,
     errors: Vec<ResourceError>,
     /// Whether a guard is being read, which may look and nothing more.
-    guarded: bool,
+    context: WalkContext,
     /// Where the clause walked answers, for what its head is refused.
     return_site: Option<Place>,
     /// Whether the branch walked last left by `return`, so that nothing
     /// after it is held as it left things.
-    left: bool,
+    flow: BranchFlow,
     /// Where a test took apart what it tested, which it holds no longer.
     destructured: HashSet<Place>,
     /// A named record's fields holding a resource, each held on its own,
@@ -778,25 +835,21 @@ fn ordinal(index: usize) -> String {
 /// What a function taking its parameter's resource on some ways and not
 /// others is told, or one taking some of what it holds and keeping the
 /// rest, and how to mend it.
-fn disagreeing(
-    name: &str,
-    resource: &str,
-    parameter: usize,
-    partly: bool,
-) -> (String, &'static str) {
+fn disagreeing(name: &str, resource: &str, parameter: usize, kind: Disagreement) -> Advice {
     let ordinal = ordinal(parameter);
-    if partly {
-        (
-            format!("`{name}` consumes one {resource} in its {ordinal} parameter and not another"),
-            "consume all of them, or none and leave them to the caller",
-        )
-    } else {
-        (
-            format!(
+    match kind {
+        Disagreement::PartialParameter => Advice {
+            message: format!(
+                "`{name}` consumes one {resource} in its {ordinal} parameter and not another"
+            ),
+            help: "consume all of them, or none and leave them to the caller",
+        },
+        Disagreement::BetweenPaths => Advice {
+            message: format!(
                 "`{name}` consumes the {resource} in its {ordinal} parameter on some paths and not others"
             ),
-            "consume it on every path, or on none and leave it to the caller",
-        )
+            help: "consume it on every path, or on none and leave it to the caller",
+        },
     }
 }
 
@@ -817,7 +870,10 @@ fn is_local(expr: &d::Expr) -> bool {
 }
 
 const fn place(expr: &d::Expr) -> Place {
-    (expr.module, expr.span)
+    Place {
+        module: expr.module,
+        span: expr.span,
+    }
 }
 
 /// Where `expr` answers, as a reader finds it: the last line of a block,

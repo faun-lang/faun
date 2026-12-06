@@ -28,7 +28,7 @@ fn check_view(program: &mut Program, owner: TypeId, value: &Value) {
     assert_eq!(view.owner(), owner);
     assert_eq!(view.constructor(), value.0);
     let mut budget = Budget::new(FoldLimits::default());
-    let (ctor, fields) = view.parts(&mut budget).unwrap();
+    let super::constant::DecodedConstructor { ctor, fields } = view.parts(&mut budget).unwrap();
     assert_eq!(ctor, value.0);
     assert_eq!(fields.len(), value.1.len());
     for ((field, expected), &ty) in fields.iter().zip(&value.1).zip(program.fields(ctor)) {

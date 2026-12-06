@@ -102,7 +102,34 @@ struct Element {
 
 /// What reads a list: the length and drop called, each position dropped
 /// with the level its answer takes, and whether the reader goes round.
-type ListReads = (Reader, Vec<(usize, Atom)>, bool);
+struct ListReads {
+    reader: Reader,
+    drops: Vec<DropRead>,
+    recursion: Recursion,
+}
+
+struct DropRead {
+    level: usize,
+    position: Atom,
+}
+
+#[derive(Clone, Copy)]
+enum Recursion {
+    None,
+    SelfCall,
+}
+
+struct SpineConstructors {
+    empty: CtorId,
+    push: CtorId,
+    recursive: usize,
+}
+
+struct Comparison {
+    callee: FnId,
+    yes: CtorId,
+    no: CtorId,
+}
 
 /// What a reader's copy reads in its list's place.
 struct Read {
@@ -113,7 +140,7 @@ struct Read {
     kept: Vec<Atom>,
     element: Element,
     /// Less-than over positions, and its two answers.
-    less: (FnId, CtorId, CtorId),
+    less: Comparison,
     /// The type of the list.
     item: super::TypeId,
 }
@@ -158,7 +185,7 @@ impl Read {
                 let compared = program
                     .terms
                     .store_atoms([position, self.count].into_iter());
-                Expr::Call(self.less.0, compared)
+                Expr::Call(self.less.callee, compared)
             }
             Expr::Match(on, arms) if dropped.contains_key(&on.0.index()) => {
                 self.found(program, on, arms, dropped[&on.0.index()])
@@ -187,7 +214,7 @@ impl Read {
         else {
             unreachable!("a reader reads a sequence");
         };
-        let (_, yes, no) = self.less;
+        let Comparison { yes, no, .. } = self.less;
         let arms = program.arms(arms).to_vec();
         let body = |ctor| {
             arms.iter()
@@ -544,7 +571,11 @@ impl Indexed<'_> {
         else {
             return None;
         };
-        let (reader, drops, goes_on) = self.list_reads(id, body, list)?;
+        let ListReads {
+            reader,
+            drops,
+            recursion,
+        } = self.list_reads(id, body, list)?;
         // Every call of itself hands the list on where it took it.
         let forwards_list = walk::within(program, body).all(|expr| match program.expr(expr) {
             Expr::Call(callee, args) if callee == id => {
@@ -556,13 +587,24 @@ impl Indexed<'_> {
             return None;
         }
         // What dropping leaves is taken apart at once, its rest unread.
-        if let Some(&(level, _)) = drops.first()
-            && !self.destructures(body, arity, level, (empty, push, recursive))
+        if let Some(&DropRead { level, .. }) = drops.first()
+            && !self.destructures(
+                body,
+                arity,
+                level,
+                SpineConstructors {
+                    empty,
+                    push,
+                    recursive,
+                },
+            )
         {
             return None;
         }
         // Going round, the position read is one it counts up.
-        if goes_on && let Some(&(_, position)) = drops.first() {
+        if matches!(recursion, Recursion::SelfCall)
+            && let Some(&DropRead { position, .. }) = drops.first()
+        {
             let at = position.0.index();
             if at >= arity {
                 return None;
@@ -597,7 +639,7 @@ impl Indexed<'_> {
         };
         let (mut length, mut drop) = (None, None);
         let mut drops = Vec::new();
-        let mut goes_on = false;
+        let mut recursion = Recursion::None;
         let mut ok = true;
         let arity = program.params(id).len();
         scoped(program, body, &mut vec![None; arity], &mut |expr, bound| {
@@ -608,7 +650,7 @@ impl Indexed<'_> {
                 Expr::Call(callee, args) if callee == id => {
                     let args = program.atoms(args);
                     ok &= args.iter().filter(|atom| atom.0.index() == list).count() == 1;
-                    goes_on = true;
+                    recursion = Recursion::SelfCall;
                 }
                 Expr::Call(callee, args)
                     if operation(callee) == Some(SequenceOperation::Length) =>
@@ -623,12 +665,19 @@ impl Indexed<'_> {
                         && args[0].0.index() == list
                         && args[1].0.index() != list;
                     drop = Some(callee);
-                    drops.push((bound.len(), args[1]));
+                    drops.push(DropRead {
+                        level: bound.len(),
+                        position: args[1],
+                    });
                 }
                 _ => ok = false,
             }
         });
-        ok.then_some((Reader { length, drop }, drops, goes_on))
+        ok.then_some(ListReads {
+            reader: Reader { length, drop },
+            drops,
+            recursion,
+        })
     }
 
     /// Whether the binding at `level` of `id`'s body, which drops a
@@ -639,7 +688,11 @@ impl Indexed<'_> {
         body: Body,
         arity: usize,
         level: usize,
-        (empty, push, recursive): (CtorId, CtorId, usize),
+        SpineConstructors {
+            empty,
+            push,
+            recursive,
+        }: SpineConstructors,
     ) -> bool {
         let program = &*self.program;
         let (mut matches, mut others, mut rest_read) = (0, 0, false);
@@ -814,7 +867,7 @@ impl Indexed<'_> {
 
     /// The definition recognized as less-than over two numbers of `ty`, and
     /// its two answers.
-    fn less_than(&self, ty: super::TypeId) -> Option<(FnId, CtorId, CtorId)> {
+    fn less_than(&self, ty: super::TypeId) -> Option<Comparison> {
         (0..self.program.functions().len())
             .map(FnId::at)
             .find_map(|id| {
@@ -823,7 +876,11 @@ impl Indexed<'_> {
                 else {
                     return None;
                 };
-                (self.program.params(id) == [ty, ty]).then_some((id, *yes, *no))
+                (self.program.params(id) == [ty, ty]).then_some(Comparison {
+                    callee: id,
+                    yes: *yes,
+                    no: *no,
+                })
             })
     }
 }

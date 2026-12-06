@@ -14,7 +14,10 @@
 //! sum's interval does not.
 
 use super::facts::{Operation, SequenceOperation};
-use super::numeric::{Arm, Block, Built, Field, Function, Kind, Site, Statement, Term, Test, Var};
+use super::numeric::{
+    Arm, Block, Built, Call, CallRecognition, Field, FieldBinding, Function, Kind, Site, Statement,
+    Term, Test, Var,
+};
 
 /// The most values one pack relates. Past it, a value is left out of the
 /// pack it would join, and what it says of the pack's values is said of
@@ -167,14 +170,13 @@ impl Relating<'_> {
                 }
                 false
             }
-            Kind::Call {
+            Kind::Call(Call {
                 callee,
                 args,
-                operation,
-                sequence,
+                recognition,
                 ..
-            } => {
-                self.call(*callee, args, (*operation, *sequence), site);
+            }) => {
+                self.call(*callee, args, recognition, site);
                 false
             }
             Kind::Match { on, arms, .. } => {
@@ -189,7 +191,7 @@ impl Relating<'_> {
     fn arm(&mut self, on: Var, arm: &Arm) {
         self.events.push(Event::Mark);
         let level = self.constant.len();
-        for &(site, field) in &arm.fields {
+        for &FieldBinding { site, field } in &arm.fields {
             self.bind(site, false);
             let stepped = matches!(field, Field::Rest)
                 || matches!((arm.test, field), (Test::Wrapper, Field::Whole));
@@ -207,10 +209,11 @@ impl Relating<'_> {
         &mut self,
         callee: usize,
         args: &[Var],
-        recognized: (Option<Operation>, Option<SequenceOperation>),
+        recognized: &CallRecognition,
         site: Option<Site>,
     ) {
-        let (operation, sequence) = recognized;
+        let operation = recognized.arithmetic.map(|arithmetic| arithmetic.operation);
+        let sequence = recognized.sequence;
         if matches!(
             operation,
             Some(Operation::Equals { .. } | Operation::LessThan { .. })

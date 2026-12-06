@@ -19,6 +19,44 @@ pub(super) type Tag = (Symbol, &'static [Ty]);
 /// The tags of a row, each with its fields.
 pub(super) type Tags = Vec<Tag>;
 
+struct Row<E> {
+    entries: E,
+    tail: Option<Ty>,
+}
+
+impl<E> Row<E> {
+    const fn new(entries: E, tail: Option<Ty>) -> Self {
+        Self { entries, tail }
+    }
+}
+
+pub(super) struct Instantiation {
+    pub(super) ty: Ty,
+    pub(super) replacements: HashMap<u32, Ty>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BindingMode {
+    #[default]
+    Commit,
+    Probe,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Variance {
+    Covariant,
+    Contravariant,
+}
+
+impl Variance {
+    pub(super) const fn reversed(self) -> Self {
+        match self {
+            Self::Covariant => Self::Contravariant,
+            Self::Contravariant => Self::Covariant,
+        }
+    }
+}
+
 /// Which kind of row a row unification builds: a tag row, whose entries
 /// are tags and their fields, or a record, whose entries are fields each
 /// held as a one-type entry.
@@ -151,7 +189,7 @@ pub(super) struct Infer {
     /// The variables bound since the outermost open probe began, which it
     /// unbinds when it ends.
     trail: Vec<u32>,
-    probing: bool,
+    mode: BindingMode,
 }
 
 impl Infer {
@@ -159,19 +197,19 @@ impl Infer {
     /// a probe costs what it does, not what inference holds.
     pub(super) fn probe<T>(&mut self, trial: impl FnOnce(&mut Self) -> T) -> T {
         let variables = self.links.get_mut().len();
-        let (bound, outer) = (self.trail.len(), self.probing);
-        self.probing = true;
+        let (bound, outer) = (self.trail.len(), self.mode);
+        self.mode = BindingMode::Probe;
         let result = trial(self);
         for id in self.trail.drain(bound..) {
             self.links.get_mut()[index(id)] = None;
         }
         self.links.get_mut().truncate(variables);
-        self.probing = outer;
+        self.mode = outer;
         result
     }
 
     fn bind(&mut self, id: u32, ty: Ty) {
-        if self.probing {
+        if self.mode == BindingMode::Probe {
             self.trail.push(id);
         }
         self.links.get_mut()[index(id)] = Some(ty);
@@ -200,7 +238,7 @@ impl Infer {
                 let resolved = self.resolve(link);
                 // A probe's bindings are undone, so what it resolves is
                 // not kept.
-                if !self.probing && resolved != link {
+                if self.mode == BindingMode::Commit && resolved != link {
                     self.links.borrow_mut()[index(id)] = Some(resolved);
                 }
                 resolved
@@ -287,11 +325,13 @@ impl Infer {
                 self.unify(ar, br)
             }
             (View::Variants(a, at), View::Variants(b, bt)) => {
-                self.unify_rows(Former::Tags, (&tags(a), at), (&tags(b), bt))
+                self.unify_rows(Former::Tags, Row::new(&tags(a), at), Row::new(&tags(b), bt))
             }
-            (View::Record(a, at), View::Record(b, bt)) => {
-                self.unify_rows(Former::Fields, (&entries(a), at), (&entries(b), bt))
-            }
+            (View::Record(a, at), View::Record(b, bt)) => self.unify_rows(
+                Former::Fields,
+                Row::new(&entries(a), at),
+                Row::new(&entries(b), bt),
+            ),
             (View::Tuple(a), View::Tuple(b)) if a.len() == b.len() => self.unify_all(a, b),
             _ => Err(Mismatch::Reason("incompatible types")),
         }
@@ -350,11 +390,15 @@ impl Infer {
                         (*name, std::slice::from_ref(shared.map_or(ty, |(_, ty)| ty)))
                     })
                     .collect();
-                self.unify_rows(Former::Fields, (&settled, a_tail), (&entries(b), b_tail))?;
+                self.unify_rows(
+                    Former::Fields,
+                    Row::new(&settled, a_tail),
+                    Row::new(&entries(b), b_tail),
+                )?;
                 Ok(widened)
             }
             (View::Variants(a, a_tail), View::Variants(b, b_tail)) => {
-                self.subsume_rows((a, a_tail), (b, b_tail), expected)
+                self.subsume_rows(Row::new(a, a_tail), Row::new(b, b_tail), expected)
             }
             _ => self.unify(actual, expected).map(|()| false),
         }
@@ -371,8 +415,14 @@ impl Infer {
     /// [`Self::subsume`] of one tag row by another, `expected` the second.
     fn subsume_rows(
         &mut self,
-        (a, a_tail): (TagList, Option<Ty>),
-        (b, b_tail): (TagList, Option<Ty>),
+        Row {
+            entries: a,
+            tail: a_tail,
+        }: Row<TagList>,
+        Row {
+            entries: b,
+            tail: b_tail,
+        }: Row<TagList>,
         expected: Ty,
     ) -> Result<bool, Mismatch> {
         let mut widened = false;
@@ -397,7 +447,11 @@ impl Infer {
             };
         let (left, right) = (settled(a, b), settled(b, a));
         let tail = b_tail.map(Ty::view);
-        match self.unify_rows(Former::Tags, (&left, a_tail), (&right, b_tail)) {
+        match self.unify_rows(
+            Former::Tags,
+            Row::new(&left, a_tail),
+            Row::new(&right, b_tail),
+        ) {
             Ok(()) => Ok(widened),
             Err(_)
                 if a_tail.is_none()
@@ -413,7 +467,11 @@ impl Infer {
             // is answered.
             Err(_) if a_tail.is_none() && matches!(tail, Some(View::Var(_))) => {
                 let open = self.fresh();
-                self.unify_rows(Former::Tags, (&left, Some(open)), (&right, b_tail))?;
+                self.unify_rows(
+                    Former::Tags,
+                    Row::new(&left, Some(open)),
+                    Row::new(&right, b_tail),
+                )?;
                 Ok(true)
             }
             // A closed row holding tags the signature's lacks is refused
@@ -439,8 +497,14 @@ impl Infer {
     fn unify_rows(
         &mut self,
         former: Former,
-        (left, left_tail): (&[Tag], Option<Ty>),
-        (right, right_tail): (&[Tag], Option<Ty>),
+        Row {
+            entries: left,
+            tail: left_tail,
+        }: Row<&[Tag]>,
+        Row {
+            entries: right,
+            tail: right_tail,
+        }: Row<&[Tag]>,
     ) -> Result<(), Mismatch> {
         for (name, fields) in left {
             if let Some((_, other)) = right.iter().find(|(found, _)| found == name) {
@@ -516,26 +580,29 @@ impl Infer {
     }
 
     pub(super) fn instantiate(&mut self, scheme: &Scheme) -> Ty {
-        self.instantiated(scheme).0
+        self.instantiated(scheme).ty
     }
 
     /// A scheme instantiated, with the variable each of its own became.
-    pub(super) fn instantiated(&mut self, scheme: &Scheme) -> (Ty, HashMap<u32, Ty>) {
+    pub(super) fn instantiated(&mut self, scheme: &Scheme) -> Instantiation {
         let replacements: HashMap<_, _> = scheme
             .variables
             .iter()
             .map(|variable| (*variable, self.fresh()))
             .collect();
-        (substitute(scheme.ty, &replacements), replacements)
+        Instantiation {
+            ty: substitute(scheme.ty, &replacements),
+            replacements,
+        }
     }
 
     /// `scheme` with each of its variables rigid, as the body it types
     /// sees them. The rest of a tag row the definition gives, its result's
     /// or a callback's parameter's, is the one a written row there always
     /// has, so it is marked [`IMPLIED`] and a message leaves it out.
-    pub(super) fn skolemize(&mut self, scheme: &Scheme) -> (Ty, HashMap<u32, Ty>) {
+    pub(super) fn skolemize(&mut self, scheme: &Scheme) -> Instantiation {
         let mut implied = Vec::new();
-        given_rests(scheme.ty, true, &mut implied);
+        given_rests(scheme.ty, Variance::Covariant, &mut implied);
         let replacements: HashMap<_, _> = scheme
             .variables
             .iter()
@@ -554,7 +621,10 @@ impl Infer {
                 (*variable, Ty::rigid(marked))
             })
             .collect();
-        (substitute(scheme.ty, &replacements), replacements)
+        Instantiation {
+            ty: substitute(scheme.ty, &replacements),
+            replacements,
+        }
     }
 }
 
@@ -570,22 +640,22 @@ const IMPLIED: u32 = 1 << 31;
 /// the definition it types, `given` saying whether `ty` itself does: a
 /// function's result does as the function does, its parameters the other
 /// way.
-fn given_rests(ty: Ty, given: bool, rests: &mut Vec<u32>) {
+fn given_rests(ty: Ty, variance: Variance, rests: &mut Vec<u32>) {
     if let View::Function(parameters, result) = ty.view() {
         for parameter in parameters {
-            given_rests(*parameter, !given, rests);
+            given_rests(*parameter, variance.reversed(), rests);
         }
-        given_rests(result, given, rests);
+        given_rests(result, variance, rests);
         return;
     }
-    if given
+    if variance == Variance::Covariant
         && let View::Variants(_, Some(tail)) = ty.view()
         && let View::Var(rest) = tail.view()
     {
         rests.push(rest);
     }
     for part in ty.parts() {
-        given_rests(part, given, rests);
+        given_rests(part, variance, rests);
     }
 }
 
@@ -635,7 +705,7 @@ pub(super) fn replaced(ty: impl Into<Ty>, leaf: &impl Fn(Ty) -> Option<Ty>) -> T
 impl Serialize for Infer {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         debug_assert!(
-            self.trail.is_empty() && !self.probing,
+            self.trail.is_empty() && self.mode == BindingMode::Commit,
             "a snapshot is taken between probes"
         );
         (self.links.borrow().len(), self.next_rigid).serialize(serializer)
@@ -649,7 +719,7 @@ impl<'de> Deserialize<'de> for Infer {
             links: RefCell::new(vec![None; variables]),
             next_rigid,
             trail: Vec::new(),
-            probing: false,
+            mode: BindingMode::Commit,
         })
     }
 }

@@ -25,11 +25,11 @@ pub(super) struct Numeric {
     pub functions: Vec<Function>,
     pub slots: usize,
     /// External values use assumed field bounds before the solver runs.
-    pub outside: Vec<(usize, Bounds)>,
+    pub outside: Vec<SlotBounds>,
     /// A divisor minus one is a widening threshold for its remainder.
     pub divisors: Vec<u64>,
     /// An equality test gives a widening threshold to the parameter it checks.
-    pub tested: Vec<(usize, usize, u64)>,
+    pub tested: Vec<ParameterTest>,
     pub length: Option<Bounds>,
     /// The limit applies if length arithmetic fits in the target word.
     pub pushed: Option<Bounds>,
@@ -53,7 +53,7 @@ pub(super) enum Evaluation {
     /// A forwarded list length is capped at the given bounds.
     Capped(Bounds),
     /// The comparison's true tag comes first.
-    Operation(Operation, (u64, u64)),
+    Operation(Operation, ComparisonTags),
 }
 
 #[derive(Debug, Default)]
@@ -92,11 +92,11 @@ pub(super) enum Kind {
     Const {
         value: Bounds,
         exact: Option<u128>,
-        stores: Vec<(usize, Bounds)>,
+        stores: Vec<SlotBounds>,
         /// Externally built fields revert to their assumed bounds.
-        resets: Vec<(usize, Bounds)>,
+        resets: Vec<SlotBounds>,
         /// The constructor precedes its field bounds.
-        record: Option<(usize, Vec<Bounds>)>,
+        record: Option<ConstructorBounds>,
     },
     Build {
         ctor: usize,
@@ -104,21 +104,39 @@ pub(super) enum Kind {
         slots: usize,
         built: Built,
     },
-    Call {
-        callee: usize,
-        args: Vec<Var>,
-        operation: Option<Operation>,
-        /// The true tag comes before the false tag.
-        tags: (u64, u64),
-        sequence: Option<SequenceOperation>,
-        float: Option<(Bounds, Vec<usize>)>,
-        never: bool,
-    },
+    Call(Call),
     Match {
         on: Var,
         arms: Vec<Arm>,
-        tracks_implications: bool,
+        implications: MatchImplications,
     },
+}
+
+#[derive(Debug)]
+pub(super) struct Call {
+    pub callee: usize,
+    pub args: Vec<Var>,
+    pub recognition: CallRecognition,
+    pub float: Option<FloatBounds>,
+    pub exit: CallExit,
+}
+
+#[derive(Debug)]
+pub(super) struct CallRecognition {
+    pub arithmetic: Option<ArithmeticRecognition>,
+    pub sequence: Option<SequenceOperation>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ArithmeticRecognition {
+    pub operation: Operation,
+    pub tags: ComparisonTags,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CallExit {
+    Returns,
+    Diverges,
 }
 
 #[derive(Debug)]
@@ -133,11 +151,54 @@ pub(super) enum Built {
     Tag(u64),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SlotBounds {
+    pub slot: usize,
+    pub bounds: Bounds,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ParameterTest {
+    pub function: usize,
+    pub parameter: usize,
+    pub number: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct ConstructorBounds {
+    pub ctor: usize,
+    pub fields: Vec<Bounds>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ComparisonTags {
+    pub yes: u64,
+    pub no: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct FloatBounds {
+    pub pattern: Bounds,
+    pub slots: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum MatchImplications {
+    Ignore,
+    Track,
+}
+
+#[derive(Debug)]
+pub(super) struct FieldBinding {
+    pub site: Site,
+    pub field: Field,
+}
+
 #[derive(Debug)]
 pub(super) struct Arm {
     pub ctor: usize,
     pub test: Test,
-    pub fields: Vec<(Site, Field)>,
+    pub fields: Vec<FieldBinding>,
     pub body: Block,
 }
 
@@ -254,17 +315,18 @@ pub(super) fn extract(
     }
 }
 
-fn tags(program: &Program, operation: Operation) -> (u64, u64) {
+fn tags(program: &Program, operation: Operation) -> ComparisonTags {
     match operation {
-        Operation::Equals { yes, no } | Operation::LessThan { yes, no } => {
-            (u64::from(program.tag(yes)), u64::from(program.tag(no)))
-        }
-        _ => (0, 0),
+        Operation::Equals { yes, no } | Operation::LessThan { yes, no } => ComparisonTags {
+            yes: u64::from(program.tag(yes)),
+            no: u64::from(program.tag(no)),
+        },
+        _ => ComparisonTags::default(),
     }
 }
 
 /// Fields reachable from these types were constructed outside the analysis.
-pub(super) fn unknown(program: &Program, roots: &[TypeId]) -> Vec<(usize, Bounds)> {
+pub(super) fn unknown(program: &Program, roots: &[TypeId]) -> Vec<SlotBounds> {
     let mut seeds = super::external_bounds::Seeds::new(program);
     for &root in roots {
         seeds.anything(root);
@@ -302,7 +364,7 @@ struct Reading<'a> {
     divisors: &'a mut Vec<u64>,
     function: usize,
     params: usize,
-    tested: &'a mut Vec<(usize, usize, u64)>,
+    tested: &'a mut Vec<ParameterTest>,
 }
 
 impl Reading<'_> {
@@ -358,7 +420,11 @@ impl Reading<'_> {
                         self.arm(arm.ctor, arm.body, elements.as_deref())
                     })
                     .collect(),
-                tracks_implications: self.tracks_implications.contains(&id),
+                implications: if self.tracks_implications.contains(&id) {
+                    MatchImplications::Track
+                } else {
+                    MatchImplications::Ignore
+                },
             },
         };
         Term {
@@ -373,7 +439,7 @@ impl Reading<'_> {
         types: &[TypeId],
         (test, rest): (Test, Option<usize>),
         elements: Option<&Elements>,
-    ) -> Vec<(Site, Field)> {
+    ) -> Vec<FieldBinding> {
         types
             .iter()
             .enumerate()
@@ -387,7 +453,10 @@ impl Reading<'_> {
                         within: elements.and_then(|elements| elements.fields[at]),
                     },
                 };
-                (self.site(), field)
+                FieldBinding {
+                    site: self.site(),
+                    field,
+                }
             })
             .collect()
     }
@@ -399,11 +468,15 @@ impl Reading<'_> {
             }
             (Kind::Copy(from), _) => self.elements[*from].clone(),
             (
-                Kind::Call {
-                    sequence: Some(SequenceOperation::Drop | SequenceOperation::Take),
+                Kind::Call(Call {
+                    recognition:
+                        CallRecognition {
+                            sequence: Some(SequenceOperation::Drop | SequenceOperation::Take),
+                            ..
+                        },
                     args,
                     ..
-                },
+                }),
                 _,
             ) => self.elements[*args.first()?].clone(),
             _ => None,
@@ -423,13 +496,14 @@ impl Reading<'_> {
         };
         found.fields(constant);
         let record = match constant.view() {
-            super::ConstantView::Constructor(ctor) => Some((
-                ctor.constructor().index(),
-                ctor.fields()
+            super::ConstantView::Constructor(ctor) => Some(ConstructorBounds {
+                ctor: ctor.constructor().index(),
+                fields: ctor
+                    .fields()
                     .into_iter()
                     .map(|field| constant_bounds(self.program, field))
                     .collect(),
-            )),
+            }),
             _ => None,
         };
         Kind::Const {
@@ -476,7 +550,11 @@ impl Reading<'_> {
                 && let Some(number) = self.known[number]
                 && let Ok(number) = u64::try_from(number)
             {
-                self.tested.push((self.function, param, number));
+                self.tested.push(ParameterTest {
+                    function: self.function,
+                    parameter: param,
+                    number,
+                });
             }
         }
     }
@@ -495,7 +573,28 @@ impl Reading<'_> {
             self.test(&args);
         }
         let function = self.program.function(called);
-        let float = function.float.and_then(|float| {
+        Kind::Call(Call {
+            callee: called.index(),
+            args,
+            recognition: CallRecognition {
+                arithmetic: operation.map(|operation| ArithmeticRecognition {
+                    operation,
+                    tags: tags(self.program, operation),
+                }),
+                sequence: self.recognised.sequences[called.index()],
+            },
+            float: self.float_bounds(called),
+            exit: if self.program.ctors(function.result).is_empty() {
+                CallExit::Diverges
+            } else {
+                CallExit::Returns
+            },
+        })
+    }
+
+    fn float_bounds(&self, called: FnId) -> Option<FloatBounds> {
+        let function = self.program.function(called);
+        function.float.and_then(|float| {
             let (wrappers, _) = super::floats::wrapped(self.program, function.result)?;
             let pattern = Bounds {
                 low: 0,
@@ -505,17 +604,8 @@ impl Reading<'_> {
                 .into_iter()
                 .map(|wrapper| super::ranges::slot(self.program, wrapper, 0))
                 .collect();
-            Some((pattern, slots))
-        });
-        Kind::Call {
-            callee: called.index(),
-            args,
-            operation,
-            tags: operation.map_or((0, 0), |operation| tags(self.program, operation)),
-            sequence: self.recognised.sequences[called.index()],
-            float,
-            never: self.program.ctors(function.result).is_empty(),
-        }
+            Some(FloatBounds { pattern, slots })
+        })
     }
 
     fn arm(&mut self, ctor: CtorId, body: Body, elements: Option<&Elements>) -> Arm {
@@ -602,7 +692,7 @@ impl Elements {
 
 struct Constants<'a> {
     program: &'a Program,
-    stores: Vec<(usize, Bounds)>,
+    stores: Vec<SlotBounds>,
     outside: Vec<TypeId>,
 }
 
@@ -616,8 +706,10 @@ impl Constants<'_> {
         };
         for (at, field) in ctor.fields().into_iter().enumerate() {
             let place = super::ranges::slot(self.program, ctor.constructor(), at);
-            self.stores
-                .push((place, constant_bounds(self.program, field)));
+            self.stores.push(SlotBounds {
+                slot: place,
+                bounds: constant_bounds(self.program, field),
+            });
             self.fields(field);
         }
     }
@@ -643,23 +735,23 @@ impl Constants<'_> {
             return;
         };
         let element = usize::from(recursive == 0);
-        self.stores.push((
-            super::ranges::slot(self.program, cons, element),
-            Bounds {
+        self.stores.push(SlotBounds {
+            slot: super::ranges::slot(self.program, cons, element),
+            bounds: Bounds {
                 low: u64::from(low),
                 high: Some(u64::from(high)),
             },
-        ));
+        });
     }
 
     fn spine_elements(&mut self, spine: super::SpineView<'_>, cons: CtorId, recursive: usize) {
         for fields in spine.elements() {
             for (at, field) in fields.into_iter().enumerate() {
                 let at = if at >= recursive { at + 1 } else { at };
-                self.stores.push((
-                    super::ranges::slot(self.program, cons, at),
-                    constant_bounds(self.program, field),
-                ));
+                self.stores.push(SlotBounds {
+                    slot: super::ranges::slot(self.program, cons, at),
+                    bounds: constant_bounds(self.program, field),
+                });
                 self.fields(field);
             }
         }

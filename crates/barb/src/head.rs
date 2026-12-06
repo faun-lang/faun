@@ -526,7 +526,13 @@ impl Shape {
 
 /// The two arms of `walk`'s match on its parameter `list`, which is all its
 /// body is, and the level its step's rest takes.
-fn walk_arms(program: &Program, walk: FnId, list: usize) -> Option<(Arm, Arm, usize)> {
+struct WalkArms {
+    empty: Arm,
+    step: Arm,
+    rest: usize,
+}
+
+fn walk_arms(program: &Program, walk: FnId, list: usize) -> Option<WalkArms> {
     let body = program.function(walk).body()?;
     if !program.bindings(body.bindings).is_empty() {
         return None;
@@ -537,7 +543,11 @@ fn walk_arms(program: &Program, walk: FnId, list: usize) -> Option<(Arm, Arm, us
     let shape = Shape::of(program, *program.params(walk).get(list)?)?;
     let [empty, step] = walk::split_arms(program, arms, shape.empty, shape.push)?;
     let arity = program.params(walk).len();
-    (on.index() == list).then_some((empty, step, arity + shape.recursive))
+    (on.index() == list).then_some(WalkArms {
+        empty,
+        step,
+        rest: arity + shape.recursive,
+    })
 }
 
 /// Where `walk` folds over its parameter `list` from an accumulator, the
@@ -548,7 +558,7 @@ fn walk_arms(program: &Program, walk: FnId, list: usize) -> Option<(Arm, Arm, us
 /// other as over the second from what walking the first left, and once it
 /// has a first element, keeps it.
 fn folded(program: &Program, recognised: &Recognised, walk: FnId, list: usize) -> Option<usize> {
-    let (empty, step, rest) = walk_arms(program, walk, list)?;
+    let WalkArms { empty, step, rest } = walk_arms(program, walk, list)?;
     // What the empty arm binds is pure, and only its answer matters.
     let Expr::Atom(Atom(acc)) = program.expr(empty.body.tail) else {
         return None;
@@ -578,7 +588,7 @@ fn folded(program: &Program, recognised: &Recognised, walk: FnId, list: usize) -
 /// then answers on two lists one after the other what it answers on the
 /// first, or where that is the empty list's, on the second.
 fn searched_nothing(program: &Program, walk: FnId, list: usize) -> Option<CtorId> {
-    let (empty, step, rest) = walk_arms(program, walk, list)?;
+    let WalkArms { empty, step, rest } = walk_arms(program, walk, list)?;
     let nothing = constructor(program, empty.body.tail)?;
     let search = Steps {
         program,

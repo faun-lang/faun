@@ -1,7 +1,7 @@
 use super::{
-    A, Binary, Builder, CAPACITY, Claims, Copies, DESCRIPTOR, DataId, ELEMENTS, FunctionId, HIGH,
-    LOW, NATURAL, Offset, Packed, Placed, Program, Relation, STRIDE, ValueId, W, Width,
-    byte_offset, minimum_capacity, number,
+    A, Binary, BufferMove, BufferSlice, Builder, CAPACITY, Claims, Copies, DESCRIPTOR, DataId,
+    ELEMENTS, FunctionId, HIGH, LOW, NATURAL, Offset, Packed, Placed, Program, Relation, STRIDE,
+    ValueId, W, Width, byte_offset, minimum_capacity, number,
 };
 
 /// What every routine here calls on.
@@ -91,7 +91,11 @@ impl Runtime {
     pub(super) fn grown(
         self,
         b: &mut Builder<'_>,
-        (object, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice {
+            buffer: object,
+            start,
+            len,
+        }: BufferSlice,
         total: ValueId,
         layout: (&Packed, Option<DataId>),
         placed: Placed,
@@ -143,12 +147,22 @@ pub(super) fn scalar_width(size: u64, word_bits: u16) -> Option<Width> {
 /// read last first where `backward`, and otherwise in order, which a run
 /// moved towards its front within one buffer may be, each read before it
 /// is written over.
+#[derive(Clone, Copy)]
+pub(super) enum CopyOrder {
+    Forward,
+    Reverse,
+}
+
 pub(super) fn copy_run(
     b: &mut Builder<'_>,
-    (width, stride): (Width, u64),
-    (read, write): (ValueId, ValueId),
-    count: ValueId,
-    backward: bool,
+    width: Width,
+    stride: u64,
+    BufferMove {
+        from: read,
+        count,
+        to: write,
+    }: BufferMove,
+    order: CopyOrder,
 ) {
     let step = number(b, stride);
     let bytes = b.binary(Binary::Mul, count, step);
@@ -160,10 +174,9 @@ pub(super) fn copy_run(
         b.exit_if(done, |b| b.break_(&[]));
         let value = b.load(width, state[0], Offset::Words(0));
         b.store(width, state[1], Offset::Words(0), value);
-        let from = if backward {
-            b.binary(Binary::Sub, from, step)
-        } else {
-            b.binary(Binary::Add, from, step)
+        let from = match order {
+            CopyOrder::Reverse => b.binary(Binary::Sub, from, step),
+            CopyOrder::Forward => b.binary(Binary::Add, from, step),
         };
         let to = b.binary(Binary::Add, to, step);
         let next = [b.convert(A, from), b.convert(A, to)];
@@ -185,8 +198,12 @@ fn greater(b: &mut Builder<'_>, left: ValueId, right: ValueId) -> ValueId {
 /// is: `p.take(n).reverse().concat(p.drop(n))`.
 pub(super) fn in_place(
     b: &mut Builder<'_>,
-    (buffer, start, len): (ValueId, ValueId, ValueId),
-    (from, from_start, count): (ValueId, ValueId, ValueId),
+    BufferSlice { buffer, start, len }: BufferSlice,
+    BufferSlice {
+        buffer: from,
+        start: from_start,
+        len: count,
+    }: BufferSlice,
 ) -> ValueId {
     let zero = number(b, 0);
     let nothing = b.compare(Relation::Equal, len, zero);
@@ -463,7 +480,13 @@ pub(super) fn define_reserve(
                 // end of a buffer with as much room again in front.
                 let layout = (element, descriptor);
                 let total = b.binary(Binary::Add, len, one);
-                let fresh = runtime.grown(b, (object, start, len), total, layout, Placed::AtEnd);
+                let fresh = runtime.grown(
+                    b,
+                    BufferSlice::new(object, start, len),
+                    total,
+                    layout,
+                    Placed::AtEnd,
+                );
                 b.yield_(&[fresh]);
             },
         );
@@ -537,7 +560,13 @@ pub(super) fn define_room(
         });
         let layout = (element, descriptor);
         let total = b.binary(Binary::Add, len, count);
-        let fresh = runtime.grown(b, (target, start, len), total, layout, Placed::AtEnd);
+        let fresh = runtime.grown(
+            b,
+            BufferSlice::new(target, start, len),
+            total,
+            layout,
+            Placed::AtEnd,
+        );
         b.ret(&[fresh]);
     });
 }
@@ -578,7 +607,13 @@ pub(super) fn define_after(
         });
         let layout = (element, descriptor);
         let total = b.binary(Binary::Add, len, count);
-        let fresh = runtime.grown(b, (object, start, len), total, layout, Placed::AtStart);
+        let fresh = runtime.grown(
+            b,
+            BufferSlice::new(object, start, len),
+            total,
+            layout,
+            Placed::AtStart,
+        );
         b.ret(&[fresh]);
     });
 }
@@ -609,7 +644,13 @@ pub(super) fn define_own(
                 |b| b.yield_(&[object, start]),
                 |b| {
                     let layout = (element, descriptor);
-                    let fresh = runtime.grown(b, (object, start, len), len, layout, Placed::AtEnd);
+                    let fresh = runtime.grown(
+                        b,
+                        BufferSlice::new(object, start, len),
+                        len,
+                        layout,
+                        Placed::AtEnd,
+                    );
                     let capacity = b.load(Width::Word, fresh, Offset::Words(CAPACITY));
                     let first = b.binary(Binary::Sub, capacity, len);
                     b.yield_(&[fresh, first]);

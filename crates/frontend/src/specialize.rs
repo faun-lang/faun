@@ -617,6 +617,12 @@ struct Origin {
     depth: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct CallSite {
+    name: Symbol,
+    location: ModuleSite,
+}
+
 struct RowBody {
     guard: Option<Expr>,
     body: Body,
@@ -649,13 +655,13 @@ struct Specializer<'a> {
     requested: HashMap<FunctionKey, usize>,
     /// The `equals` and `cmp` of closed records and tuples, which nothing
     /// declares, each with the first place that asked for it.
-    structural: HashMap<FunctionKey, (ModuleId, crate::ast::Span)>,
+    structural: HashMap<FunctionKey, ModuleSite>,
     queue: VecDeque<FunctionKey>,
     functions: Vec<Option<Function>>,
     /// What asked for each requested definition, by its index.
     origins: Vec<Origin>,
     /// The definitions each call made first, by what it calls and where.
-    instances_by_call_site: HashMap<(Symbol, (ModuleId, crate::ast::Span)), Vec<usize>>,
+    instances_by_call_site: HashMap<CallSite, Vec<usize>>,
     /// The definition being specialized, which asks for what its body calls.
     current: Option<usize>,
     /// The next local a test's literal is held in, numbered apart from

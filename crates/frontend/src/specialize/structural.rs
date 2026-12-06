@@ -11,12 +11,9 @@ use super::{
     Body, Clause, Connective, Definition, Expr, ExprKind, Function, FunctionKey, Pattern,
     Specializer, Type, TypeKind, error,
 };
-use crate::diagnostic::PassError;
+use crate::Symbol;
+use crate::diagnostic::{ModuleSite, PassError};
 use crate::hir as h;
-use crate::{ModuleId, Symbol};
-
-/// Where the member was first asked for, which its parts are placed at.
-type At = (ModuleId, crate::ast::Span);
 
 /// One way a value of a structural type is built: a tag of a row, a tuple,
 /// or a record, and the types of its components in the order it is taken
@@ -98,7 +95,7 @@ impl Specializer<'_> {
     pub(super) fn structural_function(
         &mut self,
         key: &FunctionKey,
-        at: At,
+        at: ModuleSite,
     ) -> Result<Function, PassError> {
         let member = Some(key.name);
         let receiver = &key.signature.parameters[0];
@@ -137,7 +134,12 @@ impl Specializer<'_> {
     /// own text after it in parentheses, `Invalid(3)`; a tuple's members in
     /// parentheses, `(1, "a")`; a record's fields after their names in
     /// braces, in the order of their names, `{x: 1, y: 2}`.
-    fn shown(&mut self, member: Symbol, at: At, shape: &Shape) -> Result<Clause, PassError> {
+    fn shown(
+        &mut self,
+        member: Symbol,
+        at: ModuleSite,
+        shape: &Shape,
+    ) -> Result<Clause, PassError> {
         let (open, close, empty) = match &shape.kind {
             Kind::Tag(label) => {
                 let name = self.symbols.text(*label);
@@ -194,7 +196,7 @@ impl Specializer<'_> {
     fn componentwise(
         &mut self,
         member: Symbol,
-        at: At,
+        at: ModuleSite,
         result_type: Type,
         shape: &Shape,
     ) -> Result<Clause, PassError> {
@@ -246,7 +248,7 @@ impl Specializer<'_> {
     fn fed(
         &mut self,
         member: Symbol,
-        at: At,
+        at: ModuleSite,
         hasher: Type,
         shape: &Shape,
     ) -> Result<Clause, PassError> {
@@ -262,7 +264,11 @@ impl Specializer<'_> {
     }
 
     /// A string literal of `text`.
-    fn text(&mut self, (module, span): At, text: &str) -> Result<Expr, PassError> {
+    fn text(
+        &mut self,
+        ModuleSite { module, span }: ModuleSite,
+        text: &str,
+    ) -> Result<Expr, PassError> {
         let literal = crate::blessed::string(text.as_bytes(), self.prelude);
         let str_ = Type::named(self.prelude.str_, Vec::new());
         self.literal(module, span, &literal, str_)
@@ -273,7 +279,7 @@ impl Specializer<'_> {
     fn component(
         &mut self,
         member: Symbol,
-        at: At,
+        at: ModuleSite,
         component: Type,
         others: &[Type],
         result_type: Type,
@@ -291,11 +297,11 @@ fn components(shape: &Shape) -> Result<u32, PassError> {
     u32::try_from(shape.components.len()).map_err(|_| error("a shape has too many components"))
 }
 
-const fn local(at: At, index: u32, ty: Type) -> Expr {
+const fn local(at: ModuleSite, index: u32, ty: Type) -> Expr {
     expr(at, ty, ExprKind::Local(h::LocalId(index)))
 }
 
-const fn expr((module, span): At, ty: Type, kind: ExprKind) -> Expr {
+const fn expr(ModuleSite { module, span }: ModuleSite, ty: Type, kind: ExprKind) -> Expr {
     Expr {
         module,
         span,

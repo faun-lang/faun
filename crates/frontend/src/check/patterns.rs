@@ -1,7 +1,8 @@
 use super::{
-    Advised, Checker, ClauseExpectation, ClauseJoin, ClauseType, Finish, JoinConstraint, JoinKind,
-    Marks, ModuleId, PassError, PendingClosing, PendingNumeral, PendingTag, Scheme, Ty,
-    UNIT_BLOCK_NOTE, View, collect_pattern_locals, counted, failure, h, show,
+    Advised, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow, Finish,
+    JoinConstraint, JoinKind, Marks, ModuleId, PassError, PendingClosing, PendingNumeral,
+    PendingTag, Scheme, Ty, UNIT_BLOCK_NOTE, View, collect_pattern_locals, counted, failure, h,
+    show,
 };
 
 impl Checker<'_> {
@@ -101,7 +102,10 @@ impl Checker<'_> {
                 module,
                 span: binding.value.span,
                 ty: value,
-                rows: vec![(binding.pattern.clone(), false)],
+                rows: vec![CoverageRow {
+                    pattern: binding.pattern.clone(),
+                    coverage: Coverage::Unconditional,
+                }],
             });
             self.finish_pending(marks, Finish::Binding)?;
             if matches!(self.infer.resolve(value).view(), View::Function(..)) {

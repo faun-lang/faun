@@ -146,7 +146,7 @@ impl Evaluator<'_> {
     ) -> Result<Body, CannotFold> {
         budget.spend(1)?;
         let scrutinee = env[value.0.index()].as_ref().map_err(|e| *e)?;
-        let (ctor, fields) = scrutinee
+        let super::constant::DecodedConstructor { ctor, fields } = scrutinee
             .as_constant(self.program.type_info())
             .parts(budget)?;
         let arm = self

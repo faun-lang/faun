@@ -317,8 +317,8 @@ fn rejects_instruction_after_explicit_transfer() {
 #[expect(clippy::too_many_lines, reason = "table of immediate operand shapes")]
 fn lists_operands_in_order_with_repeats() {
     let (mut p, main) = Program::new("main");
-    let a = p.mint_one(Class::Word).0;
-    let b = p.mint_one(Class::Word).0;
+    let a = p.mint_one(Class::Word).value;
+    let b = p.mint_one(Class::Word).value;
     let args = p.store_operands(&[b, a, b]);
     let cases: &[(Op, &[ValueId])] = &[
         (Op::Constant { value: 7 }, &[]),

@@ -9,6 +9,7 @@ use super::machine::{
 };
 use super::{Code, Reloc};
 use barb::index::Range;
+use faun_core::targets::code::{self, BranchWidth, Layout};
 
 #[expect(
     clippy::too_many_lines,
@@ -25,7 +26,7 @@ pub(crate) fn encode(program: &Allocated) -> Code {
         match *inst {
             Inst::XorSelf { dst } => asm.xor_self(dst),
             Inst::Move { dst, src, width } => {
-                asm.mov_reg(dst, src, width == RegisterWidth::Word);
+                asm.mov_reg(dst, src, width);
             }
             Inst::Exchange { left, right } => asm.exchange(left, right),
             Inst::PushImmediate(value) => asm.fixed(&[0x6A, value.cast_unsigned()]),
@@ -112,9 +113,9 @@ pub(crate) fn encode(program: &Allocated) -> Code {
                 dst,
                 src,
                 width,
-            } => asm.bit_scan(direction, dst, src, width == RegisterWidth::Word),
+            } => asm.bit_scan(direction, dst, src, width),
             Inst::PopCount { dst, src, width } => {
-                asm.pop_count(dst, src, width == RegisterWidth::Word);
+                asm.pop_count(dst, src, width);
             }
             Inst::MultiplyImmediate {
                 dst,
@@ -200,7 +201,10 @@ pub(crate) fn encode(program: &Allocated) -> Code {
         asm.patch(hole, positions[program.label_position(target)]);
     }
 
-    let (bytes, raw_positions) = asm.finish();
+    let Encoding {
+        bytes,
+        offsets: raw_positions,
+    } = asm.finish();
     let functions = program
         .functions()
         .map(|(function, at)| (function, raw_positions[positions[at]]))
@@ -268,14 +272,14 @@ enum RawInst {
 }
 
 impl RawInst {
-    fn len(&self, far: bool) -> usize {
+    fn len(&self, width: BranchWidth) -> usize {
         match *self {
             Self::Fixed(bytes) => bytes.len(),
             Self::Call { .. } => 5,
             // The near forms are `EB cb` and `7x cb`. The far forms are
             // `E9 cd` and `0F 8x cd`.
-            Self::Jump { cc: None, .. } if far => 5,
-            Self::Jump { cc: Some(_), .. } if far => 6,
+            Self::Jump { cc: None, .. } if width.is_long() => 5,
+            Self::Jump { cc: Some(_), .. } if width.is_long() => 6,
             Self::Jump { .. } => 2,
         }
     }
@@ -286,6 +290,11 @@ struct RawEncoder {
     insts: Vec<RawInst>,
     pool: Vec<u8>,
     open: Option<usize>,
+}
+
+struct Encoding {
+    bytes: Vec<u8>,
+    offsets: Vec<usize>,
 }
 
 impl RawEncoder {
@@ -308,9 +317,10 @@ impl RawEncoder {
     ///
     /// The widths are then measured again. A jump only ever widens, so this
     /// settles.
-    fn finish(mut self) -> (Vec<u8>, Vec<usize>) {
+    fn finish(mut self) -> Encoding {
         self.close();
-        let (far, at) = self.settle_widths();
+        let layout = self.settle_widths();
+        let at = layout.offsets();
         let mut bytes = Vec::with_capacity(at.last().copied().unwrap_or(0));
         for (id, inst) in self.insts.iter().enumerate() {
             match *inst {
@@ -326,36 +336,28 @@ impl RawEncoder {
                 }
                 RawInst::Jump { cc, to } => {
                     let to = to.expect("every jump is aimed");
-                    let from = at[id] + inst.len(far[id]);
+                    let width = layout.width(id);
+                    let from = at[id] + inst.len(width);
                     let step = i64::try_from(at[to]).expect("a reachable offset")
                         - i64::try_from(from).expect("a reachable offset");
-                    match (cc, far[id]) {
-                        (None, false) => bytes.push(0xEB),
-                        (None, true) => bytes.push(0xE9),
-                        (Some(cc), false) => bytes.push(0x70 | cc),
-                        (Some(cc), true) => bytes.extend_from_slice(&[0x0F, 0x80 | cc]),
-                    }
-                    if far[id] {
-                        let step = i32::try_from(step).expect("a jump within 2 GiB");
-                        bytes.extend_from_slice(&step.to_le_bytes());
-                    } else {
-                        let step = i8::try_from(step).expect("a jump that reaches");
-                        bytes.push(step.cast_unsigned());
-                    }
+                    encode_jump(&mut bytes, cc, width, step);
                 }
             }
         }
-        (bytes, at)
+        Encoding {
+            bytes,
+            offsets: layout.into_offsets(),
+        }
     }
 
-    fn settle_widths(&self) -> (Vec<bool>, Vec<usize>) {
-        let len = |id: usize, far| self.insts[id].len(far);
-        faun_core::targets::code::settled(self.insts.len(), len, |at, id| {
+    fn settle_widths(&self) -> Layout {
+        let len = |id: usize, width| self.insts[id].len(width);
+        code::settle(self.insts.len(), len, |at, id| {
             let RawInst::Jump { to, .. } = self.insts[id] else {
                 return false;
             };
             let to = to.expect("every jump is aimed");
-            let from = at[id] + self.insts[id].len(false);
+            let from = at[id] + self.insts[id].len(BranchWidth::Short);
             let step = i64::try_from(at[to]).expect("a reachable offset")
                 - i64::try_from(from).expect("a reachable offset");
             i8::try_from(step).is_err()
@@ -388,21 +390,21 @@ impl RawEncoder {
         }
     }
 
-    fn mov_reg(&mut self, dst: Reg, src: Reg, wide: bool) {
+    fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.step();
         match (dst.is_xmm(), src.is_xmm()) {
             (false, false) => {
-                self.rex(wide, Some(src), dst);
+                self.rex(width == RegisterWidth::Word, Some(src), dst);
                 self.emit(&[0x89, modrm(src, dst)]);
             }
             (true, false) => {
                 self.emit(&[0x66]);
-                self.rex(wide, Some(dst), src);
+                self.rex(width == RegisterWidth::Word, Some(dst), src);
                 self.emit(&[0x0F, 0x6E, modrm(dst, src)]);
             }
             (false, true) => {
                 self.emit(&[0x66]);
-                self.rex(wide, Some(src), dst);
+                self.rex(width == RegisterWidth::Word, Some(src), dst);
                 self.emit(&[0x0F, 0x7E, modrm(src, dst)]);
             }
             (true, true) => {
@@ -410,7 +412,7 @@ impl RawEncoder {
                     self.rex(false, Some(dst), src);
                     self.emit(&[0x0F, 0x28, modrm(dst, src)]);
                 }
-                if !wide {
+                if width == RegisterWidth::Low32 {
                     // This truncates without a general-purpose scratch
                     // register, even for a copy to itself.
                     for extension in [6, 2] {
@@ -769,9 +771,9 @@ impl RawEncoder {
         }
     }
 
-    fn bit_scan(&mut self, direction: ScanDirection, dst: Reg, src: Reg, wide: bool) {
+    fn bit_scan(&mut self, direction: ScanDirection, dst: Reg, src: Reg, width: RegisterWidth) {
         self.step();
-        self.rex(wide, Some(dst), src);
+        self.rex(width == RegisterWidth::Word, Some(dst), src);
         let opcode = match direction {
             ScanDirection::Forward => 0xBC,
             ScanDirection::Reverse => 0xBD,
@@ -780,10 +782,10 @@ impl RawEncoder {
     }
 
     /// The mandatory prefix of `popcnt` comes before any `REX` prefix.
-    fn pop_count(&mut self, dst: Reg, src: Reg, wide: bool) {
+    fn pop_count(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.step();
         self.emit(&[0xF3]);
-        self.rex(wide, Some(dst), src);
+        self.rex(width == RegisterWidth::Word, Some(dst), src);
         self.emit(&[0x0F, 0xB8, modrm(dst, src)]);
     }
 
@@ -1063,6 +1065,22 @@ impl RawEncoder {
 
 fn modrm(reg: Reg, rm: Reg) -> u8 {
     0xC0 | (reg.low() << 3) | rm.low()
+}
+
+fn encode_jump(bytes: &mut Vec<u8>, cc: Option<u8>, width: BranchWidth, step: i64) {
+    match (cc, width) {
+        (None, BranchWidth::Short) => bytes.push(0xEB),
+        (None, BranchWidth::Long) => bytes.push(0xE9),
+        (Some(cc), BranchWidth::Short) => bytes.push(0x70 | cc),
+        (Some(cc), BranchWidth::Long) => bytes.extend_from_slice(&[0x0F, 0x80 | cc]),
+    }
+    if width.is_long() {
+        let step = i32::try_from(step).expect("a jump within 2 GiB");
+        bytes.extend_from_slice(&step.to_le_bytes());
+    } else {
+        let step = i8::try_from(step).expect("a jump that reaches");
+        bytes.push(step.cast_unsigned());
+    }
 }
 
 #[cfg(test)]

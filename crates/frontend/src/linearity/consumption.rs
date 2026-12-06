@@ -1,6 +1,7 @@
 use super::{
-    Contract, Created, Creation, ExprKind, FunctionKey, Leaving, Origin, Path, Place,
-    ResourceError, ResourceSlot, State, Walk, creation_label, d, is_local, place,
+    Consumption, Contract, Created, Creation, DroppedResource, ExprKind, FunctionKey, Leaving,
+    Origin, Path, PathEnd, Place, ResourceError, ResourceSlot, SiteLabel, State, Walk, WalkContext,
+    creation_label, d, is_local, place,
 };
 
 impl Walk<'_, '_> {
@@ -115,7 +116,7 @@ impl Walk<'_, '_> {
         if origins.is_empty() {
             return;
         }
-        if self.guarded {
+        if self.context == WalkContext::Guard {
             self.errors.push(ResourceError {
                 at: Some(at),
                 message: "a guard cannot consume a resource".to_owned(),
@@ -218,7 +219,10 @@ impl Walk<'_, '_> {
             at: Some(place(expr)),
             message,
             label: "used again here".to_owned(),
-            also: Some((gone, self.gone_label(gone))),
+            also: Some(SiteLabel {
+                site: gone,
+                text: self.gone_label(gone),
+            }),
             help: None,
         }
     }
@@ -255,16 +259,19 @@ impl Walk<'_, '_> {
     /// One way the function goes on ends here, answering `returned`: what
     /// is still held is kept where it is a parameter's and dropped where
     /// it was made here.
-    pub(super) fn end(&mut self, returned: &[Origin], (at, leaving): (Place, Leaving)) {
+    pub(super) fn end(&mut self, returned: &[Origin], end: PathEnd) {
         let mut path = Path {
-            end: (at, leaving),
+            end,
             taken: Vec::new(),
             kept: Vec::new(),
             partly: self.partly_consumed(),
         };
         for origin in returned {
             if let Origin::Parameter(parameter) = origin {
-                path.taken.push((*parameter, Some(at)));
+                path.taken.push(Consumption {
+                    parameter: *parameter,
+                    site: end.site,
+                });
             }
         }
         let mut dropped = Vec::new();
@@ -273,17 +280,23 @@ impl Walk<'_, '_> {
                 match (slot.state, origin) {
                     (State::Available, Origin::Parameter(parameter)) => path.kept.push(*parameter),
                     (State::Available, Origin::Created(place, created)) => {
-                        dropped.push((*place, *created));
+                        dropped.push(DroppedResource {
+                            site: *place,
+                            resource: *created,
+                        });
                     }
                     (State::Gone(gone), Origin::Parameter(parameter)) => {
-                        path.taken.push((*parameter, Some(gone)));
+                        path.taken.push(Consumption {
+                            parameter: *parameter,
+                            site: gone,
+                        });
                     }
                     (State::Gone(_) | State::Unknown | State::Empty, _) => {}
                 }
             }
         }
         for created in dropped {
-            self.errors.push(self.dropped(created, (at, leaving)));
+            self.errors.push(self.dropped(created, end));
         }
         self.paths.push(path);
     }
@@ -313,8 +326,14 @@ impl Walk<'_, '_> {
     /// A resource made at `created` that nothing uses up before `end`.
     pub(super) fn dropped(
         &self,
-        (at, created): (Place, Created),
-        (end, leaving): (Place, Leaving),
+        DroppedResource {
+            site: at,
+            resource: created,
+        }: DroppedResource,
+        PathEnd {
+            site: end,
+            kind: leaving,
+        }: PathEnd,
     ) -> ResourceError {
         let name = self.facts.name(self.function);
         let resource = self.facts.called(created.resource, "resource");
@@ -338,7 +357,10 @@ impl Walk<'_, '_> {
             at: Some(at),
             message: format!("`{name}` does not consume or return {what} on every path"),
             label: creation_label(created, &resource),
-            also: (end != at).then_some((end, still)),
+            also: (end != at).then_some(SiteLabel {
+                site: end,
+                text: still,
+            }),
             help: Some(help.to_owned()),
         }
     }

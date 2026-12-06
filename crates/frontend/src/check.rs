@@ -274,8 +274,23 @@ struct MethodImpl {
     bound: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(try_from = "BoundSnapshot", into = "BoundSnapshot")]
 struct Bound {
+    owner: Ty,
+    member: Symbol,
+    ty: Ty,
+    reach: Reach,
+    through: Option<Symbol>,
+    numeral: Option<NumeralOperation>,
+    /// The source site lets later uses point back to the inferred bound.
+    origin: Option<ModuleSite>,
+}
+
+// Existing snapshots encode the receiver as two booleans.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename = "Bound")]
+struct BoundSnapshot {
     owner: Ty,
     member: Symbol,
     ty: Ty,
@@ -283,8 +298,44 @@ struct Bound {
     bare: bool,
     through: Option<Symbol>,
     numeral: Option<NumeralOperation>,
-    /// The source site lets later uses point back to the inferred bound.
     origin: Option<ModuleSite>,
+}
+
+impl TryFrom<BoundSnapshot> for Bound {
+    type Error = &'static str;
+
+    fn try_from(snapshot: BoundSnapshot) -> Result<Self, Self::Error> {
+        let reach = match (snapshot.associated, snapshot.bare) {
+            (false, false) => Reach::Called,
+            (false, true) => Reach::Bare,
+            (true, false) => Reach::Type,
+            (true, true) => return Err("a bound cannot use both a type and a bare receiver"),
+        };
+        Ok(Self {
+            owner: snapshot.owner,
+            member: snapshot.member,
+            ty: snapshot.ty,
+            reach,
+            through: snapshot.through,
+            numeral: snapshot.numeral,
+            origin: snapshot.origin,
+        })
+    }
+}
+
+impl From<Bound> for BoundSnapshot {
+    fn from(bound: Bound) -> Self {
+        Self {
+            owner: bound.owner,
+            member: bound.member,
+            ty: bound.ty,
+            associated: bound.reach == Reach::Type,
+            bare: bound.reach == Reach::Bare,
+            through: bound.through,
+            numeral: bound.numeral,
+            origin: bound.origin,
+        }
+    }
 }
 
 /// The numeral syntax determines the operation, independent of names.
@@ -301,8 +352,7 @@ impl Bound {
             owner: substitute(self.owner, replacements),
             member: self.member,
             ty: substitute(self.ty, replacements),
-            associated: self.associated,
-            bare: self.bare,
+            reach: self.reach,
             through: self.through,
             numeral: self.numeral,
             origin: self.origin,
@@ -549,7 +599,30 @@ struct PendingClosing {
     module: ModuleId,
     span: super::ast::Span,
     ty: Ty,
-    rows: Vec<(h::Pattern, bool)>,
+    rows: Vec<CoverageRow<h::Pattern>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Coverage {
+    Unconditional,
+    Guarded,
+}
+
+#[derive(Clone, Debug)]
+struct CoverageRow<P> {
+    pattern: P,
+    coverage: Coverage,
+}
+
+impl CoverageRow<h::Pattern> {
+    const fn for_guard<T>(pattern: h::Pattern, guard: Option<&T>) -> Self {
+        let coverage = if guard.is_some() {
+            Coverage::Guarded
+        } else {
+            Coverage::Unconditional
+        };
+        Self { pattern, coverage }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -635,7 +708,7 @@ struct Checker<'a> {
     pending_bare: Vec<PendingBare>,
     pending_closings: Vec<PendingClosing>,
     joins: Vec<Join>,
-    pending_join_inputs: Vec<PendingJoinInput>,
+    pending_join_inputs: Vec<Option<PendingJoinInput>>,
     bounds: HashMap<Symbol, Vec<Bound>>,
     variable_names: HashMap<Symbol, HashMap<Symbol, u32>>,
     /// A partial signature constrains inference while leaving its holes open.
@@ -671,7 +744,10 @@ fn apply_signature(
     scheme: &Scheme,
     symbols: &Symbols,
 ) -> Result<HashMap<u32, Ty>, CallMismatch> {
-    let (instantiated, replacements) = infer.instantiated(scheme);
+    let unify::Instantiation {
+        ty: instantiated,
+        replacements,
+    } = infer.instantiated(scheme);
     let View::Function(parameters, result) = instantiated.view() else {
         return Err(CallMismatch::Message(
             "a method declaration is not a function".to_string(),
