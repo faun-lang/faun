@@ -1,0 +1,9 @@
+error: this arm cannot run
+ --> an_arm_after_a_catch_all_cannot_run.fn:4:3
+  |
+3 |   _ then 1
+  |   - this matches them
+4 |   0 then 2
+  |   ^ earlier arms match all of these values
+  |
+  = help: remove this arm, or move it up

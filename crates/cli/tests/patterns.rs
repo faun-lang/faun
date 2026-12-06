@@ -4,7 +4,8 @@
 //! written as clauses, as one `is ( arms )`, or as a chain of `if`s. Where
 //! some sampled value is matched by no clause without a guard, checking must
 //! reject the function; otherwise each value must return the clause the model
-//! picks. The coverage check and pattern compilation are each held to the
+//! picks. A clause or arm the model never reaches is dropped first, since
+//! checking rejects one. The coverage check and pattern compilation are each held to the
 //! model rather than to each other: planning trusts that a way checking found
 //! covered is one no value takes, and a disagreement would be a program that
 //! compiles and never returns.
@@ -564,6 +565,32 @@ fn evaluate_model(function: &Function, values: &[Value]) -> Modelled {
     }
 }
 
+/// Drops the clauses and arms no value reaches, which checking rejects. What is
+/// left must be accepted, so a clause wrongly called unreachable is found. An
+/// `if` chain may keep its own.
+fn without_unreachable(mut function: Function) -> Function {
+    if function.form == Form::Chain {
+        return function;
+    }
+    let mut waiting = sample_arguments(&function.parameters);
+    function.clauses.retain(|clause| {
+        let is_matched = |values: &Vec<Value>| {
+            let mut bound = HashMap::new();
+            clause
+                .patterns
+                .iter()
+                .zip(values)
+                .all(|(pattern, value)| matches(pattern, value, &mut bound))
+        };
+        let is_reached = waiting.iter().any(is_matched);
+        if clause.guard.is_none() {
+            waiting.retain(|values| !is_matched(values));
+        }
+        is_reached
+    });
+    function
+}
+
 fn write_program(functions: &[&Function], spell_calls: impl Fn(&Function) -> String) -> String {
     let mut written = "Opt : [Some(Nat), None]\n\n".to_owned();
     for function in functions {
@@ -703,6 +730,12 @@ fn assert_draw_is_complete(functions: &[Function]) {
     assert!(has_is_guard, "no `is` guard drawn");
 }
 
+fn find_uncovered(function: &Function) -> Option<Vec<Value>> {
+    sample_arguments(&function.parameters)
+        .into_iter()
+        .find(|values| !evaluate_model(function, values).covered)
+}
+
 fn check_rejected_as_uncovering(function: &Function, values: &[Value]) -> Option<String> {
     let package = Package::new(
         &format!("patterns-{}", function.name),
@@ -798,15 +831,16 @@ fn clauses_match_patterns() {
     assert_draw_is_complete(&functions);
     let mut wrong = Vec::new();
     let mut covering = Vec::new();
-    for function in &functions {
-        let uncovered = sample_arguments(&function.parameters)
-            .into_iter()
-            .find(|values| !evaluate_model(function, values).covered);
-        match uncovered {
-            None => covering.push(function),
-            Some(values) => wrong.extend(check_rejected_as_uncovering(function, &values)),
+    for function in functions {
+        match find_uncovered(&function) {
+            // The coverage check can need a catch-all the model does not.
+            None => covering.extend(
+                Some(without_unreachable(function)).filter(|left| find_uncovered(left).is_none()),
+            ),
+            Some(values) => wrong.extend(check_rejected_as_uncovering(&function, &values)),
         }
     }
+    let covering: Vec<_> = covering.iter().collect();
     for (batch, functions) in covering.chunks(BATCH).enumerate() {
         wrong.extend(check_results_as_modelled(batch, functions));
     }

@@ -1,0 +1,6 @@
+Color : [Red, Green]
+f : (Color, Bool) -> Nat
+f(Red, _) -> 1
+f(_, True) -> 2
+f(Green, False) -> 3
+f(_, _) -> 4

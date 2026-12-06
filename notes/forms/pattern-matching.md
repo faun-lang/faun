@@ -142,7 +142,8 @@ covers where every list pattern beside it reads the same from the end, as
 Beside a front that tests, `[Enter(n), *rest]`, it covers nothing. Missing
 cases are rejected with examples of them: the first three, and how many more
 there are. One clause is marked where it is too narrow; several, at the
-function's name; an `is`, at what it tests:
+function's name; an `is`, at what it tests. A clause or arm that earlier
+ones leave nothing to match is rejected too. A missing case is shown so:
 
 ```text
 error: `parse_cmd` does not handle every list
@@ -321,6 +322,18 @@ not an operator.
 puts the value first. In Faun the order says whether a line can fail: `P =
 expr` cannot, `expr is P` can, and a binding whose pattern can fail is
 rejected with advice to write the test.
+
+### Why is a clause that cannot run an error?
+
+A clause or arm after others that match all it does is never chosen:
+`f(0) -> 2` after `f(_) -> 1`, or a catch-all after every case. Rust, OCaml
+and Haskell warn of it. Faun has no warnings, and the program says two
+things of one value, of which only the first is true, so it is rejected.
+
+The cost is that a catch-all cannot stand ready for a constructor added
+later. The missing case is then an error, which says where to handle it.
+A range is judged as if it matched anything, so one that earlier ranges
+tile is accepted.
 
 ### Why don't guards count toward coverage?
 
@@ -508,6 +521,8 @@ mismatch notes that such a block returns `{}`, and points at its last line.
   shadowing, and a binding again that nothing reads is rejected; `continue`
   and `break`, which leaving lines and arms had taken beside `return`, went
   with loops ([iteration](../iteration.md)).
+- **2026-12-06:** a clause or arm that cannot run came to be rejected. It
+  had been left to a linter.
 
 ## Related
 
