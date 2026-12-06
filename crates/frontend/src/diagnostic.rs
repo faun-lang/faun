@@ -1,24 +1,8 @@
-//! What the frontend says when it refuses a program.
+//! [`Diagnostic`] renders frontend errors in the style of rustc.
 //!
-//! A [`Diagnostic`] is a message, the places it points at, and what else
-//! helps understand or fix it, rendered as rustc renders one: the message,
-//! `path:line:column`, each line a place is on with marks under the place
-//! and what is there beside them, then its notes and help. Where it
-//! happened is marked `^`; other places explaining it `-`. Places are
-//! resolved when the diagnostic is made, while the source is at hand, so a
-//! diagnostic renders on its own. One made where no source is known
-//! renders as its message. Either way it starts `error: `, as each
-//! diagnostic found with it does.
-//!
-//! A mismatch says what was expected and what was found beside the place,
-//! where that fits: when saying both there would run a line of marks past
-//! [`WIDTH`] columns, the place says only that they differ, and the two
-//! types are told below it, one above the other, as rustc tells long ones.
-//!
-//! Reading a file refuses with a syntax error, and every pass after loading
-//! with a `PassError`: a place in a module rather than in a source, so it is
-//! made without the sources at hand. Either gathers the same [`Advice`],
-//! carried over when it is told as a diagnostic.
+//! Locations resolve while the source is available so diagnostics can
+//! render independently of it. Wide type mismatches move to a note to
+//! keep the snippet within [`WIDTH`] columns.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -28,12 +12,9 @@ use unicode_width::UnicodeWidthStr;
 use crate::ast::Span;
 use crate::source::Source;
 
-/// How wide a line of marks may run with a mismatch's types beside it,
-/// in columns: the width of a terminal by default, which is the width
-/// rustc's and Elm's messages keep to.
+/// The width matches the default terminal width used by rustc and Elm.
 pub const WIDTH: usize = 80;
 
-/// What a mismatch says, and below its snippet where that is too wide.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Types {
     pub expected: String,
@@ -41,50 +22,37 @@ pub struct Types {
 }
 
 impl Types {
-    /// Said beside the place: `` expected `Nat`, found `Bool` ``.
     #[must_use]
     pub fn label(&self) -> String {
         format!("expected `{}`, found `{}`", self.expected, self.found)
     }
 
-    /// Said below the snippet, the two types aligned.
     #[must_use]
     pub fn note(&self) -> String {
         format!("expected `{}`\n   found `{}`", self.expected, self.found)
     }
 }
 
-/// What a place says when its types are told below it instead.
 pub const TYPES_DIFFER: &str = "expected one type, found another";
 
-/// What a refusal says besides its message, gathered by a pass before the
-/// source is at hand: what is at its place, what explains it, and what
-/// would fix it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Advice {
-    /// What is at the place; may be empty.
     pub label: String,
-    /// The types a mismatch expected and found, said beside the place as
-    /// its label, or below it where that is too wide. Boxed, as few
-    /// refusals have them, to keep a `Result` carrying one small.
+    /// The types are boxed to keep the common error representation small.
     pub types: Option<Box<Types>>,
     pub notes: Vec<String>,
     pub help: Vec<String>,
 }
 
-/// A pass's refusal, which carries [`Advice`] to its diagnostic.
 pub trait Advised: Sized {
     fn advice(&mut self) -> &mut Advice;
 
-    /// The same, saying what is at its place.
     #[must_use]
     fn label(mut self, label: impl Into<String>) -> Self {
         self.advice().label = label.into();
         self
     }
 
-    /// The same, saying what type was expected at its place and what was
-    /// found there.
     #[must_use]
     fn expected_found(mut self, expected: impl Into<String>, found: impl Into<String>) -> Self {
         let types = Types {
@@ -110,7 +78,6 @@ pub trait Advised: Sized {
     }
 }
 
-/// `count` of `noun`, as a sentence says it: `1 argument`, `2 arguments`.
 pub(crate) fn counted(count: usize, noun: &str) -> String {
     if count == 1 {
         format!("1 {noun}")
@@ -119,7 +86,6 @@ pub(crate) fn counted(count: usize, noun: &str) -> String {
     }
 }
 
-/// How many `were given`, as a sentence says it: `1 was`, `2 were`.
 pub(crate) fn given(count: usize) -> String {
     if count == 1 {
         "1 was".to_owned()
@@ -140,37 +106,28 @@ pub(crate) struct SiteLabel {
     pub(crate) text: String,
 }
 
-/// Why a pass after loading refuses a program: what it says, where, and
-/// what else helps. Places are a module and a span, so a refusal is made
-/// without the sources at hand and told as a [`Diagnostic`] by whoever holds
-/// them.
+/// Passes record module spans so they can report errors without source text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PassError {
     pub message: String,
-    /// Where it happened. A refusal made where that is not known is placed
-    /// by whoever knows it; one never placed is told without a place.
+    /// A later pass may supply the location when it is unknown here.
     pub at: Option<ModuleSite>,
-    /// Boxed, as it is only filled on the way out, so a `Result` carrying
-    /// the refusal stays small on the path that succeeds.
+    /// Boxing keeps the result small on the success path.
     pub advice: Box<Advice>,
-    /// Other places explaining it, and what is at each.
     pub secondary: Vec<SiteLabel>,
 }
 
 impl PassError {
-    /// A refusal at `span` in `module`.
     pub(crate) fn at(module: crate::ModuleId, span: Span, message: impl Into<String>) -> Self {
         Self::from(message.into()).placed(module, span)
     }
 
-    /// The same, at `span` in `module`.
     #[must_use]
     pub(crate) const fn placed(mut self, module: crate::ModuleId, span: Span) -> Self {
         self.at = Some(ModuleSite { module, span });
         self
     }
 
-    /// The same, saying too what is at another place explaining it.
     #[must_use]
     pub(crate) fn also(
         mut self,
@@ -185,14 +142,12 @@ impl PassError {
         self
     }
 
-    /// The same, saying another thing first.
     #[must_use]
     pub(crate) fn retitled(mut self, message: impl Into<String>) -> Self {
         self.message = message.into();
         self
     }
 
-    /// Told as a diagnostic, each place read from the source of its module.
     pub(crate) fn into_diagnostic<'s>(
         self,
         source: impl Fn(crate::ModuleId) -> &'s Source,
@@ -237,24 +192,22 @@ impl Advised for PassError {
     }
 }
 
-/// A span resolved against its source: where it is, and the line it is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
     pub path: PathBuf,
-    /// One-based.
+    /// Line numbers start at one.
     pub line: usize,
-    /// One-based, in characters.
+    /// Columns count characters starting at one.
     pub column: usize,
-    /// The whole line the span starts on, without its newline.
+    /// The source line excludes its trailing newline.
     pub text: String,
-    /// How many characters of that line the span covers, at least one.
+    /// Width counts at least one character on the starting line.
     pub width: usize,
 }
 
 const DIAGNOSTIC_TAB: &str = "    ";
 
-/// Display width after substituting each tab by four literal spaces. Source
-/// locations still count characters; only the displayed snippet uses cells.
+// Locations count characters, but snippets use display cells.
 fn cells(text: &str) -> usize {
     text.split('\t').map(UnicodeWidthStr::width).sum::<usize>()
         + text.bytes().filter(|&byte| byte == b'\t').count() * DIAGNOSTIC_TAB.len()
@@ -275,7 +228,6 @@ impl Location {
         )
     }
 
-    /// Resolve `span` in `source`.
     #[must_use]
     pub fn of(source: &Source, span: Span) -> Self {
         let text = source.text();
@@ -295,35 +247,26 @@ impl Location {
     }
 }
 
-/// A place a diagnostic points at, and what it says of it there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Label {
     pub location: Location,
-    /// Written after the marks under the place; may be empty.
     pub text: String,
-    /// Where it happened and is a mismatch, the types expected and found
-    /// there, which `text` says unless that would be too wide.
+    /// Only the primary label can supply types for the mismatch note.
     pub types: Option<Types>,
 }
 
-/// Why a program was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub message: String,
-    /// The places it points at, where a source is known: first where it
-    /// happened, marked `^`, then any others explaining it, marked `-`.
+    /// The primary label precedes any secondary labels.
     pub labels: Vec<Label>,
-    /// What else explains it.
     pub notes: Vec<String>,
-    /// What would fix it.
     pub help: Vec<String>,
-    /// The diagnostics found with this one, told after it: the other lines
-    /// of a file that could not be read.
+    /// Related diagnostics render after this one.
     pub also: Vec<Self>,
 }
 
 impl Diagnostic {
-    /// A diagnostic with no place in the source.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -334,14 +277,12 @@ impl Diagnostic {
         }
     }
 
-    /// The same, at `span` in `source`.
     #[must_use]
     pub fn at(self, source: &Source, span: Span) -> Self {
         let location = Location::of(source, span);
         self.at_location(location)
     }
 
-    /// The same, at a place already resolved.
     #[must_use]
     pub fn at_location(mut self, location: Location) -> Self {
         let primary = Label {
@@ -357,8 +298,7 @@ impl Diagnostic {
         self
     }
 
-    /// The same, saying what is at the place it happened. Where no place is
-    /// known there is nowhere to say it.
+    /// The label requires a primary location.
     #[must_use]
     pub fn label(mut self, text: impl Into<String>) -> Self {
         if let Some(primary) = self.labels.first_mut() {
@@ -367,7 +307,6 @@ impl Diagnostic {
         self
     }
 
-    /// The same, with what a pass said besides its message.
     #[must_use]
     pub fn advised(self, advice: Advice) -> Self {
         let mut diagnostic = self.label(advice.label);
@@ -379,15 +318,13 @@ impl Diagnostic {
         diagnostic
     }
 
-    /// The same, pointing too at `span` in `source`, which explains it.
     #[must_use]
     pub fn secondary(self, source: &Source, span: Span, text: impl Into<String>) -> Self {
         let location = Location::of(source, span);
         self.secondary_at(location, text)
     }
 
-    /// The same, pointing too at a place already resolved. One given before
-    /// any place it happened would be read as that place, so it is dropped.
+    /// A secondary label requires a primary location.
     #[must_use]
     pub fn secondary_at(mut self, location: Location, text: impl Into<String>) -> Self {
         if !self.labels.is_empty() {
@@ -401,14 +338,12 @@ impl Diagnostic {
         self
     }
 
-    /// Where it happened, when a source is known.
     #[must_use]
     pub fn location(&self) -> Option<&Location> {
         self.labels.first().map(|label| &label.location)
     }
 
-    /// The same, each place in it shown from `base` where it lies beneath:
-    /// as a command shows paths from where it was run.
+    /// Paths beneath `base` become relative.
     #[must_use]
     pub fn relative_to(mut self, base: &Path) -> Self {
         for label in &mut self.labels {
@@ -424,8 +359,6 @@ impl Diagnostic {
         self
     }
 
-    /// The same, saying what type was expected where it happened and what
-    /// was found there.
     #[must_use]
     pub fn expected_found(self, expected: impl Into<String>, found: impl Into<String>) -> Self {
         let types = Types {
@@ -445,17 +378,12 @@ impl Diagnostic {
         self
     }
 
-    /// The same, with a mismatch whose types would run its line of marks
-    /// past [`WIDTH`] columns telling them below the snippet rather than
-    /// beside the place.
     fn fitted(&self, gutter: &str) -> std::borrow::Cow<'_, Self> {
         let Some((primary, Some(types))) = self.labels.first().map(|label| (label, &label.types))
         else {
             return std::borrow::Cow::Borrowed(self);
         };
         let at = &primary.location;
-        // The gutter, ` | `, what is before the place, its marks, a space,
-        // and the label.
         let (column, width) = at.display_marks();
         let wide = gutter.len() + 3 + column - 1 + width + 1 + cells(&primary.text);
         if primary.text != types.label() || wide <= WIDTH {
@@ -473,17 +401,11 @@ impl Diagnostic {
         self
     }
 
-    /// The same, rendered for a terminal: in rustc's colours, `error` red,
-    /// the message bold, the gutter and other places blue, where it
-    /// happened red, and `note` and `help` green and cyan.
     #[must_use]
     pub const fn colored(&self) -> Colored<'_> {
         Colored(self)
     }
 
-    /// Write the lines its labels are on, each followed by the marks under
-    /// its places, file by file with the file it happened in first. Lines
-    /// not next to each other are parted by `...`.
     fn write_snippets(
         &self,
         f: &mut fmt::Formatter<'_>,
@@ -549,8 +471,6 @@ impl Diagnostic {
         files
     }
 
-    /// Write its notes, then its help. One of several lines is aligned
-    /// after its `note: `.
     fn write_footer(&self, f: &mut fmt::Formatter<'_>, gutter: &str, paint: Paint) -> fmt::Result {
         let equals = paint.with(GUTTER, " =");
         let notes = self.notes.iter().map(|note| (note, "note", NOTE));
@@ -564,7 +484,6 @@ impl Diagnostic {
         Ok(())
     }
 
-    /// Write it, in colour where `paint` says so.
     fn render(&self, f: &mut fmt::Formatter<'_>, paint: Paint) -> fmt::Result {
         let message = paint.with(BOLD, format_args!(": {}", self.message));
         write!(f, "{}{message}", paint.with(ERROR, "error"))?;
@@ -600,7 +519,6 @@ impl Diagnostic {
     }
 }
 
-/// A diagnostic rendered for a terminal; see [`Diagnostic::colored`].
 #[derive(Debug)]
 pub struct Colored<'a>(&'a Diagnostic);
 
@@ -610,8 +528,6 @@ impl fmt::Display for Colored<'_> {
     }
 }
 
-/// Whether a rendering is coloured, and how text is when it is: an ANSI
-/// select-graphic-rendition code around it.
 #[derive(Clone, Copy)]
 enum Paint {
     Plain,
@@ -644,8 +560,6 @@ impl Paint {
         }
     }
 
-    /// The style of a place's marks and what it says: where it happened,
-    /// or another place.
     fn of(self, kind: LabelKind, text: impl fmt::Display) -> String {
         self.with(
             if kind == LabelKind::Primary {
@@ -658,18 +572,13 @@ impl Paint {
     }
 }
 
-/// rustc's colours: bold red for an error and where it happened, bold for
-/// the message, bold blue for the gutter and other places, and the bright
-/// colours of its `note` and `help` levels.
+// These colors follow rustc's diagnostic palette.
 const ERROR: &str = "1;31";
 const BOLD: &str = "1";
 const GUTTER: &str = "1;34";
 const NOTE: &str = "1;92";
 const HELP: &str = "1;96";
 
-/// Write the marks under one line's places. Places apart from each other
-/// share a row, the rightmost saying what it is beside its marks and each
-/// other below, hung from a `|`; places that overlap each get a row.
 fn write_marks(
     f: &mut fmt::Formatter<'_>,
     gutter: &str,
@@ -711,8 +620,6 @@ fn write_marks(
     Ok(())
 }
 
-/// The marks under `labels`, `^` for where it happened and `-` elsewhere,
-/// then `text` after them, in the style of the place that says it.
 fn write_row(
     f: &mut fmt::Formatter<'_>,
     labels: &[SnippetLabel<'_>],
@@ -741,8 +648,6 @@ fn write_row(
     Ok(())
 }
 
-/// A `|` under the start of each of `labels`, the last replaced by `text`
-/// where there is one.
 fn write_pipes(
     f: &mut fmt::Formatter<'_>,
     labels: &[&SnippetLabel<'_>],
@@ -773,7 +678,6 @@ impl fmt::Display for Diagnostic {
 
 impl std::error::Error for Diagnostic {}
 
-/// A diagnostic told to someone is its rendering.
 impl From<Diagnostic> for String {
     fn from(diagnostic: Diagnostic) -> Self {
         diagnostic.to_string()
@@ -811,9 +715,6 @@ mod tests {
         );
     }
 
-    /// Other places explaining it are marked `-`, in line order, with lines
-    /// not next to each other parted by `...`, and the gutter as wide as the
-    /// widest line number.
     #[test]
     fn a_diagnostic_points_too_at_what_explains_it() {
         let mut sources = Sources::default();
@@ -844,8 +745,6 @@ mod tests {
         );
     }
 
-    /// Places on one line share a row of marks; the rightmost says what it
-    /// is beside them, and the others below, hung from a `|`.
     #[test]
     fn places_on_one_line_share_a_row() {
         let mut sources = Sources::default();
@@ -868,9 +767,6 @@ mod tests {
         );
     }
 
-    /// A mismatch whose types beside its place would run the line of marks
-    /// past `WIDTH` says only that they differ there, and tells them below,
-    /// aligned; one that fits says them beside it.
     #[test]
     fn a_wide_mismatch_tells_its_types_below() {
         let mut sources = Sources::default();
@@ -905,8 +801,6 @@ mod tests {
         );
     }
 
-    /// Places side by side share a row with no space between their marks,
-    /// as a method's name and its argument list do.
     #[test]
     fn places_side_by_side_share_a_row() {
         let mut sources = Sources::default();

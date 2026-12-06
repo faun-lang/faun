@@ -1,7 +1,7 @@
-//! Emit pattern-compiled decisions as Barb declarations and bodies.
+//! [`lower_package_to_barb`] emits Barb from a pattern-compiled program.
 //!
-//! Source patterns and clause selection are gone before this pass. The emitter
-//! assigns Barb IDs, chooses constructor layouts and records diagnostic sites.
+//! Pattern compilation has already resolved source patterns and clause
+//! selection, so lowering can work directly from decisions.
 
 #![allow(clippy::too_many_lines)]
 
@@ -20,8 +20,6 @@ use crate::pattern_compile::{self as p, Decision, Unpack, Value};
 use crate::platform::Platform;
 use crate::specialize::{self, Connective, FunctionKey, Type, TypeKind};
 
-/// Specialize what `entry`, a monomorphic parameterless function, reaches
-/// and emit Barb, for a test to read one definition's lowering.
 #[cfg(test)]
 fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Diagnostic> {
     let cx = &checked.cx;
@@ -35,18 +33,10 @@ fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Dia
         .map_err(|error| cx.to_diagnostic(error))
 }
 
-/// Emit a pattern-compiled package as Barb, starting at its `main! : Host -> []`
-/// when it is an application.
-///
-/// The Barb entry is `main!` as written. `Host` holds its fields itself, each
-/// named as the source spells it; machine lowering recognizes the startup
-/// values among them, names the entry's parameters for them and drops those
-/// nothing reads. `Host`'s bodyless methods are the target's routines, called
-/// with the `Host` they were handed, as the source says.
+/// The Barb entry preserves the source `main!` and its host parameter.
 ///
 /// # Errors
-///
-/// Reports Barb construction failures and a target without `exit!`.
+/// Reports Barb construction failures or a missing `exit!` routine.
 pub(crate) fn lower_package_to_barb(
     program: p::Program,
     cx: &Context,
@@ -57,21 +47,12 @@ pub(crate) fn lower_package_to_barb(
         .map_err(|error| cx.to_diagnostic(error))
 }
 
-/// One definition and what it reaches as Barb, to be asked what it answers
-/// where it is compiled.
 pub(crate) struct Definition {
     pub(crate) program: barb::Program,
     pub(crate) function: FnId,
-    /// The constructor each of Barb's is, of those a type declares.
     pub(crate) constructors: HashMap<CtorId, Symbol>,
 }
 
-/// Emit `program`, which is what its entry reaches and nothing else, as
-/// Barb: the entry is one definition, taking whatever it takes.
-///
-/// # Errors
-///
-/// Reports Barb construction failures.
 pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, PassError> {
     let mut lowerer = Lowerer::new(program, cx, None)?;
     let function = lowerer.emit()?;
@@ -87,35 +68,26 @@ pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Defi
     })
 }
 
-/// How a widening rebuilds each constructor, or a product's fields.
 type Widening = Vec<(Option<Symbol>, Vec<(Type, Type)>)>;
 
 struct Lowerer<'a> {
     cx: &'a Context,
     prelude: &'a PreludeIds,
-    /// The target, present when lowering an application.
     platform: Option<&'a Platform>,
     program: p::Program,
     types: BTreeSet<Type>,
-    /// The declared types found and not yet taken apart for the types
-    /// their fields hold.
     unexpanded: Vec<Type>,
     type_ids: HashMap<Type, TypeId>,
     constructor_ids: HashMap<(Symbol, Type), CtorId>,
     record_constructor_ids: HashMap<Type, CtorId>,
     record_wrappers: HashMap<Type, Type>,
     function_ids: HashMap<FunctionKey, FnId>,
-    /// Each pair of types a value is widened between, which one function
-    /// rebuilding it answers for.
     widenings: BTreeSet<(Type, Type)>,
     widen_ids: HashMap<(Type, Type), FnId>,
-    /// Each list type a split takes apart where the plan has a way no value
-    /// takes: one function for each, which calls itself and answers the
-    /// uninhabited `[]`, so the tier below knows it never comes back.
+    /// Each unreachable list split has a helper with result type `[]`.
     unreachables: BTreeSet<Type>,
     unreachable_ids: HashMap<Type, FnId>,
-    /// The comparisons of naturals a numeral's test is written with,
-    /// written once where a numeral is matched.
+    /// Comparisons are absent unless the program matches a numeral.
     numerals: Option<Numerals>,
     output: barb::Program,
 }
@@ -154,7 +126,6 @@ impl<'a> Lowerer<'a> {
         Ok(self.output)
     }
 
-    /// Emit the whole program, answering which definition its entry is.
     fn emit(&mut self) -> Result<FnId, PassError> {
         self.declare_types();
         self.define_types()?;
@@ -172,14 +143,12 @@ impl<'a> Lowerer<'a> {
             .entry
             .as_ref()
             .expect("only an application, which has an entry, is lowered to Barb");
-        // What is lowered is a Barb program by construction; Barb checks
-        // it again before optimizing, and a refusal there is a mistake here.
+        // Barb validation failures indicate a compiler bug.
         let entry = self.function_ids[entry];
         self.output.set_entry(entry);
         Ok(entry)
     }
 
-    /// Find every type the program holds, each of which Barb declares.
     fn discover(&mut self) -> Result<(), PassError> {
         let functions = std::mem::take(&mut self.program.functions);
         let found = self.discover_in(&functions);
@@ -199,8 +168,7 @@ impl<'a> Lowerer<'a> {
                 self.collect_decision(decision, result)?;
             }
         }
-        // Each declared type found is taken apart once, for what its
-        // fields hold, which may be more declared types.
+        // A declared type can introduce more declared types through its fields.
         while let Some(ty) = self.unexpanded.pop() {
             let TypeKind::Named(name, _) = ty.kind() else {
                 continue;
@@ -333,7 +301,7 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Project(receiver, _) => self.collect_expr(receiver, result_type)?,
             ExprKind::Return(value) => self.collect_expr(value, result_type)?,
-            // An `Err` answered early is widened into what is answered.
+            // An early `Err` may need widening to the function's result type.
             ExprKind::Try(value) => {
                 self.collect_expr(value, result_type)?;
                 if let (TypeKind::Named(_, taken), TypeKind::Named(_, result_types)) =
@@ -352,8 +320,6 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    /// Note that values of `from` are widened to `to`, and so are whatever
-    /// of their fields differ between the two.
     fn collect_widening(&mut self, from: Type, to: Type) -> Result<(), PassError> {
         if from == to || !self.widenings.insert((from, to)) {
             return Ok(());
@@ -370,9 +336,6 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    /// Each constructor of `from` with its fields' types there and in `to`,
-    /// which holds every one of them. A record is one constructor, named
-    /// by nothing.
     fn widening_fields(&self, from: Type, to: Type) -> Result<Widening, PassError> {
         if let (Some(source), Some(target)) = (from.members(), to.members()) {
             return Ok(vec![(None, source.into_iter().zip(target).collect())]);
@@ -508,7 +471,6 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    /// A record's fields, each named as the program spells it.
     fn named_fields(&self, fields: &[(Symbol, Type)]) -> Vec<barb::Field<'a>> {
         fields
             .iter()
@@ -516,9 +478,7 @@ impl<'a> Lowerer<'a> {
             .collect()
     }
 
-    /// A nominal wrapper around a record holds the record's fields itself,
-    /// each named as the program spells it. `Host`'s are the startup values
-    /// its target produces, which the target recognizes by those names.
+    /// The target finds startup values by their field names on `Host`.
     fn define_record_wrapper(&mut self, ty: Type, id: TypeId) {
         let TypeKind::Named(name, _) = ty.kind() else {
             unreachable!("a record wrapper is a named type")
@@ -577,10 +537,8 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Each function a way no value takes calls: itself, so it never
-    /// answers, and as `[]`, so its call may answer an arm of any type. It
-    /// takes the list split above that way, which is not known where the
-    /// way is left in, so folding never runs it.
+    /// The self-call never returns, so its `[]` fits any result type.
+    /// The split list is unknown on this path, so constant folding skips it.
     fn define_unreachables(&mut self) {
         for id in self.unreachable_ids.values().copied() {
             self.output
@@ -588,8 +546,6 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Each widening rebuilds a value in the wider type: the constructor it
-    /// was built with, each field widened in turn where its type differs.
     fn define_widenings(&mut self) -> Result<(), PassError> {
         let widenings: Vec<_> = self.widenings.iter().copied().collect();
         for (from, to) in widenings {
@@ -680,15 +636,13 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Declare and write the comparisons a numeral's test is written with,
-    /// each in the shape Barb recognizes as that comparison.
+    /// These definitions use the comparison forms recognized by Barb.
     fn define_numerals(&mut self) -> Numerals {
         let nat_ty = Type::named(self.prelude.nat, Vec::new());
         let bool_ty = Type::named(self.prelude.bool_, Vec::new());
         let (nat, bool_) = (self.type_ids[&nat_ty], self.type_ids[&bool_ty]);
         let yes = self.constructor_ids[&(self.prelude.bool_true, bool_ty)];
         let no = self.constructor_ids[&(self.prelude.bool_false, bool_ty)];
-        // Nought is nought, and a successor is one if what they succeed is.
         let equals = self.output.declare("numeral.equals", &[nat, nat], bool_);
         self.output.define(equals, |b, args| {
             let other = args[1];
@@ -701,8 +655,6 @@ impl<'a> Lowerer<'a> {
                 })
             })
         });
-        // Nothing is below nought, nought is below a successor, and a
-        // successor is below one if what it succeeds is.
         let less = self.output.declare("numeral.less", &[nat, nat], bool_);
         self.output.define(less, |b, args| {
             let first = args[0];
@@ -714,7 +666,6 @@ impl<'a> Lowerer<'a> {
                 }),
             })
         });
-        // At least the second and below the third.
         let within = self
             .output
             .declare("numeral.within", &[nat, nat, nat], bool_);
@@ -736,7 +687,6 @@ impl<'a> Lowerer<'a> {
     }
 }
 
-/// The comparisons of naturals a numeral's test is written with.
 #[derive(Clone, Copy)]
 struct Numerals {
     equals: FnId,
@@ -754,13 +704,11 @@ struct EmitContext<'a> {
     unreachable_ids: &'a HashMap<Type, FnId>,
     prelude: &'a PreludeIds,
     numerals: Option<Numerals>,
-    /// What the function or lambda being emitted answers, which a `?` in
-    /// it answers an `Err` early as.
+    /// The function's result type is the destination for a propagated `Err`.
     result_type: &'a Type,
 }
 
 impl EmitContext<'_> {
-    /// `value`, of type `from`, as a value of the wider `to`.
     fn widen(&self, builder: &mut Builder<'_>, value: Atom, from: Type, to: Type) -> Atom {
         if from == to {
             return value;
@@ -768,9 +716,6 @@ impl EmitContext<'_> {
         builder.call(self.widen_ids[&(from, to)], &[value])
     }
 
-    /// Build a value of `ty` with `constructor` from `fields`. A record
-    /// wrapper holds its record's fields itself, so its one field, the
-    /// record, is taken apart into them.
     fn construct(
         &self,
         builder: &mut Builder<'_>,
@@ -792,8 +737,6 @@ impl EmitContext<'_> {
         )
     }
 
-    /// What an arm of `owner` binds: its fields, except that a record
-    /// wrapper's arm binds the one record its fields make.
     fn arm_fields(&self, builder: &mut Builder<'_>, owner: Type, fields: &[Atom]) -> Vec<Atom> {
         self.record_wrappers.get(&owner).map_or_else(
             || fields.to_vec(),

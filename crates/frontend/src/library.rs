@@ -1,17 +1,9 @@
-//! The standard library checked alone, and a program checked after it.
+//! The standard package never imports the host, so its checked state can
+//! be shared across programs and targets.
 //!
-//! The standard package never imports the host, so it is the same on every
-//! target and for every program. [`Library::check`] takes it alone through
-//! every stage [`crate::checked()`] runs. What that leaves, the [`Earlier`]
-//! state, is what the host and the program are then loaded, resolved and
-//! checked against: sources, modules, symbols and sites are numbered on from
-//! the library's, and the typed program it checked is where the program's
-//! definitions are added. Nothing a later step does to its own modules
-//! reaches back into the library's.
-//!
-//! A [`Library`] is also what a snapshot holds: the compiler's build checks
-//! the built-in library and writes it ([`Library::write`]), and a compile
-//! reads it back ([`Library::read`]) in place of checking the library.
+//! [`Library::check`] checks it in isolation.
+//! The compiler build stores its result with [`Library::write`] so later
+//! compiles can use [`Library::read`] to skip checking it again.
 
 use rustc_hash::FxHashSet as HashSet;
 use serde::{Deserialize, Serialize};
@@ -28,34 +20,21 @@ use crate::resolve::{Resolution, ResolutionInput};
 use crate::typed;
 use crate::{Symbol, builders};
 
-/// What checking the modules loaded first leaves for checking those loaded
-/// after them: everything the later ones may read of the earlier ones.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Earlier {
-    /// How many modules are checked.
     pub(crate) modules: usize,
-    /// The next site, and which are splices' `to_str` calls.
     pub(crate) sites: h::Sites,
-    /// The standard identities, once the standard package is checked.
+    /// The prelude is available once the standard package has been checked.
     pub(crate) prelude: Option<PreludeIds>,
-    /// Which globals are values, and every alias.
     pub(crate) resolution: Resolution,
-    /// The functions that ask for record builders.
     #[serde(serialize_with = "crate::sorted::set")]
     pub(crate) pairings: HashSet<Symbol>,
-    /// Each definition's scheme and bounds, each constructor's and field's,
-    /// and the methods each spelling names.
     pub(crate) environment: check::Environment,
-    /// Every definition checked, as typed HIR, with the types declared and
-    /// the members each type has.
     pub(crate) typed: typed::Program,
 }
 
 impl Earlier {
-    /// Without the definitions named in `forgotten`: the library's
-    /// expectations, which are checked with it but which no program checked
-    /// after it can name or ask. A test of the library itself, `just
-    /// test-std`, checks it from its text in one step, and asks them there.
+    /// Only a test of the library itself runs the library's expectations.
     fn forget(&mut self, forgotten: &HashSet<Symbol>) {
         self.typed
             .functions
@@ -65,8 +44,6 @@ impl Earlier {
     }
 }
 
-/// The standard package, loaded and checked alone, and the loader that
-/// goes on to load the host and the program after it.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Library {
     loader: Loader,
@@ -79,10 +56,6 @@ pub(crate) struct LoadedWithLibrary {
 }
 
 impl Library {
-    /// Check the standard package `loader` holds, alone.
-    ///
-    /// # Errors
-    /// Reports what resolving or checking the standard package refuses.
     pub(crate) fn check(mut loader: Loader) -> Result<Self, Diagnostic> {
         let mut earlier = Earlier::default();
         let crate::ResolvedProgram {
@@ -144,20 +117,19 @@ impl Library {
         })
     }
 
-    /// The library as a snapshot: everything it holds, each type in its
-    /// environment resolved.
+    /// The snapshot stores resolved types.
     ///
     /// # Panics
-    /// Never: writing to memory does not fail.
+    /// Serializing a checked library to memory cannot fail.
     pub(crate) fn write(mut self) -> Vec<u8> {
         self.earlier.environment.close();
         postcard::to_allocvec(&self).expect("a library is written to memory")
     }
 
-    /// The library a snapshot [`Self::write`] wrote.
+    /// Reads snapshots created by [`Self::write`].
     ///
     /// # Errors
-    /// Reports a snapshot that is not one this compiler wrote.
+    /// Reports an unreadable snapshot.
     pub(crate) fn read(snapshot: &[u8]) -> Result<Self, Diagnostic> {
         postcard::from_bytes(snapshot).map_err(|error| {
             Diagnostic::new(format!(
@@ -166,17 +138,10 @@ impl Library {
         })
     }
 
-    /// Whether the module at `path` is one of the library's.
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.loader.contains(path)
     }
 
-    /// Load the target's `host` and the package at `entry` after the
-    /// library, reading each URL dependency from where `packages` says: the
-    /// whole program, and what checking the library left for the rest.
-    ///
-    /// # Errors
-    /// Reports what loading any module does.
     pub(crate) fn load_package(
         self,
         entry: &Path,
@@ -194,8 +159,6 @@ impl Library {
 mod tests {
     use super::*;
 
-    /// A snapshot holds what the library's check leaves, so checking a
-    /// program after it must leave that as it was.
     #[test]
     fn checking_a_program_after_the_library_leaves_the_library_as_it_was() {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
@@ -229,8 +192,6 @@ mod tests {
         }
     }
 
-    /// The library's expectations are checked with it, but no program
-    /// checked after it can ask one, so what it leaves holds none.
     #[test]
     fn the_library_checked_alone_leaves_out_its_expectations() {
         let library = Library::check(Loader::standard(crate::standard_path()).unwrap()).unwrap();
@@ -242,7 +203,6 @@ mod tests {
         assert!(!library.earlier.typed.functions.is_empty());
     }
 
-    /// The built-in library checked alone, from its text, as a snapshot.
     fn snapshot() -> Vec<u8> {
         let root = crate::standard::built_in_root();
         Library::check(Loader::standard(&root).unwrap())
@@ -250,17 +210,12 @@ mod tests {
             .write()
     }
 
-    /// What step one leaves, written and read back, is what was written:
-    /// written again, it is the same bytes.
     #[test]
     fn a_snapshot_read_back_is_the_library_written() {
         let written = snapshot();
         assert_eq!(Library::read(&written).unwrap().write(), written);
     }
 
-    /// Every example compiles to the same Barb, or is refused alike,
-    /// whether the library is read from a snapshot or checked from its
-    /// text.
     #[test]
     fn the_examples_compile_alike_from_a_snapshot_and_from_text() {
         let snapshot = snapshot();
@@ -292,7 +247,6 @@ mod tests {
         assert!(built > 40, "only {built} examples were built");
     }
 
-    /// Every program under `directory` that enters by `main!`.
     fn programs(directory: &Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
