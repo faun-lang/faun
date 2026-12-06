@@ -617,8 +617,7 @@ impl Loader {
                     header_fields(header, &syntax.tree, text)?
                 {
                     let name = dependency.name.text(text.text()).to_owned();
-                    let written = decoded(&syntax.tree[dependency.path], text)
-                        .map_err(|message| Diagnostic::new(message).at(text, dependency.span))?;
+                    let written = decoded(&syntax.tree[dependency.path], text);
                     let module = if url_scheme(&written).is_some() {
                         PackageUrl::parse(&written).map_err(|message| {
                             Diagnostic::new(format!("dependency `{name}` {message}"))
@@ -789,8 +788,7 @@ pub(crate) fn header_fields<'a>(
         seen.push(name);
         match (name, &field.value) {
             ("faun", HeaderValue::Text(written)) => {
-                let written = decoded(&tree[*written], file)
-                    .map_err(|message| Diagnostic::new(message).at(file, field.span))?;
+                let written = decoded(&tree[*written], file);
                 let required_version = written
                     .split_once('.')
                     .and_then(|(major, minor)| {
@@ -858,11 +856,12 @@ pub(crate) fn header_fields<'a>(
 }
 
 /// A string's text, its escapes decoded.
-pub(crate) fn decoded(parts: &[Span], file: &Source) -> Result<String, String> {
+pub(crate) fn decoded(parts: &[Span], file: &Source) -> String {
     parts
         .iter()
         .map(|part| {
-            crate::literal::decode_text(part.text(file.text())).map(std::borrow::Cow::into_owned)
+            crate::literal::decode_text(part.text(file.text()))
+                .expect("literals were validated while parsing")
         })
         .collect()
 }

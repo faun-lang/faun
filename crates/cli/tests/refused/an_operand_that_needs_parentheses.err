@@ -1,0 +1,23 @@
+error: this `is` cannot test the result of another `is`
+ --> an_operand_that_needs_parentheses.fn:1:20
+  |
+1 | twice(x) -> x is A is B
+  |                    ^^
+  |
+  = help: join two tests with `&`: `a is P & b is Q`
+
+error: this `==` needs parentheses around the test before it
+ --> an_operand_that_needs_parentheses.fn:2:23
+  |
+2 | equal(x, y) -> x is 3 == y
+  |                       ^^
+  |
+  = help: group the test: `(x is pattern) == y`
+
+error: this `if` needs parentheses
+ --> an_operand_that_needs_parentheses.fn:3:19
+  |
+3 | operand(a) -> 1 + if a then 1 else 2
+  |                   ^^
+  |
+  = help: group it: `(if a then b else c)`

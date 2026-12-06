@@ -1,0 +1,7 @@
+error: `Nat` cannot be a type parameter
+ --> a_type_parameter_is_a_lowercase_name.fn:1:5
+  |
+1 | Box(Nat) : [Box(Nat)]
+  |     ^^^
+  |
+  = help: write a lowercase name: `a`

@@ -1,0 +1,5 @@
+error: type `Handler` cannot be a function
+ --> a_declared_type_is_not_a_function.fn:1:11
+  |
+1 | Handler : Nat -> Nat
+  |           ^^^^^^^^^^

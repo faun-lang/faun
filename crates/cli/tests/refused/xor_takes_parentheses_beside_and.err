@@ -1,5 +1,7 @@
-error: `^` and `&` need parentheses together: write `(a ^ b) & c` or `a ^ (b & c)`
+error: `^` beside `&` needs parentheses
  --> xor_takes_parentheses_beside_and.fn:4:26
   |
 4 | differ(a, b, c) -> a ^ b & c
   |                          ^
+  |
+  = help: write `(a ^ b) & c` or `a ^ (b & c)`

@@ -1,0 +1,7 @@
+error: signature `double` cannot name parameters
+ --> a_signature_names_no_parameters.fn:1:7
+  |
+1 | double(n) : Nat -> Nat
+  |       ^^^
+  |
+  = help: write only the types: `double : … -> …`

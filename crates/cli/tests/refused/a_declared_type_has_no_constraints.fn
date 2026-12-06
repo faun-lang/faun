@@ -1,0 +1,1 @@
+Box(a) : [Box(a)] where a.zero : a

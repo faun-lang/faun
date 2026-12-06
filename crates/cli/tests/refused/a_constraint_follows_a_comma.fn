@@ -1,0 +1,3 @@
+sum : List(a) -> a where
+  a.zero : a
+  a.add : (a, a) -> a

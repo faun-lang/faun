@@ -1,0 +1,8 @@
+error: unknown escape `\w`
+ --> an_unknown_escape_is_marked_in_its_string.fn:1:16
+  |
+1 | path = "C:\\new\word"
+  |                ^^
+  |
+  = note: the escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'`, `\$` and `\u{…}`
+  = help: write `\\` for a backslash

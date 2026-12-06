@@ -1,0 +1,2 @@
+increment = |x| x + 1
+constant(xs) -> xs.map(|| 3)

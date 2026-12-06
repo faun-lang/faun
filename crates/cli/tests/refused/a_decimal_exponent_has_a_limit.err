@@ -1,0 +1,7 @@
+error: this exponent is outside ±10000
+ --> a_decimal_exponent_has_a_limit.fn:1:13
+  |
+1 | large = 1.5e20000
+  |             ^^^^^
+  |
+  = note: a float that far from 1 rounds to zero or infinity

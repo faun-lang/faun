@@ -1,0 +1,7 @@
+read(point) -> point .x
+negative(a) -> - a
+lopsided(a, b) -> a -b
+elements(a, b) -> [a -b]
+second([a, * rest]) -> rest
+call(x) -> double (x)
+tried(r) -> r ?

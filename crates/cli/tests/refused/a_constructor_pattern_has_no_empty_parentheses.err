@@ -1,0 +1,7 @@
+error: `Empty()` is not a pattern
+ --> a_constructor_pattern_has_no_empty_parentheses.fn:1:6
+  |
+1 | size(Empty()) -> 0
+  |      ^^^^^^^
+  |
+  = help: remove the parentheses

@@ -1,0 +1,21 @@
+error: this binding is outside a block
+ --> a_body_of_several_lines_is_in_parentheses.fn:2:5
+  |
+2 |   m = n * 2
+  |     ^
+  |
+  = help: write a body of several lines in parentheses: `-> ( … )`
+
+error: this line defines nothing
+ --> a_body_of_several_lines_is_in_parentheses.fn:3:3
+  |
+3 |   m
+  |   ^
+  |
+  = help: write a body of several lines in parentheses: `-> ( … )`
+
+error: expected `,` or `}`, found `=`
+ --> a_body_of_several_lines_is_in_parentheses.fn:5:5
+  |
+5 |   m = n * 3
+  |     ^
