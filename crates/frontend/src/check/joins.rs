@@ -4,7 +4,8 @@
 //! also has type `[]`. Delay inputs whose types may resolve to `[]`. At
 //! defaulting, constrain remaining unknowns to the join type.
 
-use super::unify::{Mismatch, OTHER_REST, format_type_pair, rests_tags, show};
+use super::render::{format_type_pair, rests_tags, show};
+use super::unify::{Mismatch, OTHER_REST};
 use super::{Checker, Marks};
 use super::{Ty, View};
 use crate::ModuleId;
