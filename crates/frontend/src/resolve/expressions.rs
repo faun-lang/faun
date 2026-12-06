@@ -388,7 +388,11 @@ impl ClauseResolver<'_> {
                 name: shown,
             }
         };
-        Err(error(self.module, name.0, problem))
+        // Nothing follows from an empty tuple in a clause that is rejected.
+        if self.unknown.insert(spelling) {
+            self.errors.add(error(self.module, name.0, problem));
+        }
+        Ok(h::ExprKind::Tuple(Vec::new()))
     }
 
     /// The import to write for `name`, where a module imported whole exports

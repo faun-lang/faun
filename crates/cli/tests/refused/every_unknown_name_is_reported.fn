@@ -1,0 +1,11 @@
+total(prices) -> (
+  subtotal = prices.sum()
+  subtotl + shipping + shipping
+)
+
+tax(price) -> rate * price
+
+label : Nat -> Sting
+label(count) -> "${count} ${noun}"
+
+expect tax(limit) == 2

@@ -1,0 +1,33 @@
+error: unknown type `Strng`
+ --> every_method_s_unknown_names_are_reported.fn:1:20
+  |
+1 | Account : {owner : Strng, balance : Nat}.(
+  |                    ^^^^^
+
+error: unknown type `Acount`
+ --> every_method_s_unknown_names_are_reported.fn:2:17
+  |
+2 |   open : Str -> Acount
+  |                 ^^^^^^
+  |
+  = help: did you mean `Account`?
+
+error: unknown name `opening`
+ --> every_method_s_unknown_names_are_reported.fn:3:43
+  |
+3 |   open(owner) -> Account({owner, balance: opening})
+  |                                           ^^^^^^^
+
+error: unknown name `zero`
+ --> every_method_s_unknown_names_are_reported.fn:4:41
+  |
+4 |   expect Account.open("Ada").balance == zero
+  |                                         ^^^^
+
+error: unknown name `amout`
+ --> every_method_s_unknown_names_are_reported.fn:6:49
+  |
+6 |   deposit(account, amount) -> account.balance + amout
+  |                                                 ^^^^^
+  |
+  = help: did you mean `amount`?
