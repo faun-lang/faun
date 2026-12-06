@@ -11,6 +11,8 @@ use support::{Counted, Package, crc32, run_counting_fuel};
 ///
 /// The table is too large to fold, so it is computed as the program runs.
 const CRC: &str = r"
+    import std {Succ}
+
     table : List(U32)
     table = List.range(256).map(|n| entry(U32.of_nat(n), 8))
 
@@ -152,6 +154,8 @@ fn folds_fused_range_of_known_count() {
     let package = Package::new(
         "range-length-folds",
         r"
+        import std {Succ}
+
         squares : (Nat, Nat) -> Nat
         squares(0, total) -> total
         squares(Succ(k), total) -> squares(k, total + List.range(k).map(|i| i * i).sum())

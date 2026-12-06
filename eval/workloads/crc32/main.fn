@@ -3,6 +3,7 @@
 # inverted, and the bytes taken one at a time through a table of 256.
 
 import std.host {Host}
+import std {Succ}
 
 # The register after each of the 256 bytes alone, from zero: eight
 # steps of the division, one a bit.

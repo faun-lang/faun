@@ -4,6 +4,7 @@
 # error numbers follow the simulator's hooks.
 # Close each opened `File` exactly once on every path that continues.
 
+import nat {Succ}
 import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
 

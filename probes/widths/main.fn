@@ -5,6 +5,7 @@
 package {}
 
 import std.host {Host}
+import std {Succ}
 
 # What `a` and `b` answer to ==, <, > and monus each way round, as one
 # number.

@@ -167,6 +167,8 @@ would need a new definition every time round, so it is rejected at the
 lambda:
 
 ```ruby
+import std {Succ}
+
 nest : (Nat, Nat -> Nat) -> Nat
 nest(0, f) -> f(0)
 nest(Succ(n), f) -> nest(n, |x| f(x) + 1)
@@ -183,6 +185,8 @@ builds. Only the chain that grows each round is rejected. The data that says
 what to call is a type of its own:
 
 ```ruby
+import std {Succ}
+
 Wrap : [Plain, Plus1(Wrap)].(
   call : (Wrap, Nat -> Nat, Nat) -> Nat
   call(Plain, f, x) -> f(x)

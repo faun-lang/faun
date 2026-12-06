@@ -41,11 +41,15 @@ declaration or import of the same name is rejected rather than hiding it.
 
 The prelude is seen by every module without an import: `Bool`, `Nat`,
 `List`, `Str`, `Map` and the rest, what the standard library's `prelude.fn`
-exports. A module may not declare a type the prelude has, so a name added to
-the prelude is one a [language version](#header-fields-not-built) admits.
-The rest of the standard library is imported from `std`, a package like any
-other: `import std.combinatorics {permutations}`. `std.host` is the one
-special path, the target's host module.
+exports. It has the constructors of `Bool`, `Order` and `Result`, but not
+those of `Nat`, `Int` and `List`
+([why](#why-does-the-prelude-leave-out-the-constructors-of-numbers-and-lists)),
+which `std` exports. A module may not declare a type the prelude has, so a
+name added to the prelude is one a
+[language version](#header-fields-not-built) admits. The rest of the
+standard library is imported from `std`, a package like any other:
+`import std.combinatorics {permutations}`. `std.host` is the one special
+path, the target's host module.
 
 Imports form no cycle. A module importing one that imports it back, directly
 or through others, is rejected: "this import creates a cycle".
@@ -70,8 +74,9 @@ rejected, and a name the module cannot see cannot be exported.
 
 A module may export what it imported, a module among them. The standard
 library's `prelude.fn` imports `bool {Bool.*}` and its siblings, and its
-export list is the prelude; the package's root imports the prelude's names
-and the module `combinatorics`, and exports both.
+export list is the prelude; the package's root imports the prelude's names,
+the constructors the prelude leaves out and the module `combinatorics`, and
+exports them all.
 
 Within a package, a module's exports are what its siblings may import. To
 other packages, only the root's exports are public: its names, and the
@@ -489,6 +494,32 @@ are the package's public API, and a type can be public without being in the
 prelude: a program imports it from `std` instead. Adding a name to the
 prelude is then one line in one file, and a deliberate one.
 
+### Why does the prelude leave out the constructors of numbers and lists?
+
+Because a program rarely needs `Zero`, `Succ`, `Pos`, `NegSucc`, `Nil` or
+`Cons`, and may want the words for itself. Numbers and lists have a syntax
+of their own, `0`, `5`, `[]` and `[x, *rest]`, which both builds and matches
+them. With the constructors in the prelude, an unsigned `Err(Zero)` was an
+error containing the number 0, and a tag named `Zero` needed a signature to
+be one. Now it is a tag like any other:
+
+```ruby
+eval(0, _) -> Err(Zero)
+eval(v, env) -> env.get(v).map_err(|_| Unbound)
+
+expect eval(7, [1]) == Err(Unbound)
+```
+
+`True`, `Lt` and `Ok` have no other spelling, so `Bool`, `Order` and
+`Result` keep their constructors in the prelude.
+
+The cost falls on definitions that recurse on a number. `Succ(left)` matches
+a positive number and binds the one below it. Without it, a clause for `0`
+comes first and the next writes `left - 1`. A match on `Pos` and `NegSucc`
+becomes a guard and `abs`. Where a constructor reads better, import it:
+`import std {Succ}`. `import std {Nat}` instead allows `Nat.Succ` and leaves
+the bare word free.
+
 ### Why no import cycles?
 
 Each module is loaded after the modules it imports, so its imports'
@@ -696,6 +727,8 @@ example's own call already says what it shows.
   carrying one type, behind a root module that exports its surface. Before,
   a library's modules grouped related types, a chess library's `square`
   module holding files, ranks, squares and directions.
+- **2026-12-06:** the constructors of `Nat`, `Int` and `List` left the
+  prelude, and are imported from `std`.
 
 ## Related
 

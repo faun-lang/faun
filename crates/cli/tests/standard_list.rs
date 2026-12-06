@@ -211,7 +211,9 @@ fn functions_match_ori() {
         let package = Package::new(
             name,
             &format!(
-                "small : Nat -> Nat
+                "import std {{Succ}}
+
+                 small : Nat -> Nat
                  small(0) -> 0
                  small(Succ(_)) -> 1
 

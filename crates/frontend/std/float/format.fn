@@ -26,6 +26,8 @@
 # mode and no status flag, both being state a pure function cannot hold. The
 # contract as a whole is stated in notes/values/floats.md.
 
+import nat {Succ}
+
 export {
   add_unpacked, binary32, binary64, bits, div_unpacked, even, exponent, fixed,
   fma_unpacked, from_decimal, integer, is_eq, mul_unpacked, normal, observe,
