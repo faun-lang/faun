@@ -1,25 +1,22 @@
 use super::{
-    Interface, ModuleId, ModuleScope, ModuleSyntax, NameKind, PassError, ResolutionIds,
-    ResolveError, Symbol, Symbols, error, h, method_name, repeated, resolve_clause, s, similar,
-    twice,
+    Interface, ModuleId, ModuleScope, ModuleSyntax, NameKind, PassError, PassErrors, ResolutionIds,
+    ResolveError, Symbol, Symbols, TypeBinding, error, h, method_name, repeated, resolve_clause, s,
+    similar, twice,
 };
 
 pub(super) fn resolve_data(
     module: ModuleId,
     data: &s::DataDecl,
-    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    ModuleScope {
-        scope,
-        values,
-        modules,
-    }: ModuleScope<'_>,
+    syntax: ModuleSyntax<'_>,
+    names: ModuleScope<'_>,
     symbols: &mut Symbols,
     sites: &mut h::Sites,
-) -> Result<h::DataDecl, PassError> {
+) -> Result<h::DataDecl, PassErrors> {
+    let ModuleSyntax { source, tree } = syntax;
     let local = symbols
         .find(data.name.text(source))
         .expect("declaration collection interns type names");
-    let binding = scope.types.get(&local).ok_or_else(|| {
+    let binding = names.scope.types.get(&local).ok_or_else(|| {
         error(
             module,
             data.name.0,
@@ -34,80 +31,23 @@ pub(super) fn resolve_data(
         .iter()
         .map(|parameter| symbols.intern(parameter.text(source)))
         .collect();
-    let (constructors, wrapper) = match data.representation {
-        s::DataRepresentation::Sum(constructors) => (
-            tree[constructors]
-                .iter()
-                .map(|constructor| {
-                    let spelling = symbols.intern(constructor.name.text(source));
-                    let name = binding.constructors[&spelling];
-                    let fields = tree[constructor.fields]
-                        .iter()
-                        .map(|&field| {
-                            written_type(
-                                module,
-                                field,
-                                ModuleSyntax { source, tree },
-                                scope,
-                                symbols,
-                            )
-                        })
-                        .collect::<Result<_, _>>()?;
-                    Ok(h::ConstructorDecl { name, fields })
-                })
-                .collect::<Result<_, PassError>>()?,
-            None,
-        ),
-        s::DataRepresentation::Wrapper(representation) => (
-            Vec::new(),
-            Some(h::WrapperDecl {
-                constructor: binding.constructors[&local],
-                field: written_type(
-                    module,
-                    representation,
-                    ModuleSyntax { source, tree },
-                    scope,
-                    symbols,
-                )?,
-            }),
-        ),
-    };
+    let mut errors = PassErrors::default();
+    let representation =
+        resolve_representation(module, data, binding, syntax, names.scope, symbols);
+    let representation = errors.collect(representation);
     let mut methods = Vec::with_capacity(data.methods.len());
     for method in &tree[data.methods] {
-        match method {
-            s::MethodItem::Signature(signature) => {
-                let name = method_name(module, signature.name, source, binding, symbols)?;
-                methods.push(h::MethodItem::Signature(resolve_signature(
-                    module,
-                    signature,
-                    name,
-                    ModuleSyntax { source, tree },
-                    scope,
-                    symbols,
-                )?));
-            }
-            s::MethodItem::Clause(clause) => {
-                let name = method_name(module, clause.name, source, binding, symbols)?;
-                let clause = resolve_clause(
-                    module,
-                    clause,
-                    name,
-                    ModuleSyntax { source, tree },
-                    ModuleScope {
-                        scope,
-                        values,
-                        modules,
-                    },
-                    Some(binding),
-                    ResolutionIds { symbols, sites },
-                )?;
-                methods.push(h::MethodItem::Clause(clause));
-            }
-            // Resolve examples after the type together with module examples.
-            s::MethodItem::Expect(_) => {}
-            s::MethodItem::Error(_) => unreachable!("a module that did not parse is not loaded"),
-        }
+        let ids = ResolutionIds { symbols, sites };
+        let method = resolve_method(module, method, binding, syntax, names, ids);
+        methods.extend(errors.collect(method).flatten());
     }
+    let Some(Representation {
+        constructors,
+        wrapper,
+    }) = representation.filter(|_| errors.is_empty())
+    else {
+        return Err(errors);
+    };
     Ok(h::DataDecl {
         span: data.span,
         name: binding.canonical,
@@ -116,6 +56,80 @@ pub(super) fn resolve_data(
         wrapper,
         methods,
     })
+}
+
+struct Representation {
+    constructors: Vec<h::ConstructorDecl>,
+    wrapper: Option<h::WrapperDecl>,
+}
+
+fn resolve_representation(
+    module: ModuleId,
+    data: &s::DataDecl,
+    binding: &TypeBinding,
+    syntax: ModuleSyntax<'_>,
+    scope: &Interface,
+    symbols: &mut Symbols,
+) -> Result<Representation, PassError> {
+    let ModuleSyntax { source, tree } = syntax;
+    match data.representation {
+        s::DataRepresentation::Sum(constructors) => {
+            let constructors = tree[constructors]
+                .iter()
+                .map(|constructor| {
+                    let spelling = symbols.intern(constructor.name.text(source));
+                    let name = binding.constructors[&spelling];
+                    let fields = tree[constructor.fields]
+                        .iter()
+                        .map(|&field| written_type(module, field, syntax, scope, symbols))
+                        .collect::<Result<_, _>>()?;
+                    Ok(h::ConstructorDecl { name, fields })
+                })
+                .collect::<Result<_, PassError>>()?;
+            Ok(Representation {
+                constructors,
+                wrapper: None,
+            })
+        }
+        s::DataRepresentation::Wrapper(field) => {
+            let name = symbols.intern(data.name.text(source));
+            let wrapper = h::WrapperDecl {
+                constructor: binding.constructors[&name],
+                field: written_type(module, field, syntax, scope, symbols)?,
+            };
+            Ok(Representation {
+                constructors: Vec::new(),
+                wrapper: Some(wrapper),
+            })
+        }
+    }
+}
+
+fn resolve_method(
+    module: ModuleId,
+    method: &s::MethodItem,
+    binding: &TypeBinding,
+    syntax: ModuleSyntax<'_>,
+    names: ModuleScope<'_>,
+    ids: ResolutionIds<'_>,
+) -> Result<Option<h::MethodItem>, PassErrors> {
+    let source = syntax.source;
+    match method {
+        s::MethodItem::Signature(signature) => {
+            let name = method_name(module, signature.name, source, binding, ids.symbols)?;
+            let signature =
+                resolve_signature(module, signature, name, syntax, names.scope, ids.symbols)?;
+            Ok(Some(h::MethodItem::Signature(signature)))
+        }
+        s::MethodItem::Clause(clause) => {
+            let name = method_name(module, clause.name, source, binding, ids.symbols)?;
+            let clause = resolve_clause(module, clause, name, syntax, names, Some(binding), ids)?;
+            Ok(Some(h::MethodItem::Clause(clause)))
+        }
+        // Resolve examples after the type together with module examples.
+        s::MethodItem::Expect(_) => Ok(None),
+        s::MethodItem::Error(_) => unreachable!("a module that did not parse is not loaded"),
+    }
 }
 
 pub(super) fn resolve_signature(

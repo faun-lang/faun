@@ -37,6 +37,7 @@ pub mod modules;
 mod narrow;
 pub mod packages;
 mod parse;
+mod pass_errors;
 mod pattern_compile;
 pub mod platform;
 pub mod resolve;
