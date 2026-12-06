@@ -43,7 +43,7 @@ after-type        = "=" ( constraints | type )
 clause            = [ "if" expr ] "->" expr ;
 
 directive         = "package" "{" [ header-fields ] "}"
-                  | "import" NAME { "." NAME } "{" [ exposures ] "}"
+                  | "import" NAME { "." NAME } [ "{" [ exposures ] "}" ]
                   | "export" "{" [ exported ] "}" ;
 (* Which names a header's fields have, and what each holds, the loader
    decides: `faun` a string, `uses` and `test_uses` packages. *)
