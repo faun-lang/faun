@@ -110,15 +110,18 @@ and comparing them would make a function's behaviour depend on fields its
 signature says it does not know.
 
 ```text
-error: a record with `*` has no `equals`: its other fields are a caller's
+error: `{x: Nat, *}` has no method `equals`
+  = note: the caller chooses the fields that `*` stands for
 ```
 
 A record has no `cmp`, so `a < b` and sorting a list of records are
 rejected, with help naming a key to order by instead:
 
 ```text
-error: `{id: Nat, score: Nat}` has no field or method `cmp`
-  = help: a record has no order: order by a key, as `sort_on(|r| (r.id, r.score))` does, or wrap it in a type whose block writes `cmp`
+error: `{id: Nat, score: Nat}` has no method `cmp`
+  = note: `List.sort` needs `cmp`
+  = note: a record has no order
+  = help: sort by a key: `sort_on(|r| (r.id, r.score))`
 ```
 
 The key's fields are the record's first two in name order, only to show
@@ -131,8 +134,9 @@ record's; it cannot ask for `cmp`, and writes its own
 a sum with a record in a constructor, is rejected at its signature:
 
 ```text
-error: `Item`'s `cmp` cannot be derived: it holds `{id: Nat, score: Nat}`, and a record has no order
-  = help: write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`
+error: the compiler cannot derive `cmp` for `Item`
+  = note: `Item` contains `{id: Nat, score: Nat}`, and a record has no order
+  = help: write a `cmp` clause in the block of `Item`: `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`
 ```
 
 ## Record builders

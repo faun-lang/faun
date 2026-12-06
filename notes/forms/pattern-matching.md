@@ -150,8 +150,8 @@ error: `parse_cmd` does not handle every list
 4 | parse_cmd([a, b]) -> a
   |           ^^^^^^ only lists of exactly two match
   |
-  = note: not handled: `[]`, `[_]`, and lists of three or more, `[_, _, _, *_]`
-  = help: add clauses for them, or one that catches the rest: `parse_cmd(_) -> …`
+  = note: the missing cases are `[]`, `[_]`, and lists of three or more, `[_, _, _, *_]`
+  = help: add clauses for them, or a catch-all: `parse_cmd(_) -> …`
 ```
 
 A numeral on `Nat` stands for its constructors, so `0` and `Succ(n)` cover a

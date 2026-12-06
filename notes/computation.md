@@ -22,8 +22,8 @@ expect halve(10) == 5
 
 Effects happen in the order their lines are written. An effect stands on a
 line of its own, or is bound to a name there; one inside an argument is
-rejected with "effect `read_to_end!` must stand on its own". So the lines of
-a body are the order of its effects:
+rejected with "effect `read_to_end!` needs its own line". So the lines of a
+body are the order of its effects:
 
 ```ruby
 main!(host) -> (

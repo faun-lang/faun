@@ -24,7 +24,7 @@ bounds and all; [types](../types.md) owns inference and `_` in signatures.
 
 Calls are uncurried: a call hands over every argument at once. `add(1)` for
 an `add` of two parameters says "`add` takes 2 arguments, but 1 was given",
-with help that there is no partial application, and `n.max(2, 3)` says
+with help to write a lambda that passes the rest later, and `n.max(2, 3)` says
 "`max` takes 1 argument, but 2 were given". There are no default, named or
 variadic arguments: `add(a: 1, b: 2)` does not parse.
 
@@ -130,7 +130,7 @@ goes nowhere else. Each of these is rejected:
 | ----------------------------------- | ----------------------------------- |
 | `f = twice`, `fs = [double]`        | a function cannot be bound          |
 | `pick : Bool -> (Nat -> Nat)`       | a function is not answered          |
-| `Handler : [Handler((Nat -> Nat))]` | data may not store functions        |
+| `Handler : [Handler((Nat -> Nat))]` | a constructor contains no function  |
 | `inc = \|x\| x + 1`                 | a lambda stands only as an argument |
 | `True.select(twice, half)(3)`       | `select` would hold the function    |
 
@@ -173,9 +173,9 @@ nest(Succ(n), f) -> nest(n, |x| f(x) + 1)
 ```
 
 ```
-error: this lambda wraps the callback it was handed and hands itself on
-  = note: each round would ask for another definition, without end
-  = help: recurse on data that says what to call instead
+error: this lambda wraps another one in each recursive call
+  = note: the compiler builds a definition for each lambda, without end
+  = help: pass data in place of the lambda, and choose the call from it
 ```
 
 Wrapping a callback once is fine: `twice(n, f) -> apply(n, |x| f(f(x)))`

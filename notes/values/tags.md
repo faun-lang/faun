@@ -105,7 +105,8 @@ as its name with its payloads after it: `Invalid(3)`. A row with a
 caller's rest has neither, as a record with `*` has none:
 
 ```text
-error: `[A, *]` may hold tags a caller adds, which it cannot say `equals` of
+error: `[A, *]` has no method `equals`
+  = note: the caller chooses the tags that `*` stands for
 ```
 
 ## Nominal types
@@ -147,8 +148,8 @@ A word several declarations claim is an error:
 
 ```text
 error: constructor `Failed` is ambiguous here
-  = note: nothing decides between `Match.Failed` and `Parse.Failed`
-  = help: qualify it, or let a signature decide
+  = note: more than one type has it
+  = help: name the type: `Match.Failed` or `Parse.Failed`
 ```
 
 `Type.Ctor` names a constructor outright, in expressions and patterns:
@@ -182,8 +183,8 @@ No payload, structural or nominal, may hold a function:
 
 ```text
 Bad : [B((Nat -> Nat))]
-error: constructor `B` holds a function
-  = note: data may not store functions; a function is passed into a call
+error: constructor `B` cannot contain a function
+  = note: a function can only be called or passed as an argument
 ```
 
 Why is under Rationale; what functions may do is

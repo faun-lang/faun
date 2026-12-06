@@ -97,8 +97,8 @@ it is a known trap there; Rust binds `&` above `==`. Either the operator
 note gives the bit operators their own level above comparison, or a test
 `x & k == v` on numbers is rejected with a message saying to parenthesize.
 
-Fixed the second way: the error now adds "`&` binds looser than `==`:
-write `(header & 1) == 1`", and the same for `|`, `^` and a comparison on
+Fixed the second way: the error now adds "`&` binds looser than `==`" and
+"group the `&`: `(header & 1) == 1`", and the same for `|`, `^` and a comparison on
 the left. The precedence is unchanged; the
 [operator note](forms/operators.md#why-do--and--sit-looser-than-comparisons)
 weighs Rust's against it.

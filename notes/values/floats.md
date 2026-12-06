@@ -14,7 +14,8 @@ nothing decides it is an `F64`. It is built through the float's
 `-1.5` is its `neg`. A numeral without a point is never a float:
 
 ```
-error: a numeral with no point is not a float: write the `F64` with one, as `3.0`
+error: this numeral needs a decimal point to be an `F64`
+  = help: write a decimal point: `3.0`
 ```
 
 A decimal is rejected at a `Nat` or a word, and it cannot be a pattern; a

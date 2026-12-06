@@ -410,7 +410,8 @@ error: mismatched types
   |                      |
   |                      expected because this is `Nat`
   |
-  = help: `&` binds looser than `==`: write `(flags & 4) == 0`
+  = note: `&` binds looser than `==`
+  = help: group the `&`: `(flags & 4) == 0`
 ```
 
 and the same for `|` and `^`, and for a comparison on the left,

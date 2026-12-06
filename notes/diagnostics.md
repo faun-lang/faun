@@ -128,7 +128,5 @@ no doubt what was meant.
 
 ## Open questions
 
-- **The messages not yet reworded.** The parser's, the loader's, the
-  resolver's and the `faun` command's follow this guide. The checker's and
-  the later passes' mostly predate it. A misused option is worded by the
-  argument parser's library.
+- **A misused option** of the `faun` command is worded by the argument
+  parser's library, not by this guide.
