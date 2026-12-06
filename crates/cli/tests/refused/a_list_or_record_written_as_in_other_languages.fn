@@ -1,0 +1,8 @@
+first(xs) -> xs[0]
+copied(xs) -> [...xs]
+joined(xs, ys) -> [*xs, *ys]
+moved(p) -> {...p}
+point = {x = 1}
+position(pair) -> pair.0
+nested(c, macros) -> {asm.macros, *c}
+single(a) -> (a,)

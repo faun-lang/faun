@@ -1,0 +1,39 @@
+error: expected a name, found `{`
+ --> an_import_written_as_in_other_languages.fn:1:8
+  |
+1 | import {permutations} from std.combinatorics
+  |        ^
+  |
+  = help: write the module before the braces: `import module {a, b}`
+
+error: expected a name, found `{`
+ --> an_import_written_as_in_other_languages.fn:2:26
+  |
+2 | import std.combinatorics.{permutations}
+  |                          ^
+  |
+  = help: write a space in place of the `.`: `import std.combinatorics {…}`
+
+error: expected a new line, found `(`
+ --> an_import_written_as_in_other_languages.fn:3:26
+  |
+3 | import std.combinatorics (permutations)
+  |                          ^
+  |
+  = help: write the names in braces: `import module {a, b}`
+
+error: unknown operator `::`
+ --> an_import_written_as_in_other_languages.fn:4:11
+  |
+4 | import std::combinatorics
+  |           ^^
+  |
+  = help: write `.`: `std.combinatorics`
+
+error: expected `{`, found `double`
+ --> an_import_written_as_in_other_languages.fn:5:8
+  |
+5 | export double
+  |        ^^^^^^
+  |
+  = help: write the names in braces: `export {a, b}`

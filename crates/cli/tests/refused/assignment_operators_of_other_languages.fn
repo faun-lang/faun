@@ -1,0 +1,11 @@
+count := 1
+count :: Nat
+color = Color::Red
+total(n) -> (
+  n += 1
+  n
+)
+rest(n) -> (
+  n -= 1
+  n
+)

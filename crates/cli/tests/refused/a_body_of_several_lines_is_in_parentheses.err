@@ -11,3 +11,5 @@ error: expected `,` or `}`, found `=`
   |
 5 |   m = n * 3
   |     ^
+  |
+  = help: write a body of several lines in parentheses: `-> ( … )`

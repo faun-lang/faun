@@ -1,0 +1,14 @@
+double n = n * 2
+limit == 10
+add(a: Nat, b: Nat) -> a + b
+Triple(n) -> n * 3
+half(n) -> return n / 2
+third(n) -> (
+  m = n / 3
+  return m
+)
+fourth(n) -> if n > 0 then return n else 0
+quarter(n) -> half n
+(x, y) = (1, 2)
+limit
+println("hello")
