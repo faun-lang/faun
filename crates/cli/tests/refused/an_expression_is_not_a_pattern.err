@@ -1,0 +1,7 @@
+error: `n + 1` is not a pattern
+ --> an_expression_is_not_a_pattern.fn:1:6
+  |
+1 | next(n + 1) -> n
+  |      ^^^^^
+  |
+  = note: a pattern is a name, `_`, a constructor, a literal, a range, a list, a record or a tuple

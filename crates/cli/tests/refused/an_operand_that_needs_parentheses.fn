@@ -1,0 +1,3 @@
+twice(x) -> x is A is B
+equal(x, y) -> x is 3 == y
+operand(a) -> 1 + if a then 1 else 2

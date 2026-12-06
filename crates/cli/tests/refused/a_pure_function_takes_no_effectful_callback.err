@@ -1,5 +1,7 @@
-error: `twice` is pure, so it takes no effectful callback `visit!`: name it `twice!` to make it an effect
+error: `twice` is pure, so it cannot take the effect `visit!`
  --> a_pure_function_takes_no_effectful_callback.fn:4:10
   |
 4 | twice(x, visit!) -> visit!(x)
   |          ^^^^^^
+  |
+  = help: rename `twice` to `twice!`, here and where it is called

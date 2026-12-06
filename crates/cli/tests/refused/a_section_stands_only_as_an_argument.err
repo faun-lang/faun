@@ -1,7 +1,8 @@
-error: the section `.cost` must start a call argument
+error: this section cannot be used outside a call's arguments
  --> a_section_stands_only_as_an_argument.fn:3:8
   |
 3 | cost = .cost
   |        ^^^^^
   |
-  = help: write a lambda to name or reuse this value: `|x| x.cost`
+  = note: `.cost` is a section, short for `|x| x.cost`
+  = help: write a value before the dot: `value.cost`

@@ -1,0 +1,7 @@
+error: `main!` needs parameters before its `->`
+ --> an_effect_s_clause_needs_its_parameters.fn:1:1
+  |
+1 | main! -> 10
+  | ^^^^^
+  |
+  = help: write its parameters: `main!(host) -> …`

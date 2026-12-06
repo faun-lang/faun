@@ -1,0 +1,5 @@
+error: signature `double` cannot have a method block
+ --> a_signature_has_no_method_block.fn:1:20
+  |
+1 | double : Nat -> Nat.(
+  |                    ^^

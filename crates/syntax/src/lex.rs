@@ -103,6 +103,17 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub(crate) const fn is_opening(self) -> bool {
+        matches!(
+            self,
+            Self::LParen | Self::CallParen | Self::LBracket | Self::LBrace | Self::DotParen
+        )
+    }
+
+    pub(crate) const fn is_closing(self) -> bool {
+        matches!(self, Self::RParen | Self::RBracket | Self::RBrace)
+    }
+
     pub(crate) const fn can_end_line(self) -> bool {
         matches!(
             self,
@@ -210,7 +221,7 @@ pub struct SourceTooLarge;
 
 impl std::fmt::Display for SourceTooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("source files must be smaller than 4 GiB")
+        f.write_str("this file contains 4 GiB or more")
     }
 }
 

@@ -5,33 +5,19 @@
 //! character scalars, and arbitrary-size integer magnitudes.
 
 use std::borrow::Cow;
-use std::fmt;
 
 use num_bigint::BigUint;
 
 use super::ast::{Numeral, NumeralKind, Span};
+use super::error::{Advised, SyntaxError};
 use super::lex::{Kind, Token};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiteralError {
-    pub span: Span,
-    pub message: String,
-}
-
-impl fmt::Display for LiteralError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for LiteralError {}
 
 /// Decode raw string text, allocating only when it contains an escape.
 ///
 /// # Errors
 ///
-/// Rejects an unknown or trailing escape.
-pub fn decode_text(text: &str) -> Result<Cow<'_, str>, String> {
+/// Rejects an unknown or trailing escape, at its place in `text`.
+pub fn decode_text(text: &str) -> Result<Cow<'_, str>, SyntaxError> {
     if !text.as_bytes().contains(&b'\\') {
         return Ok(Cow::Borrowed(text));
     }
@@ -42,22 +28,25 @@ pub fn decode_text(text: &str) -> Result<Cow<'_, str>, String> {
             out.push(character);
             continue;
         }
-        let Some(escaped) = chars.next() else {
-            return Err("a string cannot end with a backslash".to_string());
-        };
-        match escaped {
-            'n' => out.push('\n'),
-            'r' => out.push('\r'),
-            't' => out.push('\t'),
-            '\\' => out.push('\\'),
-            '"' => out.push('"'),
-            '\'' => out.push('\''),
-            '$' => out.push('$'),
-            '0' => out.push('\0'),
-            'u' => out.push(unicode(&mut chars)?),
-            other => {
-                return Err(format!(
-                    "unknown escape `\\{other}`; use `\\n`, `\\r`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'`, `\\$`, or `\\u{{...}}`"
+        let start = text.len() - chars.as_str().len() - 1;
+        let escape = |end: &str| Span::new(start, text.len() - end.len());
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some(itself @ ('\\' | '"' | '\'' | '$')) => out.push(itself),
+            Some('u') => match unicode(&mut chars) {
+                Ok(character) => out.push(character),
+                Err(error) => {
+                    return Err(error.at(escape(chars.as_str())));
+                }
+            },
+            Some(other) => return Err(unknown_escape(escape(chars.as_str()), other)),
+            None => {
+                return Err(SyntaxError::new(
+                    escape(""),
+                    "this text cannot end with a backslash",
                 ));
             }
         }
@@ -65,13 +54,37 @@ pub fn decode_text(text: &str) -> Result<Cow<'_, str>, String> {
     Ok(Cow::Owned(out))
 }
 
+fn unknown_escape(span: Span, escaped: char) -> SyntaxError {
+    SyntaxError::new(span, format!("unknown escape `\\{escaped}`"))
+        .note(r#"the escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`, `\'`, `\$` and `\u{…}`"#)
+        .help(r"write `\\` for a backslash")
+}
+
+enum UnicodeError {
+    Malformed,
+    NotScalar(u32),
+}
+
+impl UnicodeError {
+    fn at(self, span: Span) -> SyntaxError {
+        match self {
+            Self::Malformed => SyntaxError::new(
+                span,
+                r"this `\u` escape needs one to six hexadecimal digits in braces",
+            )
+            .help(r"write the character's code: `\u{e9}`"),
+            Self::NotScalar(code) => {
+                SyntaxError::new(span, format!("`\\u{{{code:x}}}` is not a character"))
+            }
+        }
+    }
+}
+
 /// `chars` must start just after the `u`. The escape is written as in Rust:
 /// one to six hexadecimal digits in braces.
-fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char, String> {
-    let malformed =
-        || "a `\\u` escape is one to six hexadecimal digits in braces, as `\\u{e9}`".to_owned();
+fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char, UnicodeError> {
     if chars.next() != Some('{') {
-        return Err(malformed());
+        return Err(UnicodeError::Malformed);
     }
     let mut value: u32 = 0;
     let mut digits = 0;
@@ -79,14 +92,14 @@ fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char, String> {
         match chars.next() {
             Some('}') if digits > 0 => break,
             Some(digit) if digits < 6 => {
-                let digit = digit.to_digit(16).ok_or_else(malformed)?;
+                let digit = digit.to_digit(16).ok_or(UnicodeError::Malformed)?;
                 value = value * 16 + digit;
                 digits += 1;
             }
-            _ => return Err(malformed()),
+            _ => return Err(UnicodeError::Malformed),
         }
     }
-    char::from_u32(value).ok_or_else(|| format!("`\\u{{{value:x}}}` is not a Unicode scalar value"))
+    char::from_u32(value).ok_or(UnicodeError::NotScalar(value))
 }
 
 /// Decode a numeral or character literal to its magnitude.
@@ -94,19 +107,16 @@ fn unicode(chars: &mut std::str::Chars<'_>) -> Result<char, String> {
 /// # Errors
 ///
 /// Rejects a malformed source range, which the lexer normally prevents.
-pub fn magnitude(numeral: Numeral, source: &str) -> Result<BigUint, LiteralError> {
+pub fn magnitude(numeral: Numeral, source: &str) -> Result<BigUint, SyntaxError> {
     let text = numeral.text(source);
     match numeral.kind {
-        NumeralKind::Decimal => Err(LiteralError {
-            span: numeral.span,
-            message: format!("`{text}` is a decimal, which only a float is"),
-        }),
+        NumeralKind::Decimal => Err(SyntaxError::new(
+            numeral.span,
+            format!("`{text}` is a decimal, not an integer"),
+        )),
         NumeralKind::Number => {
             BigUint::parse_bytes(numeral.digits(source).as_bytes(), numeral.radix(source))
-                .ok_or_else(|| LiteralError {
-                    span: numeral.span,
-                    message: format!("invalid base-{} numeral `{text}`", numeral.radix(source)),
-                })
+                .ok_or_else(|| SyntaxError::new(numeral.span, format!("`{text}` is not a numeral")))
         }
         NumeralKind::Character => {
             character(numeral.span, text).map(|value| BigUint::from(u32::from(value)))
@@ -119,32 +129,33 @@ pub fn magnitude(numeral: Numeral, source: &str) -> Result<BigUint, LiteralError
 /// # Errors
 ///
 /// Rejects a malformed literal.
-pub fn scalar(numeral: Numeral, source: &str) -> Result<char, LiteralError> {
+pub fn scalar(numeral: Numeral, source: &str) -> Result<char, SyntaxError> {
     character(numeral.span, numeral.text(source))
 }
 
-fn character(span: Span, text: &str) -> Result<char, LiteralError> {
-    let error = |message: &str| LiteralError {
-        span,
-        message: message.to_owned(),
-    };
+fn character(span: Span, text: &str) -> Result<char, SyntaxError> {
+    let not_one = || SyntaxError::new(span, format!("`{text}` is not one character"));
     let inner = text
         .strip_prefix('\'')
         .and_then(|text| text.strip_suffix('\''))
-        .ok_or_else(|| error("invalid character literal"))?;
-    let decoded = decode_text(inner).map_err(|message| LiteralError { span, message })?;
+        .ok_or_else(not_one)?;
+    let decoded = decode_text(inner).map_err(|error| shifted(error, span.start + 1))?;
     let mut characters = decoded.chars();
-    let character = characters
-        .next()
-        .ok_or_else(|| error("an empty character literal has no value"))?;
-    if characters.next().is_some() {
-        return Err(error("a character literal contains more than one scalar"));
+    match (characters.next(), characters.next()) {
+        (Some(character), None) => Ok(character),
+        _ => Err(not_one()),
     }
-    Ok(character)
+}
+
+/// Moves an error in a literal's text to its place in the source.
+fn shifted(mut error: SyntaxError, by: u32) -> SyntaxError {
+    error.span.start += by;
+    error.span.end += by;
+    error
 }
 
 /// Integers need no check here: the lexer has already checked their digits.
-pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), LiteralError> {
+pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), SyntaxError> {
     for token in tokens {
         let span = token.span();
         match token.kind {
@@ -161,8 +172,7 @@ pub(crate) fn validate(tokens: &[Token], source: &str) -> Result<(), LiteralErro
                 )?;
             }
             Kind::StrText => {
-                decode_text(token.text(source))
-                    .map_err(|message| LiteralError { span, message })?;
+                decode_text(token.text(source)).map_err(|error| shifted(error, span.start))?;
             }
             _ => {}
         }
@@ -180,12 +190,12 @@ const EXPONENT_LIMIT: u32 = 10_000;
 /// # Errors
 ///
 /// Rejects an exponent beyond ten thousand either way.
-pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), LiteralError> {
+///
+/// # Panics
+///
+/// Panics if the numeral is longer than a source can be.
+pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), SyntaxError> {
     let text = numeral.text(source);
-    let error = |message: String| LiteralError {
-        span: numeral.span,
-        message,
-    };
     let (significand, exponent) = text
         .split_once(['e', 'E'])
         .map_or((text, "0"), |(significand, exponent)| {
@@ -194,7 +204,7 @@ pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), Literal
     let (whole, fraction) = significand.split_once('.').unwrap_or((significand, ""));
     let digits: String = whole.chars().chain(fraction.chars()).collect();
     let digits = BigUint::parse_bytes(digits.as_bytes(), 10)
-        .ok_or_else(|| error(format!("invalid decimal numeral `{text}`")))?;
+        .ok_or_else(|| SyntaxError::new(numeral.span, format!("`{text}` is not a decimal")))?;
     let (negative, magnitude) = exponent.strip_prefix('-').map_or_else(
         || (false, exponent.trim_start_matches('+')),
         |rest| (true, rest),
@@ -204,11 +214,15 @@ pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), Literal
         .ok()
         .filter(|magnitude| *magnitude <= EXPONENT_LIMIT)
         .ok_or_else(|| {
-            error(format!(
-                "the exponent of `{text}` is outside ±{EXPONENT_LIMIT}, beyond which floats round to zero or infinity"
-            ))
+            let length = u32::try_from(exponent.len()).expect("a source is below 4 GiB");
+            let span = Span {
+                start: numeral.span.end - length,
+                end: numeral.span.end,
+            };
+            SyntaxError::new(span, format!("this exponent is outside ±{EXPONENT_LIMIT}"))
+                .note("a float that far from 1 rounds to zero or infinity")
         })?;
-    let places = u32::try_from(fraction.len()).map_err(|_| error("too many digits".into()))?;
+    let places = u32::try_from(fraction.len()).expect("a source is below 4 GiB");
     if negative {
         return Ok((digits, places + magnitude));
     }
@@ -230,7 +244,9 @@ mod tests {
             Cow::Borrowed("plain")
         ));
         assert_eq!(decode_text("a\\nb").unwrap(), "a\nb");
-        assert!(decode_text("\\q").unwrap_err().contains("unknown escape"));
+        let error = decode_text("a\\q").unwrap_err();
+        assert_eq!(error.message, "unknown escape `\\q`");
+        assert_eq!((error.span.start, error.span.end), (1, 3));
     }
 
     #[test]
@@ -239,19 +255,24 @@ mod tests {
         assert_eq!(decode_text("\\u{e9}\\u{1F600}").unwrap(), "\u{e9}\u{1F600}");
         for malformed in ["\\u", "\\u{}", "\\u{1234567}", "\\u{zz}", "\\ue9", "\\u{e9"] {
             assert!(
-                decode_text(malformed).unwrap_err().contains("hexadecimal"),
+                decode_text(malformed)
+                    .unwrap_err()
+                    .message
+                    .contains("hexadecimal"),
                 "{malformed}"
             );
         }
         assert!(
             decode_text("\\u{D800}")
                 .unwrap_err()
-                .contains("not a Unicode scalar")
+                .message
+                .contains("is not a character")
         );
         assert!(
             decode_text("\\u{110000}")
                 .unwrap_err()
-                .contains("not a Unicode scalar")
+                .message
+                .contains("is not a character")
         );
     }
 

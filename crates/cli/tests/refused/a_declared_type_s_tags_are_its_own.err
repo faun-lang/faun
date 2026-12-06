@@ -1,7 +1,7 @@
-error: a declared type cannot leave its tags open with `*`
+error: type `Light` cannot end its tags with `*`
  --> a_declared_type_s_tags_are_its_own.fn:2:9
   |
 2 | Light : [Low, High, *]
   |         ^^^^^^^^^^^^^^
   |
-  = help: list every tag here, and write `*` in the signatures that accept more
+  = help: list every tag here, and write `*` in the signatures that take more

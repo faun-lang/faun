@@ -1,7 +1,7 @@
-error: the range `'9'..'0'` is reversed
+error: range `'9'..'0'` is reversed
  --> a_range_runs_up.fn:4:7
   |
 4 | digit('9'..'0') -> True
-  |       ^^^^^^^^ matches nothing
+  |       ^^^^^^^^ this matches nothing
   |
-  = note: a range runs up, from its start to its end
+  = help: write the smaller end first: `'0'..'9'`

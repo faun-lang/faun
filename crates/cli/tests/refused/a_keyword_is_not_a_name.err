@@ -1,0 +1,7 @@
+error: expected `)` or an expression, found `package`
+ --> a_keyword_is_not_a_name.fn:1:6
+  |
+1 | size(package) -> package
+  |      ^^^^^^^
+  |
+  = note: `package` is a keyword, so it cannot be a name

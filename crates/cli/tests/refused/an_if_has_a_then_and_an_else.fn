@@ -1,0 +1,13 @@
+braces(a) -> if a { 1 } else { 2 }
+missing(a) -> if a then 1
+colon(a) -> (
+  if a: 1
+)
+second(a) -> (
+  if a then True else False else return 1
+  2
+)
+bound(a) -> (
+  if a then b else c = 1
+  2
+)

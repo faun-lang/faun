@@ -556,8 +556,7 @@ pub fn dependencies(root: &Path) -> Result<Vec<DependencySpec>, Diagnostic> {
     header_fields(header, &module.tree, file)?
         .into_iter()
         .map(|HeaderDependency { dependency, scope }| {
-            let written = decoded(&module.tree[dependency.path], file)
-                .map_err(|message| Diagnostic::new(message).at(file, dependency.span))?;
+            let written = decoded(&module.tree[dependency.path], file);
             Ok(DependencySpec {
                 name: dependency.name.text(&text).to_owned(),
                 written,

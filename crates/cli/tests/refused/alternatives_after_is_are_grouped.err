@@ -1,7 +1,7 @@
-error: alternatives after `is` are grouped, or `|` reads as an or of a test
+error: this alternative is outside the `is` before it
  --> alternatives_after_is_are_grouped.fn:4:31
   |
 4 | signed(r) -> r is Err(Gone) | Err(Lost)
-  |                               ^^^^^^^^^ taken as a `Bool`
+  |                               ^^^^^^^^^ this is read as a condition
   |
-  = help: write the alternatives in parentheses: `x is (A | B)`
+  = help: group the alternatives: `r is (Err(Gone) | Err(Lost))`

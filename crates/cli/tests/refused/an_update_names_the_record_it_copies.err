@@ -1,0 +1,7 @@
+error: this `*` needs a record after it
+ --> an_update_names_the_record_it_copies.fn:1:20
+  |
+1 | moved(p) -> {x: 1, *}
+  |                    ^
+  |
+  = help: write the record to copy: `{x: 1, *record}`

@@ -1,7 +1,7 @@
-error: `==x` is allowed only in a pattern, where it compares against the named value
+error: `==x` is a pattern, not a value
  --> equal_to_a_name_stands_only_in_a_pattern.fn:5:7
   |
 5 |   y = ==x
   |       ^^^
   |
-  = help: to compare two values, write `==` between them
+  = help: write a value on both sides to compare: `value == x`

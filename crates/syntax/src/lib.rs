@@ -11,6 +11,7 @@
 
 pub mod ast;
 mod error;
+mod foreign;
 mod grammar;
 pub mod lex;
 mod lines;
@@ -66,7 +67,7 @@ pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
         if errors.len() >= ERRORS_SHOWN {
             errors.truncate(ERRORS_SHOWN);
             errors[0].advice.notes.push(format!(
-                "the file is read no further than its first {ERRORS_SHOWN} errors"
+                "the compiler stops reading a file after {ERRORS_SHOWN} errors"
             ));
         }
         return (Module { items, tree }, errors);
@@ -74,10 +75,6 @@ pub fn parse_lenient(source: &str) -> (Module, Vec<SyntaxError>) {
     let first_error = first_error
         .map_or_else(|| lines::validate(&items, &mut tree, source), Err)
         .err()
-        .or_else(|| {
-            literal::validate(&tokens, source)
-                .err()
-                .map(|error| SyntaxError::new(error.span, error.message))
-        });
+        .or_else(|| literal::validate(&tokens, source).err());
     (Module { items, tree }, first_error.into_iter().collect())
 }

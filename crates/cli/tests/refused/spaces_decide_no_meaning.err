@@ -1,0 +1,56 @@
+error: this `.` cannot have a space beside it
+ --> spaces_decide_no_meaning.fn:1:22
+  |
+1 | read(point) -> point .x
+  |                      ^
+  |
+  = help: remove the space
+
+error: this `-` cannot have a space after it
+ --> spaces_decide_no_meaning.fn:2:16
+  |
+2 | negative(a) -> - a
+  |                ^
+  |
+  = help: remove the space
+
+error: this `-` has a space on only one side
+ --> spaces_decide_no_meaning.fn:3:21
+  |
+3 | lopsided(a, b) -> a -b
+  |                     ^
+  |
+  = help: write a space on both sides: `a - b`
+
+error: this `-` has a space on only one side
+ --> spaces_decide_no_meaning.fn:4:22
+  |
+4 | elements(a, b) -> [a -b]
+  |                      ^
+  |
+  = help: write a space on both sides: `a - b`
+  = help: write a comma before it: `a, -b`
+
+error: this `*` cannot have a space after it
+ --> spaces_decide_no_meaning.fn:5:12
+  |
+5 | second([a, * rest]) -> rest
+  |            ^
+  |
+  = help: remove the space
+
+error: this call cannot have a space before its `(`
+ --> spaces_decide_no_meaning.fn:6:19
+  |
+6 | call(x) -> double (x)
+  |                   ^
+  |
+  = help: remove the space: `f(x)`
+
+error: this `?` cannot have a space before it
+ --> spaces_decide_no_meaning.fn:7:15
+  |
+7 | tried(r) -> r ?
+  |               ^
+  |
+  = help: remove the space

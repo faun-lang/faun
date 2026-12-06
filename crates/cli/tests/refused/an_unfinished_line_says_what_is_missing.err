@@ -1,0 +1,17 @@
+error: this `*` has nothing after it
+ --> an_unfinished_line_says_what_is_missing.fn:1:16
+  |
+1 | double(n) -> n *
+  |                ^
+
+error: this `->` has nothing after it
+ --> an_unfinished_line_says_what_is_missing.fn:3:12
+  |
+3 | half : Nat ->
+  |            ^^
+
+error: expected an expression before the end of the file
+ --> an_unfinished_line_says_what_is_missing.fn:6:16
+  |
+6 | fifth(n) -> n +
+  |                ^

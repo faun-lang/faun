@@ -1,0 +1,7 @@
+error: this expression's result is discarded
+ --> a_comparison_is_not_a_binding.fn:2:3
+  |
+2 |   m == n * 2
+  |   ^^^^^^^^^^ unused
+  |
+  = help: bind the name with one `=`: `m = …`

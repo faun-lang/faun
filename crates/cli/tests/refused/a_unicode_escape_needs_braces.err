@@ -1,0 +1,7 @@
+error: this `\u` escape needs one to six hexadecimal digits in braces
+ --> a_unicode_escape_needs_braces.fn:1:14
+  |
+1 | letter = "caf\u00e9"
+  |              ^^^
+  |
+  = help: write the character's code: `\u{e9}`

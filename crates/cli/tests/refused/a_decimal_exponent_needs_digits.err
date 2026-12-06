@@ -1,7 +1,7 @@
-error: a decimal exponent needs digits
+error: this decimal needs digits after its `e`
  --> a_decimal_exponent_needs_digits.fn:1:9
   |
 1 | value = 1.0e+
   |         ^^^^^
   |
-  = help: write digits after the exponent marker and any sign, as in `1.0e+2`
+  = help: write the exponent: `1.0e2`

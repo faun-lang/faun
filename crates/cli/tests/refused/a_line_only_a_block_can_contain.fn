@@ -1,0 +1,16 @@
+checked(n) -> (
+  expect n > 0
+  n
+)
+tested(r) -> (
+  Ok(n) = r else return 0
+  n
+)
+named(n) -> (
+  m = n else return 0
+  m
+)
+pair(n) -> (m = n, 2)
+arm(n) -> n is (
+  m = 1 then m
+)

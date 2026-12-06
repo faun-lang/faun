@@ -5,16 +5,13 @@ use super::parse;
 fn reports_token_position() {
     let error = parse("id(x) -> x\nnext(x) -> @").unwrap_err();
     assert_eq!((error.line, error.column), (2, 12));
-    assert!(error.message.contains("invalid token `@`"));
+    assert!(error.message.contains("unknown character `@`"));
 }
 
 #[test]
-fn lists_expected_type_tokens() {
+fn expects_type_after_arrow() {
     let error = parse("main! : Host -> \n").unwrap_err();
-    assert_eq!(
-        error.message,
-        "expected one of `(`, `[`, `_`, `{`, a name, a type name before the end of the file"
-    );
+    assert_eq!(error.message, "expected a type before the end of the file");
 }
 
 /// The one body of `source`'s one clause, and the tree it is in.
@@ -43,15 +40,15 @@ fn requires_newline_between_items() {
 #[test]
 fn requires_multiline_body_block() {
     for (source, said) in [
-        ("f(x) ->\n  y = x\n  y\n", "a binding belongs to a block"),
+        ("f(x) ->\n  y = x\n  y\n", "this binding is outside a block"),
         (
             "expect\n  y = 1\n  y == 1\n",
-            "a binding belongs to a block",
+            "this binding is outside a block",
         ),
-        ("f(x) -> x\n  x\n", "belongs to no definition"),
+        ("f(x) -> x\n  x\n", "this line defines nothing"),
         (
             "f(x) -> (\n  y = x\n  y\ng(x) -> x\n",
-            "this `(` is not closed: its block runs on into the next item",
+            "this `(` needs a closing `)`",
         ),
     ] {
         let error = parse(source).unwrap_err();
@@ -66,11 +63,11 @@ fn parses_parameterless_values() {
     for (source, said) in [
         (
             "origin() -> (0, 0)\n",
-            "`origin()` takes no parameters: define it as a value, `origin = ...`",
+            "function `origin` needs a parameter",
         ),
-        ("(x, y) = (0, 0)\n", "begins with the name it defines"),
-        ("(origin) = (0, 0)\n", "begins with the name it defines"),
-        ("f(x).y -> 1\n", "expected one of"),
+        ("(x, y) = (0, 0)\n", "this line needs a name to define"),
+        ("(origin) = (0, 0)\n", "this line needs a name to define"),
+        ("f(x).y -> 1\n", "expected `->`, `:` or `=`"),
         ("Origin = (0, 0)\n", "expected"),
     ] {
         let error = parse(source).unwrap_err();
@@ -90,9 +87,7 @@ fn parses_nested_field_updates() {
     // value.
     let error = parse("f(c, macros) -> {asm.macros, *c}\n").unwrap_err();
     assert!(
-        error
-            .message
-            .contains("a field of a field is given its value"),
+        error.message.contains("field `asm.macros` needs a value"),
         "{}",
         error.message
     );
@@ -166,11 +161,11 @@ fn parses_comma_separated_bounds() {
     for (source, said) in [
         (
             "f : a -> a where\n  a.zero : a\n  a.add : (a, a) -> a\n",
-            "parted by commas",
+            "this constraint needs a comma before it",
         ),
         (
             "f : a -> a where\n  a.zero : a,\nf(x) -> x\n",
-            "last constraint takes no comma",
+            "this comma has no constraint after it",
         ),
     ] {
         let error = parse(source).unwrap_err();
@@ -188,13 +183,13 @@ fn requires_commas_between_elements() {
     ));
     // A prefix touches what it takes, so `a -b` would be two values.
     for (source, said) in [
-        ("f(a, b) -> [a -b]\n", "to negate a value"),
-        ("f(a) -> - a\n", "to negate a value"),
-        ("f(a) -> ! a\n", "to negate a value"),
-        ("f(a, b) -> [a *b]\n", "for a list rest"),
-        ("f([a, * rest]) -> a\n", "for a list rest"),
-        ("f(a, b) -> a ==b\n", "to match by equality"),
-        ("f(xs, b) -> xs is [== b]\n", "to match by equality"),
+        ("f(a, b) -> [a -b]\n", "a space on only one side"),
+        ("f(a) -> - a\n", "cannot have a space after it"),
+        ("f(a) -> ! a\n", "cannot have a space after it"),
+        ("f(a, b) -> [a *b]\n", "a space on only one side"),
+        ("f([a, * rest]) -> a\n", "cannot have a space after it"),
+        ("f(a, b) -> a ==b\n", "a space on only one side"),
+        ("f(xs, b) -> xs is [== b]\n", "cannot have a space after it"),
     ] {
         let error = parse(source).unwrap_err();
         assert!(error.message.contains(said), "{source}: {}", error.message);
@@ -203,7 +198,7 @@ fn requires_commas_between_elements() {
     assert!(error.message.contains("`,`"), "{}", error.message);
     let error = parse("f(a) -> (a,)\n").unwrap_err();
     assert!(
-        error.message.contains("at least two members"),
+        error.message.contains("only one member"),
         "{}",
         error.message
     );
@@ -259,19 +254,15 @@ fn accepts_open_tag_rows() {
         ]
     );
     for (source, said) in [
-        ("f : [*, A] -> Nat\n", "comes after all its tags"),
+        ("f : [*, A] -> Nat\n", "cannot have tags after its `*`"),
         ("f : [A, *r] -> Nat\n", "expected `]`, found `r`"),
-        ("f : [A, *, *] -> Nat\n", "a tag row can have only one `*`"),
+        ("f : [A, *, *] -> Nat\n", "cannot have a second `*`"),
     ] {
         let error = parse(source).unwrap_err();
         assert!(error.message.contains(said), "{source}: {}", error.message);
     }
     let error = parse("f : [A, \n").unwrap_err();
-    assert!(
-        error.message.contains("`*`") && error.message.contains("`]`"),
-        "{}",
-        error.message
-    );
+    assert_eq!(error.message, "this `[` needs a closing `]`");
 }
 
 /// The patterns of `source`'s one clause.
@@ -335,19 +326,19 @@ fn rejects_misplaced_patterns() {
     for (source, said) in [
         ("f(x + 1) -> x\n", "`x + 1` is not a pattern"),
         ("f(g(x)) -> x\n", "`g(x)` is not a pattern"),
-        ("f(x) -> _\n", "`_` is only allowed in a pattern"),
-        ("f(x) -> [x, *]\n", "a list's rest names what follows"),
-        ("f(x) -> 1..2\n", "a range is only allowed in a pattern"),
+        ("f(x) -> _\n", "`_` is a pattern, not a value"),
+        ("f(x) -> [x, *]\n", "this `*` needs a list after it"),
+        ("f(x) -> 1..2\n", "`1..2` is a pattern, not a value"),
         ("f(9..0) -> 1\n", "`9..0` is reversed"),
         ("f(-1..-5) -> 1\n", "`-1..-5` is reversed"),
         ("f(1..-1) -> 1\n", "`1..-1` is reversed"),
-        ("f(_.._) -> 1\n", "`_.._` bounds nothing"),
+        ("f(_.._) -> 1\n", "no start and no end"),
         ("f(-(1..3)) -> 1\n", "`-(1..3)` is not a pattern"),
-        ("f(x) -> x\nf : Nat -> Nat\nz\n", "belongs to no definition"),
         (
-            "F(x) -> x\n",
-            "a clause begins with its name and its patterns",
+            "f(x) -> x\nf : Nat -> Nat\nz\n",
+            "this line defines nothing",
         ),
+        ("F(x) -> x\n", "`F` is a type's name, not a function's"),
     ] {
         let error = parse(source).unwrap_err();
         assert!(error.message.contains(said), "{source}: {}", error.message);
@@ -364,11 +355,14 @@ fn reports_multiple_parse_errors() {
         .collect();
     assert_eq!(messages.len(), 3, "{messages:?}");
     assert_eq!(messages[0].0, 1);
-    assert!(messages[0].1.contains("no space around it"), "{messages:?}");
+    assert!(
+        messages[0].1.contains("cannot have a space"),
+        "{messages:?}"
+    );
     assert_eq!(messages[1].0, 3);
     assert!(messages[1].1.contains("`,`"), "{messages:?}");
     assert_eq!(messages[2].0, 4);
-    assert!(messages[2].1.contains("found `)`"), "{messages:?}");
+    assert!(messages[2].1.contains("no opening `(`"), "{messages:?}");
 }
 
 /// Each source is rejected with the message and help given: a row's `*`
@@ -386,37 +380,37 @@ fn assert_errors(cases: &[(&str, &str, &str)]) {
 /// written as it should be, not with a list's advice.
 #[test]
 fn validates_tag_row_rest() {
-    let any = "for these tags or any others, write";
+    let any = "for these tags or any others";
     assert_errors(&[
         (
             "f : [A, B(Nat), *, *] -> Nat\n",
-            "a tag row can have only one `*`, which must come last",
-            &format!("{any} `[A, B(Nat), *]`"),
+            "this tag row cannot have a second `*`",
+            &format!("write `[A, B(Nat), *]` {any}"),
         ),
         (
             "f : [*, *] -> Nat\n",
-            "a tag row can have only one `*`, which must come last",
-            "for any tags, write `[*]`",
+            "this tag row cannot have a second `*`",
+            "write `[*]` for any tags",
         ),
         (
             "f : [A *] -> Nat\n",
-            "a tag row's `*` follows its tags after a comma",
-            &format!("{any} `[A, *]`"),
+            "this `*` needs a comma before it",
+            &format!("write `[A, *]` {any}"),
         ),
         (
             "f : [A*] -> Nat\n",
-            "a tag row's `*` follows its tags after a comma",
-            &format!("{any} `[A, *]`"),
+            "this `*` needs a comma before it",
+            &format!("write `[A, *]` {any}"),
         ),
         (
             "f : [A, *, B(Nat), C] -> Nat\n",
-            "a tag row's `*` comes after all its tags",
-            &format!("{any} `[A, B(Nat), C, *]`"),
+            "this tag row cannot have tags after its `*`",
+            &format!("write `[A, B(Nat), C, *]` {any}"),
         ),
         (
             "f : [*, A] -> Nat\n",
-            "a tag row's `*` comes after all its tags",
-            &format!("{any} `[A, *]`"),
+            "this tag row cannot have tags after its `*`",
+            &format!("write `[A, *]` {any}"),
         ),
     ]);
 }
@@ -425,16 +419,16 @@ fn validates_tag_row_rest() {
 /// function alone, rather than read as a type's head.
 #[test]
 fn rejects_signature_parameter_names() {
-    let help = "write `parse : ...` with the parameters' types, and the parameters where it is defined, `parse(...) -> ...`";
+    let help = "write only the types: `parse : … -> …`";
     assert_errors(&[
         (
             "parse([a, b]) : Result(Nat, [Bad])\n",
-            "a signature names the function without its parameters",
+            "signature `parse` cannot name parameters",
             help,
         ),
         (
             "parse(text) : Str -> Nat\n",
-            "a signature names the function without its parameters",
+            "signature `parse` cannot name parameters",
             help,
         ),
     ]);
@@ -442,37 +436,37 @@ fn rejects_signature_parameter_names() {
 
 #[test]
 fn validates_record_type_rest() {
-    let any = "for these fields or any others, write";
+    let any = "for these fields or any others";
     assert_errors(&[
         (
             "f : {x: Nat, *, *} -> Nat\n",
-            "a record type can have only one `*`, which must come last",
-            &format!("{any} `{{x: Nat, *}}`"),
+            "this record type cannot have a second `*`",
+            &format!("write `{{x: Nat, *}}` {any}"),
         ),
         (
             "f : {*, *} -> Nat\n",
-            "a record type can have only one `*`, which must come last",
-            "for any fields, write `{*}`",
+            "this record type cannot have a second `*`",
+            "write `{*}` for any fields",
         ),
         (
             "f : {x: Nat *} -> Nat\n",
-            "a record type's `*` follows its fields after a comma",
-            &format!("{any} `{{x: Nat, *}}`"),
+            "this `*` needs a comma before it",
+            &format!("write `{{x: Nat, *}}` {any}"),
         ),
         (
             "f : {x: Nat*} -> Nat\n",
-            "a record type's `*` follows its fields after a comma",
-            &format!("{any} `{{x: Nat, *}}`"),
+            "this `*` needs a comma before it",
+            &format!("write `{{x: Nat, *}}` {any}"),
         ),
         (
             "f : {x: Nat, *, y: Nat -> Nat} -> Nat\n",
-            "a record type's `*` comes after all its fields",
-            &format!("{any} `{{x: Nat, y: Nat -> Nat, *}}`"),
+            "this record type cannot have fields after its `*`",
+            &format!("write `{{x: Nat, y: Nat -> Nat, *}}` {any}"),
         ),
         (
             "f : {*, x: Nat} -> Nat\n",
-            "a record type's `*` comes after all its fields",
-            &format!("{any} `{{x: Nat, *}}`"),
+            "this record type cannot have fields after its `*`",
+            &format!("write `{{x: Nat, *}}` {any}"),
         ),
     ]);
     // A rest named where a record type has none is not a field after it.
@@ -492,7 +486,7 @@ fn caps_parse_errors_at_twenty() {
             .advice
             .notes
             .iter()
-            .any(|note| note.contains("first 20 errors")),
+            .any(|note| note.contains("after 20 errors")),
         "{:?}",
         error.advice.notes
     );
@@ -512,7 +506,7 @@ fn recovers_after_bad_block_line() {
         .collect();
     assert_eq!(messages.len(), 2, "{messages:?}");
     assert_eq!(messages[0].0, 4, "{messages:?}");
-    assert_eq!(messages[1].0, 11);
+    assert_eq!(messages[1].0, 10);
 }
 
 /// The clauses of `source`, in order, and the tree they are in.
@@ -598,7 +592,7 @@ fn validates_decimal_limits_independently() {
             let source = format!("number = 1.0e{exponent}{suffix}");
             let error = parse(&source).unwrap_err();
             assert!(error.message.contains("outside ±10000"), "{error}");
-            assert_eq!((error.line, error.column), (1, 10));
+            assert_eq!((error.line, error.column), (1, 14));
         }
     }
     for exponent in ["10000", "-10000"] {
@@ -634,9 +628,9 @@ fn validates_literals_in_all_positions() {
 fn locates_literal_after_unicode() {
     let source = "value = (\"é\", '\\q')";
     let error = parse(source).unwrap_err();
-    let start = source.find("'\\q'").unwrap();
-    assert_eq!((error.offset, error.end), (start, start + 4));
-    assert_eq!((error.line, error.column), (1, 15));
+    let start = source.find("\\q").unwrap();
+    assert_eq!((error.offset, error.end), (start, start + 2));
+    assert_eq!((error.line, error.column), (1, 16));
 }
 
 #[test]
@@ -675,7 +669,7 @@ fn requires_effect_for_discard() {
 #[test]
 fn requires_parenthesized_if_operand() {
     let error = parse("offset(late) -> 1 + if late then 10 else 0").unwrap_err();
-    assert!(error.message.contains("written in parentheses"), "{error}");
+    assert!(error.message.contains("needs parentheses"), "{error}");
     assert!(parse("offset(late) -> 1 + (if late then 10 else 0)").is_ok());
 }
 
@@ -684,12 +678,9 @@ fn requires_parenthesized_if_operand() {
 #[test]
 fn rejects_chained_pattern_tests() {
     let error = parse("f(x) -> x is A is B").unwrap_err();
-    assert!(error.message.contains("join tests with `&`"), "{error}");
+    assert!(error.message.contains("another `is`"), "{error}");
     let error = parse("f(x) -> x is 3 == y").unwrap_err();
-    assert!(
-        error.message.contains("parenthesize this pattern test"),
-        "{error}"
-    );
+    assert!(error.message.contains("needs parentheses"), "{error}");
     assert!(parse("f(x) -> (x is 3) == y").is_ok());
 }
 
@@ -707,10 +698,14 @@ fn requires_grouped_xor() {
         let error = parse(source).unwrap_err();
         assert_eq!(
             error.message,
-            format!(
-                "`{first}` and `{second}` need parentheses together: \
-                 write `(a {first} b) {second} c` or `a {first} (b {second} c)`"
-            ),
+            format!("`{first}` beside `{second}` needs parentheses"),
+            "{source}"
+        );
+        assert_eq!(
+            error.advice.help,
+            [format!(
+                "write `(a {first} b) {second} c` or `a {first} (b {second} c)`"
+            )],
             "{source}"
         );
         assert_eq!(&source[error.offset..error.end], second, "{source}");
@@ -729,24 +724,14 @@ fn requires_grouped_xor() {
 #[test]
 fn suggests_xor_groupings() {
     let error = parse("f(x, y) -> x == 1 ^ y < 2 ^ !x & y").unwrap_err();
-    assert!(
-        error
-            .message
-            .ends_with("write `(x == 1 ^ y < 2 ^ !x) & y` or `x == 1 ^ y < 2 ^ (!x & y)`"),
-        "{error}"
+    assert_eq!(
+        error.advice.help,
+        ["write `(x == 1 ^ y < 2 ^ !x) & y` or `x == 1 ^ y < 2 ^ (!x & y)`"]
     );
     let error = parse("f(a, b, c, d) -> a | b & c ^ d").unwrap_err();
-    assert!(
-        error
-            .message
-            .starts_with("`&` and `^` need parentheses together: write `(b & c) ^ d`"),
-        "{error}"
-    );
+    assert_eq!(error.advice.help, ["write `(b & c) ^ d` or `b & (c ^ d)`"]);
     let error = parse("f(a, b, c) -> a & b\n  ^ c").unwrap_err();
-    assert!(
-        error.message.contains("need parentheses together"),
-        "{error}"
-    );
+    assert!(error.message.contains("needs parentheses"), "{error}");
     assert_eq!((error.line, error.column), (2, 3), "{error}");
 }
 
@@ -853,10 +838,14 @@ fn requires_grouped_shift() {
                 let error = parse(&source).unwrap_err();
                 assert_eq!(
                     error.message,
-                    format!(
-                        "`{first}` and `{second}` need parentheses together: \
-                         write `(a {first} b) {second} c` or `a {first} (b {second} c)`"
-                    ),
+                    format!("`{first}` beside `{second}` needs parentheses"),
+                    "{source}"
+                );
+                assert_eq!(
+                    error.advice.help,
+                    [format!(
+                        "write `(a {first} b) {second} c` or `a {first} (b {second} c)`"
+                    )],
                     "{source}"
                 );
                 assert_eq!(&source[error.offset..error.end], second, "{source}");
@@ -880,7 +869,12 @@ fn rejects_chained_shifts() {
         let error = parse(&source).unwrap_err();
         assert_eq!(
             error.message,
-            format!("`{shift}` does not chain: write `(x {shift} a) {shift} b`"),
+            format!("`{shift}` beside `{shift}` needs parentheses"),
+            "{source}"
+        );
+        assert_eq!(
+            error.advice.help,
+            [format!("write `(x {shift} a) {shift} b`")],
             "{source}"
         );
         assert_eq!(&source[error.offset..error.end], shift, "{source}");
@@ -899,32 +893,32 @@ fn rejects_chained_shifts() {
 /// either side.
 #[test]
 fn suggests_shift_groupings() {
-    for (source, message) in [
+    for (source, help) in [
         (
             "f(x, y) -> x.low() << 8 | y",
-            "`<<` and `|` need parentheses together: write `(x.low() << 8) | y` or `x.low() << (8 | y)`",
+            "write `(x.low() << 8) | y` or `x.low() << (8 | y)`",
         ),
         (
             "f(x, y) -> x * 2 + y >> 1",
-            "`+` and `>>` need parentheses together: write `(x * 2 + y) >> 1` or `x * 2 + (y >> 1)`",
+            "write `(x * 2 + y) >> 1` or `x * 2 + (y >> 1)`",
         ),
         (
             "f(x, y) -> x | y & x << 2",
-            "`&` and `<<` need parentheses together: write `(y & x) << 2` or `y & (x << 2)`",
+            "write `(y & x) << 2` or `y & (x << 2)`",
         ),
         (
             "f(x, y) -> x ^ -y << 2",
-            "`^` and `<<` need parentheses together: write `(x ^ -y) << 2` or `x ^ (-y << 2)`",
+            "write `(x ^ -y) << 2` or `x ^ (-y << 2)`",
         ),
     ] {
         let error = parse(source).unwrap_err();
-        assert_eq!(error.message, message, "{source}");
+        assert_eq!(error.advice.help, [help], "{source}");
     }
     let error = parse("f(x, y) -> x\n  << 8\n  | y").unwrap_err();
     assert!(
         error
             .message
-            .starts_with("`<<` and `|` need parentheses together"),
+            .starts_with("`<<` beside `|` needs parentheses"),
         "{error}"
     );
     assert_eq!((error.line, error.column), (3, 3), "{error}");
@@ -1020,13 +1014,13 @@ fn rejects_statements_in_value_positions() {
     ] {
         let error = parse(source).unwrap_err();
         assert!(
-            error.message.contains("a tuple's member is a value"),
+            error.message.contains("this tuple cannot contain"),
             "{error}"
         );
     }
     let error = parse("f(x) -> x is (\n  y = 1 then y\n)").unwrap_err();
     assert!(
-        error.message.contains("an arm's pattern is a value"),
+        error.message.contains("this arm's pattern cannot contain"),
         "{error}"
     );
     assert!(parse("f(x) -> (if x then 1 else 2, 3)").is_ok());
@@ -1038,15 +1032,15 @@ fn rejects_statements_in_value_positions() {
 fn validates_lambdas_and_list_rests() {
     let error = parse("f(n) -> (|x| x + 1)(n)\n").unwrap_err();
     assert!(
-        error.message.contains("only allowed as a call argument"),
+        error.message.contains("outside a call's arguments"),
         "{error}"
     );
     let error = parse("f(n) -> [n].map(|| 3)\n").unwrap_err();
-    assert!(error.message.contains("one parameter or more"), "{error}");
+    assert!(error.message.contains("needs a parameter"), "{error}");
     let error = parse("f(a, b) -> a | | b\n").unwrap_err();
     assert!(error.message.contains("expected"), "{error}");
     let error = parse("f(xs) -> [*xs, *xs]\n").unwrap_err();
-    assert!(error.message.contains("one rest"), "{error}");
+    assert!(error.message.contains("a second `*`"), "{error}");
     assert!(parse("f(xs) -> [[*xs], *xs]\n").is_ok());
 }
 
@@ -1055,7 +1049,10 @@ fn validates_lambdas_and_list_rests() {
 #[test]
 fn rejects_equality_at_arm_start() {
     let error = parse("f(n) -> n is (\n  0 then 1\n  ==limit then 2\n  _ then 3\n)").unwrap_err();
-    assert!(error.message.contains("no line begins"), "{error}");
+    assert!(
+        error.message.contains("cannot compare the whole value"),
+        "{error}"
+    );
     assert!(parse("f(n) -> n is (\n  0 then 1\n    == 2\n  _ then 3\n)").is_ok());
 }
 
@@ -1064,15 +1061,18 @@ fn rejects_equality_at_arm_start() {
 #[test]
 fn rejects_misplaced_returns() {
     let error = parse("f(n) -> return n").unwrap_err();
-    assert!(error.message.contains("early return requires"), "{error}");
+    assert!(error.message.contains("needs a condition"), "{error}");
     let error = parse("f(n) -> (\n  n > 0 else 0\n  n\n)").unwrap_err();
     assert!(error.message.contains("`return`"), "{error}");
     let error = parse("f(xs) -> (\n  for x in xs do (\n    x\n  )\n  0\n)").unwrap_err();
-    assert!(error.message.contains("no `for` loop"), "{error}");
+    assert!(error.message.contains("unknown keyword `for`"), "{error}");
     let error = parse("f(xs) -> (\n  while xs is [_, *xs] do (\n    xs\n  )\n  0\n)").unwrap_err();
-    assert!(error.message.contains("no `while` loop"), "{error}");
+    assert!(error.message.contains("unknown keyword `while`"), "{error}");
     let error = parse("f(x) -> g (x)").unwrap_err();
-    assert!(error.message.contains("touches what it calls"), "{error}");
+    assert!(
+        error.message.contains("cannot have a space before its `(`"),
+        "{error}"
+    );
 }
 
 /// An arm's value follows `then`, or the arm leaves, where the `is` is a
@@ -1094,5 +1094,5 @@ fn parses_arm_values_and_returns() {
         "{error}"
     );
     let error = parse("f(r) -> r is (\n  Ok(v) -> v\n)\n").unwrap_err();
-    assert!(error.message.contains("follows `then`"), "{error}");
+    assert!(error.message.contains("needs `then`"), "{error}");
 }

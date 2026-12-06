@@ -1,0 +1,8 @@
+error: this list cannot have elements after its `*`
+ --> several_elements_after_a_copied_list.fn:1:21
+  |
+1 | longer(xs) -> [*xs, 1, 2]
+  |                     ^^^^
+  |
+  = note: only a pattern can have elements after `*`
+  = help: add them to the end: `xs.concat([1, 2])`

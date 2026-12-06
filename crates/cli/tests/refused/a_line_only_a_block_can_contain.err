@@ -1,0 +1,38 @@
+error: this `expect` cannot be inside a body
+ --> a_line_only_a_block_can_contain.fn:2:3
+  |
+2 |   expect n > 0
+  |   ^^^^^^
+  |
+  = help: move it below the definition
+  = help: return early where a condition is false: `condition else return …`
+
+error: this binding cannot have an `else`
+ --> a_line_only_a_block_can_contain.fn:6:13
+  |
+6 |   Ok(n) = r else return 0
+  |             ^^^^
+  |
+  = help: test the value: `r is Ok(n) else return …`
+
+error: this binding cannot have an `else`
+  --> a_line_only_a_block_can_contain.fn:10:9
+   |
+10 |   m = n else return 0
+   |         ^^^^
+   |
+   = help: bind the value on this line, and test it on the next
+
+error: this tuple cannot contain a binding
+  --> a_line_only_a_block_can_contain.fn:13:13
+   |
+13 | pair(n) -> (m = n, 2)
+   |             ^^^^^
+   |
+   = help: write it on its own line, above the tuple
+
+error: this arm's pattern cannot contain a binding
+  --> a_line_only_a_block_can_contain.fn:15:3
+   |
+15 |   m = 1 then m
+   |   ^^^^^

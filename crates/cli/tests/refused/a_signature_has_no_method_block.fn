@@ -1,0 +1,3 @@
+double : Nat -> Nat.(
+  x = 1
+)

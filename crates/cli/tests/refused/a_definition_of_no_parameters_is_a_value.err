@@ -1,5 +1,7 @@
-error: `zero()` takes no parameters: define it as a value, `zero = ...`
+error: function `zero` needs a parameter
  --> a_definition_of_no_parameters_is_a_value.fn:4:1
   |
 4 | zero() -> 0
   | ^^^^
+  |
+  = help: define a value: `zero = …`

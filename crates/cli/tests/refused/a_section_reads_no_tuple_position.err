@@ -1,5 +1,7 @@
-error: use a pattern to destructure a tuple: `|(first, _)| first`
+error: this section cannot read a tuple by position
  --> a_section_reads_no_tuple_position.fn:4:21
   |
 4 | expect [(1, 2)].map(.0) == [1]
   |                     ^^
+  |
+  = help: destructure the tuple in a lambda: `|(first, _)| first`

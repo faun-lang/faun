@@ -1,0 +1,7 @@
+error: this record pattern cannot name its rest
+ --> a_record_pattern_does_not_name_its_rest.fn:1:11
+  |
+1 | left({x, *others}) -> x
+  |           ^^^^^^
+  |
+  = help: write `*` alone to ignore the other fields: `{x, *}`

@@ -1,0 +1,8 @@
+error: `limit` needs parameters before its `->`
+ --> a_value_is_defined_with_an_equals_sign.fn:1:1
+  |
+1 | limit -> 10
+  | ^^^^^
+  |
+  = help: define a value: `limit = …`
+  = help: define a function: `limit(x) -> …`

@@ -1,0 +1,7 @@
+error: this method block cannot contain an import
+ --> a_method_block_contains_only_methods.fn:2:3
+  |
+2 |   import std.combinatorics
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: move it out of the block

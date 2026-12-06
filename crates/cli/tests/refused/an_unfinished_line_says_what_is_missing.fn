@@ -1,0 +1,6 @@
+double(n) -> n *
+triple(n) -> n * 3
+half : Nat ->
+third(n) ->
+fourth = 4
+fifth(n) -> n +
