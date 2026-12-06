@@ -40,7 +40,7 @@ test:
 # Generate the tree-sitter grammar, run its corpus, and read every program with it
 tree-sitter:
     cd editors/tree-sitter-faun && tree-sitter generate && tree-sitter test
-    fd -e fn -0 | xargs -0 tree-sitter parse --quiet --stat -p editors/tree-sitter-faun
+    fd -e fn -E refused_syntax -0 | xargs -0 tree-sitter parse --quiet --stat -p editors/tree-sitter-faun
 
 # Fail if the committed tree-sitter parser is not what grammar.js generates
 [private]

@@ -3,7 +3,9 @@
 //! Each case under `tests/refused/` is a file `<case>.fn`, or a directory
 //! `<case>/` with entry `main.fn` for a case that needs more than one module.
 //! `<case>.err` contains its whole standard error, verbatim, so a diagnostic
-//! that loses its place, its caret or its help fails.
+//! that loses its place, its caret or its help fails. The cases that are not
+//! Faun's syntax are in `tests/refused_syntax/`, since the tree-sitter grammar
+//! must parse every other program in the repository.
 //!
 //! `just bless` rewrites every `.err` from the current output; review the
 //! diff, since that review is why they are kept. Each case is its own test,
@@ -17,20 +19,14 @@ use libtest_mimic::{Arguments, Failed, Trial};
 
 fn main() {
     let arguments = Arguments::from_args();
-    let directory = refused_directory();
     let mut trials = Vec::new();
-    for case in collect_cases(&directory) {
+    for case in collect_cases() {
         let name = case.name.clone();
         let trial = Trial::test(name, move || check(&case));
         trials.push(trial);
     }
-    trials.push(Trial::test("every_err_file_has_its_case", move || {
-        check_orphans(&directory)
-    }));
-    let goldens = refused_directory();
-    trials.push(Trial::test("messages_follow_the_guide", move || {
-        check_grammar(&goldens)
-    }));
+    trials.push(Trial::test("every_err_file_has_its_case", check_orphans));
+    trials.push(Trial::test("messages_follow_the_guide", check_grammar));
     trials.push(Trial::test(
         "color_always_paints_what_it_says",
         check_colors,
@@ -38,18 +34,19 @@ fn main() {
     libtest_mimic::run(&arguments, trials).exit();
 }
 
-fn refused_directory() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/refused")
+fn refused_directories() -> [PathBuf; 2] {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    [tests.join("refused"), tests.join("refused_syntax")]
 }
 
 /// The rules of `notes/diagnostics.md` that need no judgement.
-fn check_grammar(directory: &Path) -> Result<(), Failed> {
+fn check_grammar() -> Result<(), Failed> {
     // The cases are rewriting the files this reads.
     if is_blessing() {
         return Ok(());
     }
     let mut broken = Vec::new();
-    for case in collect_cases(directory) {
+    for case in collect_cases() {
         let output = fs::read_to_string(&case.golden)?;
         for sentence in output.lines().filter_map(sentence) {
             if let Some(rule) = broken_rule(sentence) {
@@ -115,15 +112,25 @@ const UNUSED_WORDS: [&str; 16] = [
 
 struct Case {
     name: String,
-    /// Relative to the cases' directory.
+    directory: PathBuf,
+    /// Relative to `directory`.
     entry: PathBuf,
     golden: PathBuf,
 }
 
-fn collect_cases(directory: &Path) -> Vec<Case> {
+fn collect_cases() -> Vec<Case> {
+    let mut cases: Vec<Case> = refused_directories()
+        .iter()
+        .flat_map(|directory| collect_cases_in(directory))
+        .collect();
+    cases.sort_by(|a, b| a.name.cmp(&b.name));
+    cases
+}
+
+fn collect_cases_in(directory: &Path) -> Vec<Case> {
     let mut cases = Vec::new();
-    for entry in fs::read_dir(directory).expect("tests/refused is readable") {
-        let path = entry.expect("tests/refused is readable").path();
+    for entry in fs::read_dir(directory).expect("the cases are readable") {
+        let path = entry.expect("the cases are readable").path();
         let name = path.file_stem().expect("a case has a name");
         let name = name.to_string_lossy().into_owned();
         let entry = if path.is_dir() {
@@ -136,11 +143,11 @@ fn collect_cases(directory: &Path) -> Vec<Case> {
         let golden = directory.join(format!("{name}.err"));
         cases.push(Case {
             name,
+            directory: directory.to_path_buf(),
             entry,
             golden,
         });
     }
-    cases.sort_by(|a, b| a.name.cmp(&b.name));
     cases
 }
 
@@ -148,7 +155,7 @@ fn check(case: &Case) -> Result<(), Failed> {
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["check", "--target", "x86_64-linux"])
         .arg(&case.entry)
-        .current_dir(refused_directory())
+        .current_dir(&case.directory)
         // Output off a terminal is uncoloured unless the environment forces
         // colour, which these tests must not inherit.
         .env_remove("CLICOLOR_FORCE")
@@ -186,10 +193,11 @@ fn check(case: &Case) -> Result<(), Failed> {
 
 fn check_colors() -> Result<(), Failed> {
     let case = "a_method_given_fewer_arguments_than_it_takes";
+    let [directory, _] = refused_directories();
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["check", "--color=always", "--target", "x86_64-linux"])
         .arg(format!("{case}.fn"))
-        .current_dir(refused_directory())
+        .current_dir(&directory)
         .output()
         .map_err(|error| format!("cannot run faun: {error}"))?;
     let reported = String::from_utf8(output.stderr).map_err(|_| "faun wrote non-UTF-8")?;
@@ -207,7 +215,7 @@ fn check_colors() -> Result<(), Failed> {
         return Err(format!("no {missing:?} in {reported:?}").into());
     }
     let plain = strip_colors(&reported);
-    let golden = fs::read_to_string(refused_directory().join(format!("{case}.err")))
+    let golden = fs::read_to_string(directory.join(format!("{case}.err")))
         .map_err(|error| format!("cannot read the golden: {error}"))?;
     if plain != golden {
         return Err(format!("beneath its colours it said {plain:?}, not {golden:?}").into());
@@ -229,22 +237,23 @@ fn strip_colors(text: &str) -> String {
 
 /// An `.err` left behind when its case moved or was removed fails, rather
 /// than staying as a file nobody reads.
-fn check_orphans(directory: &Path) -> Result<(), Failed> {
-    let cases = collect_cases(directory);
-    let mut check_orphans = Vec::new();
-    for entry in fs::read_dir(directory).expect("tests/refused is readable") {
-        let path = entry.expect("tests/refused is readable").path();
-        if path.extension().is_none_or(|extension| extension != "err") {
-            continue;
-        }
-        if !cases.iter().any(|case| case.golden == path) {
-            check_orphans.push(path.display().to_string());
+fn check_orphans() -> Result<(), Failed> {
+    let cases = collect_cases();
+    let mut orphans = Vec::new();
+    for directory in refused_directories() {
+        for entry in fs::read_dir(directory).expect("the cases are readable") {
+            let path = entry.expect("the cases are readable").path();
+            if path.extension().is_some_and(|extension| extension == "err")
+                && !cases.iter().any(|case| case.golden == path)
+            {
+                orphans.push(path.display().to_string());
+            }
         }
     }
-    if check_orphans.is_empty() {
+    if orphans.is_empty() {
         return Ok(());
     }
-    Err(format!("no case for {}", check_orphans.join(", ")).into())
+    Err(format!("no case for {}", orphans.join(", ")).into())
 }
 
 fn is_blessing() -> bool {

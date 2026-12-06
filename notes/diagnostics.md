@@ -116,9 +116,10 @@ sentences. `resolve/errors.rs` is the pattern to copy. Convert another
 stage when its messages are next reworded.
 
 Each rejected program in `crates/cli/tests/refused` has an `.err` file
-with its whole output. Run `just bless` to rewrite them, then read the
-diff aloud. A test checks the rules a machine can: person, capitals, full
-stops and the words no message needs.
+with its whole output. Those whose syntax is wrong are in
+`refused_syntax`. Run `just bless` to rewrite them, then read the diff
+aloud. A test checks the rules a machine can: person, capitals, full stops
+and the words no message needs.
 
 The parser's one-off errors are worded where they are found. Those for a
 token it did not expect are in `unexpected.rs`, and `foreign.rs` recognises
