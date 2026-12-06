@@ -2,7 +2,7 @@ error: mismatched types
  --> each_star_a_signature_writes_is_a_rest_of_its_own.fn:4:18
   |
 3 | ranked : List({x: Nat, *}) -> List({x: Nat, *})
-  |                               ----------------- expected `List({x: Nat, *1})` because of return type
+  |                               ----------------- expected because of this return type
 4 | ranked(items) -> items.sort_on(|r| r.x)
   |                  ^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
   |

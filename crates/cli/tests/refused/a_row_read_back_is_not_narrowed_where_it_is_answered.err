@@ -2,6 +2,6 @@ error: `Other` is not a tag of `[Gone]`
  --> a_row_read_back_is_not_narrowed_where_it_is_answered.fn:4:19
   |
 3 | first : List(Result(Nat, [Gone, Other])) -> Result(Nat, [Gone])
-  |                                             ------------------- expected `Result(Nat, [Gone])` because of return type
+  |                                             ------------------- expected because of this return type
 4 | first(results) -> results.get(0).ok_or(Err(Gone))
   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

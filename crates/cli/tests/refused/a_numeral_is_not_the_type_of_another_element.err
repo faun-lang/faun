@@ -1,0 +1,9 @@
+error: a numeral cannot be a `Str`
+ --> a_numeral_is_not_the_type_of_another_element.fn:1:9
+  |
+1 | expect [1, "a"].len() == 2
+  |         ^  --- expected because this is `Str`
+  |         |
+  |         expected `Str`, found a numeral
+  |
+  = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`

@@ -1,0 +1,2 @@
+f : (Nat, List(Str)) -> List(Nat)
+f(n, names) -> [n, *names]

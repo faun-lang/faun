@@ -75,8 +75,20 @@ pub struct SignatureDecl {
     pub spelling: Symbol,
     pub parameters: Vec<Type>,
     pub result: Type,
-    pub result_span: Option<Span>,
+    pub source: SignatureSource,
     pub constraints: Vec<Constraint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignatureSource {
+    Written {
+        parameters: Vec<Span>,
+        result: Span,
+    },
+    /// An `expect` line returns a `Bool`.
+    Expect,
+    /// The compiler supplies a derived member's and an entry's.
+    Implied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

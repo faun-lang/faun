@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_pattern_fits_the_value_it_tests.fn:2:24
+  |
+2 | f(result) -> result is Ok("a")
+  |              ------    ^^^^^^^ expected `Nat`, found `Str`
+  |              |
+  |              expected because this is `Result(Nat, Str)`

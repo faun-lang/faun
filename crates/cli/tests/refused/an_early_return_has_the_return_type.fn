@@ -1,0 +1,5 @@
+f : Nat -> Str
+f(n) -> (
+  n is 0 else return n
+  "zero"
+)

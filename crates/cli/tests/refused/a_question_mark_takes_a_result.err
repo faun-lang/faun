@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_question_mark_takes_a_result.fn:2:12
+  |
+2 | f(n) -> Ok(n?)
+  |            ^ expected `Result(_, _)`, found `Nat`
+  |
+  = note: `?` takes a `Result`

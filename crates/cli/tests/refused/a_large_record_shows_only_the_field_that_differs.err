@@ -7,4 +7,4 @@ error: mismatched types
 7 | f(person) -> greet(person)
   |              ----- ^^^^^^ expected `{age: Nat, …}`, found `{age: Str, …}`
   |              |
-  |              arguments to this function are incorrect
+  |              this function needs another type

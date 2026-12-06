@@ -1,0 +1,2 @@
+f : Str -> Bool
+f(s) -> 1 == s

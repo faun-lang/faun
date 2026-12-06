@@ -4,7 +4,7 @@ error: mismatched types
 9   | parse(bytes) -> bytes.try_map(parse_cmd)
     |                       ------- ^^^^^^^^^ expected one type, found another
     |                       |
-    |                       arguments to this method are incorrect
+    |                       this method needs another type
    ::: std/list.fn:251:3
     |
 251 |   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)

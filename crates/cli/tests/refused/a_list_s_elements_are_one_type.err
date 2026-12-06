@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_list_s_elements_are_one_type.fn:2:19
+  |
+2 | f(n, s) -> [n, n, s].len()
+  |             -     ^ expected `Nat`, found `Str`
+  |             |
+  |             expected because this is `Nat`

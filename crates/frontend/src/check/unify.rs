@@ -333,7 +333,7 @@ impl Infer {
                 Row::new(&entries(b), bt),
             ),
             (View::Tuple(a), View::Tuple(b)) if a.len() == b.len() => self.unify_all(a, b),
-            _ => Err(Mismatch::Reason("incompatible types")),
+            _ => Err(Mismatch::Reason(INCOMPATIBLE)),
         }
     }
 
@@ -814,6 +814,8 @@ impl TyEmbedding {
         }
     }
 }
+
+const INCOMPATIBLE: &str = "incompatible types";
 
 /// Explain why independently quantified rigid tails cannot unify.
 pub(super) const OTHER_REST: &str = "each `*` a signature writes is a rest of its own, which its caller chooses, so a row with one `*` is not a row with another";

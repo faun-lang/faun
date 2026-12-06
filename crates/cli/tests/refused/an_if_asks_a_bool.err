@@ -3,3 +3,5 @@ error: mismatched types
   |
 4 | label(n) -> if n then "some" else "none"
   |                ^ expected `Bool`, found `Nat`
+  |
+  = note: an `if` condition is a `Bool`
