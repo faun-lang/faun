@@ -70,21 +70,48 @@ fn sentence(line: &str) -> Option<&str> {
         .find_map(|part| line.trim_start().strip_prefix(part))
 }
 
-fn broken_rule(sentence: &str) -> Option<&'static str> {
-    let prose: String = sentence.split('`').step_by(2).collect();
-    let mut words = prose.split(|character: char| !character.is_alphabetic());
+fn broken_rule(sentence: &str) -> Option<String> {
+    let words: Vec<&str> = sentence
+        .split('`')
+        .step_by(2)
+        .flat_map(|prose| prose.split(|character: char| !character.is_alphabetic()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let prose = format!(" {} ", words.join(" "));
+    let has = |phrase: &str| prose.contains(&format!(" {phrase} "));
     if sentence.starts_with(char::is_uppercase) {
-        Some("starts with a capital")
+        Some("starts with a capital".to_owned())
     } else if sentence.ends_with('.') {
-        Some("ends with a full stop")
+        Some("ends with a full stop".to_owned())
     } else if !sentence.starts_with("did you mean `")
-        && words.any(|word| ["I", "we", "us", "our", "you", "your"].contains(&word))
+        && ["I", "we", "us", "our", "you", "your"].into_iter().any(has)
     {
-        Some("is not in the third person")
+        Some("is not in the third person".to_owned())
     } else {
-        None
+        let word = UNUSED_WORDS.into_iter().find(|word| has(word))?;
+        Some(format!("says \"{word}\""))
     }
 }
+
+/// The words of the guide's "Not" column that no message has a use for.
+const UNUSED_WORDS: [&str; 16] = [
+    "answers",
+    "asks",
+    "goes on",
+    "hands",
+    "holds",
+    "illegal",
+    "invalid",
+    "is not allowed",
+    "must not",
+    "parted",
+    "refused",
+    "takes apart",
+    "uses up",
+    "wanted",
+    "wants",
+    "works out",
+];
 
 struct Case {
     name: String,
