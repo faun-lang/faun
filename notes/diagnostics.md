@@ -68,6 +68,9 @@ cannot …".
 - **Make the message enough on its own.** An editor may show only that.
 - **Say why a type was expected** where the code decides it: a condition,
   an argument, an earlier branch, a signature.
+- **Show what differs in a pair of large types.** `…` stands for the parts
+  that agree: expected `{age: Nat, …}`, found `{age: Str, …}`. Small types
+  are shown whole.
 - **Suggest a spelling only when it is close and in scope.** A wrong guess
   costs more than none. `spelling::closest` decides.
 - **Report one mistake once.** Leave out what follows from it.

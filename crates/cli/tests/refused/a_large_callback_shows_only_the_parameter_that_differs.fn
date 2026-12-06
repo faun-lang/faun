@@ -1,0 +1,8 @@
+run : ((Str, Nat, List(Str)) -> Result(List(Nat), [Bad, Worse])) -> Nat
+run(_) -> 1
+
+step : (Str, Str, List(Str)) -> Result(List(Nat), [Bad, Worse])
+step(_, _, _) -> Ok([])
+
+f : Nat -> Nat
+f(_) -> run(step)

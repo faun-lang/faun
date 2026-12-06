@@ -1,7 +1,7 @@
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, HashSet, Marks, ModuleSite, Pass, PassError,
-    PendingTag, Reach, Reading, Symbol, TagPosition, TagResolution, Ty, View, counted, failure,
-    format_type_pair,
+    PendingTag, Reach, Reading, Symbol, TagPosition, TagResolution, Ty, TypePair, View, counted,
+    failure, show_pair,
 };
 
 impl Checker<'_> {
@@ -222,12 +222,12 @@ impl Checker<'_> {
         let builds = |checker: &mut Self, built: &Ty| {
             let expected_type = checker.infer.resolve(pending.result);
             checker.infer.unify(pending.result, built).map_err(|_| {
-                let (expected_type, built) =
-                    format_type_pair(expected_type, checker.infer.resolve(built), checker.symbols);
+                let TypePair { expected, found } =
+                    show_pair(expected_type, checker.infer.resolve(built), checker.symbols);
                 failure(pending.module, pending.span, "mismatched types")
-                    .expected_found(expected_type, built.clone())
+                    .expected_found(expected, found.clone())
                     .note(format!(
-                        "`{}` builds `{built}`",
+                        "`{}` builds `{found}`",
                         checker.symbols.text(pending.dual.spelling)
                     ))
             })

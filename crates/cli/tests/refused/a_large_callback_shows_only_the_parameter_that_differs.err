@@ -1,0 +1,10 @@
+error: mismatched types
+ --> a_large_callback_shows_only_the_parameter_that_differs.fn:8:13
+  |
+1 | run : ((Str, Nat, List(Str)) -> Result(List(Nat), [Bad, Worse])) -> Nat
+  | ----------------------------------------------------------------------- function defined here
+...
+8 | f(_) -> run(step)
+  |         --- ^^^^ expected `(…, Nat, …) -> …`, found `(…, Str, …) -> …`
+  |         |
+  |         arguments to this function are incorrect
