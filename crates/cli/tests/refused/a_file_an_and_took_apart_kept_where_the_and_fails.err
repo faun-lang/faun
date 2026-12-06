@@ -1,4 +1,4 @@
-error: this `File` is consumed in one branch of an `if` and not the other
+error: only one branch of this `if` consumes the `File`
   --> a_file_an_and_took_apart_kept_where_the_and_fails.fn:12:15
    |
 12 |   closed = if opened is Ok(file) & ready then file.close!() else Ok({})
