@@ -19,11 +19,11 @@ of format: one that says very little, and refuses whatever it can't say.
 target, and each target repeats the names in `provides`. That list moves into
 the target crates. A target, or a binding crate a target depends on, registers
 its own routines, and core keeps only the vocabulary for describing them
-(`Takes`, `Returns`, `consumes`). The archived draft planned the same move.
+(`Parameter`, `Returns`, `consumes`). The archived draft planned the same move.
 
 ## A flat-C vocabulary
 
-`Takes` and `Returns` are already a small binding language: a scalar, bytes
+`Parameter` and `Returns` are already a small binding language: a scalar, bytes
 handed where they lie, a filled buffer, a consumed argument. A few more words
 cover a large share of C libraries that look like syscalls. The C header gives
 types and the calling convention mechanically. A small annotation file adds

@@ -197,12 +197,8 @@ sqrt_unpacked(fmt, Finite(False, mantissa, field)) if (field + fmt.offset) % 2 =
   root_of(fmt, mantissa * 2, field - 1)
 sqrt_unpacked(fmt, Finite(False, mantissa, field)) -> root_of(fmt, mantissa, field)
 
-# The root of `mantissa * 2^(field - offset)` for an even power. The mantissa
-# is scaled up by an even number of bits to the working width or one more,
-# which leaves the integer root two or more bits past the precision, and the
-# root of the scale is folded into the exponent:
-# `sqrt(m * 2^(2h)) * 2^((field - offset) / 2 - h)`, one bit lower once
-# `with_remainder` appends its bit.
+# An even scaling shift lets the root exponent account for half the shift.
+# The integer root keeps at least two extra bits before rounding.
 root_of : (Format, Nat, Nat) -> Nat
 root_of(fmt, mantissa, field) -> (
   half = (width(fmt) + 1 - bit_length(mantissa)) / 2
@@ -216,30 +212,20 @@ root_of(fmt, mantissa, field) -> (
   )
 )
 
-# The working width of an intermediate: twice the precision and four, which
-# is what a product of two mantissas needs and what keeps binary32's
-# intermediates under 53 bits.
+# Twice the precision plus four fits a mantissa product and keeps binary32
+# intermediates below 53 bits.
 width : Format -> Nat
 width(fmt) -> fmt.precision * 2 + 4
 
-# The correctly rounded sum of two exact values at `round_pack`'s scale. A
-# zero has no position and aligns to the other operand wherever that is,
-# which matters for a product whose factor was zero and whose exponent is
-# the other factor's. Otherwise the operand at the larger exponent leads.
+# Zero aligns to the other operand regardless of its exponent.
 add_exact : (Format, Bool, Nat, Nat, Bool, Nat, Nat) -> Nat
 add_exact(fmt, s, 0, _, t, mb, eb) -> add_aligned(fmt, s, 0, t, mb, eb)
 add_exact(fmt, s, ma, ea, t, 0, _) -> add_aligned(fmt, s, ma, t, 0, ea)
 add_exact(fmt, s, ma, ea, t, mb, eb) if ea >= eb -> add_led(fmt, s, ma, ea, t, mb, eb)
 add_exact(fmt, s, ma, ea, t, mb, eb) -> add_led(fmt, t, mb, eb, s, ma, ea)
 
-# The sum with `ma` at the larger exponent. Its mantissa shifts up to the
-# working width at a floor, and an operand at or above the floor aligns
-# exactly on unbounded naturals, so no bit is lost before the single
-# rounding. One below it lies at least the precision and two under the
-# leading bit and cannot reach the rounding position of any result, so it
-# enters through `with_remainder`: cut at the floor, with what it loses as
-# one appended bit. Every intermediate stays within the width, which is what
-# makes a sum cost as little as a product.
+# An operand below the alignment floor cannot reach the rounding position.
+# `with_remainder` records whether the discarded bits were nonzero.
 add_led : (Format, Bool, Nat, Nat, Bool, Nat, Nat) -> Nat
 add_led(fmt, s, ma, ea, t, mb, eb) if eb + width(fmt) >= ea + bit_length(ma) ->
   add_aligned(fmt, s, ma * 2.pow(ea - eb), t, mb, eb)
@@ -256,19 +242,15 @@ add_led(fmt, s, ma, ea, t, mb, eb) -> (
   )
 )
 
-# Same signs add magnitudes; different signs subtract the smaller from the
-# larger and take its sign. Exact cancellation is `+0` under round-to-nearest,
-# which is also what `-0 + +0` must answer.
+# Exact cancellation produces `+0` under round-to-nearest.
 add_aligned : (Format, Bool, Nat, Bool, Nat, Nat) -> Nat
 add_aligned(fmt, s, xa, s, xb, e) -> round_pack(fmt, s, xa + xb, e)
 add_aligned(fmt, s, xa, _, xb, e) if xa > xb -> round_pack(fmt, s, xa - xb, e)
 add_aligned(fmt, _, xa, t, xb, e) if xb > xa -> round_pack(fmt, t, xb - xa, e)
 add_aligned(_, _, _, _, _, _) -> 0
 
-# A truncated result with one more bit appended, recording whether anything
-# was cut off. The bit sits below the half position of any later rounding
-# that drops two or more bits, so it cannot create a tie and can only break a
-# false one toward the truth, which is all the rounding needs of it.
+# The appended bit lies below the halfway point when rounding drops
+# at least two bits, so it can break a false tie without creating one.
 with_remainder : (Nat, Nat) -> Nat
 with_remainder(truncated, remainder) -> truncated * 2 + (remainder > 0).to_nat()
 
@@ -281,11 +263,7 @@ round_pack(fmt, negative, 0, _) -> pack(fmt, negative, 0, 0)
 round_pack(fmt, negative, mantissa, exponent) ->
   fit(fmt, negative, mantissa, exponent, bit_length(mantissa))
 
-# Where the leading bit lands decides the precision. At or above the
-# smallest normal the result is normal and keeps the precision. Below, it is
-# subnormal and keeps what lies at or above the smallest subnormal: exactly,
-# when the mantissa already sits there, and rounded at that position when it
-# reaches lower. The bias is the offset less the precision and one.
+# Subnormals round at the position of the smallest subnormal.
 fit : (Format, Bool, Nat, Nat, Nat) -> Nat
 fit(fmt, negative, mantissa, exponent, w) if exponent + w + bias(fmt) >= fmt.scale + 2 ->
   normal(fmt, negative, mantissa, exponent, w)
@@ -311,7 +289,7 @@ normal(fmt, negative, mantissa, exponent, w) ->
 field_at : (Format, Nat, Nat) -> Nat
 field_at(fmt, exponent, w) -> (exponent + w + bias(fmt)) - (fmt.scale + 1)
 
-# `mantissa / 2^shift` to the nearest integer, ties to even.
+# Halfway values round to even.
 round_shift : (Nat, Nat) -> Nat
 round_shift(mantissa, shift) -> (
   unit = 2.pow(shift)
@@ -322,7 +300,7 @@ round_shift(mantissa, shift) -> (
   kept + up.to_nat()
 )
 
-# Rounding up may carry past the precision, which renormalises by one.
+# A rounding carry can require renormalization by one bit.
 carry : (Format, Bool, Nat, Nat) -> Nat
 carry(fmt, negative, kept, field) if kept == fmt.hidden * 2 -> overflow(fmt, negative, fmt.hidden, field + 1)
 carry(fmt, negative, kept, field) -> overflow(fmt, negative, kept, field)
@@ -332,12 +310,8 @@ overflow : (Format, Bool, Nat, Nat) -> Nat
 overflow(fmt, negative, _, field) if field >= fmt.field_max -> inf_bits(fmt, negative)
 overflow(fmt, negative, kept, field) -> pack(fmt, negative, field, kept - fmt.hidden)
 
-# The number of bits in `n`: zero for zero, and otherwise the `w` with
-# `2^(w-1) <= n < 2^w`. A number the machine holds in one word is walked one
-# bit per step, halving until nothing is left, which costs nothing on a
-# word. A wider one is found by doubling a bound past it and then halving
-# the interval, one power of two and one comparison a step, so it costs its
-# logarithm in bignum operations rather than one per bit.
+# For wide inputs the search takes logarithmically many bignum
+# operations in the bit count.
 bit_length : Nat -> Nat
 bit_length(n) if n < 0x20000000000000 -> bits(n)
 bit_length(n) -> narrow(n, 0, widen(n, 1))
@@ -350,9 +324,7 @@ widen : (Nat, Nat) -> Nat
 widen(n, high) if n >= 2.pow(high) -> widen(n, high * 2)
 widen(_, high) -> high
 
-# `2^low <= n < 2^high`, closed in on until the bounds are neighbours. The
-# middle lies strictly between them, which `halved` says, so each step
-# narrows the gap.
+# The search maintains `2^low <= n < 2^high`.
 narrow : (Nat, Nat, Nat) -> Nat
 narrow(n, low, high) if high > low + 1 -> halved(n, low, (low + high) / 2, high)
 narrow(_, _, high) -> high
@@ -362,8 +334,7 @@ halved(_, low, middle, high) if middle <= low | high <= middle -> high
 halved(n, _, middle, high) if n >= 2.pow(middle) -> narrow(n, middle, high)
 halved(n, low, middle, _) -> narrow(n, low, middle)
 
-# The integer square root of `n`: the largest `r` with `r * r <= n`. The
-# root of `n` is twice the root of `n / 4`, or one more.
+# The integer root is twice the root of `n / 4`, or one more.
 isqrt : Nat -> Nat
 isqrt(n) -> root(n)
 
@@ -374,7 +345,6 @@ root(n) -> (
   if (r + 1) * (r + 1) <= n then r + 1 else r
 )
 
-# --- Integers ---
 
 # How a fractional part rounds when the value becomes an integer.
 Rounding : [Toward, Down, Up, Away, Even]
@@ -388,9 +358,6 @@ rounded(fmt, negative, mantissa, field, rule) -> (
   round_pack(fmt, negative, whole + bump(rule, negative, whole, mantissa % unit, unit), fmt.scale)
 )
 
-# Whether a fractional remainder of `rest / unit` carries into the integer
-# part: a positive remainder for a rounding toward the value's sign side,
-# and the nearest for the two nearest rules, ties away or to even.
 bump : (Rounding, Bool, Nat, Nat, Nat) -> Nat
 bump(Toward, _, _, _, _) -> 0
 bump(Down, negative, _, rest, _) -> (negative & (rest > 0)).to_nat()
@@ -411,7 +378,6 @@ signed_int : (Bool, Nat) -> Int
 signed_int(True, n) -> Int.of_nat(n).neg()
 signed_int(False, n) -> Int.of_nat(n)
 
-# --- Text ---
 
 text : (Format, Unpacked) -> List(U8)
 text(_, NaN) -> "NaN".to_utf8()
@@ -424,14 +390,9 @@ signed : (Bool, List(U8)) -> List(U8)
 signed(True, bytes) -> bytes.prepend('-')
 signed(False, bytes) -> bytes
 
-# The shortest digits and where the point goes, after Burger and Dybvig's
-# free-format algorithm. The reals that round to the value form an interval
-# reaching halfway to each neighbour, closed when the mantissa is even since
-# ties round to even; the decimal must lie inside it. The value is held as
-# the fraction `r / s` and the half-gaps to the neighbours as `m+ / s` and
-# `m- / s`, all exact naturals, and the gap below is half the gap above at a
-# power of two, where the neighbour beneath is closer. The point's position
-# is returned offset by 1000, so it stays a natural for either format.
+# Burger and Dybvig's algorithm keeps the decimal in the interval of
+# values that round back to the input. The endpoints are included for
+# an even mantissa. Powers of two have a smaller gap below.
 shortest : (Format, Nat, Nat) -> (List(Nat), Nat)
 shortest(fmt, mantissa, field) if field >= fmt.offset & mantissa == fmt.hidden -> (
   unit = 2.pow(field - fmt.offset)
@@ -449,18 +410,15 @@ shortest(fmt, mantissa, field) ->
 even : Nat -> Bool
 even(n) -> n % 2 == 0
 
-# Whether `x` reaches `s`: at the boundary too when boundaries are inside.
 reaches : (Nat, Nat, Bool) -> Bool
 reaches(x, s, True) -> x >= s
 reaches(x, s, False) -> x > s
 
-# Whether a remainder `x` lies within the gap `m`, with the same rule.
 within : (Nat, Nat, Bool) -> Bool
 within(x, m, True) -> x <= m
 within(x, m, False) -> x < m
 
-# Scale by ten until the upper boundary lies in `[1/10, 1)` of `s`, counting
-# the point's position as it moves. The digits never exceed the precision.
+# The scaled upper boundary lies in `[1/10, 1)` of `s`.
 place : (Format, Nat, Nat, Nat, Nat, Bool) -> (List(Nat), Nat)
 place(fmt, r, s, mp, mm, closed) -> raise(r, s, mp, mm, 1000, closed, fmt.precision)
 
@@ -474,10 +432,6 @@ lower(r, s, mp, mm, k, closed, digits) if reaches((r + mp) * 10, s, closed).not(
   lower(r * 10, s, mp * 10, mm * 10, k - 1, closed, digits)
 lower(r, s, mp, mm, k, closed, digits) -> (generate(r, s, mp, mm, closed, digits), k)
 
-# One digit at a time. The digit is the next tenth; `low` says the digits so
-# far already lie inside the interval, `high` that one more would, and when
-# both do the closer wins. No more than `left` more digits are made, the
-# precision's worth.
 generate : (Nat, Nat, Nat, Nat, Bool, Nat) -> List(Nat)
 generate(_, _, _, _, _, 0) -> []
 generate(r, s, mp, mm, closed, Succ(left)) -> (
@@ -494,9 +448,7 @@ step(digit, _, _, _, _, _, _, False, True) -> [digit + 1]
 step(digit, _, _, _, _, _, _, True, False) -> [digit]
 step(digit, rest, s, _, _, _, _, True, True) -> if rest * 2 < s then [digit] else [digit + 1]
 
-# The digits laid out: plain from `0.0001` up to `1.0e16`, with a point
-# always, and otherwise one digit, a point, the rest, and the exponent. The
-# point's position `k` is offset by 1000.
+# The point position `k` is offset by 1000.
 layout : ((List(Nat), Nat)) -> List(U8)
 layout((digits, k)) if k >= digits.len() + 1000 & k <= 1016 ->
   digit_bytes(digits).concat(zeros(k - 1000 - digits.len())).concat(".0".to_utf8())
@@ -563,9 +515,7 @@ precision(fmt, Finite(negative, mantissa, field), count) -> (
 )
 precision(fmt, other, _) -> text(fmt, other)
 
-# `value * 10^up / 10^down` to the nearest integer, for the finite value
-# `mantissa * 2^(field - offset)`. Monus puts each power on the side it
-# belongs, so one expression covers both signs of the binary exponent.
+# Monus places each power on the correct side for either exponent sign.
 scaled : (Format, Nat, Nat, Nat, Nat) -> Nat
 scaled(fmt, mantissa, field, up, down) ->
   round_div(
@@ -573,7 +523,7 @@ scaled(fmt, mantissa, field, up, down) ->
     2.pow(fmt.offset - field) * 10.pow(down),
   )
 
-# `numerator / denominator` to the nearest integer, ties to even.
+# Halfway quotients round to even.
 round_div : (Nat, Nat) -> Nat
 round_div(numerator, denominator) -> (
   kept = numerator / denominator
@@ -582,9 +532,8 @@ round_div(numerator, denominator) -> (
   kept + up.to_nat()
 )
 
-# The value at `count` significant digits, with the leading digit's decimal
-# exponent offset by 1001 as `exponent_text` reads it. Rounding can carry to
-# one more digit, which moves the exponent up instead.
+# The decimal exponent uses an offset of 1001.
+# A rounding carry can increment the exponent.
 significant : (Format, Nat, Nat, Nat) -> (List(U8), Nat)
 significant(_, 0, _, count) -> (zeros(count), 1001)
 significant(fmt, mantissa, field, count) -> (
@@ -596,10 +545,7 @@ carried : (Nat, Nat, Nat) -> (List(U8), Nat)
 carried(n, k, count) if n == 10.pow(count) -> (digits_of(n / 10, count), k + 1)
 carried(n, k, count) -> (digits_of(n, count), k)
 
-# The leading digit's decimal exponent, offset by 1001: the digit count of
-# the integer part when there is one, and otherwise how many tenths it
-# takes to reach one. `significant` asks only of a mantissa of one or more,
-# which ten times over comes to `unit`.
+# A positive mantissa lets repeated scaling by ten reach `unit`.
 leading : (Format, Nat, Nat) -> Nat
 leading(fmt, mantissa, field) -> (
   unit = 2.pow(fmt.offset - field)
@@ -615,7 +561,6 @@ below(0, _, j) -> j
 below(tenths, unit, j) if tenths * 10 < unit -> below(tenths * 10, unit, j + 1)
 below(_, _, j) -> j
 
-# `digits` with the point after the integer part, which `k` locates.
 plain : (List(U8), Nat) -> List(U8)
 plain(digits, k) if k > 1000 -> digits.take(k - 1000).concat(point(digits.drop(k - 1000)))
 plain(digits, k) -> "0.".to_utf8().concat(zeros(1000 - k)).concat(digits)
@@ -628,7 +573,6 @@ point : List(U8) -> List(U8)
 point([]) -> []
 point(bytes) -> ['.', *bytes]
 
-# `n` in decimal, padded with zeros to `width` digits.
 digits_of : (Nat, Nat) -> List(U8)
 digits_of(n, width) -> (
   digits = Nat.to_str(n).to_utf8()
@@ -674,16 +618,13 @@ from_decimal(fmt, negative, n, after, False, e) if e >= after -> whole(fmt, nega
 from_decimal(fmt, negative, n, after, False, e) -> fraction(fmt, negative, n, after - e)
 from_decimal(fmt, negative, n, after, True, e) -> fraction(fmt, negative, n, after + e)
 
-# `n * 10^power`, an integer. Past the offset the power alone exceeds the
-# largest value.
+# When `power` exceeds the offset, the power alone exceeds the largest value.
 whole : (Format, Bool, Nat, Nat) -> Nat
 whole(fmt, negative, _, power) if power > fmt.offset -> inf_bits(fmt, negative)
 whole(fmt, negative, n, power) -> round_pack(fmt, negative, n * 10.pow(power), fmt.scale)
 
-# `n / 10^power`. Ten to a power exceeds two to three times it, so a
-# quotient provably under half the smallest subnormal is zero before the
-# divisor is built; the rest divides as `div` does, the quotient lifted two
-# bits past the precision with the remainder as one appended bit.
+# The bound `2^(3*power)` on `10^power` can show that the quotient
+# rounds to zero before building the divisor.
 fraction : (Format, Bool, Nat, Nat) -> Nat
 fraction(fmt, negative, n, power) if power * 3 >= bit_length(n) + fmt.offset -> pack(fmt, negative, 0, 0)
 fraction(fmt, negative, n, power) -> divide(fmt, negative, n, 10.pow(power))

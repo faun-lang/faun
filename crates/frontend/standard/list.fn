@@ -410,16 +410,13 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [(2, "b"), (1, "x"), (2, "a")].sort_on(|(key, _)| key) == [(1, "x"), (2, "b"), (2, "a")]
 )
 
-# The pieces written after `joined`, each after `separator` once one has
-# been written, `started`.
 join_into : (List(a), a, a, Bool) -> a where
   a.concat : (a, a) -> a
 join_into([], joined, _, _) -> joined
 join_into([piece, *rest], joined, separator, True) -> join_into(rest, joined.concat(separator).concat(piece), separator, True)
 join_into([piece, *rest], _, separator, False) -> join_into(rest, piece, separator, True)
 
-# The read `update` already made, spent: a hit writes the changed element
-# back and a miss answers the list it was given.
+# An update reuses its existing lookup.
 updated : (List(a), Nat, a -> a, Result(a, [OutOfBounds])) -> List(a)
 updated(values, index, change, Ok(value)) -> List.put(values, index, change(value))
 updated(values, _, _, _) -> values
@@ -432,9 +429,7 @@ range_from : (Nat, Nat) -> List(Nat)
 range_from(_, 0) -> []
 range_from(next, Succ(left)) -> [next, *range_from(next + 1, left)]
 
-# The loops the walks above are that build something other than one list
-# element by element, each building its answer backwards onto `built` and
-# turning it round at the end.
+# A reversed accumulator lets the list builders below append whole lists in a loop.
 
 flat_map_into : (List(a), a -> List(b), List(b)) -> List(b)
 flat_map_into([], _, built) -> reverse_into(built, [])
@@ -453,10 +448,9 @@ fold_back : (List(a), b, (a, b) -> b) -> b
 fold_back([], state, _) -> state
 fold_back([head, *tail], state, f) -> fold_back(tail, f(head, state), f)
 
-# The runs of `blocks`: `start` is where the run being walked began, and
-# `left` how many of its elements come after the one at the front of
-# `values`. A run is the first `width` of `start`, which takes nothing apart
-# and copies nothing.
+# `start` is the beginning of the current block.
+# `left` counts its elements after the current head.
+# `List.take` returns the block without copying it.
 blocks_into : (List(a), List(a), (Nat, Nat), List(List(a))) -> {complete: List(List(a)), remainder: List(a)}
 blocks_into([], start, _, done) -> {complete: reverse_into(done, []), remainder: start}
 blocks_into([_, *rest], start, (width, 0), done) ->
@@ -464,7 +458,6 @@ blocks_into([_, *rest], start, (width, 0), done) ->
 blocks_into([_, *rest], start, (width, Succ(left)), done) ->
   blocks_into(rest, start, (width, left), done)
 
-# The first element, as `get` answers it.
 front : List(a) -> Result(a, [OutOfBounds])
 front([]) -> Err(OutOfBounds)
 front([head, *_]) -> Ok(head)
@@ -513,9 +506,7 @@ enumerate_from : (List(a), Nat) -> List((Nat, a))
 enumerate_from([], _) -> []
 enumerate_from([head, *tail], at) -> [(at, head), *enumerate_from(tail, at + 1)]
 
-# Once a window is short, every later one is too, so the walk ends there.
-# Sort each half and merge them. Past the first two clauses a list holds two
-# or more, so each half is shorter than it.
+# Both recursive halves are shorter once there are at least two elements.
 merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
 merge_sort([], _) -> []
 merge_sort(one is [_], _) -> one
@@ -524,8 +515,7 @@ merge_sort(values, key) -> (
   merge_into(merge_sort(front, key), merge_sort(back, key), key, [])
 )
 
-# Two sorted lists as one, the smaller key first and the left one on a tie,
-# which is what keeps the sort stable.
+# Taking the left element on a tie keeps the sort stable.
 merge_into : (List(a), List(a), a -> k, List(a)) -> List(a) where Ordered(k)
 merge_into([], right, _, built) -> reverse_into(built, right)
 merge_into(left, [], _, built) -> reverse_into(built, left)

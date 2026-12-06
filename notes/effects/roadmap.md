@@ -16,7 +16,7 @@ The foundation is sound. The hardest pieces already exist:
   code.
 - **Linearity.** `crates/frontend/src/linearity.rs` infers borrow and consume,
   and refuses drops, double use, and `?` while a resource is held.
-- **Bytes handed over without copying.** `Takes::Bytes` and
+- **Bytes handed over without copying.** `Parameter::Bytes` and
   `Returns::Filled`.
 - **Confinement.** Linux opens with `openat2` and `RESOLVE_BENEATH`, and WASI
   uses its preopens.
@@ -249,7 +249,7 @@ does not.
 
 - **Shapes:** `socket`, `connect`, `bind`, `listen` and `accept4` all take
   scalars plus a `sockaddr`. Faun builds the `sockaddr` as bytes, handed with
-  `Takes::Bytes`. Reads and writes reuse the stream routines on the socket's
+  `Parameter::Bytes`. Reads and writes reuse the stream routines on the socket's
   descriptor.
 - **Targets:** Linux only at first. WASI preview 1 can't create sockets, and
   sim65 has none.
@@ -285,7 +285,7 @@ structural steps below.
 ## Structural steps, in order
 
 1. **Move the routine catalog into the target crates.** Core keeps the
-   vocabulary (`Takes`, `Returns`, `consumes`); each target registers its own
+   vocabulary (`Parameter`, `Returns`, `consumes`); each target registers its own
    routines. This should happen before the list grows much.
 2. **Share the host module's portable half** (fix 8 above), so that adding an
    effect means writing its target-specific part only.

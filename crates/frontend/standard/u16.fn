@@ -91,7 +91,6 @@ U16 : Nat.(
   # bottom. The width round is no change.
   rotate_left : (U16, Nat) -> U16
   rotate_left(U16(a), amount) -> (
-    # The bits moved up, below the width, and those past it, above.
     moved = a * 2.pow(amount % 16)
     U16(moved % 65536 + moved / 65536)
   )

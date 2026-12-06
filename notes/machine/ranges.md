@@ -6,7 +6,7 @@ can hold a natural known to be small in a word with no tag to test
 abstract domain, which values are related, the engine that goes round a
 recursion, and what each costs. What comes out is the same `Ranges`
 lowering has always read, a least and a greatest for every term,
-parameter, answer and field.
+parameter, result and field.
 
 ## Three stages
 
@@ -20,10 +20,10 @@ The analysis is a numeric program in, ranges out:
    it, a record a value nothing is known of. Each statement keeps the Barb
    term it came from and the site that makes its value.
 2. **Solve** (`barb/solve.rs`, with `packs.rs`). A solver generic over the
-   relational domain, `solve::<D: Domain>(&Numeric, Scope) -> Solution`,
+   relational domain, `solve::<D: Domain>(&Numeric) -> Solution`,
    chooses packs from the numeric program once and runs the engine below.
    It reads nothing of Barb, so a test writes a numeric program by hand.
-3. **Map back** (`barb/bounds.rs`). What the solver found, by term,
+3. **Map back** (`barb/ranges.rs`). What the solver found, by term,
    definition and slot, becomes `Ranges`: nothing reached is anything, a
    spine's rest says nothing, and what is assumed of a field holds.
 
@@ -161,7 +161,7 @@ without widening, at most eight times.
 | a guard narrowing a sum's operands   | the sum's constraints, closed         |
 | `refine` of `a < b` by intervals     | `a - b <= -1`, kept relational        |
 | per-tag implications, 8 tags at most | per-tag constraints, any tags         |
-| `counters.rs`, a count beside a walk | `count + rest <= C`, kept by widening |
+| `counting.rs`, a count beside a walk | `count + rest <= C`, kept by widening |
 | 32 rounds, then forgetting all       | sweeps; widening per value; no limit  |
 
 `affine.rs`, a sum of atoms times constants, answers what an index is in

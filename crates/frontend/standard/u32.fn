@@ -91,7 +91,6 @@ U32 : Nat.(
   # bottom. The width round is no change.
   rotate_left : (U32, Nat) -> U32
   rotate_left(U32(a), amount) -> (
-    # The bits moved up, below the width, and those past it, above.
     moved = a * 2.pow(amount % 32)
     U32(moved % 4294967296 + moved / 4294967296)
   )

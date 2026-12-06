@@ -153,29 +153,20 @@ Nat : [Zero, Succ(Nat)].(
 
 )
 
-# The decimal digits of `n`, most significant first.
 nat_decimal : Nat -> List(U8)
 nat_decimal(n) -> nat_decimal_onto(n, [])
 
-# The decimal digits of `n` before `written`, the least significant taken
-# first and put in front, so the walk is a loop holding one number at a
-# time however many digits it has. Past a single digit `n` is at least ten,
-# so a tenth of it is less.
+# Prepending digits keeps only one working number live.
 nat_decimal_onto : (Nat, List(U8)) -> List(U8)
 nat_decimal_onto(n, written) if n < 10 -> [U8.of_nat(n + '0'), *written]
 nat_decimal_onto(n, written) -> nat_decimal_onto(n / 10, [U8.of_nat(n % 10 + '0'), *written])
 
-# The number `bytes` go on to write, having written `value` so far, and
-# whether a digit was seen yet.
 nat_digits : (List(U8), Nat, Bool) -> Result(Nat, [Malformed])
 nat_digits([], value, seen) -> seen.select(Ok(value), Err(Malformed))
 nat_digits([byte, *rest], value, _) if byte.is_digit() ->
   nat_digits(rest, value * 10 + (byte.to_nat() - '0'), True)
 nat_digits(_, _, _) -> Err(Malformed)
 
-# The bits of `a` and `b` combined from `place` up, added to `built`, the
-# bits below. Each step halves both, and stops where either has none left;
-# what is left of the other is then what it keeps.
 and_bits : (Nat, Nat, Nat, Nat) -> Nat
 and_bits(0, _, _, built) -> built
 and_bits(_, 0, _, built) -> built
@@ -194,7 +185,6 @@ xor_bits(0, b, place, built) -> built + b * place
 xor_bits(a, 0, place, built) -> built + a * place
 xor_bits(a, b, place, built) -> xor_bits(a / 2, b / 2, place * 2, built + (a + b) % 2 * place)
 
-# `built` times `base` to the `exponent`.
 pow_into : (Nat, Nat, Nat) -> Nat
 pow_into(_, 0, built) -> built
 pow_into(base, 1, built) -> built * base
@@ -203,8 +193,7 @@ pow_into(base, exponent, built) -> (
   pow_into(base * base, exponent / 2, kept)
 )
 
-# Whether `a` and `b` are one number: a walk down both, which the compiler
-# recognizes as one comparison.
+# The compiler recognizes this recurrence as a comparison.
 nat_same : (Nat, Nat) -> Bool
 nat_same(0, 0) -> True
 nat_same(0, Succ(_)) -> False
@@ -229,8 +218,7 @@ mod_step(False, remainder) -> Succ(remainder)
 
 expect Nat.from_str("0") == Ok(0) & Nat.from_str("1234") == Ok(1234)
 expect Nat.from_str("").is_err() & Nat.from_str("12a").is_err()
-# `&`, `|` and `^` bind looser than comparisons, so a bitwise answer is
-# compared in parentheses.
+# The parentheses are needed because bitwise operators bind more loosely.
 expect (0 & 7) == 0 & (0 | 7) == 7 & (7 ^ 7) == 0 & (5 | 0) == 5
 expect (1267650600228229401496703205376 | 1) == 1267650600228229401496703205377
 expect 1.shift_left(100) == 1267650600228229401496703205376 & 0.shift_left(9) == 0
