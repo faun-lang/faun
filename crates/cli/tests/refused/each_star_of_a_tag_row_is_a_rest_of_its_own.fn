@@ -1,4 +1,6 @@
 # The result's `*` is not the parameter's, so what was given is not what
 # may be returned; the result's rest shows as written, without its `*`.
-kept : [A, B, *] -> [A, B, *]
+Kept = [A, B, *]
+
+kept : Kept -> Kept
 kept(x) -> x

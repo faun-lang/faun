@@ -2,7 +2,7 @@
 
 # Six colours on a wheel, in this order, R following V.
 Color : [R, O, Y, G, B, V].(
-  from_byte : U8 -> Result(Color, [BadColor, *])
+  from_byte : U8 -> Result(Color, [BadColor])
   from_byte('r') -> Ok(R)
   from_byte('o') -> Ok(O)
   from_byte('y') -> Ok(Y)
@@ -28,7 +28,7 @@ Color : [R, O, Y, G, B, V].(
   expect V.steps(B) == 5
 )
 
-parse : Str -> Result(List(Color), [BadColor, *])
+parse : Str -> Result(List(Color), [BadColor])
 parse(text) -> text.trim().to_utf8().try_map(Color.from_byte)
 
 # Steps to turn the wheel through `colors` in order, starting at R.

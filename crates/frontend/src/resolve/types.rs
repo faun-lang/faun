@@ -126,6 +126,19 @@ pub(super) fn resolve_signature(
     scope: &Interface,
     symbols: &mut Symbols,
 ) -> Result<h::SignatureDecl, PassError> {
+    let parameters = &tree[signature.parameters];
+    // Inference can fill a `*` in a signature that leaves a hole.
+    let inferred = parameters
+        .iter()
+        .chain([&signature.result])
+        .any(|&ty| hole(tree, ty).is_some());
+    let rest = parameters
+        .iter()
+        .find_map(|&ty| returned_rest(tree, ty, Flow::In))
+        .or_else(|| returned_rest(tree, signature.result, Flow::Out));
+    if let Some(span) = rest.filter(|_| !inferred) {
+        return Err(error(module, span, ResolveError::ResultRest));
+    }
     Ok(h::SignatureDecl {
         span: signature.span,
         name,
@@ -231,6 +244,46 @@ pub(super) fn written_type(
         return Err(error(module, span, ResolveError::MisplacedHole));
     }
     resolve_type(module, ty, ModuleSyntax { source, tree }, scope, symbols)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    In,
+    Out,
+}
+
+/// Find a row with `*` that the definition builds: in its result, or in what
+/// it passes to a callback. An alias may write one, since it can also name a
+/// parameter's type.
+fn returned_rest(tree: &s::Tree, ty: s::TypeId, flow: Flow) -> Option<crate::ast::Span> {
+    let each = |types: s::Run<s::TypeId>, flow| {
+        tree[types]
+            .iter()
+            .find_map(|&ty| returned_rest(tree, ty, flow))
+    };
+    match tree[ty] {
+        s::Type::Hole { .. } => None,
+        s::Type::Named { arguments, .. } => each(arguments, flow),
+        s::Type::Tuple { members, .. } => each(members, flow),
+        s::Type::Function {
+            parameters, result, ..
+        } => {
+            let passed = match flow {
+                Flow::In => Flow::Out,
+                Flow::Out => Flow::In,
+            };
+            each(parameters, passed).or_else(|| returned_rest(tree, result, flow))
+        }
+        s::Type::Variants {
+            span, open: true, ..
+        } if flow == Flow::Out => Some(span),
+        s::Type::Variants { constructors, .. } => tree[constructors]
+            .iter()
+            .find_map(|constructor| each(constructor.fields, flow)),
+        s::Type::Record { fields, .. } => tree[fields]
+            .iter()
+            .find_map(|field| returned_rest(tree, field.ty, flow)),
+    }
 }
 
 fn hole(tree: &s::Tree, ty: s::TypeId) -> Option<crate::ast::Span> {
