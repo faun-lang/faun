@@ -29,6 +29,9 @@ fn graph_gather(node: usize, edges: &[Vec<usize>], seen: &mut [bool], output: &m
 }
 
 /// The unsigned definitions, grouped and ordered for inference.
+///
+/// Source order decides where nothing else does, so that a mistake is reported
+/// at the same place whatever other names the program has.
 pub(super) fn components(
     definitions: &HashMap<Symbol, &n::Function>,
     unsigned: &HashSet<Symbol>,
@@ -36,7 +39,12 @@ pub(super) fn components(
     required: &RequiredMembers,
     symbols: &Symbols,
 ) -> Vec<Vec<Symbol>> {
-    let names: Vec<_> = unsigned.iter().copied().collect();
+    let mut names: Vec<_> = unsigned.iter().copied().collect();
+    names.sort_unstable_by_key(|name| {
+        let function = definitions[name];
+        let start = function.clauses.first().map(|clause| clause.span.start);
+        (function.module, start, *name)
+    });
     let index: HashMap<_, _> = names
         .iter()
         .enumerate()
@@ -44,7 +52,7 @@ pub(super) fn components(
         .collect();
     let mut called = vec![Vec::new(); names.len()];
     let mut needed = vec![Vec::new(); names.len()];
-    for (name, &from) in &index {
+    for (from, name) in names.iter().enumerate() {
         let used: Vec<_> = names_used(definitions[name], methods, symbols).collect();
         called[from].extend(used.iter().filter_map(|name| index.get(name).copied()));
         needed[from].extend(
@@ -55,6 +63,8 @@ pub(super) fn components(
                 .flatten()
                 .map(|method| index[&method.name]),
         );
+        called[from].sort_unstable();
+        needed[from].sort_unstable();
     }
     order(connected(&called), &called, &needed)
         .into_iter()
@@ -122,6 +132,7 @@ fn connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
         }
         let mut component = Vec::new();
         graph_gather(node, &reverse, &mut seen, &mut component);
+        component.sort_unstable();
         result.push(component);
     }
     result.reverse();
