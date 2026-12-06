@@ -251,7 +251,7 @@ impl Builder<'_> {
 
     fn two(&mut self, op: Op) -> [ValueId; 2] {
         let [buffer, start] = self.push(op, &[Class::Buffer, Class::Word])[..] else {
-            unreachable!("a sequence is answered as a buffer and a start")
+            unreachable!("a sequence must return a buffer and start offset")
         };
         [buffer, start]
     }

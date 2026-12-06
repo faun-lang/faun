@@ -289,7 +289,7 @@ fn rejects_functions_in_generic_data() {
         } = fixture.load(&source);
         let failure = crate::checked(program, &mut cx).unwrap_err();
         assert!(
-            failure.message.contains("holds a function"),
+            failure.message.contains("contains a function"),
             "{builder}: {}",
             failure.message
         );
@@ -437,7 +437,7 @@ fn rejects_effects_in_pure_contexts() {
         "stop! : Nat -> Nat\nstop!(n) -> n\nid : Nat -> Nat\nid(n) -> n\nbad! : Nat -> Nat\nbad!(n) -> id(stop!(n))\n",
     );
     let failure = crate::checked(program, &mut cx).unwrap_err();
-    assert!(failure.message.contains("must stand on its own"));
+    assert!(failure.message.contains("must be called on its own line"));
 }
 
 /// The right of `&` or `|` on `Bool` may not be worked out, so an
@@ -460,7 +460,7 @@ fn rejects_effect_in_expression_block() {
         } = fixture.load(&source);
         let failure = crate::checked(program, &mut cx).unwrap_err();
         assert_eq!(
-            failure.message, "effect `stop!` must stand on its own",
+            failure.message, "effect `stop!` must be called on its own line",
             "{body}"
         );
         assert_eq!(
@@ -541,7 +541,7 @@ fn suggests_explicit_record_cmp() {
     assert_eq!(
         failure.help,
         [
-            "`Item` holds a record, which has no order: write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`"
+            "`Item` contains a record, which has no ordering: write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`"
         ]
     );
 }
@@ -554,12 +554,12 @@ fn rejects_derived_record_cmp() {
     for (source, message, help) in [
         (
             "Item : {score: Nat, id: Nat}.(\n  cmp : (Item, Item) -> Order\n)\n",
-            "`Item`'s `cmp` cannot be derived: it holds `{id: Nat, score: Nat}`, and a record has no order",
+            "`Item` contains the unordered record `{id: Nat, score: Nat}`, so the compiler cannot derive its `cmp`",
             "write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`",
         ),
         (
             "Shape : [Dot, Box({w: Nat})].(\n  cmp : (Shape, Shape) -> Order\n)\n",
-            "`Shape`'s `cmp` cannot be derived: it holds `{w: Nat}`, and a record has no order",
+            "`Shape` contains the unordered record `{w: Nat}`, so the compiler cannot derive its `cmp`",
             "write `cmp`'s clauses in `Shape`'s block",
         ),
     ] {

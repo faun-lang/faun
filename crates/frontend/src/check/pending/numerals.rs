@@ -139,7 +139,7 @@ impl Checker<'_> {
                     error.help(format!("make one from a `Nat` with `{shown}.of_nat`"))
                 } else if is_never(&ty) {
                     error.note(
-                        "nothing is a `[]`: a body of that type ends with a call that never answers, as `host.exit!(0)`",
+                        "no value has type `[]`, so end the body with a call that never returns, such as `host.exit!(0)`",
                     )
                 } else {
                     error

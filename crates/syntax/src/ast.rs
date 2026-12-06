@@ -631,7 +631,7 @@ pooled! {
 }
 
 fn place(len: usize) -> u32 {
-    u32::try_from(len).expect("a tree holds fewer than 4 billion of each node")
+    u32::try_from(len).expect("an AST node count must fit in a u32")
 }
 
 fn index(at: u32) -> usize {

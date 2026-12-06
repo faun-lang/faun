@@ -130,7 +130,7 @@ impl<'a> Checker<'a> {
         for (constructor, fields) in written {
             if !fields.iter().all(first_order) {
                 let message = format!(
-                    "constructor `{}` holds a function",
+                    "constructor `{}` contains a function",
                     self.symbols.spelling(constructor)
                 );
                 return Err(failure(module, data.span, message)
@@ -155,7 +155,7 @@ impl<'a> Checker<'a> {
             return Err(failure(
                 module,
                 data.span,
-                "a declared type cannot hold a row with `*`",
+                "a declared type cannot contain a row with `*`",
             )
             .help("write the row with `*` in the signatures that take it"));
         }
@@ -231,11 +231,11 @@ impl<'a> Checker<'a> {
         // never an answer's or data's.
         if !first_order(&signature.result) || !signature.parameters.iter().all(passable) {
             let message = format!(
-                "`{}` holds a function other than as a parameter",
+                "`{}` uses a function type outside its parameters",
                 self.symbols.text(signature.spelling)
             );
             return Err(failure(module, signature.span, message)
-                .note("a function is passed into a call, never answered or stored"));
+                .note("only call arguments can pass function values"));
         }
         if signature
             .parameters
@@ -245,7 +245,7 @@ impl<'a> Checker<'a> {
         {
             if !signature.constraints.is_empty() {
                 let note = format!(
-                    "`{}` writes `_`, so its type is worked out from its clauses",
+                    "`{}` contains `_`, so its clauses determine the inferred type",
                     self.symbols.text(signature.spelling)
                 );
                 let message = "a signature that writes `_` takes no `where` bounds";

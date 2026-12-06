@@ -81,10 +81,10 @@ impl<'a> Narrowings<'a> {
             .map_err(|error| {
                 PassError::from(match error {
                     ConstEvalError::NeedsRuntime => format!(
-                        "cannot work out `{shown}({written})` while compiling: it depends on something only known when the program runs"
+                        "cannot evaluate `{shown}({written})` at compile time because it needs a runtime value"
                     ),
                     ConstEvalError::Limit(_) => format!(
-                        "`{shown}({written})` takes too long to work out while compiling"
+                        "compile-time evaluation of `{shown}({written})` exceeded its budget"
                     ),
                 })
             })?;
@@ -95,11 +95,13 @@ impl<'a> Narrowings<'a> {
             (true, ConstantView::Constructor(view)) => {
                 let fields = view.fields();
                 let [value] = fields.as_slice() else {
-                    return Err(PassError::from("`Ok` holds one value".to_owned()));
+                    return Err(PassError::from(
+                        "`Ok` must contain exactly one value".to_owned(),
+                    ));
                 };
                 Narrowed::Value(narrowing.literal(*value).ok_or_else(|| {
                     PassError::from(format!(
-                        "`{shown}({written})` answers a value the compiler cannot write as a numeral"
+                        "`{shown}({written})` returns a value the compiler cannot represent as a numeral"
                     ))
                 })?)
             }

@@ -204,5 +204,8 @@ fn bundle_has_no_path_dependency() {
     let output = scratch.faun(&["bundle", root.to_str().unwrap(), "-o", "/nowhere"]);
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
-    assert!(said.contains("which a bundle cannot hold"), "{said}");
+    assert!(
+        said.contains("cannot include the path dependency"),
+        "{said}"
+    );
 }

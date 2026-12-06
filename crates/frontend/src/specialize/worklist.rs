@@ -184,9 +184,9 @@ impl<'a> Specializer<'a> {
             });
         if grows {
             let name = self.symbols.spelling(key.name);
-            let message = format!("this call asks for `{name}` again, at a larger type");
+            let message = format!("this recursive call uses `{name}` at a larger type");
             return Err(located(at.0, at.1, &message)
-                .note("each round would ask for another definition, without end")
+                .note("each recursive call would require another definition")
                 .help("recurse at the types the definition was given"));
         }
         let index = self.enqueue(key);

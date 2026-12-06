@@ -335,7 +335,7 @@ impl Spread {
         let at = self.found.slots[group]
             .iter()
             .position(|slot| slot.shape == shape && slot.index == index)
-            .expect("every field read is answered");
+            .expect("a flattened field read must have an assigned slot");
         let value = values[1 + at];
         let class = rebuild.source().class(result);
         let read = if b.class(value) == class {
@@ -361,7 +361,9 @@ impl Spread {
         }
         let source = rebuild.source();
         let Some(&Op::Cell { tag, fields, shape }) = self.found.built.get(&old) else {
-            unreachable!("a spread answer is built or answered spread");
+            unreachable!(
+                "a flattened result must come from a cell construction or an earlier flattening"
+            );
         };
         let fields = source.values(fields);
         let mut values = vec![b.constant(Class::Word, u64::from(tag))];
@@ -410,7 +412,12 @@ impl Spread {
                     let values = fresh.by_ref().take(1 + self.found.slots[*group].len());
                     self.op_results.insert(was, values.collect());
                 }
-                None => rebuild.stands_for(was, fresh.next().expect("an answer per result")),
+                None => rebuild.stands_for(
+                    was,
+                    fresh
+                        .next()
+                        .expect("the rebuilt call must return a value for each result"),
+                ),
             }
         }
     }

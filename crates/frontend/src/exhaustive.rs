@@ -1014,7 +1014,7 @@ impl Coverage<'_> {
             let label = if compares_in_head(clause) {
                 "only equal values match"
             } else {
-                "matches only where its guard holds"
+                "matches only when its guard evaluates to `True`"
             };
             return (spanning(spans), label.to_owned());
         }

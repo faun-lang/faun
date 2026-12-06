@@ -295,7 +295,7 @@ impl Checker<'_> {
         let message = format!("constructor `{word}` is ambiguous here");
         failure(pending.module, pending.span, message)
             .note(format!(
-                "nothing decides between {}",
+                "this reference is ambiguous between {}",
                 readings.join(" and ")
             ))
             .help("qualify it, or let a signature decide")

@@ -4,4 +4,4 @@ error: `n` is bound again here and nothing reads it
 7 |   if n > limit then (n = limit) else {}
   |                      ^ bound for nothing
   |
-  = help: a name bound again is seen to the end of its block, so this binding is gone after the branch, arm or lambda it stands in; to keep what a branch decides, bind the branch: `n = if … then … else n`
+  = help: bind the branch result to keep the updated value: `n = if … then … else n`

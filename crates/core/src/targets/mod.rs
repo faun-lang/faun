@@ -532,7 +532,7 @@ fn accepts_op<T: Target + ?Sized>(
         let bits = program.class(results[0]).bits(word);
         if bits < 64 && value >> bits != 0 {
             return Err(format!(
-                "{name} holds {bits} bits, and {value} does not fit in them"
+                "the constant {value} does not fit in {bits} bits on {name}"
             ));
         }
     }
@@ -568,7 +568,7 @@ fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Resul
         let routine = routines
             .get(symbol_name)
             .filter(|_| supports_external(target, symbol_name))
-            .ok_or_else(|| format!("{name} answers for nothing called `{symbol_name}`"))?;
+            .ok_or_else(|| format!("{name} does not provide a routine named `{symbol_name}`"))?;
         let classes_agree = |left: &[Class], right: &[Class]| {
             left.iter()
                 .map(|&c| abi_class(c, word))
@@ -641,7 +641,7 @@ fn accepts_class(name: &str, word: u16, class: Class) -> Result<(), String> {
         && bits > word
     {
         return Err(format!(
-            "{name} holds {word} bits, and a value here needs {bits}"
+            "{name} requires a single {word}-bit word here, but this value needs {bits} bits"
         ));
     }
     Ok(())
@@ -791,11 +791,11 @@ mod tests {
             Spartan.accepts(&program)
         };
 
-        try_emit("exit!").expect("a routine it answers for");
+        try_emit("exit!").expect("the target must implement this routine");
 
         let error = try_emit("write!").unwrap_err();
         assert!(
-            error.contains("spartan answers for nothing called `write!`"),
+            error.contains("spartan does not provide a routine named `write!`"),
             "{error}"
         );
     }

@@ -1,4 +1,4 @@
-error: this value is worked out and then thrown away
+error: this expression's result is discarded
  --> an_if_line_whose_branch_answers_a_value_throws_it_away.fn:8:3
   |
 8 |   if n > 3 then (x = 1) else x + 1

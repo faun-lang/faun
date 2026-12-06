@@ -1,4 +1,4 @@
-error: `Shape`'s `cmp` cannot be derived: it holds `{height: Nat, width: Nat}`, and a record has no order
+error: `Shape` contains the unordered record `{height: Nat, width: Nat}`, so the compiler cannot derive its `cmp`
  --> a_sum_holding_a_record_derives_no_cmp.fn:2:3
   |
 2 |   cmp : (Shape, Shape) -> Order

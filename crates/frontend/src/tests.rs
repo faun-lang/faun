@@ -188,19 +188,13 @@ fn requires_commas_between_elements() {
     ));
     // A prefix touches what it takes, so `a -b` would be two values.
     for (source, said) in [
-        ("f(a, b) -> [a -b]\n", "touches what it negates"),
-        ("f(a) -> - a\n", "touches what it negates"),
-        ("f(a) -> ! a\n", "touches what it negates"),
-        ("f(a, b) -> [a *b]\n", "touches the rest it takes"),
-        ("f([a, * rest]) -> a\n", "touches the rest it takes"),
-        (
-            "f(a, b) -> a ==b\n",
-            "touches the name a pattern compares with",
-        ),
-        (
-            "f(xs, b) -> xs is [== b]\n",
-            "touches the name a pattern compares with",
-        ),
+        ("f(a, b) -> [a -b]\n", "to negate a value"),
+        ("f(a) -> - a\n", "to negate a value"),
+        ("f(a) -> ! a\n", "to negate a value"),
+        ("f(a, b) -> [a *b]\n", "for a list rest"),
+        ("f([a, * rest]) -> a\n", "for a list rest"),
+        ("f(a, b) -> a ==b\n", "to match by equality"),
+        ("f(xs, b) -> xs is [== b]\n", "to match by equality"),
     ] {
         let error = parse(source).unwrap_err();
         assert!(error.message.contains(said), "{source}: {}", error.message);
@@ -267,7 +261,7 @@ fn accepts_open_tag_rows() {
     for (source, said) in [
         ("f : [*, A] -> Nat\n", "comes after all its tags"),
         ("f : [A, *r] -> Nat\n", "expected `]`, found `r`"),
-        ("f : [A, *, *] -> Nat\n", "a tag row holds one `*`"),
+        ("f : [A, *, *] -> Nat\n", "a tag row can have only one `*`"),
     ] {
         let error = parse(source).unwrap_err();
         assert!(error.message.contains(said), "{source}: {}", error.message);
@@ -341,9 +335,9 @@ fn rejects_misplaced_patterns() {
     for (source, said) in [
         ("f(x + 1) -> x\n", "`x + 1` is not a pattern"),
         ("f(g(x)) -> x\n", "`g(x)` is not a pattern"),
-        ("f(x) -> _\n", "`_` stands only in a pattern"),
+        ("f(x) -> _\n", "`_` is only allowed in a pattern"),
         ("f(x) -> [x, *]\n", "a list's rest names what follows"),
-        ("f(x) -> 1..2\n", "a range stands only in a pattern"),
+        ("f(x) -> 1..2\n", "a range is only allowed in a pattern"),
         ("f(9..0) -> 1\n", "`9..0` is reversed"),
         ("f(-1..-5) -> 1\n", "`-1..-5` is reversed"),
         ("f(1..-1) -> 1\n", "`1..-1` is reversed"),
@@ -396,12 +390,12 @@ fn validates_tag_row_rest() {
     assert_errors(&[
         (
             "f : [A, B(Nat), *, *] -> Nat\n",
-            "a tag row holds one `*`, written last",
+            "a tag row can have only one `*`, which must come last",
             &format!("{any} `[A, B(Nat), *]`"),
         ),
         (
             "f : [*, *] -> Nat\n",
-            "a tag row holds one `*`, written last",
+            "a tag row can have only one `*`, which must come last",
             "for any tags, write `[*]`",
         ),
         (
@@ -453,12 +447,12 @@ fn validates_record_type_rest() {
     assert_errors(&[
         (
             "f : {x: Nat, *, *} -> Nat\n",
-            "a record type holds one `*`, written last",
+            "a record type can have only one `*`, which must come last",
             &format!("{any} `{{x: Nat, *}}`"),
         ),
         (
             "f : {*, *} -> Nat\n",
-            "a record type holds one `*`, written last",
+            "a record type can have only one `*`, which must come last",
             "for any fields, write `{*}`",
         ),
         (
@@ -604,7 +598,7 @@ fn validates_decimal_limits_independently() {
         for exponent in ["10001", "-10001", "4294967296"] {
             let source = format!("number = 1.0e{exponent}{suffix}");
             let error = parse(&source).unwrap_err();
-            assert!(error.message.contains("reaches past 10000"), "{error}");
+            assert!(error.message.contains("outside ±10000"), "{error}");
             assert_eq!((error.line, error.column), (1, 10));
         }
     }
@@ -659,7 +653,7 @@ fn requires_effect_for_discard() {
     ] {
         let error = parse(source).unwrap_err();
         assert!(
-            error.message.contains("then thrown away"),
+            error.message.contains("result is discarded"),
             "{source}: {error}"
         );
     }
@@ -693,7 +687,10 @@ fn rejects_chained_pattern_tests() {
     let error = parse("f(x) -> x is A is B").unwrap_err();
     assert!(error.message.contains("join tests with `&`"), "{error}");
     let error = parse("f(x) -> x is 3 == y").unwrap_err();
-    assert!(error.message.contains("put it in parentheses"), "{error}");
+    assert!(
+        error.message.contains("parenthesize this pattern test"),
+        "{error}"
+    );
     assert!(parse("f(x) -> (x is 3) == y").is_ok());
 }
 
@@ -1042,7 +1039,7 @@ fn rejects_statements_in_value_positions() {
 fn validates_lambdas_and_list_rests() {
     let error = parse("f(n) -> (|x| x + 1)(n)\n").unwrap_err();
     assert!(
-        error.message.contains("only as a call's argument"),
+        error.message.contains("only allowed as a call argument"),
         "{error}"
     );
     let error = parse("f(n) -> [n].map(|| 3)\n").unwrap_err();
@@ -1068,7 +1065,7 @@ fn rejects_equality_at_arm_start() {
 #[test]
 fn rejects_misplaced_returns() {
     let error = parse("f(n) -> return n").unwrap_err();
-    assert!(error.message.contains("only by a leaving line"), "{error}");
+    assert!(error.message.contains("early return requires"), "{error}");
     let error = parse("f(n) -> (\n  n > 0 else 0\n  n\n)").unwrap_err();
     assert!(error.message.contains("`return`"), "{error}");
     let error = parse("f(xs) -> (\n  for x in xs do (\n    x\n  )\n  0\n)").unwrap_err();
@@ -1094,7 +1091,7 @@ fn parses_arm_values_and_returns() {
     );
     let error = parse("f(r) -> g(r is (\n  Ok(v) then v\n  Err(_) return 0\n))\n").unwrap_err();
     assert!(
-        error.message.contains("an arm leaves only where"),
+        error.message.contains("this arm cannot return early"),
         "{error}"
     );
     let error = parse("f(r) -> r is (\n  Ok(v) -> v\n)\n").unwrap_err();

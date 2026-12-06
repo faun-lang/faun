@@ -731,7 +731,9 @@ impl Fusion<'_> {
                 let locals = pair.c_locals.clone();
                 copy::into(self.program, c_nil.body, locals, &mut scope, None)
             }
-            _ => unreachable!("a producer's step ends in matches, then its call or its answer"),
+            _ => unreachable!(
+                "a producer step must end in matches leading to a recursive call or a result"
+            ),
         };
         copy::close(self.program, scope, result)
     }
@@ -1022,8 +1024,8 @@ impl Fusion<'_> {
             types.push(ty);
         }
         (
-            locals.pop().expect("a body answers"),
-            types.pop().expect("a body answers"),
+            locals.pop().expect("a body must produce a result"),
+            types.pop().expect("a body must produce a result"),
         )
     }
 

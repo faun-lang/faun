@@ -1,7 +1,7 @@
-error: `pick` holds a function other than as a parameter
+error: `pick` uses a function type outside its parameters
  --> a_function_is_not_answered.fn:6:1
   |
 6 | pick : Bool -> (Nat -> Nat)
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: a function is passed into a call, never answered or stored
+  = note: only call arguments can pass function values

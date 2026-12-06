@@ -53,7 +53,7 @@ fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
                     function.module,
                     span,
                     format!(
-                        "`{}` is handed an effectful callback here, which another of its clauses names with a `!`",
+                        "`{}` receives an effectful callback here and another clause names that parameter with `!`",
                         source_name(symbols, function.name)
                     ),
                 )
@@ -134,18 +134,18 @@ fn argument(
         Some(owner) => Err(failure(
             scope.module,
             argument.span,
-            format!("`{owner}` is pure, so it cannot hand on the effect `{effect_name}`"),
+            format!("`{owner}` is pure, so it cannot pass the effect `{effect_name}`"),
         )
         .help(format!(
-            "a definition that hands on an effect is one: name it `{owner}!`, here and where it is called"
+            "rename this definition to `{owner}!` and update its call sites"
         ))),
         None => Err(failure(
             scope.module,
             argument.span,
-            format!("a lambda cannot hand on the effect `{effect_name}`"),
+            format!("a lambda cannot pass the effect `{effect_name}`"),
         )
         .note("a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`")
-        .help("hand the effect to the call directly, rather than from inside a lambda")),
+        .help("pass the effect directly as an argument")),
     }
 }
 
@@ -173,7 +173,7 @@ fn expr(
             module,
             expression.span,
             format!(
-                "effect `{}` must be called and stand on its own",
+                "effect `{}` must be called on its own line",
                 source_name(symbols, *name)
             ),
         )),
@@ -263,7 +263,7 @@ fn call(
                 format!("`{owner}` is a value, so it cannot call the effect `{effect_name}`"),
             )
             .help(format!(
-                "call `{effect_name}` in the effect that uses `{owner}`, and hand on what it answers"
+                "call `{effect_name}` in the effect that uses `{owner}` and pass the result"
             )));
         }
         Some((owner, false)) => {
@@ -283,7 +283,7 @@ fn call(
                 format!("a lambda cannot call the effect `{effect_name}`"),
             )
             .note("a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`")
-            .help("write the walk as a recursive definition named with `!`, whose lines may call effects, or hand it an effect"));
+            .help("write a recursive effect with a name ending in `!`, or pass an effect as its callback"));
         }
     }
     // An effect inside an expression would happen in an order the line's
@@ -293,19 +293,19 @@ fn call(
             module,
             span,
             format!(
-                "effect `{}` must stand on its own",
+                "effect `{}` must be called on its own line",
                 source_name(symbols, effect)
             ),
         )
     };
     match standing {
         Standing::Alone => Ok(()),
-        Standing::Inside => Err(error().label("inside an expression").help(
-            "bind what it answers to a name on a line of its own, and use the name here",
-        )),
+        Standing::Inside => Err(error()
+            .label("inside an expression")
+            .help("bind the result on its own line and use that name here")),
         Standing::InBlockInside => Err(error()
             .label("on a line of a block inside an expression")
-            .note("a block inside an expression is worked out where the expression works it out, and on the right of `&` or `|` perhaps not at all")
+            .note("a block nested in an expression may be skipped on the right of `&` or `|`")
             .help("move the line out of the block, before the line the block is in")),
     }
 }

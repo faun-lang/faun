@@ -47,7 +47,7 @@ fn externals(
         span,
         format!("`{name}` has a signature and no clauses"),
     )
-    .note("only the host leaves a definition for its target to answer")
+    .note("only the host may declare a routine that the target implements")
     .help(format!("write the clauses of `{name}`")))
 }
 
@@ -86,10 +86,10 @@ fn check_regular_recursion(
                 return Err(failure(
                     declared.module,
                     declared.span,
-                    format!("`{name}` holds itself at a larger type"),
+                    format!("`{name}` contains itself with larger type arguments"),
                 )
                 .note("every size of it would be a type of its own, without end")
-                .help("hold it at the parameters it is declared with"));
+                .help("use the type parameters from its declaration for the recursive reference"));
             }
         }
     }
@@ -141,7 +141,7 @@ fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result
         declared.span,
         format!("`{name}` has no values: building one needs another"),
     )
-    .help("give it a way of being built that holds none of it, as a list's empty one does"))
+    .help("add a constructor with no recursive fields, like the empty list"))
 }
 
 /// Whether a value of `ty` can be built, where the declared types in

@@ -229,7 +229,9 @@ fn entry_parameters(
                 routines
                     .startup(name)
                     .map(|value| (name.to_owned(), value.class))
-                    .ok_or_else(|| format!("the target hands the entry no `{name}`"))
+                    .ok_or_else(|| {
+                        format!("the target does not provide `{name}` to the entry point")
+                    })
             })
             .collect::<Result<Vec<_>, _>>()?;
         params.splice(at..at + SEQUENCE_LEAVES.len(), arguments);
@@ -429,7 +431,9 @@ fn declare<'a>(
                     continue;
                 }
                 let Some(required) = routines.get(outside) else {
-                    return Err(format!("nothing answers for `{name}`"));
+                    return Err(format!(
+                        "the target does not provide the external routine `{name}`"
+                    ));
                 };
                 // No reachable call bounds this routine’s parameters.
                 if !facts.is_called(id) {
@@ -443,7 +447,11 @@ fn declare<'a>(
                     if culprits.is_empty() {
                         error
                     } else {
-                        let verb = if culprits.len() == 1 { "hands" } else { "hand" };
+                        let verb = if culprits.len() == 1 {
+                            "passes"
+                        } else {
+                            "pass"
+                        };
                         format!(
                             "{error}\nnote: no bound was found for what {} {verb} it",
                             culprits.join(", ")
@@ -459,7 +467,7 @@ fn declare<'a>(
                     let (Built::Put(through) | Built::Read(through)) = built;
                     let Some(primitive) = routines.get(through) else {
                         return Err(format!(
-                            "nothing answers for `{through}`, which `{outside}` is built on"
+                            "the target does not provide `{through}`, which `{outside}` requires"
                         ));
                     };
                     callees.push(Callee::Built {
@@ -789,7 +797,7 @@ fn widest(lowered: ReturnValue<Carried>, other: ReturnValue<Carried>) -> ReturnV
             ReturnValue::Value(Carried::One(super::arithmetic::widest(lowered, other)))
         }
         (Some(flat @ Carried::Flat(_)), Some(Carried::Flat(_))) => ReturnValue::Value(flat),
-        (Some(_), Some(_)) => unreachable!("the arms of one match answer one type"),
+        (Some(_), Some(_)) => unreachable!("all arms of a match must return the same type"),
         _ => lowered.or(other),
     }
 }

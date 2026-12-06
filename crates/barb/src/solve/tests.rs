@@ -186,8 +186,11 @@ fn bounds_count_by_traversed_length() {
         solve::<Intervals>(&program),
     );
     assert!(proves_at_least(&octagons, &zones) && proves_at_least(&octagons, &intervals));
-    let parameter_bounds =
-        |solution: Solution| solution.parameter_bounds[0].clone().expect("handed")[1];
+    let parameter_bounds = |solution: Solution| {
+        solution.parameter_bounds[0]
+            .clone()
+            .expect("parameter bounds must be available")[1]
+    };
     assert_eq!(
         parameter_bounds(solve::<Octagon>(&program)).high,
         Some(1000)
@@ -267,7 +270,9 @@ fn bounds_operands_from_sum_guards() {
         ..Numeric::default()
     };
     let solution = solve::<Octagon>(&program);
-    let bit = solution.parameter_bounds[0].clone().expect("handed")[0];
+    let bit = solution.parameter_bounds[0]
+        .clone()
+        .expect("parameter bounds must be available")[0];
     assert!(bit.high.is_some_and(|high| high <= 4096), "{bit:?}");
     // What the call going round is handed is below the total.
     assert!(
@@ -404,7 +409,9 @@ fn settles_recursion_before_revisiting_callers() {
         assert!(solution.walks[0] <= 3, "{:?}", solution.walks);
         assert!(solution.walks[4] <= 2, "{:?}", solution.walks);
         assert!(solution.walks[1] >= WIDEN, "{:?}", solution.walks);
-        let i = solution.parameter_bounds[1].clone().expect("handed")[1];
+        let i = solution.parameter_bounds[1]
+            .clone()
+            .expect("parameter bounds must be available")[1];
         assert_eq!((i.low, i.high), (0, Some(1000)));
         assert_eq!(solution.result_bounds[4], Some(Bounds::at(6)));
     }
@@ -508,7 +515,9 @@ fn many_walks(loops: u64) -> Numeric {
 #[test]
 fn preserves_bounds_from_multiple_recursions() {
     let solution = solve::<Octagon>(&many_walks(12));
-    let inputs = solution.parameter_bounds[3].clone().expect("handed")[0];
+    let inputs = solution.parameter_bounds[3]
+        .clone()
+        .expect("parameter bounds must be available")[0];
     assert_eq!((inputs.low, inputs.high), (1, Some(12)));
     assert_eq!(
         solution.result_bounds[3].and_then(|computed| computed.high),
@@ -615,7 +624,9 @@ fn evaluates_small_countdown_exactly() {
     // Each walk apart is handed one count, so knows the code outright.
     assert_eq!(solution.result_bounds[0], Some(Bounds::at(7)));
     // What the definition is handed is what each walk apart was.
-    let parameter_bounds = solution.parameter_bounds[1].clone().expect("handed");
+    let parameter_bounds = solution.parameter_bounds[1]
+        .clone()
+        .expect("parameter bounds must be available");
     assert_eq!(parameter_bounds[0].high, Some(3));
     assert_eq!(parameter_bounds[1].high, Some(7));
 }

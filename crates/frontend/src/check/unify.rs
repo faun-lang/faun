@@ -111,7 +111,7 @@ impl Mismatch {
                     (tags.join(" and "), "are not tags")
                 };
                 let others = if self.written_rest() {
-                    ": its `*` stands for tags the caller chooses"
+                    ": its `*` permits tags chosen by the caller"
                 } else {
                     ""
                 };
@@ -483,7 +483,7 @@ impl Infer {
                         Ok(())
                     } else {
                         Err(Mismatch::Reason(
-                            "two rows share their rest, so neither may hold what the other lacks",
+                            "rows that share a rest must contain the same entries",
                         ))
                     };
                 }

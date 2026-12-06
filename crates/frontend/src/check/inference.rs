@@ -107,9 +107,10 @@ impl Checker<'_> {
                 {
                     let (module, clause) =
                         (definitions[name].module, &definitions[name].clauses[0]);
-                    let message = format!("`{}` answers a function", self.symbols.spelling(*name));
-                    return Err(failure(module, clause.span, message)
-                        .note("a function is passed into a call, never answered"));
+                    let message = format!("`{}` returns a function", self.symbols.spelling(*name));
+                    return Err(failure(module, clause.span, message).note(
+                        "a function value can be passed as an argument but cannot be returned",
+                    ));
                 }
             }
             // Resolved, so that instantiating a scheme renames every

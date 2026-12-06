@@ -48,7 +48,7 @@ impl Checker<'_> {
                 match tail.map(Ty::view) {
                     Some(View::Rigid(_)) if tagged => {
                         return Err(format!(
-                            "`{}` may hold tags a caller adds, so matching it needs a catch-all",
+                            "matching `{}` needs a catch-all for tags the caller can add",
                             show(self.infer.resolve(ty), self.symbols)
                         ));
                     }

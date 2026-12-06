@@ -212,7 +212,7 @@ impl Binding<'_> {
                 inner: format!("m{}", self.bound.len()),
                 bound,
             },
-            Ty::List => unreachable!("lists are not asked of"),
+            Ty::List => unreachable!("generated guards must exclude list bindings"),
         })
     }
 }
@@ -757,7 +757,7 @@ fn compare_results(function: &Function, line: &str) -> Option<String> {
     let expected = values.iter().map(|values| {
         evaluate_model(function, values)
             .answering
-            .expect("a covered value is answered")
+            .expect("a covered value must produce a result")
     });
     let mismatch = values
         .iter()

@@ -717,9 +717,9 @@ impl Indexed<'_> {
         let mut pushed = None;
         let mut edit = |program: &mut Program, scope: &mut Scope, _: ExprId, expr: Expr| match expr
         {
-            Expr::Call(callee, _) if callee == producer => {
-                Expr::Atom(pushed.expect("the element appended before going on"))
-            }
+            Expr::Call(callee, _) if callee == producer => Expr::Atom(
+                pushed.expect("the recursive step must append an element before calling itself"),
+            ),
             Expr::Call(_, args) if program.atoms(args).first() == Some(&UNREAD) => {
                 pushed = Some(Atom(Local::at(scope.level)));
                 Expr::Atom(program.atoms(args)[1])

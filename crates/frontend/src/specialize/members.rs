@@ -115,7 +115,7 @@ impl Specializer<'_> {
         self.members
             .get(&(*name, member))
             .copied()
-            .ok_or_else(|| error("a type does not have a member a `where` bound asks of it"))
+            .ok_or_else(|| error("this type lacks a member required by a `where` bound"))
     }
 
     /// Fix what a definition's bounds determine: once an owner is known, its

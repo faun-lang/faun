@@ -258,7 +258,7 @@ impl Checker<'_> {
                 failure(at_module, at_span, message).also(
                     *module,
                     *span,
-                    format!("nothing decides this numeral's type, so it is a `{default}`"),
+                    format!("the compiler defaults this numeral to `{default}` because it cannot infer its type"),
                 )
             }
             None => failure(pending.module, pending.span, message),
@@ -321,7 +321,7 @@ impl Checker<'_> {
         // type writes its own.
         if is(self.prelude.cmp) && self.find_constructor_record(data).is_some() {
             return Some(format!(
-                "`{name}` holds a record, which has no order: {}",
+                "`{name}` contains a record, which has no ordering: {}",
                 self.write_cmp(data)
             ));
         }
@@ -387,7 +387,7 @@ impl Checker<'_> {
             .and_then(|method| self.data.get(&method.owner));
         if let Some(data) = deriving {
             let message = format!(
-                "`{}`'s `cmp` cannot be derived: it holds `{record}`, and a record has no order",
+                "`{}` contains the unordered record `{record}`, so the compiler cannot derive its `cmp`",
                 self.symbols.spelling(data.name)
             );
             let help = self.write_cmp(data);
@@ -495,7 +495,7 @@ impl Checker<'_> {
     /// value whose member was called is quoted, with the part left open.
     pub(in crate::check) fn undecided(&self, pending: &PendingMethod) -> PassError {
         let member = self.symbols.text(pending.name);
-        let message = format!("`{member}` is asked where nothing decides a type it needs");
+        let message = format!("cannot infer a type needed to resolve `{member}`");
         let mut origin = pending;
         while let Some(index) = origin.parent_requirement {
             origin = &self.pending_methods[index];
@@ -505,9 +505,7 @@ impl Checker<'_> {
         } else {
             let receiver = show(self.infer.resolve(origin.receiver), self.symbols);
             let owner = self.symbols.text(origin.name);
-            format!(
-                "`{receiver}`'s `{owner}` asks the `{member}` of its `_`, and nothing here says what that is"
-            )
+            format!("`{receiver}`'s `{owner}` needs `{member}` for an inferred type written as `_`")
         };
         failure(pending.module, pending.span, message)
             .note(note)
@@ -572,7 +570,7 @@ impl Checker<'_> {
             return error.help(help);
         };
         let definition = self.symbols.spelling(definition);
-        let error = error.note(format!("`{definition}`, used here, asks for `{member}`"));
+        let error = error.note(format!("`{definition}` requires `{member}` here"));
         match (through, variable) {
             (Some(alias), Some(variable)) => error.help(format!(
                 "write `{}({variable})` in the signature's `where`, as `{definition}` does",
@@ -784,7 +782,7 @@ impl Checker<'_> {
                 pending.module,
                 pending.span,
                 format!(
-                    "a record with `*` has no `{spelled}`: the `*` stands for fields the caller chooses"
+                    "cannot resolve `{spelled}` on a record with fields the caller chooses via `*`"
                 ),
             ));
         }
@@ -799,7 +797,7 @@ impl Checker<'_> {
                         pending.module,
                         pending.span,
                         format!(
-                            "`{}` has no `{spelled}`: its `*` stands for tags the caller chooses",
+                            "cannot resolve `{spelled}` on `{}` because `*` permits caller-chosen tags",
                             show(receiver, self.symbols)
                         ),
                     ));

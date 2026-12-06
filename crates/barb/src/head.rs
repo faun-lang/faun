@@ -90,7 +90,8 @@ pub(crate) fn heads(program: &mut Program) {
             let head = Head::of(
                 program,
                 (producer, copy),
-                found.producers[&producer].expect("a producer is wanted only where it is one"),
+                found.producers[&producer]
+                    .expect("a requested copy must refer to a recognized producer"),
                 reader,
             );
             FunctionBody::new(copy, rewrite.copy_of(program, &head))
@@ -269,11 +270,11 @@ impl Head {
         let nothing = match reader {
             Reader::Head | Reader::Fold(_) => {
                 super::sequence::sequence(program, result_type)
-                    .expect("a fold answers a list")
+                    .expect("a fold must return a list")
                     .empty
             }
             Reader::Search(walker) => searched_nothing(program, walker.walk, walker.list)
-                .expect("a search answers one constructor on the empty list"),
+                .expect("a search must return one constructor for an empty list"),
         };
         Self {
             producer,
@@ -993,7 +994,7 @@ fn leaf(program: &mut Program, head: &Head, list: Atom, scope: &mut Scope) -> At
         } else {
             args.push(
                 kept.next()
-                    .expect("the copy is handed the walk's other parameters"),
+                    .expect("the copy must receive the loop's other arguments"),
             );
         }
     }

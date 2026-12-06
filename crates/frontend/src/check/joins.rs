@@ -270,7 +270,7 @@ impl Checker<'_> {
                         "record"
                     };
                     error.help(format!(
-                        "to answer a {row} with the rest it was given, write the answer's type as `_`"
+                        "write `_` as the return type to let the compiler infer the {row}'s rest"
                     ))
                 } else {
                     error
@@ -278,7 +278,9 @@ impl Checker<'_> {
                 // Nothing answers `[]`, so a body of that type ends by
                 // leaving, as an exit does.
                 if is_never(&self.infer.resolve(result_ty)) {
-                    error.help("end it with a call that never answers, as `host.exit!(0)`")
+                    error.help(
+                        "end the body with a call that never returns, such as `host.exit!(0)`",
+                    )
                 } else {
                     error
                 }

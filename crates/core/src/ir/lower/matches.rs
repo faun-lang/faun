@@ -272,7 +272,7 @@ impl Lowering<'_> {
             unreachable!("a sequence's constructor belongs to a sequence");
         };
         let &[buffer, first, len] = scrutinee.values() else {
-            unreachable!("a sequence is held as its buffer, start and length");
+            unreachable!("sequence representation must be a buffer, start offset and length");
         };
         for (at, carried) in self.fields_carried(ctor).enumerate() {
             let field = carried.map(|carried| {

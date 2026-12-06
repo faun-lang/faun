@@ -35,7 +35,7 @@ pub(super) fn provided(
             }
             (actual, expected) => {
                 return Err(format!(
-                    "`{name}` reads {}, and is handed {}",
+                    "`{name}` requires {}, but receives {}",
                     describe_parameters(std::slice::from_ref(&expected)),
                     describe_host_arguments(std::slice::from_ref(actual)),
                 ));
@@ -48,7 +48,7 @@ pub(super) fn provided(
     };
     if returns.len() != result_class.len() {
         return Err(format!(
-            "`{name}` answers {}, and what is taken back is {}",
+            "`{name}` returns {}, but the call expects {}",
             describe_classes(&result_class),
             describe_classes(returns),
         ));

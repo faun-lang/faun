@@ -412,7 +412,8 @@ impl Shapes {
 
     /// Where the empty buffer of `shape` lies.
     fn empty(&self, b: &mut Builder, shape: ShapeId) -> ValueId {
-        let data = self.empties[shape.index()].expect("the program makes an empty buffer");
+        let data = self.empties[shape.index()]
+            .expect("the program must have an empty buffer for this shape");
         b.address_of(data)
     }
 

@@ -45,7 +45,7 @@ impl Lowering<'_> {
                     let bytes = whole.map(|known| known.value).map_or_else(
                         || {
                             self.record_error(format!(
-                                "`{}` reads a byte string where it lies, and this one is worked out while the program runs",
+                                "`{}` requires a byte string known at compile time, but this argument is computed at runtime",
                                 self.barb.name(self.barb.function(function).name)
                             ));
                             Vec::new()
@@ -99,7 +99,7 @@ impl Lowering<'_> {
             }
             Built::Read(_) => {
                 let [leading @ .., RoutineArgument { atom: count, .. }] = &carried[..] else {
-                    unreachable!("a read is handed a count");
+                    unreachable!("a read routine must take a byte count as its final argument");
                 };
                 let leading: Vec<_> = leading
                     .iter()
@@ -167,9 +167,9 @@ impl Lowering<'_> {
         }
         let lowered = locals[atom.0.index()]
             .as_ref()
-            .expect("a string handed out is carried");
+            .expect("a string passed to a routine must have a representation");
         let [buffer, first, len] = lowered.values() else {
-            unreachable!("a byte string is held as a sequence");
+            unreachable!("a byte string must have sequence representation");
         };
         let bytes = b.shape(&[element]);
         let at = b.buffer_at(BufferPosition::new(*buffer, *first), bytes);
@@ -180,7 +180,7 @@ impl Lowering<'_> {
     /// first of the pair it answers.
     fn filled_element(&self, ty: barb::TypeId) -> Class {
         let barb::TypeShape::Product { constructor } = barb::type_shape(self.barb, ty) else {
-            unreachable!("a read answers a pair");
+            unreachable!("a read routine must return a pair");
         };
         self.byte_element(self.barb.fields(constructor)[0])
     }

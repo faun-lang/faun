@@ -2,10 +2,10 @@ error: a function may only be passed straight into a call
   --> a_function_is_not_answered_through_a_type_variable.fn:10:37
    |
 10 | main!(host) -> host.exit!(U8.of_nat(True.select(twice, half)(3)))
-   |                                     ^^^^^^^^^^^^^^^^^^^^^^^^ this call hands on a function that would be held
+   |                                     ^^^^^^^^^^^^^^^^^^^^^^^^ this call passes a function that would be stored
   ::: std/bool.fn:30:27
    |
 30 |   select(True, yes, _) -> yes
-   |                           --- held here
+   |                           --- this function would be stored here
    |
-   = note: a function cannot be bound, answered, or stored
+   = note: a function cannot be bound, returned, or stored

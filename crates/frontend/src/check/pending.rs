@@ -281,9 +281,9 @@ impl Checker<'_> {
                     return Err(failure(
                         module,
                         span,
-                        format!("this asks for `{name}` through its bound again, at a larger type"),
+                        format!("this call requires the bound for `{name}` again at a larger type"),
                     )
-                    .note("each time the bound is met it would owe another, without end")
+                    .note("resolving this bound would require another bound at a larger type each time")
                     .help("bound the method by types no larger than its own"));
                 }
             }
@@ -335,7 +335,7 @@ impl Checker<'_> {
             if !has_function_input {
                 continue;
             }
-            let message = format!("`{}` holds a function", show(resolved, self.symbols));
+            let message = format!("`{}` contains a function", show(resolved, self.symbols));
             return Err(PassError::at(inputs.module, inputs.span, message)
                 .note("data may not store functions; a function is passed into a call"));
         }

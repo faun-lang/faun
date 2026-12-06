@@ -4,4 +4,4 @@ error: `a` is written twice in an alternative of an `|`
 4 | either([a, a] | [a]) -> True
   |            ^ written again here
   |
-  = help: a name written twice asks its parts equal, which an alternative cannot ask of the whole clause: compare in a guard
+  = help: compare the parts in a guard instead of repeating a name within an alternative

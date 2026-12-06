@@ -651,9 +651,9 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<(Callback, Vec<d::Expr>)
                 .iter()
                 .any(|callback| callback.contains_lambda(&frame.owner, site))
             {
-                let message = "this lambda wraps the callback it was handed and hands itself on";
+                let message = "this lambda wraps the callback it receives and passes itself as the next callback";
                 return Err(located(expression, message)
-                    .note("each round would ask for another definition, without end")
+                    .note("each recursive call would require another definition")
                     .help("recurse on data that says what to call instead"));
             }
             let lambda = LambdaCallback {

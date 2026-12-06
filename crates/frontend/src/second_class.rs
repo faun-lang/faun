@@ -85,20 +85,24 @@ fn misplaced_in(
             for (at, argument) in arguments.iter().enumerate() {
                 let effectful = match &argument.kind {
                     ExprKind::Function(key, _) => symbols.text(key.name).ends_with('!'),
-                    ExprKind::Local(local) => clause.effects.iter().any(|effect| effect.local == *local),
+                    ExprKind::Local(local) => {
+                        clause.effects.iter().any(|effect| effect.local == *local)
+                    }
                     _ => false,
                 };
-                let taken = callbacks.get(callee).is_some_and(|taking| taking.contains(&at));
+                let taken = callbacks
+                    .get(callee)
+                    .is_some_and(|taking| taking.contains(&at));
                 if effectful && !taken && found.is_ok() {
                     found = Err(located(
                         argument,
                         &format!(
-                            "`{}` is handed an effect where it takes no effectful callback",
+                            "`{}` does not accept an effectful callback here",
                             spelled(symbols, callee.name)
                         ),
                     )
-                    .note("a parameter that is handed an effect is named with a `!`, so calling it is an effect, as `each!(list, visit!)` calls `visit!`")
-                    .help("hand the effect to an effect whose parameter is named with a `!`"));
+                    .note("effectful callback parameters end in `!`, as in `each!(list, visit!)`")
+                    .help("pass this callback to an effect whose callback parameter ends in `!`"));
                 }
             }
         });
@@ -153,11 +157,11 @@ fn blamed(
         for &(caller, call) in callers.get(callee).into_iter().flatten() {
             if package.contains(&call.module) {
                 let mut blamed = located(call, &error.message)
-                    .label("this call hands on a function that would be held");
+                    .label("this call passes a function that would be stored");
                 blamed.advice.notes = error.advice.notes;
                 blamed.secondary.push(crate::diagnostic::SiteLabel {
                     site,
-                    text: "held here".to_owned(),
+                    text: "this function would be stored here".to_owned(),
                 });
                 return blamed;
             }
@@ -227,7 +231,7 @@ fn placed(expression: &Expr, position: Position) -> Result<(), PassError> {
             expression,
             "a function may only be passed straight into a call",
         )
-        .note("a function cannot be bound, answered, or stored"));
+        .note("a function cannot be bound, returned, or stored"));
     }
     Ok(())
 }

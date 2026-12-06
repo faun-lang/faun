@@ -82,7 +82,7 @@ fn reads_bytes_and_eof_from_stdin() {
     let source = read(&text).expect("a source program that reads its input");
     let source = TARGET
         .prepare(&source)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(execute_with_input(&source, b"AB"), (6, "AB".to_owned()));
     assert_eq!(execute_with_input(&source, b""), (4, String::new()));
 
@@ -132,7 +132,7 @@ fn preserves_effect_order_in_recursive_walks() {
     .expect("a program walking by recursion");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let results = execute_counts(&program, &[1, 2]);
     assert_eq!(results, [(46, "1;3;".to_owned()), (46, "1;3;".to_owned())]);
 }
@@ -155,7 +155,7 @@ fn reads_optional_greeting_argument() {
     .expect("a program reading its arguments");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let counts = [1, 2, 3];
     let greeted: Vec<_> = counts
         .iter()
@@ -186,7 +186,7 @@ fn reads_wall_clock_epoch_seconds() {
     .expect("a program reading the wall clock");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let seconds = || {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -222,7 +222,7 @@ fn keeps_argument_strings_distinct_from_number_lists() {
     .expect("a program reading its arguments");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(
         execute_counts(&program, &[2]),
         [((2 + 5 + 2) % 8, "Hello, dummy!\n".to_owned())]
@@ -240,7 +240,7 @@ fn runs_tail_recursion_in_constant_stack() {
     let program = read(&text).expect("the day one example compiles");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let input = "(()".repeat(steps);
     assert_eq!(
         execute_with_input(&program, input.as_bytes()),
@@ -285,7 +285,7 @@ fn builds_recursive_lists_in_constant_stack() {
     let program = read(&text).expect("the walks compile");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     // Every element doubled, the odd half, and the odd ones summed, kept
     // below the statuses WASI refuses.
     let half = length / 2;
@@ -388,7 +388,7 @@ fn runs_nested_walks_in_constant_stack() {
     let program = read(&text).expect("the walks compile");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     // Every other start marks one node and adds a group, and the last even
     // start is the first past the limit. Three deep, every start counts
     // twice, or, skipping, only every eighth does.
@@ -433,7 +433,7 @@ fn preserves_sums_across_loop_specialization_threshold() {
     let program = read(&text).expect("the walks compile");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let counts = [1, 2, 3];
     let expected: Vec<(i32, String)> = counts
         .iter()
@@ -553,7 +553,7 @@ fn indexes_mapped_ranges_and_checks_bounds() {
         let program = read(&text).expect("the readers compile");
         let program = TARGET
             .prepare(&program)
-            .expect("a program this machine holds");
+            .expect("this target must support the test program");
         let counts = [1, 2, 3];
         let expected: Vec<(i32, String)> = counts
             .iter()
@@ -594,7 +594,7 @@ fn runs_animated_lights_example() {
     let program = read(&kernel).expect("the day 18 row kernel compiles");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(
         execute_counts(&program, &[1, 2, 3, 4]),
         [13, 2, 13, 2].map(|status| (status, String::new()))
@@ -607,13 +607,13 @@ fn runs_animated_lights_example() {
     let program = faun::expectations_at(&path, &TARGET).expect("the day 18 expectations compile");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(execute(&program), (0, String::new()));
 
     let program = read(text).expect("the day 18 example compiles");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     for (input, expected) in [
         ("##\n##\n", "Ok({part1: 4, part2: 4})\n"),
         ("..\n..\n", "Ok({part1: 0, part2: 4})\n"),
@@ -651,7 +651,7 @@ fn replaces_overlapping_molecule_matches() {
     let program = read(&kernel).expect("the day 19 replacement kernel compiles");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(
         execute_counts(&program, &[1, 2, 3, 4]),
         [0, 1, 2, 3].map(|status| (status, String::new()))
@@ -664,13 +664,13 @@ fn replaces_overlapping_molecule_matches() {
     let program = faun::expectations_at(&path, &TARGET).expect("the day 19 expectations compile");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(execute(&program), (0, String::new()));
 
     let program = read(text).expect("the day 19 example compiles");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     for (input, expected) in [
         (
             "e => H\ne => O\nH => HO\nH => OH\nO => HH\n\nHOH\n",
@@ -729,7 +729,7 @@ fn orders_molecule_search_by_estimated_cost() {
     let program = read(&text).expect("the medicine queue compiles");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(
         execute_counts(&program, &[1, 2, 3, 4, 5, 6]),
         std::array::from_fn::<_, 6, _>(|_| (0, String::new()))
@@ -758,7 +758,7 @@ fn reports_failed_package_expectations() {
     let program = faun::expectations(text, &TARGET).expect("the expectations compile");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(
         execute(&program),
         (0, "3-\u{1f}[1, 2, 3]\u{1f}[3, 2, 1]\u{1e}".to_owned())
@@ -788,7 +788,7 @@ fn preserves_distinct_generated_callbacks() {
     let program = read(text).expect("generated callbacks lower to first-order IR");
     let program = TARGET
         .prepare(&program)
-        .expect("the target holds the program");
+        .expect("the target must support the test program");
     assert_eq!(
         execute_counts(&program, &[1, 3]),
         [(0, "5 4 True\n".to_owned()), (0, "11 6 True\n".to_owned())]
@@ -803,7 +803,7 @@ fn passes_standard_library_expectations() {
         .expect("the standard expectations compile");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(execute(&program), (0, String::new()));
 }
 

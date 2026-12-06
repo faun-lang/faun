@@ -740,7 +740,7 @@ impl Lowering<'_> {
                         return;
                     }
                     Binary::MulHigh => {
-                        unreachable!("a high product is asked only of a target saying it has one")
+                        unreachable!("high-half multiplication requires target support")
                     }
                     Binary::Mul => {
                         self.push(*left);
@@ -1118,7 +1118,7 @@ impl Lowering<'_> {
                 self.body.byte(I32_SHL);
                 self.set(results[0]);
             }
-            other => panic!("`{other}` is not one this answers for, which `accepts` says first"),
+            other => panic!("`accepts` must filter unsupported routine `{other}`"),
         }
     }
 
@@ -1366,7 +1366,7 @@ impl Lowering<'_> {
     fn push(&mut self, value: ValueId) {
         match self.plan.source[value.index()] {
             Source::Const(value) => {
-                let narrow = u32::try_from(value).expect("a word this target can hold");
+                let narrow = u32::try_from(value).expect("the value must fit in a target word");
                 self.constant_i32(narrow.cast_signed());
             }
             Source::Addr(data) => {
@@ -1449,7 +1449,7 @@ impl Lowering<'_> {
     fn constant(&self, value: ValueId) -> Option<u32> {
         match self.plan.source[value.index()] {
             Source::Const(value) => {
-                Some(u32::try_from(value).expect("a word this target can hold"))
+                Some(u32::try_from(value).expect("the value must fit in a target word"))
             }
             Source::Addr(data) => Some(self.address(data)),
             Source::Local(_) => None,

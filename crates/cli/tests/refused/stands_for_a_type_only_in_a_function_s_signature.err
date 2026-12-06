@@ -1,4 +1,4 @@
-error: `_` cannot stand for a type here
+error: `_` is not allowed as a type here
  --> stands_for_a_type_only_in_a_function_s_signature.fn:3:12
   |
 3 | Box : [Box(_)]

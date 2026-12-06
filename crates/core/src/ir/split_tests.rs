@@ -41,7 +41,10 @@ fn run(p: &Program, test: FunctionId, args: &[BigUint], word_bits: u16) -> Vec<B
         &mut RejectHost,
     )
     .expect("an evaluation");
-    evaluation.returned().expect("an answer").to_vec()
+    evaluation
+        .returned()
+        .expect("evaluation must return a result")
+        .to_vec()
 }
 
 /// How many words a target of `word_bits` holds `class` in.
@@ -442,7 +445,7 @@ fn run_with(
     )
     .expect("an evaluation")
     .returned()
-    .expect("an answer")
+    .expect("evaluation must return a result")
     .to_vec()
 }
 

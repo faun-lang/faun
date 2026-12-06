@@ -1,4 +1,4 @@
-error: `Pair`'s `cmp` cannot be derived: it holds `{aardvark: Nat, zebra: Nat}`, and a record has no order
+error: `Pair` contains the unordered record `{aardvark: Nat, zebra: Nat}`, so the compiler cannot derive its `cmp`
  --> a_record_shows_its_fields_in_the_order_of_their_names_not_the_order_first_met.fn:2:3
   |
 2 |   cmp : (Pair, Pair) -> Order

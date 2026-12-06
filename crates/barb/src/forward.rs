@@ -349,7 +349,8 @@ impl Writer<'_> {
         scope: &mut Scope,
         base: usize,
     ) -> Atom {
-        let tail = tail(self.program, rewriting.id, body, base).expect("a walk's ways were read");
+        let tail = tail(self.program, rewriting.id, body, base)
+            .expect("the loop tail must match its analyzed shape");
         let bindings = self.program.bindings(body.bindings).to_vec();
         let kept = match tail {
             Tail::Step { .. } => &bindings[..bindings.len() - 1],
@@ -420,7 +421,7 @@ impl Writer<'_> {
         scope: &mut Scope,
     ) -> Atom {
         let Expr::Call(_, args) = self.program.expr(call) else {
-            unreachable!("a walk goes on by calling itself");
+            unreachable!("a recursive step must be a self-call");
         };
         let args = self
             .program

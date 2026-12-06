@@ -159,7 +159,7 @@ impl<'a> Demand<'a> {
                         describe_host_arguments(&[HostArgument::Bytes])
                     }
                     Some(Carried::Flat(_)) => "a product".to_owned(),
-                    None => unreachable!("an argument handed over is carried"),
+                    None => unreachable!("a passed argument must have a representation"),
                 },
             )
             .collect::<Vec<_>>()
@@ -204,7 +204,7 @@ impl<'a> Demand<'a> {
         // machine reads it as two, which a byte string is.
         if carried.len() != required.parameters.len() {
             return Err(format!(
-                "`{name}` reads {}, and is handed {}",
+                "`{name}` requires {}, but receives {}",
                 describe_parameters(&required.parameters),
                 self.carried_sentence(&carried),
             ));

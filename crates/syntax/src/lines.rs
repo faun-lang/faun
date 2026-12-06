@@ -513,7 +513,9 @@ impl<'s> Grouping<'s> {
                 Item::Clause(clause) => MethodItem::Clause(clause),
                 Item::Expect(expect) => MethodItem::Expect(expect),
                 Item::Error(span) => MethodItem::Error(span),
-                _ => unreachable!("a method block holds signatures, clauses and examples"),
+                _ => {
+                    unreachable!("a method block may contain only signatures, clauses and examples")
+                }
             })
             .collect();
         tree.run(&methods)
@@ -639,7 +641,7 @@ fn reject_discarded_values(
         if !effect {
             return Err(SyntaxError::new(
                 tree[value].span,
-                "this value is worked out and then thrown away",
+                "this expression's result is discarded",
             )
             .label("unused")
             .help("remove the line, or bind the value to a name if you need it"));
@@ -850,7 +852,7 @@ pub(crate) fn pattern(
             _ => {
                 return Err(SyntaxError::new(
                     tree[value].span,
-                    "in a pattern, `is` names the whole value: a name stands on its left",
+                    "put a name to the left of `is` to bind the whole value",
                 ));
             }
         },
@@ -945,7 +947,7 @@ fn lines_expressions(tree: &Tree, lines: &[Statement], source: &str) -> Result<(
             ..
         }) = lines[first_return]
         else {
-            unreachable!("the line found leaves")
+            unreachable!("the selected statement must return early")
         };
         expression(tree, condition, source, Placement::Inner)?;
         return_expressions(tree, early_return, source)?;
@@ -968,16 +970,19 @@ fn expression(
 ) -> Result<(), SyntaxError> {
     let Expr { span, kind } = tree[expr];
     match kind {
-        ExprKind::Wild => Err(SyntaxError::new(span, "`_` stands only in a pattern")),
+        ExprKind::Wild => Err(SyntaxError::new(span, "`_` is only allowed in a pattern")),
         ExprKind::Equal(_) => Err(SyntaxError::new(
             span,
             format!(
-                "`{}` stands only in a pattern, where it matches a value equal to the name",
+                "`{}` is allowed only in a pattern, where it compares against the named value",
                 span.text(source)
             ),
         )
         .help("to compare two values, write `==` between them")),
-        ExprKind::Range { .. } => Err(SyntaxError::new(span, "a range stands only in a pattern")),
+        ExprKind::Range { .. } => Err(SyntaxError::new(
+            span,
+            "a range is only allowed in a pattern",
+        )),
         ExprKind::Ending(..) => Err(SyntaxError::new(
             span,
             "`*rest` must come last when building a list",
@@ -1020,7 +1025,7 @@ fn expression(
             if let Some(span) = passed_on(tree, right) {
                 return Err(SyntaxError::new(
                     span,
-                    "the right of `&` or `|` may not be worked out, so `?` does not leave from it",
+                    "`?` cannot return early from the right side of `&` or `|`",
                 )
                 .label("would leave here")
                 .help("bind it with `?` on a line before, and use the name here"));
@@ -1047,11 +1052,9 @@ fn expression(
                 if returns && whole == Placement::Inner {
                     return Err(SyntaxError::new(
                         tree[arm.body].span,
-                        "an arm leaves only where its `is` is a line's value, or a body's answer",
+                        "this arm cannot return early because its match is nested in an expression",
                     )
-                    .help(
-                        "bind what the `is` answers on a line of its own, and use the name here",
-                    ));
+                    .help("bind the match result on its own line and use that name here"));
                 }
                 if returns {
                     return_expressions(tree, arm.body, source)?;
@@ -1069,8 +1072,7 @@ fn expression(
         }
         ExprKind::Return(_) => Err(SyntaxError::new(
             span,
-            "`return` stands only in a leaving line, `c else return x` or `if c return x`, \
-             or an arm, `P return x`",
+            "`return` is allowed in `c else return x`, `if c return x`, or an arm `P return x`",
         )),
         _ => tree.try_for_each_child(expr, |inner| {
             expression(tree, inner, source, Placement::Inner)
@@ -1090,7 +1092,7 @@ fn return_expressions(tree: &Tree, early_return: ExprId, source: &str) -> Result
         ExprKind::Return(value) => expression(tree, value, source, Placement::Whole),
         _ => Err(SyntaxError::new(
             tree[early_return].span,
-            "a leaving line leaves by `return` a value",
+            "an early-return line requires `return` followed by a value",
         )),
     }
 }

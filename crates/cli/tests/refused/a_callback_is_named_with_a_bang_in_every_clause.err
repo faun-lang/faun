@@ -1,4 +1,4 @@
-error: `each!` is handed an effectful callback here, which another of its clauses names with a `!`
+error: `each!` receives an effectful callback here and another clause names that parameter with `!`
  --> a_callback_is_named_with_a_bang_in_every_clause.fn:4:11
   |
 4 | each!([], visit) -> {}

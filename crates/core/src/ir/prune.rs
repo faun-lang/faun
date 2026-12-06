@@ -244,7 +244,7 @@ impl Prune {
                 self.breaks.pop();
                 fresh
             }
-            _ => unreachable!("only an if or a loop holds regions"),
+            _ => unreachable!("only an if or a loop can contain regions"),
         };
         for (&was, now) in kept.iter().zip(fresh) {
             rebuild.stands_for(was, now);

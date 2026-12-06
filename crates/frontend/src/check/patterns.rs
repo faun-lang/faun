@@ -95,7 +95,7 @@ impl Checker<'_> {
                         return error;
                     }
                     error.advice().notes.retain(|note| note != UNIT_BLOCK_NOTE);
-                    error.note("arms on a line of their own go on with nothing: each arm that does not leave answers `{}`")
+                    error.note("each arm in a standalone match either returns early or produces `{}`")
                 })?;
             self.pending_closings.push(PendingClosing {
                 module,
@@ -108,7 +108,7 @@ impl Checker<'_> {
                 let message = "a function may only be passed straight into a call";
                 return Err(failure(module, binding.value.span, message)
                     .label("bound here")
-                    .note("a function cannot be bound, answered, or stored"));
+                    .note("a function cannot be bound, returned, or stored"));
             }
             for local in bound {
                 let ty = locals[local.index()]

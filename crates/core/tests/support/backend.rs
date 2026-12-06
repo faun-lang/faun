@@ -263,7 +263,7 @@ fn execute_cases(program: &Program, cases: &[(u16, &[u8])]) -> Vec<(i32, String)
     faun_core::ir::validate(program).expect("a well-formed program");
     TARGET
         .accepts(program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let dir = scratch("faun");
     let path = TARGET
@@ -353,7 +353,7 @@ fn execute_among(program: &Program, files: &Directory) -> (i32, Directory) {
             let entry = entry.expect("a file it left");
             (
                 entry.file_name().into_string().expect("a name"),
-                fs::read(entry.path()).expect("what it holds"),
+                fs::read(entry.path()).expect("the fixture file must be readable"),
             )
         })
         .collect();

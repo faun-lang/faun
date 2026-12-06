@@ -4,4 +4,4 @@ error: `total` is bound again here and nothing reads it
 7 |     total = total + x
   |     ^^^^^ bound for nothing
   |
-  = help: a name bound again is seen to the end of its block, so this binding is gone after the branch, arm or lambda it stands in; to keep what a branch decides, bind the branch: `total = if … then … else total`
+  = help: bind the branch result to keep the updated value: `total = if … then … else total`

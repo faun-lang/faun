@@ -199,7 +199,7 @@ fn examples() -> Doc {
 fn help(parser: &OptionParser<Invocation>, args: &[&str]) -> String {
     match parser.run_inner(Args::from(args).set_name("faun")) {
         Err(ParseFailure::Stdout(doc, full)) => doc.monochrome(full).trim_end().to_owned(),
-        _ => unreachable!("--help is always answered with help"),
+        _ => unreachable!("--help must return the help action"),
     }
 }
 

@@ -403,7 +403,7 @@ fn rejects_host_call_missing_arguments() {
     source.set_entry(main);
     let error = machine(source, &routines).unwrap_err();
     assert!(
-        error.contains("`exit!` reads a word, and is handed nothing"),
+        error.contains("`exit!` requires a word, but receives nothing"),
         "{error}"
     );
 }

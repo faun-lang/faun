@@ -420,7 +420,7 @@ fn names_expectation_out_of_steps() {
     );
     let spent = before
         .strip_prefix("the 2 before it took ")
-        .expect("how many were asked before it");
+        .expect("the fuel report must include the count of earlier expectations");
     let (total, most) = spent
         .split_once(", the most main.fn:8 with ")
         .expect("the most");
