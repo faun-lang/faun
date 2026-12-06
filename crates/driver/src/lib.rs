@@ -47,12 +47,13 @@ pub fn optimize(barb: barb::Program, target: &dyn Target) -> barb::Optimized {
 /// Lowers optimized Barb to the machine IR that `target` compiles.
 ///
 /// # Errors
-/// Returns an error naming what the machine tier cannot represent.
+/// Reports what the machine tier cannot represent. Barb has no source
+/// locations, so the error names only what it found.
 pub fn lower_to_machine_ir(
     barb: &barb::Optimized,
     target: &dyn Target,
-) -> Result<ir::Program, String> {
-    faun_core::lower_to_machine_ir(barb, &target.routines())
+) -> Result<ir::Program, Diagnostic> {
+    faun_core::lower_to_machine_ir(barb, &target.routines()).map_err(Diagnostic::compiler_bug)
 }
 
 /// Compiles an application's Barb to an image for `target`.
@@ -65,7 +66,7 @@ pub fn compile_barb(
     favour: Favour,
     symbols: SymbolTable,
 ) -> Result<Vec<u8>, Diagnostic> {
-    let machine = lower_to_machine_ir(&optimize(barb, target), target).map_err(Diagnostic::new)?;
+    let machine = lower_to_machine_ir(&optimize(barb, target), target)?;
     target
         .compile_machine_ir_with(&machine, favour, symbols)
         .map_err(Diagnostic::new)
