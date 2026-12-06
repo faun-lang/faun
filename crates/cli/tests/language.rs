@@ -13,6 +13,49 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
+        name: "an unsigned definition needs an unsigned method only through a bound",
+        source: "Size : [Size(Nat)].(
+           cmp(Size(a), Size(b)) -> a.cmp(b)
+         )
+
+         Key : [Key(Nat)].(
+           equals(Key(a), Key(b)) -> a == b
+           hash_into(Key(a), hasher) -> a.hash_into(hasher)
+         )
+
+         Sum : [Sum(Nat)].(
+           zero = Sum(0)
+           add(Sum(a), Sum(b)) -> Sum(a + b)
+         )
+
+         Square : [Square(Nat)].(
+           area(Square(side)) -> side * side
+         )
+
+         Tile(a) : [Tile(a)].(
+           covered : Tile(a) -> Nat where a.area : a -> Nat
+           covered(Tile(shape)) -> shape.area()
+         )
+
+         covers : List(a) -> Nat where a.covered : a -> Nat
+         covers(tiles) -> tiles.map(|tile| tile.covered()).sum()
+
+         largest = [Size(2), Size(3)].max()
+         found = [Key(1), Key(2)].contains(Key(2))
+         numbers = Map.empty.insert(Key(1), 10)
+         total = [Sum(4), Sum(5)].sum()
+         covered = covers([Tile(Square(6))])
+
+         main! : Host -> []
+         main!(host) -> (
+           Size(size) = largest.ok_or(Size(0))
+           Sum(sum) = total
+           number = if found then numbers.get(Key(1)).ok_or(0) else 100
+           host.exit!(U8.of_nat(size + sum + number + covered))
+         )",
+        expected: 58,
+    },
+    Program {
         name: "unsigned methods spelled alike need only the bounds of what they use",
         source: "Day : [Monday, Friday].(
            number : Day -> Nat

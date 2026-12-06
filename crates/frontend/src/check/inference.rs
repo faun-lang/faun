@@ -3,7 +3,7 @@ use super::failures::Failures;
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
     FUNCTION_USE_NOTE, Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError,
-    Reach, RequiredBound, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, View,
+    Reach, RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, View,
     component_name_set, components, failure, free_variables, n, parameter_counts,
 };
 use crate::pass_errors::PassErrors;
@@ -22,9 +22,14 @@ impl<'a> Checker<'a> {
             .copied()
             .collect();
         let methods = self.unsigned_methods(program, &unsigned);
+        let required = if methods.is_empty() {
+            RequiredMembers::default()
+        } else {
+            RequiredMembers::new(&self.bounds, &self.methods)
+        };
 
         let mut failures = Failures::new(&definitions, &methods, self.symbols);
-        for component in components(&definitions, &unsigned, &methods, self.symbols) {
+        for component in components(&definitions, &unsigned, &methods, &required, self.symbols) {
             let functions: Vec<_> = component.iter().map(|name| definitions[name]).collect();
             if functions.iter().any(|it| failures.uses_broken(it)) {
                 failures.add_broken(&component);
