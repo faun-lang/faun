@@ -1,6 +1,6 @@
 # Primary frontend standard library
 
-`standard.fn` is the bootstrap package root. It exports `Bool`, `Order`, `Nat`,
+`prelude.fn` exports `Bool`, `Order`, `Nat`,
 `Int`, `U8`, `U16`, `U32`, `U64`, `F32`, `F64`, `List`, `Result`, `Str`,
 `Hasher`, `Map`, `Mixer`, `Set`, `SortedMap` and `SortedSet` from sibling
 modules, and four bounds from `bounds.fn`, named for the members a type
@@ -9,6 +9,10 @@ asks `a.cmp : (a, a) -> Order`, `Printable(a)` asks `a.to_str : a -> Str`,
 and `Hashable(a)` asks `equals` and `hash_into` into the standard `Mixer`,
 what a `Map`'s key or a `Set`'s member needs. A signature writes
 `where Ordered(k)`, and the library's own signatures do.
+
+`prelude.fn` chooses what every module sees without an import.
+`standard.fn` is the package's public API: the prelude's names, and the
+modules it exports, which a program imports by path.
 
 A numeral takes its type from its position, as in Ori, and may be only a
 `Nat`, `Int`, `U8`, `U16`, `U32` or `U64`; nothing else is made numeric by the

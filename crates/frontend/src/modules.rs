@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use super::ast::{
     AliasDecl, ConstraintAliasDecl, DataDecl, DataRepresentation, Dependency, Export, HeaderDecl,
-    HeaderValue, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
+    HeaderValue, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
 use super::packages::{DependencyScope, PackageUrl, Packages};
@@ -51,11 +51,35 @@ pub struct Interface {
     /// Constructors are scoped to types, so one spelling can name several.
     #[serde(serialize_with = "crate::sorted::map")]
     pub constructors: HashMap<Symbol, Vec<Symbol>>,
+    /// Modules bound by a brace-less import. A module name shares the
+    /// values' namespace, so neither can shadow the other.
+    #[serde(serialize_with = "crate::sorted::map")]
+    pub modules: HashMap<Symbol, ModuleId>,
 }
 
 impl Interface {
     pub(crate) fn merge(&mut self, other: &Self) -> Result<(), Clash> {
         merge_map(&mut self.values, &other.values, "value")?;
+        for (&name, &module) in &other.modules {
+            let differs = self.modules.get(&name).is_some_and(|&had| had != module);
+            if differs || self.values.contains_key(&name) {
+                return Err(Clash {
+                    kind: "module",
+                    name,
+                });
+            }
+            self.modules.insert(name, module);
+        }
+        if let Some(&name) = self
+            .modules
+            .keys()
+            .find(|name| other.values.contains_key(name))
+        {
+            return Err(Clash {
+                kind: "value",
+                name,
+            });
+        }
         for (&word, claimants) in &other.constructors {
             for &canonical in claimants {
                 claim(&mut self.constructors, word, canonical);
@@ -78,7 +102,7 @@ impl Interface {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Clash {
-    /// The namespace is either `type` or `value`.
+    /// The namespace: `type`, `value` or `module`.
     pub kind: &'static str,
     pub name: Symbol,
 }
@@ -200,6 +224,7 @@ enum Loading<'a> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct StandardModule {
     module: ModuleId,
+    prelude: ModuleId,
     path: PathBuf,
 }
 
@@ -212,6 +237,12 @@ struct ImportPath {
 struct LinkedImport {
     item_index: usize,
     dependency: ModuleId,
+}
+
+/// A module an import names, and what it exports.
+struct ImportedModule<'a> {
+    id: ModuleId,
+    face: &'a Interface,
 }
 
 struct Declaration<'a, D> {
@@ -249,14 +280,19 @@ pub(crate) struct LoadedSources<'a> {
 }
 
 impl Loader {
-    pub(crate) fn standard(prelude: &Path) -> Result<Self, Diagnostic> {
+    /// Load the standard package from its root, `standard.fn`. What every
+    /// module sees without an import is what its `prelude.fn` exports.
+    pub(crate) fn standard(root_path: &Path) -> Result<Self, Diagnostic> {
         let mut loader = Self::default();
-        let root = loader.package_at(prelude);
-        let id = loader.load_module(prelude, Loading::Standard(root))?;
-        loader.prelude = Some(loader.pending[id.index()].public.clone());
+        let root = loader.package_at(root_path);
+        let module = loader.load_module(root_path, Loading::Standard(root.clone()))?;
+        let prelude_path = root_path.with_file_name("prelude.fn");
+        let prelude = loader.load_module(&prelude_path, Loading::Within(&root))?;
+        loader.prelude = Some(loader.pending[prelude.index()].public.clone());
         loader.standard = Some(StandardModule {
-            module: id,
-            path: prelude.to_path_buf(),
+            module,
+            prelude,
+            path: root_path.to_path_buf(),
         });
         Ok(loader)
     }
@@ -289,7 +325,7 @@ impl Loader {
         self.standard
             .as_ref()
             .expect("the standard package loads first")
-            .module
+            .prelude
     }
 
     pub(crate) fn contains(&self, path: &Path) -> bool {
@@ -310,8 +346,9 @@ impl Loader {
     ) -> Result<LoadedProgram, Diagnostic> {
         self.fetched = packages.clone();
         let StandardModule {
-            module: prelude,
+            prelude,
             path: written,
+            ..
         } = self
             .standard
             .clone()
@@ -475,28 +512,9 @@ impl Loader {
                     Diagnostic::new("the host module cannot import `std.host`, which is itself")
                         .at(&file, span)
                 })?
-            } else if let Some(dependency) = root.dependencies.get(&path_parts[0]) {
-                if path_parts.len() > 1 {
-                    let package = &path_parts[0];
-                    let message = format!(
-                        "`{}` is inside the package `{package}`",
-                        path_parts.join(".")
-                    );
-                    return Err(Diagnostic::new(message)
-                        .at(&file, span)
-                        .note("a package this one depends on keeps its modules its own")
-                        .help(format!("import `{package}` itself")));
-                }
-                let package = self.package_at(&dependency.path);
-                let module = self.load_module(&dependency.path, Loading::Package(package))?;
-                self.imported.push(ImportedDependency {
-                    package: root.package,
-                    dependency: LoadedDependency {
-                        module,
-                        scope: dependency.scope,
-                    },
-                });
-                module
+            } else if let Some(package) = self.package_root(&root, &path_parts[0])? {
+                self.exported_module(package, &path_parts)
+                    .map_err(|diagnostic| diagnostic.at(&file, span))?
             } else {
                 let module = module_path(&root.directory, &path_parts).map_err(|diagnostic| {
                     if diagnostic.location().is_some() {
@@ -527,7 +545,10 @@ impl Loader {
             let face = self.pending[dependency.index()].public.clone();
             expose_import(
                 &mut scope,
-                &face,
+                ImportedModule {
+                    id: dependency,
+                    face: &face,
+                },
                 Declaration {
                     item: import,
                     tree: &syntax.tree,
@@ -557,8 +578,10 @@ impl Loader {
         let name = self.symbols.text(clash.name);
         let kind = clash.kind;
         let source = file.text();
+        // A module name shares the values' namespace.
+        let namespace = if kind == "module" { "value" } else { kind };
         let declared = syntax.items.iter().find_map(|item| {
-            let declared = match (kind, item) {
+            let declared = match (namespace, item) {
                 ("type", Item::Data(data)) => data.name,
                 (
                     "type",
@@ -571,12 +594,39 @@ impl Loader {
             };
             (declared.text(source) == name).then_some(declared.0)
         });
+        let imported_module = syntax.items.iter().find_map(|item| match item {
+            Item::Import(super::ast::ImportDecl {
+                imported: Imported::Module,
+                path,
+                ..
+            }) => {
+                let last = syntax.tree[*path].last()?;
+                (last.text(source) == name).then_some(last.0)
+            }
+            _ => None,
+        });
+        if let Some(module) = imported_module {
+            let diagnostic =
+                Diagnostic::new(format!("`{name}` is both an imported module and declared"));
+            let Some(declared) = declared else {
+                return diagnostic.at(file, module);
+            };
+            return diagnostic
+                .at(file, declared)
+                .label("declared here")
+                .secondary(file, module, "the module is imported here")
+                .help("name the declaration something else");
+        }
         let imported = syntax.items.iter().find_map(|item| match item {
-            Item::Import(import) => {
-                let exposure = syntax.tree[import.exposures]
+            Item::Import(super::ast::ImportDecl {
+                imported: Imported::Names(exposures),
+                path,
+                ..
+            }) => {
+                let exposure = syntax.tree[*exposures]
                     .iter()
                     .find(|exposure| exposure.local.text(source) == name)?;
-                let module = syntax.tree[import.path]
+                let module = syntax.tree[*path]
                     .last()
                     .map_or("other", |part| part.text(source));
                 Some((exposure.local.0, module, exposure.constructors))
@@ -679,6 +729,51 @@ impl Loader {
                 Ok(root)
             }
         }
+    }
+
+    /// The root module of the package `name` names from inside `root`:
+    /// `std`, or one of `root`'s dependencies. None where it names neither,
+    /// so the import is a path within `root`'s own package.
+    fn package_root(&mut self, root: &Root, name: &str) -> Result<Option<ModuleId>, Diagnostic> {
+        if name == "std"
+            && let Some(standard) = &self.standard
+        {
+            return Ok(Some(standard.module));
+        }
+        let Some(dependency) = root.dependencies.get(name) else {
+            return Ok(None);
+        };
+        let package = self.package_at(&dependency.path);
+        let module = self.load_module(&dependency.path, Loading::Package(package))?;
+        self.imported.push(ImportedDependency {
+            package: root.package,
+            dependency: LoadedDependency {
+                module,
+                scope: dependency.scope,
+            },
+        });
+        Ok(Some(module))
+    }
+
+    /// The module `path` names beyond its package's root: each name past
+    /// the first is a module the one before it exports.
+    fn exported_module(&mut self, root: ModuleId, path: &[String]) -> Result<ModuleId, Diagnostic> {
+        let mut module = root;
+        for (depth, name) in path.iter().enumerate().skip(1) {
+            let symbol = self.symbols.intern(name);
+            let Some(&inner) = self.pending[module.index()].public.modules.get(&symbol) else {
+                let outer = path[..depth].join(".");
+                return Err(Diagnostic::new(format!(
+                    "`{outer}` does not export the module `{name}`"
+                ))
+                .note("only the modules a package's root exports are public")
+                .help(format!(
+                    "its root makes it public with `import {name}` and `export {{{name}}}`"
+                )));
+            };
+            module = inner;
+        }
+        Ok(module)
     }
 
     /// Standard paths use `std/` regardless of installation location.
@@ -1145,7 +1240,13 @@ fn exports(
                 }
             }
         }
-        if !scope.values.contains_key(&local) && !scope.types.contains_key(&local) {
+        if let Some(&module) = scope.modules.get(&local) {
+            public.modules.insert(local, module);
+        }
+        if !scope.values.contains_key(&local)
+            && !scope.types.contains_key(&local)
+            && !scope.modules.contains_key(&local)
+        {
             let message = format!(
                 "`{}` is not visible and cannot be exported",
                 export.name.text(source)
@@ -1158,13 +1259,27 @@ fn exports(
 
 fn expose_import(
     scope: &mut Interface,
-    face: &Interface,
+    ImportedModule { id: module, face }: ImportedModule<'_>,
     Declaration { item: import, tree }: Declaration<'_, super::ast::ImportDecl>,
     file: &Source,
     symbols: &mut Symbols,
 ) -> Result<(), Diagnostic> {
     let source = file.text();
-    for exposure in &tree[import.exposures] {
+    let exposures = match import.imported {
+        Imported::Names(exposures) => exposures,
+        Imported::Module => {
+            let last = *tree[import.path].last().expect("an import names a module");
+            let name = symbols.intern(last.text(source));
+            let bound = scope.modules.get(&name).is_some_and(|&had| had != module);
+            if bound || scope.values.contains_key(&name) {
+                let message = format!("module `{}` conflicts with another name", last.text(source));
+                return Err(Diagnostic::new(message).at(file, last.0));
+            }
+            scope.modules.insert(name, module);
+            return Ok(());
+        }
+    };
+    for exposure in &tree[exposures] {
         renamed_alike(exposure, file)?;
         let exported = symbols.intern(exposure.exported.text(source));
         let local = symbols.intern(exposure.local.text(source));
@@ -1336,6 +1451,7 @@ mod tests {
         /// A standard library that exports nothing, beside the fixture's own
         /// package so it does not claim the fixture's namespaces.
         fn empty_prelude(&self) -> PathBuf {
+            self.write("prelude/prelude.fn", "export {}\n");
             self.write("prelude/standard.fn", "package {}\nexport {}\n")
         }
 
@@ -1403,9 +1519,10 @@ mod tests {
     fn stabilizes_standard_namespaces() {
         let fixture = Fixture::new("modules");
         fixture.write("nat.fn", "export {Nat.*}\nNat : [Zero, Succ(Nat)]\n");
+        fixture.write("prelude.fn", "import nat {Nat.*}\nexport {Nat.*}\n");
         let root = fixture.write(
             "standard.fn",
-            "package {}\nimport nat {Nat.*}\nexport {Nat.*}\n",
+            "package {}\nimport prelude {Nat.*}\nexport {Nat.*}\n",
         );
         let entry = fixture.write("main.fn", "id(x) -> x\n");
         let loaded = load_program(&entry, &root, &fixture.host()).unwrap();
