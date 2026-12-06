@@ -1,4 +1,5 @@
 use super::test_support::returned;
+use super::{BufferPosition, BufferSlice};
 use super::{Class, Op, Program, Relation, hoist::hoist, validate};
 
 /// How many instructions `expected` picks out inside the entry's loop.
@@ -27,7 +28,7 @@ fn rounds() -> Program {
             b.exit_if(done, |b| b.break_(&[sum]));
             let word = b.shape(&[Class::Word]);
             let empty = b.buffer_empty(word);
-            let mut list = (
+            let mut list = BufferSlice::new(
                 empty,
                 b.constant(Class::Word, 0),
                 b.constant(Class::Word, 0),
@@ -36,13 +37,13 @@ fn rounds() -> Program {
                 let value = b.constant(Class::Word, value);
                 let [buffer, start] = b.buffer_push(list, word, &[value]);
                 let one = b.constant(Class::Word, 1);
-                let len = b.binary(super::Binary::Add, list.2, one);
-                list = (buffer, start, len);
+                let len = b.binary(super::Binary::Add, list.len, one);
+                list = BufferSlice::new(buffer, start, len);
             }
             let three = b.constant(Class::Word, 3);
             let at = b.binary(super::Binary::Mod, round, three);
-            let at = b.binary(super::Binary::Add, list.1, at);
-            let read = b.buffer_field((Class::Word, word), (list.0, at), 0);
+            let at = b.binary(super::Binary::Add, list.start, at);
+            let read = b.buffer_field(Class::Word, word, BufferPosition::new(list.buffer, at), 0);
             let sum = b.binary(super::Binary::Add, sum, read);
             let one = b.constant(Class::Word, 1);
             let next = b.binary(super::Binary::Add, round, one);

@@ -302,7 +302,7 @@ fn unpack(b: &mut Builder, crossed: &[ValueId], classes: &[Class], limit: usize)
     let crossed: Vec<_> = classes[limit - 1..].iter().copied().map(crossing).collect();
     let shape = b.shape(&crossed);
     for (index, &class) in (0u32..).zip(&classes[limit - 1..]) {
-        values.push(b.cell_field((class, shape), cell, index));
+        values.push(b.cell_field(class, shape, cell, index));
     }
     values
 }

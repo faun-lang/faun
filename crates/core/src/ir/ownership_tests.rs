@@ -109,9 +109,9 @@ fn narrower_loop_initial_values_do_not_narrow_rebuilt_carried_parameters() {
             let config = natural::Config {
                 word_bits: bits,
                 heap_bytes: 64,
-                grows: false,
+                growth: natural::HeapGrowth::Fixed,
                 inline_small: true,
-                inline_counts: false,
+                reference_counts: natural::ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,
@@ -154,9 +154,9 @@ fn packed_boundaries_carry_managed_values_without_leaking_a_claim() {
             let config = natural::Config {
                 word_bits: bits,
                 heap_bytes: 8192,
-                grows: false,
+                growth: natural::HeapGrowth::Fixed,
                 inline_small: true,
-                inline_counts: false,
+                reference_counts: natural::ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,

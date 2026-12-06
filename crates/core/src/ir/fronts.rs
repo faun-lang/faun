@@ -25,6 +25,7 @@
 //! was: which they are is asked where it runs, and only runs of a buffer of
 //! elements holding no claims are written so.
 
+use super::{BufferMove, BufferSlice};
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{Builder, Class, Op, Program, Relation, ValueId, rewrite};
@@ -105,7 +106,7 @@ impl rewrite::Pass for Fronts {
                 let Some(&front) = self.found.get(&operands[0]) else {
                     return false;
                 };
-                let joined = written(rebuild, b, (front, &operands), shape);
+                let joined = written(rebuild, b, front, &operands, shape);
                 rebuild.stands_for(results[0], joined[0]);
                 rebuild.stands_for(results[1], joined[1]);
                 true
@@ -130,15 +131,13 @@ fn word(b: &mut Builder, value: ValueId) -> ValueId {
 fn written(
     rebuild: &rewrite::Rebuild<'_>,
     b: &mut Builder,
-    (front, joined): (Op, &[ValueId]),
+    front: Op,
+    joined: &[ValueId],
     shape: super::ShapeId,
 ) -> [ValueId; 2] {
     let source = rebuild.source();
-    let (Op::BufferPush { operands, .. } | Op::BufferAppend { operands, .. }) = front else {
-        unreachable!("a front is pushed or appended");
-    };
-    let appended = matches!(front, Op::BufferAppend { .. });
-    let operands = source.values(operands);
+    let front = InsertionSource::from_op(front);
+    let operands = source.values(front.operands);
     let v = |old: ValueId| rebuild.value(old);
     let buffer = v(operands[0]);
     let fields: Vec<ValueId> = operands[3..].iter().map(|&old| v(old)).collect();
@@ -146,23 +145,29 @@ fn written(
     let built = word(b, v(joined[2]));
     let [after, rest] = [joined[4], joined[5]].map(|old| word(b, v(old)));
     let one = b.constant(Class::Word, 1);
-    let lies = lies(b, (start, len), (after, built));
+    let lies = lies(b, start, len, after, built);
+    let insertion = Insertion {
+        placement: front.placement,
+        fields: &fields,
+        shape,
+    };
     let result = b.if_(
         lies,
         &[Class::Buffer, Class::Word],
         |b| {
             let from = b.binary(super::Binary::Sub, start, one);
             let total = b.binary(super::Binary::Add, built, rest);
-            let written = in_place(b, ((buffer, from, total), len), (appended, &fields), shape);
+            let written = in_place(b, BufferSlice::new(buffer, from, total), len, insertion);
             b.yield_(&written);
         },
         |b| {
-            let [first, first_start] = if appended {
-                b.buffer_append((buffer, start, len), shape, &fields)
-            } else {
-                b.buffer_push((buffer, start, len), shape, &fields)
-            };
-            let joined = b.buffer_extend((first, first_start, built), (buffer, after, rest), shape);
+            let sequence = BufferSlice::new(buffer, start, len);
+            let [first, first_start] = insertion.write(b, sequence);
+            let joined = b.buffer_extend(
+                BufferSlice::new(first, first_start, built),
+                BufferSlice::new(buffer, after, rest),
+                shape,
+            );
             b.yield_(&joined);
         },
     );
@@ -172,11 +177,7 @@ fn written(
 /// Whether something stands before the rest of `len` from `start`, what
 /// follows starts `after` where it ends, and the front `built` long is one
 /// longer than the rest.
-fn lies(
-    b: &mut Builder,
-    (start, len): (ValueId, ValueId),
-    (after, built): (ValueId, ValueId),
-) -> ValueId {
+fn lies(b: &mut Builder, start: ValueId, len: ValueId, after: ValueId, built: ValueId) -> ValueId {
     let zero = b_zero(b);
     let room = b.compare(Relation::Less, zero, start);
     let ends = b.binary(super::Binary::Add, start, len);
@@ -190,21 +191,69 @@ fn lies(
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placement {
+    Prepend,
+    Append,
+}
+
+struct InsertionSource {
+    operands: super::Range,
+    placement: Placement,
+}
+
+impl InsertionSource {
+    fn from_op(op: Op) -> Self {
+        match op {
+            Op::BufferPush { operands, .. } => Self {
+                operands,
+                placement: Placement::Prepend,
+            },
+            Op::BufferAppend { operands, .. } => Self {
+                operands,
+                placement: Placement::Append,
+            },
+            _ => unreachable!("a front is pushed or appended"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Insertion<'a> {
+    placement: Placement,
+    fields: &'a [ValueId],
+    shape: super::ShapeId,
+}
+
+impl Insertion<'_> {
+    fn write(self, b: &mut Builder, sequence: BufferSlice) -> [ValueId; 2] {
+        match self.placement {
+            Placement::Prepend => b.buffer_push(sequence, self.shape, self.fields),
+            Placement::Append => b.buffer_append(sequence, self.shape, self.fields),
+        }
+    }
+}
+
 /// The `whole` sequence -- the element before the rest of `len`, the rest
 /// and what follows -- written where it lies: the rest moved one place
 /// forward and `fields` written after it where they were `appended`, and
 /// over the element before it otherwise.
 fn in_place(
     b: &mut Builder,
-    (whole, len): ((ValueId, ValueId, ValueId), ValueId),
-    (appended, fields): (bool, &[ValueId]),
-    shape: super::ShapeId,
+    whole: BufferSlice,
+    len: ValueId,
+    insertion: Insertion<'_>,
 ) -> [ValueId; 2] {
+    let Insertion {
+        placement,
+        fields,
+        shape,
+    } = insertion;
     let zero = b_zero(b);
-    if appended {
+    if placement == Placement::Append {
         let one = b.constant(Class::Word, 1);
-        let [moved, at] = b.buffer_move(whole, (one, len, zero), shape);
-        b.buffer_replace((moved, at, whole.2), len, shape, fields)
+        let [moved, at] = b.buffer_move(whole, BufferMove::new(one, len, zero), shape);
+        b.buffer_replace(BufferSlice::new(moved, at, whole.len), len, shape, fields)
     } else {
         b.buffer_replace(whole, zero, shape, fields)
     }

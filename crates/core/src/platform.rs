@@ -342,11 +342,22 @@ impl Routines {
         reason = "one contract per line, in the order a reader looks for them"
     )]
     pub fn builtin() -> Self {
+        #[derive(Clone, Copy)]
+        enum Access {
+            PublicWithAuthority,
+            Public,
+            PrimitiveWithAuthority,
+            Internal,
+        }
+
         let define_routine =
-            |name: &str, (offered, authority), parameters: &[Parameter], returns, built| Routine {
+            |name: &str, access, parameters: &[Parameter], returns, built| Routine {
                 name: name.to_owned(),
-                offered,
-                authority,
+                offered: matches!(access, Access::Public | Access::PublicWithAuthority),
+                authority: matches!(
+                    access,
+                    Access::PublicWithAuthority | Access::PrimitiveWithAuthority
+                ),
                 parameters: parameters.to_vec(),
                 returns,
                 built,
@@ -354,21 +365,27 @@ impl Routines {
             };
         // What a program asks, it asks with the authority it was handed.
         let offered = |name: &str, parameters: &[Parameter], returns| {
-            define_routine(name, (true, true), parameters, returns, None)
+            define_routine(name, Access::PublicWithAuthority, parameters, returns, None)
         };
         // What a descriptor names, a program asks of by holding the
         // descriptor, which the routine reads.
         let described = |name: &str, parameters: &[Parameter], returns, built: Built| {
-            define_routine(name, (true, false), parameters, returns, Some(built))
+            define_routine(name, Access::Public, parameters, returns, Some(built))
         };
         // A primitive a program's routines are built on is asked with the
         // same authority, though no program names it.
         let primitive = |name: &str, parameters: &[Parameter], returns| {
-            define_routine(name, (false, true), parameters, returns, None)
+            define_routine(
+                name,
+                Access::PrimitiveWithAuthority,
+                parameters,
+                returns,
+                None,
+            )
         };
         // What a target uses to build what it offers, nobody asks.
         let hidden = |name: &str, parameters: &[Parameter], returns| {
-            define_routine(name, (false, false), parameters, returns, None)
+            define_routine(name, Access::Internal, parameters, returns, None)
         };
         let word = Parameter::Scalar(Class::Word);
         let count = Returns::Value(Class::Word);
@@ -394,21 +411,21 @@ impl Routines {
             // host module end the name with one.
             define_routine(
                 "fd_open!",
-                (true, true),
+                Access::PublicWithAuthority,
                 &[Parameter::Bytes, word, word],
                 count,
                 Some(Built::Put("open_at!".into())),
             ),
             Routine {
                 consumes: true,
-                ..define_routine("fd_close!", (true, false), &[word], count, None)
+                ..define_routine("fd_close!", Access::Public, &[word], count, None)
             },
             // Up to a count of bytes from the target's cryptographically
             // secure generator, into a new byte string: as many as came, and
             // what the generator answered.
             define_routine(
                 "random_fill!",
-                (true, true),
+                Access::PublicWithAuthority,
                 &[word],
                 Returns::Filled,
                 Some(Built::Read("random!".into())),
@@ -418,7 +435,7 @@ impl Routines {
             // machine of 32-bit words answers as two.
             define_routine(
                 "clock_now!",
-                (true, true),
+                Access::PublicWithAuthority,
                 &[word],
                 Returns::Value(Class::fixed(64)),
                 None,
@@ -429,7 +446,7 @@ impl Routines {
             // answers `-errno`.
             define_routine(
                 "clock_sleep!",
-                (true, true),
+                Access::PublicWithAuthority,
                 &[word, Parameter::Scalar(Class::fixed(64))],
                 count,
                 None,
@@ -441,17 +458,17 @@ impl Routines {
             // is asked of by holding the descriptor; a listener, a
             // connection and a poller are each used up by closing them.
             offered("socket_open!", &[word, word, word], count),
-            define_routine("socket_listen!", (true, false), &[word, word], count, None),
+            define_routine("socket_listen!", Access::Public, &[word, word], count, None),
             define_routine(
                 "socket_accept!",
-                (true, false),
+                Access::Public,
                 &[word, word, word, word],
                 count,
                 None,
             ),
             define_routine(
                 "fd_control!",
-                (true, false),
+                Access::Public,
                 &[word, word, word],
                 count,
                 None,
@@ -513,15 +530,15 @@ impl Routines {
             ),
             Routine {
                 consumes: true,
-                ..define_routine("socket_close!", (true, false), &[word], count, None)
+                ..define_routine("socket_close!", Access::Public, &[word], count, None)
             },
             Routine {
                 consumes: true,
-                ..define_routine("listener_close!", (true, false), &[word], count, None)
+                ..define_routine("listener_close!", Access::Public, &[word], count, None)
             },
             Routine {
                 consumes: true,
-                ..define_routine("poller_close!", (true, false), &[word], count, None)
+                ..define_routine("poller_close!", Access::Public, &[word], count, None)
             },
             // A connection or a listener handed into a poller's custody:
             // its descriptor, which the poller hands back as a connection
@@ -529,11 +546,11 @@ impl Routines {
             // happens outside the program.
             Routine {
                 consumes: true,
-                ..define_routine("stream_held!", (true, false), &[word], count, None)
+                ..define_routine("stream_held!", Access::Public, &[word], count, None)
             },
             Routine {
                 consumes: true,
-                ..define_routine("listener_held!", (true, false), &[word], count, None)
+                ..define_routine("listener_held!", Access::Public, &[word], count, None)
             },
             // Bytes where they lie to or from what a descriptor names, and a
             // name opened: how many, or the descriptor, or an error.

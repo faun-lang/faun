@@ -9,17 +9,34 @@
 use super::rewrite::{self, Pass, Rebuild};
 use super::{Binary, Builder, Class, Direction, Op, Program, Relation, ValueId};
 
+/// Whether the target can shift by a runtime distance in one instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RegisterShifts {
+    Supported,
+    Unavailable,
+}
+
 /// `program` with every shift by a worked-out distance a target on words of
-/// `word_bits` cannot do in one instruction -- all of them, where `native`
-/// says it has none -- written as a loop.
+/// `word_bits` cannot do in one instruction -- all of them, where the target has
+/// no register shifts -- written as a loop.
 #[must_use]
-pub fn expand_shifts(program: &Program, word_bits: u16, native: bool) -> Program {
-    rewrite::rebuild(program, &mut Expand { word_bits, native })
+pub(crate) fn expand_shifts(
+    program: &Program,
+    word_bits: u16,
+    register_shifts: RegisterShifts,
+) -> Program {
+    rewrite::rebuild(
+        program,
+        &mut Expand {
+            word_bits,
+            register_shifts,
+        },
+    )
 }
 
 struct Expand {
     word_bits: u16,
-    native: bool,
+    register_shifts: RegisterShifts,
 }
 
 impl Pass for Expand {
@@ -48,7 +65,10 @@ impl Pass for Expand {
         // word or more fits only where it is nought, which that answers too,
         // once the distance is read at a word.
         let below = most.is_some_and(|most| most < u64::from(self.word_bits));
-        if self.native && !wide && (op == Binary::ShiftUp || below) {
+        if self.register_shifts == RegisterShifts::Supported
+            && !wide
+            && (op == Binary::ShiftUp || below)
+        {
             return self.in_one(rebuild, b, (op, class), (left, right), results[0]);
         }
         let direction = direction(op);
@@ -158,7 +178,7 @@ impl Expand {
         count: ValueId,
     ) -> ValueId {
         let wide = class.width().unwrap_or(self.word_bits) > self.word_bits;
-        if self.native
+        if self.register_shifts == RegisterShifts::Supported
             && !wide
             && b.class(count)
                 .facts()

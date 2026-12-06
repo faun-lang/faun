@@ -20,7 +20,8 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::ir::{Budget, Class, Layout, Op, Program, Returns, ValueId};
+use crate::ir::natural::{HeapGrowth, ReferenceCounts};
+use crate::ir::{Budget, Class, Layout, Op, Program, RegisterShifts, Returns, ValueId};
 
 /// Refuse an entry asking for a startup value other than the count of
 /// arguments, then where their addresses lie, which is what a process is
@@ -323,7 +324,7 @@ pub trait Target: fmt::Debug {
         // claims are counted by calls, and its code is emitted favouring
         // size.
         let faster = self.emit_with(
-            &prepare_counting(self, program, Favour::Speed, false)?,
+            &prepare_counting(self, program, Favour::Speed, ReferenceCounts::Calls)?,
             Favour::Size,
             symbols,
         );
@@ -353,7 +354,12 @@ pub trait Target: fmt::Debug {
     /// # Errors
     /// Reports invalid IR or a representation this target cannot safely emit.
     fn prepare_favouring(&self, program: &Program, favour: Favour) -> Result<Program, String> {
-        prepare_counting(self, program, favour, favour == Favour::Speed)
+        let reference_counts = if favour == Favour::Speed {
+            ReferenceCounts::Inline
+        } else {
+            ReferenceCounts::Calls
+        };
+        prepare_counting(self, program, favour, reference_counts)
     }
 
     /// Whether it can hold what the program holds.
@@ -392,17 +398,55 @@ pub trait Target: fmt::Debug {
     }
 }
 
+fn runtime_config(
+    target: &(impl Target + ?Sized),
+    favour: Favour,
+    reference_counts: ReferenceCounts,
+) -> crate::ir::natural::Config {
+    let speed = favour == Favour::Speed;
+    crate::ir::natural::Config {
+        word_bits: target.word(),
+        // The first arena the heap asks the target for; it grows
+        // from there, doubling, as far as the target has room. A
+        // 16-bit heap grows by a quarter of itself, from a quarter of
+        // this or the first request, so what it writes is about what
+        // the program holds.
+        heap_bytes: if target.word() == 16 { 64 } else { 64 * 1024 },
+        growth: HeapGrowth::Dynamic,
+        // A 16-bit target runs short of room before it runs short of
+        // time, and a call is smaller than the case it saves.
+        inline_small: speed && target.word() != 16,
+        // Likewise, a count's call is smaller than its common case;
+        // a build favouring size counts by calls either way.
+        reference_counts: if target.word() == 16 {
+            ReferenceCounts::Calls
+        } else {
+            reference_counts
+        },
+        // A join routine takes six values and answers two.
+        join_routines: speed && target.budget().carries(6, 2),
+        digit_runs: target.runs_digits(),
+        // The lists are a few words of globals and two routines, which a
+        // 16-bit target has more use for than the search they save.
+        size_classes: speed && target.word() != 16,
+    }
+}
+
 /// [`Target::prepare_favouring`], counting claims where they are taken and
-/// given up where `counts` says to, and the target has room for it.
+/// given up when `reference_counts` is inline, and the target has room for it.
 fn prepare_counting<T: Target + ?Sized>(
     target: &T,
     program: &Program,
     favour: Favour,
-    counts: bool,
+    reference_counts: ReferenceCounts,
 ) -> Result<Program, String> {
-    let speed = favour == Favour::Speed;
     crate::ir::validate(program)?;
-    let program = &crate::ir::expand_shifts(program, target.word(), target.shifts_by_register());
+    let register_shifts = if target.shifts_by_register() {
+        RegisterShifts::Supported
+    } else {
+        RegisterShifts::Unavailable
+    };
+    let program = &crate::ir::expand_shifts(program, target.word(), register_shifts);
     // A number wider than the word becomes words first, which may make
     // more cross a boundary than fits; fitting then packs the rest.
     let program = &crate::ir::split(program, target.word());
@@ -414,28 +458,7 @@ fn prepare_counting<T: Target + ?Sized>(
     let compared = crate::ir::lower_word_comparisons(program, target.word());
     let mut prepared = crate::ir::legalize(
         compared.as_ref().unwrap_or(program),
-        crate::ir::natural::Config {
-            word_bits: target.word(),
-            // The first arena the heap asks the target for; it grows
-            // from there, doubling, as far as the target has room. A
-            // 16-bit heap grows by a quarter of itself, from a quarter of
-            // this or the first request, so what it writes is about what
-            // the program holds.
-            heap_bytes: if target.word() == 16 { 64 } else { 64 * 1024 },
-            grows: true,
-            // A 16-bit target runs short of room before it runs short of
-            // time, and a call is smaller than the case it saves.
-            inline_small: speed && target.word() != 16,
-            // Likewise, a count's call is smaller than its common case;
-            // a build favouring size counts by calls either way.
-            inline_counts: counts && target.word() != 16,
-            // A join routine takes six values and answers two.
-            join_routines: speed && target.budget().carries(6, 2),
-            digit_runs: target.runs_digits(),
-            // The lists are a few words of globals and two routines, which a
-            // 16-bit target has more use for than the search they save.
-            size_classes: speed && target.word() != 16,
-        },
+        runtime_config(target, favour, reference_counts),
     )?;
     // From here the program is this target's, whether or not it holds
     // anything laid out by its word: saying so is what lets a word known
@@ -455,7 +478,7 @@ fn prepare_counting<T: Target + ?Sized>(
     let prepared = if target.shifts_by_register() {
         prepared
     } else {
-        crate::ir::expand_shifts(&prepared, target.word(), false)
+        crate::ir::expand_shifts(&prepared, target.word(), RegisterShifts::Unavailable)
     };
     // What legalization wrote -- offsets from known sizes, steps by
     // known strides -- is worked out again with the word's width known.

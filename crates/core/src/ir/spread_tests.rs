@@ -54,8 +54,8 @@ fn summed(b: &mut Builder, result: ValueId, pair: ShapeId) -> ValueId {
         paired,
         &[Class::Word],
         |b| {
-            let first = b.cell_field((Class::Word, pair), result, 0);
-            let second = b.cell_field((Class::Word, pair), result, 1);
+            let first = b.cell_field(Class::Word, pair, result, 0);
+            let second = b.cell_field(Class::Word, pair, result, 1);
             let sum = b.binary(Binary::Add, first, second);
             b.yield_(&[sum]);
         },

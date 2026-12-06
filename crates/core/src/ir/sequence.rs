@@ -925,7 +925,7 @@ pub(super) fn append(
         release,
         block: naturals.release,
         allocate: naturals.require(Helper::Allocate),
-        small: (config.grows && word_bits == 64)
+        small: (config.growth == super::natural::HeapGrowth::Dynamic && word_bits == 64)
             .then(|| scalar_workspace(program, naturals.require(Helper::Allocate))),
         moving: define_move(program, word_bits),
         giving: program.declare("seq.give", &[A, W, W, W], &[]),

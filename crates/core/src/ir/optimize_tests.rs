@@ -898,8 +898,8 @@ fn projecting_a_temporary_wide_product_does_not_allocate_it() {
         let shape = b.shape(&[Class::Word; 14]);
         let fields: Vec<_> = (0..14).map(|n| b.constant(Class::Word, n)).collect();
         let pair = b.cell(0, shape, &fields);
-        let first = b.cell_field((Class::Word, shape), pair, 0);
-        let last = b.cell_field((Class::Word, shape), pair, 13);
+        let first = b.cell_field(Class::Word, shape, pair, 0);
+        let last = b.cell_field(Class::Word, shape, pair, 13);
         let answer = b.binary(Binary::Add, first, last);
         b.ret(&[answer]);
     });
@@ -941,7 +941,7 @@ fn forwarding_a_managed_field_keeps_its_value() {
         let shape = b.shape(&[Class::Natural]);
         let number = b.natural(&(BigUint::from(1u8) << 128usize));
         let cell = b.cell(0, shape, &[number]);
-        let field = b.cell_field((Class::Natural, shape), cell, 0);
+        let field = b.cell_field(Class::Natural, shape, cell, 0);
         let difference = b.binary(Binary::Monus, field, number);
         let answer = b.convert(Class::Word, difference);
         b.ret(&[answer]);
@@ -980,7 +980,7 @@ fn forwarding_one_field_preserves_eager_calls_in_all_fields() {
         let first = b.call_one(record, &[one]);
         let second = b.call_one(record, &[two]);
         let cell = b.cell(0, shape, &[first, second]);
-        let field = b.cell_field((Class::Word, shape), cell, 0);
+        let field = b.cell_field(Class::Word, shape, cell, 0);
         b.ret(&[field]);
     });
     let held = optimize(&p);
@@ -1005,7 +1005,7 @@ fn a_projection_through_a_call_still_reads_the_returned_cell() {
         let number = b.constant(Class::Word, 42);
         let cell = b.cell(0, shape, &[number]);
         let returned = b.call_one(identity, &[cell]);
-        let field = b.cell_field((Class::Word, shape), returned, 0);
+        let field = b.cell_field(Class::Word, shape, returned, 0);
         b.ret(&[field]);
     });
     let held = settled(&p);

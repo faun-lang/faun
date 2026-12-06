@@ -50,7 +50,7 @@ use super::{
 pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
     validate(source)?;
     let placed = super::claims::elide(
-        &super::claims::place(source, config.word_bits, config.grows),
+        &super::claims::place(source, config.word_bits, config.growth),
         config.word_bits,
     );
     validate(&placed).map_err(|error| format!("after placing claims: {error}"))?;
@@ -87,7 +87,7 @@ fn prepare_pass<'a>(
     divisors: BTreeMap<ValueId, Word>,
 ) -> Result<Pass<'a>, String> {
     let shapes = Shapes::of(source, output, config.word_bits)?;
-    let plan = if config.grows && config.word_bits == 64 {
+    let plan = if config.growth == natural::HeapGrowth::Dynamic && config.word_bits == 64 {
         Plan::of(source, &shapes.packed)
     } else {
         Plan::default()
@@ -156,7 +156,7 @@ fn input_storage(
     config: Config,
     shapes: &Shapes,
 ) -> Option<InputStorage> {
-    if !config.grows || config.word_bits != 64 {
+    if config.growth == natural::HeapGrowth::Fixed || config.word_bits != 64 {
         return None;
     }
     let mut bounds = BTreeMap::new();
@@ -1613,9 +1613,9 @@ mod tests {
             Config {
                 word_bits: 64,
                 heap_bytes: 256,
-                grows: false,
+                growth: natural::HeapGrowth::Fixed,
                 inline_small: true,
-                inline_counts: false,
+                reference_counts: natural::ReferenceCounts::Calls,
                 join_routines: false,
                 digit_runs: false,
                 size_classes: false,

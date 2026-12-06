@@ -46,6 +46,7 @@
 //!
 //! Targets without arbitrary-precision support reject that class explicitly.
 
+use super::{BufferPosition, BufferSlice};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -2545,6 +2546,30 @@ fn returned(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct CallSite {
+    function: barb::FnId,
+    arguments: barb::Range,
+}
+
+#[derive(Clone, Copy)]
+struct BuiltRoutine<'a> {
+    routine: &'a Routine,
+    implementation: &'a Built,
+    primitive: FunctionId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrependOrder {
+    Forward,
+    Reverse,
+}
+
+struct RoutineArgument {
+    atom: barb::Atom,
+    ty: barb::TypeId,
+}
+
 struct Lowering<'a> {
     /// Whether the machine compares IEEE values itself, so that a float
     /// comparison is one comparison rather than one on bit patterns.
@@ -2744,7 +2769,8 @@ impl Lowering<'_> {
             let start = b.convert(Class::Address, start);
             let length = Self::terminated(b, start);
             let text = Self::pushed_bytes(b, start, length, bytes);
-            let [longer, earlier] = b.buffer_push((buffer, first, len), strings, &text);
+            let [longer, earlier] =
+                b.buffer_push(BufferSlice::new(buffer, first, len), strings, &text);
             let more = b.binary(Binary::Add, len, one);
             b.continue_(&[longer, earlier, more]);
         });
@@ -4026,7 +4052,7 @@ impl Lowering<'_> {
                 Class::Word,
                 u64::try_from(len).expect("a length fits 64 bits"),
             );
-            [buffer, first] = b.buffer_push((buffer, first, len), shape, &values);
+            [buffer, first] = b.buffer_push(BufferSlice::new(buffer, first, len), shape, &values);
         }
         [buffer, first, b.constant(Class::Word, len)]
     }
@@ -4179,21 +4205,42 @@ impl Lowering<'_> {
                 return ReturnValue::Value(self.taken(b, arguments, locals));
             }
             Callee::Sequence(barb::SequenceOperation::Replace) => {
-                return ReturnValue::Value(self.replaced(b, (function, arguments), locals));
+                return ReturnValue::Value(self.replaced(
+                    b,
+                    CallSite {
+                        function,
+                        arguments,
+                    },
+                    locals,
+                ));
             }
             Callee::Sequence(barb::SequenceOperation::Append) => {
-                return ReturnValue::Value(self.appended(b, (function, arguments), locals));
+                return ReturnValue::Value(self.appended(
+                    b,
+                    CallSite {
+                        function,
+                        arguments,
+                    },
+                    locals,
+                ));
             }
             Callee::Sequence(
                 operation @ (barb::SequenceOperation::ReverseOnto
                 | barb::SequenceOperation::Prepend),
             ) => {
-                let reversed = *operation == barb::SequenceOperation::ReverseOnto;
+                let order = if *operation == barb::SequenceOperation::ReverseOnto {
+                    PrependOrder::Reverse
+                } else {
+                    PrependOrder::Forward
+                };
                 return ReturnValue::Value(self.prepended(
                     b,
-                    (function, arguments),
+                    CallSite {
+                        function,
+                        arguments,
+                    },
                     locals,
-                    reversed,
+                    order,
                 ));
             }
             Callee::External {
@@ -4210,8 +4257,16 @@ impl Lowering<'_> {
                 built,
                 primitive,
             } => {
-                let call = (function, arguments);
-                let results = self.built(b, call, locals, statics, (routine, built, *primitive));
+                let call = CallSite {
+                    function,
+                    arguments,
+                };
+                let built = BuiltRoutine {
+                    routine,
+                    implementation: built,
+                    primitive: *primitive,
+                };
+                let results = self.built(b, call, locals, statics, built);
                 (results, None)
             }
             Callee::Inline { params, returns } => {
@@ -4300,9 +4355,12 @@ impl Lowering<'_> {
     fn prepended(
         &self,
         b: &mut super::Builder,
-        (function, arguments): (barb::FnId, barb::Range),
+        CallSite {
+            function,
+            arguments,
+        }: CallSite,
         locals: &Locals,
-        reversed: bool,
+        order: PrependOrder,
     ) -> LoweredValue {
         let &[from, onto] = self.barb.atoms(arguments) else {
             unreachable!("a prepend is of two sequences");
@@ -4314,15 +4372,15 @@ impl Lowering<'_> {
                 .as_ref()
                 .expect("a prepended sequence is carried")
                 .values();
-            (values[0], values[1], values[2])
+            BufferSlice::new(values[0], values[1], values[2])
         };
         let (from, onto) = (lowered(from), lowered(onto));
-        let [buffer, first] = if reversed {
+        let [buffer, first] = if order == PrependOrder::Reverse {
             b.buffer_prepend(onto, from, shape)
         } else {
             b.buffer_extend(from, onto, shape)
         };
-        let len = b.binary_at(Class::Word, Binary::Add, onto.2, from.2);
+        let len = b.binary_at(Class::Word, Binary::Add, onto.len, from.len);
         LoweredValue::Flat {
             leaves: sequence_run(),
             values: [buffer, first, len].as_slice().into(),
@@ -4396,7 +4454,10 @@ impl Lowering<'_> {
     fn appended(
         &self,
         b: &mut super::Builder,
-        (function, arguments): (barb::FnId, barb::Range),
+        CallSite {
+            function,
+            arguments,
+        }: CallSite,
         locals: &Locals,
     ) -> LoweredValue {
         let &[sequence, value] = self.barb.atoms(arguments) else {
@@ -4418,7 +4479,8 @@ impl Lowering<'_> {
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, (push, element), value, locals);
         let shape = self.element_shape(b, push, element);
-        let [written, start] = b.buffer_append((buffer, first, len), shape, &fields);
+        let [written, start] =
+            b.buffer_append(BufferSlice::new(buffer, first, len), shape, &fields);
         let one = b.constant(Class::Word, 1);
         let longer = b.binary_at(Class::Word, Binary::Add, len, one);
         LoweredValue::Flat {
@@ -4430,18 +4492,13 @@ impl Lowering<'_> {
     /// A sequence with the element a count reaches replaced by a value: the
     /// same buffer written where nothing else holds it, and the sequence
     /// unchanged where the count reaches past its last.
-    fn replaced(
-        &self,
-        b: &mut super::Builder,
-        (function, arguments): (barb::FnId, barb::Range),
-        locals: &Locals,
-    ) -> LoweredValue {
-        let &[sequence, count, value] = self.barb.atoms(arguments) else {
+    fn replaced(&self, b: &mut super::Builder, call: CallSite, locals: &Locals) -> LoweredValue {
+        let &[sequence, count, value] = self.barb.atoms(call.arguments) else {
             unreachable!("a replacement is of a sequence, a count and a value");
         };
         let barb::TypeShape::Sequence {
             push, recursive, ..
-        } = barb::type_shape(self.barb, self.barb.params(function)[0])
+        } = barb::type_shape(self.barb, self.barb.params(call.function)[0])
         else {
             unreachable!("a replacement is of a sequence");
         };
@@ -4456,7 +4513,7 @@ impl Lowering<'_> {
         let fields = self.element_leaves(b, (push, element), value, locals);
         let shape = self.element_shape(b, push, element);
         let index = Self::skipped(b, Self::scalar(locals, count), (len, None));
-        let sequence = (buffer, first, len);
+        let sequence = BufferSlice::new(buffer, first, len);
         let written = if below(b, index, len) {
             b.buffer_replace(sequence, index, shape, &fields).to_vec()
         } else {
@@ -4707,17 +4764,19 @@ impl Lowering<'_> {
     fn built(
         &self,
         b: &mut super::Builder,
-        call: (barb::FnId, barb::Range),
+        call: CallSite,
         locals: &Locals,
         statics: &[Option<Fact>],
-        (routine, built, primitive): (&Routine, &Built, FunctionId),
+        built: BuiltRoutine<'_>,
     ) -> Vec<ValueId> {
-        let carried = self.call_parameter_atoms(call, routine);
-        match built {
+        let carried = self.call_parameter_atoms(call, built.routine);
+        match built.implementation {
             Built::Put(_) => {
                 let mut args = Vec::with_capacity(carried.len() + 1);
                 let mut buffers = Vec::new();
-                for (&(atom, ty), takes) in carried.iter().zip(&routine.parameters) {
+                for (&RoutineArgument { atom, ty }, takes) in
+                    carried.iter().zip(&built.routine.parameters)
+                {
                     match takes {
                         Parameter::Scalar(_) => args.push(Self::scalar(locals, atom)),
                         Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
@@ -4729,7 +4788,7 @@ impl Lowering<'_> {
                         }
                     }
                 }
-                let result = b.call_one(primitive, &args);
+                let result = b.call_one(built.primitive, &args);
                 // The primitive read the bytes where they lie, so what holds
                 // them goes only after it answers.
                 for buffer in buffers {
@@ -4738,21 +4797,16 @@ impl Lowering<'_> {
                 vec![result]
             }
             Built::Read(_) => {
-                let [leading @ .., (count, _)] = &carried[..] else {
+                let [leading @ .., RoutineArgument { atom: count, .. }] = &carried[..] else {
                     unreachable!("a read is handed a count");
                 };
                 let leading: Vec<_> = leading
                     .iter()
-                    .map(|&(atom, _)| Self::scalar(locals, atom))
+                    .map(|argument| Self::scalar(locals, argument.atom))
                     .collect();
-                let bytes = self.filled_element(self.barb.function(call.0).result);
-                Self::filled(
-                    b,
-                    primitive,
-                    (&leading, Self::scalar(locals, *count)),
-                    bytes,
-                )
-                .to_vec()
+                let bytes = self.filled_element(self.barb.function(call.function).result);
+                let count = Self::scalar(locals, *count);
+                Self::filled(b, built.primitive, (&leading, count), bytes).to_vec()
             }
         }
     }
@@ -4761,16 +4815,19 @@ impl Lowering<'_> {
     /// carrying something, in order.
     fn call_parameter_atoms(
         &self,
-        (function, arguments): (barb::FnId, barb::Range),
+        CallSite {
+            function,
+            arguments,
+        }: CallSite,
         routine: &Routine,
-    ) -> Vec<(barb::Atom, barb::TypeId)> {
+    ) -> Vec<RoutineArgument> {
         self.barb
             .atoms(arguments)
             .iter()
             .zip(self.barb.params(function))
             .skip(authority(routine))
             .filter(|(_, ty)| self.carries[ty.index()] != Storage::Erased)
-            .map(|(atom, ty)| (*atom, *ty))
+            .map(|(&atom, &ty)| RoutineArgument { atom, ty })
             .collect()
     }
 
@@ -4814,7 +4871,7 @@ impl Lowering<'_> {
             unreachable!("a byte string is held as a sequence");
         };
         let bytes = b.shape(&[element]);
-        let at = b.buffer_at((*buffer, *first), bytes);
+        let at = b.buffer_at(BufferPosition::new(*buffer, *first), bytes);
         ([at, *len], Some(*buffer))
     }
 
@@ -4840,7 +4897,7 @@ impl Lowering<'_> {
         let bytes = b.shape(&[element]);
         let room = b.buffer_room(count, bytes);
         let start = b.constant(Class::Word, 0);
-        let at = b.buffer_at((room, start), bytes);
+        let at = b.buffer_at(BufferPosition::new(room, start), bytes);
         let mut args = leading.to_vec();
         args.extend([at, count]);
         let result = b.call_one(primitive, &args);
@@ -4880,7 +4937,8 @@ impl Lowering<'_> {
             let place = b.convert(Class::Address, place);
             let byte = b.load(super::Width::Byte, place, super::Offset::Bytes(0));
             let byte = b.convert(class, byte);
-            let [longer, earlier] = b.buffer_push((buffer, first, len), bytes, &[byte]);
+            let [longer, earlier] =
+                b.buffer_push(BufferSlice::new(buffer, first, len), bytes, &[byte]);
             let more = b.binary(Binary::Add, len, one);
             b.continue_(&[longer, earlier, more]);
         });
@@ -5131,7 +5189,7 @@ impl Lowering<'_> {
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, (ctor, element), atoms[element], locals);
         let shape = self.element_shape(b, ctor, element);
-        let [pushed, earlier] = b.buffer_push((buffer, first, len), shape, &fields);
+        let [pushed, earlier] = b.buffer_push(BufferSlice::new(buffer, first, len), shape, &fields);
         let one = b.constant(Class::Word, 1);
         [
             pushed,
@@ -5491,7 +5549,9 @@ impl Lowering<'_> {
                 let shape = self.element_shape(b, ctor, at);
                 let values: Vec<_> = (0u32..)
                     .zip(self.classes(&carried))
-                    .map(|(leaf, &class)| b.buffer_field((class, shape), (buffer, first), leaf))
+                    .map(|(leaf, &class)| {
+                        b.buffer_field(class, shape, BufferPosition::new(buffer, first), leaf)
+                    })
                     .collect();
                 LoweredValue::of(carried, &values)
             });
@@ -5568,7 +5628,7 @@ impl Lowering<'_> {
                     .classes(&carried)
                     .iter()
                     .map(|&class| {
-                        let field = b.cell_field((class, shape), scrutinee, index);
+                        let field = b.cell_field(class, shape, scrutinee, index);
                         index += 1;
                         field
                     })

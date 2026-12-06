@@ -278,7 +278,13 @@ struct Context<'a> {
     returns: Option<&'a [Class]>,
     yields: Option<&'a [Class]>,
     // Carried parameters and results of the nearest enclosing loop.
-    loops: Option<(&'a [Class], &'a [Class])>,
+    loops: Option<LoopSignature<'a>>,
+}
+
+#[derive(Clone, Copy)]
+struct LoopSignature<'a> {
+    carried: &'a [Class],
+    results: &'a [Class],
 }
 
 /// Transfers to enclosing constructs. These are independent possibilities:
@@ -473,8 +479,8 @@ impl Checker<'_> {
         let expected = match terminator.exit {
             Exit::Return => context.returns,
             Exit::Yield => context.yields,
-            Exit::Continue => context.loops.map(|l| l.0),
-            Exit::Break => context.loops.map(|l| l.1),
+            Exit::Continue => context.loops.map(|signature| signature.carried),
+            Exit::Break => context.loops.map(|signature| signature.results),
         }
         .ok_or_else(|| format!("{:?} has no enclosing receiver", terminator.exit))?;
         self.check_arguments(
@@ -727,7 +733,10 @@ impl Checker<'_> {
                 let inner = Context {
                     returns: context.returns,
                     yields: None,
-                    loops: Some((&carried, &result_classes)),
+                    loops: Some(LoopSignature {
+                        carried: &carried,
+                        results: &result_classes,
+                    }),
                 };
                 let transfers = self.region(body, &inner)?;
                 // Only a break from this loop reaches its continuation.

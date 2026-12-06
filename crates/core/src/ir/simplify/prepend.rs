@@ -3,6 +3,7 @@
 use super::{
     Binary, Builder, Class, HashMap, Op, Program, Range, ShapeId, Simplify, ValueId, rewrite,
 };
+use crate::ir::BufferSlice;
 
 /// The start returned alongside a buffer, and the push that produced it.
 pub(super) struct Pushed {
@@ -91,7 +92,7 @@ impl Simplify {
                 len = b.binary_at(Class::Word, Binary::Add, len, one);
             }
             let fields: Vec<_> = fields.iter().map(|&field| rebuild.value(field)).collect();
-            [buffer, first] = b.buffer_push((buffer, first, len), shape, &fields);
+            [buffer, first] = b.buffer_push(BufferSlice::new(buffer, first, len), shape, &fields);
         }
         rebuild.stands_for(results[0], buffer);
         rebuild.stands_for(results[1], first);

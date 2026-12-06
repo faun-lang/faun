@@ -319,6 +319,73 @@ pub(super) fn known_leaves(elements: &[u8], bytes: u8) -> impl Iterator<Item = u
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Comparison {
+    pub relation: Relation,
+    pub left: ValueId,
+    pub right: ValueId,
+}
+
+impl Comparison {
+    pub(super) const fn new(relation: Relation, left: ValueId, right: ValueId) -> Self {
+        Self {
+            relation,
+            left,
+            right,
+        }
+    }
+}
+
+/// A live segment of a sequence buffer.
+#[derive(Clone, Copy, Debug)]
+pub struct BufferSlice {
+    pub buffer: ValueId,
+    pub start: ValueId,
+    pub len: ValueId,
+}
+
+impl BufferSlice {
+    #[must_use]
+    pub const fn new(buffer: ValueId, start: ValueId, len: ValueId) -> Self {
+        Self { buffer, start, len }
+    }
+}
+
+/// An element's position in a sequence buffer.
+#[derive(Clone, Copy, Debug)]
+pub struct BufferPosition {
+    pub buffer: ValueId,
+    pub start: ValueId,
+}
+
+impl BufferPosition {
+    #[must_use]
+    pub const fn new(buffer: ValueId, start: ValueId) -> Self {
+        Self { buffer, start }
+    }
+}
+
+impl From<[ValueId; 2]> for BufferPosition {
+    fn from([buffer, start]: [ValueId; 2]) -> Self {
+        Self { buffer, start }
+    }
+}
+
+/// A move within a sequence, from a run of elements to a destination index.
+#[derive(Clone, Copy, Debug)]
+pub struct BufferMove {
+    pub from: ValueId,
+    pub count: ValueId,
+    pub to: ValueId,
+}
+
+impl BufferMove {
+    #[must_use]
+    pub const fn new(from: ValueId, count: ValueId, to: ValueId) -> Self {
+        Self { from, count, to }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     /// A number known before the program runs. What it is held at is the

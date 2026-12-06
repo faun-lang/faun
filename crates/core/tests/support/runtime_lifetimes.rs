@@ -139,9 +139,9 @@ pub(super) fn check(target: &dyn Target, runner: Option<&str>, early_return: boo
         super::ir::natural::Config {
             word_bits: target.word(),
             heap_bytes: HEAP_BYTES,
-            grows: false,
+            growth: super::ir::natural::HeapGrowth::Fixed,
             inline_small: true,
-            inline_counts: true,
+            reference_counts: super::ir::natural::ReferenceCounts::Inline,
             join_routines: false,
             digit_runs: false,
             size_classes: false,

@@ -4,8 +4,8 @@
 //! module owns the temporary instructions, results, and transfer state.
 
 use super::model::{
-    Binary, Class, DataId, Direction, Exit, FunctionId, Offset, Op, Range, Region, RegionId,
-    Relation, ShapeId, Terminator, ValueId, Width, wrap,
+    Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Direction, Exit, FunctionId,
+    Offset, Op, Range, Region, RegionId, Relation, ShapeId, Terminator, ValueId, Width, wrap,
 };
 use super::program::Program;
 
@@ -105,7 +105,8 @@ impl Builder<'_> {
     /// Read one field of an object of `shape` as `class`.
     pub fn cell_field(
         &mut self,
-        (class, shape): (Class, ShapeId),
+        class: Class,
+        shape: ShapeId,
         cell: ValueId,
         index: u32,
     ) -> ValueId {
@@ -163,7 +164,7 @@ impl Builder<'_> {
     /// from `start` of `buffer`: the buffer and start of the longer one.
     pub fn buffer_push(
         &mut self,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
         shape: ShapeId,
         fields: &[ValueId],
     ) -> [ValueId; 2] {
@@ -178,7 +179,7 @@ impl Builder<'_> {
     /// start of the longer one.
     pub fn buffer_append(
         &mut self,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
         shape: ShapeId,
         fields: &[ValueId],
     ) -> [ValueId; 2] {
@@ -193,7 +194,7 @@ impl Builder<'_> {
     /// are `fields`: the buffer and start of the sequence written.
     pub fn buffer_replace(
         &mut self,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
         index: ValueId,
         shape: ShapeId,
         fields: &[ValueId],
@@ -209,8 +210,8 @@ impl Builder<'_> {
     /// later than `from`: the buffer and start of the sequence written.
     pub fn buffer_move(
         &mut self,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
-        (from, count, to): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
+        BufferMove { from, count, to }: BufferMove,
         shape: ShapeId,
     ) -> [ValueId; 2] {
         let operands = self
@@ -224,13 +225,13 @@ impl Builder<'_> {
     /// of `shape`: the buffer and start of the joined one.
     pub fn buffer_prepend(
         &mut self,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
-        (from, from_start, from_len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
+        from: BufferSlice,
         shape: ShapeId,
     ) -> [ValueId; 2] {
-        let operands = self
-            .program
-            .store_operands(&[buffer, start, len, from, from_start, from_len]);
+        let operands =
+            self.program
+                .store_operands(&[buffer, start, len, from.buffer, from.start, from.len]);
         self.two(Op::BufferPrepend { operands, shape })
     }
 
@@ -239,13 +240,18 @@ impl Builder<'_> {
     /// `shape`: the buffer and start of the joined one.
     pub fn buffer_extend(
         &mut self,
-        first: (ValueId, ValueId, ValueId),
-        then: (ValueId, ValueId, ValueId),
+        first: BufferSlice,
+        then: BufferSlice,
         shape: ShapeId,
     ) -> [ValueId; 2] {
-        let operands = self
-            .program
-            .store_operands(&[first.0, first.1, first.2, then.0, then.1, then.2]);
+        let operands = self.program.store_operands(&[
+            first.buffer,
+            first.start,
+            first.len,
+            then.buffer,
+            then.start,
+            then.len,
+        ]);
         self.two(Op::BufferExtend { operands, shape })
     }
 
@@ -257,7 +263,11 @@ impl Builder<'_> {
 
     /// Where element `start` of `buffer`, whose elements are of `shape`,
     /// lies.
-    pub fn buffer_at(&mut self, (buffer, start): (ValueId, ValueId), shape: ShapeId) -> ValueId {
+    pub fn buffer_at(
+        &mut self,
+        BufferPosition { buffer, start }: BufferPosition,
+        shape: ShapeId,
+    ) -> ValueId {
         self.push_one(
             Op::BufferAt {
                 buffer,
@@ -295,8 +305,9 @@ impl Builder<'_> {
     /// of `shape`, as `class`.
     pub fn buffer_field(
         &mut self,
-        (class, shape): (Class, ShapeId),
-        (buffer, start): (ValueId, ValueId),
+        class: Class,
+        shape: ShapeId,
+        BufferPosition { buffer, start }: BufferPosition,
         index: u32,
     ) -> ValueId {
         self.push_one(
