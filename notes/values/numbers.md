@@ -121,14 +121,15 @@ expect Nat.gcd((-12).abs(), 18) == 6
 that `<`, `==` and the rest are views of
 ([operators](../forms/operators.md)). At the edges:
 
-| Expression             | Answer    | Rule                             |
-| ---------------------- | --------- | -------------------------------- |
-| `3 - 5`                | `0`       | natural subtraction is monus     |
-| `7 / 0`, `7 % 0`       | `0`, `7`  | the same for every type          |
-| `-7 / 3`, `-7 % 3`     | `-3`, `2` | Euclidean: no negative remainder |
-| `7 / -3`, `7 % -3`     | `-2`, `1` | the divisor's sign is not kept   |
-| `U8.of_nat(3) - 5`     | `254`     | the words are rings              |
-| `U8.of_nat(255) * 255` | `1`       |                                  |
+| Expression             | Answer          | Rule                             |
+| ---------------------- | --------------- | -------------------------------- |
+| `3 - 5`                | `0`             | natural subtraction is monus     |
+| `3.checked_sub(5)`     | `Err(Negative)` | the checked form                 |
+| `7 / 0`, `7 % 0`       | `0`, `7`        | the same for every type          |
+| `-7 / 3`, `-7 % 3`     | `-3`, `2`       | Euclidean: no negative remainder |
+| `7 / -3`, `7 % -3`     | `-2`, `1`       | the divisor's sign is not kept   |
+| `U8.of_nat(3) - 5`     | `254`           | the words are rings              |
+| `U8.of_nat(255) * 255` | `1`             |                                  |
 
 Each row is checked by `faun test`. `a = (a / b) * b + a % b` holds for
 every `a` and `b` of every type, zero included.
@@ -281,8 +282,17 @@ spaces, and text already wider gets none, with no comparison written.
 The alternatives each cost more. Returning an `Int` would turn every
 countdown's type over, and returning a `Result` would put a `?` on every
 subtraction. The cost of monus is that a mistaken `a - b` with `b > a`
-returns 0 quietly. When the sign matters, compare first or work in `Int`:
-`Int.of_nat(3) - 5` is `-2`.
+returns 0 quietly. Where that would be a mistake, `checked_sub` reports it,
+and where the sign matters, work in `Int`:
+
+```ruby
+withdraw : (Nat, Nat) -> Result(Nat, [Negative])
+withdraw(balance, amount) -> balance.checked_sub(amount)
+
+expect withdraw(5, 3) == Ok(2)
+expect withdraw(3, 5) == Err(Negative)
+expect Int.of_nat(3) - 5 == -2
+```
 
 ### Why are the words rings that wrap?
 
