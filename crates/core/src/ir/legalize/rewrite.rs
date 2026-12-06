@@ -1,0 +1,956 @@
+use super::{
+    Binary, Builder, CellLibrary, Chunks, Class, Exit, Helper, Inline, InputStorage, Known,
+    Library, Offset, Op, Packed, Plan, Program, RegionId, SequenceLibrary, ShapeId, Shapes,
+    Terminator, ValueId, Width, Word, always_small, cell, constant_factor, helper_for, managed,
+    natural, region, representation, sequence, word,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+};
+
+/// Where a value was read from: a cell, the shape it was read as, and the
+/// leaf.
+#[derive(Clone, Copy)]
+pub(super) struct Field {
+    cell: ValueId,
+    shape: ShapeId,
+    index: u32,
+}
+
+/// The claims a run of instructions takes on fields of one cell before
+/// giving the cell up: their places in the region, the values claimed, and
+/// the place of the release.
+struct Destructure {
+    claims: Vec<(usize, ValueId)>,
+    release: usize,
+}
+
+pub(super) struct Pass<'a> {
+    pub(super) checked_words: crate::ir::bounds::CheckedWords,
+    pub(super) read_room: Option<InputStorage>,
+    pub(super) fixed_claims: bool,
+    pub(super) plan: Plan,
+    pub(super) chunks: Option<Chunks>,
+    pub(super) constructing: Cell<bool>,
+    pub(super) nullable_builder: Cell<bool>,
+    pub(super) root_heads: RefCell<BTreeMap<ValueId, ValueId>>,
+    /// Each value read out of a cell's field so far: the cell, its shape
+    /// and the leaf, for a release that takes a cell apart.
+    pub(super) fields: RefCell<BTreeMap<ValueId, Field>>,
+    pub(super) source: &'a Program,
+    pub(super) library: Library,
+    pub(super) cells: Option<CellLibrary>,
+    pub(super) shapes: Shapes,
+    pub(super) sequences: Option<SequenceLibrary>,
+    pub(super) word_bytes: u64,
+    pub(super) constants: BTreeMap<ValueId, Known>,
+    pub(super) divisors: BTreeMap<ValueId, Word>,
+    // Validation establishes globally unique SSA definitions and lexical use.
+    // Mapping is monotonic across functions and sibling regions, not path-local.
+    // Cells let the builder's two sequential branch callbacks share this table
+    // without cloning it or borrowing a whole Pass mutably.
+    pub(super) values: Vec<Cell<Option<ValueId>>>,
+    /// Which replacements write a buffer nothing else holds, and which
+    /// loops make theirs one on entry.
+    pub(super) unique: crate::ir::uniqueness::Unique,
+}
+
+impl Pass<'_> {
+    pub(super) fn word_bits(&self) -> u16 {
+        u16::try_from(self.word_bytes * 8).expect("a word's bits fit u16")
+    }
+
+    /// Rebuild every function body into `output`.
+    pub(super) fn define_bodies(&self, output: &mut Program) {
+        for (id, function) in self.source.functions.iter_enumerated() {
+            let Some(body) = function.body() else {
+                continue;
+            };
+            self.nullable_builder
+                .set(self.plan.nullable.builders.contains(&id));
+            self.constructing.set(self.plan.constructors.contains(&id));
+            let entry = id == self.source.entry();
+            output.define(id, |b, params| {
+                if entry {
+                    self.shapes.statics.relocate(b);
+                }
+                self.region(b, body, params);
+            });
+        }
+    }
+
+    pub(super) fn value(&self, old: ValueId) -> ValueId {
+        self.values[old.index()]
+            .get()
+            .expect("validated SSA operand has been rebuilt")
+    }
+
+    fn mapped(&self, old: ValueId, new: ValueId) {
+        assert!(
+            self.values[old.index()].replace(Some(new)).is_none(),
+            "each SSA definition is rebuilt once"
+        );
+    }
+
+    fn release_value(&self, b: &mut Builder, old: ValueId) {
+        if let Some(&head) = self.root_heads.borrow().get(&old) {
+            b.call(self.chunks.expect("region root").release, &[head]);
+        } else {
+            self.release(b, self.source.class(old), self.value(old));
+        }
+    }
+
+    fn retained(&self, b: &mut Builder, class: Class, value: ValueId) -> ValueId {
+        match class {
+            Class::Natural => self.library.retain_value(b, value),
+            Class::Cell | Class::Buffer => self.library.retain_object(b, value),
+            _ => value,
+        }
+    }
+
+    /// A prepend of runs of one buffer value, which holds one claim for
+    /// the two, as `p.take(n).reverse().concat(p.drop(n))` does: a front
+    /// nothing else holds turned round where it lies, and otherwise a
+    /// claim taken for the second run and the prepend written as ever.
+    fn prepend_own(
+        &self,
+        b: &mut Builder,
+        shape: ShapeId,
+        (onto, from): ((ValueId, ValueId, ValueId), (ValueId, ValueId, ValueId)),
+    ) -> [ValueId; 2] {
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let element = self.shapes.packed(shape);
+        let own = sequence::Library::own_front(b, (onto.0, onto.1), (from.1, from.2));
+        let joined = b.if_(
+            own,
+            &[Class::Address, Class::Word],
+            |b| {
+                sequences.turn(b, element, from);
+                b.yield_(&[from.0, from.1]);
+            },
+            |b| {
+                if sequences.copied_width(element).is_some() {
+                    let joined = sequences.prepend_fresh(b, element, onto, (from.1, from.2));
+                    b.yield_(&joined);
+                    return;
+                }
+                // Held twice now, the front is not turned where it lies.
+                self.retained(b, Class::Buffer, onto.0);
+                let joined = sequences.prepend_copied(b, element, onto, from);
+                b.yield_(&joined);
+            },
+        );
+        [joined[0], joined[1]]
+    }
+
+    pub(super) fn release(&self, b: &mut Builder, class: Class, value: ValueId) {
+        let last = match class {
+            Class::Natural => return self.library.release_value(b, value),
+            Class::Cell => self.cells.expect("cell helpers were requested").release,
+            Class::Buffer => {
+                self.sequences
+                    .as_ref()
+                    .expect("buffer helpers were requested")
+                    .release
+            }
+            _ => return,
+        };
+        self.library.release_object(b, value, last);
+    }
+
+    /// Build one object from fields whose claims it takes.
+    fn construct_cell(
+        &self,
+        b: &mut Builder,
+        tag: u32,
+        shape: ShapeId,
+        claimed: &[ValueId],
+    ) -> ValueId {
+        if self.nullable_builder.get() {
+            return self.nullable_cell(b, shape, claimed);
+        }
+        // Without fields every one is the same, and none is allocated.
+        if claimed.is_empty() {
+            return b.address_of(self.shapes.bare[&tag]);
+        }
+        let packed = self.shapes.packed(shape);
+        let object = if self.constructing.get() {
+            let bytes = b.constant(Class::Word, region::node_bytes(packed));
+            b.call_one(self.chunks.expect("region constructor").allocate, &[bytes])
+        } else {
+            let bytes = b.constant(Class::Word, self.word_bytes + packed.size);
+            let library = self.cells.expect("cell helpers were requested");
+            b.call_one(library.allocate, &[bytes])
+        };
+        let tag = b.constant(Class::Word, u64::from(tag));
+        b.store(Width::Word, object, Offset::Words(cell::TAG), tag);
+        if !self.constructing.get() && !self.fixed_claims {
+            let descriptor = self.shapes.descriptor(b, shape);
+            b.store(
+                Width::Word,
+                object,
+                Offset::Words(cell::DESCRIPTOR),
+                descriptor,
+            );
+        }
+        let fields = self.fields_at();
+        Self::store_leaves(b, (object, fields), packed, claimed);
+        object
+    }
+
+    fn nullable_cell(&self, b: &mut Builder, shape: ShapeId, fields: &[ValueId]) -> ValueId {
+        if fields.is_empty() {
+            return b.constant(Class::Address, 0);
+        }
+        let packed = self.shapes.packed(shape);
+        // Even fields requiring zero bits must yield a non-null pointer.
+        let size = packed.size.max(1).next_multiple_of(self.word_bytes);
+        let bytes = b.constant(Class::Word, size);
+        let chunks = self.chunks.expect("region constructor");
+        let object = b.call_one(chunks.allocate, &[bytes]);
+        Self::store_leaves(b, (object, chunks.payload_offset), packed, fields);
+        object
+    }
+
+    /// Where an object's fields begin, in bytes from its start.
+    fn fields_at(&self) -> u64 {
+        self.word_bytes * u64::from(cell::FIELDS.unsigned_abs())
+    }
+
+    /// Store each leaf of `packed` from `values`, the first `at` bytes past
+    /// `object`.
+    fn store_leaves(
+        b: &mut Builder,
+        (object, at): (ValueId, u64),
+        packed: &Packed,
+        values: &[ValueId],
+    ) {
+        for unit in &packed.units {
+            let offset = i32::try_from(at + unit.offset).expect("checked object layout");
+            let value = unit.value(b, values);
+            b.store(unit.width, object, Offset::Bytes(offset), value);
+        }
+    }
+
+    /// Load leaf `index` of `packed`, the first `at` bytes past `object`,
+    /// as `old_result` is read. A caller-rooted cell field may be borrowed.
+    fn load_leaf(
+        &self,
+        b: &mut Builder,
+        old_result: ValueId,
+        (object, at): (ValueId, u64),
+        (packed, index): (&Packed, u32),
+    ) -> ValueId {
+        Self::load_leaf_as(
+            b,
+            self.source.class(old_result),
+            (object, at),
+            (packed, index),
+        )
+    }
+
+    /// The leaf `index` of `packed`, `at` bytes past `object`, read as
+    /// `class`.
+    fn load_leaf_as(
+        b: &mut Builder,
+        class: Class,
+        (object, at): (ValueId, u64),
+        (packed, index): (&Packed, u32),
+    ) -> ValueId {
+        let leaf = packed.leaves[usize::try_from(index).expect("checked leaf index")];
+        let represented = representation(class);
+        let Some(width) = leaf.width else {
+            // What takes no room can only be nought.
+            return b.constant(represented, 0);
+        };
+        let offset = i32::try_from(at + leaf.offset).expect("checked object layout");
+        // A leaf a load reads whole holds what was written there, which was
+        // of its class: read as that, nothing is taken off it.
+        if leaf.shift == 0 && leaf.mask.is_none() && matches!(represented, Class::Bounded(_)) {
+            return b.load_as(width, object, Offset::Bytes(offset), represented);
+        }
+        let value = b.load(width, object, Offset::Bytes(offset));
+        let value = leaf.unpacked(b, value);
+        let value = if represented == Class::Word {
+            value
+        } else {
+            b.convert(represented, value)
+        };
+        // The claim a managed field's value holds is its own instruction.
+        let _ = class;
+        value
+    }
+
+    /// Push one element, whose leaves' claims it takes, onto a sequence
+    /// whose buffer's claim it takes: make room in front of the sequence,
+    /// then write there. The buffer and where the longer sequence starts.
+    pub(super) fn push(
+        &self,
+        b: &mut Builder,
+        sequence: (ValueId, ValueId, ValueId),
+        shape: ShapeId,
+        claimed: &[ValueId],
+    ) -> [ValueId; 2] {
+        let packed = self.shapes.packed(shape);
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let [room, front] = sequences.room(b, packed, sequence);
+        let element = sequences.element(b, room, packed.size, front);
+        Self::store_leaves(b, (element, 0), packed, claimed);
+        [room, front]
+    }
+
+    /// The sequence followed by the element whose leaves are `claimed`:
+    /// written after it in a buffer nothing else holds with room.
+    fn append(
+        &self,
+        b: &mut Builder,
+        sequence: (ValueId, ValueId, ValueId),
+        shape: ShapeId,
+        claimed: &[ValueId],
+    ) -> [ValueId; 2] {
+        let packed = self.shapes.packed(shape);
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let [room, start, element] = sequences.after(b, packed, sequence);
+        Self::store_leaves(b, (element, 0), packed, claimed);
+        [room, start]
+    }
+
+    /// The sequence with element `index` replaced by the one whose leaves
+    /// are `claimed`: written where it lies in a buffer nothing else holds.
+    /// Replace element `index` of a sequence, where `unique` says nothing
+    /// else holds its buffer, so nothing need ask.
+    fn replace(
+        &self,
+        b: &mut Builder,
+        sequence: (ValueId, ValueId, ValueId),
+        (index, unique): (ValueId, bool),
+        shape: ShapeId,
+        claimed: &[ValueId],
+    ) -> [ValueId; 2] {
+        let packed = self.shapes.packed(shape);
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let [owned, front, element] = if unique {
+            sequences.replace_unique(b, packed, sequence, index)
+        } else {
+            sequences.replace(b, packed, sequence, index)
+        };
+        Self::store_leaves(b, (element, 0), packed, claimed);
+        [owned, front]
+    }
+
+    /// A loop's initial state, with each buffer it rewrites every time round
+    /// made one nothing else holds, where it may not be: its start beside
+    /// it moves with it where it is copied.
+    fn owned_on_entry(
+        &self,
+        b: &mut Builder,
+        body: RegionId,
+        mut initial: Vec<ValueId>,
+    ) -> Vec<ValueId> {
+        let Some(owning) = self.unique.owned.get(&body) else {
+            return initial;
+        };
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        for &(at, shape) in owning {
+            let packed = self.shapes.packed(shape);
+            let (start, len) = (word(b, initial[at + 1]), word(b, initial[at + 2]));
+            let [owned, front] = sequences.own(b, packed, (initial[at], start, len));
+            initial[at] = owned;
+            initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
+                front
+            } else {
+                b.convert(b.class(initial[at + 1]), front)
+            };
+        }
+        initial
+    }
+
+    /// Read one leaf of element `start` of a buffer, holding a claim to it.
+    fn buffer_field(
+        &self,
+        b: &mut Builder,
+        old_result: ValueId,
+        (buffer, start): (ValueId, ValueId),
+        (shape, index): (ShapeId, u32),
+    ) -> ValueId {
+        let packed = self.shapes.packed(shape);
+        let sequences = self
+            .sequences
+            .as_ref()
+            .expect("buffer helpers were requested");
+        let start = word(b, start);
+        let element = sequences.element(b, buffer, packed.size, start);
+        self.load_leaf(b, old_result, (element, 0), (packed, index))
+    }
+
+    fn cell_field(
+        &self,
+        b: &mut Builder,
+        old_result: ValueId,
+        cell: ValueId,
+        (shape, index): (ShapeId, u32),
+    ) -> ValueId {
+        let packed = self.shapes.packed(shape);
+        let fields = if self.plan.nullable.cells.contains_key(&cell) {
+            self.chunks.expect("region reader").payload_offset
+        } else {
+            self.fields_at()
+        };
+        self.load_leaf(b, old_result, (self.value(cell), fields), (packed, index))
+    }
+
+    /// Walk one region, writing each instruction for the target, a claim
+    /// taken or given up among them.
+    pub(super) fn region(&self, b: &mut Builder, region: RegionId, params: &[ValueId]) {
+        let old = self.source.region(region);
+        for (&old, &new) in self.source.values(old.params).iter().zip(params) {
+            self.mapped(old, new);
+        }
+        let ops: Vec<_> = self.source.walk(region).collect();
+        let mut deferred = BTreeSet::new();
+        let mut fused = BTreeMap::new();
+        for (at, &(op, results)) in ops.iter().enumerate() {
+            if deferred.remove(&at) {
+                continue;
+            }
+            if let Some(taken) = self.find_destructure(&ops, at) {
+                deferred.extend(taken.claims.iter().skip(1).map(|&(place, _)| place));
+                let claimed: Vec<_> = taken.claims.iter().map(|&(_, value)| value).collect();
+                fused.insert(taken.release, claimed);
+                continue;
+            }
+            if let (Some(claimed), Op::Release { value }) = (fused.remove(&at), *op) {
+                self.release_destructured_cell(b, value, &claimed);
+                continue;
+            }
+            let fresh = self.op(b, *op, results);
+            for (&old, new) in results.iter().zip(fresh) {
+                self.mapped(old, new);
+            }
+        }
+        if let Some(terminator) = old.terminator {
+            self.exit(b, terminator);
+        }
+    }
+
+    /// Whether the claim at `at` begins a run taking a cell apart: claims
+    /// of fields read out of one cell, among reads of its fields and tag
+    /// and constants, then the cell given up. Only such reads lie between,
+    /// so nothing in the run sees a count the claims would change.
+    fn find_destructure(&self, ops: &[(&Op, &[ValueId])], at: usize) -> Option<Destructure> {
+        let Op::Claim { .. } = *ops[at].0 else {
+            return None;
+        };
+        if self.library.counting.is_none() || self.cells.is_none() {
+            return None;
+        }
+        let mut read = BTreeMap::new();
+        let mut parent = None;
+        let mut claims = Vec::new();
+        for (place, &(op, results)) in ops.iter().enumerate().skip(at) {
+            match *op {
+                Op::Claim { value } => {
+                    let cell = read
+                        .get(&value)
+                        .copied()
+                        .or_else(|| self.fields.borrow().get(&value).map(|field| field.cell))?;
+                    if *parent.get_or_insert(cell) != cell {
+                        return None;
+                    }
+                    claims.push((place, value));
+                }
+                Op::CellField { cell, .. } => {
+                    read.insert(results[0], cell);
+                }
+                Op::CellTag { .. } | Op::Constant { .. } => {}
+                Op::Release { value } if Some(value) == parent => {
+                    let plain = !self.plan.nullable.cells.contains_key(&value)
+                        && !self.root_heads.borrow().contains_key(&value)
+                        && !self.constructing.get()
+                        && !self.nullable_builder.get();
+                    return plain.then_some(Destructure {
+                        claims,
+                        release: place,
+                    });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Give up a cell whose fields `claimed` were just read out of it and
+    /// claimed. Where nothing else holds the cell, its claims to those
+    /// fields pass to the values read, so neither is counted: the other
+    /// fields it holds are given up and its block freed. Otherwise the
+    /// fields are claimed and the cell's count taken down, as they were.
+    fn release_destructured_cell(&self, b: &mut Builder, cell: ValueId, claimed: &[ValueId]) {
+        let fields = self.fields.borrow();
+        let shape = fields[&claimed[0]].shape;
+        let object = self.value(cell);
+        let refs = b.load(Width::Word, object, Offset::Words(1));
+        let one = b.constant(Class::Word, 1);
+        let unique = b.compare(crate::ir::Relation::Equal, refs, one);
+        b.if_(
+            unique,
+            &[],
+            |b| {
+                self.free_destructured_cell(b, (object, shape), claimed, &fields);
+                b.yield_(&[]);
+            },
+            |b| {
+                for &value in claimed {
+                    self.retained(b, self.source.class(value), self.value(value));
+                }
+                self.release_value(b, cell);
+                b.yield_(&[]);
+            },
+        );
+    }
+
+    /// Free a cell of `shape` nothing else holds, whose claims to the
+    /// fields `claimed` pass to them, giving up the other fields it holds.
+    fn free_destructured_cell(
+        &self,
+        b: &mut Builder,
+        (object, shape): (ValueId, ShapeId),
+        claimed: &[ValueId],
+        fields: &BTreeMap<ValueId, Field>,
+    ) {
+        let packed = self.shapes.packed(shape);
+        for (index, &class) in self.source.shaped(shape).iter().enumerate() {
+            if !managed(class) {
+                continue;
+            }
+            let index = u32::try_from(index).expect("checked leaf index");
+            let mut transferred = claimed
+                .iter()
+                .filter(|&&value| fields[&value].index == index);
+            if transferred.next().is_some() {
+                // The cell's claim is the first's; any more are claims of
+                // their own.
+                for &again in transferred {
+                    self.retained(b, class, self.value(again));
+                }
+            } else {
+                let at = self.fields_at();
+                let value = Self::load_leaf_as(b, class, (object, at), (packed, index));
+                self.release(b, class, value);
+            }
+        }
+        b.call(self.library.release, &[object]);
+    }
+
+    fn exit(&self, b: &mut Builder, terminator: Terminator) {
+        let outgoing: Vec<_> = self
+            .source
+            .values(terminator.values)
+            .iter()
+            .map(|&old| self.value(old))
+            .collect();
+        match terminator.exit {
+            Exit::Yield => b.yield_(&outgoing),
+            Exit::Return => b.ret(&outgoing),
+            Exit::Continue => b.continue_(&outgoing),
+            Exit::Break => b.break_(&outgoing),
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive operation dispatch keeps scalar cloning beside each representation rewrite"
+    )]
+    pub(super) fn op(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
+        let v = |old| self.value(old);
+        let classes = || {
+            results
+                .iter()
+                .map(|&old| representation(self.source.class(old)))
+                .collect::<Vec<_>>()
+        };
+        let one = match op {
+            Op::Constant { .. } | Op::NaturalConstant(_)
+                if self.source.class(results[0]) == Class::Natural =>
+            {
+                match self.constants[&results[0]] {
+                    Known::Small(n) => self.library.small(b, n).expect("a small constant"),
+                    Known::Object(data) => Library::constant_handle(b, data),
+                }
+            }
+            Op::Constant { value } => b.constant(self.source.class(results[0]), value),
+            Op::NaturalConstant(data) => b.natural_constant_at(data),
+            Op::AddressOf(data) => b.address_of(data),
+            Op::Cell { tag, fields, shape } => {
+                let claimed: Vec<_> = self
+                    .source
+                    .values(fields)
+                    .iter()
+                    .map(|&old| v(old))
+                    .collect();
+                self.construct_cell(b, tag, shape, &claimed)
+            }
+            Op::CellTag { cell } => match self.plan.nullable.cells.get(&cell) {
+                Some(tags) => tags.read(b, v(cell)),
+                None => b.load(Width::Word, v(cell), Offset::Words(cell::TAG)),
+            },
+            Op::CellField { cell, index, shape } => {
+                self.fields
+                    .borrow_mut()
+                    .insert(results[0], Field { cell, shape, index });
+                self.cell_field(b, results[0], cell, (shape, index))
+            }
+            Op::BufferEmpty { shape } => self.shapes.empty(b, shape),
+            Op::Known(id) => self.shapes.statics.address(b, id),
+            Op::BufferRoom { count, shape } => {
+                let allocate = self.cells.expect("cell helpers were requested").allocate;
+                let size = self.shapes.packed(shape).size;
+                let storage = self
+                    .read_room
+                    .as_ref()
+                    .filter(|room| size == 1 && room.bounds.contains_key(&count));
+                let count = word(b, v(count));
+                let stride = b.constant(Class::Word, size);
+                let none = b.constant(Class::Word, 0);
+                let fresh = |b: &mut Builder| {
+                    sequence::allocate(b, allocate, (stride, none), count, self.word_bytes)
+                };
+                if let Some(storage) = storage {
+                    sequence::acquire_input(b, storage.data, storage.capacity, fresh)
+                } else {
+                    fresh(b)
+                }
+            }
+            Op::BufferAt {
+                buffer,
+                start,
+                shape,
+            } => {
+                let start = word(b, v(start));
+                self.sequences
+                    .as_ref()
+                    .expect("buffer helpers were requested")
+                    .element(b, v(buffer), self.shapes.packed(shape).size, start)
+            }
+            // What it holds is released after it, as after any last use.
+            Op::Keep { .. } => return Vec::new(),
+            Op::Claim { value } => {
+                self.retained(b, self.source.class(value), v(value));
+                return Vec::new();
+            }
+            Op::Release { value } => {
+                self.release_value(b, value);
+                return Vec::new();
+            }
+            Op::BufferPush { operands, shape } => {
+                let operands = self.source.values(operands);
+                let buffer = v(operands[0]);
+                let (start, len) = (word(b, v(operands[1])), word(b, v(operands[2])));
+                let claimed: Vec<_> = operands[3..].iter().map(|&old| v(old)).collect();
+                return self.push(b, (buffer, start, len), shape, &claimed).to_vec();
+            }
+            Op::BufferAppend { operands, shape } => {
+                let operands = self.source.values(operands);
+                let buffer = v(operands[0]);
+                let (start, len) = (word(b, v(operands[1])), word(b, v(operands[2])));
+                let claimed: Vec<_> = operands[3..].iter().map(|&old| v(old)).collect();
+                return self
+                    .append(b, (buffer, start, len), shape, &claimed)
+                    .to_vec();
+            }
+            Op::BufferReplace { operands, shape } => {
+                let operands = self.source.values(operands);
+                let buffer = v(operands[0]);
+                let [start, len, index] = [1, 2, 3].map(|at| word(b, v(operands[at])));
+                let claimed: Vec<_> = operands[4..].iter().map(|&old| v(old)).collect();
+                let unique = self.unique.replaced.contains(&results[0]);
+                return self
+                    .replace(b, (buffer, start, len), (index, unique), shape, &claimed)
+                    .to_vec();
+            }
+            Op::BufferMove { operands, shape } => {
+                let operands = self.source.values(operands);
+                let buffer = v(operands[0]);
+                let [start, len, from, count, to] =
+                    [1, 2, 3, 4, 5].map(|at| word(b, v(operands[at])));
+                return self
+                    .sequences
+                    .as_ref()
+                    .expect("buffer helpers were requested")
+                    .move_within(
+                        b,
+                        self.shapes.packed(shape),
+                        (buffer, start, len),
+                        (from, count, to),
+                    )
+                    .to_vec();
+            }
+            Op::BufferPrepend { operands, shape } => {
+                let operands = self.source.values(operands);
+                let [buffer, from] = [v(operands[0]), v(operands[3])];
+                let [start, len, from_start, count] =
+                    [1, 2, 4, 5].map(|at| word(b, v(operands[at])));
+                let joined = ((buffer, start, len), (from, from_start, count));
+                if operands[0] == operands[3] {
+                    return self.prepend_own(b, shape, joined).to_vec();
+                }
+                return self
+                    .sequences
+                    .as_ref()
+                    .expect("buffer helpers were requested")
+                    .prepend(b, self.shapes.packed(shape), joined.0, joined.1)
+                    .to_vec();
+            }
+            Op::BufferExtend { operands, shape } => {
+                let operands = self.source.values(operands);
+                let [first, then] = [v(operands[0]), v(operands[3])];
+                let [first_start, first_len, then_start, then_len] =
+                    [1, 2, 4, 5].map(|at| word(b, v(operands[at])));
+                return self
+                    .sequences
+                    .as_ref()
+                    .expect("buffer helpers were requested")
+                    .extend(
+                        b,
+                        self.shapes.packed(shape),
+                        (
+                            (first, first_start, first_len),
+                            (then, then_start, then_len),
+                        ),
+                        operands[0] == operands[3],
+                    )
+                    .to_vec();
+            }
+            Op::BufferField {
+                buffer,
+                start,
+                index,
+                shape,
+            } => self.buffer_field(b, results[0], (v(buffer), v(start)), (shape, index)),
+            Op::Binary { op, left, right } if self.source.class(left) == Class::Natural => match op
+            {
+                Binary::Add => self.library.inline(b, Inline::Add, v(left), v(right)),
+                Binary::Sub | Binary::Monus => {
+                    self.library.inline(b, Inline::Monus, v(left), v(right))
+                }
+                Binary::Mul if let Some(scaled) = constant_factor(&self.divisors, left, right) => {
+                    self.library
+                        .scaled(b, (v(left), v(right)), (v(scaled.0), scaled.1))
+                }
+                Binary::ShiftUp | Binary::ShiftDown => {
+                    let function = self.library.require(helper_for(op, right, &self.divisors));
+                    // A distance read as a natural here is this call's own,
+                    // and let go after it.
+                    let (by, own) = match self.source.class(right) {
+                        Class::Natural => (v(right), false),
+                        class if always_small(class, self.word_bits()) => {
+                            let number = word(b, v(right));
+                            (Library::small_word(b, number), false)
+                        }
+                        _ => {
+                            let from = self.library.require(Helper::FromWord);
+                            let number = word(b, v(right));
+                            (self.library.promoted(b, from, number), true)
+                        }
+                    };
+                    let moved = b.call_one(function, &[v(left), by]);
+                    if own {
+                        self.library.release_value(b, by);
+                    }
+                    moved
+                }
+                _ => {
+                    let function = self.library.require(helper_for(op, right, &self.divisors));
+                    let divisor = match self.divisors.get(&right) {
+                        Some(&Word::Scalar(value)) if matches!(op, Binary::Div | Binary::Mod) => {
+                            word(b, v(value))
+                        }
+                        Some(&Word::Constant(value)) if matches!(op, Binary::Div | Binary::Mod) => {
+                            b.constant(Class::Word, value)
+                        }
+                        _ => v(right),
+                    };
+                    if matches!(op, Binary::Div | Binary::Mod) && self.divisors.contains_key(&right)
+                    {
+                        // A remainder is below a divisor that is not
+                        // nought: where every divisor is no more than half
+                        // a word, it is an immediate.
+                        let most = match self.divisors[&right] {
+                            Word::Constant(value) => value.checked_sub(1),
+                            Word::Scalar(value) => self
+                                .source
+                                .class(value)
+                                .facts()
+                                .filter(|facts| facts.low > 0)
+                                .and_then(|facts| facts.high)
+                                .map(|high| high - 1),
+                        };
+                        let small = most
+                            .filter(|&most| op == Binary::Mod && most < self.library.half)
+                            .map(|most| {
+                                Class::Bounded(barb::Bounds {
+                                    low: 0,
+                                    high: Some(most),
+                                })
+                            });
+                        self.library
+                            .by_word(b, (op, function), (v(left), divisor), small)
+                    } else {
+                        b.call_one(function, &[v(left), divisor])
+                    }
+                }
+            },
+            Op::Binary { op, left, right } => {
+                b.binary_at(self.source.class(results[0]), op, v(left), v(right))
+            }
+            Op::Float { float, operands } => {
+                let operands: Vec<_> = self
+                    .source
+                    .values(operands)
+                    .iter()
+                    .map(|&old| v(old))
+                    .collect();
+                b.float(float, &operands)
+            }
+            Op::Count { count, value } => b.count(count, v(value)),
+            // A shift is never over a natural, so there is no helper for it
+            // and nothing to choose between here.
+            Op::Shift {
+                direction,
+                value,
+                by,
+            } => b.shift(self.source.class(results[0]), direction, v(value), by),
+            Op::Compare {
+                relation,
+                left,
+                right,
+            } if self.source.class(left) == Class::Natural => {
+                if let Some(&limit) = self.checked_words.limits.get(&results[0]) {
+                    natural::below_power_of_two(b, v(left), limit, self.word_bits())
+                } else {
+                    self.library.compare(b, relation, v(left), v(right))
+                }
+            }
+            Op::Compare {
+                relation,
+                left,
+                right,
+            } => b.compare(relation, v(left), v(right)),
+            Op::Convert { value } => {
+                let class = self.source.class(results[0]);
+                match (self.source.class(value), class) {
+                    (Class::Natural, Class::Natural) | (Class::Cell, Class::Cell) => v(value),
+                    // A number narrower than half a word is an immediate.
+                    (from, Class::Natural) if always_small(from, self.word_bits()) => {
+                        let number = word(b, v(value));
+                        Library::small_word(b, number)
+                    }
+                    (_, Class::Natural) => {
+                        let number = word(b, v(value));
+                        let from = self.library.require(Helper::FromWord);
+                        self.library.promoted(b, from, number)
+                    }
+                    (Class::Natural, _) if self.checked_words.unbox.contains(&results[0]) => {
+                        let number = natural::unwrapped(b, v(value));
+                        b.convert(class, number)
+                    }
+                    (Class::Natural, _) => {
+                        let helper = self.library.require(Helper::ToWord);
+                        let word = self.library.narrowed(b, helper, v(value));
+                        if class == Class::Word {
+                            word
+                        } else {
+                            b.convert(class, word)
+                        }
+                    }
+                    _ => b.convert(class, v(value)),
+                }
+            }
+            Op::Load {
+                width,
+                address,
+                offset,
+            } => b.load_as(width, v(address), offset, self.source.class(results[0])),
+            Op::Store {
+                width,
+                address,
+                offset,
+                value,
+            } => {
+                b.store(width, v(address), offset, v(value));
+                return Vec::new();
+            }
+            Op::Call {
+                function,
+                args: operands,
+            } => {
+                let args: Vec<_> = self
+                    .source
+                    .values(operands)
+                    .iter()
+                    .map(|&old| v(old))
+                    .collect();
+                let fresh = b.call(function, &args);
+                if let [root] = results
+                    && self.plan.roots.contains(root)
+                {
+                    let chunks = self.chunks.expect("region root").detach(b);
+                    self.root_heads.borrow_mut().insert(*root, chunks);
+                }
+                return fresh;
+            }
+            Op::If {
+                condition,
+                then_region,
+                else_region,
+            } => {
+                return b.if_(
+                    v(condition),
+                    &classes(),
+                    |b| self.region(b, then_region, &[]),
+                    |b| self.region(b, else_region, &[]),
+                );
+            }
+            Op::Loop { initial, body } => {
+                let initial: Vec<_> = self
+                    .source
+                    .values(initial)
+                    .iter()
+                    .zip(self.source.values(self.source.region(body).params))
+                    .map(|(&old, &parameter)| {
+                        let value = v(old);
+                        // Builder derives loop parameter classes from initial
+                        // values. Valid IR may initialize a wider carried slot
+                        // from a narrower scalar, so preserve the declared slot.
+                        let class = representation(self.source.class(parameter));
+                        if b.class(value) == class {
+                            value
+                        } else {
+                            b.convert(class, value)
+                        }
+                    })
+                    .collect();
+                let initial = self.owned_on_entry(b, body, initial);
+                return b.loop_(&initial, &classes(), |b, params| {
+                    self.region(b, body, params);
+                });
+            }
+        };
+        vec![one]
+    }
+}

@@ -1,0 +1,561 @@
+use super::{
+    Binary, BufferPosition, Callee, Carried, Class, Fact, Locals, LoweredValue, Lowering, Relation,
+    ReturnValue, Storage, TagArm, ValueId, met, reachable, tag_plan, uninhabited, widest, yielded,
+};
+use crate::ir::Builder;
+
+impl Lowering<'_> {
+    /// Matching a number asks whether it is nought; the other arm counts the
+    /// scrutinee back down to what it wraps.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "shape dispatch keeps natural, scalar-tag, and cell matches visibly distinct"
+    )]
+    pub(super) fn branch(
+        &self,
+        b: &mut Builder,
+        scrutinee: Option<&LoweredValue>,
+        arms: barb::Range,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+        bounds: barb::Bounds,
+    ) -> ReturnValue<LoweredValue> {
+        let mut arms = reachable(self.barb, arms, bounds);
+        let Some(first) = arms.next() else {
+            return ReturnValue::Never;
+        };
+        let Some(second) = arms.next() else {
+            return self.only_arm(b, scrutinee, &first, locals, statics);
+        };
+        let owner = self.barb.ctor(first.ctor).owner;
+        let scrutinee = scrutinee.expect("a tested value is carried");
+        if self.carries[owner.index()] == Storage::Seq {
+            return self.sequence_branch(b, scrutinee, [first, second], locals, statics);
+        }
+        let is_destructured = matches!(
+            self.carries[owner.index()],
+            Storage::Cell | Storage::Tagged(_)
+        );
+        if is_destructured {
+            let planned = {
+                let mut carried: Vec<_> = locals
+                    .iter()
+                    .map(|value| value.as_ref().map(|value| value.carried(b)))
+                    .collect();
+                let base = carried.len();
+                let mut planned: Vec<_> = [first, second]
+                    .into_iter()
+                    .chain(arms)
+                    .map(|arm| {
+                        carried.extend(self.fields_carried(arm.ctor));
+                        let suffix = self.body_result(arm.body, &mut carried);
+                        carried.truncate(base);
+                        TagArm { arm, suffix }
+                    })
+                    .collect();
+                let mut suffix = ReturnValue::Never;
+                for arm in planned.iter_mut().rev() {
+                    suffix = widest(arm.suffix, suffix);
+                    arm.suffix = suffix;
+                }
+                planned
+            };
+            // A cell says which it is where it lies; a tagged union says it
+            // in its first leaf.
+            let tag = match scrutinee {
+                LoweredValue::One(cell) => b.cell_tag(*cell),
+                LoweredValue::Flat { values, .. } => values[0],
+            };
+            return self.cell_tags(b, scrutinee, tag, &planned, locals, statics);
+        }
+        // More than one arm means the value says which, so it is held, and
+        // held in one value: a product is held flat, and it has one arm.
+        let scrutinee = scrutinee.one();
+        // A number is the one thing left that is held as a scalar and still
+        // has two arms: which constructor it is, is whether it is nought.
+        // This asks the classifier representation selection asks, not the
+        // one the constant codec asks, which answers about encodings.
+        if let barb::TypeShape::Natural { empty: nil, .. } = barb::type_shape(self.barb, owner) {
+            // A number has exactly these two arms, whatever their tags.
+            let (empty, counted) = if first.ctor == nil {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            return self.natural_branch(b, scrutinee, &empty, &counted, locals, statics);
+        }
+        let arms = {
+            let mut carried = locals
+                .iter()
+                .map(|value| value.as_ref().map(|value| value.carried(b)))
+                .collect();
+            tag_plan([first, second].into_iter().chain(arms), |body| {
+                self.body_result(body, &mut carried)
+            })
+        };
+        let class = b.class(scrutinee);
+        self.tags(b, scrutinee, class, &arms, locals, statics)
+    }
+
+    /// Matching a sequence asks whether it is empty, which its length says;
+    /// the other arm reads the first element where the buffer holds it.
+    fn sequence_branch(
+        &self,
+        b: &mut Builder,
+        scrutinee: &LoweredValue,
+        arms: [barb::Arm; 2],
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
+        let result = {
+            let mut carried: Vec<_> = locals
+                .iter()
+                .map(|value| value.as_ref().map(|value| value.carried(b)))
+                .collect();
+            let base = carried.len();
+            let mut result = ReturnValue::Never;
+            for arm in arms {
+                carried.extend(self.fields_carried(arm.ctor));
+                result = widest(result, self.body_result(arm.body, &mut carried));
+                carried.truncate(base);
+            }
+            result
+        };
+        let owner = self.barb.ctor(arms[0].ctor).owner;
+        let barb::TypeShape::Sequence { empty, .. } = barb::type_shape(self.barb, owner) else {
+            unreachable!("a sequence's arms belong to a sequence");
+        };
+        let (nil, step) = if arms[0].ctor == empty {
+            (arms[0], arms[1])
+        } else {
+            (arms[1], arms[0])
+        };
+        let join = self.join(result);
+        let len = scrutinee.values()[2];
+        let zero = b.constant(Class::Word, 0);
+        let is_empty = b.compare(Relation::Equal, len, zero);
+        let results = b.if_(
+            is_empty,
+            &join,
+            |b| {
+                let result = self.only_arm(b, Some(scrutinee), &nil, locals, statics);
+                yielded(b, result, &join);
+            },
+            |b| {
+                let result = self.only_arm(b, Some(scrutinee), &step, locals, statics);
+                yielded(b, result, &join);
+            },
+        );
+        result.map(|carried| LoweredValue::of(carried, &results))
+    }
+
+    fn natural_branch(
+        &self,
+        b: &mut Builder,
+        scrutinee: ValueId,
+        empty: &barb::Arm,
+        counted: &barb::Arm,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
+        let class = b.class(scrutinee);
+        // Both arms answer alike, so whichever of them comes back says what
+        // the match holds. An arm that leaves says nothing about it.
+        // The counting arm binds what the scrutinee wraps, which holds what
+        // the scrutinee holds.
+        let result = {
+            let mut carried = locals
+                .iter()
+                .map(|value| value.as_ref().map(|value| value.carried(b)))
+                .collect();
+            let result = self.body_result(empty.body, &mut carried);
+            carried.push(Some(Carried::One(class)));
+            widest(result, self.body_result(counted.body, &mut carried))
+        };
+        let join = self.join(result);
+        let zero = b.constant(class, 0);
+        let is_zero = b.compare(Relation::Equal, scrutinee, zero);
+        let results = b.if_(
+            is_zero,
+            &join,
+            |b| {
+                let mut inner = locals.to_vec();
+                let mut inner_statics = statics.to_vec();
+                let result = self.body(b, empty.body, &mut inner, &mut inner_statics);
+                yielded(b, result, &join);
+            },
+            |b| {
+                let mut inner = locals.to_vec();
+                let mut inner_statics = statics.to_vec();
+                let one = b.constant(class, 1);
+                let predecessor = b.binary(Binary::Sub, scrutinee, one);
+                inner.push(Some(LoweredValue::One(predecessor)));
+                inner_statics.push(None);
+                let result = self.body(b, counted.body, &mut inner, &mut inner_statics);
+                yielded(b, result, &join);
+            },
+        );
+        result.map(|carried| LoweredValue::of(carried, &results))
+    }
+
+    fn only_arm(
+        &self,
+        b: &mut Builder,
+        scrutinee: Option<&LoweredValue>,
+        arm: &barb::Arm,
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
+        let mut inner = locals.to_vec();
+        let mut inner_statics = statics.to_vec();
+        let owner = self.barb.ctor(arm.ctor).owner;
+        // Only a step that binds something reads the value it steps into,
+        // and a type carrying nothing has no such step.
+        if let Some(scrutinee) = scrutinee {
+            // Ask transparency first, the way construction does. A wrapper
+            // around a product is held as that product, so its storage
+            // class is the product's -- and taking one apart here would
+            // take the product apart a step early.
+            if barb::single_field(self.barb, owner).is_some() {
+                inner.push(Some(scrutinee.clone()));
+                inner_statics.push(None);
+            } else if self.carries[owner.index()] == Storage::Seq {
+                self.bind_sequence_fields(b, scrutinee, arm.ctor, &mut inner, &mut inner_statics);
+            } else if let Storage::Flat(_) = self.carries[owner.index()] {
+                self.bind_flat_fields(scrutinee.values(), arm.ctor, &mut inner, &mut inner_statics);
+            } else if let Storage::Tagged(run) = self.carries[owner.index()] {
+                let values = scrutinee.values();
+                self.bind_tagged_fields(b, values, (arm.ctor, run), &mut inner, &mut inner_statics);
+            } else if self.carries[owner.index()] == Storage::Cell {
+                self.bind_cell_fields(b, scrutinee.one(), arm.ctor, &mut inner, &mut inner_statics);
+            } else if let barb::TypeShape::Sequence { push, .. }
+            | barb::TypeShape::Natural { push, .. }
+            | barb::TypeShape::Spine { push, .. } = barb::type_shape(self.barb, owner)
+                && arm.ctor == push
+            {
+                let scrutinee = scrutinee.one();
+                let one = b.constant(b.class(scrutinee), 1);
+                inner.push(Some(LoweredValue::One(b.binary(
+                    Binary::Sub,
+                    scrutinee,
+                    one,
+                ))));
+                inner_statics.push(None);
+            }
+        } else {
+            // The arm still binds what its constructor declares, and a
+            // constructor of a type carrying nothing declares nothing that
+            // is carried either.
+            for carried in self.fields_carried(arm.ctor) {
+                inner.push(None);
+                inner_statics.push(None);
+                let message = "a carried field belongs to a carried type";
+                debug_assert!(carried.is_none(), "{message}");
+            }
+        }
+        self.body(b, arm.body, &mut inner, &mut inner_statics)
+    }
+
+    /// A step of a sequence binds its element, read from the buffer, and its
+    /// rest, which is the same buffer from one element on. An empty one binds
+    /// nothing.
+    fn bind_sequence_fields(
+        &self,
+        b: &mut Builder,
+        scrutinee: &LoweredValue,
+        ctor: barb::CtorId,
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
+    ) {
+        let owner = self.barb.ctor(ctor).owner;
+        let barb::TypeShape::Sequence { recursive, .. } = barb::type_shape(self.barb, owner) else {
+            unreachable!("a sequence's constructor belongs to a sequence");
+        };
+        let &[buffer, first, len] = scrutinee.values() else {
+            unreachable!("a sequence is held as its buffer, start and length");
+        };
+        for (at, carried) in self.fields_carried(ctor).enumerate() {
+            let field = carried.map(|carried| {
+                if at == recursive {
+                    let one = b.constant(Class::Word, 1);
+                    let later = b.binary(Binary::Add, first, one);
+                    // A length is counted in a word, whatever its class
+                    // says it can be: the host's count of its arguments
+                    // says more.
+                    let shorter = b.binary_at(Class::Word, Binary::Sub, len, one);
+                    return LoweredValue::of(carried, &[buffer, later, shorter]);
+                }
+                let shape = self.element_shape(b, ctor, at);
+                let values: Vec<_> = (0u32..)
+                    .zip(self.classes(&carried))
+                    .map(|(leaf, &class)| {
+                        b.buffer_field(class, shape, BufferPosition::new(buffer, first), leaf)
+                    })
+                    .collect();
+                LoweredValue::of(carried, &values)
+            });
+            locals.push(field);
+            statics.push(None);
+        }
+    }
+
+    /// Taking a flat product apart reads nothing: each field is the run of
+    /// its leaves, where construction laid them.
+    fn bind_flat_fields(
+        &self,
+        values: &[ValueId],
+        ctor: barb::CtorId,
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
+    ) {
+        let mut rest = values;
+        for carried in self.fields_carried(ctor) {
+            let field = carried.map(|carried| {
+                let (field, after) = rest.split_at(self.classes(&carried).len());
+                rest = after;
+                LoweredValue::of(carried, field)
+            });
+            locals.push(field);
+            statics.push(None);
+        }
+        debug_assert!(rest.is_empty(), "every leaf belongs to a field");
+    }
+
+    /// Taking a tagged union apart reads each field's leaves from the slots
+    /// its constructor laid them in, at the classes the field says: a slot
+    /// is as wide as the widest leaf any constructor puts in it.
+    fn bind_tagged_fields(
+        &self,
+        b: &mut Builder,
+        values: &[ValueId],
+        (ctor, run): (barb::CtorId, barb::Range),
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
+    ) {
+        let slots = self.slots(ctor, run);
+        let mut slots = slots.iter();
+        for carried in self.fields_carried(ctor) {
+            let field = carried.map(|carried| {
+                let leaves: Vec<_> = self
+                    .classes(&carried)
+                    .iter()
+                    .map(|&class| {
+                        let slot = *slots.next().expect("a slot per leaf");
+                        met(b, values[slot], class)
+                    })
+                    .collect();
+                LoweredValue::of(carried, &leaves)
+            });
+            locals.push(field);
+            statics.push(None);
+        }
+    }
+
+    fn bind_cell_fields(
+        &self,
+        b: &mut Builder,
+        scrutinee: ValueId,
+        ctor: barb::CtorId,
+        locals: &mut Vec<Option<LoweredValue>>,
+        statics: &mut Vec<Option<Fact>>,
+    ) {
+        let mut index = 0;
+        let shape = self.cell_shape(b, ctor);
+        for carried in self.fields_carried(ctor) {
+            let field = carried.map(|carried| {
+                let values: Vec<_> = self
+                    .classes(&carried)
+                    .iter()
+                    .map(|&class| {
+                        let field = b.cell_field(class, shape, scrutinee, index);
+                        index += 1;
+                        field
+                    })
+                    .collect();
+                LoweredValue::of(carried, &values)
+            });
+            locals.push(field);
+            statics.push(None);
+        }
+    }
+
+    /// Matching a tag asks which one it is, arm by arm. The last needs no
+    /// asking: nothing else is left for the value to be.
+    ///
+    /// A run of tests is what a target has instructions for. Anything
+    /// cleverer -- a jump table, a search -- wants more constructors than
+    /// anything here has, and would be this tier deciding what a target is
+    /// better placed to.
+    pub(super) fn tags(
+        &self,
+        b: &mut Builder,
+        scrutinee: ValueId,
+        class: Class,
+        arms: &[TagArm],
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
+        let (
+            TagArm {
+                arm,
+                suffix: result,
+            },
+            rest,
+        ) = arms.split_first().expect("an arm to match");
+        if rest.is_empty() {
+            let mut inner = locals.to_vec();
+            let mut inner_statics = statics.to_vec();
+            return self.body(b, arm.body, &mut inner, &mut inner_statics);
+        }
+        let join = self.join(*result);
+        let tag = b.constant(class, u64::from(self.barb.tag(arm.ctor)));
+        let is_this_one = b.compare(Relation::Equal, scrutinee, tag);
+        let results = b.if_(
+            is_this_one,
+            &join,
+            |b| {
+                let mut inner = locals.to_vec();
+                let mut inner_statics = statics.to_vec();
+                let result = self.body(b, arm.body, &mut inner, &mut inner_statics);
+                yielded(b, result, &join);
+            },
+            |b| {
+                let result = self.tags(b, scrutinee, class, rest, locals, statics);
+                yielded(b, result, &join);
+            },
+        );
+        result.map(|carried| LoweredValue::of(carried, &results))
+    }
+
+    /// Matching a cell or a tagged union asks which constructor its tag
+    /// says, arm by arm, and each arm takes its fields apart.
+    fn cell_tags(
+        &self,
+        b: &mut Builder,
+        lowered: &LoweredValue,
+        discriminator: ValueId,
+        arms: &[TagArm],
+        locals: &Locals,
+        statics: &[Option<Fact>],
+    ) -> ReturnValue<LoweredValue> {
+        let (
+            TagArm {
+                arm,
+                suffix: result,
+            },
+            rest,
+        ) = arms.split_first().expect("an arm to match");
+        if rest.is_empty() {
+            return self.only_arm(b, Some(lowered), arm, locals, statics);
+        }
+        let join = self.join(*result);
+        let class = b.class(discriminator);
+        let tag = b.constant(class, u64::from(self.barb.tag(arm.ctor)));
+        let is_this_one = b.compare(Relation::Equal, discriminator, tag);
+        let results = b.if_(
+            is_this_one,
+            &join,
+            |b| {
+                let result = self.only_arm(b, Some(lowered), arm, locals, statics);
+                yielded(b, result, &join);
+            },
+            |b| {
+                let result = self.cell_tags(b, lowered, discriminator, rest, locals, statics);
+                yielded(b, result, &join);
+            },
+        );
+        result.map(|carried| LoweredValue::of(carried, &results))
+    }
+
+    /// What a body answers, read off its shape: an `if` has to be told what
+    /// its arms leave with before either of them is lowered.
+    ///
+    /// Local presence is occurrence-specific, not an `ExprId` cache. Reuse the
+    /// scratch stack across siblings, restoring it even when a binding exits.
+    pub(super) fn body_result(
+        &self,
+        body: barb::Body,
+        carried: &mut Vec<Option<Carried>>,
+    ) -> ReturnValue<Carried> {
+        let base = carried.len();
+        let result = 'body: {
+            for &binding in self.barb.bindings(body.bindings) {
+                let result = self.expression_result(binding, carried);
+                if matches!(result, ReturnValue::Never) {
+                    break 'body result;
+                }
+                carried.push(result.into_option());
+            }
+            self.expression_result(body.tail, carried)
+        };
+        carried.truncate(base);
+        result
+    }
+
+    /// Whether a call of `function` at `expr`, not going round, does not
+    /// come back where it is written: a held loop, its call of the function
+    /// holding it, and a call never made.
+    fn stays(&self, function: barb::FnId, expr: barb::ExprId) -> bool {
+        self.enclosing_loop(function).is_some()
+            || self.onward.borrow().contains(&expr)
+            || matches!(
+                self.callees.get(function.index()),
+                Some(Callee::NeverCalled(_))
+            )
+    }
+
+    fn expression_result(
+        &self,
+        expr: barb::ExprId,
+        carried: &mut Vec<Option<Carried>>,
+    ) -> ReturnValue<Carried> {
+        match self.barb.expr(expr) {
+            barb::Expr::Static(value) => {
+                let ty = self.barb.constant(value).owner();
+                self.return_kind(ty)
+                    .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
+            }
+            barb::Expr::Con(ctor, _) => {
+                let ty = self.barb.ctor(ctor).owner;
+                self.return_kind(ty)
+                    .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
+            }
+            // A call of itself in tail position goes round again rather
+            // than answering here.
+            barb::Expr::Call(..) if self.is_loop_back_edge(expr) => ReturnValue::Never,
+            // So does a held loop, and its call of the function holding it;
+            // and a call never made does not come back where it is written.
+            barb::Expr::Call(function, _) if self.stays(function, expr) => ReturnValue::Never,
+            barb::Expr::Call(function, _) => {
+                let ty = self.barb.function(function).result;
+                self.return_kind(ty)
+                    .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
+            }
+            barb::Expr::Match(_, arms) => {
+                let base = carried.len();
+                let mut result = ReturnValue::Never;
+                for arm in reachable(self.barb, arms, self.facts.scrutinee_bounds(expr)) {
+                    carried.extend(self.fields_carried(arm.ctor));
+                    result = widest(result, self.body_result(arm.body, carried));
+                    carried.truncate(base);
+                }
+                result
+            }
+            barb::Expr::Atom(atom) => match carried[atom.0.index()] {
+                Some(Carried::One(Class::Cell)) => ReturnValue::Value(Carried::One(Class::Cell)),
+                Some(Carried::One(_)) => ReturnValue::Value(Carried::One(self.width(expr))),
+                Some(flat @ Carried::Flat(_)) => ReturnValue::Value(flat),
+                None => ReturnValue::Nothing,
+            },
+        }
+    }
+
+    /// Whether a type answers with a value, nothing where it carries
+    /// nothing, and nothing ever where it has no values at all.
+    pub(super) fn return_kind(&self, id: barb::TypeId) -> ReturnValue<()> {
+        if uninhabited(self.barb, id) {
+            return ReturnValue::Never;
+        }
+        self.carries[id.index()].carried().then_some(()).into()
+    }
+}
