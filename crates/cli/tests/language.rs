@@ -593,17 +593,17 @@ const RUNNING: &[Program] = &[
         expected: 96,
     },
     Program {
-        name: "a name bound twice in a clause's head matches equal values",
+        name: "`==` in a clause's head compares with a name bound before it there",
         source: "doubled : List(Nat) -> Bool
-         doubled([a, a]) -> True
+         doubled([a, ==a]) -> True
          doubled(_) -> False
 
          same : (Nat, Nat) -> Nat
-         same(n, n) if n > 0 -> 4
+         same(n, ==n) if n > 0 -> 4
          same(_, _) -> 0
 
          paired : List((Str, Nat)) -> Nat
-         paired([(key, v), (key, w), *_]) -> v + w
+         paired([(key, v), (==key, w), *_]) -> v + w
          paired(_) -> 0
 
          main! : Host -> []

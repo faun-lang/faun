@@ -145,24 +145,13 @@ impl ClauseResolver<'_> {
                 },
             ));
         }
-        self.rebind(name, spelling)
+        Ok(self.rebind(name, spelling))
     }
 
-    pub(super) fn rebind(
-        &mut self,
-        name: s::Name,
-        spelling: Symbol,
-    ) -> Result<h::Pattern, PassError> {
-        if let Some(bound) = self.shadowing.as_mut()
-            && !bound.insert(spelling)
-        {
-            return Err(error(
-                self.module,
-                name.0,
-                ResolveError::RepeatedLocal {
-                    name: name.text(self.source).to_owned(),
-                },
-            ));
+    /// The caller has checked that this pattern does not bind the name yet.
+    pub(super) fn rebind(&mut self, name: s::Name, spelling: Symbol) -> h::Pattern {
+        if let Some(bound) = self.shadowing.as_mut() {
+            bound.insert(spelling);
         }
         let local = self.fresh_local();
         self.locals.insert(spelling, local);
@@ -178,7 +167,7 @@ impl ClauseResolver<'_> {
                 },
             });
         }
-        Ok(h::Pattern::Bind(local))
+        h::Pattern::Bind(local)
     }
 
     /// A branch's unused rebinding is lost when that branch ends.

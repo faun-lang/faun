@@ -754,7 +754,7 @@ fn is_inner_module(path: &Path) -> bool {
 fn syntax_examples_pass() {
     let Checked { failed, count } = support::test_file(&example("syntax/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
-    assert_eq!(count, 176);
+    assert_eq!(count, 177);
 }
 
 /// These run as `faun test` does, since their floats are the machine's own.

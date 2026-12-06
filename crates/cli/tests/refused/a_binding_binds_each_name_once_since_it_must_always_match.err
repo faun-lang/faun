@@ -4,5 +4,4 @@ error: this pattern names `a` twice
 5 |   (a, a) = (n, n)
   |       ^ named again here
   |
-  = note: only clause parameters and tests can compare repeated names
   = help: give each part its own name

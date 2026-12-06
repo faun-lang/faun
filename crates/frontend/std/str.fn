@@ -195,7 +195,7 @@ utf8(_, _, _, _) -> False
 
 strip_prefix : (List(U8), List(U8)) -> Result(List(U8), [Mismatch])
 strip_prefix(bytes, []) -> Ok(bytes)
-strip_prefix([byte, *rest], [byte, *prefix]) -> strip_prefix(rest, prefix)
+strip_prefix([byte, *rest], [==byte, *prefix]) -> strip_prefix(rest, prefix)
 strip_prefix(_, _) -> Err(Mismatch)
 
 # Both accumulators are reversed. A separator match always consumes

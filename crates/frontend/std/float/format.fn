@@ -68,8 +68,8 @@ unpack({hidden, field_max, sign, *}, bits) -> (
 )
 
 classify : (Nat, Nat, Bool, Nat, Nat) -> Unpacked
-classify(_, field_max, negative, field_max, 0) -> Inf(negative)
-classify(_, field_max, _, field_max, _) -> NaN
+classify(_, field_max, negative, ==field_max, 0) -> Inf(negative)
+classify(_, field_max, _, ==field_max, _) -> NaN
 classify(_, _, negative, 0, fraction) -> Finite(negative, fraction, 1)
 classify(hidden, _, negative, field, fraction) -> Finite(negative, fraction + hidden, field)
 
@@ -244,7 +244,7 @@ add_led(fmt, s, ma, ea, t, mb, eb) -> (
 
 # Exact cancellation produces `+0` under round-to-nearest.
 add_aligned : (Format, Bool, Nat, Bool, Nat, Nat) -> Nat
-add_aligned(fmt, s, xa, s, xb, e) -> round_pack(fmt, s, xa + xb, e)
+add_aligned(fmt, s, xa, ==s, xb, e) -> round_pack(fmt, s, xa + xb, e)
 add_aligned(fmt, s, xa, _, xb, e) if xa > xb -> round_pack(fmt, s, xa - xb, e)
 add_aligned(fmt, _, xa, t, xb, e) if xb > xa -> round_pack(fmt, t, xb - xa, e)
 add_aligned(_, _, _, _, _, _) -> 0

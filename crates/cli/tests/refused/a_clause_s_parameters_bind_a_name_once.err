@@ -1,0 +1,7 @@
+error: this pattern names `x` twice
+ --> a_clause_s_parameters_bind_a_name_once.fn:2:9
+  |
+2 | same(x, x) -> True
+  |         ^ named again here
+  |
+  = help: write `==x` to compare the two

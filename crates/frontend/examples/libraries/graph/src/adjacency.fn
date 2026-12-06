@@ -17,7 +17,7 @@ node_bound(count, edges) -> edges.fold(count, |most, (source, target, _)| most.m
 
 # An edge followed either way: from each end, and a loop once.
 both_ways : ((Nat, Nat, e)) -> List((Nat, Nat, e))
-both_ways(edge is (source, source, _)) -> [edge]
+both_ways(edge is (source, ==source, _)) -> [edge]
 both_ways(edge is (source, target, weight)) -> [edge, (target, source, weight)]
 
 turned_round : ((Nat, Nat, e)) -> (Nat, Nat, e)

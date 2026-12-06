@@ -39,8 +39,7 @@ describe(Err(Missing)) -> "missing"
 | Record, tuple      | `{x, y: p, *}`, `(a, b)` | `*` leaves other fields    |
 | Alternatives       | `Circle(n) \| Square(n)` | same names, same types     |
 | Whole and parts    | `right is [y, *_]`       | binds the whole as `right` |
-| Equal to a name    | `Ok(==node)`             | a part, outside any `\|`   |
-| A name twice       | `[a, a, *_]`             | asks the two parts equal   |
+| Equal to a name    | `Ok(==n)`, `[a, ==a]`    | a part, outside any `\|`   |
 
 The ranges are described in full in the standard README's Ranges section.
 
@@ -135,8 +134,8 @@ first_over(xs, k) -> (
 A definition's clauses, and the arms of an `is`, must cover every value
 they destructure. A clause or arm with a guard covers nothing, since the
 guard may fail; so does any pattern that is a test of equality or order:
-a range, a string, a numeral of anything but `Nat` or `Int`, and a name
-written twice. A list's end that tests its elements, `[*rest, Leave(n)]`,
+a range, a string, a numeral of anything but `Nat` or `Int`, and
+`==name`. A list's end that tests its elements, `[*rest, Leave(n)]`,
 covers where every list pattern beside it reads the same from the end, as
 `[]`, `[a, b]` and `[*_, x]` do: those are judged as the list turned round.
 Beside a front that tests, `[Enter(n), *rest]`, it covers nothing. Missing
@@ -163,21 +162,22 @@ everything the test does not match.
 
 ## Comparing in a pattern
 
-A name in a pattern always binds. To compare with a name from outside the
-pattern, write `==name`; to ask two parts of one pattern equal, write the
-name twice. Both are asked by the type's `equals`, after the rest of the
-pattern has matched and before the guard.
+A name in a pattern always binds, and a pattern binds each name once. To
+compare, write `==name`. The name is one bound already, outside the
+pattern or earlier in it, the nearest where both have it. The comparison
+is the type's `equals`, after the rest of the pattern has matched and
+before the guard.
 
 ```ruby ignore
 found(r, node) -> r is Ok(==node)
 
-strip_prefix([byte, *rest], [byte, *prefix]) -> strip_prefix(rest, prefix)
+strip_prefix([byte, *rest], [==byte, *prefix]) -> strip_prefix(rest, prefix)
 
 merge([x, *xs], right is [y, *_]) if x <= y -> [x, *merge(xs, right)]
 ```
 
 `==name` compares a part, never a test's whole pattern, which is `x == y`.
-`[a, ==a]` is rejected: `==` reads as reaching outside the pattern.
+`[a, a]` is rejected, with help to write `[a, ==a]`.
 
 ## Binding again
 
@@ -390,14 +390,16 @@ penultimate conditional syntax: `is` means "which is" there as it does in a
 test. Rust's and Haskell's `@` is a token for it, and OCaml's and Roc's
 `as` a keyword; Faun needed neither.
 
-### Why does a name written twice ask for equality?
+### Why can't a name written twice ask for equality?
 
-A pattern cannot bind one name to two values, so the only meaning left is
-that the two are equal. Written so, the clause reads as its definition:
-`strip_prefix([byte, *rest], [byte, *prefix])`. Ori rejected a name twice
-and asked for a guard; in Faun, guards asking two parameters' parts equal
-became repeated names. The cost is that such a clause covers only equal
-values, so another must cover the rest.
+It did at first: `strip_prefix([byte, *rest], [byte, *prefix])` reads as its
+definition. But a name then meant three things. Twice in a clause's
+parameters it compared, twice in a lambda's it was rejected, and in a test
+the name of a parameter bound again. Among many parameters a comparison
+was easy to miss, as in `add_aligned(fmt, s, xa, s, xb, e)`.
+
+Now a name binds and `==name` compares, wherever they are. The cost is two
+characters, `[==byte, *prefix]`, in the thirteen patterns that used it.
 
 ### Why are patterns spelled as the expressions that build them?
 
@@ -406,8 +408,8 @@ One spelling to learn, and a pattern is a picture of the value it matches:
 result, `(a, b)` swaps. A value written by `to_str`, `Invalid(3)` or `[1,
 2, 3]`, is also the pattern that matches it.
 
-The exceptions are the tests, which build nothing: ranges, `==name`, a
-name written twice, `name is pattern`, and a list's end, `[*init, last]`,
+The exceptions are the tests, which build nothing: ranges, `==name`,
+`name is pattern`, and a list's end, `[*init, last]`,
 which takes a list apart from the end but is rejected where a list is
 built, offering `init.append(last)`.
 
@@ -521,6 +523,8 @@ mismatch notes that such a block returns `{}`, and points at its last line.
   shadowing, and a binding again that nothing reads is rejected; `continue`
   and `break`, which leaving lines and arms had taken beside `return`, went
   with loops ([iteration](../iteration.md)).
+- **2026-12-06:** a name written twice in a pattern came to be rejected, and
+  `==name` came to reach a name bound earlier in its own pattern.
 - **2026-12-06:** a clause or arm that cannot run came to be rejected. It
   had been left to a linter.
 

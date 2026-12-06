@@ -1,0 +1,3 @@
+same : (Nat, Nat) -> Bool
+same(x, x) -> True
+same(_, _) -> False

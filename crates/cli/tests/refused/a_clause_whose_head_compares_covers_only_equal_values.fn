@@ -1,4 +1,4 @@
 import std.host {Host}
 
 same : (Nat, Nat) -> Nat
-same(n, n) -> n
+same(n, ==n) -> n

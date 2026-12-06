@@ -29,7 +29,7 @@ Regex : [
   derive : (Regex, U8) -> Regex
   derive(Nothing | Empty, _) -> Nothing
   derive(Any, _) -> Empty
-  derive(Char(byte), byte) -> Empty
+  derive(Char(byte), ==byte) -> Empty
   derive(Char(_), _) -> Nothing
   derive(Seq(a, b), byte) if a.nullable() -> alt(seq(a.derive(byte), b), b.derive(byte))
   derive(Seq(a, b), byte) -> seq(a.derive(byte), b)
