@@ -337,6 +337,7 @@ impl Parser<'_> {
         enclosing: Enclosing,
         mut each: impl FnMut(&mut Self, Option<Line>, Span),
     ) {
+        let mut failed_column = None;
         let mut failures = 0;
         loop {
             match self.peek() {
@@ -351,6 +352,10 @@ impl Parser<'_> {
             let start = self.at;
             self.line = start;
             let marks = self.stacks.marks();
+            // Lines indented below a failed one are most likely its own, and
+            // what is wrong with them follows from its error.
+            let follows_failure =
+                failed_column.is_some_and(|failed| self.unexpected().column(start) > failed);
             match self
                 .line()
                 .and_then(|line| self.line_end(enclosing).map(|()| line))
@@ -361,7 +366,10 @@ impl Parser<'_> {
                 }
                 Err(error) => {
                     failures += 1;
-                    self.errors.push(error);
+                    if !follows_failure {
+                        failed_column = Some(self.unexpected().column(start));
+                        self.errors.push(error);
+                    }
                     self.recover(start, marks, failures, enclosing);
                     let span = self.written_since(start);
                     each(self, None, span);
