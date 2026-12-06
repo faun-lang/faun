@@ -1,0 +1,10 @@
+error: mismatched types
+ --> a_large_record_shows_only_the_field_that_differs.fn:7:20
+  |
+3 | greet : Person -> Str
+  | --------------------- function defined here
+...
+7 | f(person) -> greet(person)
+  |              ----- ^^^^^^ expected `{age: Nat, …}`, found `{age: Str, …}`
+  |              |
+  |              arguments to this function are incorrect

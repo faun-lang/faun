@@ -10,5 +10,5 @@ error: mismatched types
 251 |   try_map : (List(a), a -> Result(b, e)) -> Result(List(b), e)
     |   ------------------------------------------------------------ method defined here
     |
-    = note: expected `U8 -> Result(_, _)`
-               found `Str -> Result((Dir, Nat), [Bad, *])`
+    = note: expected `U8 -> …`
+               found `Str -> …`

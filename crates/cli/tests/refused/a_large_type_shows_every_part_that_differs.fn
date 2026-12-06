@@ -1,0 +1,5 @@
+count : List({name: Str, age: Nat, city: Str, email: Str}) -> Nat
+count(_) -> 0
+
+f : List({name: Nat, age: Str, city: Str, email: Str}) -> Nat
+f(people) -> count(people)

@@ -1,0 +1,7 @@
+Person = {name: Str, age: Nat, city: Str, email: Str}
+
+greet : Person -> Str
+greet(person) -> person.name
+
+f : {name: Str, age: Str, city: Str, email: Str} -> Str
+f(person) -> greet(person)

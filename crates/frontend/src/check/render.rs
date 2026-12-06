@@ -1,32 +1,72 @@
 //! Print types in errors as a reader writes them.
+//!
+//! A pair of large types is printed with `…` for the parts in which they
+//! agree, so the reader does not have to search for the difference.
 
 use super::ty::{Ty, View};
-use super::unify::IMPLIED;
-use crate::Symbols;
+use super::unify::{IMPLIED, Tag, entries, tags};
+use crate::{Symbol, Symbols};
+
+/// Types up to this many characters are easier to read whole.
+const SMALL: usize = 30;
+
+const ELIDED: &str = "…";
+
+pub(super) struct TypePair {
+    pub(super) expected: String,
+    pub(super) found: String,
+}
 
 pub(super) fn show(ty: impl Into<Ty>, symbols: &Symbols) -> String {
-    render(ty.into(), symbols, None)
+    Printer {
+        symbols,
+        rests: None,
+    }
+    .whole(ty.into())
+}
+
+pub(super) fn is_small(shown: &str) -> bool {
+    shown.chars().count() <= SMALL
+}
+
+pub(super) fn show_pair(
+    expected: impl Into<Ty>,
+    found: impl Into<Ty>,
+    symbols: &Symbols,
+) -> TypePair {
+    let (expected, found) = (expected.into(), found.into());
+    let whole = numbered_if_alike(expected, found, symbols, |printer, ty, _| printer.whole(ty));
+    if (is_small(&whole.expected) && is_small(&whole.found)) || !differ(expected, found) {
+        return whole;
+    }
+    numbered_if_alike(expected, found, symbols, |printer, ty, other| {
+        printer.against(ty, Some(other))
+    })
 }
 
 /// When two types display alike, number their rigid tails to show the
 /// difference.
-pub(super) fn format_type_pair(
-    expected: impl Into<Ty>,
-    found: impl Into<Ty>,
+fn numbered_if_alike(
+    expected: Ty,
+    found: Ty,
     symbols: &Symbols,
-) -> (String, String) {
-    let (expected, found) = (expected.into(), found.into());
-    let (shown_expected, shown_found) = (show(expected, symbols), show(found, symbols));
-    if shown_expected != shown_found {
-        return (shown_expected, shown_found);
+    print: impl Fn(&Printer<'_>, Ty, Ty) -> String,
+) -> TypePair {
+    let pair = |rests: Option<&[u32]>| {
+        let printer = Printer { symbols, rests };
+        TypePair {
+            expected: print(&printer, expected, found),
+            found: print(&printer, found, expected),
+        }
+    };
+    let plain = pair(None);
+    if plain.expected != plain.found {
+        return plain;
     }
     let mut rests = Vec::new();
     rigid_rests(expected, &mut rests);
     rigid_rests(found, &mut rests);
-    (
-        render(expected, symbols, Some(&rests)),
-        render(found, symbols, Some(&rests)),
-    )
+    pair(Some(&rests))
 }
 
 pub(super) fn rests_tags(ty: impl Into<Ty>) -> bool {
@@ -55,87 +95,199 @@ fn rigid_rests(ty: Ty, rests: &mut Vec<u32>) {
     }
 }
 
-/// Print numbered tails when requested and omit implicit tails by default.
-fn render(ty: Ty, symbols: &Symbols, rests: Option<&[u32]>) -> String {
-    let show = |ty: Ty, symbols: &Symbols| render(ty, symbols, rests);
-    let rest = |tail: Option<Ty>| match (tail.map(Ty::view), rests) {
-        (Some(View::Var(_)), _) => Some("*".to_owned()),
-        (Some(View::Rigid(rest)), None) => (rest & IMPLIED == 0).then(|| "*".to_owned()),
-        (Some(View::Rigid(rest)), Some(rests)) => {
-            let at = rests.iter().position(|listed| *listed == rest)?;
-            Some(if rests.len() == 1 {
-                "*".to_owned()
-            } else {
-                format!("*{}", at + 1)
-            })
+/// An unknown type agrees with every other.
+pub(super) fn differ(a: Ty, b: Ty) -> bool {
+    match (a.view(), b.view()) {
+        _ if a == b => false,
+        (View::Var(_), _) | (_, View::Var(_)) => false,
+        (View::Named(a, xs), View::Named(b, ys)) => a != b || any_differ(xs, ys),
+        (View::Tuple(xs), View::Tuple(ys)) => any_differ(xs, ys),
+        (View::Function(xs, x), View::Function(ys, y)) => any_differ(xs, ys) || differ(x, y),
+        (View::Record(xs, x), View::Record(ys, y)) => {
+            rows_differ(&Row::new(entries(xs), x), &Row::new(entries(ys), y))
         }
-        _ => None,
-    };
-    match ty.view() {
-        // A flexible variable has no source-level identity.
-        View::Var(_) => "_".to_owned(),
-        View::Rigid(variable) => format!("'a{variable}"),
-        View::Named(name, []) => symbols.spelling(name).to_owned(),
-        View::Named(name, arguments) => format!(
-            "{}({})",
-            symbols.spelling(name),
-            arguments
-                .iter()
-                .map(|ty| show(*ty, symbols))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        // Keep parentheses around a lone tuple or function parameter to avoid
-        // changing how it parses.
-        View::Function(parameters, result) => match parameters {
-            [one] if !matches!(one.view(), View::Tuple(_) | View::Function(..)) => {
-                format!("{} -> {}", show(*one, symbols), show(result, symbols))
+        (View::Variants(xs, x), View::Variants(ys, y)) => {
+            rows_differ(&Row::new(tags(xs), x), &Row::new(tags(ys), y))
+        }
+        _ => true,
+    }
+}
+
+fn any_differ(xs: &[Ty], ys: &[Ty]) -> bool {
+    xs.len() != ys.len() || xs.iter().zip(ys).any(|(x, y)| differ(*x, *y))
+}
+
+struct Row {
+    entries: Vec<Tag>,
+    tail: Option<Ty>,
+}
+
+impl Row {
+    const fn new(entries: Vec<Tag>, tail: Option<Ty>) -> Self {
+        Self { entries, tail }
+    }
+
+    fn find(&self, name: Symbol) -> Option<&'static [Ty]> {
+        self.entries
+            .iter()
+            .find(|(found, _)| *found == name)
+            .map(|(_, fields)| *fields)
+    }
+
+    fn lacks(&self, (name, fields): Tag) -> bool {
+        self.find(name)
+            .map_or_else(|| !self.is_unfinished(), |found| any_differ(found, fields))
+    }
+
+    fn is_unfinished(&self) -> bool {
+        matches!(self.tail.map(Ty::view), Some(View::Var(_)))
+    }
+
+    fn tail_differs(&self, other: &Self) -> bool {
+        !self.is_unfinished() && !other.is_unfinished() && self.tail != other.tail
+    }
+}
+
+fn rows_differ(a: &Row, b: &Row) -> bool {
+    a.tail_differs(b)
+        || a.entries.iter().any(|entry| b.lacks(*entry))
+        || b.entries.iter().any(|entry| a.lacks(*entry))
+}
+
+struct Printer<'a> {
+    symbols: &'a Symbols,
+    /// The rigid tails to number. Without them, an implicit tail is left out.
+    rests: Option<&'a [u32]>,
+}
+
+impl Printer<'_> {
+    fn whole(&self, ty: Ty) -> String {
+        self.against(ty, None)
+    }
+
+    fn part(&self, ty: Ty, other: Option<Ty>) -> String {
+        match other {
+            Some(other) if !differ(ty, other) => ELIDED.to_owned(),
+            _ => self.against(ty, other),
+        }
+    }
+
+    fn parts(&self, types: &[Ty], others: Option<&[Ty]>) -> String {
+        let others = others.filter(|others| others.len() == types.len());
+        let shown: Vec<_> = types
+            .iter()
+            .enumerate()
+            .map(|(at, ty)| self.part(*ty, others.map(|others| others[at])))
+            .collect();
+        shown.join(", ")
+    }
+
+    /// Print `ty`, with the parts elided in which it agrees with `other`.
+    fn against(&self, ty: Ty, other: Option<Ty>) -> String {
+        let other = other.map(Ty::view);
+        match ty.view() {
+            // A flexible variable has no source-level identity.
+            View::Var(_) => "_".to_owned(),
+            View::Rigid(variable) => format!("'a{variable}"),
+            View::Named(name, []) => self.symbols.spelling(name).to_owned(),
+            View::Named(name, arguments) => {
+                let others = match other {
+                    Some(View::Named(other, others)) if other == name => Some(others),
+                    _ => None,
+                };
+                let arguments = self.parts(arguments, others);
+                format!("{}({arguments})", self.symbols.spelling(name))
             }
-            _ => format!(
-                "({}) -> {}",
-                parameters
-                    .iter()
-                    .map(|ty| show(*ty, symbols))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                show(result, symbols)
-            ),
-        },
-        View::Variants(tags, tail) => {
-            let mut tags: Vec<_> = tags.iter().map(|(name, fields)| (*name, fields)).collect();
-            symbols.sort_named(&mut tags);
-            let mut shown: Vec<_> = tags
-                .into_iter()
-                .map(|(name, fields)| {
-                    if fields.is_empty() {
-                        symbols.spelling(name).to_owned()
-                    } else {
-                        let fields: Vec<_> = fields.iter().map(|ty| show(*ty, symbols)).collect();
-                        format!("{}({})", symbols.spelling(name), fields.join(", "))
+            View::Function(parameters, result) => {
+                let (others, other_result) = match other {
+                    Some(View::Function(others, result)) => (Some(others), Some(result)),
+                    _ => (None, None),
+                };
+                let shown = self.parts(parameters, others);
+                let result = self.part(result, other_result);
+                match parameters {
+                    // Keep parentheses around a lone tuple or function parameter
+                    // to avoid changing how it parses.
+                    [one] if !matches!(one.view(), View::Tuple(_) | View::Function(..)) => {
+                        format!("{shown} -> {result}")
                     }
+                    _ => format!("({shown}) -> {result}"),
+                }
+            }
+            View::Variants(row, tail) => {
+                let other = match other {
+                    Some(View::Variants(others, tail)) => Some(Row::new(tags(others), tail)),
+                    _ => None,
+                };
+                let row = self.row(Row::new(tags(row), tail), other.as_ref(), |name, fields| {
+                    let name = self.symbols.spelling(name);
+                    fields.map_or_else(|| name.to_owned(), |fields| format!("{name}({fields})"))
+                });
+                format!("[{row}]")
+            }
+            View::Record(row, tail) => {
+                let other = match other {
+                    Some(View::Record(others, tail)) => Some(Row::new(entries(others), tail)),
+                    _ => None,
+                };
+                let row = Row::new(entries(row), tail);
+                let row = self.row(row, other.as_ref(), |name, field| {
+                    let field = field.expect("a record's field has a type");
+                    format!("{}: {field}", self.symbols.text(name))
+                });
+                format!("{{{row}}}")
+            }
+            View::Tuple(members) => {
+                let others = match other {
+                    Some(View::Tuple(others)) => Some(others),
+                    _ => None,
+                };
+                format!("({})", self.parts(members, others))
+            }
+        }
+    }
+
+    fn row(
+        &self,
+        mut row: Row,
+        other: Option<&Row>,
+        entry: impl Fn(Symbol, Option<String>) -> String,
+    ) -> String {
+        self.symbols.sort_named(&mut row.entries);
+        let is_shown = |shown: &&Tag| other.is_none_or(|other| other.lacks(**shown));
+        let mut shown: Vec<_> = row
+            .entries
+            .iter()
+            .filter(is_shown)
+            .map(|&(name, fields)| {
+                let others = other.and_then(|other| other.find(name));
+                let fields = (!fields.is_empty()).then(|| self.parts(fields, others));
+                entry(name, fields)
+            })
+            .collect();
+        let shows_tail = other.is_none_or(|other| row.tail_differs(other));
+        if shown.len() < row.entries.len() || (!shows_tail && row.tail.is_some()) {
+            shown.push(ELIDED.to_owned());
+        }
+        if shows_tail {
+            shown.extend(self.tail(row.tail));
+        }
+        shown.join(", ")
+    }
+
+    fn tail(&self, tail: Option<Ty>) -> Option<String> {
+        match (tail.map(Ty::view), self.rests) {
+            (Some(View::Var(_)), _) => Some("*".to_owned()),
+            (Some(View::Rigid(rest)), None) => (rest & IMPLIED == 0).then(|| "*".to_owned()),
+            (Some(View::Rigid(rest)), Some(rests)) => {
+                let at = rests.iter().position(|listed| *listed == rest)?;
+                Some(if rests.len() == 1 {
+                    "*".to_owned()
+                } else {
+                    format!("*{}", at + 1)
                 })
-                .collect();
-            // Reveal an implicit tail only when disambiguating two types.
-            shown.extend(rest(tail));
-            format!("[{}]", shown.join(", "))
+            }
+            _ => None,
         }
-        View::Record(fields, tail) => {
-            let mut fields: Vec<_> = fields.iter().map(|(name, ty)| (*name, ty)).collect();
-            symbols.sort_named(&mut fields);
-            let mut shown: Vec<_> = fields
-                .into_iter()
-                .map(|(name, ty)| format!("{}: {}", symbols.text(name), show(*ty, symbols)))
-                .collect();
-            shown.extend(rest(tail));
-            format!("{{{}}}", shown.join(", "))
-        }
-        View::Tuple(members) => format!(
-            "({})",
-            members
-                .iter()
-                .map(|ty| show(*ty, symbols))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
     }
 }

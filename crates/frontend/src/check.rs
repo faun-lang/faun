@@ -138,7 +138,7 @@ mod unify;
 
 use components::{binary_member, components, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
-use render::{format_type_pair, show};
+use render::{TypePair, show, show_pair};
 use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
 
 /// Checks a program and elaborates it into typed HIR.
@@ -826,11 +826,11 @@ fn apply_signature(
         infer.unify(argument, parameter).map_err(|_| {
             let (parameter, argument) = (infer.resolve(parameter), infer.resolve(argument));
             let callback = callback_counts(&parameter, &argument);
-            let (expected_type, given) = format_type_pair(parameter, argument, symbols);
+            let TypePair { expected, found } = show_pair(parameter, argument, symbols);
             CallMismatch::Argument {
                 at,
-                expected_type,
-                given,
+                expected_type: expected,
+                given: found,
                 callback,
             }
         })?;
@@ -840,10 +840,9 @@ fn apply_signature(
         if let Mismatch::NotAmong { .. } = reason {
             return CallMismatch::Message(reason.describe(symbols));
         }
-        let (expected_type, actual_type) =
-            format_type_pair(expected_type, infer.resolve(result), symbols);
+        let TypePair { expected, found } = show_pair(expected_type, infer.resolve(result), symbols);
         CallMismatch::Message(format!(
-            "`{}` returns `{actual_type}`, but this call needs `{expected_type}`",
+            "`{}` returns `{found}`, but this call needs `{expected}`",
             symbols.text(pending.name),
         ))
     })?;
