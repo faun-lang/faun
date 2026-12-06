@@ -1,45 +1,10 @@
-//! Polymorphic type inference and receiver-directed method resolution.
+//! [`type_check`] runs polymorphic inference and resolves methods.
 //!
-//! Explicit signatures are universally quantified. Unsigned definitions use
-//! Algorithm W over call-graph components, keeping recursive groups
-//! monomorphic until the whole group has been checked. Method calls are held
-//! until ordinary unification (and numeral defaulting) identifies a receiver.
-//! A bodyless `equals`, `cmp` or `to_str` in a type's block has its clauses
-//! written first (`derive`), and is checked as a written body is.
-//!
-//! Tag rows unify as Rémy's rows: shared tags unify their fields and an open
-//! side's tail takes what only the other holds. A signature's result rows get
-//! a tail its scheme quantifies; skolemized for the body, that tail is rigid,
-//! so the body answers only the written tags and callers may widen them. A
-//! closed row answered where such a row is wanted is subsumed, and the
-//! expression is recorded as widened; what an answer or a `?` waits on is
-//! settled first, so a row a call or a field hands back meets it as its own.
-//! Clauses or an `is`'s arms taking a row apart without a catch-all close it. A word a declaration claims waits, as a method does,
-//! for its position's type to choose between the tag and the constructor.
-//!
-//! `where` bounds are structural. A signed body meets its written bounds at
-//! its rigid variables; a use of a bounded definition owes its bounds, met
-//! where the use's types are known or owed in turn: a bound owed again
-//! while it is being met is met there, and one owed again at a larger type
-//! is refused, as it would owe another each time. An unsigned component's
-//! methods still open on a variable it generalizes become its bounds, as do
-//! its field reads off one, met by a record or a declared type having the
-//! field, and its numerals of a generic type, through `from_nat`.
-//! Specialization calls each concrete type's own member, or reads its field.
-//!
-//! [`type_check`] runs the parts in order, each in a module of its own:
-//!
-//! - `declared`: what the declarations alone refuse, before inference.
-//! - `effects`: where an effect may be called.
-//! - `environment`: each type, signature and method as inference reads it.
-//! - `components`: the order unsigned definitions are inferred in.
-//! - this module: inference over clauses, patterns and expressions.
-//! - `unify`: types as inference holds them, and unification.
-//! - `pending`: what waits for a type to decide it, and settling it.
-//! - `joins`: where ways meet, and a way of type `[]` takes the others' type.
-//! - `precedence`: a bitwise operator's operand refused, read as its
-//!   author likely meant.
-//! - `elaborate`: the inferred facts written onto typed HIR.
+//! Algorithm W keeps unsigned recursive groups monomorphic until the
+//! whole group is checked.
+//! Tag rows use Rémy's unification. A signature's result row is rigid
+//! in the body, and callers may widen it.
+//! Structural `where` bounds defer member selection until specialization.
 
 #![allow(clippy::too_many_lines)]
 
@@ -61,42 +26,31 @@ pub use ty::{Ty, TypeVariable, View};
 pub struct InferredScheme {
     pub variables: Vec<TypeVariable>,
     pub ty: Ty,
-    /// What every type the variables stand for must have.
     pub bounds: Vec<InferredBound>,
 }
 
-/// A `where` bound, written or inferred: every type `owner` stands for has
-/// `member`, at `ty`. A method's type takes the owner first; a value's, as
-/// `a.zero : a` is, is a function of nothing.
+/// The receiver is the first parameter of a method's type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InferredBound {
     pub owner: Ty,
     pub member: Symbol,
     pub ty: Ty,
-    /// Reached through the type rather than as a method of a value.
+    /// An associated member is named through its type.
     pub associated: bool,
-    /// Named on a value with no call, `x.name`: met by a field of that
-    /// name where the owner has one, and otherwise by a method taking
-    /// nothing else.
+    /// A bare member uses a matching field before a parameterless method.
     pub bare: bool,
 }
 
-/// Noted where a value of type `{}` stands where another is wanted.
 const UNIT_BLOCK_NOTE: &str = "a block whose last line is a binding or a leaving line answers `{}`";
 
-/// Which reading a word some declaration claims took, by its site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reading {
-    /// The declared constructor its position demanded, or its one declared
-    /// reading, where nothing decided.
+    /// An undecided use defaults to its sole declared constructor.
     Constructor(Symbol),
-    /// The structural tag it spells, where its position is a tag row.
     Tag(Symbol),
 }
 
-/// What checking found at each site, by site: the sites a checking writes
-/// are numbered one after another, so what it finds lies in a vector from
-/// the first rather than in a table.
+/// Dense site IDs allow a vector in place of a hash table.
 #[derive(Debug)]
 struct SiteMap<T> {
     first: u32,
@@ -149,8 +103,7 @@ impl<T> FromIterator<(h::SiteId, T)> for SiteMap<T> {
     }
 }
 
-// Inference's temporary facts. Finishing checking consumes these into typed HIR;
-// no downstream pass joins syntax to side tables.
+// Later passes receive typed HIR without looking up inference side tables.
 #[derive(Default)]
 struct Facts {
     values: HashMap<Symbol, InferredScheme>,
@@ -163,13 +116,9 @@ struct Facts {
     readings: HashMap<h::SiteId, Reading>,
     bound_sites: HashMap<h::SiteId, BoundMember>,
     deferred_numerals: SiteMap<crate::typed::Numeral>,
-    /// Each numeral whose type's `from_nat` is yet to be asked for it.
+    /// These conversions wait until the numeral's type is known.
     narrowed: Vec<crate::typed::Written>,
-    /// Each `to_str` showing a failed expectation's side whose type, or a
-    /// part of it, has none: the name of the type that has none.
     unshown: HashMap<h::SiteId, String>,
-    /// Each method written without a signature, by its owner and spelling,
-    /// as a signature names a signed one's.
     unsigned_members: HashMap<(Symbol, Symbol), Symbol>,
 }
 
@@ -190,20 +139,10 @@ use unify::{
     Infer, Mismatch, Scheme, format_type_pair, free_scheme, free_variables, show, substitute,
 };
 
-/// Infer every definition, check declared signatures, resolve methods, and
-/// elaborate literals: `program` as typed HIR.
-///
-/// Type variables in signatures are universally quantified at each use.
-/// Unsigned recursive groups are inferred monomorphically and generalized only
-/// after the group closes. Each elaboration decision is written on its
-/// expression. `where` calls remain explicit until specialization selects
-/// their concrete implementations.
+/// Checks a program and elaborates it into typed HIR.
 ///
 /// # Errors
-///
-/// Reports declarations that cannot stand, misplaced effects, and type,
-/// arity, ambiguous-method, unsupported-constraint and literal protocol
-/// failures.
+/// Reports declaration, effect, type, arity, method or numeral errors.
 pub fn type_check(
     program: n::Program,
     cx: &mut Context,
@@ -216,11 +155,7 @@ pub fn type_check(
     )
 }
 
-/// What checking leaves for the definitions checked after it, which may
-/// use what it checked: each definition's scheme, its bounds and the names
-/// its signature gives its variables, each constructor's and field's
-/// scheme, and the methods each spelling names. Inference's variables are
-/// numbered on from those its schemes hold.
+/// Later inference variables continue numbering after this environment's.
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Environment {
     infer: Infer,
@@ -257,8 +192,6 @@ impl std::fmt::Debug for Environment {
 }
 
 impl Environment {
-    /// Without the definitions named in `forgotten`, which nothing checked
-    /// after it may name.
     pub(crate) fn forget(&mut self, forgotten: &HashSet<Symbol>) {
         let kept = |name: &Symbol| !forgotten.contains(name);
         self.values.retain(|name, _| kept(name));
@@ -269,8 +202,7 @@ impl Environment {
         self.defined.retain(|name, _| kept(name));
     }
 
-    /// Every type it holds resolved, as a snapshot writes it: what
-    /// inference has bound is then written into the types themselves.
+    /// Snapshots store resolved types.
     pub(crate) fn close(&mut self) {
         let infer = &self.infer;
         let close = |scheme: &mut Scheme| scheme.ty = infer.resolve(scheme.ty);
@@ -289,13 +221,6 @@ impl Environment {
     }
 }
 
-/// [`type_check`] `program` after the definitions `environment` holds were
-/// checked, which it may use, extending `environment` with its own; the
-/// types they declare are `earlier`.
-///
-/// # Errors
-///
-/// As [`type_check`].
 pub(crate) fn type_check_after(
     program: n::Program,
     cx: &mut Context,
@@ -312,8 +237,6 @@ pub(crate) fn type_check_after(
     ))
 }
 
-/// What inference finds of `program`, once its declarations and effects are
-/// known to stand.
 fn infer(
     program: &n::Program,
     cx: &Context,
@@ -336,7 +259,6 @@ fn infer(
     Ok(facts)
 }
 
-/// A method a type's block defines without a signature.
 #[derive(Clone, Copy, Debug)]
 struct UnsignedMethod {
     name: Symbol,
@@ -348,40 +270,24 @@ struct MethodImpl {
     owner: Symbol,
     target: Symbol,
     scheme: Scheme,
-    /// Whether this is a bound of the definition being checked, which
-    /// names no implementation until it is specialized.
+    /// A bound has no concrete implementation until specialization.
     bound: bool,
 }
 
-/// A `where` bound over a definition's type variables; see
-/// [`InferredBound`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Bound {
     owner: Ty,
     member: Symbol,
     ty: Ty,
-    /// Whether the member is reached through the type, `a.zero` or
-    /// `a.from_nat(n)`, rather than as a method of a value of it, which is
-    /// its type's first parameter.
     associated: bool,
-    /// Whether the member is named on a value with no call, `x.name`: a
-    /// field, or a method taking nothing else.
     bare: bool,
-    /// The alias whose application wrote it, where one of one parameter did.
     through: Option<Symbol>,
-    /// What a numeral of the type asks of it, where one does: where a use
-    /// leaves the type undecided, the numeral takes its default there.
     numeral: Option<NumeralOperation>,
-    /// Where the member is written, in this definition's body or in that
-    /// of a definition it uses, so a use that cannot meet it can say where
-    /// it is asked for. None for a bound a signature writes.
+    /// The source site lets later uses point back to the inferred bound.
     origin: Option<ModuleSite>,
 }
 
-/// What a numeral asks of its type: to be built from a natural, to be built
-/// from a decimal, or to be negated. A numeral is syntax blessed to call
-/// those methods, so what a call is for is recorded where it is made,
-/// never read back off its name.
+/// The numeral syntax determines the operation, independent of names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum NumeralOperation {
     Natural,
@@ -404,15 +310,13 @@ impl Bound {
     }
 }
 
-/// How much a stretch of checking decides when it finishes.
 #[derive(Clone, Copy)]
 enum Finish<'t> {
-    /// A binding: what the rest of its definition may decide waits for it.
+    /// The rest of the definition may still resolve pending requirements.
     Binding,
-    /// A signed clause, whose variables are rigid: everything is decided.
+    /// Signed clauses must resolve every requirement with rigid variables.
     Signed,
-    /// An unsigned component about to be generalized, its definitions'
-    /// types and names: what stays open on their variables becomes bounds.
+    /// Pending requirements on generalized variables become bounds.
     Unsigned(&'t [Ty], &'t HashSet<Symbol>),
 }
 
@@ -424,7 +328,7 @@ struct FieldImpl {
 
 #[derive(Clone, Debug)]
 struct PendingMethod {
-    /// A call to elaborate, or no site for a bound owed by another operation.
+    /// A requirement inherited from another operation has no site of its own.
     site: Option<h::SiteId>,
     module: ModuleId,
     span: super::ast::Span,
@@ -434,33 +338,21 @@ struct PendingMethod {
     result: Ty,
     reach: Reach,
     resolved: bool,
-    /// The definition whose bound this is, and the alias that wrote it,
-    /// where it is owed by a use rather than written.
     required_by: Option<Requirement>,
-    /// The pending method whose implementation owes this, where one does.
     parent_requirement: Option<usize>,
-    /// What a numeral of the receiver asks of it; see [`Bound::numeral`].
     numeral: Option<NumeralOperation>,
-    /// Where the definition whose bound this is asks for it; see
-    /// [`Bound::origin`].
     origin: Option<ModuleSite>,
-    /// The numeral whose default, and the type it took, gave the receiver
-    /// its type, where one did: where the receiver then lacks the member,
-    /// that numeral is why.
+    /// The numeral's default explains why the receiver lacks a member.
     defaulted: Option<Defaulted>,
-    /// Where a written call's parts are, which says which does not fit.
     places: Option<Places>,
-    /// The `to_str` showing a failed expectation's side that this is, or
-    /// that owes it: one that cannot be met leaves that side unshown
-    /// rather than refusing the program.
+    /// A missing `to_str` leaves an expectation operand unshown.
     shown: Option<usize>,
 }
 
-/// Where a written method call's or operator's parts are.
 #[derive(Clone, Debug)]
 struct Places {
     receiver: super::ast::Span,
-    /// Where the method is named, or none for an operator.
+    /// Operators have no explicit member name.
     member: Option<super::ast::Span>,
     arguments: Vec<super::ast::Span>,
 }
@@ -556,9 +448,6 @@ struct CallbackCounts {
     parameter_count: usize,
 }
 
-/// How many parameters a function is handed and how many it takes, where a
-/// function of one number stands for a function of another: a callback
-/// written with too few or too many.
 fn callback_counts(expected_type: &Ty, given: &Ty) -> Option<CallbackCounts> {
     match (expected_type.view(), given.view()) {
         (View::Function(expected_parameters, _), View::Function(actual_parameters, _))
@@ -573,8 +462,6 @@ fn callback_counts(expected_type: &Ty, given: &Ty) -> Option<CallbackCounts> {
     }
 }
 
-/// A callback taking another number of parameters than it is handed,
-/// told so with the lambda to write: a section takes one.
 fn miscounted_callback(
     module: ModuleId,
     span: super::ast::Span,
@@ -613,22 +500,15 @@ fn miscounted_callback(
     ))
 }
 
-/// Why a call does not fit the member it reaches.
 enum CallMismatch {
-    /// Said in a sentence, at the call.
     Message(String),
-    /// What it hands at `at`, the receiver first, is `given` where `expected_type`
-    /// is.
+    /// Argument positions include the receiver first.
     Argument {
         at: usize,
         expected_type: String,
         given: String,
-        /// Where a function is handed for one of another number of
-        /// parameters: how many it is handed, and how many it takes.
         callback: Option<CallbackCounts>,
     },
-    /// It hands more or fewer arguments than the `taken`: the types of
-    /// those `missing`, or of those handed beyond them, `extra`.
     Count {
         parameter_count: usize,
         missing: Vec<String>,
@@ -636,37 +516,25 @@ enum CallMismatch {
     },
 }
 
-/// How a member is reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reach {
-    /// Called on a value, `x.add(y)`.
     Called,
-    /// Named on a value with no call, `x.name`: a field, or a method of no
-    /// other arguments.
     Bare,
-    /// Through the type, `a.zero`: a value of the type rather than a
-    /// method of one.
     Type,
 }
 
-/// A claimed word awaiting its position's decision. `fields` are what it is
-/// applied to, where it is; `result` is its position's type.
 #[derive(Clone, Debug)]
 struct PendingTag {
     module: ModuleId,
     span: super::ast::Span,
     dual: h::Dual,
     fields: Option<Vec<Ty>>,
-    /// Where each field was written, for a word applied in an expression:
-    /// a field is a value flowing into the constructor, which may be widened
-    /// there. A pattern's fields flow out, and have none.
+    /// Only expression fields can widen because pattern fields flow outward.
     field_sites: Vec<ExpressionSite>,
     result: Ty,
     resolved: bool,
 }
 
-/// A tag written alone, awaiting whether its position wants a value or a
-/// function building one.
 #[derive(Clone, Debug)]
 struct PendingBare {
     module: ModuleId,
@@ -676,7 +544,6 @@ struct PendingBare {
     resolved: bool,
 }
 
-/// Patterns whose rows close once every word in them has its reading.
 #[derive(Clone, Debug)]
 struct PendingClosing {
     module: ModuleId,
@@ -685,8 +552,6 @@ struct PendingClosing {
     rows: Vec<(h::Pattern, bool)>,
 }
 
-/// Where each pending list stood when a stretch of checking began, which
-/// is the part of each that stretch settles.
 #[derive(Clone, Copy, Debug)]
 struct Marks {
     methods: usize,
@@ -697,42 +562,32 @@ struct Marks {
     join_inputs: usize,
 }
 
-/// An expression handed a name or a lambda, which may be a function: a
-/// record, tuple or list written with it, or a call handed it, which may
-/// answer what it builds from it.
 #[derive(Clone, Debug)]
 struct FunctionInputs {
     module: ModuleId,
     span: super::ast::Span,
     ty: Ty,
-    /// The type of each function value it is handed.
     types: Vec<Ty>,
 }
 
 #[derive(Clone, Debug)]
 struct PendingNumeral {
-    /// Record elaboration for an expression, but only validate a pattern numeral.
+    /// Only expressions record literal elaboration.
     site: Option<h::SiteId>,
     module: ModuleId,
     span: super::ast::Span,
     magnitude: num_bigint::BigUint,
     sign: Sign,
-    /// For a decimal, the power of ten `magnitude` is over: a float's
-    /// numeral, where the others are integers'.
     scale: Option<u32>,
-    /// Whether it was written as a character literal.
     notation: Notation,
     ty: Ty,
     resolved: bool,
 }
 
-/// Whether a written type holds no function anywhere: the type of data.
 fn first_order(ty: &h::Type) -> bool {
     !matches!(ty, h::Type::Function(..)) && ty.children().into_iter().all(first_order)
 }
 
-/// Whether `kind` is one that may stand for a function: a name, or a
-/// lambda.
 const fn names_a_function(kind: &h::ExprKind) -> bool {
     matches!(
         kind,
@@ -746,13 +601,10 @@ const fn names_a_function(kind: &h::ExprKind) -> bool {
     )
 }
 
-/// Whether a written type leaves some part of itself to be worked out.
 fn has_hole(ty: &h::Type) -> bool {
     *ty == h::Type::Hole || ty.children().into_iter().any(has_hole)
 }
 
-/// Whether a written type is one a parameter may have: data, or a function
-/// of at least one parameter answering data, itself passed its own.
 fn passable(ty: &h::Type) -> bool {
     match ty {
         h::Type::Function(parameters, result) => {
@@ -767,65 +619,38 @@ struct Checker<'a> {
     prelude: &'a PreludeIds,
     infer: Infer,
     values: HashMap<Symbol, Scheme>,
-    /// The names in `values` whose schemes hold a free variable: all that a
-    /// generalization must keep clear of. A closed scheme stays closed, as
-    /// its variables are renamed wherever it is used, so the rest need no
-    /// looking at.
+    /// Generalization only needs to inspect open schemes for free variables.
     open: HashSet<Symbol>,
     constructors: HashMap<Symbol, Scheme>,
     methods: HashMap<Symbol, Vec<MethodImpl>>,
     fields: HashMap<Symbol, Vec<FieldImpl>>,
-    /// Each declared type, by its name.
     data: &'a HashMap<Symbol, n::Data>,
-    /// Each type declared by the definitions checked before.
     earlier: &'a HashMap<Symbol, n::Data>,
     visible_methods: &'a HashMap<ModuleId, HashSet<Symbol>>,
-    /// Which calls show a failed expectation's side.
     sites: &'a h::Sites,
     pending_methods: Vec<PendingMethod>,
-    /// The pending method whose implementation is being applied, which
-    /// owes the bounds that implementation has.
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
     pending_tags: Vec<PendingTag>,
     pending_bare: Vec<PendingBare>,
     pending_closings: Vec<PendingClosing>,
-    /// Every join checked, and the ways into them whose types wait.
     joins: Vec<Join>,
     pending_join_inputs: Vec<PendingJoinInput>,
-    /// Each definition's bounds, over its scheme's variables.
     bounds: HashMap<Symbol, Vec<Bound>>,
-    /// Each signed definition's type variables, by the names it writes them.
     variable_names: HashMap<Symbol, HashMap<Symbol, u32>>,
-    /// The signatures that write `_` somewhere: each definition is worked
-    /// out as an unsigned one is, from the type written rather than from
-    /// nothing, so what it writes holds and what it leaves is inferred.
+    /// A partial signature constrains inference while leaving its holes open.
     partial: HashMap<Symbol, h::SignatureDecl>,
-    /// The bounds of the signed body being checked, and its variables by
-    /// name, rigid as its body sees them.
     current: Vec<Bound>,
     current_names: HashMap<Symbol, Ty>,
     bound_sites: Vec<BoundSite>,
-    /// The join of what the clause or lambda being checked answers,
-    /// innermost last, which a `return` or a `?` in it answers early. A
-    /// guard answers nothing.
+    /// The innermost result join comes last, and a guard has none.
     return_joins: Vec<Option<usize>>,
-    /// Where the signature of the definition being checked writes its
-    /// result's type, which a clause's answer is held to.
     written_result: Option<super::ast::Span>,
-    /// Where each definition is introduced: its signature, or where it has
-    /// none, its first clause.
+    /// A definition's site is its signature or first clause.
     defined: HashMap<Symbol, ModuleSite>,
-    /// Where the pending lists stood when the clause being checked began:
-    /// what an answer, or a `?`, settles before its row meets the
-    /// signature's.
     clause_marks: Option<Marks>,
-    /// Prefix operators read otherwise than they may look, with what to say
-    /// where their operand has no method for them.
     prefix_helps: HashMap<h::SiteId, &'static str>,
     expression_types: Vec<TypedSite>,
-    /// Each expression handed a name or a lambda, in the order checked,
-    /// for [`Self::stored_function`] to look at once types are known.
     function_inputs: Vec<FunctionInputs>,
     clause_types: Vec<ClauseType>,
     widenings: Vec<TypedSite>,

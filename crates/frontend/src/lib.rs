@@ -1,39 +1,8 @@
-//! The Faun compiler as a library.
+//! The frontend checks packages and lowers applications and tests to Barb.
 //!
-//! [`check_package`] checks a package against a target's host. An entry that
-//! defines `main!` makes it an application, lowered to Barb starting there;
-//! one that does not is a library, which the frontend's checks are all of.
-//! [`lower_to_barb`] is the same for an application alone, and
-//! [`lower_tests_to_barb`] lowers a package whose entry asks its `expect`s
-//! instead. The target is read as a [`Platform`]: its host module and the
-//! routines it answers for. Which targets exist, and what becomes of Barb
-//! after this, is the driver's to say.
-//!
-//! The frontend is a line of stages, each taking the program as one tree and
-//! answering the next, beside a [`Context`] holding what the trees point
-//! into: source text, symbols, and the standard and host identities.
-//! [`lower_to_barb`] and [`lower_tests_to_barb`] write the line out, and
-//! differ only in their entry:
-//!
-//! 1. Loading reads each module's syntax, with compact source spans.
-//! 2. [`resolve()`] names every global and local, as HIR.
-//! 3. [`checked()`] groups each function's signature and clauses, writes the
-//!    members a type asks for, infers types (Hindley–Milner, with
-//!    receiver-directed methods and literal elaboration) and checks that
-//!    patterns cover what they take apart, as typed HIR.
-//! 4. Specialization makes each definition concrete at the types it is used
-//!    at; functions are then checked to be second class.
-//! 5. Callback lowering makes a definition for each set of callbacks, so no
-//!    value is a function; resources are then checked to be used up once.
-//! 6. Pattern compilation turns clauses into decisions and bindings into
-//!    ordered unpacks, which Barb emission reads.
-//!
-//! Stages 1 to 3 run twice: on the standard package alone, which never
-//! imports the host and so is the same for every program and target, and
-//! then on the host and the entry's package, against what the first left
-//! and numbering on from it (`library`). From specialization on, the stages
-//! see one program. A package within the standard package is the library
-//! itself, and is taken through them once.
+//! Start with [`check_package`] or [`lower_tests_to_barb`].
+//! The standard package never imports the host, so every target can share
+//! its checked state.
 
 use std::path::{Path, PathBuf};
 
@@ -90,48 +59,34 @@ pub use platform::Platform;
 pub use source::{Source, SourceId, Sources};
 pub use symbol::{Symbol, Symbols};
 
-/// The primary standard package's root module: built into the compiler,
-/// or read from the directory `FAUN_STD` names where it is set.
+/// `FAUN_STD` can override the root of the built-in standard package.
 #[must_use]
 pub fn standard_path() -> &'static Path {
     standard::root_module()
 }
 
-/// The built-in standard package, checked alone, as a snapshot: what the
-/// command's build writes, to hand back with [`use_standard_snapshot`].
-/// It is the built-in text's, whatever `FAUN_STD` says.
+/// Builds the snapshot from the built-in sources regardless of `FAUN_STD`.
 ///
 /// # Errors
-/// Reports what loading or checking the standard package refuses.
+/// Reports errors loading or checking the standard package.
 pub fn standard_snapshot() -> Result<Vec<u8>, Diagnostic> {
     Ok(Library::check(Loader::standard(&standard::built_in_root())?)?.write())
 }
 
-/// Read the built-in standard package from `snapshot`, which
-/// [`standard_snapshot`] wrote, in place of checking it in each compile.
-///
-/// Where `FAUN_STD` names the library's text, the snapshot is not read. A
-/// compile never handed one checks the library from its text.
+/// Uses [`standard_snapshot`]'s bytes unless `FAUN_STD` selects other sources.
 pub fn use_standard_snapshot(snapshot: &'static [u8]) {
     standard::set_snapshot(snapshot);
 }
 
-/// A checked package.
 #[derive(Debug)]
 pub enum Package {
-    /// A package with no `main!`. The frontend's checks are all a library
-    /// has: nothing enters it, so it has no Barb.
+    /// A library has no `main!`.
     Library,
-    /// A package whose entry defines `main!`, and its Barb, before any
-    /// optimization, starting there.
+    /// An application defines `main!` and has unoptimized Barb.
     Application(Box<barb::Program>),
 }
 
-/// Check the Faun package at `source` against `platform`'s host, and lower it
-/// to Barb where it is an application.
-///
-/// Every definition the package writes that can stand on its own is
-/// checked, whether or not anything calls it, and so is every `expect`.
+/// Checks standalone definitions and expectations even when unused.
 ///
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
@@ -139,8 +94,7 @@ pub fn check_package(source: &Path, platform: &Platform) -> Result<Package, Diag
     check_package_using(source, platform, &Packages::default())
 }
 
-/// [`check_package`], reading each URL dependency from where `packages`
-/// says.
+/// Supplies [`check_package`] with resolved URL dependencies.
 ///
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
@@ -152,8 +106,6 @@ pub fn check_package_using(
     check_package_from(source, platform, packages, standard::snapshot())
 }
 
-/// [`check_package_using`], reading the standard library from `snapshot`
-/// where there is one, and otherwise checking it from its text.
 fn check_package_from(
     source: &Path,
     platform: &Platform,
@@ -175,22 +127,18 @@ fn check_package_from(
     lower(program, cx, earlier, main.as_ref(), platform)
 }
 
-/// Check the Faun application at `source` against `platform`'s host and lower
-/// it to Barb, before any optimization.
+/// Lowers an application to unoptimized Barb.
 ///
 /// # Errors
-/// Reports a library, which has no `main!` to lower, and loading,
-/// resolution, checking or lowering errors.
+/// Reports a missing `main!` or a frontend error.
 pub fn lower_to_barb(source: &Path, platform: &Platform) -> Result<barb::Program, Diagnostic> {
     lower_to_barb_using(source, platform, &Packages::default())
 }
 
-/// [`lower_to_barb`], reading each URL dependency from where `packages`
-/// says.
+/// Supplies [`lower_to_barb`] with resolved URL dependencies.
 ///
 /// # Errors
-/// Reports a library, which has no `main!` to lower, and loading,
-/// resolution, checking or lowering errors.
+/// Reports a missing `main!` or a frontend error.
 pub fn lower_to_barb_using(
     source: &Path,
     platform: &Platform,
@@ -203,68 +151,54 @@ pub fn lower_to_barb_using(
     }
 }
 
-/// A package's expectations, built to be run.
 #[derive(Debug)]
 pub struct Tests {
-    /// An application whose `main!` prints a record of each expectation
-    /// it asks, as its [`Reporting`] says, and exits with status nought:
-    /// [`Self::parse_output`] reads what it prints.
+    /// The runner prints records that [`Self::parse_output`] can read.
     pub barb: barb::Program,
-    /// Each expectation, the first numbered one.
+    /// The runner numbers these expectations starting at one.
     pub expectations: Vec<Expectation>,
 }
 
-/// An expectation of a package: where it was written, and the definition
-/// it is an example of, where it is written directly beneath one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Expectation {
     pub location: diagnostic::Location,
-    /// As a caller names it: `trim`, or `Str.trim`.
+    /// A definition uses its caller-facing name, such as `trim` or `Str.trim`.
     pub example_of: Option<String>,
 }
 
-/// What the expectations' records say: how many were asked, and each that
-/// does not hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestResults<'a> {
-    /// How many records were whole: under [`Reporting::Each`], how many
-    /// expectations were asked to the end, in order.
+    /// With [`Reporting::Each`], this counts completed expectations.
     pub completed: usize,
     pub failed: Vec<Failure<'a>>,
 }
 
-/// An expectation that does not hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure<'a> {
     pub expectation: &'a Expectation,
-    /// Both sides, where its last line is a comparison.
+    /// Both sides are available when the expectation ends in a comparison.
     pub sides: Option<Comparison>,
 }
 
-/// The two operands of a failed comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comparison {
     pub left: Side,
     pub right: Side,
 }
 
-/// A side of a comparison that does not hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Side {
-    /// Written by its `to_str`.
+    /// The operand has a `to_str` representation.
     Shown(String),
-    /// Of the named type, which has no `to_str` (or holds one that has
-    /// none).
+    /// The operand's type or one of its components has no `to_str`.
     Unshown(String),
 }
 
 impl Tests {
-    /// Read what the expectations printed: each whole record, and where
-    /// the expectation it numbers was written.
+    /// Reads complete records and finds their expectation sites.
     ///
     /// # Errors
-    /// A record that does not number an expectation, or does not say
-    /// whether it held.
+    /// Rejects records missing a valid expectation number or a status marker.
     pub fn parse_output(&self, printed: &[u8]) -> Result<TestResults<'_>, String> {
         let mut results = TestResults {
             completed: 0,
@@ -273,7 +207,7 @@ impl Tests {
         let mut records: Vec<&[u8]> = printed
             .split(|&byte| byte == expectations::RECORD)
             .collect();
-        // What follows the last separator was cut short.
+        // A record without its final separator was cut short.
         records.pop();
         for record in records {
             let text = String::from_utf8_lossy(record);
@@ -317,12 +251,7 @@ fn parse_comparison<'a>(units: &mut impl Iterator<Item = &'a str>) -> Option<Com
     }
 }
 
-/// Check the Faun package at `source` as [`lower_to_barb`] does, and lower it
-/// to Barb whose entry asks every `expect` in the package, printing a
-/// record only of each that does not hold.
-///
-/// The entry takes the place of the package's `main!`, if it has one, which
-/// is checked all the same.
+/// The runner replaces `main!` and reports only failed expectations.
 ///
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
@@ -330,8 +259,7 @@ pub fn lower_tests_to_barb(source: &Path, platform: &Platform) -> Result<Tests, 
     lower_tests_to_barb_using(source, platform, &Packages::default(), Reporting::Failures)
 }
 
-/// [`lower_tests_to_barb`], reading each URL dependency from where
-/// `packages` says, and printing the records `reporting` asks for.
+/// Builds the runner with resolved URL dependencies and a reporting mode.
 ///
 /// # Errors
 /// Reports loading, resolution, checking or lowering errors.
@@ -367,8 +295,6 @@ pub fn lower_tests_to_barb_using(
     })
 }
 
-/// Read the package at `source`, beside the standard package and `platform`'s
-/// host.
 fn load(
     source: &Path,
     platform: &Platform,
@@ -377,11 +303,6 @@ fn load(
     modules::load_program_using(source, standard_path(), &host_path(platform)?, packages)
 }
 
-/// The standard package checked alone, then `platform`'s host and the package
-/// at `source` loaded after it: the whole program, and what checking the
-/// library left for the rest to be checked against. A package within the
-/// standard package is the library itself, loaded with the host, to be
-/// checked in one step.
 fn load_after_library(
     source: &Path,
     platform: &Platform,
@@ -390,8 +311,6 @@ fn load_after_library(
     load_after_library_from(source, platform, packages, standard::snapshot())
 }
 
-/// [`load_after_library`], reading the library from `snapshot` where there
-/// is one, and otherwise checking it from its text.
 fn load_after_library_from(
     source: &Path,
     platform: &Platform,
@@ -401,7 +320,7 @@ fn load_after_library_from(
     let host = host_path(platform)?;
     if let Some(snapshot) = snapshot {
         let library = Library::read(snapshot)?;
-        // A package within the library is checked with it, from its text.
+        // A package within the library is checked with the library from text.
         if !library.contains(source) {
             return library.load_package(source, &host, packages);
         }
@@ -416,21 +335,19 @@ fn load_after_library_from(
     Library::check(loader)?.load_package(source, &host, packages)
 }
 
-/// A source module and the text to write when bundling it.
 #[derive(Debug)]
 pub struct ModuleSource {
     pub path: PathBuf,
     pub text: String,
 }
 
-/// The modules of the package at `source`, its root first, each with its
-/// text: what `faun bundle` writes.
+/// Lists the modules for bundling, with the root first.
 ///
 /// # Errors
 /// Reports loading errors.
 ///
 /// # Panics
-/// Never: every loaded module has its source.
+/// Panics if a loaded module has no source.
 pub fn package_modules(
     source: &Path,
     platform: &Platform,
@@ -457,27 +374,20 @@ pub fn package_modules(
         .collect())
 }
 
-/// Resolved HIR and the context its symbols and source sites refer to.
 #[derive(Debug)]
 pub struct ResolvedProgram {
     pub program: hir::Program,
     pub context: Context,
 }
 
-/// Name every global and local `loaded` writes, and write its record
-/// builders out: the program as HIR, and the context every later stage
-/// reads.
+/// Resolves names and expands record builders.
 ///
 /// # Errors
-/// Reports a standard package or host missing what literals and the entry
-/// are made of, and a name nothing declares or two declarations share.
+/// Reports missing declarations, duplicate declarations or unresolved names.
 pub fn resolve(loaded: LoadedProgram) -> Result<ResolvedProgram, Diagnostic> {
     resolve_after(loaded, &mut Earlier::default(), DebugMode::Disabled)
 }
 
-/// [`resolve()`] the modules of `loaded` after those `earlier` holds, which
-/// are already checked: the HIR of the rest alone, and the context of the
-/// whole, numbering on from what `earlier` numbered.
 fn resolve_after(
     mut loaded: LoadedProgram,
     earlier: &mut Earlier,
@@ -521,8 +431,6 @@ fn resolve_after(
     })
 }
 
-/// Check `program`, after what `earlier` holds, and lower the whole to
-/// Barb, entering by `main`.
 fn lower(
     program: hir::Program,
     mut cx: Context,
@@ -547,24 +455,16 @@ fn lower(
         .map(|barb| Package::Application(Box::new(barb)))
 }
 
-/// `program` with each function's signature and clauses grouped, the
-/// members it asks for written, its types inferred, and its patterns
-/// known to cover what they take apart: typed HIR.
+/// Checks types and pattern coverage.
 ///
 /// # Errors
-/// Reports what checking refuses, and clauses that leave a case unmatched.
+/// Reports type errors and non-exhaustive clauses.
 pub fn checked(program: hir::Program, cx: &mut Context) -> Result<typed::Program, Diagnostic> {
     let mut earlier = Earlier::default();
     checked_after(program, cx, &mut earlier)?;
     Ok(earlier.typed)
 }
 
-/// [`checked()`] `program`, the modules after those `earlier` holds, which
-/// it may use: its definitions are added to `earlier`'s typed program, and
-/// what checking them leaves to its environment.
-///
-/// # Errors
-/// As [`checked()`].
 fn checked_after(
     program: hir::Program,
     cx: &mut Context,
@@ -583,14 +483,11 @@ fn checked_after(
     exhaustive::check(whole, from, cx)
 }
 
-/// The x86-64 Linux host, which frontend tests load their programs with.
 #[cfg(test)]
 fn test_host() -> PathBuf {
     standard_path().with_file_name("hosts/x86_64-linux.fn")
 }
 
-/// Every routine a compiler knows, by name, as the frontend's tests read
-/// the x86-64 Linux target.
 #[cfg(test)]
 const TEST_ROUTINES: [&str; 30] = [
     "fd_put!",
@@ -625,9 +522,6 @@ const TEST_ROUTINES: [&str; 30] = [
     "listener_held!",
 ];
 
-/// The x86-64 Linux target as the frontend reads it, which frontend tests
-/// lower their programs for: every routine a compiler knows, as that
-/// target answers for each.
 #[cfg(test)]
 fn test_platform() -> Platform {
     let routine = |name: &str| platform::Routine {
@@ -650,16 +544,12 @@ fn test_platform() -> Platform {
     Platform::new("x86_64-linux", names.map(routine))
 }
 
-/// A package checked as [`lower_to_barb`] checks one, for a test to read a
-/// later stage of.
 #[cfg(test)]
 pub(crate) struct Checked {
     pub(crate) program: typed::Program,
     pub(crate) cx: Context,
 }
 
-/// The package at `entry`, beside the standard package and the x86-64 Linux
-/// host, checked.
 #[cfg(test)]
 pub(crate) fn checked_for_test(entry: &Path) -> Checked {
     let loaded = modules::load_program(entry, standard_path(), &test_host()).unwrap();
@@ -671,7 +561,6 @@ pub(crate) fn checked_for_test(entry: &Path) -> Checked {
     Checked { program, cx }
 }
 
-/// The host module mounted at `std.host` for `platform`.
 fn host_path(platform: &Platform) -> Result<PathBuf, Diagnostic> {
     let path = standard_path().with_file_name(format!("hosts/{}.fn", platform.name()));
     if !standard::is_module(&path) {

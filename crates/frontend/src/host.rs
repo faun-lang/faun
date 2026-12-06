@@ -1,8 +1,8 @@
-//! Canonical identities for the selected host interface and an entry's `main!`.
+//! [`HostIds::find_in`] resolves the selected host's ABI identities.
 //!
-//! Host modules are ordinary source modules mounted at `std.host`. This module
-//! discovers their identities once so entry validation and lowering do not
-//! infer authority or providers from coincidental spellings elsewhere.
+//! The target's source module is mounted at `std.host`.
+//! Entry validation and lowering use these identities to distinguish
+//! host authority from other definitions with the same spelling.
 
 use crate::ast::Span;
 use crate::check::Ty;
@@ -13,10 +13,7 @@ use crate::modules::LoadedProgram;
 use crate::typed;
 use crate::{ModuleId, Symbol};
 
-/// Source identities required by the initial host ABI.
-///
-/// `Host` is authority carrying the startup values its target produces, and
-/// its bodyless methods are the effects the target answers for.
+/// The `Host` value grants access to the target's bodyless methods.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostIds {
     pub host: Symbol,
@@ -24,12 +21,10 @@ pub struct HostIds {
 }
 
 impl HostIds {
-    /// Find the selected host module's required interface.
+    /// Finds the selected host's required public interface.
     ///
     /// # Errors
-    ///
-    /// Rejects a host that does not export `Host`, exposes its constructor,
-    /// or lacks a bodyless `exit!`.
+    /// Rejects invalid `Host` visibility or an invalid `exit!` declaration.
     pub fn find_in(program: &LoadedProgram) -> Result<Self, Diagnostic> {
         let host_name = symbol(program, "Host")?;
         let selected_host = program.module(program.host);
@@ -63,8 +58,7 @@ impl HostIds {
         })
     }
 
-    /// The signature the ABI gives an entry `name`, spelled `spelling`:
-    /// `Host -> []`.
+    /// The entry ABI requires `Host -> []`.
     pub(crate) fn entry_signature(&self, span: Span, name: Symbol, spelling: Symbol) -> h::Item {
         h::Item::Signature(h::SignatureDecl {
             span,
@@ -78,11 +72,7 @@ impl HostIds {
     }
 }
 
-/// `program` with a `main!` written without a signature given the ABI's,
-/// `Host -> []`, where it is an application's.
-///
-/// Its `host` is then a `Host` from the start, and what it asks of it is
-/// found on `Host`, whatever the entry imports.
+/// The default signature fixes the receiver type even without a host import.
 pub(crate) fn sign_main(mut program: h::Program, cx: &Context, main: Option<&Main>) -> h::Program {
     let Some(main) = main else {
         return program;
@@ -111,12 +101,7 @@ pub(crate) fn sign_main(mut program: h::Program, cx: &Context, main: Option<&Mai
     program
 }
 
-/// Validate the selected host ABI and the application's `main!` signature.
-///
-/// # Errors
-///
-/// Rejects host declarations or an entry whose checked type differs from the
-/// canonical `Host` and `U8` identities or the structural empty variant type.
+/// The host ABI uses the canonical `Host` and `U8` types.
 pub(crate) fn check_application_abi(
     program: &typed::Program,
     cx: &Context,
@@ -129,7 +114,6 @@ pub(crate) fn check_application_abi(
         .find(|function| function.name == main.symbol)
         .map_or_else(Span::default, |function| function.span);
     let diagnostic = |message: String| cx.diagnostic(main.module, span, message);
-    // `Host` wraps the record of startup values its target produces.
     let wrapper = program
         .data
         .get(&host.host)
@@ -165,12 +149,10 @@ pub(crate) fn check_application_abi(
     Ok(())
 }
 
-/// An effect taking `parameters` and answering nothing, `[]`.
 fn effect(parameters: Vec<Ty>) -> Ty {
     Ty::function(parameters, Ty::variants(Vec::new(), None))
 }
 
-/// An application's entry point: the `main!` its entry module defines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Main {
     pub module: ModuleId,
@@ -178,12 +160,10 @@ pub struct Main {
 }
 
 impl Main {
-    /// The entry module's `main!`, or `None` when it names none and so is a
-    /// library, with nothing to build.
+    /// A library has no `main!`, so this returns `None`.
     ///
     /// # Errors
-    ///
-    /// Rejects a `main!` declared without a clause to run.
+    /// Rejects a `main!` declaration without a clause.
     pub fn find_in(program: &LoadedProgram) -> Result<Option<Self>, Diagnostic> {
         let module = program.module(program.entry);
         let Some(symbol) = program
@@ -212,7 +192,6 @@ impl Main {
     }
 }
 
-/// Whether any type the host module declares gives a method `name` a body.
 fn has_method_clause(
     program: &LoadedProgram,
     module: ModuleId,
