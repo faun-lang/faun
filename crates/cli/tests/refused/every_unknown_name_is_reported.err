@@ -1,0 +1,37 @@
+error: unknown name `subtotl`
+ --> every_unknown_name_is_reported.fn:3:3
+  |
+3 |   subtotl + shipping + shipping
+  |   ^^^^^^^
+  |
+  = help: did you mean `subtotal`?
+
+error: unknown name `shipping`
+ --> every_unknown_name_is_reported.fn:3:13
+  |
+3 |   subtotl + shipping + shipping
+  |             ^^^^^^^^
+
+error: unknown name `rate`
+ --> every_unknown_name_is_reported.fn:6:15
+  |
+6 | tax(price) -> rate * price
+  |               ^^^^
+
+error: unknown type `Sting`
+ --> every_unknown_name_is_reported.fn:8:16
+  |
+8 | label : Nat -> Sting
+  |                ^^^^^
+
+error: unknown name `noun`
+ --> every_unknown_name_is_reported.fn:9:29
+  |
+9 | label(count) -> "${count} ${noun}"
+  |                             ^^^^
+
+error: unknown name `limit`
+  --> every_unknown_name_is_reported.fn:11:12
+   |
+11 | expect tax(limit) == 2
+   |            ^^^^^

@@ -1,0 +1,13 @@
+error: unknown name `duble`
+ --> unknown_names_in_two_modules/main.fn:3:24
+  |
+3 | quadruple(n) -> double(duble(n))
+  |                        ^^^^^
+  |
+  = help: did you mean `double`?
+
+error: unknown name `to`
+ --> unknown_names_in_two_modules/sizes.fn:3:18
+  |
+3 | double(n) -> n * to
+  |                  ^^

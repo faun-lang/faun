@@ -1,0 +1,7 @@
+Account : {owner : Strng, balance : Nat}.(
+  open : Str -> Acount
+  open(owner) -> Account({owner, balance: opening})
+  expect Account.open("Ada").balance == zero
+
+  deposit(account, amount) -> account.balance + amout
+)

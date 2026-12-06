@@ -11,6 +11,7 @@ use super::diagnostic::{Advised, Diagnostic, PassError, Unplaced, counted, given
 use super::hir as h;
 use super::literal;
 use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding, name_clash};
+use super::pass_errors::PassErrors;
 use super::spelling::closest;
 use super::{Sources, Symbol, Symbols};
 
@@ -75,7 +76,7 @@ impl Resolution {
     /// Resolve new modules in the scope of those already resolved.
     ///
     /// # Errors
-    /// Reports unknown or duplicate names at their source spans.
+    /// Reports every module's unknown or duplicate names at their source spans.
     ///
     /// # Panics
     /// Panics if a loaded module's source is absent from the source collection.
@@ -91,8 +92,8 @@ impl Resolution {
             sites,
         }: ResolutionInput<'_>,
     ) -> Result<Vec<h::Module>, Diagnostic> {
-        let to_diagnostic = |error: PassError| {
-            error.into_diagnostic(|module| {
+        let to_diagnostic = |errors: PassErrors| {
+            errors.into_diagnostic(|module| {
                 sources
                     .get(modules[module.index()].source)
                     .expect("loaded module has source")
@@ -119,6 +120,7 @@ impl Resolution {
             scopes.push(scope);
         }
         values(part, &scopes, sources, symbols, &mut self.values);
+        let mut errors = PassErrors::default();
         for (module, scope) in part.iter().zip(&scopes) {
             let source = sources
                 .get(module.source)
@@ -138,8 +140,9 @@ impl Resolution {
                     constraint_aliases: &mut constraint_aliases,
                 },
             );
-            resolved.push(module.map_err(to_diagnostic)?);
+            resolved.extend(errors.collect(module));
         }
+        errors.finish().map_err(to_diagnostic)?;
         let new_aliases: Vec<Symbol> = aliases.keys().copied().collect();
         let new_constraints: Vec<Symbol> = constraint_aliases.keys().copied().collect();
         self.aliases.extend(aliases);
@@ -246,7 +249,7 @@ fn resolve_module(
     names: ModuleScope<'_>,
     ids: ResolutionIds<'_>,
     aliases: NewAliases<'_>,
-) -> Result<h::Module, PassError> {
+) -> Result<h::Module, PassErrors> {
     let scope = names.scope;
     let tree = &module.syntax.tree;
     let mut resolver = ModuleResolver {
@@ -259,9 +262,11 @@ fn resolve_module(
         expectations: Vec::new(),
         examples: Vec::new(),
     };
+    let mut errors = PassErrors::default();
     for step in in_order(&module.syntax.items, tree) {
-        resolver.step(step)?;
+        errors.collect(resolver.step(step));
     }
+    errors.finish()?;
     let ModuleResolver {
         items,
         expectations,
@@ -300,7 +305,7 @@ struct ModuleResolver<'a> {
 }
 
 impl ModuleResolver<'_> {
-    fn step(&mut self, step: Step<'_>) -> Result<(), PassError> {
+    fn step(&mut self, step: Step<'_>) -> Result<(), PassErrors> {
         match step {
             Step::Item(s::Item::Data(data)) => {
                 let data = resolve_data(
@@ -352,7 +357,7 @@ impl ModuleResolver<'_> {
         )
     }
 
-    fn clause(&mut self, clause: &s::Clause, name: Symbol) -> Result<(), PassError> {
+    fn clause(&mut self, clause: &s::Clause, name: Symbol) -> Result<(), PassErrors> {
         let clause = resolve_clause(
             self.module.id,
             clause,
@@ -372,7 +377,7 @@ impl ModuleResolver<'_> {
     fn expectation(
         &mut self,
         s::Expect { clause, example_of }: &s::Expect,
-    ) -> Result<(), PassError> {
+    ) -> Result<(), PassErrors> {
         let symbols = &mut *self.ids.symbols;
         let name = symbols.intern(&format!(
             "{}$$expect {}",
@@ -382,11 +387,8 @@ impl ModuleResolver<'_> {
         let spelling = symbols.intern("expect");
         let boolean = symbols.intern("Bool");
         let Some(boolean) = self.names.scope.types.get(&boolean) else {
-            return Err(error(
-                self.module.id,
-                clause.span,
-                ResolveError::ExpectWithoutBool,
-            ));
+            let problem = ResolveError::ExpectWithoutBool;
+            return Err(error(self.module.id, clause.span, problem).into());
         };
         self.items.push(h::Item::Signature(h::SignatureDecl {
             span: clause.span,
@@ -551,7 +553,7 @@ impl Resolution {
             fresh_constraints,
         }: AliasNames<'_>,
         symbols: &mut Symbols,
-    ) -> Result<(), PassError> {
+    ) -> Result<(), PassErrors> {
         let (aliases, constraint_aliases) = (&self.aliases, &self.constraint_aliases);
         // Validate every constraint alias, including unused ones. Source order
         // makes the first validation error reproducible.
@@ -600,6 +602,7 @@ impl Resolution {
             );
         }
         let (expanded, constraint_aliases) = (&self.expanded, &self.constraint_aliases);
+        let mut errors = PassErrors::default();
         for module in modules {
             let id = module.source;
             for item in &mut module.items {
@@ -612,13 +615,16 @@ impl Resolution {
                             .flat_map(|constructor| &mut constructor.fields)
                             .chain(data.wrapper.iter_mut().map(|wrapper| &mut wrapper.field));
                         for field in fields {
-                            *field = expand(field, expanded, symbols, &mut Vec::new())
+                            let field_type = expand(field, expanded, symbols, &mut Vec::new())
                                 .and_then(|field| typed(field, constraint_aliases, symbols))
-                                .map_err(|problem| error(id, span, problem))?;
+                                .map_err(|problem| error(id, span, problem));
+                            if let Some(field_type) = errors.collect(field_type) {
+                                *field = field_type;
+                            }
                         }
                         for method in &mut data.methods {
                             if let h::MethodItem::Signature(signature) = method {
-                                expand_signature(
+                                let signed = expand_signature(
                                     signature,
                                     ExpandedAliases {
                                         aliases: expanded,
@@ -626,12 +632,13 @@ impl Resolution {
                                     },
                                     symbols,
                                 )
-                                .map_err(|problem| error(id, signature.span, problem))?;
+                                .map_err(|problem| error(id, signature.span, problem));
+                                errors.collect(signed);
                             }
                         }
                     }
                     h::Item::Signature(signature) => {
-                        expand_signature(
+                        let signed = expand_signature(
                             signature,
                             ExpandedAliases {
                                 aliases: expanded,
@@ -639,13 +646,14 @@ impl Resolution {
                             },
                             symbols,
                         )
-                        .map_err(|problem| error(id, signature.span, problem))?;
+                        .map_err(|problem| error(id, signature.span, problem));
+                        errors.collect(signed);
                     }
                     h::Item::Clause(_) => {}
                 }
             }
         }
-        Ok(())
+        errors.finish()
     }
 }
 
@@ -1037,7 +1045,7 @@ fn resolve_clause(
     }: ModuleScope<'_>,
     methods: Option<&TypeBinding>,
     ResolutionIds { symbols, sites }: ResolutionIds<'_>,
-) -> Result<h::Clause, PassError> {
+) -> Result<h::Clause, PassErrors> {
     let mut resolver = ClauseResolver {
         module,
         source,
@@ -1063,48 +1071,60 @@ fn resolve_clause(
         nested: 0,
         rebound: Vec::new(),
         read: HashSet::default(),
+        unknown: HashSet::default(),
+        errors: PassErrors::default(),
     };
-    let patterns = tree[clause.patterns]
-        .iter()
-        .map(|&pattern| resolver.pattern(pattern))
-        .collect::<Result<_, _>>()?;
-    let compared = resolver.compared.take().unwrap_or_default();
-    // Bindings from a clause guard are visible in its body.
-    let written = clause
-        .guard
-        .map(|guard| resolver.condition(guard))
-        .transpose()?;
-    let guard = prepend_equalities(compared, written, resolver.sites);
-    let body = resolver.clause_body(clause.body)?;
-    resolver.all_read()?;
-    let effects = tree[clause.patterns]
-        .iter()
-        .enumerate()
-        .filter_map(|(at, &pattern)| match tree[pattern] {
-            s::Pattern::Bind(bound) if bound.text(source).ends_with('!') => {
-                let name = resolver.symbols.intern(bound.text(source));
-                resolver
-                    .locals
-                    .get(&name)
-                    .map(|&local| h::EffectParameter { at, local, name })
-            }
-            _ => None,
-        })
-        .collect();
-    Ok(h::Clause {
-        site: resolver.sites.fresh(),
-        span: clause.name.0.through(body.result.span),
-        name,
-        patterns,
-        pattern_spans: tree[clause.patterns]
+    let outcome = resolver.clause(clause, name);
+    let mut errors = resolver.errors;
+    errors.collect(outcome).ok_or(errors)
+}
+
+impl ClauseResolver<'_> {
+    fn clause(&mut self, clause: &s::Clause, name: Symbol) -> Result<h::Clause, PassErrors> {
+        let tree = self.tree;
+        let patterns = tree[clause.patterns]
             .iter()
-            .map(|&pattern| tree[pattern].span())
-            .collect(),
-        guard,
-        body,
-        locals: resolver.next_local,
-        effects,
-    })
+            .map(|&pattern| self.pattern(pattern))
+            .collect::<Result<_, _>>()?;
+        let compared = self.compared.take().unwrap_or_default();
+        // Bindings from a clause guard are visible in its body.
+        let written = clause
+            .guard
+            .map(|guard| self.condition(guard))
+            .transpose()?;
+        let guard = prepend_equalities(compared, written, self.sites);
+        let body = self.clause_body(clause.body)?;
+        // An unknown name may be a misspelled read of a local.
+        std::mem::take(&mut self.errors).finish()?;
+        self.all_read()?;
+        let effects = tree[clause.patterns]
+            .iter()
+            .enumerate()
+            .filter_map(|(at, &pattern)| match tree[pattern] {
+                s::Pattern::Bind(bound) if bound.text(self.source).ends_with('!') => {
+                    let name = self.symbols.intern(bound.text(self.source));
+                    self.locals
+                        .get(&name)
+                        .map(|&local| h::EffectParameter { at, local, name })
+                }
+                _ => None,
+            })
+            .collect();
+        Ok(h::Clause {
+            site: self.sites.fresh(),
+            span: clause.name.0.through(body.result.span),
+            name,
+            patterns,
+            pattern_spans: tree[clause.patterns]
+                .iter()
+                .map(|&pattern| tree[pattern].span())
+                .collect(),
+            guard,
+            body,
+            locals: self.next_local,
+            effects,
+        })
+    }
 }
 
 /// Equality tests in a head use the matched type's
@@ -1221,6 +1241,9 @@ struct ClauseResolver<'a> {
     nested: u32,
     rebound: Vec<Rebinding>,
     read: HashSet<h::LocalId>,
+    /// Each unknown name is reported at its first use in the clause.
+    unknown: HashSet<Symbol>,
+    errors: PassErrors,
 }
 
 mod bindings;
