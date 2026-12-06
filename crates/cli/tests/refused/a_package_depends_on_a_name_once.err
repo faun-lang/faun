@@ -1,5 +1,5 @@
-error: the package depends on `shapes` more than once
+error: this header names dependency `shapes` twice
  --> a_package_depends_on_a_name_once/main.fn:4:5
   |
 4 |     shapes: "vendor/shapes/shapes",
-  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ named again here

@@ -1,0 +1,8 @@
+error: `dbg` is already a value in the prelude
+ --> a_module_shares_a_prelude_name/main.fn:1:8
+  |
+1 | import dbg
+  |        ^^^ this import binds the same name
+  |
+  = note: every module sees the prelude's types and values
+  = help: import the module's names in braces

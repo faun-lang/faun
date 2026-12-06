@@ -1,5 +1,8 @@
-error: only a package's root module has a `package` header
+error: this module cannot have a `package` header
  --> only_a_package_root_has_a_header/helper.fn:1:1
   |
 1 | package {}
-  | ^^^^^^^^^^ this module is inside its package
+  | ^^^^^^^^^^
+  |
+  = note: only a package's root module has one
+  = help: move the header to the root module

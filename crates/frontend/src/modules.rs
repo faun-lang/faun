@@ -16,10 +16,10 @@ use std::path::{Path, PathBuf};
 
 use super::ast::{
     AliasDecl, ConstraintAliasDecl, DataDecl, DataRepresentation, Dependency, Export, HeaderDecl,
-    HeaderValue, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
+    HeaderValue, ImportDecl, Imported, Item, MethodItem, Module, Name, Span, Tree, Type, TypeId,
 };
 use super::diagnostic::Diagnostic;
-use super::packages::{DependencyScope, PackageUrl, Packages};
+use super::packages::{DependencyScope, PackageError, PackageUrl, Packages};
 use super::{ParseError, Source, SourceId, Sources, Symbol, Symbols, parse_in};
 use errors::{LoadError, ModuleFileError, OtherName};
 
@@ -276,9 +276,37 @@ struct ImportedModule<'a> {
     face: &'a Interface,
 }
 
-struct Declaration<'a, D> {
-    item: &'a D,
-    tree: &'a Tree,
+#[derive(Clone, Copy)]
+struct ImportItem<'a> {
+    syntax: &'a Module,
+    index: usize,
+}
+
+impl<'a> ImportItem<'a> {
+    fn declaration(self) -> &'a ImportDecl {
+        let Item::Import(import) = &self.syntax.items[self.index] else {
+            unreachable!("recorded imports remain imports")
+        };
+        import
+    }
+
+    /// The name of an earlier import that binds what `local` does.
+    fn earlier(self, local: Name, source: &str) -> Option<Name> {
+        self.syntax
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Import(ImportDecl {
+                    imported: Imported::Names(exposures),
+                    ..
+                }) => Some(*exposures),
+                _ => None,
+            })
+            .flat_map(|exposures| &self.syntax.tree[exposures])
+            .map(|exposure| exposure.local)
+            .take_while(|earlier| earlier.0.start < local.0.start)
+            .find(|earlier| earlier.text(source) == local.text(source))
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -566,10 +594,6 @@ impl Loader {
             dependency,
         } in linked_imports
         {
-            let syntax = &self.pending[id.index()].syntax;
-            let Item::Import(import) = &syntax.items[item_index] else {
-                unreachable!("recorded imports remain imports")
-            };
             let face = self.pending[dependency.index()].public.clone();
             expose_import(
                 &mut scope,
@@ -577,9 +601,9 @@ impl Loader {
                     id: dependency,
                     face: &face,
                 },
-                Declaration {
-                    item: import,
-                    tree: &syntax.tree,
+                ImportItem {
+                    syntax: &self.pending[id.index()].syntax,
+                    index: item_index,
                 },
                 &file,
                 &mut self.symbols,
@@ -630,11 +654,11 @@ impl Loader {
                     let written = decoded(&syntax.tree[dependency.path], text);
                     let reject = |error: LoadError| error.at(text, dependency.span);
                     let module = if url_scheme(&written).is_some() {
-                        PackageUrl::parse(&written).map_err(|problem| {
-                            reject(LoadError::DependencyUrl {
-                                name: name.clone(),
-                                problem,
-                            })
+                        PackageUrl::parse(&written).map_err(|error| {
+                            reject(LoadError::Dependency(PackageError::Url {
+                                dependency: name.clone(),
+                                error,
+                            }))
                         })?;
                         self.fetched
                             .root(&written)
@@ -848,9 +872,10 @@ pub(crate) fn header_fields<'a>(
                 }));
             }
             _ => {
-                return Err(reject(LoadError::UnknownHeaderField {
+                return Err(LoadError::UnknownHeaderField {
                     field: name.to_owned(),
-                }));
+                }
+                .at(file, field.name.0));
             }
         }
     }
@@ -942,16 +967,7 @@ fn declarations(
     for item in &module.items {
         match item {
             Item::Data(data) => {
-                declare_data(
-                    &mut own,
-                    Declaration {
-                        item: data,
-                        tree: &module.tree,
-                    },
-                    file,
-                    &namespace,
-                    symbols,
-                )?;
+                declare_data(&mut own, module, data, file, &namespace, symbols)?;
             }
             // A constraint alias shares the types' namespace, so that it is
             // exported and imported as one is, and owns as little as an alias.
@@ -959,7 +975,7 @@ fn declarations(
             | Item::Constraints(ConstraintAliasDecl { name, .. }) => {
                 let local = symbols.intern(name.text(source));
                 if own.types.contains_key(&local) {
-                    return Err(repeated_type(*name, file));
+                    return Err(repeated_type(module, *name, file));
                 }
                 let canonical = symbols.intern(&format!("{namespace}$${}", name.text(source)));
                 own.types.insert(
@@ -988,15 +1004,17 @@ fn declarations(
 
 fn declare_data(
     own: &mut Interface,
-    Declaration { item: data, tree }: Declaration<'_, DataDecl>,
+    module: &Module,
+    data: &DataDecl,
     file: &Source,
     namespace: &str,
     symbols: &mut Symbols,
 ) -> Result<(), Diagnostic> {
+    let tree = &module.tree;
     let source = file.text();
     let local = symbols.intern(data.name.text(source));
     if own.types.contains_key(&local) {
-        return Err(repeated_type(data.name, file));
+        return Err(repeated_type(module, data.name, file));
     }
     let canonical = symbols.intern(&format!("{namespace}$${}", data.name.text(source)));
     let mut binding = TypeBinding {
@@ -1015,11 +1033,17 @@ fn declare_data(
                     constructor.name.text(source)
                 ));
                 if binding.constructors.insert(spelling, canonical).is_some() {
+                    let word = constructor.name.text(source);
+                    let first = tree[*constructors]
+                        .iter()
+                        .find(|first| first.name.text(source) == word)
+                        .unwrap_or(constructor);
                     return Err(LoadError::RepeatedConstructor {
                         owner: data.name.text(source).to_owned(),
-                        constructor: constructor.name.text(source).to_owned(),
+                        constructor: word.to_owned(),
                     }
-                    .at(file, constructor.name.0));
+                    .at(file, constructor.name.0)
+                    .secondary(file, first.name.0, "first declared here"));
                 }
                 claim(&mut own.constructors, spelling, canonical);
             }
@@ -1092,11 +1116,27 @@ fn intern_record_fields(tree: &Tree, ty: TypeId, source: &str, symbols: &mut Sym
     }
 }
 
-fn repeated_type(name: Name, file: &Source) -> Diagnostic {
+fn repeated_type(module: &Module, name: Name, file: &Source) -> Diagnostic {
+    let text = name.text(file.text());
+    let first = declared_type(module, text, file.text()).unwrap_or(name);
     LoadError::RepeatedType {
-        name: name.text(file.text()).to_owned(),
+        name: text.to_owned(),
     }
     .at(file, name.0)
+    .secondary(file, first.0, "first declared here")
+}
+
+fn declared_type(module: &Module, name: &str, source: &str) -> Option<Name> {
+    module
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Data(DataDecl { name, .. })
+            | Item::Alias(AliasDecl { name, .. })
+            | Item::Constraints(ConstraintAliasDecl { name, .. }) => Some(*name),
+            _ => None,
+        })
+        .find(|declared| declared.text(source) == name)
 }
 
 fn declare_value(
@@ -1194,7 +1234,7 @@ pub(crate) fn name_clash(
         (declared.text(source) == name).then_some(declared.0)
     });
     let imported_module = syntax.items.iter().find_map(|item| match item {
-        Item::Import(super::ast::ImportDecl {
+        Item::Import(ImportDecl {
             imported: Imported::Module,
             path,
             ..
@@ -1205,21 +1245,18 @@ pub(crate) fn name_clash(
         _ => None,
     });
     if let Some(module) = imported_module {
-        let taken = |other| LoadError::NameOfModule {
-            name: name.to_owned(),
-            other,
-        };
+        let name = name.to_owned();
         let Some(declared) = declared else {
-            return taken(OtherName::Elsewhere).at(file, module);
+            return LoadError::ModuleInPrelude { name }.at(file, module);
         };
-        return taken(OtherName::Declaration).at(file, declared).secondary(
-            file,
-            module,
-            format!("this import binds `{name}`"),
-        );
+        let binding = format!("this import binds `{name}`");
+        let other = OtherName::Declaration;
+        return LoadError::NameOfModule { name, other }
+            .at(file, declared)
+            .secondary(file, module, binding);
     }
     let imported = syntax.items.iter().find_map(|item| match item {
-        Item::Import(super::ast::ImportDecl {
+        Item::Import(ImportDecl {
             imported: Imported::Names(exposures),
             path,
             ..
@@ -1335,11 +1372,13 @@ fn module_name_clash(
 fn expose_import(
     scope: &mut Interface,
     ImportedModule { id: module, face }: ImportedModule<'_>,
-    Declaration { item: import, tree }: Declaration<'_, super::ast::ImportDecl>,
+    item: ImportItem<'_>,
     file: &Source,
     symbols: &mut Symbols,
 ) -> Result<(), Diagnostic> {
     let source = file.text();
+    let import = item.declaration();
+    let tree = &item.syntax.tree;
     let exposures = match import.imported {
         Imported::Names(exposures) => exposures,
         Imported::Module => {
@@ -1360,11 +1399,14 @@ fn expose_import(
         let exported = symbols.intern(exposure.exported.text(source));
         let local = symbols.intern(exposure.local.text(source));
         let imported_twice = |namespace| {
-            LoadError::ImportedTwice {
-                namespace,
-                name: exposure.local.text(source).to_owned(),
+            let local = exposure.local;
+            let name = local.text(source).to_owned();
+            match item.earlier(local, source) {
+                Some(earlier) => LoadError::ImportedTwice { namespace, name }
+                    .at(file, local.0)
+                    .secondary(file, earlier.0, "first imported here"),
+                None => LoadError::ImportedInPrelude { namespace, name }.at(file, local.0),
             }
-            .at(file, exposure.local.0)
         };
         let mut found = false;
         if let Some(&canonical) = face.values.get(&exported) {
@@ -1542,7 +1584,7 @@ mod tests {
         fixture.write("hidden.fn", "secret = 0\n");
         let entry = fixture.write("main.fn", "import hidden {secret}\nmain = secret\n");
         let error = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
-        assert!(error.message.contains("not exported"));
+        assert!(error.message.contains("does not export `secret`"));
     }
 
     #[test]

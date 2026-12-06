@@ -1,0 +1,7 @@
+error: dependency `md5` needs an `https` URL
+ --> a_url_dependency_needs_https.fn:1:17
+  |
+1 | package {uses: {md5: "http://example.com/md5.tar.zst"}}
+  |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only `localhost` can use `http`

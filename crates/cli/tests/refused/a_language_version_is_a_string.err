@@ -1,0 +1,7 @@
+error: `faun` needs a version, not packages
+ --> a_language_version_is_a_string.fn:1:10
+  |
+1 | package {faun: {main: "0.1"}}
+  |          ^^^^^^^^^^^^^^^^^^^
+  |
+  = help: write the version in a string: `faun: "0.1"`

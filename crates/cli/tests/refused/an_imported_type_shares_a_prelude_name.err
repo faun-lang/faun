@@ -1,0 +1,8 @@
+error: `Str` is already a type in the prelude
+ --> an_imported_type_shares_a_prelude_name/main.fn:1:21
+  |
+1 | import texts {Text: Str}
+  |                     ^^^ imported here
+  |
+  = note: every module sees the prelude's types and values
+  = help: import it under another name

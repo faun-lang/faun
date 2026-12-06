@@ -7,4 +7,4 @@ error: type `Shape` is both imported and declared
 3 | Shape : [Point]
   | ^^^^^ declared here
   |
-  = help: import it under another name, as `{Shape.*: ShapesShape}`
+  = help: import it under another name: `{Shape.*: ShapesShape}`

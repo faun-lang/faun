@@ -1,0 +1,9 @@
+error: this module imports two values named `area`
+ --> two_imported_values_share_a_name/main.fn:2:17
+  |
+1 | import circles {area}
+  |                 ---- first imported here
+2 | import squares {area}
+  |                 ^^^^ imported again here
+  |
+  = help: import one of them under another name

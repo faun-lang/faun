@@ -1,8 +1,8 @@
-error: `boxed` is imported as `Make`, which is not lowercase
+error: `boxed` cannot be renamed to `Make`
  --> a_renamed_import_keeps_its_capitalisation/main.fn:1:23
   |
 1 | import shapes {boxed: Make}
-  |                       ^^^^ a value or function is named in lowercase
+  |                       ^^^^ this needs a lowercase first letter
   |
-  = note: a capitalised word names a type or constructor, and a lowercase one a value or function
-  = help: rename it as `{boxed: make}`
+  = note: types and constructors start with an uppercase letter, values and functions with a lowercase one
+  = help: keep its first letter's case: `{boxed: make}`

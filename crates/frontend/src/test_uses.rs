@@ -252,17 +252,17 @@ fn test_dependency_error(
         .diagnostic(
             module,
             at,
-            format!("{used} is from a test dependency, and real code uses it"),
+            format!("{} uses {used}, which is from a test dependency", chain[0]),
         )
-        .label(format!("{} uses it", chain[0]))
-        .note("only expectations, and what only they reach, may use a package in `test_uses`");
-    if chain.len() > 1 {
-        let calls: Vec<&str> = chain.iter().rev().map(String::as_str).collect();
-        diagnostic = diagnostic.note(format!("real code reaches it: {}", calls.join(" calls ")));
+        .note("only expectations, and definitions that only they use, can use a package in `test_uses`");
+    let chain: Vec<&str> = chain.iter().rev().map(String::as_str).collect();
+    if let [first, others @ ..] = &chain[..]
+        && !others.is_empty()
+    {
+        diagnostic = diagnostic.note(format!("{first} uses {}", others.join(", which uses ")));
     }
     diagnostic.help(format!(
-        "move the package {used} comes from to `uses`, or keep {} out of real code",
-        chain[0]
+        "move the package of {used} from `test_uses` to `uses`"
     ))
 }
 

@@ -1,0 +1,8 @@
+error: module `shapes` has two files
+ --> a_module_has_one_file/main.fn:1:1
+  |
+1 | import shapes {area}
+  | ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: both `shapes.fn` and `shapes/shapes.fn` exist
+  = help: rename or remove one of them

@@ -1,0 +1,5 @@
+error: unknown name `double`
+ --> an_export_names_something.fn:1:9
+  |
+1 | export {double}
+  |         ^^^^^^

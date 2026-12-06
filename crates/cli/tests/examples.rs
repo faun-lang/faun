@@ -1098,7 +1098,10 @@ fn entropy_draws_exact_count() {
     let built = build_for_6502(&package);
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
-    assert!(error.contains("`EntropyError` is not exported"), "{error}");
+    assert!(
+        error.contains("`std.host` does not export `EntropyError`"),
+        "{error}"
+    );
 }
 
 fn build_for_6502(package: &support::Package) -> Ran {
@@ -1172,7 +1175,10 @@ fn monotonic_clock_never_decreases() {
     let built = build_for_6502(&package);
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
-    assert!(error.contains("`Monotonic` is not exported"), "{error}");
+    assert!(
+        error.contains("`std.host` does not export `Monotonic`"),
+        "{error}"
+    );
 }
 
 /// The 6502 has no clock, so a program reading one is rejected there.
@@ -1215,7 +1221,10 @@ fn wall_clock_returns_time() {
     let built = build_for_6502(&package);
     let error = built.stderr;
     assert_ne!(built.status, Some(0));
-    assert!(error.contains("`WallClock` is not exported"), "{error}");
+    assert!(
+        error.contains("`std.host` does not export `WallClock`"),
+        "{error}"
+    );
 }
 
 /// Nothing says how late a sleep may wake, so nothing here asks.

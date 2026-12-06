@@ -305,8 +305,8 @@ pub enum LiteralElaborationError {
 impl fmt::Display for LiteralElaborationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NegativeNat => f.write_str("a negative numeral cannot be a `Nat`"),
-            Self::Negative(name) => write!(f, "a `{name}` has no negative numerals"),
+            Self::NegativeNat => f.write_str("this negative numeral cannot be a `Nat`"),
+            Self::Negative(name) => write!(f, "this negative numeral cannot be a `{name}`"),
             Self::TooLarge {
                 written,
                 notation: Notation::Character,
@@ -385,7 +385,10 @@ impl LiteralElaborationError {
                     Some(format!("write `{text}.to_utf8()` for its encoding"))
                 }
             }
-            Self::NegativeNat | Self::Negative(_) | Self::TooLarge { .. } => None,
+            Self::NegativeNat | Self::Negative(_) => {
+                Some("use `Int`, which has negative numbers".to_owned())
+            }
+            Self::TooLarge { .. } => None,
         }
     }
 }
@@ -421,7 +424,7 @@ fn binding(program: &Modules<'_>, name: &str) -> Result<TypeBinding, Diagnostic>
         .types
         .get(&local)
         .cloned()
-        .ok_or_else(|| Diagnostic::new(format!("the prelude does not export type `{name}`")))
+        .ok_or_else(|| Diagnostic::new(format!("the prelude needs to export type `{name}`")))
 }
 
 fn binding_with_private_constructor(
@@ -440,7 +443,7 @@ fn binding_with_private_constructor(
         .cloned()
         .ok_or_else(|| {
             Diagnostic::new(format!(
-                "standard type `{name}` has no private wrapper constructor `{name}`"
+                "standard type `{name}` has no private constructor `{name}`"
             ))
         })
 }
@@ -476,7 +479,7 @@ fn constructor(
 fn symbol(symbols: &Symbols, name: &str) -> Result<Symbol, Diagnostic> {
     symbols
         .find(name)
-        .ok_or_else(|| Diagnostic::new(format!("standard name `{name}` was never declared")))
+        .ok_or_else(|| Diagnostic::new(format!("the standard library has no name `{name}`")))
 }
 
 #[cfg(test)]
