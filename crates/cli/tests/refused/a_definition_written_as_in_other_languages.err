@@ -85,3 +85,11 @@ error: this line defines nothing
    | ^^^^^^^^^^^^^^^^
    |
    = help: call it from a function: `main!(host) -> …`
+
+error: this line defines nothing
+  --> a_definition_written_as_in_other_languages.fn:15:1
+   |
+15 | host.println!("hello")
+   | ^^^^
+   |
+   = help: call it from a function: `main!(host) -> …`
