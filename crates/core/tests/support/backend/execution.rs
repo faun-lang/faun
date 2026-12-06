@@ -183,6 +183,7 @@ pub(super) const PRODUCTS: &str = "import std.host {Host}
 /// pair of small counts is two small words: nothing allocated, and an exit
 /// status proven to fit.
 const NUMBER_PAIR: &str = "import std.host {Host}
+                           import std {Succ}
 
                            Pair : [P(Nat, Nat)]
 
@@ -342,6 +343,7 @@ fn matches_rust_bit_counts_at_each_width() {
 /// pushing in place, reversing builds another, and the first element is
 /// read back from where the buffer holds it.
 const LIST: &str = "import std.host {Host}
+                    import std {Succ}
 
                     small : Nat -> Nat
                     small(0) -> 0
@@ -384,6 +386,7 @@ fn reserves_buffers_for_runtime_lists() {
 /// A list's length is what its buffer says it holds: counting one reads
 /// that, and walks nothing.
 const LENGTH: &str = "import std.host {Host}
+                      import std {Succ}
 
                       small : Nat -> Nat
                       small(0) -> 0

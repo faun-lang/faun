@@ -84,6 +84,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
     (
         "how many arguments",
         "import std.host {Host}
+         import std {Succ}
          below : (Nat, Nat) -> Bool
          below(_, 0) -> False
          below(0, Succ(_)) -> True
@@ -101,6 +102,7 @@ const WRITTEN: &[(&str, &str, i32)] = &[
     (
         "a runtime guard exits early",
         "import std.host {Host}
+         import std {Succ}
          below : (Nat, Nat) -> Bool
          below(_, 0) -> False
          below(0, Succ(_)) -> True
@@ -140,6 +142,7 @@ macro_rules! ordering {
     ($which:literal) => {
         concat!(
             "import std.host {Host}
+             import std {Succ}
              Place : [First, Second, Third]
              rank : Place -> Nat
              rank(First) -> 0
@@ -164,6 +167,7 @@ macro_rules! columns {
     ($expected:literal) => {
         concat!(
             "import std.host {Host}
+             import std {Succ}
              sub : (Nat, Nat) -> Nat
              sub(0, _) -> 0
              sub(Succ(m), 0) -> Succ(m)
@@ -196,6 +200,7 @@ macro_rules! arithmetic {
     ($expected:literal) => {
         concat!(
             "import std.host {Host}
+             import std {Succ}
              below : (Nat, Nat) -> Bool
              below(_, 0) -> False
              below(0, Succ(_)) -> True
@@ -237,6 +242,7 @@ macro_rules! listed {
     ($expected:literal) => {
         concat!(
             "import std.host {Host}
+             import std {Succ}
              small : Nat -> Nat
              small(0) -> 0
              small(Succ(_)) -> 1

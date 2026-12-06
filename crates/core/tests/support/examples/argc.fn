@@ -1,6 +1,7 @@
 # The argument count, kept below two before arithmetic can widen it.
 
 import std.host {Host}
+import std {Succ}
 
 below : (Nat, Nat) -> Bool
 below(_, 0) -> False

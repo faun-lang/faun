@@ -532,7 +532,9 @@ fn run_on(target: &str, entry: &Path, input: &[u8]) -> Ran {
 fn reports_stack_overflow() {
     let package = support::Package::new(
         "deep",
-        "again : Nat -> Nat
+        "import std {Succ}
+
+         again : Nat -> Nat
          again(0) -> 0
          again(Succ(n)) -> again(n) + 1
 
@@ -1362,7 +1364,9 @@ fn failed_read_returns_error() {
 fn appends_are_linear() {
     let package = support::Package::new(
         "appends",
-        "built : (Nat, List(Nat)) -> List(Nat)
+        "import std {Succ}
+
+         built : (Nat, List(Nat)) -> List(Nat)
          built(0, values) -> values
          built(Succ(n), values) -> built(n, values.append(n % 7))
 
@@ -1383,7 +1387,9 @@ fn appends_are_linear() {
 fn first_answer_stops_search() {
     let package = support::Package::new(
         "first-of-all",
-        "leaves : (Nat, Nat) -> List(Nat)
+        "import std {Succ}
+
+         leaves : (Nat, Nat) -> List(Nat)
          leaves(0, k) -> [k]
          leaves(Succ(n), k) -> leaves(n, 2 * k).concat(leaves(n, 2 * k + 1))
 
@@ -1400,7 +1406,9 @@ fn first_answer_stops_search() {
 fn first_answer_stops_walk() {
     let package = support::Package::new(
         "walked-first",
-        "leaves : (Nat, Nat) -> List(Nat)
+        "import std {Succ}
+
+         leaves : (Nat, Nat) -> List(Nat)
          leaves(0, k) -> [k]
          leaves(Succ(n), k) -> leaves(n, 2 * k).concat(leaves(n, 2 * k + 1))
 
@@ -1433,7 +1441,9 @@ fn first_answer_stops_walk() {
 fn joins_before_list_are_linear() {
     let package = support::Package::new(
         "joins-before",
-        "built : (Nat, List(Nat)) -> List(Nat)
+        "import std {Succ}
+
+         built : (Nat, List(Nat)) -> List(Nat)
          built(0, values) -> values
          built(Succ(n), values) -> built(n, [n % 7, 1].concat(values))
 

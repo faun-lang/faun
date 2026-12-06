@@ -10,9 +10,12 @@ and `Hashable(a)` asks `equals` and `hash_into` into the standard `Mixer`,
 what a `Map`'s key or a `Set`'s member needs. A signature writes
 `where Ordered(k)`, and the library's own signatures do.
 
-`prelude.fn` chooses what every module sees without an import.
-`std.fn` is the package's public API: the prelude's names, and the
-modules it exports, which a program imports by path. `combinatorics.fn` has
+`prelude.fn` chooses what every module sees without an import. It exports
+the constructors of `Bool`, `Order` and `Result`. `Nat`, `Int` and `List`
+have a syntax of their own, so `Zero`, `Succ`, `Pos`, `NegSucc`, `Nil` and
+`Cons` are imported where a program wants them: `import std {Succ}`.
+`std.fn` is the package's public API: the prelude's names, those
+constructors, and the modules it exports, which a program imports by path. `combinatorics.fn` has
 permutations, combinations and Cartesian products of lists:
 `import std.combinatorics {combinations2}`.
 

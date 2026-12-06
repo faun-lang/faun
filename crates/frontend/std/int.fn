@@ -1,6 +1,7 @@
 # Signed integers over Nat. Mixed-sign addition delegates to a structural
 # magnitude walk, avoiding ordering and guards in the bootstrap subset.
 
+import nat {Succ}
 import hasher {Hasher}
 
 export {Int.*}

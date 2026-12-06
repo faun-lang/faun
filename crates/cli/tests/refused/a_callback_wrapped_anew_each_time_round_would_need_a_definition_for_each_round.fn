@@ -1,4 +1,5 @@
 import std.host {Host}
+import std {Succ}
 
 nest : (Nat, Nat -> Nat) -> Nat
 nest(0, f) -> f(0)

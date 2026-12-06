@@ -154,11 +154,11 @@ error: `parse_cmd` does not handle every list
   = help: add clauses for them, or a catch-all: `parse_cmd(_) -> …`
 ```
 
-A numeral on `Nat` stands for its constructors, so `0` and `Succ(n)` cover a
-`Nat`; numerals alone never do. Clauses, or an `is`'s arms, that take a tag row
-apart with no catch-all close it, so a caller cannot hand them a tag nothing
-matches. An `if … is … then … else` closes nothing, since its `else` takes
-everything the test does not match.
+A numeral on `Nat` stands for its constructors, so `0` and an imported
+`Succ(n)` cover a `Nat`; numerals alone never do. Clauses, or an `is`'s
+arms, that take a tag row apart with no catch-all close it, so a caller
+cannot hand them a tag nothing matches. An `if … is … then … else` closes
+nothing, since its `else` takes everything the test does not match.
 
 ## Comparing in a pattern
 

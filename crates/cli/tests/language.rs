@@ -133,7 +133,9 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "numerals past what is taken apart beside a successor are each tested once",
-        source: "f : Nat -> Nat
+        source: "import std {Succ}
+
+         f : Nat -> Nat
          f(0) -> 3
          f(2000) -> 1
          f(70) -> 5
@@ -496,7 +498,9 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a definition that never stops for some inputs is a program all the same",
-        source: "step : Nat -> Nat
+        source: "import std {Succ, Zero}
+
+         step : Nat -> Nat
          step(Succ(n)) -> hop(n)
          step(Zero) -> 7
 
@@ -667,7 +671,9 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "tuples, record rows, updates and destructuring",
-        source: "swap : ((Nat, Bool)) -> (Bool, Nat)
+        source: "import std {Succ}
+
+         swap : ((Nat, Bool)) -> (Bool, Nat)
          swap((n, b)) -> (b, n)
 
          first((k, _)) -> k
@@ -719,7 +725,9 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a guard's gap that closes ends a loop",
-        source: "upto : (Nat, Nat) -> Nat
+        source: "import std {Succ}
+
+         upto : (Nat, Nat) -> Nat
          upto(i, n) if i < n -> upto(Succ(i), n)
          upto(i, _) -> i
 
@@ -913,7 +921,9 @@ const RUNNING: &[Program] = &[
     },
     Program {
         name: "a closed row joins a wider one where answers meet",
-        source: "merge(Absent) -> Found(1)
+        source: "import std {Succ}
+
+         merge(Absent) -> Found(1)
          merge(Found(n)) -> Found(n + 1)
 
          scan(0) -> Absent

@@ -4,6 +4,7 @@
 package {}
 
 import std.host {Host}
+import std {Succ}
 
 lowest : (Nat, U64, U64) -> U64
 lowest(0, _, total) -> total

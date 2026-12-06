@@ -2,6 +2,7 @@
 # one it is, and matching one asks which.
 
 import std.host {Host}
+import std {Succ}
 
 is_zero : Nat -> Bool
 is_zero(0) -> True

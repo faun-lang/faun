@@ -23,8 +23,8 @@ pub(super) const CASES: [Case; 5] = [
 ];
 
 impl Case {
-    pub(super) fn source(self) -> String {
-        let expression = match self {
+    const fn expression(self) -> &'static str {
+        match self {
             Self::Chain => "host.exit!(U8.of_nat(n + three + five))",
             Self::Shared => {
                 "a = n + three
@@ -43,9 +43,14 @@ impl Case {
                    host.exit!(U8.of_nat(sum - boundary))"
             }
             Self::Monus => "host.exit!(U8.of_nat(n - five))",
-        };
+        }
+    }
+
+    pub(super) fn source(self) -> String {
+        let expression = self.expression();
         format!(
             "import std.host {{Host}}
+             import std {{Succ}}
 
              below : (Nat, Nat) -> Bool
              below(_, 0) -> False

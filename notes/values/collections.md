@@ -10,9 +10,11 @@ none is built into the compiler. The full list of methods is in the
 ## Lists
 
 `List(a)` is declared `[Nil, Cons(a, List(a))]`, and written with brackets:
-`[1, 2, 3]`. A literal may end with a tail, `[x, *xs]`, which builds exactly
-what the same pattern destructures. A pattern's rest may stand first, so
-`[*_, a, b]` matches the last two, and may go unnamed, `[a, b, *]`.
+`[1, 2, 3]`. The constructors are imported from `std` where a program wants
+them ([modules](../forms/modules.md)). A literal may end with a tail,
+`[x, *xs]`, which builds exactly what the same pattern destructures. A
+pattern's rest may stand first, so `[*_, a, b]` matches the last two, and
+may go unnamed, `[a, b, *]`.
 
 The methods follow Ori's standard list: `map`, `filter`, the folds,
 searches, `zip`, `windows`, `sort`, `sort_on` and the rest. `sort` is a

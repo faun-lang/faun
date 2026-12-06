@@ -5,6 +5,7 @@
 package {}
 
 import std.host {Host}
+import std {Succ}
 
 ones : U64 -> Nat
 ones(bits) -> (
