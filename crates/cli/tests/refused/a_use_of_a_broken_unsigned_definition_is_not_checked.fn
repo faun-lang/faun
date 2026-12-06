@@ -1,0 +1,11 @@
+base(n) -> "${n}" + 1
+
+doubled(n) -> base(n) + base(n)
+
+shown : Nat -> Str
+shown(n) -> doubled(n)
+
+expect doubled(1) == "two"
+
+other : Nat -> Str
+other(n) -> n

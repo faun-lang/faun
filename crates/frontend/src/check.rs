@@ -16,6 +16,7 @@ use super::blessed::{self, LiteralExpr, PreludeIds};
 use super::context::Context;
 use super::diagnostic::{Advised, Diagnostic, PassError, counted, given};
 use super::hir as h;
+use super::pass_errors::PassErrors;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
@@ -131,6 +132,7 @@ mod effects;
 mod elaborate;
 mod environment;
 mod equations;
+mod failures;
 mod joins;
 mod pending;
 mod precedence;
@@ -140,7 +142,7 @@ mod unify;
 
 use cause::{Callee, Cause, Collection, TypedSpan};
 use component_bounds::{ComponentUse, RequiredBound};
-use components::{binary_member, components, unary_member};
+use components::{binary_member, components, names_used, unary_member};
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
 use render::{TypePair, show, show_pair};
 use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
@@ -202,6 +204,9 @@ impl Environment {
         let kept = |name: &Symbol| !forgotten.contains(name);
         self.values.retain(|name, _| kept(name));
         self.open.retain(kept);
+        for implementations in self.methods.values_mut() {
+            implementations.retain(|method| kept(&method.target));
+        }
         self.bounds.retain(|name, _| kept(name));
         self.variable_names.retain(|name, _| kept(name));
         self.partial.retain(|name, _| kept(name));
@@ -233,8 +238,8 @@ pub(crate) fn type_check_after(
     environment: &mut Environment,
     earlier: &HashMap<Symbol, n::Data>,
 ) -> Result<crate::typed::Program, Diagnostic> {
-    let facts =
-        infer(&program, cx, environment, earlier).map_err(|error| cx.to_diagnostic(error))?;
+    let facts = infer(&program, cx, environment, earlier)
+        .map_err(|errors| errors.into_diagnostic(|module| cx.source(module)))?;
     Ok(elaborate::finish(
         program,
         facts,
@@ -248,7 +253,7 @@ fn infer(
     cx: &Context,
     environment: &mut Environment,
     earlier: &HashMap<Symbol, n::Data>,
-) -> Result<Facts, PassError> {
+) -> Result<Facts, PassErrors> {
     declared::check(program, cx.host_module, &cx.symbols)?;
     effects::check(program, &cx.symbols, cx.host_module)?;
     let mut checker = Checker::new(
@@ -260,8 +265,8 @@ fn infer(
     )?;
     let facts = checker
         .check(program)
-        .map_err(|error| precedence::add_hint(error, program, cx))?;
-    *environment = checker.into_environment();
+        .map_err(|errors| errors.map(|error| precedence::add_hint(error, program, cx)))?;
+    *environment = checker.take_environment();
     Ok(facts)
 }
 

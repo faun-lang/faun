@@ -22,6 +22,10 @@ impl PassErrors {
         result.map_err(|errors| self.add(errors)).ok()
     }
 
+    pub(crate) fn map(self, change: impl FnMut(PassError) -> PassError) -> Self {
+        Self(self.0.into_iter().map(change).collect())
+    }
+
     /// Fails if any error was collected.
     pub(crate) fn finish(self) -> Result<(), Self> {
         if self.is_empty() { Ok(()) } else { Err(self) }
@@ -34,6 +38,8 @@ impl PassErrors {
         source: impl Fn(ModuleId) -> &'s Source,
     ) -> Diagnostic {
         self.0.sort_by_key(|error| (error.at.module, error.at.span));
+        // A derived definition repeats the errors of the one it comes from.
+        self.0.dedup_by_key(|error| error.at);
         let count = self.0.len();
         let mut diagnostics = self
             .0

@@ -42,22 +42,8 @@ pub(super) fn components(
         .collect();
     let mut edges = vec![Vec::new(); names.len()];
     for (name, &from) in &index {
-        let mut dependencies = HashSet::default();
-        for clause in &definitions[name].clauses {
-            clause_globals(clause, symbols, &mut dependencies);
-        }
-        // Infer an unsigned method before definitions that might call it by
-        // this spelling.
-        let spelled: Vec<Symbol> = dependencies
-            .iter()
-            .filter_map(|dependency| methods.get(dependency))
-            .flatten()
-            .map(|method| method.name)
-            .collect();
         edges[from].extend(
-            dependencies
-                .into_iter()
-                .chain(spelled)
+            names_used(definitions[name], methods, symbols)
                 .filter_map(|dependency| index.get(&dependency).copied()),
         );
     }
@@ -84,6 +70,26 @@ pub(super) fn components(
     }
     result.reverse();
     result
+}
+
+/// The names a definition uses, and the unsigned methods it may call by a
+/// member's spelling.
+pub(super) fn names_used(
+    function: &n::Function,
+    methods: &HashMap<Symbol, Vec<UnsignedMethod>>,
+    symbols: &Symbols,
+) -> impl Iterator<Item = Symbol> {
+    let mut names = HashSet::default();
+    for clause in &function.clauses {
+        clause_globals(clause, symbols, &mut names);
+    }
+    let called: Vec<Symbol> = names
+        .iter()
+        .filter_map(|name| methods.get(name))
+        .flatten()
+        .map(|method| method.name)
+        .collect();
+    names.into_iter().chain(called)
 }
 
 pub(super) const fn binary_member(operator: crate::ast::BinaryOp) -> &'static str {

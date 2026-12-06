@@ -1,0 +1,15 @@
+error: mismatched types
+ --> a_use_of_a_broken_signed_definition_is_checked.fn:2:14
+  |
+1 | halved : Nat -> Nat
+  |                 --- expected because of this return type
+2 | halved(n) -> "${n}"
+  |              ^^^^^^ expected `Nat`, found `Str`
+
+error: mismatched types
+ --> a_use_of_a_broken_signed_definition_is_checked.fn:8:13
+  |
+7 | named : Nat -> Str
+  |                --- expected because of this return type
+8 | named(n) -> halved(n)
+  |             ^^^^^^^^^ expected `Str`, found `Nat`

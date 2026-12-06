@@ -1,0 +1,11 @@
+name_of : Nat -> Str
+name_of(n) -> n
+
+length_of : Str -> Nat
+length_of(s) -> s
+
+add_one(n) -> n + "one"
+
+is_small(n) -> n < 10
+
+expect is_small("three")

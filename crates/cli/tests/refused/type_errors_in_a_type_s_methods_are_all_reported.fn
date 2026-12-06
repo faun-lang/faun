@@ -1,0 +1,17 @@
+Account : {owner : Str, balance : Nat}.(
+  open : Str -> Account
+  open(owner) -> Account({owner, balance: "none"})
+
+  deposit : (Account, Nat) -> Account
+  deposit(account, amount) -> account.balance + amount
+
+  label(account) -> account.owner + account.balance
+  expect Account.open("Ada").label() == "Ada 0"
+
+  is_empty(account) -> account.balance == 0
+)
+
+greeting(account) -> "Hello, ${account.label()}"
+
+empty : Account -> Str
+empty(account) -> account.is_empty()
