@@ -13,7 +13,7 @@ use super::{
 };
 use crate::blessed::PreludeIds;
 use crate::declarations as n;
-use crate::diagnostic::{Advised, Refusal};
+use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
@@ -26,7 +26,7 @@ impl<'a> Checker<'a> {
         symbols: &'a Symbols,
         prelude: &'a PreludeIds,
         sites: &'a h::Sites,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Self, PassError> {
         let Environment {
             infer,
             values,
@@ -53,14 +53,14 @@ impl<'a> Checker<'a> {
             visible_methods: &program.visible_methods,
             sites,
             pending_methods: Vec::new(),
-            obliging: None,
+            resolving_requirement: None,
             pending_numerals: Vec::new(),
             pending_tags: Vec::new(),
             pending_bare: Vec::new(),
             pending_closings: Vec::new(),
             joins: Vec::new(),
-            pending_ways: Vec::new(),
-            answers: Vec::new(),
+            pending_join_inputs: Vec::new(),
+            return_joins: Vec::new(),
             written_result: None,
             defined,
             clause_marks: None,
@@ -72,7 +72,7 @@ impl<'a> Checker<'a> {
             current_names: HashMap::default(),
             bound_sites: Vec::new(),
             expression_types: Vec::new(),
-            handings: Vec::new(),
+            function_inputs: Vec::new(),
             clause_types: Vec::new(),
             widenings: Vec::new(),
             checked: Facts::default(),
@@ -113,7 +113,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn add_data(&mut self, module: ModuleId, data: &n::Data) -> Result<(), Refusal> {
+    fn add_data(&mut self, module: ModuleId, data: &n::Data) -> Result<(), PassError> {
         let written = data
             .constructors
             .iter()
@@ -136,18 +136,18 @@ impl<'a> Checker<'a> {
         // A declared type holds what its declaration says, so no rest a
         // caller chooses: whose would it be? A record with `*` as the whole
         // of a wrapper is refused below, where its fields are known.
-        let held = data
+        let open_row = data
             .constructors
             .iter()
             .flat_map(|constructor| &constructor.fields)
-            .find(|field| holds_rest(field))
+            .find(|field| has_open_row(field))
             .or_else(|| {
                 data.wrapper
                     .as_ref()
                     .map(|wrapper| &wrapper.field)
                     .filter(|field| rest_inside(field))
             });
-        if held.is_some() {
+        if open_row.is_some() {
             return Err(failure(
                 module,
                 data.span,
@@ -222,7 +222,7 @@ impl<'a> Checker<'a> {
         module: ModuleId,
         signature: &h::SignatureDecl,
         owner: Option<Symbol>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         // A function is passed into a call, so it is a parameter's type,
         // never an answer's or data's.
         if !first_order(&signature.result) || !signature.parameters.iter().all(passable) {
@@ -375,7 +375,7 @@ impl<'a> Checker<'a> {
         module: ModuleId,
         signature: &h::SignatureDecl,
         variables: &mut HashMap<Symbol, Ty>,
-    ) -> Result<Vec<Bound>, Refusal> {
+    ) -> Result<Vec<Bound>, PassError> {
         let mut bounds: Vec<Option<Bound>> = vec![None; signature.constraints.len()];
         loop {
             let mut progress = false;
@@ -542,7 +542,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn validate_literal_protocols(&self, program: &n::Program) -> Result<(), Refusal> {
+    fn validate_literal_protocols(&self, program: &n::Program) -> Result<(), PassError> {
         let Some(module) = program.functions.first().map(|function| function.module) else {
             return Ok(());
         };
@@ -551,9 +551,9 @@ impl<'a> Checker<'a> {
         // An integer numeral is what `from_nat` answers `Ok` with, refusing
         // with whatever it refuses with, and is negated through `neg`.
         let narrows = |ty: Ty| match ty.view() {
-            View::Function([taken], answer) => {
-                *taken == nat
-                    && matches!(answer.view(), View::Named(result, [ok, _])
+            View::Function([parameter_ty], return_ty) => {
+                *parameter_ty == nat
+                    && matches!(return_ty.view(), View::Named(result, [ok, _])
                         if result == self.prelude.result && *ok == int)
             }
             _ => false,
@@ -576,11 +576,11 @@ impl<'a> Checker<'a> {
 }
 
 /// Whether `ty` is a row with `*`, or holds one.
-fn holds_rest(ty: &h::Type) -> bool {
+fn has_open_row(ty: &h::Type) -> bool {
     matches!(ty, h::Type::Variants(_, true) | h::Type::Record(_, true)) || rest_inside(ty)
 }
 
 /// Whether a type inside `ty` is a row with `*`, or holds one.
 fn rest_inside(ty: &h::Type) -> bool {
-    ty.children().into_iter().any(holds_rest)
+    ty.children().into_iter().any(has_open_row)
 }

@@ -77,7 +77,7 @@ fn pairs(signature: &h::SignatureDecl) -> bool {
     let [
         h::Type::Named(shape, first),
         h::Type::Named(other, second),
-        h::Type::Function(combined, answer),
+        h::Type::Function(combined, combined_result),
     ] = signature.parameters.as_slice()
     else {
         return false;
@@ -103,7 +103,7 @@ fn pairs(signature: &h::SignatureDecl) -> bool {
         && rest == other_rest
         && rest == result_rest
         && combined.as_slice() == [h::Type::Variable(*a), h::Type::Variable(*b)]
-        && **answer == h::Type::Variable(*c)
+        && **combined_result == h::Type::Variable(*c)
 }
 
 fn clause_builders(clause: &mut h::Clause, pairings: &HashSet<Symbol>, sites: &mut h::Sites) {

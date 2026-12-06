@@ -13,7 +13,7 @@ use barb::{Atom, Builder, CtorId, FnId, TypeId};
 use crate::Symbol;
 use crate::blessed::PreludeIds;
 use crate::context::Context;
-use crate::diagnostic::{Diagnostic, Refusal};
+use crate::diagnostic::{Diagnostic, PassError};
 use crate::first_order::{Expr, ExprKind};
 use crate::hir::LocalId;
 use crate::pattern_compile::{self as p, Decision, Unpack, Value};
@@ -26,13 +26,13 @@ use crate::specialize::{self, Connective, FunctionKey, Type, TypeKind};
 fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Diagnostic> {
     let cx = &checked.cx;
     let specialized = specialize::monomorphize_from_entry(&checked.program, cx, entry)
-        .map_err(|refusal| cx.told(refusal))?;
+        .map_err(|error| cx.to_diagnostic(error))?;
     crate::second_class::check(&specialized, cx)?;
     let program = crate::callbacks::lower(specialized, cx)?;
     let program = p::compile(program, cx)?;
     Lowerer::new(program, cx, None)
         .and_then(Lowerer::lower)
-        .map_err(|refusal| cx.told(refusal))
+        .map_err(|error| cx.to_diagnostic(error))
 }
 
 /// Emit a pattern-compiled package as Barb, starting at its `main! : Host -> []`
@@ -54,7 +54,7 @@ pub(crate) fn lower_package_to_barb(
 ) -> Result<barb::Program, Diagnostic> {
     Lowerer::new(program, cx, Some(platform))
         .and_then(Lowerer::lower)
-        .map_err(|error| cx.told(error))
+        .map_err(|error| cx.to_diagnostic(error))
 }
 
 /// One definition and what it reaches as Barb, to be asked what it answers
@@ -72,7 +72,7 @@ pub(crate) struct Definition {
 /// # Errors
 ///
 /// Reports Barb construction failures.
-pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, Refusal> {
+pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Definition, PassError> {
     let mut lowerer = Lowerer::new(program, cx, None)?;
     let function = lowerer.emit()?;
     let constructors = lowerer
@@ -125,7 +125,7 @@ impl<'a> Lowerer<'a> {
         program: p::Program,
         cx: &'a Context,
         platform: Option<&'a Platform>,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Self, PassError> {
         let mut lowerer = Self {
             cx,
             prelude: &cx.prelude,
@@ -149,13 +149,13 @@ impl<'a> Lowerer<'a> {
         Ok(lowerer)
     }
 
-    fn lower(mut self) -> Result<barb::Program, Refusal> {
+    fn lower(mut self) -> Result<barb::Program, PassError> {
         self.emit()?;
         Ok(self.output)
     }
 
     /// Emit the whole program, answering which definition its entry is.
-    fn emit(&mut self) -> Result<FnId, Refusal> {
+    fn emit(&mut self) -> Result<FnId, PassError> {
         self.declare_types();
         self.define_types()?;
         self.declare_functions();
@@ -180,14 +180,14 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Find every type the program holds, each of which Barb declares.
-    fn discover(&mut self) -> Result<(), Refusal> {
+    fn discover(&mut self) -> Result<(), PassError> {
         let functions = std::mem::take(&mut self.program.functions);
         let found = self.discover_in(&functions);
         self.program.functions = functions;
         found
     }
 
-    fn discover_in(&mut self, functions: &[p::Function]) -> Result<(), Refusal> {
+    fn discover_in(&mut self, functions: &[p::Function]) -> Result<(), PassError> {
         for function in functions {
             let parameters = &function.key.signature.parameters;
             let result = function.key.signature.result;
@@ -222,47 +222,51 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    fn collect_decision(&mut self, decision: &Decision, answer: Type) -> Result<(), Refusal> {
+    fn collect_decision(
+        &mut self,
+        decision: &Decision,
+        result_type: Type,
+    ) -> Result<(), PassError> {
         match decision {
-            Decision::Body { body, .. } => self.collect_body(body, answer)?,
+            Decision::Body { body, .. } => self.collect_body(body, result_type)?,
             Decision::Match { owner, arms, .. } => {
                 self.collect_type(*owner)?;
                 for arm in arms {
-                    self.collect_decision(&arm.decision, answer)?;
+                    self.collect_decision(&arm.decision, result_type)?;
                 }
             }
             Decision::Record {
                 owner, decision, ..
             } => {
                 self.collect_type(*owner)?;
-                self.collect_decision(decision, answer)?;
+                self.collect_decision(decision, result_type)?;
             }
             Decision::Let {
                 subject, decision, ..
             } => {
-                self.collect_body(subject, answer)?;
-                self.collect_decision(decision, answer)?;
+                self.collect_body(subject, result_type)?;
+                self.collect_decision(decision, result_type)?;
             }
             Decision::Guard {
                 condition,
                 otherwise,
-                answer: yes,
+                matched: yes,
                 ..
             } => {
-                self.collect_body(condition, answer)?;
-                self.collect_decision(otherwise, answer)?;
-                self.collect_decision(yes, answer)?;
+                self.collect_body(condition, result_type)?;
+                self.collect_decision(otherwise, result_type)?;
+                self.collect_decision(yes, result_type)?;
             }
             Decision::Numeral {
                 equal, otherwise, ..
             } => {
                 self.collect_type(Type::named(self.prelude.bool_, Vec::new()))?;
-                self.collect_decision(equal, answer)?;
-                self.collect_decision(otherwise, answer)?;
+                self.collect_decision(equal, result_type)?;
+                self.collect_decision(otherwise, result_type)?;
             }
             Decision::Split { decision, .. } => {
                 self.collect_type(Type::named(self.prelude.nat, Vec::new()))?;
-                self.collect_decision(decision, answer)?;
+                self.collect_decision(decision, result_type)?;
             }
             Decision::Unreachable { ty, .. } => {
                 self.collect_type(Type::empty())?;
@@ -272,25 +276,25 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    fn collect_body(&mut self, body: &p::Body, answer: Type) -> Result<(), Refusal> {
+    fn collect_body(&mut self, body: &p::Body, result_type: Type) -> Result<(), PassError> {
         for binding in &body.bindings {
             match &binding.value {
-                p::Bound::Value(value) => self.collect_expr(value, answer)?,
+                p::Bound::Value(value) => self.collect_expr(value, result_type)?,
                 p::Bound::Match { subject, decision } => {
-                    self.collect_expr(subject, answer)?;
-                    self.collect_decision(decision, answer)?;
+                    self.collect_expr(subject, result_type)?;
+                    self.collect_decision(decision, result_type)?;
                 }
                 p::Bound::If { condition, yes, no } => {
-                    self.collect_expr(condition, answer)?;
-                    self.collect_body(yes, answer)?;
-                    self.collect_body(no, answer)?;
+                    self.collect_expr(condition, result_type)?;
+                    self.collect_body(yes, result_type)?;
+                    self.collect_body(no, result_type)?;
                 }
             }
         }
-        self.collect_expr(&body.result, answer)
+        self.collect_expr(&body.result, result_type)
     }
 
-    fn collect_expr(&mut self, expression: &Expr, answer: Type) -> Result<(), Refusal> {
+    fn collect_expr(&mut self, expression: &Expr, result_type: Type) -> Result<(), PassError> {
         self.collect_type(expression.ty)?;
         match &expression.kind {
             ExprKind::Function(_, never)
@@ -304,44 +308,44 @@ impl<'a> Lowerer<'a> {
             ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_) => {}
             ExprKind::Construct(_, fields) | ExprKind::DirectCall(_, fields) => {
                 for field in fields {
-                    self.collect_expr(field, answer)?;
+                    self.collect_expr(field, result_type)?;
                 }
             }
             ExprKind::Connective(_, left, right) => {
-                self.collect_expr(left, answer)?;
-                self.collect_expr(right, answer)?;
+                self.collect_expr(left, result_type)?;
+                self.collect_expr(right, result_type)?;
             }
             ExprKind::Record(fields) => {
                 for (_, field) in fields {
-                    self.collect_expr(field, answer)?;
+                    self.collect_expr(field, result_type)?;
                 }
             }
             ExprKind::Tuple(members) => {
                 for member in members {
-                    self.collect_expr(member, answer)?;
+                    self.collect_expr(member, result_type)?;
                 }
             }
             ExprKind::Update(base, fields) => {
-                self.collect_expr(base, answer)?;
+                self.collect_expr(base, result_type)?;
                 for (_, field) in fields {
-                    self.collect_expr(field, answer)?;
+                    self.collect_expr(field, result_type)?;
                 }
             }
-            ExprKind::Project(receiver, _) => self.collect_expr(receiver, answer)?,
-            ExprKind::Return(value) => self.collect_expr(value, answer)?,
+            ExprKind::Project(receiver, _) => self.collect_expr(receiver, result_type)?,
+            ExprKind::Return(value) => self.collect_expr(value, result_type)?,
             // An `Err` answered early is widened into what is answered.
             ExprKind::Try(value) => {
-                self.collect_expr(value, answer)?;
-                if let (TypeKind::Named(_, taken), TypeKind::Named(_, answered)) =
-                    (value.ty.kind(), answer.kind())
-                    && let ([_, from], [_, to]) = (taken.as_slice(), answered.as_slice())
+                self.collect_expr(value, result_type)?;
+                if let (TypeKind::Named(_, taken), TypeKind::Named(_, result_types)) =
+                    (value.ty.kind(), result_type.kind())
+                    && let ([_, from], [_, to]) = (taken.as_slice(), result_types.as_slice())
                 {
-                    self.collect_type(answer)?;
+                    self.collect_type(result_type)?;
                     self.collect_widening(*from, *to)?;
                 }
             }
             ExprKind::Widen(value) => {
-                self.collect_expr(value, answer)?;
+                self.collect_expr(value, result_type)?;
                 self.collect_widening(value.ty, expression.ty)?;
             }
         }
@@ -350,7 +354,7 @@ impl<'a> Lowerer<'a> {
 
     /// Note that values of `from` are widened to `to`, and so are whatever
     /// of their fields differ between the two.
-    fn collect_widening(&mut self, from: Type, to: Type) -> Result<(), Refusal> {
+    fn collect_widening(&mut self, from: Type, to: Type) -> Result<(), PassError> {
         if from == to || !self.widenings.insert((from, to)) {
             return Ok(());
         }
@@ -369,7 +373,7 @@ impl<'a> Lowerer<'a> {
     /// Each constructor of `from` with its fields' types there and in `to`,
     /// which holds every one of them. A record is one constructor, named
     /// by nothing.
-    fn widening_fields(&self, from: Type, to: Type) -> Result<Widening, Refusal> {
+    fn widening_fields(&self, from: Type, to: Type) -> Result<Widening, PassError> {
         if let (Some(source), Some(target)) = (from.members(), to.members()) {
             return Ok(vec![(None, source.into_iter().zip(target).collect())]);
         }
@@ -391,7 +395,7 @@ impl<'a> Lowerer<'a> {
             .collect()
     }
 
-    fn collect_type(&mut self, ty: Type) -> Result<(), Refusal> {
+    fn collect_type(&mut self, ty: Type) -> Result<(), PassError> {
         if !self.types.insert(ty) {
             return Ok(());
         }
@@ -444,7 +448,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn define_types(&mut self) -> Result<(), Refusal> {
+    fn define_types(&mut self) -> Result<(), PassError> {
         let types: Vec<_> = self.types.iter().copied().collect();
         for ty in types {
             let id = self.type_ids[&ty];
@@ -454,7 +458,7 @@ impl<'a> Lowerer<'a> {
                 }
                 TypeKind::Named(_, _) | TypeKind::Variants(_) => {
                     let constructors = ty.constructors(&self.program.data, &self.cx.symbols)?;
-                    let held: Vec<_> = constructors
+                    let variants: Vec<_> = constructors
                         .iter()
                         .map(|(name, fields)| {
                             (
@@ -466,7 +470,7 @@ impl<'a> Lowerer<'a> {
                             )
                         })
                         .collect();
-                    let borrowed: Vec<_> = held
+                    let borrowed: Vec<_> = variants
                         .iter()
                         .map(|(name, fields)| (name.as_str(), fields.as_slice()))
                         .collect();
@@ -522,7 +526,7 @@ impl<'a> Lowerer<'a> {
         let TypeKind::Record(fields) = self.record_wrappers[&ty].kind() else {
             unreachable!("record wrappers map to record types")
         };
-        let held = self.named_fields(fields);
+        let fields = self.named_fields(fields);
         let wrapper = self.program.data[name]
             .wrapper
             .as_ref()
@@ -530,7 +534,7 @@ impl<'a> Lowerer<'a> {
             .constructor;
         let spelled = self.cx.symbols.spelling(wrapper).to_owned();
         self.output
-            .define_fields(id, &[(spelled.as_str(), held.as_slice())]);
+            .define_fields(id, &[(spelled.as_str(), fields.as_slice())]);
         self.constructor_ids
             .insert((wrapper, ty), self.output.ctor_at(id, 0));
     }
@@ -586,7 +590,7 @@ impl<'a> Lowerer<'a> {
 
     /// Each widening rebuilds a value in the wider type: the constructor it
     /// was built with, each field widened in turn where its type differs.
-    fn define_widenings(&mut self) -> Result<(), Refusal> {
+    fn define_widenings(&mut self) -> Result<(), PassError> {
         let widenings: Vec<_> = self.widenings.iter().copied().collect();
         for (from, to) in widenings {
             let plan = self.widening_fields(from, to)?;
@@ -601,7 +605,7 @@ impl<'a> Lowerer<'a> {
                 unreachable_ids: &self.unreachable_ids,
                 prelude: self.prelude,
                 numerals: self.numerals,
-                answer: &to,
+                result_type: &to,
             };
             self.output.define(id, |builder, parameters| {
                 builder.match_(
@@ -650,7 +654,7 @@ impl<'a> Lowerer<'a> {
                 self.numerals = Some(self.define_numerals());
             }
             let function_id = self.function_ids[&function.key];
-            let answer = &function.key.signature.result;
+            let result_type = &function.key.signature.result;
             let context = EmitContext {
                 type_ids: &self.type_ids,
                 constructor_ids: &self.constructor_ids,
@@ -661,7 +665,7 @@ impl<'a> Lowerer<'a> {
                 unreachable_ids: &self.unreachable_ids,
                 prelude: self.prelude,
                 numerals: self.numerals,
-                answer,
+                result_type,
             };
             self.output.define(function_id, |builder, parameters| {
                 let values = parameters
@@ -752,7 +756,7 @@ struct EmitContext<'a> {
     numerals: Option<Numerals>,
     /// What the function or lambda being emitted answers, which a `?` in
     /// it answers an `Err` early as.
-    answer: &'a Type,
+    result_type: &'a Type,
 }
 
 impl EmitContext<'_> {
@@ -781,9 +785,11 @@ impl EmitContext<'_> {
         let [record_value] = fields else {
             unreachable!("a record wrapper is built from one record")
         };
-        builder.match_(*record_value, self.type_ids[record], |builder, _, held| {
-            builder.con(id, held)
-        })
+        builder.match_(
+            *record_value,
+            self.type_ids[record],
+            |builder, _, fields| builder.con(id, fields),
+        )
     }
 
     /// What an arm of `owner` binds: its fields, except that a record
@@ -852,9 +858,9 @@ fn emit_decision(
         } => {
             let mut within = outer.clone();
             within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
-            let worked_out = emit_body(context, builder, subject, within);
+            let evaluated = emit_body(context, builder, subject, within);
             let mut values = values.clone();
-            values.insert(*value, worked_out);
+            values.insert(*value, evaluated);
             emit_decision(context, builder, decision, &values, outer)
         }
         Decision::Guard {
@@ -863,7 +869,7 @@ fn emit_decision(
             false_constructor,
             true_constructor,
             otherwise,
-            answer,
+            matched,
         } => {
             let mut within = outer.clone();
             within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
@@ -877,7 +883,7 @@ fn emit_decision(
                     emit_decision(context, builder, otherwise, values, outer)
                 } else {
                     assert_eq!(constructor, true_id, "Bool has exactly two constructors");
-                    emit_decision(context, builder, answer, values, outer)
+                    emit_decision(context, builder, matched, values, outer)
                 }
             })
         }
@@ -950,7 +956,7 @@ const SEARCHED: usize = 4;
 type Numbered<'d> = Vec<(&'d num_bigint::BigUint, &'d Decision)>;
 
 /// The same, borrowed.
-type Asked<'d> = [(&'d num_bigint::BigUint, &'d Decision)];
+type NumeralCases<'d> = [(&'d num_bigint::BigUint, &'d Decision)];
 
 /// Where a run of numeral tests of one value asks for every number from
 /// one to another, at least [`SEARCHED`] of them: those numbers in order,
@@ -961,7 +967,7 @@ fn dense_run(decision: &Decision) -> Option<(Numbered<'_>, Numbered<'_>, &Decisi
     let Decision::Numeral { subject, .. } = decision else {
         return None;
     };
-    let mut asked: Numbered<'_> = Vec::new();
+    let mut cases: Numbered<'_> = Vec::new();
     let mut at = decision;
     while let Decision::Numeral {
         subject: tested,
@@ -973,12 +979,12 @@ fn dense_run(decision: &Decision) -> Option<(Numbered<'_>, Numbered<'_>, &Decisi
         if tested != subject {
             break;
         }
-        if !asked.iter().any(|(seen, _)| *seen == number) {
-            asked.push((number, equal));
+        if !cases.iter().any(|(seen, _)| *seen == number) {
+            cases.push((number, equal));
         }
         at = otherwise;
     }
-    let mut sorted = asked.clone();
+    let mut sorted = cases.clone();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
     // The longest stretch of numbers each one more than the last.
     let (mut best, mut from) = (0..0, 0);
@@ -995,7 +1001,7 @@ fn dense_run(decision: &Decision) -> Option<(Numbered<'_>, Numbered<'_>, &Decisi
     }
     let run = sorted[best].to_vec();
     let (low, high) = (run[0].0, run[run.len() - 1].0);
-    let others = asked
+    let others = cases
         .into_iter()
         .filter(|(number, _)| *number < low || *number > high)
         .collect();
@@ -1011,7 +1017,7 @@ fn emit_dense(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
     subject: Value,
-    (run, others, rest): (&Asked<'_>, &Asked<'_>, &Decision),
+    (run, others, rest): (&NumeralCases<'_>, &NumeralCases<'_>, &Decision),
     values: &HashMap<Value, Atom>,
     outer: &HashMap<LocalId, Atom>,
 ) -> Atom {
@@ -1021,8 +1027,8 @@ fn emit_dense(
     let first = numeral(context, builder, run[0].0);
     let end = numeral(context, builder, &(run[run.len() - 1].0 + 1u32));
     let within = builder.call(numerals.within, &[values[&subject], first, end]);
-    branch(context, builder, within, |builder, holds| {
-        if holds {
+    branch(context, builder, within, |builder, matched| {
+        if matched {
             emit_search(
                 context,
                 builder,
@@ -1050,7 +1056,7 @@ fn emit_each(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
     (subject, equals): (Value, FnId),
-    (numbered, rest): (&Asked<'_>, &Decision),
+    (numbered, rest): (&NumeralCases<'_>, &Decision),
     values: &HashMap<Value, Atom>,
     outer: &HashMap<LocalId, Atom>,
 ) -> Atom {
@@ -1059,8 +1065,8 @@ fn emit_each(
     };
     let known = numeral(context, builder, number);
     let test = builder.call(equals, &[values[&subject], known]);
-    branch(context, builder, test, |builder, holds| {
-        if holds {
+    branch(context, builder, test, |builder, matched| {
+        if matched {
             emit_decision(context, builder, equal, values, outer)
         } else {
             emit_each(
@@ -1081,7 +1087,7 @@ fn emit_search(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
     (subject, less): (Value, FnId),
-    run: &Asked<'_>,
+    run: &NumeralCases<'_>,
     values: &HashMap<Value, Atom>,
     outer: &HashMap<LocalId, Atom>,
 ) -> Atom {
@@ -1091,8 +1097,8 @@ fn emit_search(
     let (low, high) = run.split_at(run.len() / 2);
     let pivot = numeral(context, builder, high[0].0);
     let below = builder.call(less, &[values[&subject], pivot]);
-    branch(context, builder, below, |builder, holds| {
-        let half = if holds { low } else { high };
+    branch(context, builder, below, |builder, matched| {
+        let half = if matched { low } else { high };
         emit_search(context, builder, (subject, less), half, values, outer)
     })
 }
@@ -1119,11 +1125,11 @@ fn emit_if(
     values: &HashMap<Value, Atom>,
     outer: &HashMap<LocalId, Atom>,
 ) -> Atom {
-    branch(context, builder, test, |builder, holds| {
+    branch(context, builder, test, |builder, matched| {
         emit_decision(
             context,
             builder,
-            if holds { yes } else { no },
+            if matched { yes } else { no },
             values,
             outer,
         )
@@ -1196,8 +1202,8 @@ fn emit_bindings(
         return emit_bindings(context, builder, rest, result, locals);
     };
     let value = emit_expr(context, builder, taken, &locals);
-    let (TypeKind::Named(_, taken_types), TypeKind::Named(_, answered_types)) =
-        (taken.ty.kind(), context.answer.kind())
+    let (TypeKind::Named(_, taken_types), TypeKind::Named(_, result_types)) =
+        (taken.ty.kind(), context.result_type.kind())
     else {
         unreachable!("`?` takes and answers results")
     };
@@ -1211,11 +1217,11 @@ fn emit_bindings(
                 bind(&mut locals, fields[0]);
                 emit_bindings(context, builder, rest, result, locals)
             } else {
-                let error = context.widen(builder, fields[0], taken_types[1], answered_types[1]);
+                let error = context.widen(builder, fields[0], taken_types[1], result_types[1]);
                 context.construct(
                     builder,
                     context.prelude.result_err,
-                    *context.answer,
+                    *context.result_type,
                     &[error],
                 )
             }
@@ -1241,10 +1247,10 @@ fn emit_bound(
             emit_decision(context, builder, decision, &values, locals)
         }
         p::Bound::If { condition, yes, no } => {
-            let asked = emit_expr(context, builder, condition, locals);
+            let test = emit_expr(context, builder, condition, locals);
             let true_ = context.constructor_ids[&(context.prelude.bool_true, condition.ty)];
             builder.match_(
-                asked,
+                test,
                 context.type_ids[&condition.ty],
                 |builder, built, _| {
                     let branch = if built == true_ { yes } else { no };
@@ -1277,9 +1283,9 @@ fn destructure(
             then(builder, locals)
         }
         Unpack::Fields { owner, fields } => {
-            builder.match_(value, context.type_ids[owner], |builder, _, held| {
-                let held = context.arm_fields(builder, *owner, held);
-                destructure_each(context, builder, &held, fields, locals.clone(), then)
+            builder.match_(value, context.type_ids[owner], |builder, _, values| {
+                let values = context.arm_fields(builder, *owner, values);
+                destructure_each(context, builder, &values, fields, locals.clone(), then)
             })
         }
     }
@@ -1288,12 +1294,13 @@ fn destructure(
 fn destructure_each(
     context: &EmitContext<'_>,
     builder: &mut Builder<'_>,
-    held: &[Atom],
+    values: &[Atom],
     fields: &[Unpack],
     locals: HashMap<LocalId, Atom>,
     then: &dyn Fn(&mut Builder<'_>, HashMap<LocalId, Atom>) -> Atom,
 ) -> Atom {
-    let (Some((&value, held)), Some((unpack, fields))) = (held.split_first(), fields.split_first())
+    let (Some((&value, values)), Some((unpack, fields))) =
+        (values.split_first(), fields.split_first())
     else {
         return then(builder, locals);
     };
@@ -1303,7 +1310,7 @@ fn destructure_each(
         value,
         unpack,
         locals,
-        &|builder, locals| destructure_each(context, builder, held, fields, locals, then),
+        &|builder, locals| destructure_each(context, builder, values, fields, locals, then),
     )
 }
 
@@ -1347,7 +1354,7 @@ fn emit_expr(
         // Worked out in the order written, then placed in the order the
         // record's type keeps its fields.
         ExprKind::Record(fields) => {
-            let made = fields
+            let compiled_fields = fields
                 .iter()
                 .map(|(name, field)| (*name, emit_expr(context, builder, field, locals)))
                 .collect::<Vec<_>>();
@@ -1357,7 +1364,8 @@ fn emit_expr(
             let fields: Vec<_> = layout
                 .iter()
                 .map(|(name, _)| {
-                    made.iter()
+                    compiled_fields
+                        .iter()
                         .find(|(found, _)| found == name)
                         .map(|(_, field)| *field)
                         .expect("a record expression gives each field of its type")
@@ -1387,10 +1395,10 @@ fn emit_expr(
             builder.match_(
                 record,
                 context.type_ids[&expression.ty],
-                |builder, _, held| {
+                |builder, _, fields| {
                     let rebuilt: Vec<_> = layout
                         .iter()
-                        .zip(held)
+                        .zip(fields)
                         .map(|((name, _), kept)| {
                             replaced
                                 .iter()
@@ -1548,8 +1556,8 @@ fn function_name(key: &FunctionKey, symbols: &crate::Symbols) -> String {
     }
 }
 
-fn error(message: impl Into<String>) -> Refusal {
-    Refusal::from(message.into())
+fn error(message: impl Into<String>) -> PassError {
+    PassError::from(message.into())
 }
 
 #[cfg(test)]
@@ -1634,10 +1642,10 @@ mod tests {
     fn refuses_a_target_without_exit() {
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/main.fn");
         let platform = Platform::new("x86_64-linux", []);
-        let refused = crate::lower_to_barb(&entry, &platform).unwrap_err();
+        let error = crate::lower_to_barb(&entry, &platform).unwrap_err();
         assert!(
-            refused.to_string().contains("does not provide `exit!`"),
-            "{refused}"
+            error.to_string().contains("does not provide `exit!`"),
+            "{error}"
         );
     }
 

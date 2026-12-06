@@ -261,14 +261,16 @@ fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result
     // Standard output carries the expectations' records, so what the `dbg`s
     // wrote is on standard error, passed on unchanged.
     io::stderr().write_all(&output.stderr).ok();
-    let results = tests.answered(&output.stdout).map_err(Diagnostic::new)?;
+    let results = tests
+        .parse_output(&output.stdout)
+        .map_err(Diagnostic::new)?;
     if !output.status.success() {
         report_failures(&results.failed, color);
         // Each record is printed as its expectation is asked, so the one
         // after the last record is the one that stopped.
         let message = format!("the expectations stopped with {}", output.status);
         let stopped = Diagnostic::new(message);
-        return Err(match tests.expectations.get(results.asked) {
+        return Err(match tests.expectations.get(results.completed) {
             Some(running) => stopped
                 .at_location(running.location.clone())
                 .note("this expectation was being asked"),

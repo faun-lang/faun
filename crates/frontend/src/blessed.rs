@@ -332,7 +332,7 @@ pub enum LiteralElaborationError {
         character: bool,
         name: String,
         /// What `from_nat` answered, as the source would write it.
-        answered: String,
+        result: String,
     },
     /// A character literal at a `U8` that UTF-8 writes as more than one
     /// byte.
@@ -383,9 +383,9 @@ impl LiteralElaborationError {
             Self::TooLarge {
                 written,
                 name,
-                answered,
+                result,
                 ..
-            } => Some(format!("`{name}.from_nat({written})` is `{answered}`")),
+            } => Some(format!("`{name}.from_nat({written})` is `{result}`")),
             Self::NotOneByte { scalar, .. } => {
                 let mut encoded = [0; 4];
                 let bytes = scalar.encode_utf8(&mut encoded).as_bytes();
@@ -400,16 +400,16 @@ impl LiteralElaborationError {
         }
     }
 
-    /// `refused` with what explains this and how to write what was meant.
+    /// `diagnostic` with what explains this and how to write what was meant.
     #[must_use]
-    pub fn advise<R: Advised>(&self, refused: R) -> R {
-        let refused = match self.note() {
-            Some(note) => refused.note(note),
-            None => refused,
+    pub fn advise<R: Advised>(&self, diagnostic: R) -> R {
+        let diagnostic = match self.note() {
+            Some(note) => diagnostic.note(note),
+            None => diagnostic,
         };
         match self.help() {
-            Some(help) => refused.help(help),
-            None => refused,
+            Some(help) => diagnostic.help(help),
+            None => diagnostic,
         }
     }
 

@@ -16,7 +16,7 @@
 //! types are told below it, one above the other, as rustc tells long ones.
 //!
 //! Reading a file refuses with a syntax error, and every pass after loading
-//! with a `Refusal`: a place in a module rather than in a source, so it is
+//! with a `PassError`: a place in a module rather than in a source, so it is
 //! made without the sources at hand. Either gathers the same [`Advice`],
 //! carried over when it is told as a diagnostic.
 
@@ -133,7 +133,7 @@ pub(crate) fn given(count: usize) -> String {
 /// without the sources at hand and told as a [`Diagnostic`] by whoever holds
 /// them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Refusal {
+pub(crate) struct PassError {
     pub message: String,
     /// Where it happened. A refusal made where that is not known is placed
     /// by whoever knows it; one never placed is told without a place.
@@ -145,7 +145,7 @@ pub(crate) struct Refusal {
     pub secondary: Vec<((crate::ModuleId, Span), String)>,
 }
 
-impl Refusal {
+impl PassError {
     /// A refusal at `span` in `module`.
     pub(crate) fn at(module: crate::ModuleId, span: Span, message: impl Into<String>) -> Self {
         Self::from(message.into()).placed(module, span)
@@ -178,7 +178,10 @@ impl Refusal {
     }
 
     /// Told as a diagnostic, each place read from the source of its module.
-    pub(crate) fn told<'s>(self, source: impl Fn(crate::ModuleId) -> &'s Source) -> Diagnostic {
+    pub(crate) fn into_diagnostic<'s>(
+        self,
+        source: impl Fn(crate::ModuleId) -> &'s Source,
+    ) -> Diagnostic {
         let diagnostic = Diagnostic::new(self.message);
         let diagnostic = match self.at {
             Some((module, span)) => diagnostic.at(source(module), span),
@@ -192,7 +195,7 @@ impl Refusal {
     }
 }
 
-impl From<String> for Refusal {
+impl From<String> for PassError {
     fn from(message: String) -> Self {
         Self {
             message,
@@ -203,13 +206,13 @@ impl From<String> for Refusal {
     }
 }
 
-impl From<&str> for Refusal {
+impl From<&str> for PassError {
     fn from(message: &str) -> Self {
         Self::from(message.to_owned())
     }
 }
 
-impl Advised for Refusal {
+impl Advised for PassError {
     fn advice(&mut self) -> &mut Advice {
         &mut self.advice
     }

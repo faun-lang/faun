@@ -10,7 +10,7 @@
 
 use crate::ast::Span;
 use crate::blessed::PreludeIds;
-use crate::diagnostic::{Diagnostic, Location, Refusal};
+use crate::diagnostic::{Diagnostic, Location, PassError};
 use crate::hir as h;
 use crate::host::HostIds;
 use crate::{ModuleId, Source, SourceId, Sources, Symbols};
@@ -59,8 +59,8 @@ impl Context {
     ///
     /// # Panics
     /// If it names a module not one of this program's.
-    pub(crate) fn told(&self, refusal: Refusal) -> Diagnostic {
-        refusal.told(|module| self.source(module))
+    pub(crate) fn to_diagnostic(&self, error: PassError) -> Diagnostic {
+        error.into_diagnostic(|module| self.source(module))
     }
 
     /// Where `span` is in `module`.

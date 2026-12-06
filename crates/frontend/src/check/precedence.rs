@@ -11,15 +11,15 @@
 use crate::ast::{BinaryOp, Span};
 use crate::context::Context;
 use crate::declarations as n;
-use crate::diagnostic::{Advised, Refusal};
+use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 
 /// `refused`, with what to write instead where it falls on the right of a
 /// bitwise operator whose other side, or whose right, is an unparenthesized
 /// comparison.
-pub(super) fn hinted(mut refused: Refusal, program: &n::Program, cx: &Context) -> Refusal {
-    let Some((module, at)) = refused.at else {
-        return refused;
+pub(super) fn add_hint(mut error: PassError, program: &n::Program, cx: &Context) -> PassError {
+    let Some((module, at)) = error.at else {
+        return error;
     };
     let text = cx.source(module).text();
     let mut found = None;
@@ -36,10 +36,10 @@ pub(super) fn hinted(mut refused: Refusal, program: &n::Program, cx: &Context) -
     if let Some(help) = found {
         // What a refusal of its own would advise, such as converting a
         // numeral, does not apply to an operand the author did not mean.
-        refused.advice.help.clear();
-        refused = refused.help(help);
+        error.advice.help.clear();
+        error = error.help(help);
     }
-    refused
+    error
 }
 
 /// What to write for the bitwise operator in `expression` whose right
@@ -67,7 +67,7 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
                 beside(low),
                 written(high.span)
             );
-            return Some(told(bitwise, compared, &fix));
+            return Some(format_precedence_hint(bitwise, compared, &fix));
         }
         // `0 == flags & 4`, read `(0 == flags) & 4`.
         if let Some((compared, (low, high))) = comparison(left, text) {
@@ -77,7 +77,7 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
                 beside(high),
                 written(right.span)
             );
-            return Some(told(bitwise, compared, &fix));
+            return Some(format_precedence_hint(bitwise, compared, &fix));
         }
     }
     let mut found = None;
@@ -89,7 +89,7 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
     found
 }
 
-fn told(bitwise: &str, compared: &str, fix: &str) -> String {
+fn format_precedence_hint(bitwise: &str, compared: &str, fix: &str) -> String {
     format!("`{bitwise}` binds looser than `{compared}`: write `{fix}`")
 }
 

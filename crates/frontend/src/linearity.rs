@@ -278,7 +278,7 @@ impl<'a> Facts<'a> {
         &self,
         at: usize,
         known: &[Vec<Contract>],
-        mut found: Option<&mut Vec<Refusal>>,
+        mut found: Option<&mut Vec<ResourceError>>,
     ) -> Vec<Contract> {
         let function = &self.program.functions[at];
         let d::Definition::Body(clauses) = &function.definition else {
@@ -288,11 +288,11 @@ impl<'a> Facts<'a> {
         let mut contracts = vec![Contract::Unknown; parameters.len()];
         let mut paths: Vec<Path> = Vec::new();
         for clause in clauses {
-            let mut walk = Walk::new(self, known, at, place(answering(&clause.body.result)));
+            let mut walk = Walk::new(self, known, at, place(result_expr(&clause.body.result)));
             walk.clause(clause, parameters);
             paths.append(&mut walk.paths);
             if let Some(found) = found.as_deref_mut() {
-                found.append(&mut walk.refused);
+                found.append(&mut walk.errors);
             }
         }
         for path in &paths {
@@ -313,7 +313,7 @@ impl<'a> Facts<'a> {
     /// Where a parameter is taken on one way and kept on another, or
     /// partly taken on one way: the first place it is taken, and the first
     /// way it is kept.
-    fn disagreement(&self, function: usize, parameter: usize, paths: &[Path]) -> Refusal {
+    fn disagreement(&self, function: usize, parameter: usize, paths: &[Path]) -> ResourceError {
         // A way that takes some of it and keeps the rest is the one to name.
         let partly = paths.iter().find(|path| path.partly.contains(&parameter));
         let paths = partly.map_or(paths, std::slice::from_ref);
@@ -339,17 +339,15 @@ impl<'a> Facts<'a> {
             "not consumed here".to_owned()
         };
         let (message, help) = disagreeing(name, &resource, parameter, partly.is_some());
-        Refusal {
+        ResourceError {
             at: taken.or_else(|| kept.map(|(at, _)| at)),
             message,
             label,
             also: kept.filter(|_| taken.is_some()).map(|(at, leaving)| {
                 let still = match leaving {
-                    Leaving::Asking => "not consumed before this `?` returns early".to_owned(),
-                    Leaving::Answering => format!("not consumed before `{name}` returns"),
-                    Leaving::Ending => {
-                        "not consumed before this call, which never returns".to_owned()
-                    }
+                    Leaving::PropagateError => "not consumed before this `?` returns early".into(),
+                    Leaving::Return => format!("not consumed before `{name}` returns"),
+                    Leaving::Ending => "not consumed before this call, which never returns".into(),
                 };
                 (at, still)
             }),
@@ -570,17 +568,17 @@ impl<'a> Facts<'a> {
         None
     }
 
-    fn diagnostic(&self, refusal: Refusal) -> Diagnostic {
-        let mut diagnostic = match refusal.at {
-            Some((module, span)) => self.cx.diagnostic(module, span, refusal.message),
-            None => Diagnostic::new(refusal.message),
+    fn diagnostic(&self, error: ResourceError) -> Diagnostic {
+        let mut diagnostic = match error.at {
+            Some((module, span)) => self.cx.diagnostic(module, span, error.message),
+            None => Diagnostic::new(error.message),
         };
-        diagnostic = diagnostic.label(refusal.label);
-        if let Some(((module, span), text)) = refusal.also {
+        diagnostic = diagnostic.label(error.label);
+        if let Some(((module, span), text)) = error.also {
             let location = self.cx.location(module, span);
             diagnostic = diagnostic.secondary_at(location, text);
         }
-        if let Some(help) = refusal.help {
+        if let Some(help) = error.help {
             diagnostic = diagnostic.help(help);
         }
         diagnostic
@@ -597,19 +595,19 @@ enum Origin {
     Parameter(usize),
     /// Made here: answered by the call, or built by the constructor, written
     /// at this place.
-    Made(Place, Made),
+    Created(Place, Created),
 }
 
 /// What made a resource, for saying which one is meant.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Made {
+struct Created {
     /// The resource's type, the first one the value holds.
     resource: Option<Symbol>,
-    by: Maker,
+    by: Creation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Maker {
+enum Creation {
     /// Built by a constructor.
     Built,
     /// Answered by this function.
@@ -620,23 +618,23 @@ enum Maker {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Leaving {
     /// With what the function answers.
-    Answering,
+    Return,
     /// By `?`, with the error.
-    Asking,
+    PropagateError,
     /// Where a branch never answers, as a call answering `[]` does.
     Ending,
 }
 
 /// Something held that holds a resource: a local, or a part of a value
 /// nothing names.
-struct Held {
+struct ResourceSlot {
     origins: Vec<Origin>,
     state: State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
-    Held,
+    Available,
     /// Used up, or answered, here.
     Gone(Place),
     /// Handed to a function nothing is known of yet.
@@ -650,7 +648,7 @@ enum State {
 /// Where a condition holds and where it fails: the state of everything
 /// held once it is worked out, each way.
 struct Outcome {
-    holds: Vec<State>,
+    on_true: Vec<State>,
     fails: Vec<State>,
     /// What its tests took apart where they held.
     apart: Apart,
@@ -660,7 +658,7 @@ impl Outcome {
     /// A condition holding no test, alike either way.
     fn alike(states: Vec<State>) -> Self {
         Self {
-            holds: states.clone(),
+            on_true: states.clone(),
             fails: states,
             apart: Apart::default(),
         }
@@ -725,7 +723,7 @@ impl Path {
 }
 
 /// A use refused: where, what is wrong, and where else to look.
-struct Refusal {
+struct ResourceError {
     at: Option<Place>,
     message: String,
     /// What is at `at`.
@@ -740,45 +738,45 @@ struct Walk<'f, 'a> {
     facts: &'f Facts<'a>,
     known: &'f [Vec<Contract>],
     function: usize,
-    held: Vec<Held>,
+    slots: Vec<ResourceSlot>,
     locals: HashMap<LocalId, usize>,
     paths: Vec<Path>,
-    refused: Vec<Refusal>,
+    errors: Vec<ResourceError>,
     /// Whether a guard is being read, which may look and nothing more.
     guarded: bool,
     /// Where the clause walked answers, for what its head is refused.
-    answering: Option<Place>,
+    return_site: Option<Place>,
     /// Whether the branch walked last left by `return`, so that nothing
     /// after it is held as it left things.
     left: bool,
     /// Where a test took apart what it tested, which it holds no longer.
-    taken_apart: HashSet<Place>,
+    destructured: HashSet<Place>,
     /// A named record's fields holding a resource, each held on its own,
     /// so that reading one leaves the others.
     fields: HashMap<usize, Vec<(Symbol, usize)>>,
 }
 
 impl<'f, 'a> Walk<'f, 'a> {
-    /// Ready to walk a clause of `function` answering at `answering`,
+    /// Ready to walk a clause of `function` answering at `return_site`,
     /// holding nothing yet.
     fn new(
         facts: &'f Facts<'a>,
         known: &'f [Vec<Contract>],
         function: usize,
-        answering: Place,
+        return_site: Place,
     ) -> Self {
         Self {
             facts,
             known,
             function,
-            held: Vec::new(),
+            slots: Vec::new(),
             locals: HashMap::default(),
             paths: Vec::new(),
-            refused: Vec::new(),
+            errors: Vec::new(),
             guarded: false,
-            answering: Some(answering),
+            return_site: Some(return_site),
             left: false,
-            taken_apart: HashSet::default(),
+            destructured: HashSet::default(),
             fields: HashMap::default(),
         }
     }
@@ -801,14 +799,14 @@ impl<'f, 'a> Walk<'f, 'a> {
         self.guarded = true;
         let outcome = self.condition(guard);
         self.guarded = false;
-        self.set(&outcome.holds);
+        self.set(&outcome.on_true);
     }
 
     fn body(&mut self, body: &d::Body) {
-        let answer = self.block(body);
+        let returned = self.block(body);
         self.end(
-            &answer,
-            (place(answering(&body.result)), Leaving::Answering),
+            &returned,
+            (place(result_expr(&body.result)), Leaving::Return),
         );
     }
 
@@ -822,14 +820,14 @@ impl<'f, 'a> Walk<'f, 'a> {
         }
         match pattern {
             Pattern::Bind(local) => {
-                let held = self.named(origins, ty);
-                self.locals.insert(*local, held);
+                let slot = self.named(origins, ty);
+                self.locals.insert(*local, slot);
             }
             // The whole and its parts would each hold what it holds.
             Pattern::As(_, pattern) => {
                 let resource = self.facts.called(self.facts.resource_in(ty), "resource");
-                self.refused.push(Refusal {
-                    at: self.answering,
+                self.errors.push(ResourceError {
+                    at: self.return_site,
                     message: format!(
                         "this pattern names a value containing a {resource} and destructures it at once"
                     ),
@@ -839,8 +837,10 @@ impl<'f, 'a> Walk<'f, 'a> {
                 });
                 self.bind(pattern, ty, origins);
             }
-            Pattern::Constructor(_, _) if self.facts.is_resource(ty) => self.hold(origins),
-            Pattern::Wild => self.hold(origins),
+            Pattern::Constructor(_, _) if self.facts.is_resource(ty) => {
+                self.track_unconsumed(origins);
+            }
+            Pattern::Wild => self.track_unconsumed(origins),
             Pattern::Record(patterns) => {
                 if let TypeKind::Record(fields) = ty.kind() {
                     self.bind_record(patterns, fields, origins);
@@ -872,7 +872,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             .iter()
             .any(|(name, field)| !named(name) && self.facts.carries(*field))
         {
-            self.hold(origins);
+            self.track_unconsumed(origins);
         }
     }
 
@@ -886,40 +886,40 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// [`Self::named`], within the records `within` holds: a record found
     /// inside itself, which no value is, is held whole there.
     fn named_within(&mut self, origins: &[Origin], ty: Type, within: &mut Vec<Type>) -> usize {
-        self.held.push(Held {
+        self.slots.push(ResourceSlot {
             origins: origins.to_vec(),
-            state: State::Held,
+            state: State::Available,
         });
-        let held = self.held.len() - 1;
+        let slot = self.slots.len() - 1;
         if within.contains(&ty) {
-            return held;
+            return slot;
         }
         let Some(fields) = self.facts.record_fields(ty) else {
-            return held;
+            return slot;
         };
         let fields: Vec<(Symbol, Type)> = fields
             .into_iter()
             .filter(|(_, field)| self.facts.carries(*field))
             .collect();
         if fields.is_empty() {
-            return held;
+            return slot;
         }
-        self.held[held].state = State::Empty;
+        self.slots[slot].state = State::Empty;
         within.push(ty);
         let parts = fields
             .into_iter()
             .map(|(name, field)| (name, self.named_within(origins, field, within)))
             .collect();
         within.pop();
-        self.fields.insert(held, parts);
-        held
+        self.fields.insert(slot, parts);
+        slot
     }
 
-    /// Where what is held at `held` is: its fields' places, where it is a
+    /// Where what is held at `slot` is: its fields' places, where it is a
     /// record held field by field, and otherwise itself.
-    fn leaves(&self, held: usize) -> Vec<usize> {
-        self.fields.get(&held).map_or_else(
-            || vec![held],
+    fn leaves(&self, slot: usize) -> Vec<usize> {
+        self.fields.get(&slot).map_or_else(
+            || vec![slot],
             |fields| {
                 fields
                     .iter()
@@ -931,11 +931,11 @@ impl<'f, 'a> Walk<'f, 'a> {
 
     /// Held by nothing: kept where it is a parameter's, and dropped where
     /// it was made here.
-    fn hold(&mut self, origins: &[Origin]) {
+    fn track_unconsumed(&mut self, origins: &[Origin]) {
         if !origins.is_empty() {
-            self.held.push(Held {
+            self.slots.push(ResourceSlot {
                 origins: origins.to_vec(),
-                state: State::Held,
+                state: State::Available,
             });
         }
     }
@@ -959,11 +959,11 @@ impl<'f, 'a> Walk<'f, 'a> {
             ExprKind::Construct(_, fields) | ExprKind::Tuple(fields) => {
                 let mut origins = self.values(fields.iter());
                 if self.facts.is_resource(expr.ty) {
-                    let made = Made {
+                    let created = Created {
                         resource: self.facts.resource_in(expr.ty),
-                        by: Maker::Built,
+                        by: Creation::Built,
                     };
-                    origins.push(Origin::Made(place(expr), made));
+                    origins.push(Origin::Created(place(expr), created));
                 }
                 origins
             }
@@ -984,7 +984,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             ExprKind::Project(receiver, field) => {
                 let origins = self.value(receiver);
                 if self.facts.others_carry(receiver.ty, *field) {
-                    self.hold(&origins);
+                    self.track_unconsumed(&origins);
                 }
                 origins
             }
@@ -999,15 +999,15 @@ impl<'f, 'a> Walk<'f, 'a> {
             }
             // A way the function ends: what is held there is as at any
             // answer, and nothing goes on from it.
-            ExprKind::Return(answered) => {
-                let origins = self.value(answered);
-                self.end(&origins, (place(expr), Leaving::Answering));
+            ExprKind::Return(returned) => {
+                let origins = self.value(returned);
+                self.end(&origins, (place(expr), Leaving::Return));
                 self.left = true;
                 Vec::new()
             }
             ExprKind::Try(tried) => {
                 let origins = self.value(tried);
-                self.end(&origins, (place(expr), Leaving::Asking));
+                self.end(&origins, (place(expr), Leaving::PropagateError));
                 origins
             }
             ExprKind::If(condition, yes, no) => self.branches(expr, condition, yes, no),
@@ -1029,9 +1029,9 @@ impl<'f, 'a> Walk<'f, 'a> {
     fn block(&mut self, block: &d::Body) -> Vec<Origin> {
         for binding in &block.bindings {
             if let Pattern::Bind(local) = &binding.pattern
-                && let Some(held) = self.built(&binding.value)
+                && let Some(slot) = self.built(&binding.value)
             {
-                self.locals.insert(*local, held);
+                self.locals.insert(*local, slot);
                 continue;
             }
             let origins = self.value(&binding.value);
@@ -1054,49 +1054,49 @@ impl<'f, 'a> Walk<'f, 'a> {
         let mut origins: Vec<Origin> = Vec::new();
         for (name, field) in fields {
             if !self.facts.carries(field.ty) {
-                let made = self.value(field);
-                self.hold(&made);
+                let created = self.value(field);
+                self.track_unconsumed(&created);
                 continue;
             }
-            let held = self.built(field).unwrap_or_else(|| {
-                let made = self.value(field);
-                self.named(&made, field.ty)
+            let slot = self.built(field).unwrap_or_else(|| {
+                let created = self.value(field);
+                self.named(&created, field.ty)
             });
-            for origin in &self.held[held].origins {
+            for origin in &self.slots[slot].origins {
                 if !origins.contains(origin) {
                     origins.push(*origin);
                 }
             }
-            parts.push((*name, held));
+            parts.push((*name, slot));
         }
-        self.held.push(Held {
+        self.slots.push(ResourceSlot {
             origins,
             state: State::Empty,
         });
-        let held = self.held.len() - 1;
-        self.fields.insert(held, parts);
-        Some(held)
+        let slot = self.slots.len() - 1;
+        self.fields.insert(slot, parts);
+        Some(slot)
     }
 
     /// `origins`, held by something not named, if there are any.
-    fn held_by_none(&mut self, origins: Vec<Origin>) -> Option<usize> {
+    fn track_temporary(&mut self, origins: Vec<Origin>) -> Option<usize> {
         if origins.is_empty() {
             return None;
         }
-        self.held.push(Held {
+        self.slots.push(ResourceSlot {
             origins,
-            state: State::Held,
+            state: State::Available,
         });
-        Some(self.held.len() - 1)
+        Some(self.slots.len() - 1)
     }
 
-    /// The resource type what is held at `held` holds, as its origins say.
-    fn resource_of(&self, held: usize) -> Option<Symbol> {
-        self.held[held]
+    /// The resource type what is held at `slot` holds, as its origins say.
+    fn resource_of(&self, slot: usize) -> Option<Symbol> {
+        self.slots[slot]
             .origins
             .iter()
             .find_map(|origin| match origin {
-                Origin::Made(_, made) => made.resource,
+                Origin::Created(_, created) => created.resource,
                 Origin::Parameter(parameter) => self.facts.program.functions[self.function]
                     .key
                     .signature
@@ -1127,7 +1127,7 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// `left & right`: the right worked out where the left holds.
     fn both(&mut self, condition: &d::Expr, left: &d::Expr, right: &d::Expr) -> Outcome {
         let left = self.condition(left);
-        self.set(&left.holds);
+        self.set(&left.on_true);
         let right = self.condition(right);
         // Where the right fails, the left's tests bound nothing anyone
         // sees: what they took apart is whole again, since a condition's
@@ -1135,7 +1135,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         let through = left.apart.undone(right.fails);
         let fails = self.met(condition, self.extended(left.fails), &through);
         Outcome {
-            holds: right.holds,
+            on_true: right.on_true,
             fails,
             apart: left.apart.and(right.apart),
         }
@@ -1146,7 +1146,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         let left = self.condition(left);
         self.set(&left.fails);
         let right = self.condition(right);
-        let mut holds = self.met(condition, self.extended(left.holds), &right.holds);
+        let mut on_true = self.met(condition, self.extended(left.on_true), &right.on_true);
         // A name both sides bind is one name past them, holding what
         // either side's test bound to it.
         for (local, from_left) in &left.apart.bound {
@@ -1155,14 +1155,14 @@ impl<'f, 'a> Walk<'f, 'a> {
                 let lefts = self.leaves(*from_left);
                 let rights = self.leaves(*from_right);
                 for (from_left, from_right) in lefts.into_iter().zip(rights) {
-                    let origins = self.held[from_left].origins.clone();
-                    self.held[from_right].origins.extend(origins);
-                    holds[from_left] = State::Empty;
+                    let origins = self.slots[from_left].origins.clone();
+                    self.slots[from_right].origins.extend(origins);
+                    on_true[from_left] = State::Empty;
                 }
             }
         }
         Outcome {
-            holds,
+            on_true,
             fails: right.fails,
             apart: left.apart.and(right.apart),
         }
@@ -1185,7 +1185,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         let unguarded = rows.iter().filter(|(_, guard)| guard.is_none());
         let unmatched = unguarded.map(|(pattern, _)| pattern);
         let leaves = self.leaves(whole);
-        if leaves.iter().all(|leaf| fails[*leaf] == State::Held)
+        if leaves.iter().all(|leaf| fails[*leaf] == State::Available)
             && !self.facts.unmatched_carries(unmatched, value.ty)
         {
             for leaf in leaves {
@@ -1195,7 +1195,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         let patterns: Vec<&Pattern> = rows.iter().map(|(pattern, _)| pattern).collect();
         let apart = self.matched(whole, value, &patterns);
         Outcome {
-            holds: self.states(),
+            on_true: self.states(),
             fails: self.extended(fails),
             apart,
         }
@@ -1213,7 +1213,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             return self.local(value);
         }
         let origins = self.value(value);
-        self.held_by_none(origins)
+        self.track_temporary(origins)
     }
 
     /// The value held at `whole`, matched by one of `patterns`: taken
@@ -1222,36 +1222,36 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// pattern matches a value holding one.
     fn matched(&mut self, whole: usize, value: &d::Expr, patterns: &[&Pattern]) -> Apart {
         let ty = &value.ty;
-        let start = self.held.len();
+        let start = self.slots.len();
         let mut took = Vec::new();
         let leaves = self.leaves(whole);
         if leaves
             .iter()
-            .all(|leaf| self.held[*leaf].state == State::Held)
+            .all(|leaf| self.slots[*leaf].state == State::Available)
         {
             if let Some(pattern) = patterns.iter().find(|p| self.names_resource(p, *ty)) {
                 for leaf in leaves {
-                    took.push((leaf, State::Held));
-                    self.held[leaf].state = State::Gone(place(value));
+                    took.push((leaf, State::Available));
+                    self.slots[leaf].state = State::Gone(place(value));
                 }
-                self.taken_apart.insert(place(value));
-                let origins = self.held[whole].origins.clone();
+                self.destructured.insert(place(value));
+                let origins = self.slots[whole].origins.clone();
                 self.bind(pattern, *ty, &origins);
             } else if !patterns.iter().any(|p| self.facts.matched_carries(p, *ty)) {
                 for leaf in leaves {
-                    self.held[leaf].state = State::Empty;
+                    self.slots[leaf].state = State::Empty;
                 }
             }
         }
         let bound = self
             .locals
             .iter()
-            .filter(|(_, held)| **held >= start)
-            .map(|(local, held)| (*local, *held))
+            .filter(|(_, slot)| **slot >= start)
+            .map(|(local, slot)| (*local, *slot))
             .collect();
         Apart {
             took,
-            parts: (start..self.held.len()).collect(),
+            parts: (start..self.slots.len()).collect(),
             bound,
         }
     }
@@ -1284,19 +1284,19 @@ impl<'f, 'a> Walk<'f, 'a> {
 
     /// The state of everything held.
     fn states(&self) -> Vec<State> {
-        self.held.iter().map(|held| held.state).collect()
+        self.slots.iter().map(|slot| slot.state).collect()
     }
 
     /// Everything held as `states` says, what came after them as it is.
     fn set(&mut self, states: &[State]) {
-        for (held, state) in self.held.iter_mut().zip(states) {
-            held.state = *state;
+        for (slot, state) in self.slots.iter_mut().zip(states) {
+            slot.state = *state;
         }
     }
 
     /// `states`, with what was held since not there.
     fn extended(&self, mut states: Vec<State>) -> Vec<State> {
-        states.resize(self.held.len(), State::Empty);
+        states.resize(self.slots.len(), State::Empty);
         states
     }
 
@@ -1321,17 +1321,17 @@ impl<'f, 'a> Walk<'f, 'a> {
     ) -> Vec<Origin> {
         let outcome = self.condition(condition);
         let outer = std::mem::take(&mut self.left);
-        self.set(&outcome.holds);
-        let mut answered = self.value(yes);
-        self.never_answered(expr, yes);
+        self.set(&outcome.on_true);
+        let mut returned = self.value(yes);
+        self.check_diverging_branch(expr, yes);
         let yes_left = std::mem::take(&mut self.left);
         let taken = self.restored(&outcome.fails);
-        answered.extend(self.value(no));
-        self.never_answered(expr, no);
+        returned.extend(self.value(no));
+        self.check_diverging_branch(expr, no);
         let no_left = std::mem::take(&mut self.left);
         self.joined(expr, vec![(taken, yes_left)], no_left);
         self.left = outer || (yes_left && no_left);
-        answered
+        returned
     }
 
     /// A branch of `join` whose type is `[]` where the join's is not: it
@@ -1339,12 +1339,12 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// What it holds is held where it ends, and it has no say in what the
     /// branches that answer agree on. Where every branch is `[]`, they
     /// agree as any branches do, and the function ends after them.
-    fn never_answered(&mut self, join: &d::Expr, branch: &d::Expr) {
+    fn check_diverging_branch(&mut self, join: &d::Expr, branch: &d::Expr) {
         let empty = Type::empty();
         if self.left || branch.ty != empty || join.ty == empty {
             return;
         }
-        self.end(&[], (place(answering(branch)), Leaving::Ending));
+        self.end(&[], (place(result_expr(branch)), Leaving::Ending));
         self.left = true;
     }
 
@@ -1375,7 +1375,7 @@ impl<'f, 'a> Walk<'f, 'a> {
         let whole = self.subject(value);
         let before = self.states();
         let outer = std::mem::take(&mut self.left);
-        let mut answered = Vec::new();
+        let mut returned = Vec::new();
         let mut taken = Vec::new();
         let mut left = false;
         for (at, arm) in arms.iter().enumerate() {
@@ -1401,14 +1401,14 @@ impl<'f, 'a> Walk<'f, 'a> {
             if let Some((_, Some(guard))) = arm.rows.first() {
                 self.guarded(guard);
             }
-            answered.extend(self.value(&arm.body));
-            self.never_answered(expr, &arm.body);
+            returned.extend(self.value(&arm.body));
+            self.check_diverging_branch(expr, &arm.body);
             left = std::mem::take(&mut self.left);
         }
         let every = left && taken.iter().all(|(_, left)| *left);
         self.joined(expr, taken, left);
         self.left = outer || every;
-        answered
+        returned
     }
 
     /// How a branch walked since left everything, and what was held before
@@ -1416,8 +1416,8 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// for the next one.
     fn restored(&mut self, before: &[State]) -> Vec<State> {
         let taken = self.states();
-        for (at, held) in self.held.iter_mut().enumerate() {
-            held.state = before.get(at).copied().unwrap_or(State::Empty);
+        for (at, slot) in self.slots.iter_mut().enumerate() {
+            slot.state = before.get(at).copied().unwrap_or(State::Empty);
         }
         taken
     }
@@ -1426,26 +1426,26 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// left, refusing what one used up and the other did not.
     fn agreed(&mut self, expr: &d::Expr, taken: Vec<State>) {
         for (at, yes) in taken.into_iter().enumerate() {
-            self.held[at].state = match (yes, self.held[at].state) {
+            self.slots[at].state = match (yes, self.slots[at].state) {
                 (State::Empty, other) | (other, State::Empty) => other,
-                (State::Held, State::Gone(gone)) | (State::Gone(gone), State::Held) => {
-                    let refusal = self.one_branch(expr, at, gone);
-                    self.refused.push(refusal);
+                (State::Available, State::Gone(gone)) | (State::Gone(gone), State::Available) => {
+                    let error = self.one_branch(expr, at, gone);
+                    self.errors.push(error);
                     State::Gone(gone)
                 }
                 (State::Gone(gone), _) | (_, State::Gone(gone)) => State::Gone(gone),
                 (State::Unknown, _) | (_, State::Unknown) => State::Unknown,
-                (State::Held, State::Held) => State::Held,
+                (State::Available, State::Available) => State::Available,
             };
         }
     }
 
-    /// A resource held at `held` used up at `gone`, in one branch of the
+    /// A resource held at `slot` used up at `gone`, in one branch of the
     /// `if` at `expr` and not the other, or one arm and not another.
-    fn one_branch(&self, expr: &d::Expr, held: usize, gone: Place) -> Refusal {
-        let resource = self.facts.called(self.resource_of(held), "resource");
+    fn one_branch(&self, expr: &d::Expr, slot: usize, gone: Place) -> ResourceError {
+        let resource = self.facts.called(self.resource_of(slot), "resource");
         if matches!(expr.kind, ExprKind::Match(..)) {
-            return Refusal {
+            return ResourceError {
                 at: Some(gone),
                 message: format!(
                     "this {resource} is consumed in one arm of an `is` and not another"
@@ -1455,7 +1455,7 @@ impl<'f, 'a> Walk<'f, 'a> {
                 help: Some("consume it in every arm, or in none".to_owned()),
             };
         }
-        Refusal {
+        ResourceError {
             at: Some(gone),
             message: format!(
                 "this {resource} is consumed in one branch of an `if` and not the other"
@@ -1493,26 +1493,26 @@ impl<'f, 'a> Walk<'f, 'a> {
         let contract = |at: usize| contracts.get(at).copied().unwrap_or(Contract::Lent);
         // What each argument works out first, then what looks at a local,
         // then what takes one: all of it happens before the call does.
-        self.work_out(arguments, contract);
+        self.evaluate_arguments(arguments, contract);
         for (at, argument) in arguments.iter().enumerate() {
             if is_local(argument) && contract(at) != Contract::Taken {
                 self.look(argument);
             }
         }
-        self.hand_locals(arguments, contract);
+        self.consume_local_arguments(arguments, contract);
         if self.facts.carries(expr.ty) {
-            let made = Made {
+            let created = Created {
                 resource: self.facts.resource_in(expr.ty),
-                by: Maker::Call(callee.name),
+                by: Creation::Call(callee.name),
             };
-            vec![Origin::Made(place(expr), made)]
+            vec![Origin::Created(place(expr), created)]
         } else {
             Vec::new()
         }
     }
 
     /// Every argument but a local, worked out and lent or taken.
-    fn work_out(&mut self, arguments: &[d::Expr], contract: impl Fn(usize) -> Contract) {
+    fn evaluate_arguments(&mut self, arguments: &[d::Expr], contract: impl Fn(usize) -> Contract) {
         for (at, argument) in arguments.iter().enumerate() {
             if is_local(argument) {
                 continue;
@@ -1524,11 +1524,11 @@ impl<'f, 'a> Walk<'f, 'a> {
                 // refused for that too.
                 Contract::Taken | Contract::Disagrees => {
                     let origins = self.value(argument);
-                    self.used_up(&origins, place(argument));
+                    self.consume(&origins, place(argument));
                 }
                 Contract::Unknown => {
                     let origins = self.value(argument);
-                    self.handed_on(&origins);
+                    self.mark_unknown(&origins);
                 }
             }
         }
@@ -1536,7 +1536,11 @@ impl<'f, 'a> Walk<'f, 'a> {
 
     /// Every local argument holding a resource, taken where the callee
     /// takes it.
-    fn hand_locals(&mut self, arguments: &[d::Expr], contract: impl Fn(usize) -> Contract) {
+    fn consume_local_arguments(
+        &mut self,
+        arguments: &[d::Expr],
+        contract: impl Fn(usize) -> Contract,
+    ) {
         for (at, argument) in arguments.iter().enumerate() {
             if !is_local(argument) || !self.facts.carries(argument.ty) {
                 continue;
@@ -1545,12 +1549,12 @@ impl<'f, 'a> Walk<'f, 'a> {
                 Contract::Lent => {}
                 Contract::Taken | Contract::Disagrees => {
                     let origins = self.take(argument);
-                    self.used_up(&origins, place(argument));
+                    self.consume(&origins, place(argument));
                 }
                 Contract::Unknown => {
-                    if let Some(held) = self.local(argument) {
-                        for leaf in self.leaves(held) {
-                            self.held[leaf].state = State::Unknown;
+                    if let Some(slot) = self.local(argument) {
+                        for leaf in self.leaves(slot) {
+                            self.slots[leaf].state = State::Unknown;
                         }
                     }
                 }
@@ -1560,12 +1564,12 @@ impl<'f, 'a> Walk<'f, 'a> {
 
     /// Resources `origins` names, used up by what `at` asks: taken from
     /// whatever held them. A guard may only look.
-    fn used_up(&mut self, origins: &[Origin], at: Place) {
+    fn consume(&mut self, origins: &[Origin], at: Place) {
         if origins.is_empty() {
             return;
         }
         if self.guarded {
-            self.refused.push(Refusal {
+            self.errors.push(ResourceError {
                 at: Some(at),
                 message: "a guard cannot consume a resource".to_owned(),
                 label: "consumed here".to_owned(),
@@ -1573,16 +1577,16 @@ impl<'f, 'a> Walk<'f, 'a> {
                 help: Some("consume it in the clause's body".to_owned()),
             });
         }
-        self.held.push(Held {
+        self.slots.push(ResourceSlot {
             origins: origins.to_vec(),
             state: State::Gone(at),
         });
     }
 
     /// Resources handed to a function nothing is known of yet.
-    fn handed_on(&mut self, origins: &[Origin]) {
+    fn mark_unknown(&mut self, origins: &[Origin]) {
         if !origins.is_empty() {
-            self.held.push(Held {
+            self.slots.push(ResourceSlot {
                 origins: origins.to_vec(),
                 state: State::Unknown,
             });
@@ -1596,40 +1600,40 @@ impl<'f, 'a> Walk<'f, 'a> {
             self.look(expr);
         } else {
             let origins = self.value(expr);
-            self.hold(&origins);
+            self.track_unconsumed(&origins);
         }
     }
 
     /// A local looked at, which must still be held.
     fn look(&mut self, expr: &d::Expr) {
-        let Some(held) = self.local(expr) else {
+        let Some(slot) = self.local(expr) else {
             return;
         };
         let gone = self
-            .leaves(held)
+            .leaves(slot)
             .into_iter()
-            .find_map(|leaf| match self.held[leaf].state {
+            .find_map(|leaf| match self.slots[leaf].state {
                 State::Gone(gone) => Some(gone),
                 _ => None,
             });
         if let Some(gone) = gone {
-            let refusal = self.used_twice(expr, gone);
-            self.refused.push(refusal);
+            let error = self.used_twice(expr, gone);
+            self.errors.push(error);
         }
     }
 
     /// A local taken whole: what it held, which it holds no longer.
     fn take(&mut self, expr: &d::Expr) -> Vec<Origin> {
-        let Some(held) = self.local(expr) else {
+        let Some(slot) = self.local(expr) else {
             return Vec::new();
         };
         let mut origins = Vec::new();
         let mut used_twice = None;
-        for leaf in self.leaves(held) {
-            match self.held[leaf].state {
-                State::Held => {
-                    self.held[leaf].state = State::Gone(place(expr));
-                    for origin in &self.held[leaf].origins {
+        for leaf in self.leaves(slot) {
+            match self.slots[leaf].state {
+                State::Available => {
+                    self.slots[leaf].state = State::Gone(place(expr));
+                    for origin in &self.slots[leaf].origins {
                         if !origins.contains(origin) {
                             origins.push(*origin);
                         }
@@ -1642,28 +1646,28 @@ impl<'f, 'a> Walk<'f, 'a> {
             }
         }
         if let Some(gone) = used_twice {
-            let refusal = self.used_twice(expr, gone);
-            self.refused.push(refusal);
+            let error = self.used_twice(expr, gone);
+            self.errors.push(error);
         }
         origins
     }
 
     /// A resource used again at `expr`, which was used up at `gone`.
-    fn used_twice(&self, expr: &d::Expr, gone: Place) -> Refusal {
+    fn used_twice(&self, expr: &d::Expr, gone: Place) -> ResourceError {
         let resource = self
             .facts
             .called(self.facts.resource_in(expr.ty), "resource");
         let partly = self
             .local(expr)
-            .is_some_and(|held| self.fields.contains_key(&held));
-        let message = if self.taken_apart.contains(&gone) {
+            .is_some_and(|slot| self.fields.contains_key(&slot));
+        let message = if self.destructured.contains(&gone) {
             format!("this {resource} is used whole after a pattern destructured it")
         } else if partly {
             format!("this value is used whole after a {resource} inside it was consumed")
         } else {
             format!("this {resource} is used after it was consumed")
         };
-        Refusal {
+        ResourceError {
             at: Some(place(expr)),
             message,
             label: "used again here".to_owned(),
@@ -1675,7 +1679,7 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// What happened where something held went: used up, or taken apart
     /// by a test, its parts held by the names it bound.
     fn gone_label(&self, gone: Place) -> String {
-        if self.taken_apart.contains(&gone) {
+        if self.destructured.contains(&gone) {
             "destructured here".to_owned()
         } else {
             "consumed here".to_owned()
@@ -1695,33 +1699,35 @@ impl<'f, 'a> Walk<'f, 'a> {
                 fields
                     .iter()
                     .find(|(each, _)| each == field)
-                    .map(|(_, held)| *held)
+                    .map(|(_, slot)| *slot)
             }
             _ => None,
         }
     }
 
-    /// One way the function goes on ends here, answering `answered`: what
+    /// One way the function goes on ends here, answering `returned`: what
     /// is still held is kept where it is a parameter's and dropped where
     /// it was made here.
-    fn end(&mut self, answered: &[Origin], (at, leaving): (Place, Leaving)) {
+    fn end(&mut self, returned: &[Origin], (at, leaving): (Place, Leaving)) {
         let mut path = Path {
             end: (at, leaving),
             taken: Vec::new(),
             kept: Vec::new(),
-            partly: self.partly_held(),
+            partly: self.partly_consumed(),
         };
-        for origin in answered {
+        for origin in returned {
             if let Origin::Parameter(parameter) = origin {
                 path.taken.push((*parameter, Some(at)));
             }
         }
         let mut dropped = Vec::new();
-        for held in &self.held {
-            for origin in &held.origins {
-                match (held.state, origin) {
-                    (State::Held, Origin::Parameter(parameter)) => path.kept.push(*parameter),
-                    (State::Held, Origin::Made(place, made)) => dropped.push((*place, *made)),
+        for slot in &self.slots {
+            for origin in &slot.origins {
+                match (slot.state, origin) {
+                    (State::Available, Origin::Parameter(parameter)) => path.kept.push(*parameter),
+                    (State::Available, Origin::Created(place, created)) => {
+                        dropped.push((*place, *created));
+                    }
                     (State::Gone(gone), Origin::Parameter(parameter)) => {
                         path.taken.push((*parameter, Some(gone)));
                     }
@@ -1729,25 +1735,25 @@ impl<'f, 'a> Walk<'f, 'a> {
                 }
             }
         }
-        for made in dropped {
-            self.refused.push(self.dropped(made, (at, leaving)));
+        for created in dropped {
+            self.errors.push(self.dropped(created, (at, leaving)));
         }
         self.paths.push(path);
     }
 
     /// The parameters a record of which is held in part: a field holding a
     /// resource used up, and another still held.
-    fn partly_held(&self) -> Vec<usize> {
+    fn partly_consumed(&self) -> Vec<usize> {
         let mut partly = Vec::new();
         for record in self.fields.keys() {
             let states: Vec<State> = self
                 .leaves(*record)
                 .into_iter()
-                .map(|leaf| self.held[leaf].state)
+                .map(|leaf| self.slots[leaf].state)
                 .collect();
             let gone = states.iter().any(|state| matches!(state, State::Gone(_)));
-            if gone && states.contains(&State::Held) {
-                for origin in &self.held[*record].origins {
+            if gone && states.contains(&State::Available) {
+                for origin in &self.slots[*record].origins {
                     if let Origin::Parameter(parameter) = origin {
                         partly.push(*parameter);
                     }
@@ -1757,18 +1763,22 @@ impl<'f, 'a> Walk<'f, 'a> {
         partly
     }
 
-    /// A resource made at `made` that nothing uses up before `end`.
-    fn dropped(&self, (at, made): (Place, Made), (end, leaving): (Place, Leaving)) -> Refusal {
+    /// A resource made at `created` that nothing uses up before `end`.
+    fn dropped(
+        &self,
+        (at, created): (Place, Created),
+        (end, leaving): (Place, Leaving),
+    ) -> ResourceError {
         let name = self.facts.name(self.function);
-        let resource = self.facts.called(made.resource, "resource");
-        let what = self.described(made);
+        let resource = self.facts.called(created.resource, "resource");
+        let what = self.described(created);
         let (still, help) = match leaving {
-            Leaving::Asking => (
+            Leaving::PropagateError => (
                 "not consumed before this `?` returns early".to_owned(),
                 "consume it before using `?`: bind the step's result, consume the resource, \
                  then apply `?` to the result",
             ),
-            Leaving::Answering => (
+            Leaving::Return => (
                 format!("not consumed before `{name}` returns"),
                 "consume it, as `close!` does, or return it",
             ),
@@ -1777,21 +1787,21 @@ impl<'f, 'a> Walk<'f, 'a> {
                 "consume it first, as `close!` does",
             ),
         };
-        Refusal {
+        ResourceError {
             at: Some(at),
             message: format!("`{name}` does not consume or return {what} on every path"),
-            label: made_label(made, &resource),
+            label: creation_label(created, &resource),
             also: (end != at).then_some((end, still)),
             help: Some(help.to_owned()),
         }
     }
 
-    /// Which resource `made` is, in words.
-    fn described(&self, made: Made) -> String {
-        let resource = self.facts.called(made.resource, "resource");
-        match made.by {
-            Maker::Built => format!("the {resource} built here"),
-            Maker::Call(by) => format!("the {resource} from `{}`", self.facts.spelled(by)),
+    /// Which resource `created` is, in words.
+    fn described(&self, created: Created) -> String {
+        let resource = self.facts.called(created.resource, "resource");
+        match created.by {
+            Creation::Built => format!("the {resource} built here"),
+            Creation::Call(by) => format!("the {resource} from `{}`", self.facts.spelled(by)),
         }
     }
 }
@@ -1832,10 +1842,10 @@ fn disagreeing(
     }
 }
 
-/// What is at the place `made` was made.
-fn made_label(made: Made, resource: &str) -> String {
-    match made.by {
-        Maker::Built | Maker::Call(_) => format!("this {resource} is created here"),
+/// What is at the place `created` was made.
+fn creation_label(created: Created, resource: &str) -> String {
+    match created.by {
+        Creation::Built | Creation::Call(_) => format!("this {resource} is created here"),
     }
 }
 
@@ -1854,11 +1864,11 @@ const fn place(expr: &d::Expr) -> Place {
 
 /// Where `expr` answers, as a reader finds it: the last line of a block,
 /// and past a leaving line, the lines after it.
-fn answering(expr: &d::Expr) -> &d::Expr {
+fn result_expr(expr: &d::Expr) -> &d::Expr {
     match &expr.kind {
-        ExprKind::Block(body) => answering(&body.result),
-        ExprKind::If(_, yes, no) if leaves(no) => answering(yes),
-        ExprKind::If(_, yes, no) if leaves(yes) => answering(no),
+        ExprKind::Block(body) => result_expr(&body.result),
+        ExprKind::If(_, yes, no) if leaves(no) => result_expr(yes),
+        ExprKind::If(_, yes, no) if leaves(yes) => result_expr(no),
         _ => expr,
     }
 }

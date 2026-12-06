@@ -387,8 +387,9 @@ impl Elaborator<'_> {
                         BinaryOp::NotEqual => Some((self.prelude.bool_, self.prelude.bool_not)),
                         _ => None,
                     };
-                    if let Some((answer, view)) = view {
-                        let compared = self.generated(span, Ty::named(answer, Vec::new()), call);
+                    if let Some((comparison_type, view)) = view {
+                        let compared =
+                            self.generated(span, Ty::named(comparison_type, Vec::new()), call);
                         t::ExprKind::Method(t::Target::Direct(view), vec![compared])
                     } else {
                         call

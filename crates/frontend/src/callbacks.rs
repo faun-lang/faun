@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::Symbol;
 use crate::context::Context;
-use crate::diagnostic::{Advised, Diagnostic, Refusal};
+use crate::diagnostic::{Advised, Diagnostic, PassError};
 use crate::first_order as d;
 use crate::hir::{LocalId, SiteId};
 use crate::specialize::{
@@ -43,10 +43,10 @@ use crate::specialize::{
 /// [`crate::second_class::check`]; source sites identify lambdas even when
 /// generated lambdas share a diagnostic span. Failure exposes no partial output.
 pub(crate) fn lower(program: Program, cx: &Context) -> Result<d::Program, Diagnostic> {
-    first_order(program).map_err(|refusal| cx.told(refusal))
+    first_order(program).map_err(|error| cx.to_diagnostic(error))
 }
 
-fn first_order(program: Program) -> Result<d::Program, Refusal> {
+fn first_order(program: Program) -> Result<d::Program, PassError> {
     let mut pass = Callbacks::new(&program);
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
@@ -88,12 +88,15 @@ impl Callback {
     /// Whether the lambda written at `site` in `owner` is this callback or
     /// among the callbacks it holds, as a callback wrapping one it was
     /// handed is.
-    fn holds(&self, owner: &FunctionKey, site: SiteId) -> bool {
+    fn contains_lambda(&self, owner: &FunctionKey, site: SiteId) -> bool {
         let Self::Lambda(lambda) = self else {
             return false;
         };
         (lambda.owner == *owner && lambda.site == site)
-            || lambda.callbacks.iter().any(|held| held.holds(owner, site))
+            || lambda
+                .callbacks
+                .iter()
+                .any(|callback| callback.contains_lambda(owner, site))
     }
 }
 
@@ -177,12 +180,12 @@ impl Frame {
 
 /// What a call hands on: the callbacks among its arguments, in order, and
 /// the arguments with what each carries in its place.
-struct Handed {
+struct CallArguments {
     callbacks: Vec<Callback>,
     arguments: Vec<d::Expr>,
 }
 
-impl Handed {
+impl CallArguments {
     fn types(&self) -> Vec<Type> {
         self.arguments.iter().map(|each| each.ty).collect()
     }
@@ -193,7 +196,7 @@ type Lambdas<'a> = HashMap<(FunctionKey, SiteId), LambdaSite<'a>>;
 struct Callbacks<'a> {
     functions: HashMap<&'a FunctionKey, &'a Function>,
     lambdas: Lambdas<'a>,
-    made: HashMap<(Source, Vec<Callback>), FunctionKey>,
+    instances: HashMap<(Source, Vec<Callback>), FunctionKey>,
     queue: VecDeque<(Source, Vec<Callback>, FunctionKey)>,
     next: u32,
 }
@@ -229,7 +232,7 @@ impl<'a> Callbacks<'a> {
                 .map(|function| (&function.key, function))
                 .collect(),
             lambdas,
-            made: HashMap::default(),
+            instances: HashMap::default(),
             queue: VecDeque::new(),
             next: 0,
         }
@@ -242,7 +245,7 @@ impl<'a> Callbacks<'a> {
         callbacks: Vec<Callback>,
         signature: Signature,
     ) -> FunctionKey {
-        if let Some(key) = self.made.get(&(source.clone(), callbacks.clone())) {
+        if let Some(key) = self.instances.get(&(source.clone(), callbacks.clone())) {
             return key.clone();
         }
         self.next += 1;
@@ -255,7 +258,7 @@ impl<'a> Callbacks<'a> {
             signature,
             instance,
         };
-        self.made
+        self.instances
             .insert((source.clone(), callbacks.clone()), key.clone());
         self.queue.push_back((source, callbacks, key.clone()));
         key
@@ -267,7 +270,7 @@ impl<'a> Callbacks<'a> {
         source: &Source,
         callbacks: &[Callback],
         key: FunctionKey,
-    ) -> Result<d::Function, Refusal> {
+    ) -> Result<d::Function, PassError> {
         match source {
             Source::Written(written) => {
                 let function = self.functions[written];
@@ -286,7 +289,7 @@ impl<'a> Callbacks<'a> {
         function: &Function,
         frame: &Frame,
         callbacks: &[Callback],
-    ) -> Result<d::Function, Refusal> {
+    ) -> Result<d::Function, PassError> {
         let written = match &function.definition {
             Definition::External(provider) => {
                 return Ok(d::Function {
@@ -300,11 +303,11 @@ impl<'a> Callbacks<'a> {
         let mut clauses = Vec::with_capacity(written.len());
         for clause in written {
             let mut frame = frame.again();
-            let mut handed = callbacks.iter();
+            let mut provided = callbacks.iter();
             let mut patterns = Vec::with_capacity(clause.patterns.len());
             for (pattern, ty) in clause.patterns.iter().zip(parameters) {
                 if matches!(ty.kind(), TypeKind::Function(..)) {
-                    let callback = handed
+                    let callback = provided
                         .next()
                         .ok_or_else(|| internal("a callback for each function parameter"))?;
                     frame.bind(pattern, callback, &self.lambdas, &mut patterns);
@@ -339,7 +342,7 @@ impl<'a> Callbacks<'a> {
         owner: &FunctionKey,
         site: SiteId,
         callbacks: &[Callback],
-    ) -> Result<d::Function, Refusal> {
+    ) -> Result<d::Function, PassError> {
         let lambda = &self.lambdas[&(owner.clone(), site)];
         let (patterns, body, ty) = (lambda.patterns, lambda.body, lambda.ty);
         let captures = captures(patterns, body);
@@ -355,11 +358,11 @@ impl<'a> Callbacks<'a> {
             functions: HashMap::default(),
             next: highest + 1,
         };
-        let mut handed = callbacks.iter();
+        let mut provided = callbacks.iter();
         let mut parameters = Vec::new();
         for (local, ty) in &captures {
             if matches!(ty.kind(), TypeKind::Function(..)) {
-                let callback = handed
+                let callback = provided
                     .next()
                     .ok_or_else(|| internal("a callback for each function capture"))?;
                 frame.bind(
@@ -377,7 +380,7 @@ impl<'a> Callbacks<'a> {
         };
         for (pattern, ty) in patterns.iter().zip(&signature.parameters) {
             if matches!(ty.kind(), TypeKind::Function(..)) {
-                let callback = handed
+                let callback = provided
                     .next()
                     .ok_or_else(|| internal("a callback for each function parameter"))?;
                 frame.bind(pattern, callback, &self.lambdas, &mut parameters);
@@ -400,7 +403,7 @@ impl<'a> Callbacks<'a> {
         })
     }
 
-    fn body(&mut self, frame: &mut Frame, body: &Body) -> Result<d::Body, Refusal> {
+    fn body(&mut self, frame: &mut Frame, body: &Body) -> Result<d::Body, PassError> {
         let bindings = body
             .bindings
             .iter()
@@ -410,18 +413,18 @@ impl<'a> Callbacks<'a> {
                     value: self.expr(frame, &binding.value)?,
                 })
             })
-            .collect::<Result<_, Refusal>>()?;
+            .collect::<Result<_, PassError>>()?;
         Ok(d::Body {
             bindings,
             result: self.expr(frame, &body.result)?,
         })
     }
 
-    fn exprs(&mut self, frame: &mut Frame, list: &[Expr]) -> Result<Vec<d::Expr>, Refusal> {
+    fn exprs(&mut self, frame: &mut Frame, list: &[Expr]) -> Result<Vec<d::Expr>, PassError> {
         list.iter().map(|each| self.expr(frame, each)).collect()
     }
 
-    fn expr(&mut self, frame: &mut Frame, expression: &Expr) -> Result<d::Expr, Refusal> {
+    fn expr(&mut self, frame: &mut Frame, expression: &Expr) -> Result<d::Expr, PassError> {
         let kind = match &expression.kind {
             ExprKind::Block(body) => d::ExprKind::Block(Box::new(self.body(frame, body)?)),
             ExprKind::Local(local) if frame.functions.contains_key(local) => {
@@ -446,14 +449,14 @@ impl<'a> Callbacks<'a> {
                 fields
                     .iter()
                     .map(|(name, field)| Ok((*name, self.expr(frame, field)?)))
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ),
             ExprKind::Update(base, fields) => d::ExprKind::Update(
                 Box::new(self.expr(frame, base)?),
                 fields
                     .iter()
                     .map(|(name, field)| Ok((*name, self.expr(frame, field)?)))
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ),
             ExprKind::Tuple(members) => d::ExprKind::Tuple(self.exprs(frame, members)?),
             ExprKind::Project(receiver, field) => {
@@ -472,7 +475,7 @@ impl<'a> Callbacks<'a> {
                             .transpose()?;
                         Ok((pattern.clone(), guard))
                     })
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ),
             ExprKind::Connective(connective, left, right) => d::ExprKind::Connective(
                 *connective,
@@ -498,13 +501,13 @@ impl<'a> Callbacks<'a> {
                                     .transpose()?;
                                 Ok((pattern.clone(), guard))
                             })
-                            .collect::<Result<_, Refusal>>()?;
+                            .collect::<Result<_, PassError>>()?;
                         Ok(d::Arm {
                             rows,
                             body: self.expr(frame, &arm.body)?,
                         })
                     })
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ),
             ExprKind::DirectCall(key, arguments) => self.call(frame, key, arguments)?,
             ExprKind::Invoke(head, arguments, _) => {
@@ -527,20 +530,20 @@ impl<'a> Callbacks<'a> {
         frame: &mut Frame,
         key: &FunctionKey,
         arguments: &[Expr],
-    ) -> Result<d::ExprKind, Refusal> {
+    ) -> Result<d::ExprKind, PassError> {
         if !takes_function(key) {
             return Ok(d::ExprKind::DirectCall(
                 key.clone(),
                 self.exprs(frame, arguments)?,
             ));
         }
-        let handed = self.hand(frame, arguments)?;
+        let lowered = self.lower_arguments(frame, arguments)?;
         let signature = Signature {
-            parameters: handed.types(),
+            parameters: lowered.types(),
             result: key.signature.result,
         };
-        let made = self.request(Source::Written(key.clone()), handed.callbacks, signature);
-        Ok(d::ExprKind::DirectCall(made, handed.arguments))
+        let instance = self.request(Source::Written(key.clone()), lowered.callbacks, signature);
+        Ok(d::ExprKind::DirectCall(instance, lowered.arguments))
     }
 
     /// Call `callback`, carrying `carried`, with `arguments`.
@@ -550,8 +553,8 @@ impl<'a> Callbacks<'a> {
         callback: Callback,
         carried: Vec<d::Expr>,
         arguments: &[Expr],
-        answer: Type,
-    ) -> Result<d::ExprKind, Refusal> {
+        result_type: Type,
+    ) -> Result<d::ExprKind, PassError> {
         match callback {
             Callback::Function(key) => self.call(frame, &key, arguments),
             Callback::Constructor(constructor, _) => Ok(d::ExprKind::Construct(
@@ -559,49 +562,53 @@ impl<'a> Callbacks<'a> {
                 self.exprs(frame, arguments)?,
             )),
             Callback::Lambda(lambda) => {
-                let handed = self.hand(frame, arguments)?;
+                let lowered = self.lower_arguments(frame, arguments)?;
                 let mut types: Vec<Type> = carried.iter().map(|each| each.ty).collect();
-                types.extend(handed.types());
+                types.extend(lowered.types());
                 let signature = Signature {
                     parameters: types,
-                    result: answer,
+                    result: result_type,
                 };
                 let mut callbacks = lambda.callbacks;
-                callbacks.extend(handed.callbacks);
-                let made = self.request(
+                callbacks.extend(lowered.callbacks);
+                let instance = self.request(
                     Source::Lambda(lambda.owner, lambda.site),
                     callbacks,
                     signature,
                 );
                 let mut passed = carried;
-                passed.extend(handed.arguments);
-                Ok(d::ExprKind::DirectCall(made, passed))
+                passed.extend(lowered.arguments);
+                Ok(d::ExprKind::DirectCall(instance, passed))
             }
         }
     }
 
     /// `arguments` as a call hands them: each function among them as its
     /// callback, and what it carries in its place.
-    fn hand(&mut self, frame: &mut Frame, arguments: &[Expr]) -> Result<Handed, Refusal> {
-        let mut handed = Handed {
+    fn lower_arguments(
+        &mut self,
+        frame: &mut Frame,
+        arguments: &[Expr],
+    ) -> Result<CallArguments, PassError> {
+        let mut lowered = CallArguments {
             callbacks: Vec::new(),
             arguments: Vec::with_capacity(arguments.len()),
         };
         for argument in arguments {
             if matches!(argument.ty.kind(), TypeKind::Function(..)) {
                 let (callback, carried) = callback(frame, argument)?;
-                handed.callbacks.push(callback);
-                handed.arguments.extend(carried);
+                lowered.callbacks.push(callback);
+                lowered.arguments.extend(carried);
             } else {
-                handed.arguments.push(self.expr(frame, argument)?);
+                lowered.arguments.push(self.expr(frame, argument)?);
             }
         }
-        Ok(handed)
+        Ok(lowered)
     }
 }
 
 /// The callback a function value is, and what it carries.
-fn callback(frame: &Frame, expression: &Expr) -> Result<(Callback, Vec<d::Expr>), Refusal> {
+fn callback(frame: &Frame, expression: &Expr) -> Result<(Callback, Vec<d::Expr>), PassError> {
     let local = |(local, ty): &(LocalId, Type)| d::Expr {
         module: expression.module,
         span: expression.span,
@@ -614,10 +621,10 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<(Callback, Vec<d::Expr>)
             Callback::Constructor(*constructor, expression.ty),
             Vec::new(),
         )),
-        ExprKind::Local(held) => {
+        ExprKind::Local(id) => {
             let (callback, carried) = frame
                 .functions
-                .get(held)
+                .get(id)
                 .ok_or_else(|| located(expression, "a function value no callback is known for"))?;
             Ok((callback.clone(), carried.iter().map(local).collect()))
         }
@@ -627,16 +634,16 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<(Callback, Vec<d::Expr>)
             let mut carried = Vec::new();
             for (captured, ty) in captures(patterns, body) {
                 match frame.functions.get(&captured) {
-                    Some((callback, held)) => {
+                    Some((callback, captured)) => {
                         callbacks.push(callback.clone());
-                        carried.extend(held.iter().map(local));
+                        carried.extend(captured.iter().map(local));
                     }
                     None => carried.push(local(&(captured, ty))),
                 }
             }
             if callbacks
                 .iter()
-                .any(|callback| callback.holds(&frame.owner, site))
+                .any(|callback| callback.contains_lambda(&frame.owner, site))
             {
                 let message = "this lambda wraps the callback it was handed and hands itself on";
                 return Err(located(expression, message)
@@ -708,12 +715,12 @@ fn expr_highest(expression: &Expr) -> u32 {
     highest
 }
 
-fn located(expression: &Expr, message: &str) -> Refusal {
-    Refusal::at(expression.module, expression.span, message)
+fn located(expression: &Expr, message: &str) -> PassError {
+    PassError::at(expression.module, expression.span, message)
 }
 
-fn internal(what: &str) -> Refusal {
-    Refusal::from(format!("callback specialization expected {what}"))
+fn internal(what: &str) -> PassError {
+    PassError::from(format!("callback specialization expected {what}"))
 }
 
 /// The locals a lambda's body reads that it does not bind, each at its
