@@ -1,0 +1,7 @@
+error: `combinatorics` is a module, and its functions are imported by name
+ --> a_module_is_not_a_namespace.fn:3:11
+  |
+3 | ordered = combinatorics.permutations([1, 2], 2)
+  |           ^^^^^^^^^^^^^ this module cannot be used as a value
+  |
+  = help: write `import std.combinatorics {permutations}` and call `permutations`

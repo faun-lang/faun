@@ -1,0 +1,5 @@
+error: `combinatorics` is a module, not a value
+ --> a_module_is_not_a_value.fn:3:9
+  |
+3 | value = combinatorics
+  |         ^^^^^^^^^^^^^ this module cannot be used as a value

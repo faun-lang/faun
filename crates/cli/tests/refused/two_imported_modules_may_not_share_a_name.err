@@ -1,0 +1,9 @@
+error: `shape` is already the name of an imported module
+ --> two_imported_modules_may_not_share_a_name/main.fn:2:14
+  |
+1 | import left.shape
+  |             ----- this import binds `shape`
+2 | import right.shape
+  |              ^^^^^ this import binds the same name
+  |
+  = help: import the names you need from one of them, in braces

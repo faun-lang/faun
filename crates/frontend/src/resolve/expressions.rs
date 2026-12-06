@@ -199,6 +199,7 @@ impl ClauseResolver<'_> {
                 h::ExprKind::Call(Box::new(applied), arguments)
             }
             s::ExprKind::Member(head, member) => {
+                self.reject_module_head(head, member, "use")?;
                 if let Some(found) = self.static_member(head, member) {
                     self.value_or(expression.span, found?)
                 } else if let Some(variable) = self.type_variable(head) {
@@ -215,6 +216,7 @@ impl ClauseResolver<'_> {
                 name: member,
                 arguments,
             } => {
+                self.reject_module_head(head, member, "call")?;
                 if let Some(found) = self.static_member(head, member) {
                     let found = found?;
                     if matches!(found, h::ExprKind::Global(global) if self.values.contains(&global))
@@ -416,11 +418,78 @@ impl ClauseResolver<'_> {
             };
             return Err(error.help("a test binds along its `&` chain, into `then`, into its clause from a guard, for the lines below its `else` line, and into its arm from an arm's pattern; past an `|` only what both sides bind, and nothing under `!` or in `else`"));
         }
-        Err(error(
+        if self.scope.modules.contains_key(&spelling) {
+            let message = format!("`{}` is a module, not a value", name.text(self.source));
+            return Err(
+                error(self.module, name.0, message).label("this module cannot be used as a value")
+            );
+        }
+        let unknown = error(
             self.module,
             name.0,
             format!("unknown name `{}`", name.text(self.source)),
-        ))
+        );
+        Err(match self.import_by_name(spelling, None) {
+            Some(import) => unknown.help(format!("import it by name: `{import}`")),
+            None => unknown,
+        })
+    }
+
+    /// The import to write for `name`, where a module imported whole exports
+    /// it: the module bound as `from`, or any.
+    fn import_by_name(&self, name: Symbol, from: Option<Symbol>) -> Option<String> {
+        let syntax = &self.modules[self.module.index()].syntax;
+        syntax.items.iter().find_map(|item| {
+            let s::Item::Import(s::ImportDecl {
+                imported: s::Imported::Module,
+                path,
+                ..
+            }) = item
+            else {
+                return None;
+            };
+            let path: Vec<_> = self.tree[*path]
+                .iter()
+                .map(|part| part.text(self.source))
+                .collect();
+            let bound = self.symbols.find(path.last()?)?;
+            let module = self.scope.modules.get(&bound)?;
+            let exported = &self.modules[module.index()].public.values;
+            (from.is_none_or(|from| from == bound) && exported.contains_key(&name))
+                .then(|| format!("import {} {{{}}}", path.join("."), self.symbols.text(name)))
+        })
+    }
+
+    /// Rejects `module.member`. `verb` is what the reader does with the member
+    /// once it is imported.
+    fn reject_module_head(
+        &mut self,
+        head: s::ExprId,
+        member: s::Name,
+        verb: &str,
+    ) -> Result<(), PassError> {
+        let s::ExprKind::Name(name) = self.tree[self.tree.bare(head)].kind else {
+            return Ok(());
+        };
+        let text = name.text(self.source);
+        let spelling = self.symbols.intern(text);
+        if self.locals.contains_key(&spelling) || !self.scope.modules.contains_key(&spelling) {
+            return Ok(());
+        }
+        let error = error(
+            self.module,
+            name.0,
+            format!("`{text}` is a module, and its functions are imported by name"),
+        )
+        .label("this module cannot be used as a value");
+        let member = self.symbols.intern(member.text(self.source));
+        Err(match self.import_by_name(member, Some(spelling)) {
+            Some(import) => error.help(format!(
+                "write `{import}` and {verb} `{}`",
+                self.symbols.text(member)
+            )),
+            None => error,
+        })
     }
 
     /// Referencing a value calls its nullary definition.

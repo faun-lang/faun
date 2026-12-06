@@ -1,0 +1,7 @@
+error: unknown name `permutations`
+ --> a_name_from_a_module_imported_whole_is_unknown.fn:3:11
+  |
+3 | ordered = permutations([1, 2], 2)
+  |           ^^^^^^^^^^^^
+  |
+  = help: import it by name: `import std.combinatorics {permutations}`
