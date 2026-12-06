@@ -123,6 +123,8 @@ pub(crate) enum Opcode {
     Convert,
     Shift,
     Call,
+    /// The single experimental Darwin C-ABI import.
+    Nogfx,
     /// Reads a stack argument from the caller's outgoing area.
     LoadIncoming,
     /// Writes a stack result to the caller's outgoing area.
@@ -213,6 +215,7 @@ impl Opcode {
     const fn result_constraint(self) -> Constraint {
         match self {
             Self::Call
+            | Self::Nogfx
             | Self::WriteFd
             | Self::ReadFd
             | Self::OpenAt
@@ -316,7 +319,9 @@ impl Inst {
         }
         let use_at = at.checked_sub(def)?;
         let constraint = match self.opcode {
-            Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Call | Opcode::Nogfx | Opcode::Digits => {
+                abi_register(use_at).map(Constraint::Fixed)?
+            }
             op if let Some(reg) = op.kernel_operand(use_at) => Constraint::Fixed(reg),
             _ => Constraint::Any,
         };
@@ -371,7 +376,7 @@ impl Inst {
 
     fn clobbers(self) -> faun_regalloc::RegSet {
         match self.opcode {
-            Opcode::Call => call_clobbers(),
+            Opcode::Call | Opcode::Nogfx => call_clobbers(),
             Opcode::Digits => faun_regalloc::RegSet::of(&(0..8).map(Reg::x).collect::<Vec<_>>()),
             op if op.is_call() => kernel_clobbers(),
             _ => faun_regalloc::RegSet::EMPTY,
@@ -1412,6 +1417,7 @@ impl Selector<'_> {
                     let callee = source.function(function);
                     let opcode = if let Some(symbol) = callee.external() {
                         match source.name(symbol) {
+                            "nogfx_submit_probe!" => Opcode::Nogfx,
                             "write!" => Opcode::Write,
                             "write_fd!" => Opcode::WriteFd,
                             "read_fd!" => Opcode::ReadFd,

@@ -7,6 +7,8 @@ use std::ptr;
 
 pub type Handle = *mut c_void;
 pub const SPIRV: u32 = 1 << 1;
+#[cfg(all(target_os = "macos", faun_native_import))]
+pub const MSL: u32 = 1 << 4;
 pub const COMPUTE_READ: u32 = 1 << 4;
 pub const COMPUTE_WRITE: u32 = 1 << 5;
 pub const DOWNLOAD: c_int = 1;
@@ -88,9 +90,15 @@ macro_rules! symbols {
 
         impl Sdl {
             pub fn load() -> Result<Self, String> {
-                let raw = unsafe { dlopen(c"libSDL3.so.0".as_ptr(), 2) };
+                #[cfg(all(target_os = "macos", faun_native_import))]
+                let path = std::ffi::CString::new(env!("FAUN_NOGFX_SDL_DYLIB")).map_err(|e| e.to_string())?;
+                #[cfg(all(target_os = "macos", faun_native_import))]
+                let path = path.as_c_str();
+                #[cfg(not(all(target_os = "macos", faun_native_import)))]
+                let path = c"libSDL3.so.0";
+                let raw = unsafe { dlopen(path.as_ptr(), 2) };
                 if raw.is_null() {
-                    return Err(format!("loading libSDL3.so.0: {}", unsafe { message(dlerror()) }));
+                    return Err(format!("loading {}: {}", path.to_string_lossy(), unsafe { message(dlerror()) }));
                 }
                 let library = Library(raw);
                 $(

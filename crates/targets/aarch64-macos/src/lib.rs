@@ -1,7 +1,7 @@
 //! `AArch64` machine code in a self-signed Mach-O image for macOS.
 //!
-//! dyld starts the image and loads libSystem, but the program calls nothing
-//! in it. The program makes system calls itself with `svc #0x80`. The
+//! dyld starts the image and loads libSystem. The optional `NoGFX` probe
+//! binds one target-owned adapter; regular programs call no libraries. The program makes system calls itself with `svc #0x80`. The
 //! crate's README says what differs from x86-64 and how the crate is
 //! measured.
 
@@ -15,7 +15,7 @@ mod select;
 mod tests;
 
 use faun_core::ir::{DataId, Program};
-use faun_core::targets::{Favour, SymbolTable, Target, startup_parameters, write_image};
+use faun_core::targets::{Favour, LINUX, SymbolTable, Target, startup_parameters, write_image};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -25,6 +25,18 @@ pub(crate) const WORD_BITS: u16 = 64;
 
 /// A call passes this many parameters in registers, x0 to x7.
 pub(crate) const ARG_COUNT: usize = 8;
+
+const ROUTINES: [&str; LINUX.len() + 2] = {
+    let mut routines = [""; LINUX.len() + 2];
+    let mut at = 0;
+    while at < LINUX.len() {
+        routines[at] = LINUX[at];
+        at += 1;
+    }
+    routines[at] = "nogfx_probe!";
+    routines[at + 1] = "nogfx_submit_probe!";
+    routines
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Aarch64Macos;
@@ -46,7 +58,7 @@ impl Target for Aarch64Macos {
     /// The host provides what Linux provides, but the poller uses `kqueue`
     /// and `kevent` here.
     fn provides(&self) -> &'static [&'static str] {
-        faun_core::targets::LINUX
+        &ROUTINES
     }
 
     /// Every `AArch64` processor has scalar binary32 and binary64
