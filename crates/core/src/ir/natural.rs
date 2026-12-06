@@ -65,7 +65,6 @@ mod operations;
 use operations::addition;
 use operations::bitwise_digits;
 use operations::boxing;
-use operations::carried_on;
 use operations::comparison;
 use operations::digit_reader;
 use operations::digits_allocation;
@@ -75,6 +74,7 @@ use operations::monus;
 use operations::multiplication;
 use operations::shifting_digits;
 use operations::trimming;
+use operations::{Carry, DigitTail, carried_on};
 mod division;
 use division::DivisionResult;
 use division::Divisions;
@@ -915,12 +915,12 @@ pub(super) fn append(
         let narrow = narrow.expect("arithmetic reads a small result back as a word");
         let finish = finishing(program, (trim, narrow), release, half);
         let boxed = boxing(program, digits, trim, word);
-        let runs = Runs::append(
-            program,
-            &required_runs(needs, config.digit_runs),
-            config.digit_runs,
-            word,
-        );
+        let required = if config.digit_runs {
+            required_runs(needs)
+        } else {
+            Vec::new()
+        };
+        let runs = Runs::append(program, &required, word);
         // Only a routine answering a new object writes an immediate into
         // one; a program asking for none keeps its globals as they were,
         // and so does one favouring room over speed, which boxes.
@@ -976,7 +976,7 @@ fn scratch_object(p: &mut Program, word: usize) -> DataId {
 /// target provides one: written here, it would be a second loop much like
 /// the one adding the rows after it, so the product clears its first row
 /// and adds into it instead.
-fn required_runs(needs: Needs, provided: bool) -> Vec<Run> {
+fn required_runs(needs: Needs) -> Vec<Run> {
     let mut runs = Vec::new();
     for (helper, dependencies) in [
         (Helper::Add, &[Run::Add][..]),
@@ -991,7 +991,7 @@ fn required_runs(needs: Needs, provided: bool) -> Vec<Run> {
     }
     // Where it is provided, it copies a long division's dividend too.
     let products = [Helper::Mul, Helper::Div, Helper::Mod];
-    if provided && products.into_iter().any(|h| needs.contains(h)) {
+    if products.into_iter().any(|h| needs.contains(h)) {
         runs.push(Run::Mul);
     }
     runs

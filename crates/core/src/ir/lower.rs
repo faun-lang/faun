@@ -137,9 +137,16 @@ fn lowered(
     let entry = program.entry();
     // Unused declarations and detached expressions need no representation.
     let demand = Demand::discover(program, facts, routines, entry)?;
-    let (entry_params, arguments) = entry_parameters(&demand, entry, routines, required)?;
-    let (mut machine, main) = begun(program, entry, &entry_params);
-    let callees = declare(&demand, routines, &mut machine, (entry, main))?;
+    let EntryParameters { params, arguments } =
+        entry_parameters(&demand, entry, routines, required)?;
+    let borrowed = borrow_parameters(&params);
+    let (mut machine, main) =
+        Program::new_with_params(program.name(program.function(entry).name), &borrowed);
+    let entry_ids = FunctionIds {
+        source: entry,
+        machine: main,
+    };
+    let callees = declare(&demand, routines, &mut machine, entry_ids)?;
     transfer_facts(&mut machine, program, &callees, facts);
     let bytes = argument_bytes(program, facts, entry, &demand.carries);
 
@@ -156,11 +163,7 @@ fn lowered(
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
-        arguments: arguments.map(|at| {
-            let constructor = (required == Arguments::Constructed)
-                .then(|| declare_argument_builder(&mut machine, routines, bytes));
-            (at, constructor)
-        }),
+        arguments: arguments.map(|at| entry_arguments(&mut machine, routines, required, bytes, at)),
     };
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
         if matches!(callee, Callee::Function(_)) && program.function(id).body().is_some() {
@@ -169,6 +172,22 @@ fn lowered(
     }
     validate(&machine)?;
     Ok(constant_calls::replace_constant_calls(&machine))
+}
+
+fn entry_arguments(
+    machine: &mut Program,
+    routines: &Routines,
+    required: Arguments,
+    bytes: Class,
+    at: usize,
+) -> EntryArguments {
+    let input = match required {
+        Arguments::Constructed => {
+            ArgumentInput::Array(declare_argument_builder(machine, routines, bytes))
+        }
+        Arguments::Counted => ArgumentInput::Count,
+    };
+    EntryArguments { at, input }
 }
 
 /// Semantic facts do not replace machine IR terminators.
@@ -189,19 +208,41 @@ fn transfer_facts(
     }
 }
 
-fn begun(
-    program: &barb::Program,
-    entry: barb::FnId,
-    params: &NamedParams,
-) -> (Program, FunctionId) {
-    let borrowed: Vec<_> = params
-        .iter()
-        .map(|(name, class)| (name.as_str(), *class))
-        .collect();
-    Program::new_with_params(program.name(program.function(entry).name), &borrowed)
+#[derive(PartialEq, Eq)]
+struct NamedParameter {
+    name: String,
+    class: Class,
 }
 
-type NamedParams = Vec<(String, Class)>;
+struct EntryParameters {
+    params: Vec<NamedParameter>,
+    arguments: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct FunctionIds {
+    source: barb::FnId,
+    machine: FunctionId,
+}
+
+#[derive(Clone, Copy)]
+struct EntryArguments {
+    at: usize,
+    input: ArgumentInput,
+}
+
+#[derive(Clone, Copy)]
+enum ArgumentInput {
+    Array(FunctionId),
+    Count,
+}
+
+fn borrow_parameters(params: &[NamedParameter]) -> Vec<(&str, Class)> {
+    params
+        .iter()
+        .map(|param| (param.name.as_str(), param.class))
+        .collect()
+}
 
 /// Request the argument array’s address only if the list is used.
 fn entry_parameters(
@@ -209,13 +250,22 @@ fn entry_parameters(
     entry: barb::FnId,
     routines: &Routines,
     required: Arguments,
-) -> Result<(NamedParams, Option<usize>), String> {
+) -> Result<EntryParameters, String> {
     let mut params = demand.named_params(entry);
     let arguments = params.windows(3).position(|run| {
         run == [
-            ("args.0".to_owned(), Class::Buffer),
-            ("args.1".to_owned(), Class::Word),
-            ("args.2".to_owned(), Class::Word),
+            NamedParameter {
+                name: "args.0".to_owned(),
+                class: Class::Buffer,
+            },
+            NamedParameter {
+                name: "args.1".to_owned(),
+                class: Class::Word,
+            },
+            NamedParameter {
+                name: "args.2".to_owned(),
+                class: Class::Word,
+            },
         ]
     });
     if let Some(at) = arguments {
@@ -228,7 +278,10 @@ fn entry_parameters(
             .map(|&name| {
                 routines
                     .startup(name)
-                    .map(|value| (name.to_owned(), value.class))
+                    .map(|value| NamedParameter {
+                        name: name.to_owned(),
+                        class: value.class,
+                    })
                     .ok_or_else(|| {
                         format!("the target does not provide `{name}` to the entry point")
                     })
@@ -236,7 +289,7 @@ fn entry_parameters(
             .collect::<Result<Vec<_>, _>>()?;
         params.splice(at..at + SEQUENCE_LEAVES.len(), arguments);
     }
-    Ok((params, arguments))
+    Ok(EntryParameters { params, arguments })
 }
 
 /// Marking the helper inert lets pruning remove unused argument construction.
@@ -252,7 +305,7 @@ fn declare_argument_builder(
         &SEQUENCE_LEAVES,
     );
     machine.define(constructor, |b, args| {
-        let list = Lowering::arguments(b, (args[0], args[1]), (word, bytes));
+        let list = Lowering::arguments(b, args[0], args[1], word, bytes);
         b.ret(&list);
     });
     machine.mark_inert(constructor);
@@ -352,7 +405,10 @@ fn declare<'a>(
     demand: &Demand<'_>,
     routines: &'a Routines,
     machine: &mut Program,
-    (entry, main): (barb::FnId, FunctionId),
+    FunctionIds {
+        source: entry,
+        machine: main,
+    }: FunctionIds,
 ) -> Result<Vec<Callee<'a>>, String> {
     let (program, facts) = (demand.program, demand.facts);
     let mut callees = Vec::with_capacity(program.functions().len());
@@ -396,15 +452,12 @@ fn declare<'a>(
         }
         let function = program.function(id);
         let name = program.name(function.name);
-        let (_, returns) = demand.signature(id);
+        let returns = demand.signature(id).returns;
         let named = demand.named_params(id);
-        let named: Vec<_> = named
-            .iter()
-            .map(|(name, class)| (name.as_str(), *class))
-            .collect();
+        let named = borrow_parameters(&named);
         // External signatures use the provider contract before width analysis.
         if written[id.index()] {
-            let (params, returns) = demand.signature(id);
+            let demand::Signature { params, returns } = demand.signature(id);
             callees.push(Callee::Inline { params, returns });
             continue;
         }
@@ -851,6 +904,12 @@ fn yielded(b: &mut super::Builder, result: ReturnValue<LoweredValue>, classes: &
 /// that call it in tail position: inner loops whose rounds go on to its next
 /// one, as a loop nested in another goes on to the outer loop's next round
 /// when it ends.
+struct LoopBody {
+    body: barb::Body,
+    tails: Vec<barb::ExprId>,
+    nested: Vec<barb::FnId>,
+}
+
 struct Round {
     id: barb::FnId,
     nested: Vec<barb::FnId>,
@@ -953,7 +1012,7 @@ struct Lowering<'a> {
     formed_calls: std::cell::RefCell<std::collections::HashMap<barb::FnId, Option<Rc<Formed>>>>,
     /// The function being lowered as a loop, and the calls of itself in
     /// tail position, each of which goes round again rather than calling.
-    looping: std::cell::RefCell<Option<(barb::FnId, Vec<barb::ExprId>)>>,
+    looping: std::cell::RefCell<Vec<barb::ExprId>>,
     /// The loops being lowered whose held loops go on to their next round,
     /// the innermost last: the function's own, and each held loop inside it.
     round: std::cell::RefCell<Vec<Round>>,
@@ -964,7 +1023,7 @@ struct Lowering<'a> {
     /// Where among the entry's parameters the arguments' count and array
     /// are, and the routine making the list of strings from them, where the
     /// program reads the list.
-    arguments: Option<(usize, Option<FunctionId>)>,
+    arguments: Option<EntryArguments>,
 }
 
 /// Local values, one entry per source local: `None` where it carries nothing.
@@ -1047,35 +1106,23 @@ impl Lowering<'_> {
             unreachable!("only machine functions have bodies to lower");
         };
         let entry = self.barb.entry() == id;
-        // What it leaves with: a word from the entry, whatever the program
-        // worked in, and otherwise the width it was declared at.
-        let destination = if entry {
-            ReturnTo::Entry
+        let destination = self.return_destination(id);
+        if let Some(plan) = self.loop_plan(id, body) {
+            let ids = FunctionIds {
+                source: id,
+                machine: into,
+            };
+            self.looped(machine, ids, plan, &destination)?;
         } else {
-            let result = self.barb.function(id).result;
-            ReturnTo::Function(
-                self.carries[result.index()]
-                    .representation(self.facts.result_bounds(id))
-                    .map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()),
-            )
-        };
-        let (tails, nested) = if entry {
-            (Vec::new(), Vec::new())
-        } else {
-            (self.tail_calls(id, body), self.nested_loops(id, body))
-        };
-        if tails.is_empty() && nested.is_empty() {
             machine.try_define(into, |b, params| {
                 let params = if entry {
                     self.build_entry_arguments(b, params)
                 } else {
                     params.to_vec()
                 };
-                let result = self.lower_function_result(b, (id, body), &params);
+                let result = self.lower_function_result(b, id, body, &params);
                 returned(b, result, &destination)
             })?;
-        } else {
-            self.looped(machine, (id, into), (body, tails, nested), &destination)?;
         }
         // A body is built before this can be read: emission answers values,
         // and what it could not lay out is said once, here, where lowering
@@ -1083,20 +1130,48 @@ impl Lowering<'_> {
         self.error.borrow_mut().take().map_or(Ok(()), Err)
     }
 
+    fn loop_plan(&self, id: barb::FnId, body: barb::Body) -> Option<LoopBody> {
+        if self.barb.entry() == id {
+            return None;
+        }
+        let tails = self.tail_calls(id, body);
+        let nested = self.nested_loops(id, body);
+        (!tails.is_empty() || !nested.is_empty()).then_some(LoopBody {
+            body,
+            tails,
+            nested,
+        })
+    }
+
+    fn return_destination(&self, id: barb::FnId) -> ReturnTo {
+        if self.barb.entry() == id {
+            return ReturnTo::Entry;
+        }
+        let result = self.barb.function(id).result;
+        ReturnTo::Function(
+            self.carries[result.index()]
+                .representation(self.facts.result_bounds(id))
+                .map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()),
+        )
+    }
+
     /// The entry's parameters, with the arguments' count and array made the
     /// list of strings the program holds.
     fn build_entry_arguments(&self, b: &mut super::Builder, params: &[ValueId]) -> Vec<ValueId> {
-        let Some((at, constructor)) = self.arguments else {
+        let Some(EntryArguments { at, input }) = self.arguments else {
             return params.to_vec();
         };
         // How many there are is the count: a program that asks only that
         // reads no list, and the call making one goes.
-        let (list, arguments) = if let Some(constructor) = constructor {
-            let list = b.call(constructor, &[params[at], params[at + 1]]);
-            ([list[0], list[1]], 2)
-        } else {
-            let strings = b.shape(&SEQUENCE_LEAVES);
-            ([b.buffer_empty(strings), b.constant(Class::Word, 0)], 1)
+        let (list, arguments) = match input {
+            ArgumentInput::Array(constructor) => {
+                let list = b.call(constructor, &[params[at], params[at + 1]]);
+                ([list[0], list[1]], 2)
+            }
+            ArgumentInput::Count => {
+                let strings = b.shape(&SEQUENCE_LEAVES);
+                ([b.buffer_empty(strings), b.constant(Class::Word, 0)], 1)
+            }
         };
         let mut params = params.to_vec();
         params.splice(at..at + arguments, [list[0], list[1], params[at]]);
@@ -1108,8 +1183,10 @@ impl Lowering<'_> {
     /// last, each read up to the nought byte that ends it.
     fn arguments(
         b: &mut super::Builder,
-        (count, array): (ValueId, ValueId),
-        (word, bytes): (u64, Class),
+        count: ValueId,
+        array: ValueId,
+        word: u64,
+        bytes: Class,
     ) -> [ValueId; 3] {
         let strings = b.shape(&SEQUENCE_LEAVES);
         let empty = b.buffer_empty(strings);
@@ -1206,28 +1283,26 @@ impl Lowering<'_> {
                 statics.push(None);
                 continue;
             }
-            let (static_value, defer) = self.settled(b, binding, statics);
-            if defer {
+            let settled = self.settled(b, binding, statics);
+            if matches!(settled.build, constants::BuildAt::FirstRead) {
                 deferred.insert(locals.len(), binding);
                 locals.push(None);
-                statics.push(static_value);
+                statics.push(settled.fact);
                 continue;
             }
             if !deferred.is_empty() {
                 let inputs = modular.at(at).map_or(Vec::new(), |inputs| inputs.to_vec());
                 self.build_read(b, (binding, &inputs), &mut deferred, locals, statics);
             }
-            match self.body_expr(b, binding, modular.at(at), locals, statics) {
+            let value = match self.body_expr(b, binding, modular.at(at), locals, statics) {
                 ReturnValue::Value(value) => {
-                    let bounds = self.facts.expression_bounds(binding);
-                    locals.push(Some(counted(b, value, bounds)));
+                    Some(counted(b, value, self.facts.expression_bounds(binding)))
                 }
-                ReturnValue::Nothing => locals.push(None),
-                // A body leaves where its bindings do: nothing after this
-                // one is reached, so nothing after it is lowered.
+                ReturnValue::Nothing => None,
                 ReturnValue::Never => return ReturnValue::Never,
-            }
-            statics.push(static_value);
+            };
+            locals.push(value);
+            statics.push(settled.fact);
         }
         // A modular power's call answers no value formed of known parts.
         if let Some(lowered) = self.formed_tail(b, body.tail, statics) {

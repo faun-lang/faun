@@ -318,10 +318,7 @@ impl<'a> Constant<'a> {
 
     /// Split one value, charging before copies and while locating nested fields.
     /// Only requesting a tail decodes and decrements its count.
-    pub(crate) fn parts(
-        self,
-        budget: &mut Budget,
-    ) -> Result<(CtorId, Vec<OwnedConstant>), LimitExceeded> {
+    pub(crate) fn parts(self, budget: &mut Budget) -> Result<DecodedConstructor, LimitExceeded> {
         budget.bytes(self.bytes.len())?;
         let Head { ctor, mut at, tail } = self.head();
         budget.spend(
@@ -353,8 +350,13 @@ impl<'a> Constant<'a> {
                 },
             );
         }
-        Ok((ctor, fields))
+        Ok(DecodedConstructor { ctor, fields })
     }
+}
+
+pub(crate) struct DecodedConstructor {
+    pub(crate) ctor: CtorId,
+    pub(crate) fields: Vec<OwnedConstant>,
 }
 
 /// Read through one-field products, which add nothing to an encoding.

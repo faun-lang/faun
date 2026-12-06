@@ -1,6 +1,6 @@
 use super::{
     Advised, BoundMember, BoundSite, Checker, ExpressionSite, HashSet, Mismatch, ModuleId,
-    ModuleSite, PassError, Scheme, SuppliedArguments, Symbol, Ty, UNIT_BLOCK_NOTE, View,
+    ModuleSite, PassError, Reach, Scheme, SuppliedArguments, Symbol, Ty, UNIT_BLOCK_NOTE, View,
     WrittenCall, callback_counts, counted, extra_arguments, failure, format_type_pair, free_scheme,
     free_variables, given, h, miscounted_callback, missing_arguments, show,
 };
@@ -41,8 +41,10 @@ impl Checker<'_> {
         let Some(bound) = self
             .current
             .iter()
-            .find(|bound| bound.associated && bound.member == member && bound.owner == owner)
-            .cloned()
+            .find(|bound| {
+                bound.reach == Reach::Type && bound.member == member && bound.owner == owner
+            })
+            .copied()
         else {
             return Err(failure(
                 module,

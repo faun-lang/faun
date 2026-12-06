@@ -477,7 +477,7 @@ impl Walk<'_> {
         } in dependencies(root)?
         {
             let selection = VersionSelection::for_dependency(position, scope);
-            let (module, chosen) = if PackageUrl::is_url(&written) {
+            let SelectedModule { module, chosen } = if PackageUrl::is_url(&written) {
                 let mut dependency_chain = chain.clone();
                 dependency_chain.push(format!("`{name}`"));
                 self.url(&written, dependency_chain, position, selection)
@@ -490,7 +490,7 @@ impl Walk<'_> {
                 let Ok(module) = module_base(directory, &directory.join(&written)) else {
                     continue;
                 };
-                (module, None)
+                SelectedModule::from(module)
             };
             let identity = module.canonicalize().unwrap_or_else(|_| module.clone());
             let shown = !self.visited.insert(identity);
@@ -512,6 +512,20 @@ impl Walk<'_> {
     }
 }
 
+struct SelectedModule {
+    module: PathBuf,
+    chosen: Option<Version>,
+}
+
+impl From<PathBuf> for SelectedModule {
+    fn from(module: PathBuf) -> Self {
+        Self {
+            module,
+            chosen: None,
+        }
+    }
+}
+
 impl Walk<'_> {
     /// Fetch the version chosen for the URL dependency `written`, which
     /// `chain` reaches, noting it among what chooses where it does: the root
@@ -522,7 +536,7 @@ impl Walk<'_> {
         chain: Vec<String>,
         position: PackagePosition,
         selection: VersionSelection,
-    ) -> Result<(PathBuf, Option<Version>), Diagnostic> {
+    ) -> Result<SelectedModule, Diagnostic> {
         let name = chain.last().cloned().unwrap_or_default();
         let url = PackageUrl::parse(written)
             .map_err(|message| Diagnostic::new(format!("dependency {name} {message}")))?;
@@ -546,7 +560,7 @@ impl Walk<'_> {
         let chosen = (used.version != url.version)
             .then_some(used.version)
             .flatten();
-        Ok((module, chosen))
+        Ok(SelectedModule { module, chosen })
     }
 }
 

@@ -6,9 +6,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::Ty;
 use super::View;
-use super::unify::{Scheme, free_variables};
+use super::unify::{Scheme, Variance, free_variables};
 use super::{
-    Bound, Checker, Environment, Facts, FieldImpl, MethodImpl, UnsignedMethod, failure,
+    Bound, Checker, Environment, Facts, FieldImpl, MethodImpl, Reach, UnsignedMethod, failure,
     first_order, has_hole, passable,
 };
 use crate::blessed::PreludeIds;
@@ -256,7 +256,7 @@ impl<'a> Checker<'a> {
         }
         let mut variables = HashMap::default();
         let ty = self.signed_type(signature, &mut variables);
-        let ty = self.open_result_rows(ty, true);
+        let ty = self.open_result_rows(ty, Variance::Covariant);
         let bounds = self.written_bounds(module, signature, &mut variables)?;
         let mut quantified = free_variables(ty);
         for bound in &bounds {
@@ -404,14 +404,18 @@ impl<'a> Checker<'a> {
                 let ty = self.surface_type(ty, variables);
                 // A member taking the type first is a method of its values;
                 // anything else is reached through the type.
-                let associated = !matches!(ty.view(), View::Function(parameters, _)
-                    if parameters.first().is_some_and(|first| *first == owner));
+                let reach = if matches!(ty.view(), View::Function(parameters, _)
+                    if parameters.first().is_some_and(|first| *first == owner))
+                {
+                    Reach::Called
+                } else {
+                    Reach::Type
+                };
                 *bound = Some(Bound {
                     owner,
                     member,
                     ty,
-                    associated,
-                    bare: false,
+                    reach,
                     through,
                     numeral: None,
                     origin: None,
@@ -451,27 +455,29 @@ impl<'a> Checker<'a> {
     /// variable they may widen. A row in a parameter is what a definition
     /// handles, and stays closed. The empty row is the type with no values
     /// rather than a failure row, and stays closed too.
-    fn open_result_rows(&mut self, ty: Ty, positive: bool) -> Ty {
-        let all = |this: &mut Self, types: &[Ty], positive| -> Vec<Ty> {
+    fn open_result_rows(&mut self, ty: Ty, variance: Variance) -> Ty {
+        let all = |this: &mut Self, types: &[Ty], variance| -> Vec<Ty> {
             types
                 .iter()
-                .map(|ty| this.open_result_rows(*ty, positive))
+                .map(|ty| this.open_result_rows(*ty, variance))
                 .collect()
         };
         match ty.view() {
             View::Var(_) | View::Rigid(_) => ty,
-            View::Named(name, arguments) => Ty::named(name, all(self, arguments, positive)),
+            View::Named(name, arguments) => Ty::named(name, all(self, arguments, variance)),
             View::Function(parameters, result) => {
-                let parameters = all(self, parameters, !positive);
-                Ty::function(parameters, self.open_result_rows(result, positive))
+                let parameters = all(self, parameters, variance.reversed());
+                Ty::function(parameters, self.open_result_rows(result, variance))
             }
             View::Variants(tags, tail) => {
                 let tags: Vec<_> = tags
                     .iter()
-                    .map(|(name, fields)| (*name, all(self, fields, positive)))
+                    .map(|(name, fields)| (*name, all(self, fields, variance)))
                     .collect();
                 let tail = match tail {
-                    None if positive && !tags.is_empty() => Some(self.infer.fresh()),
+                    None if variance == Variance::Covariant && !tags.is_empty() => {
+                        Some(self.infer.fresh())
+                    }
                     other => other,
                 };
                 Ty::variants(tags, tail)
@@ -479,11 +485,11 @@ impl<'a> Checker<'a> {
             View::Record(fields, tail) => Ty::record(
                 fields
                     .iter()
-                    .map(|(name, ty)| (*name, self.open_result_rows(*ty, positive)))
+                    .map(|(name, ty)| (*name, self.open_result_rows(*ty, variance)))
                     .collect(),
                 tail,
             ),
-            View::Tuple(members) => Ty::tuple(all(self, members, positive)),
+            View::Tuple(members) => Ty::tuple(all(self, members, variance)),
         }
     }
 

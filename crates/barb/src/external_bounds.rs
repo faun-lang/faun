@@ -4,6 +4,7 @@
 //! Field bounds combine incoming and locally constructed values.
 
 use super::model::{CtorId, TypeId};
+use super::numeric::SlotBounds;
 use super::program::Program;
 use super::ranges::slot;
 use super::{Bounds, TypeShape, type_shape};
@@ -129,11 +130,16 @@ impl<'a> Seeds<'a> {
         *entry = Some(entry.map_or(bounds, |entry| entry.or(bounds)));
     }
 
-    pub(super) fn finish(self) -> Vec<(usize, Bounds)> {
+    pub(super) fn finish(self) -> Vec<SlotBounds> {
         self.slots
             .into_iter()
             .enumerate()
-            .filter_map(|(slot, bounds)| Some((slot, bounds?)))
+            .filter_map(|(slot, bounds)| {
+                Some(SlotBounds {
+                    slot,
+                    bounds: bounds?,
+                })
+            })
             .collect()
     }
 }

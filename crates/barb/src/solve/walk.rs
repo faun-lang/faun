@@ -5,15 +5,20 @@ use std::rc::Rc;
 
 use crate::Bounds;
 use crate::facts::{Operation, SequenceOperation};
-use crate::numeric::{Arm, Block, Built, Evaluation, Field, Kind, Numeric, Term, Test, Var};
+use crate::numeric::{
+    ArithmeticRecognition, Arm, Block, Built, Call, CallExit, CallRecognition, ComparisonTags,
+    Evaluation, Field, FieldBinding, FloatBounds, Kind, MatchImplications, Numeric, SlotBounds,
+    Term, Test, Var,
+};
 use crate::octagon::{Bound, Constraint, Domain, INFINITE, node};
 use crate::packs::{Layout, Place};
 
 use super::state::{Joined, Record, Shape, State};
 use super::{
-    COUNTED, CallInputs, Entry, Found, Kept, Plan, Propagation, SIGNS, SPECIALIZATION_BUDGET,
-    started,
+    COUNTED, CachedStart, CallInputs, Entry, Found, InitialState, Kept, Known, Phase, Plan,
+    Propagation, SIGNS, SPECIALIZATION_BUDGET, TermBounds, WalkResult, started,
 };
+use super::{PendingCall, RecordedBounds};
 
 /// What one definition answers and hands on, given what `stored` knows.
 /// Nothing, while nothing has handed it anything.
@@ -26,32 +31,34 @@ pub(super) fn walk<D: Domain>(
     plan: &Plan<D>,
     stored: &Propagation<D>,
     at: usize,
-    (terms, matched): (&mut [Bounds], &mut [Bounds]),
+    TermBounds { terms, matched }: TermBounds<'_>,
     arguments: Option<&mut [Vec<Bounds>]>,
-) -> Option<(Bounds, Found<D>)> {
+) -> Option<WalkResult<D>> {
     let layout = &plan.layouts[at];
     let entry = &stored.entries[at];
     let cached = plan.started.borrow()[at]
         .as_ref()
-        .filter(|(from, _, _)| from == entry)
-        .map(|(_, state, holds)| (state.clone(), *holds));
-    let (state, holds) = if let Some(cached) = cached {
+        .filter(|cached| cached.entry == *entry)
+        .map(|cached| cached.state.clone());
+    let initial = if let Some(cached) = cached {
         cached
     } else {
-        let (state, holds) = started::<D>(layout, entry)?;
-        plan.started.borrow_mut()[at] = Some((entry.clone(), state.clone(), holds));
-        (state, holds)
+        let initial = started::<D>(layout, entry)?;
+        plan.started.borrow_mut()[at] = Some(CachedStart {
+            entry: entry.clone(),
+            state: initial.clone(),
+        });
+        initial
     };
-    // What it is handed cannot all hold at once: no call reaches it.
-    if !holds {
-        return Some((Bounds::NOTHING, Found::default()));
-    }
+    let InitialState::Reachable(state) = initial else {
+        return Some(WalkResult::bounds(Bounds::NOTHING));
+    };
     let body = match &numeric.functions[at].evaluation {
-        Evaluation::Known(bounds) => return Some((*bounds, Found::default())),
-        Evaluation::Capped(cap) => return Some((state.values[0].and(*cap), Found::default())),
+        Evaluation::Known(bounds) => return Some(WalkResult::bounds(*bounds)),
+        Evaluation::Capped(cap) => return Some(WalkResult::bounds(state.values[0].and(*cap))),
         Evaluation::Operation(op, tags) => {
             let computed = operation(*op, *tags, state.values[0], state.values[1]);
-            return Some((computed, Found::default()));
+            return Some(WalkResult::bounds(computed));
         }
         Evaluation::Body(body) => body,
     };
@@ -80,8 +87,7 @@ pub(super) fn walk<D: Domain>(
         result_implications: None,
         exact: vec![None; count],
         state,
-        settled: stored.settled,
-        specialize_calls: stored.apart,
+        phase: stored.phase,
         terms,
         matched,
         arguments,
@@ -142,23 +148,37 @@ fn join_said(first: &[Said], second: &[Said]) -> Vec<Said> {
 /// See [`FunctionWalk::backward`] for operand constraints.
 fn defined_by(term: &Term) -> Option<Defined> {
     match &term.kind {
-        Kind::Call {
-            operation: Some(op),
+        Kind::Call(Call {
+            recognition:
+                CallRecognition {
+                    arithmetic: Some(arithmetic),
+                    ..
+                },
             args,
             ..
-        } if args.len() == 2 => Some(Defined::Operation(*op, args[0], args[1])),
+        }) if args.len() == 2 => Some(Defined::Operation(arithmetic.operation, args[0], args[1])),
         // A nonempty suffix proves the drop count was below the length.
-        Kind::Call {
-            sequence: Some(SequenceOperation::Drop),
+        Kind::Call(Call {
+            recognition:
+                CallRecognition {
+                    sequence: Some(SequenceOperation::Drop),
+                    ..
+                },
             args,
             ..
-        } if args.len() == 2 => Some(Defined::Operation(Operation::Monus, args[0], args[1])),
+        }) if args.len() == 2 => Some(Defined::Operation(Operation::Monus, args[0], args[1])),
         Kind::Copy(from) => Some(Defined::Copy(*from)),
         _ => None,
     }
 }
 
 /// One walk over one definition.
+struct Destructured {
+    scrutinee: Var,
+    ctor: usize,
+    fields: Vec<Var>,
+}
+
 struct FunctionWalk<'a, D> {
     id: usize,
     length: Option<Bounds>,
@@ -180,9 +200,7 @@ struct FunctionWalk<'a, D> {
     fields: &'a [Option<Bounds>],
     found: Found<D>,
     state: State<D>,
-    settled: bool,
-    /// Whether calls walk what they call apart.
-    specialize_calls: bool,
+    phase: Phase,
     /// What each value being one tag says of the values before it.
     implied: Vec<Option<Rc<Implications>>>,
     /// What each value in scope was built as, where every way it was made
@@ -192,7 +210,7 @@ struct FunctionWalk<'a, D> {
     result_record: Option<Rc<Record>>,
     /// Each value an arm in scope took apart: its constructor and the
     /// values its fields were bound to.
-    destructured: Vec<(Var, usize, Vec<Var>)>,
+    destructured: Vec<Destructured>,
     /// What each definition's answer was built as.
     result_bounds: &'a [Shape],
     /// How each value was worked out, where from operands a narrowed
@@ -208,10 +226,13 @@ struct FunctionWalk<'a, D> {
 }
 
 impl<D: Domain> FunctionWalk<'_, D> {
-    fn finish(mut self, body: &Block) -> (Bounds, Found<D>) {
+    fn finish(mut self, body: &Block) -> WalkResult<D> {
         let computed = self.block(body);
         self.found.result_shape = self.result_record.take();
-        (computed, self.found)
+        WalkResult {
+            computed,
+            found: self.found,
+        }
     }
 
     fn layout(&self) -> &Layout {
@@ -222,7 +243,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         for statement in &block.statements {
             let term = &statement.term;
             let stored = self.term(term);
-            if matches!(term.kind, Kind::Call { never: true, .. }) {
+            if matches!(
+                term.kind,
+                Kind::Call(Call {
+                    exit: CallExit::Diverges,
+                    ..
+                })
+            ) {
                 self.record(term.expr, stored);
                 return Bounds::NOTHING;
             }
@@ -371,14 +398,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 }
                 Built::Empty | Built::Tag(_) => {}
             },
-            Kind::Call {
-                args,
-                operation,
-                sequence,
-                ..
-            } => {
+            Kind::Call(Call {
+                args, recognition, ..
+            }) => {
                 let stored = |at: usize| self.state.values[args[at]];
-                match (operation, sequence) {
+                let operation = recognition
+                    .arithmetic
+                    .map(|arithmetic| arithmetic.operation);
+                match (operation, recognition.sequence) {
                     (Some(Operation::Add), _)
                     | (None, Some(SequenceOperation::Prepend | SequenceOperation::ReverseOnto)) => {
                         let (a, b) = (stored(0), stored(1));
@@ -491,7 +518,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
 
     /// Hold what a term answers against its Barb term.
     fn record(&mut self, expr: usize, stored: Bounds) {
-        self.found.written.push((expr, stored, false));
+        self.found.written.push(RecordedBounds::Term {
+            expr,
+            bounds: stored,
+        });
         self.terms[expr] = self.terms[expr].or(stored);
     }
 
@@ -500,7 +530,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of term")]
     fn term(&mut self, term: &Term) -> Bounds {
         if let Some(arguments) = &mut self.arguments
-            && let Kind::Call { args, .. } | Kind::Build { args, .. } = &term.kind
+            && let Kind::Call(Call { args, .. }) | Kind::Build { args, .. } = &term.kind
         {
             let found = &mut arguments[term.expr];
             found.resize(args.len(), Bounds::NOTHING);
@@ -527,7 +557,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 self.found.resets.extend_from_slice(resets);
                 self.result_record = record
                     .as_ref()
-                    .map(|(ctor, fields)| Rc::new(Record::of(*ctor, fields.clone())));
+                    .map(|record| Rc::new(Record::of(record.ctor, record.fields.clone())));
                 *value
             }
             Kind::Build {
@@ -537,7 +567,10 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 built,
             } => {
                 for (at, &arg) in args.iter().enumerate() {
-                    self.found.built.push((slots + at, self.state.values[arg]));
+                    self.found.built.push(SlotBounds {
+                        slot: slots + at,
+                        bounds: self.state.values[arg],
+                    });
                 }
                 let fields = args.iter().map(|&arg| self.state.values[arg]).collect();
                 self.result_record = Some(Rc::new(Record::of(*ctor, fields)));
@@ -557,34 +590,21 @@ impl<D: Domain> FunctionWalk<'_, D> {
                     Built::Tag(tag) => Bounds::at(tag),
                 }
             }
-            Kind::Call {
-                callee,
-                args,
-                operation,
-                tags,
-                sequence,
-                float,
-                never,
-            } => {
+            Kind::Call(call) => {
                 self.site = term.expr;
-                self.call(
-                    *callee,
-                    args,
-                    (*operation, *tags, *sequence),
-                    float.as_ref(),
-                    *never,
-                )
+                self.call(call)
             }
             Kind::Match {
                 on,
                 arms,
-                tracks_implications,
+                implications,
             } => {
-                self.found
-                    .written
-                    .push((term.expr, self.state.values[*on], true));
+                self.found.written.push(RecordedBounds::Scrutinee {
+                    expr: term.expr,
+                    bounds: self.state.values[*on],
+                });
                 self.matched[term.expr] = self.matched[term.expr].or(self.state.values[*on]);
-                self.branch(*on, arms, *tracks_implications)
+                self.branch(*on, arms, *implications)
             }
         }
     }
@@ -593,21 +613,20 @@ impl<D: Domain> FunctionWalk<'_, D> {
         clippy::too_many_lines,
         reason = "an operation, a sequence operation, a call walked apart and one that is not, each short"
     )]
-    fn call(
-        &mut self,
-        callee: usize,
-        args: &[Var],
-        (operation_of, tags, sequence_of): (
-            Option<Operation>,
-            (u64, u64),
-            Option<SequenceOperation>,
-        ),
-        float: Option<&(Bounds, Vec<usize>)>,
-        never: bool,
-    ) -> Bounds {
+    fn call(&mut self, call: &Call) -> Bounds {
+        let callee = call.callee;
+        let args = &call.args;
+        let float = call.float.as_ref();
+        let arithmetic = call.recognition.arithmetic;
         let stored: Vec<Bounds> = args.iter().map(|&at| self.state.values[at]).collect();
-        let mut computed = match (operation_of, sequence_of) {
-            (Some(op), _) => operation(op, tags, stored[0], stored[1]),
+        let mut computed = match (arithmetic, call.recognition.sequence) {
+            (
+                Some(ArithmeticRecognition {
+                    operation: op,
+                    tags,
+                }),
+                _,
+            ) => operation(op, tags, stored[0], stored[1]),
             (None, Some(op)) => self.sequence(op, &stored),
             // A number handed on as a list's length is no more than it was,
             // nor than the cap.
@@ -622,7 +641,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
                         self.try_specialize_call(callee, args, &stored) =>
             {
                 self.result_record = record;
-                return if never { Bounds::NOTHING } else { computed };
+                return if call.exit == CallExit::Diverges {
+                    Bounds::NOTHING
+                } else {
+                    computed
+                };
             }
             // A call walked apart before and not now: what the definition's
             // entry was handed does not take it in, so what it answered
@@ -642,8 +665,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         };
         // A remainder is below its divisor, even one past what a bound can
         // say exactly, so `n % 2^64` is a number a word holds.
-        if operation_of == Some(Operation::Mod)
-            && let Some(divisor) = self.exact[args[1]]
+        if matches!(
+            arithmetic,
+            Some(ArithmeticRecognition {
+                operation: Operation::Mod,
+                ..
+            })
+        ) && let Some(divisor) = self.exact[args[1]]
             && let Ok(greatest) = u64::try_from(divisor.saturating_sub(1))
             && divisor > 0
         {
@@ -654,20 +682,29 @@ impl<D: Domain> FunctionWalk<'_, D> {
         }
         // A machine's float operation may answer any pattern of the format,
         // built into each wrapper out of sight.
-        if let Some((pattern, slots)) = float {
+        if let Some(FloatBounds { pattern, slots }) = float {
             for &slot in slots {
-                self.found.built.push((slot, *pattern));
+                self.found.built.push(SlotBounds {
+                    slot,
+                    bounds: *pattern,
+                });
             }
             computed = computed.or(*pattern);
         }
-        if let Some(compare @ (Operation::Equals { .. } | Operation::LessThan { .. })) =
-            operation_of
+        if let Some(ArithmeticRecognition {
+            operation: compare @ (Operation::Equals { .. } | Operation::LessThan { .. }),
+            tags,
+        }) = arithmetic
         {
             self.result_implications = Some(Rc::new(compared(compare, tags, args)));
         }
         let inputs = self.build_call_inputs(callee, args, stored);
-        self.found.calls.push((callee, inputs));
-        if never { Bounds::NOTHING } else { computed }
+        self.found.calls.push(PendingCall { callee, inputs });
+        if call.exit == CallExit::Diverges {
+            Bounds::NOTHING
+        } else {
+            computed
+        }
     }
 
     /// What a call hands `called`: its arguments' bounds, and what holds
@@ -732,7 +769,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
         // Only once the walk has settled: going down from a bound that
         // holds, a call answering less than every call joined only parameter_bounds
         // away what nothing reaches.
-        if !self.specialize_calls {
+        if self.phase != Phase::Specializing {
             return None;
         }
         // A call of one whose answer every call joined says is no wider
@@ -796,7 +833,12 @@ impl<D: Domain> FunctionWalk<'_, D> {
         entry.merge_inputs(&inputs, None);
         let read = self.plan.read(
             callee,
-            (self.results, self.result_bounds, self.fields, self.entries),
+            Known {
+                results: self.results,
+                result_shape: self.result_bounds,
+                fields: self.fields,
+                entries: self.entries,
+            },
         );
         // The last walk gathers what each call hands, which only walking
         // gathers.
@@ -808,13 +850,13 @@ impl<D: Domain> FunctionWalk<'_, D> {
         // Only a walk taken counts against the budget: one kept is cheap.
         self.budget.set(self.budget.get().saturating_sub(1));
         let layout = &self.layouts[callee];
-        let (state, holds) = started::<D>(layout, &entry)?;
+        let initial = started::<D>(layout, &entry)?;
         let Evaluation::Body(body) = &self.numeric.functions[callee].evaluation else {
             return None;
         };
-        if !holds {
+        let InitialState::Reachable(state) = initial else {
             return Some((Bounds::NOTHING, Some(Rc::new(Record::empty()))));
-        }
+        };
         let count = state.values.len();
         let walk = FunctionWalk {
             id: callee,
@@ -838,15 +880,14 @@ impl<D: Domain> FunctionWalk<'_, D> {
             defined: vec![None; count],
             result_implications: None,
             exact: vec![None; count],
-            settled: self.settled,
-            specialize_calls: self.specialize_calls,
+            phase: self.phase,
             terms: &mut *self.terms,
             matched: &mut *self.matched,
             arguments: self.arguments.as_deref_mut(),
             state,
         };
         let taken = walk.state.values.clone();
-        let (computed, found) = walk.finish(body);
+        let WalkResult { computed, found } = walk.finish(body);
         let kept = Rc::new(Kept {
             callee,
             entry,
@@ -877,7 +918,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     fn covered(&self, callee: usize, args: &[Var], stored: &[Bounds]) -> bool {
         // A call never walked apart has handed the entry what it hands
         // each time round.
-        if !self.specialize_calls
+        if self.phase != Phase::Specializing
             || self.counts_down[callee].is_empty()
             || !self.plan.specialized_sites.borrow()[self.site]
         {
@@ -980,7 +1021,11 @@ impl<D: Domain> FunctionWalk<'_, D> {
         // yet may be reached with a shorter one, and what is handed only
         // ever grows.
         if counted.is_nothing() {
-            return if self.settled { length } else { counted };
+            return if self.phase == Phase::Widening {
+                counted
+            } else {
+                length
+            };
         }
         counted.and(length)
     }
@@ -988,7 +1033,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
     /// Each arm in turn, with what the constructor it matched says of the
     /// value it took apart. What the match holds is what any arm holds, and
     /// what holds after it is what held at the end of any arm that answers.
-    fn branch(&mut self, on: Var, arms: &[Arm], tracks_implications: bool) -> Bounds {
+    fn branch(&mut self, on: Var, arms: &[Arm], mode: MatchImplications) -> Bounds {
         let mut computed = None;
         let mut built = Joined::default();
         let outer = self.state.clone();
@@ -1011,7 +1056,7 @@ impl<D: Domain> FunctionWalk<'_, D> {
                 continue;
             }
             built.take(record);
-            if tracks_implications {
+            if matches!(mode, MatchImplications::Track) {
                 self.gather(&mut implications, found, result_shape, &outer, level);
                 // What the arm answers, as the value the match binds at
                 // `level`, beside what it said of the values before.
@@ -1043,14 +1088,18 @@ impl<D: Domain> FunctionWalk<'_, D> {
         self.defined.truncate(level);
         self.exact.truncate(level);
         self.destructured
-            .retain(|(_, _, fields)| fields.iter().all(|&field| field < level));
+            .retain(|arm| arm.fields.iter().all(|&field| field < level));
     }
 
     /// What `value` was built as: where an arm in scope took it apart, its
     /// constructor with what each field holds now, which narrowing since
     /// may have learned more of than the record it came with says.
     fn record_of(&self, value: Var) -> Option<Rc<Record>> {
-        let Some((_, ctor, fields)) = self.destructured.iter().rev().find(|(on, ..)| *on == value)
+        let Some(Destructured { ctor, fields, .. }) = self
+            .destructured
+            .iter()
+            .rev()
+            .find(|arm| arm.scrutinee == value)
         else {
             return self.records[value].clone();
         };
@@ -1107,11 +1156,19 @@ impl<D: Domain> FunctionWalk<'_, D> {
         };
         match &tail.kind {
             Kind::Copy(from) if *from < level => equal(*from, 0),
-            Kind::Call {
-                operation: Some(Operation::Add),
+            Kind::Call(Call {
+                recognition:
+                    CallRecognition {
+                        arithmetic:
+                            Some(ArithmeticRecognition {
+                                operation: Operation::Add,
+                                ..
+                            }),
+                        ..
+                    },
                 args,
                 ..
-            } if args.len() == 2 => {
+            }) if args.len() == 2 => {
                 let known = |at: Var| self.exact[at].and_then(|exact| Bound::try_from(exact).ok());
                 match (args[0], args[1]) {
                     (a, b) if a < level && known(b).is_some() => equal(a, known(b).unwrap_or(0)),
@@ -1283,23 +1340,16 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let record = self.record_of(on);
         let first = self.state.values.len();
         let built = record.as_ref().and_then(|record| record.fields(arm.ctor));
-        for (at, &(site, field)) in arm.fields.iter().enumerate() {
+        for (at, &FieldBinding { site, field }) in arm.fields.iter().enumerate() {
             let stored = match field {
-                Field::Slot { tags, .. }
-                    if let Some(built) = built.and_then(|built| built.get(at)) =>
-                {
-                    tags.map_or(*built, |count| {
-                        built.and(Bounds {
-                            low: 0,
-                            high: Some(count - 1),
-                        })
-                    })
-                }
                 Field::Whole => whole,
                 Field::Rest => rest,
                 Field::Slot { slot, tags, within } => {
-                    let built =
-                        within.unwrap_or_else(|| self.fields[slot].unwrap_or(Bounds::NOTHING));
+                    let built = built
+                        .and_then(|fields| fields.get(at))
+                        .copied()
+                        .or(within)
+                        .unwrap_or_else(|| self.fields[slot].unwrap_or(Bounds::NOTHING));
                     tags.map_or(built, |count| {
                         built.and(Bounds {
                             low: 0,
@@ -1316,17 +1366,25 @@ impl<D: Domain> FunctionWalk<'_, D> {
         let slots = arm
             .fields
             .iter()
-            .all(|(_, field)| matches!(field, Field::Slot { .. }));
+            .all(|binding| matches!(binding.field, Field::Slot { .. }));
         if slots && !arm.fields.is_empty() {
             let fields = (first..first + arm.fields.len()).collect();
-            self.destructured.push((on, arm.ctor, fields));
+            self.destructured.push(Destructured {
+                scrutinee: on,
+                ctor: arm.ctor,
+                fields,
+            });
         }
     }
 }
 
 /// What a comparison of two values says of them where it answers each of
 /// its tags.
-fn compared(operation: Operation, (yes, no): (u64, u64), atoms: &[usize]) -> Implications {
+fn compared(
+    operation: Operation,
+    ComparisonTags { yes, no }: ComparisonTags,
+    atoms: &[usize],
+) -> Implications {
     let (a, b) = (atoms[0], atoms[1]);
     let (holds, fails) = if matches!(operation, Operation::LessThan { .. }) {
         (
@@ -1411,7 +1469,12 @@ fn fewer(a: Bounds, b: Bounds) -> Bounds {
 }
 
 /// What a recognized operation answers of operands within `a` and `b`.
-fn operation(op: Operation, (yes, no): (u64, u64), a: Bounds, b: Bounds) -> Bounds {
+fn operation(
+    op: Operation,
+    ComparisonTags { yes, no }: ComparisonTags,
+    a: Bounds,
+    b: Bounds,
+) -> Bounds {
     if a.is_nothing() || b.is_nothing() {
         return Bounds::NOTHING;
     }

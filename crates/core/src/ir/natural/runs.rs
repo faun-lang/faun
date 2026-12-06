@@ -89,12 +89,12 @@ pub(super) struct Runs {
 }
 
 impl Runs {
-    pub(super) fn append(p: &mut Program, required: &[Run], provided: bool, word: usize) -> Self {
+    pub(super) fn append(p: &mut Program, required: &[Run], word: usize) -> Self {
         let mut runs = Self {
             word,
             ..Self::default()
         };
-        for &run in required.iter().filter(|_| provided) {
+        for &run in required {
             let slot = &mut runs.runs[run.index()];
             if slot.is_none() {
                 *slot = Some(p.external(run.name(), &run.params(), Returns::Values(&[W])));

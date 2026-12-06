@@ -94,7 +94,7 @@ pub(crate) fn given(count: usize) -> String {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ModuleSite {
     pub(crate) module: crate::ModuleId,
     pub(crate) span: Span,

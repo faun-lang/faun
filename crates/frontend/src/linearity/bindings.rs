@@ -1,7 +1,7 @@
 use super::{
-    Contract, Created, Creation, ExprKind, Facts, HashMap, HashSet, Leaving, Origin, Pattern,
-    Place, ResourceError, ResourceSlot, State, Symbol, Type, TypeKind, Walk, d, is_local, place,
-    result_expr,
+    BranchFlow, Contract, Created, Creation, ExprKind, Facts, HashMap, HashSet, Leaving, Origin,
+    PathEnd, Pattern, Place, ResourceError, ResourceSlot, State, Symbol, Type, TypeKind, Walk,
+    WalkContext, d, is_local, place, result_expr,
 };
 
 impl<'f, 'a> Walk<'f, 'a> {
@@ -21,9 +21,9 @@ impl<'f, 'a> Walk<'f, 'a> {
             locals: HashMap::default(),
             paths: Vec::new(),
             errors: Vec::new(),
-            guarded: false,
+            context: WalkContext::Body,
             return_site: Some(return_site),
-            left: false,
+            flow: BranchFlow::Continues,
             destructured: HashSet::default(),
             fields: HashMap::default(),
         }
@@ -44,9 +44,9 @@ impl<'f, 'a> Walk<'f, 'a> {
     /// A guard, which may look and take apart and nothing more, worked out:
     /// what follows it goes on where it holds.
     pub(super) fn guarded(&mut self, guard: &d::Expr) {
-        self.guarded = true;
+        self.context = WalkContext::Guard;
         let outcome = self.condition(guard);
-        self.guarded = false;
+        self.context = WalkContext::Body;
         self.set(&outcome.on_true);
     }
 
@@ -54,7 +54,10 @@ impl<'f, 'a> Walk<'f, 'a> {
         let returned = self.block(body);
         self.end(
             &returned,
-            (place(result_expr(&body.result)), Leaving::Return),
+            PathEnd {
+                site: place(result_expr(&body.result)),
+                kind: Leaving::Return,
+            },
         );
     }
 
@@ -254,13 +257,25 @@ impl<'f, 'a> Walk<'f, 'a> {
             // answer, and nothing goes on from it.
             ExprKind::Return(returned) => {
                 let origins = self.value(returned);
-                self.end(&origins, (place(expr), Leaving::Return));
-                self.left = true;
+                self.end(
+                    &origins,
+                    PathEnd {
+                        site: place(expr),
+                        kind: Leaving::Return,
+                    },
+                );
+                self.flow = BranchFlow::Exits;
                 Vec::new()
             }
             ExprKind::Try(tried) => {
                 let origins = self.value(tried);
-                self.end(&origins, (place(expr), Leaving::PropagateError));
+                self.end(
+                    &origins,
+                    PathEnd {
+                        site: place(expr),
+                        kind: Leaving::PropagateError,
+                    },
+                );
                 origins
             }
             ExprKind::If(condition, yes, no) => self.branches(expr, condition, yes, no),

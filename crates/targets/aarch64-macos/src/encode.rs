@@ -7,7 +7,7 @@
 use faun_core::ir::{DataId, FunctionId};
 
 use crate::machine::{
-    Address, Allocated, Alu, BitmaskImmediate, FloatOp, Inst, Label, MemWidth, Reg,
+    Address, Allocated, Alu, BitmaskImmediate, FloatOp, Inst, Label, MemWidth, Reg, RegisterWidth,
     logical_immediate,
 };
 
@@ -58,11 +58,11 @@ pub(crate) fn encode(allocated: &Allocated) -> Code {
             Inst::JumpZero {
                 reg,
                 nonzero,
-                wide,
+                width,
                 target,
             } => words_out.push(
                 0x3400_0000
-                    | (u32::from(wide) << 31)
+                    | (width.size_bit() << 31)
                     | (u32::from(nonzero) << 24)
                     | field(offset(target), 19, 5)
                     | reg.code(),
@@ -145,8 +145,8 @@ pub(crate) fn address_pair(reg: u32, from: u64, to: u64) -> [u32; 2] {
     [adrp, add]
 }
 
-fn sf(wide: bool) -> u32 {
-    u32::from(wide) << 31
+const fn sf(width: RegisterWidth) -> u32 {
+    width.size_bit() << 31
 }
 
 fn rd(reg: Reg) -> u32 {
@@ -167,7 +167,7 @@ fn rm(reg: Reg) -> u32 {
 pub(crate) fn words(inst: Inst) -> Vec<u32> {
     match inst {
         Inst::Move { dst, src } => vec![move_word(dst, src)],
-        Inst::MoveImm { dst, value, wide } => move_immediate(dst, value, wide),
+        Inst::MoveImm { dst, value, width } => move_immediate(dst, value, width),
         Inst::Alu {
             op,
             dst,
@@ -175,7 +175,7 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             right,
             shift,
             by,
-            wide,
+            width,
         } => {
             let base = match op {
                 Alu::Add => 0x0B00_0000,
@@ -187,7 +187,7 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
                 Alu::Eor => 0x4A00_0000,
             };
             vec![
-                base | sf(wide)
+                base | sf(width)
                     | (shift.code() << 22)
                     | rm(right)
                     | (u32::from(by) << 10)
@@ -202,10 +202,10 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             high,
             sub,
             flags,
-            wide,
+            width,
         } => vec![
             0x1100_0000
-                | sf(wide)
+                | sf(width)
                 | (u32::from(sub) << 30)
                 | (u32::from(flags) << 29)
                 | (u32::from(high) << 22)
@@ -218,13 +218,13 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             dst,
             left,
             imm,
-            wide,
+            width,
         } => {
             let BitmaskImmediate {
                 n,
                 immr: rotation,
                 imms: length,
-            } = logical_immediate(imm, wide).expect("a checked bitmask immediate");
+            } = logical_immediate(imm, width).expect("a checked bitmask immediate");
             let base = match op {
                 Alu::And => 0x1200_0000,
                 Alu::Orr => 0x3200_0000,
@@ -233,7 +233,7 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
                 _ => panic!("no immediate form of {op:?}"),
             };
             vec![
-                base | sf(wide)
+                base | sf(width)
                     | (n << 22)
                     | (rotation << 16)
                     | (length << 10)
@@ -247,11 +247,11 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             src,
             immr,
             imms,
-            wide,
+            width,
         } => vec![
             if signed { 0x1300_0000 } else { 0x5300_0000 }
-                | sf(wide)
-                | (u32::from(wide) << 22)
+                | sf(width)
+                | (width.size_bit() << 22)
                 | (u32::from(immr) << 16)
                 | (u32::from(imms) << 10)
                 | rn(src)
@@ -262,11 +262,11 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             high,
             low,
             lsb,
-            wide,
+            width,
         } => vec![
             0x1380_0000
-                | sf(wide)
-                | (u32::from(wide) << 22)
+                | sf(width)
+                | (width.size_bit() << 22)
                 | rm(low)
                 | (u32::from(lsb) << 10)
                 | rn(high)
@@ -277,18 +277,18 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             dst,
             src,
             by,
-            wide,
-        } => vec![0x1AC0_2000 | sf(wide) | (kind.code() << 10) | rm(by) | rn(src) | rd(dst)],
+            width,
+        } => vec![0x1AC0_2000 | sf(width) | (kind.code() << 10) | rm(by) | rn(src) | rd(dst)],
         Inst::MulAdd {
             dst,
             left,
             right,
             add,
             sub,
-            wide,
+            width,
         } => vec![
             0x1B00_0000
-                | sf(wide)
+                | sf(width)
                 | rm(right)
                 | (u32::from(sub) << 15)
                 | (add.code() << 10)
@@ -302,20 +302,20 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             dst,
             left,
             right,
-            wide,
-        } => vec![0x1AC0_0800 | sf(wide) | rm(right) | rn(left) | rd(dst)],
-        Inst::Clz { dst, src, wide } => vec![0x5AC0_1000 | sf(wide) | rn(src) | rd(dst)],
-        Inst::Rbit { dst, src, wide } => vec![0x5AC0_0000 | sf(wide) | rn(src) | rd(dst)],
+            width,
+        } => vec![0x1AC0_0800 | sf(width) | rm(right) | rn(left) | rd(dst)],
+        Inst::Clz { dst, src, width } => vec![0x5AC0_1000 | sf(width) | rn(src) | rd(dst)],
+        Inst::Rbit { dst, src, width } => vec![0x5AC0_0000 | sf(width) | rn(src) | rd(dst)],
         Inst::Select {
             dst,
             left,
             right,
             cond,
             increment,
-            wide,
+            width,
         } => vec![
             0x1A80_0000
-                | sf(wide)
+                | sf(width)
                 | rm(right)
                 | (cond.code() << 12)
                 | (u32::from(increment) << 10)
@@ -371,10 +371,15 @@ pub(crate) fn words(inst: Inst) -> Vec<u32> {
             dst,
             src,
             scratch,
-            wide,
+            width,
         } => vec![
             // fmov d/s, x/w; cnt v.8b; addv b; umov w, v.b[0]
-            if wide { 0x9E67_0000 } else { 0x1E27_0000 } | rn(src) | rd(scratch),
+            if width == RegisterWidth::Word {
+                0x9E67_0000
+            } else {
+                0x1E27_0000
+            } | rn(src)
+                | rd(scratch),
             0x0E20_5800 | rn(scratch) | rd(scratch),
             0x0E31_B800 | rn(scratch) | rd(scratch),
             0x0E01_3C00 | rn(scratch) | rd(dst),
@@ -405,22 +410,22 @@ fn move_word(dst: Reg, src: Reg) -> u32 {
     }
 }
 
-pub(crate) fn immediate_words(value: u64, wide: bool) -> usize {
-    move_immediate(Reg::x(0), value, wide).len()
+pub(crate) fn immediate_words(value: u64, width: RegisterWidth) -> usize {
+    move_immediate(Reg::x(0), value, width).len()
 }
 
-fn move_immediate(dst: Reg, value: u64, wide: bool) -> Vec<u32> {
-    let halves: usize = if wide { 4 } else { 2 };
-    let value = if wide { value } else { value & 0xFFFF_FFFF };
+fn move_immediate(dst: Reg, value: u64, width: RegisterWidth) -> Vec<u32> {
+    let halves: usize = if width == RegisterWidth::Word { 4 } else { 2 };
+    let value = value & crate::machine::mask(width);
     let part = |at: usize| u32::try_from((value >> (16 * at)) & 0xFFFF).expect("sixteen bits");
     let zeros = (0..halves).filter(|&at| part(at) == 0).count();
     let ones = (0..halves).filter(|&at| part(at) == 0xFFFF).count();
     let needed = halves - zeros.max(ones);
     if needed > 1
-        && let Some(BitmaskImmediate { n, immr, imms }) = logical_immediate(value, wide)
+        && let Some(BitmaskImmediate { n, immr, imms }) = logical_immediate(value, width)
     {
         return vec![
-            0x3200_0000 | sf(wide) | (n << 22) | (immr << 16) | (imms << 10) | (31 << 5) | rd(dst),
+            0x3200_0000 | sf(width) | (n << 22) | (immr << 16) | (imms << 10) | (31 << 5) | rd(dst),
         ];
     }
     let inverted = ones > zeros;
@@ -438,15 +443,15 @@ fn move_immediate(dst: Reg, value: u64, wide: bool) -> Vec<u32> {
             } else {
                 (0x5280_0000, piece)
             };
-            out.push(base | sf(wide) | (hw << 21) | (field << 5) | rd(dst));
+            out.push(base | sf(width) | (hw << 21) | (field << 5) | rd(dst));
         } else {
-            out.push(0x7280_0000 | sf(wide) | (hw << 21) | (piece << 5) | rd(dst));
+            out.push(0x7280_0000 | sf(width) | (hw << 21) | (piece << 5) | rd(dst));
         }
     }
     if out.is_empty() {
         // Every half was skipped, so the value is zero or has every bit set.
         let base = if inverted { 0x1280_0000 } else { 0x5280_0000 };
-        out.push(base | sf(wide) | rd(dst));
+        out.push(base | sf(width) | rd(dst));
     }
     out
 }
@@ -535,7 +540,7 @@ mod tests {
                 right: x(2),
                 shift: ShiftKind::Lsl,
                 by: 0,
-                wide: true
+                width: RegisterWidth::Word
             }),
             0x8B02_0020
         );
@@ -579,9 +584,15 @@ mod tests {
             0xFD00_0BE0
         );
         // movz x0, #1
-        assert_eq!(move_immediate(x(0), 1, true), vec![0xD280_0020]);
+        assert_eq!(
+            move_immediate(x(0), 1, RegisterWidth::Word),
+            vec![0xD280_0020]
+        );
         // mov x0, #-1 (movn x0, #0)
-        assert_eq!(move_immediate(x(0), u64::MAX, true), vec![0x9280_0000]);
+        assert_eq!(
+            move_immediate(x(0), u64::MAX, RegisterWidth::Word),
+            vec![0x9280_0000]
+        );
         // stp x29, x30, [sp, #16]
         assert_eq!(pair(Transfer::Store, Reg::x(29), Reg::LR, 16), 0xA901_7BFD);
     }

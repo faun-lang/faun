@@ -1,6 +1,7 @@
 use super::{
-    Apart, Connective, ExprKind, Leaving, Origin, Outcome, Pattern, Place, ResourceError, State,
-    Type, TypeKind, Walk, d, is_local, place, result_expr,
+    Apart, BranchFlow, BranchState, Connective, ExprKind, Leaving, Origin, Outcome, PathEnd,
+    Pattern, Place, ResourceError, SiteLabel, State, Type, TypeKind, Walk, d, is_local, place,
+    result_expr,
 };
 
 impl Walk<'_, '_> {
@@ -233,17 +234,28 @@ impl Walk<'_, '_> {
         no: &d::Expr,
     ) -> Vec<Origin> {
         let outcome = self.condition(condition);
-        let outer = std::mem::take(&mut self.left);
+        let outer = std::mem::take(&mut self.flow);
         self.set(&outcome.on_true);
         let mut returned = self.value(yes);
         self.check_diverging_branch(expr, yes);
-        let yes_left = std::mem::take(&mut self.left);
+        let yes_left = std::mem::take(&mut self.flow);
         let taken = self.restored(&outcome.fails);
         returned.extend(self.value(no));
         self.check_diverging_branch(expr, no);
-        let no_left = std::mem::take(&mut self.left);
-        self.joined(expr, vec![(taken, yes_left)], no_left);
-        self.left = outer || (yes_left && no_left);
+        let no_left = std::mem::take(&mut self.flow);
+        self.joined(
+            expr,
+            vec![BranchState {
+                slots: taken,
+                flow: yes_left,
+            }],
+            no_left,
+        );
+        self.flow = if yes_left == BranchFlow::Exits && no_left == BranchFlow::Exits {
+            BranchFlow::Exits
+        } else {
+            outer
+        };
         returned
     }
 
@@ -254,34 +266,35 @@ impl Walk<'_, '_> {
     /// agree as any branches do, and the function ends after them.
     pub(super) fn check_diverging_branch(&mut self, join: &d::Expr, branch: &d::Expr) {
         let empty = Type::empty();
-        if self.left || branch.ty != empty || join.ty == empty {
+        if self.flow == BranchFlow::Exits || branch.ty != empty || join.ty == empty {
             return;
         }
-        self.end(&[], (place(result_expr(branch)), Leaving::Ending));
-        self.left = true;
+        self.end(
+            &[],
+            PathEnd {
+                site: place(result_expr(branch)),
+                kind: Leaving::Ending,
+            },
+        );
+        self.flow = BranchFlow::Exits;
     }
 
     /// The branches walked, each what it left and whether it left the way
     /// it was on, met with the one walked last, whose states are the
     /// current ones: those that went on must agree, and one that left has
     /// no say.
-    pub(super) fn joined(
-        &mut self,
-        expr: &d::Expr,
-        others: Vec<(Vec<State>, bool)>,
-        last_left: bool,
-    ) {
-        let mut left = last_left;
-        for (taken, other_left) in others {
-            if other_left {
+    pub(super) fn joined(&mut self, expr: &d::Expr, others: Vec<BranchState>, last: BranchFlow) {
+        let mut flow = last;
+        for BranchState { slots, flow: other } in others {
+            if other == BranchFlow::Exits {
                 continue;
             }
-            if left {
-                self.set(&taken);
-                left = false;
+            if flow == BranchFlow::Exits {
+                self.set(&slots);
+                flow = BranchFlow::Continues;
                 continue;
             }
-            self.agreed(expr, taken);
+            self.agreed(expr, slots);
         }
     }
 
@@ -292,13 +305,16 @@ impl Walk<'_, '_> {
     pub(super) fn arms(&mut self, expr: &d::Expr, value: &d::Expr, arms: &[d::Arm]) -> Vec<Origin> {
         let whole = self.subject(value);
         let before = self.states();
-        let outer = std::mem::take(&mut self.left);
+        let outer = std::mem::take(&mut self.flow);
         let mut returned = Vec::new();
         let mut taken = Vec::new();
-        let mut left = false;
+        let mut flow = BranchFlow::Continues;
         for (at, arm) in arms.iter().enumerate() {
             if at > 0 {
-                taken.push((self.restored(&before), left));
+                taken.push(BranchState {
+                    slots: self.restored(&before),
+                    flow,
+                });
             }
             // Each row asks the arm's guard after its own literals', and the
             // rows bind the same names, so what the first's guard takes
@@ -319,11 +335,12 @@ impl Walk<'_, '_> {
             }
             returned.extend(self.value(&arm.body));
             self.check_diverging_branch(expr, &arm.body);
-            left = std::mem::take(&mut self.left);
+            flow = std::mem::take(&mut self.flow);
         }
-        let every = left && taken.iter().all(|(_, left)| *left);
-        self.joined(expr, taken, left);
-        self.left = outer || every;
+        let all_exit = flow == BranchFlow::Exits
+            && taken.iter().all(|branch| branch.flow == BranchFlow::Exits);
+        self.joined(expr, taken, flow);
+        self.flow = if all_exit { BranchFlow::Exits } else { outer };
         returned
     }
 
@@ -367,7 +384,10 @@ impl Walk<'_, '_> {
                     "this {resource} is consumed in one arm of an `is` and not another"
                 ),
                 label: self.gone_label(gone),
-                also: Some((place(expr), "another arm does not consume it".to_owned())),
+                also: Some(SiteLabel {
+                    site: place(expr),
+                    text: "another arm does not consume it".to_owned(),
+                }),
                 help: Some("consume it in every arm, or in none".to_owned()),
             };
         }
@@ -377,10 +397,10 @@ impl Walk<'_, '_> {
                 "this {resource} is consumed in one branch of an `if` and not the other"
             ),
             label: self.gone_label(gone),
-            also: Some((
-                place(expr),
-                "the other branch does not consume it".to_owned(),
-            )),
+            also: Some(SiteLabel {
+                site: place(expr),
+                text: "the other branch does not consume it".to_owned(),
+            }),
             help: Some("consume it in both branches, or in neither".to_owned()),
         }
     }

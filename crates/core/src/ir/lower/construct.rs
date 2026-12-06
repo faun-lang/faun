@@ -160,7 +160,7 @@ impl Lowering<'_> {
             let none = b.constant(Class::Word, 0);
             [b.buffer_empty(shape), none, none]
         } else {
-            self.pushed(b, (ctor, recursive), args, locals)
+            self.pushed(b, ctor, recursive, args, locals)
         };
         LoweredValue::Flat {
             leaves: sequence_run(),
@@ -171,10 +171,11 @@ impl Lowering<'_> {
     /// A sequence of `ctor`, which pushes its element before its rest,
     /// field `recursive`: the rest's buffer, taking its claim, where the
     /// longer sequence starts, and one more than it counted.
-    pub(super) fn pushed(
+    fn pushed(
         &self,
         b: &mut Builder,
-        (ctor, recursive): (barb::CtorId, usize),
+        ctor: barb::CtorId,
+        recursive: usize,
         args: barb::Range,
         locals: &Locals,
     ) -> [ValueId; 3] {
@@ -186,7 +187,7 @@ impl Lowering<'_> {
             unreachable!("sequence representation must be a buffer, start offset and length");
         };
         let element = usize::from(recursive == 0);
-        let fields = self.element_leaves(b, (ctor, element), atoms[element], locals);
+        let fields = self.element_leaves(b, ctor, element, atoms[element], locals);
         let shape = self.element_shape(b, ctor, element);
         let [pushed, earlier] = b.buffer_push(BufferSlice::new(buffer, first, len), shape, &fields);
         let one = b.constant(Class::Word, 1);
@@ -203,7 +204,8 @@ impl Lowering<'_> {
     pub(super) fn element_leaves(
         &self,
         b: &mut Builder,
-        (ctor, element): (barb::CtorId, usize),
+        ctor: barb::CtorId,
+        element: usize,
         value: barb::Atom,
         locals: &Locals,
     ) -> Vec<ValueId> {

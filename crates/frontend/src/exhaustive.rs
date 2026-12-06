@@ -220,7 +220,16 @@ fn compares_in_head(clause: &t::Clause) -> bool {
 
 /// A declared type's parameters, and each constructor's field types
 /// written over them.
-type Declaration<'a> = (&'a [Symbol], HashMap<Symbol, &'a [h::Type]>);
+struct Declaration<'a> {
+    parameters: &'a [Symbol],
+    fields: HashMap<Symbol, &'a [h::Type]>,
+}
+
+struct ListEnd<'a> {
+    prefix: &'a [t::Pattern],
+    rest: &'a t::Pattern,
+    suffix: &'a [t::Pattern],
+}
 
 /// Which columns of `rows` are lists read from their end: those where some
 /// pattern takes the end of a list apart with one that can fail, as
@@ -233,8 +242,7 @@ fn from_the_end(rows: &[Vec<t::Pattern>], columns: usize) -> Vec<bool> {
         .map(|at| {
             let column = || rows.iter().filter_map(|row| row.get(at));
             column().any(|pattern| {
-                ending(unwrapped(pattern))
-                    .is_some_and(|(_, _, last)| !last.iter().all(is_irrefutable))
+                ending(unwrapped(pattern)).is_some_and(|end| !end.suffix.iter().all(is_irrefutable))
             }) && column().all(|pattern| reversible(unwrapped(pattern)))
         })
         .collect()
@@ -251,11 +259,19 @@ fn unwrapped(pattern: &t::Pattern) -> &t::Pattern {
 /// A pattern taking a list's end apart: the elements before its rest, what
 /// the rest's front must match, and the elements ending it. `[*front, a]`
 /// is one, and so is `[x, *front, a]`, a list whose rest is an ending.
-fn ending(pattern: &t::Pattern) -> Option<(&[t::Pattern], &t::Pattern, &[t::Pattern])> {
+fn ending(pattern: &t::Pattern) -> Option<ListEnd<'_>> {
     match pattern {
-        t::Pattern::Ending(front, last) => Some((&[], front, last)),
+        t::Pattern::Ending(front, last) => Some(ListEnd {
+            prefix: &[],
+            rest: front,
+            suffix: last,
+        }),
         t::Pattern::List(first, Some(rest)) => match unwrapped(rest) {
-            t::Pattern::Ending(front, last) => Some((first, front, last)),
+            t::Pattern::Ending(front, last) => Some(ListEnd {
+                prefix: first,
+                rest: front,
+                suffix: last,
+            }),
             _ => None,
         },
         _ => None,
@@ -266,7 +282,12 @@ fn ending(pattern: &t::Pattern) -> Option<(&[t::Pattern], &t::Pattern, &[t::Patt
 /// a list of a fixed length, a front that cannot fail before any rest, or
 /// an end after a middle that cannot fail.
 fn reversible(pattern: &t::Pattern) -> bool {
-    if let Some((first, front, _)) = ending(pattern) {
+    if let Some(ListEnd {
+        prefix: first,
+        rest: front,
+        ..
+    }) = ending(pattern)
+    {
         return first.iter().all(is_irrefutable) && is_irrefutable(front);
     }
     match pattern {
@@ -349,7 +370,13 @@ impl<'a> Coverage<'a> {
             if let Some(wrapper) = &data.wrapper {
                 fields.insert(wrapper.constructor, std::slice::from_ref(&wrapper.field));
             }
-            declared.insert(data.name, (data.parameters.as_slice(), fields));
+            declared.insert(
+                data.name,
+                Declaration {
+                    parameters: data.parameters.as_slice(),
+                    fields,
+                },
+            );
         }
         Self {
             prelude,
@@ -366,7 +393,7 @@ impl<'a> Coverage<'a> {
             let View::Named(name, arguments) = owner.view() else {
                 return None;
             };
-            let (parameters, fields) = self.declarations.get(&name)?;
+            let Declaration { parameters, fields } = self.declarations.get(&name)?;
             let fields = fields.get(&constructor)?;
             let bound: HashMap<_, _> = parameters
                 .iter()
@@ -743,7 +770,12 @@ impl<'a> Coverage<'a> {
     /// last element first. Only a [`reversible`] pattern is asked.
     fn turned(&self, pattern: &t::Pattern) -> Pattern {
         let cons = |head, tail| Pattern::Constructor(self.prelude.list_cons, vec![head, tail]);
-        if let Some((first, _, last)) = ending(pattern) {
+        if let Some(ListEnd {
+            prefix: first,
+            suffix: last,
+            ..
+        }) = ending(pattern)
+        {
             // At least as many elements as stand before the rest, after the
             // last ones turned round.
             let longer = first
@@ -1040,7 +1072,12 @@ impl Coverage<'_> {
     /// What a parameter's pattern matches, as a label under it says it.
     fn matched(pattern: &t::Pattern) -> String {
         let pattern = unwrapped(pattern);
-        if let Some((first, front, last)) = ending(pattern) {
+        if let Some(ListEnd {
+            prefix: first,
+            rest: front,
+            suffix: last,
+        }) = ending(pattern)
+        {
             if first.iter().chain(last).all(is_irrefutable) && is_irrefutable(front) {
                 return format!(
                     "only lists of {} or more match",

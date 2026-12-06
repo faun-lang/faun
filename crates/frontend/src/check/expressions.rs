@@ -1,8 +1,8 @@
 use super::{
-    Advised, Checker, ExpressionSite, FunctionInputs, JoinConstraint, JoinKind, MethodCall,
-    MethodName, ModuleId, Notation, PassError, PendingBare, PendingClosing, PendingNumeral, Reach,
-    Scheme, Sign, Ty, TypedSite, View, WrittenCall, binary_member, blessed, collect_pattern_locals,
-    failure, h, names_a_function, test_in, unary_member,
+    Advised, Checker, Coverage, CoverageRow, ExpressionSite, FunctionInputs, JoinConstraint,
+    JoinKind, MethodCall, MethodName, ModuleId, Notation, PassError, PendingBare, PendingClosing,
+    PendingNumeral, Reach, Scheme, Sign, Ty, TypedSite, View, WrittenCall, binary_member, blessed,
+    collect_pattern_locals, failure, h, names_a_function, test_in, unary_member,
 };
 
 impl Checker<'_> {
@@ -96,7 +96,8 @@ impl Checker<'_> {
                     ));
                 };
                 // A use owes the bounds the definition has.
-                let (ty, replacements) = self.infer.instantiated(&scheme);
+                let super::unify::Instantiation { ty, replacements } =
+                    self.infer.instantiated(&scheme);
                 self.oblige(module, expression.span, *global, &replacements)?;
                 Ok(ty)
             }
@@ -197,7 +198,7 @@ impl Checker<'_> {
                 // alone does not, since what it does not match goes on.
                 let rows = arms
                     .iter()
-                    .map(|arm| (arm.pattern.clone(), arm.guard.is_some()))
+                    .map(|arm| CoverageRow::for_guard(arm.pattern.clone(), arm.guard.as_ref()))
                     .collect();
                 self.pending_closings.push(PendingClosing {
                     module,
@@ -375,7 +376,10 @@ impl Checker<'_> {
                         module,
                         span: expression.span,
                         ty: *parameter,
-                        rows: vec![(pattern.clone(), false)],
+                        rows: vec![CoverageRow {
+                            pattern: pattern.clone(),
+                            coverage: Coverage::Unconditional,
+                        }],
                     });
                 }
                 for local in bound {

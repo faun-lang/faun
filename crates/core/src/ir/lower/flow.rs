@@ -1,8 +1,14 @@
 use super::{
-    Callee, Class, FunctionId, LoweredValue, Lowering, Program, ReturnTo, ReturnValue, Round,
-    Storage, ValueId, calls_of, counted, met, returned, tail_calls, tails,
+    Callee, Class, FunctionIds, LoopBody, LoweredValue, Lowering, Program, ReturnTo, ReturnValue,
+    Round, Storage, ValueId, calls_of, counted, met, returned, tail_calls, tails,
 };
 use crate::ir::Builder;
+
+pub(super) struct EnclosingLoop {
+    id: barb::FnId,
+    params: Vec<Class>,
+    destination: ReturnTo,
+}
 
 impl Lowering<'_> {
     /// Materialize leading constant tables at loop entry. Their managed views
@@ -55,11 +61,18 @@ impl Lowering<'_> {
     pub(super) fn looped(
         &self,
         machine: &mut Program,
-        (id, into): (barb::FnId, FunctionId),
-        (body, tails, nested): (barb::Body, Vec<barb::ExprId>, Vec<barb::FnId>),
+        FunctionIds {
+            source: id,
+            machine: into,
+        }: FunctionIds,
+        LoopBody {
+            body,
+            tails,
+            nested,
+        }: LoopBody,
         destination: &ReturnTo,
     ) -> Result<(), String> {
-        *self.looping.borrow_mut() = Some((id, tails));
+        *self.looping.borrow_mut() = tails;
         let defined = machine.try_define(into, |b, params| {
             self.round.borrow_mut().push(Round {
                 id,
@@ -73,7 +86,7 @@ impl Lowering<'_> {
             });
             lowered
         });
-        self.looping.borrow_mut().take();
+        self.looping.borrow_mut().clear();
         self.round.borrow_mut().clear();
         defined
     }
@@ -102,13 +115,14 @@ impl Lowering<'_> {
     /// The function being lowered as a loop, where `id` is a loop it holds
     /// that goes on to its next round: what that round takes, and how the
     /// function answers.
-    pub(super) fn enclosing_loop(
-        &self,
-        id: barb::FnId,
-    ) -> Option<(barb::FnId, Vec<Class>, ReturnTo)> {
+    pub(super) fn enclosing_loop(&self, id: barb::FnId) -> Option<EnclosingLoop> {
         let round = self.round.borrow();
         let round = round.last().filter(|round| round.nested.contains(&id))?;
-        Some((round.id, round.params.clone(), round.destination.clone()))
+        Some(EnclosingLoop {
+            id: round.id,
+            params: round.params.clone(),
+            destination: round.destination.clone(),
+        })
     }
 
     /// A loop held where the function lowered as a loop answers, which goes
@@ -122,7 +136,11 @@ impl Lowering<'_> {
         b: &mut Builder,
         id: barb::FnId,
         args: &[ValueId],
-        (outer, params, destination): (barb::FnId, Vec<Class>, ReturnTo),
+        EnclosingLoop {
+            id: outer,
+            params,
+            destination,
+        }: EnclosingLoop,
     ) {
         let body = self.barb.function(id).body().expect("a loop has a body");
         let tails = self.tail_calls(id, body);
@@ -137,7 +155,7 @@ impl Lowering<'_> {
             params: own.clone(),
             destination: destination.clone(),
         });
-        let looping = self.looping.replace(Some((id, tails)));
+        let looping = self.looping.replace(tails);
         let leaving = self.onward.replace(onward);
         let next = self.source_loop(b, id, body, args, &params, |b, result| {
             if let Err(why) = returned(b, result, &destination) {
@@ -165,7 +183,7 @@ impl Lowering<'_> {
         let tails = self.tail_calls(id, body);
         // The place calling it may be going round a loop of its own, which
         // it goes back to once this one is left.
-        let outer = self.looping.replace(Some((id, tails)));
+        let outer = self.looping.replace(tails);
         let left = self.source_loop(b, id, body, args, returns, |b, result| match result {
             ReturnValue::Value(lowered) => {
                 let values: Vec<_> = lowered
@@ -184,10 +202,7 @@ impl Lowering<'_> {
     }
 
     pub(super) fn is_loop_back_edge(&self, expr: barb::ExprId) -> bool {
-        self.looping
-            .borrow()
-            .as_ref()
-            .is_some_and(|(_, tails)| tails.contains(&expr))
+        self.looping.borrow().contains(&expr)
     }
 
     /// The calls of `id` to itself in tail position: a body's tail, and

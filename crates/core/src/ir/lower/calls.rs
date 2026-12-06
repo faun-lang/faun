@@ -1,3 +1,4 @@
+use super::host_calls::ExternalRoutine;
 use super::{
     Binary, BufferSlice, BuiltRoutine, CallSite, Callee, Carried, Class, Fact, Known, Locals,
     LoweredValue, Lowering, PrependOrder, Relation, ReturnValue, ValueId, below, bits_counted, met,
@@ -178,8 +179,15 @@ impl Lowering<'_> {
                 routine,
                 host_args,
             } => {
-                let call = (*routine, host_args.as_slice());
-                let args = self.outside_arguments(b, function, arguments, locals, statics, call);
+                let call = CallSite {
+                    function,
+                    arguments,
+                };
+                let external = ExternalRoutine {
+                    routine,
+                    arguments: host_args,
+                };
+                let args = self.outside_arguments(b, call, locals, statics, external);
                 (b.call(*id, &args), routine.result_class())
             }
             Callee::Built {
@@ -342,7 +350,7 @@ impl Lowering<'_> {
                 values: [buffer, later, rest].as_slice().into(),
             };
         }
-        let skipped = Self::skipped(b, count, (len, None));
+        let skipped = Self::skipped(b, count, len, None);
         let later = b.binary(Binary::Add, first, skipped);
         let rest = b.binary_at(Class::Word, Binary::Sub, len, skipped);
         LoweredValue::Flat {
@@ -367,7 +375,7 @@ impl Lowering<'_> {
             .expect("a taken sequence is carried")
             .values();
         let (buffer, first, len) = (values[0], values[1], values[2]);
-        let kept = Self::skipped(b, Self::scalar(locals, count), (len, None));
+        let kept = Self::skipped(b, Self::scalar(locals, count), len, None);
         LoweredValue::Flat {
             leaves: sequence_run(),
             values: [buffer, first, kept].as_slice().into(),
@@ -402,7 +410,7 @@ impl Lowering<'_> {
             unreachable!("sequence representation must be a buffer, start offset and length");
         };
         let element = usize::from(recursive == 0);
-        let fields = self.element_leaves(b, (push, element), value, locals);
+        let fields = self.element_leaves(b, push, element, value, locals);
         let shape = self.element_shape(b, push, element);
         let [written, start] =
             b.buffer_append(BufferSlice::new(buffer, first, len), shape, &fields);
@@ -435,9 +443,9 @@ impl Lowering<'_> {
             unreachable!("sequence representation must be a buffer, start offset and length");
         };
         let element = usize::from(recursive == 0);
-        let fields = self.element_leaves(b, (push, element), value, locals);
+        let fields = self.element_leaves(b, push, element, value, locals);
         let shape = self.element_shape(b, push, element);
-        let index = Self::skipped(b, Self::scalar(locals, count), (len, None));
+        let index = Self::skipped(b, Self::scalar(locals, count), len, None);
         let sequence = BufferSlice::new(buffer, first, len);
         let written = if below(b, index, len) {
             b.buffer_replace(sequence, index, shape, &fields).to_vec()
@@ -465,7 +473,8 @@ impl Lowering<'_> {
     pub(super) fn skipped(
         b: &mut Builder,
         count: ValueId,
-        (len, known): (ValueId, Option<u64>),
+        len: ValueId,
+        known: Option<u64>,
     ) -> ValueId {
         let most = b.class(count).facts().and_then(|facts| facts.high);
         let known = known.or_else(|| b.class(len).facts().map(|facts| facts.low));
@@ -507,7 +516,7 @@ impl Lowering<'_> {
             let known = u64::try_from(self.bytes(value).len()).expect("a length fits 64 bits");
             let total = b.constant(Class::Word, known);
             skip.map_or(total, |count| {
-                let skipped = Self::skipped(b, Self::scalar(locals, count), (total, Some(known)));
+                let skipped = Self::skipped(b, Self::scalar(locals, count), total, Some(known));
                 b.binary(Binary::Sub, total, skipped)
             })
         } else {

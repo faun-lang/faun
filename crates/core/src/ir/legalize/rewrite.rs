@@ -4,6 +4,7 @@ use super::{
     Terminator, ValueId, Width, Word, always_small, cell, constant_factor, helper_for, managed,
     natural, region, representation, sequence, word,
 };
+use crate::ir::{BufferMove, BufferSlice};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +25,12 @@ pub(super) struct Field {
 struct Destructure {
     claims: Vec<(usize, ValueId)>,
     release: usize,
+}
+
+#[derive(Clone, Copy)]
+enum BufferOwnership {
+    Unique,
+    Unknown,
 }
 
 pub(super) struct Pass<'a> {
@@ -117,29 +124,31 @@ impl Pass<'_> {
         &self,
         b: &mut Builder,
         shape: ShapeId,
-        (onto, from): ((ValueId, ValueId, ValueId), (ValueId, ValueId, ValueId)),
+        onto: BufferSlice,
+        from: BufferSlice,
     ) -> [ValueId; 2] {
         let sequences = self
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
         let element = self.shapes.packed(shape);
-        let own = sequence::Library::own_front(b, (onto.0, onto.1), (from.1, from.2));
+        let own =
+            sequence::Library::own_front(b, (onto.buffer, onto.start), (from.start, from.len));
         let joined = b.if_(
             own,
             &[Class::Address, Class::Word],
             |b| {
                 sequences.turn(b, element, from);
-                b.yield_(&[from.0, from.1]);
+                b.yield_(&[from.buffer, from.start]);
             },
             |b| {
                 if sequences.copied_width(element).is_some() {
-                    let joined = sequences.prepend_fresh(b, element, onto, (from.1, from.2));
+                    let joined = sequences.prepend_fresh(b, element, onto, (from.start, from.len));
                     b.yield_(&joined);
                     return;
                 }
                 // Held twice now, the front is not turned where it lies.
-                self.retained(b, Class::Buffer, onto.0);
+                self.retained(b, Class::Buffer, onto.buffer);
                 let joined = sequences.prepend_copied(b, element, onto, from);
                 b.yield_(&joined);
             },
@@ -291,7 +300,7 @@ impl Pass<'_> {
     pub(super) fn push(
         &self,
         b: &mut Builder,
-        sequence: (ValueId, ValueId, ValueId),
+        sequence: BufferSlice,
         shape: ShapeId,
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
@@ -311,7 +320,7 @@ impl Pass<'_> {
     fn append(
         &self,
         b: &mut Builder,
-        sequence: (ValueId, ValueId, ValueId),
+        sequence: BufferSlice,
         shape: ShapeId,
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
@@ -332,8 +341,9 @@ impl Pass<'_> {
     fn replace(
         &self,
         b: &mut Builder,
-        sequence: (ValueId, ValueId, ValueId),
-        (index, unique): (ValueId, bool),
+        sequence: BufferSlice,
+        index: ValueId,
+        ownership: BufferOwnership,
         shape: ShapeId,
         claimed: &[ValueId],
     ) -> [ValueId; 2] {
@@ -342,7 +352,7 @@ impl Pass<'_> {
             .sequences
             .as_ref()
             .expect("buffer helpers were requested");
-        let [owned, front, element] = if unique {
+        let [owned, front, element] = if matches!(ownership, BufferOwnership::Unique) {
             sequences.replace_unique(b, packed, sequence, index)
         } else {
             sequences.replace(b, packed, sequence, index)
@@ -370,7 +380,8 @@ impl Pass<'_> {
         for &(at, shape) in owning {
             let packed = self.shapes.packed(shape);
             let (start, len) = (word(b, initial[at + 1]), word(b, initial[at + 2]));
-            let [owned, front] = sequences.own(b, packed, (initial[at], start, len));
+            let [owned, front] =
+                sequences.own(b, packed, BufferSlice::new(initial[at], start, len));
             initial[at] = owned;
             initial[at + 1] = if b.class(initial[at + 1]) == Class::Word {
                 front
@@ -662,7 +673,9 @@ impl Pass<'_> {
                 let buffer = v(operands[0]);
                 let (start, len) = (word(b, v(operands[1])), word(b, v(operands[2])));
                 let claimed: Vec<_> = operands[3..].iter().map(|&old| v(old)).collect();
-                return self.push(b, (buffer, start, len), shape, &claimed).to_vec();
+                return self
+                    .push(b, BufferSlice::new(buffer, start, len), shape, &claimed)
+                    .to_vec();
             }
             Op::BufferAppend { operands, shape } => {
                 let operands = self.source.values(operands);
@@ -670,7 +683,7 @@ impl Pass<'_> {
                 let (start, len) = (word(b, v(operands[1])), word(b, v(operands[2])));
                 let claimed: Vec<_> = operands[3..].iter().map(|&old| v(old)).collect();
                 return self
-                    .append(b, (buffer, start, len), shape, &claimed)
+                    .append(b, BufferSlice::new(buffer, start, len), shape, &claimed)
                     .to_vec();
             }
             Op::BufferReplace { operands, shape } => {
@@ -678,9 +691,20 @@ impl Pass<'_> {
                 let buffer = v(operands[0]);
                 let [start, len, index] = [1, 2, 3].map(|at| word(b, v(operands[at])));
                 let claimed: Vec<_> = operands[4..].iter().map(|&old| v(old)).collect();
-                let unique = self.unique.replaced.contains(&results[0]);
+                let ownership = if self.unique.replaced.contains(&results[0]) {
+                    BufferOwnership::Unique
+                } else {
+                    BufferOwnership::Unknown
+                };
                 return self
-                    .replace(b, (buffer, start, len), (index, unique), shape, &claimed)
+                    .replace(
+                        b,
+                        BufferSlice::new(buffer, start, len),
+                        index,
+                        ownership,
+                        shape,
+                        &claimed,
+                    )
                     .to_vec();
             }
             Op::BufferMove { operands, shape } => {
@@ -695,8 +719,8 @@ impl Pass<'_> {
                     .move_within(
                         b,
                         self.shapes.packed(shape),
-                        (buffer, start, len),
-                        (from, count, to),
+                        BufferSlice::new(buffer, start, len),
+                        BufferMove::new(from, count, to),
                     )
                     .to_vec();
             }
@@ -705,15 +729,16 @@ impl Pass<'_> {
                 let [buffer, from] = [v(operands[0]), v(operands[3])];
                 let [start, len, from_start, count] =
                     [1, 2, 4, 5].map(|at| word(b, v(operands[at])));
-                let joined = ((buffer, start, len), (from, from_start, count));
+                let onto = BufferSlice::new(buffer, start, len);
+                let reversed = BufferSlice::new(from, from_start, count);
                 if operands[0] == operands[3] {
-                    return self.prepend_own(b, shape, joined).to_vec();
+                    return self.prepend_own(b, shape, onto, reversed).to_vec();
                 }
                 return self
                     .sequences
                     .as_ref()
                     .expect("buffer helpers were requested")
-                    .prepend(b, self.shapes.packed(shape), joined.0, joined.1)
+                    .prepend(b, self.shapes.packed(shape), onto, reversed)
                     .to_vec();
             }
             Op::BufferExtend { operands, shape } => {
@@ -728,11 +753,13 @@ impl Pass<'_> {
                     .extend(
                         b,
                         self.shapes.packed(shape),
-                        (
-                            (first, first_start, first_len),
-                            (then, then_start, then_len),
-                        ),
-                        operands[0] == operands[3],
+                        BufferSlice::new(first, first_start, first_len),
+                        BufferSlice::new(then, then_start, then_len),
+                        if operands[0] == operands[3] {
+                            sequence::JoinBuffer::Shared
+                        } else {
+                            sequence::JoinBuffer::Separate
+                        },
                     )
                     .to_vec();
             }

@@ -1,7 +1,8 @@
 use super::{
-    Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, Facts, Finish,
-    HashMap, HashSet, InferredBound, InferredScheme, JoinKind, PassError, Scheme, Symbol, Ty,
-    TypeVariable, View, component_name_set, components, counted, failure, free_variables, n,
+    Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
+    Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, JoinKind, PassError, Reach,
+    Scheme, Symbol, Ty, TypeVariable, View, component_name_set, components, counted, failure,
+    free_variables, n,
 };
 
 impl Checker<'_> {
@@ -94,7 +95,12 @@ impl Checker<'_> {
                 for (column, parameter) in parameters.iter().enumerate() {
                     let rows = clauses
                         .iter()
-                        .map(|clause| (clause.patterns[column].clone(), clause.guard.is_some()))
+                        .map(|clause| {
+                            CoverageRow::for_guard(
+                                clause.patterns[column].clone(),
+                                clause.guard.as_ref(),
+                            )
+                        })
                         .collect();
                     let (module, clause) = (function.module, &clauses[0]);
                     self.close_rows(parameter, rows)
@@ -167,7 +173,10 @@ impl Checker<'_> {
             let module = function.module;
             for clause in &function.clauses {
                 let marks = self.marks();
-                let (ty, rigid) = self.infer.skolemize(&scheme);
+                let super::unify::Instantiation {
+                    ty,
+                    replacements: rigid,
+                } = self.infer.skolemize(&scheme);
                 // The body meets its bounds as written, at its own rigid
                 // variables, and names them by the signature's names.
                 self.current = self
@@ -273,8 +282,8 @@ impl Checker<'_> {
             owner: self.infer.resolve(bound.owner),
             member: bound.member,
             ty: self.infer.resolve(bound.ty),
-            associated: bound.associated,
-            bare: bound.bare,
+            associated: bound.reach == Reach::Type,
+            bare: bound.reach == Reach::Bare,
         }
     }
 

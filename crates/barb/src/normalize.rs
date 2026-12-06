@@ -403,6 +403,23 @@ struct Rest(Body, usize, Vec<Atom>);
 /// A call site: what is called, and with what.
 pub(super) struct Called(FnId, Vec<Atom>);
 
+struct BinaryCall {
+    callee: FnId,
+    operation: Operation,
+    operands: [Atom; 2],
+}
+
+enum ConstantSide {
+    Left,
+    Right,
+}
+
+struct ConstantOperand {
+    dynamic: Atom,
+    constant: Atom,
+    side: ConstantSide,
+}
+
 impl Called {
     fn parts(&self) -> (FnId, &[Atom]) {
         (self.0, &self.1)
@@ -536,7 +553,11 @@ impl Rewrite<'_> {
         let cased = self.cased(body, first);
         let last = body.bindings.range().end;
         for at in from..last {
-            if let Some((scrutinee, first, second)) = cased
+            if let Some(matches::CascadedMatch {
+                scrutinee,
+                first,
+                second,
+            }) = cased
                 && at + 1 == last
                 && !self.decided(locals[scrutinee.0.index()])
             {
@@ -1033,7 +1054,11 @@ impl Rewrite<'_> {
             return None;
         };
         self.constant(scope, outer)?;
-        let (_, inner_op, [dynamic, inner_constant]) = self.op_call(scope, inner)?;
+        let BinaryCall {
+            operation: inner_op,
+            operands: [dynamic, inner_constant],
+            ..
+        } = self.op_call(scope, inner)?;
         self.constant(scope, inner_constant)
             .filter(|_| inner_op == op)?;
         let combine = if op == Monus { Add } else { Mul };
@@ -1053,16 +1078,30 @@ impl Rewrite<'_> {
         let (op @ (Add | Mul), &[left, right]) = (self.op(called)?, args) else {
             return None;
         };
-        let (inner, constant, swapped) = self.one_constant(scope, left, right)?;
+        let ConstantOperand {
+            dynamic: inner,
+            constant,
+            side,
+        } = self.one_constant(scope, left, right)?;
         // Where nothing combines, a lone constant goes on the right.
-        let commuted = swapped.then(|| Again(Called(called, vec![inner, constant])));
-        let Some((_, inner_op, [l, r])) = self.op_call(scope, inner) else {
+        let commuted = matches!(side, ConstantSide::Left)
+            .then(|| Again(Called(called, vec![inner, constant])));
+        let Some(BinaryCall {
+            operation: inner_op,
+            operands: [l, r],
+            ..
+        }) = self.op_call(scope, inner)
+        else {
             return commuted;
         };
         if inner_op != op {
             return commuted;
         }
-        let (dynamic, inner_constant, _) = self.one_constant(scope, l, r)?;
+        let ConstantOperand {
+            dynamic,
+            constant: inner_constant,
+            ..
+        } = self.one_constant(scope, l, r)?;
         let combined = self.calculate(op, called, constant, inner_constant, scope)?;
         Some(Again(Called(called, vec![dynamic, combined])))
     }
@@ -1308,7 +1347,12 @@ impl Rewrite<'_> {
         };
         self.number(scope, modulus)
             .filter(|m| m.is_power_of_two())?;
-        let (inner, Add | Mul, [left, right]) = self.op_call(scope, dividend)? else {
+        let BinaryCall {
+            callee: inner,
+            operation: Add | Mul,
+            operands: [left, right],
+        } = self.op_call(scope, dividend)?
+        else {
             return None;
         };
         // A side already within the modulus is left alone, and where both
@@ -1354,7 +1398,7 @@ impl Rewrite<'_> {
     /// that cannot do anything, and what the tier below reads then is a
     /// number widened to the modulus and narrowed back.
     fn within(&self, scope: &Scope, atom: Atom, modulus: Atom) -> bool {
-        let reduced = matches!(self.op_call(scope, atom), Some((_, Mod, [_, m])) if m == modulus);
+        let reduced = matches!(self.op_call(scope, atom), Some(BinaryCall { operation: Mod, operands: [_, m], .. }) if m == modulus);
         let under = (self.number(scope, atom))
             .zip(self.number(scope, modulus))
             .is_some_and(|(value, limit)| value < limit);
@@ -1378,28 +1422,40 @@ impl Rewrite<'_> {
 
     /// The recognised operation of two operands a local was written as a
     /// call of, in this scope: what it called, the operation, the operands.
-    fn op_call(&self, scope: &Scope, atom: Atom) -> Option<(FnId, Operation, [Atom; 2])> {
+    fn op_call(&self, scope: &Scope, atom: Atom) -> Option<BinaryCall> {
         self.operation(self.program.expr(scope.wrote(atom)?))
     }
 
     /// `expr` as a call of a recognised operation of two operands: what it
     /// calls, the operation, the operands.
-    fn operation(&self, expr: Expr) -> Option<(FnId, Operation, [Atom; 2])> {
+    fn operation(&self, expr: Expr) -> Option<BinaryCall> {
         let Expr::Call(called, args) = expr else {
             return None;
         };
         let &[a, b] = self.program.atoms(args) else {
             return None;
         };
-        Some((called, self.op(called)?, [a, b]))
+        Some(BinaryCall {
+            callee: called,
+            operation: self.op(called)?,
+            operands: [a, b],
+        })
     }
 
     /// Of two operands where exactly one was written as a constant in this
     /// scope: the other, the constant, and whether the constant came first.
-    fn one_constant(&self, scope: &Scope, a: Atom, b: Atom) -> Option<(Atom, Atom, bool)> {
+    fn one_constant(&self, scope: &Scope, a: Atom, b: Atom) -> Option<ConstantOperand> {
         match (self.constant(scope, a), self.constant(scope, b)) {
-            (Some(_), None) => Some((b, a, true)),
-            (None, Some(_)) => Some((a, b, false)),
+            (Some(_), None) => Some(ConstantOperand {
+                dynamic: b,
+                constant: a,
+                side: ConstantSide::Left,
+            }),
+            (None, Some(_)) => Some(ConstantOperand {
+                dynamic: a,
+                constant: b,
+                side: ConstantSide::Right,
+            }),
             _ => None,
         }
     }

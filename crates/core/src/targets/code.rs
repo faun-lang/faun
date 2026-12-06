@@ -244,40 +244,68 @@ impl<I> Code<I> {
     }
 }
 
-/// Which of `count` steps need their wide form, and where every step lands
-/// once they have it.
-///
-/// `len` is what step `id` costs, wide or not, and `misses` whether step
-/// `id`, short, fails to reach where it goes from where `at` puts it, which
-/// only a branch can.
-///
-/// Nothing is written to find out. Every branch starts short, and any
-/// found not to reach is widened and the measuring done again; a branch
-/// only ever widens, so this settles.
-pub fn settled(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchWidth {
+    Short,
+    Long,
+}
+
+impl BranchWidth {
+    #[must_use]
+    pub const fn is_long(self) -> bool {
+        matches!(self, Self::Long)
+    }
+}
+
+#[derive(Debug)]
+pub struct Layout {
+    widths: Vec<BranchWidth>,
+    offsets: Vec<usize>,
+}
+
+impl Layout {
+    /// # Panics
+    /// Panics if the instruction is outside this layout.
+    #[must_use]
+    pub fn width(&self, instruction: usize) -> BranchWidth {
+        self.widths[instruction]
+    }
+
+    #[must_use]
+    pub fn offsets(&self) -> &[usize] {
+        &self.offsets
+    }
+
+    #[must_use]
+    pub fn into_offsets(self) -> Vec<usize> {
+        self.offsets
+    }
+}
+
+/// Every branch starts short and can widen only once, so layout converges.
+pub fn settle(
     count: usize,
-    len: impl Fn(usize, bool) -> usize,
+    len: impl Fn(usize, BranchWidth) -> usize,
     misses: impl Fn(&[usize], usize) -> bool,
-) -> (Vec<bool>, Vec<usize>) {
-    let mut far = vec![false; count];
+) -> Layout {
+    let mut widths = vec![BranchWidth::Short; count];
     loop {
-        // Where each step would land, at the widths it was given.
-        let mut at = Vec::with_capacity(count + 1);
+        let mut offsets = Vec::with_capacity(count + 1);
         let mut offset = 0;
-        for (id, &wide) in far.iter().enumerate() {
-            at.push(offset);
-            offset += len(id, wide);
+        for (id, &width) in widths.iter().enumerate() {
+            offsets.push(offset);
+            offset += len(id, width);
         }
-        at.push(offset);
-        let mut again = false;
-        for (id, wide) in far.iter_mut().enumerate() {
-            if !*wide && misses(&at, id) {
-                *wide = true;
-                again = true;
+        offsets.push(offset);
+        let mut changed = false;
+        for (id, width) in widths.iter_mut().enumerate() {
+            if *width == BranchWidth::Short && misses(&offsets, id) {
+                *width = BranchWidth::Long;
+                changed = true;
             }
         }
-        if !again {
-            return (far, at);
+        if !changed {
+            return Layout { widths, offsets };
         }
     }
 }

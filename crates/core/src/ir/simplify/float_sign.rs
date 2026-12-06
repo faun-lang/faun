@@ -2,6 +2,18 @@
 //! the observation matters: a raw NaN bit pattern can have either sign.
 use super::{Exit, Format, Op, Operation, Program, RegionId, Relation, ValueId, Wrote};
 
+struct Choice {
+    condition: ValueId,
+    then_value: ValueId,
+    else_value: ValueId,
+}
+
+pub(super) struct Difference {
+    pub(super) format: Format,
+    pub(super) left: ValueId,
+    pub(super) right: ValueId,
+}
+
 impl Wrote {
     fn yielded(p: &Program, region: RegionId) -> Option<ValueId> {
         let end = p.region(region).terminator?;
@@ -11,7 +23,7 @@ impl Wrote {
         (end.exit == Exit::Yield).then_some(value)
     }
 
-    fn choice(&self, p: &Program, value: ValueId) -> Option<(ValueId, ValueId, ValueId)> {
+    fn choice(&self, p: &Program, value: ValueId) -> Option<Choice> {
         let Op::If {
             condition,
             then_region,
@@ -20,11 +32,11 @@ impl Wrote {
         else {
             return None;
         };
-        Some((
+        Some(Choice {
             condition,
-            Self::yielded(p, then_region)?,
-            Self::yielded(p, else_region)?,
-        ))
+            then_value: Self::yielded(p, then_region)?,
+            else_value: Self::yielded(p, else_region)?,
+        })
     }
 
     fn comparison(&self, value: ValueId, expected: Relation) -> Option<(ValueId, ValueId)> {
@@ -42,14 +54,26 @@ impl Wrote {
     /// The standard observation returns the original bits for magnitudes
     /// below or equal to infinity, and a positive NaN for larger magnitudes.
     fn observed(&self, p: &Program, value: ValueId, bits: u16, infinity: u64) -> Option<ValueId> {
-        let (keep, raw, nan) = self.choice(p, value)?;
+        let Choice {
+            condition: keep,
+            then_value: raw,
+            else_value: nan,
+        } = self.choice(p, value)?;
         if self.number(nan)? >> (bits - 1) != 0 {
             return None;
         }
         let (is_nan, zero) = self.comparison(keep, Relation::Equal)?;
-        let (below, finite, at_limit) = self.choice(p, is_nan)?;
+        let Choice {
+            condition: below,
+            then_value: finite,
+            else_value: at_limit,
+        } = self.choice(p, is_nan)?;
         let (mag, limit) = self.comparison(below, Relation::Less)?;
-        let (equal, at_infinity, above) = self.choice(p, at_limit)?;
+        let Choice {
+            condition: equal,
+            then_value: at_infinity,
+            else_value: above,
+        } = self.choice(p, at_limit)?;
         if self.comparison(equal, Relation::Equal)? != (mag, limit)
             || self.number(limit)? != infinity
             || self.number(zero)? != 0
@@ -70,7 +94,7 @@ impl Wrote {
         p: &Program,
         seen: ValueId,
         sign: ValueId,
-    ) -> Option<(Format, ValueId, ValueId)> {
+    ) -> Option<Difference> {
         let sign_bit = self.number(sign)?;
         let (format, infinity) = match sign_bit {
             0x8000_0000 => (Format::Binary32, 0x7f80_0000),
@@ -91,7 +115,11 @@ impl Wrote {
         // operands differ by at least one subnormal. Only -0 minus +0 yields
         // a negative zero. Exclude that pair before using an ordered compare.
         if self.number(a).is_some_and(|n| n != sign_bit) || self.number(b).is_some_and(|n| n != 0) {
-            Some((format, a, b))
+            Some(Difference {
+                format,
+                left: a,
+                right: b,
+            })
         } else {
             None
         }

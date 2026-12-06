@@ -433,6 +433,16 @@ impl Program {
     }
 }
 
+struct ParameterRanges {
+    classes: Range,
+    names: Range,
+}
+
+pub(super) struct MintedValue {
+    pub(super) value: ValueId,
+    pub(super) range: Range,
+}
+
 impl Program {
     /// The parameterless entry is declared to return one word.
     #[must_use]
@@ -536,7 +546,10 @@ impl Program {
         returns: Returns<&[Class]>,
     ) -> FunctionId {
         let name = self.symbol(name);
-        let (params, parameters) = self.sign_named(params);
+        let ParameterRanges {
+            classes: params,
+            names: parameters,
+        } = self.sign_named(params);
         let returns = match returns {
             Returns::Never => Returns::Never,
             Returns::Values(classes) => Returns::Values(self.sign(classes)),
@@ -572,7 +585,10 @@ impl Program {
     ) -> FunctionId {
         let classes: Vec<_> = params.iter().map(|(_, class)| *class).collect();
         let values = self.mint(&classes);
-        let (params, parameters) = self.sign_named(params);
+        let ParameterRanges {
+            classes: params,
+            names: parameters,
+        } = self.sign_named(params);
         let body = self.regions.push(Region {
             params: values,
             ops: Range::default(),
@@ -652,21 +668,27 @@ impl Program {
         append_range(&mut self.signature, classes)
     }
 
-    fn sign_named(&mut self, params: &[(&str, Class)]) -> (Range, Range) {
+    fn sign_named(&mut self, params: &[(&str, Class)]) -> ParameterRanges {
         let classes: Vec<_> = params.iter().map(|(_, class)| *class).collect();
         let classes = self.sign(&classes);
         let names: Vec<_> = params.iter().map(|(name, _)| self.symbol(name)).collect();
         let start = self.parameters.len();
         self.parameters
             .extend(names.into_iter().map(|name| Parameter { name }));
-        (classes, Range::of(start, params.len()))
+        ParameterRanges {
+            classes,
+            names: Range::of(start, params.len()),
+        }
     }
 
-    pub(super) fn mint_one(&mut self, class: Class) -> (ValueId, Range) {
+    pub(super) fn mint_one(&mut self, class: Class) -> MintedValue {
         let start = self.operands.len();
         let value = self.classes.push(class);
         self.operands.push(value);
-        (value, Range::of(start, 1))
+        MintedValue {
+            value,
+            range: Range::of(start, 1),
+        }
     }
 
     pub(super) fn mint_from(&mut self, signature: Range) -> Range {

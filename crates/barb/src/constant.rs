@@ -17,8 +17,8 @@ mod view;
 pub use checked::ConstructionError;
 pub(super) use checked::DecodeError;
 pub(super) use pool::ConstantPool;
-pub(super) use view::natural_size;
 pub use view::{Constant, ConstantView, ConstructorView, NaturalView, SpineView, TooWide};
+pub(super) use view::{DecodedConstructor, natural_size};
 
 /// Only the codec may construct this validated value.
 #[derive(Clone, Debug)]

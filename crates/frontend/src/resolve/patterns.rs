@@ -1,6 +1,6 @@
 use super::{
-    Advised, ClauseResolver, Compared, ConstructorSubstitution, PassError, capitalised, error, h,
-    literal, named_whole, repeated, s, standing_sum, twice,
+    Advised, ClauseResolver, Compared, ConstructorSubstitution, PassError, PatternAlternatives,
+    PatternContext, capitalised, error, h, literal, named_whole, repeated, s, standing_sum, twice,
 };
 
 impl ClauseResolver<'_> {
@@ -57,7 +57,7 @@ impl ClauseResolver<'_> {
                         .as_ref()
                         .is_some_and(|first| first.contains_key(&spelling))
                 {
-                    if self.matching {
+                    if self.pattern_context == PatternContext::Match {
                         return self.rebind(*name, spelling);
                     }
                     return self.assign(*name, spelling);
@@ -75,8 +75,8 @@ impl ClauseResolver<'_> {
                 // local asked equal to the first; what reads it reads the
                 // first.
                 if again_here
-                    && (self.matching || self.shadowing.is_none())
-                    && !self.choosing
+                    && (self.pattern_context == PatternContext::Match || self.shadowing.is_none())
+                    && self.alternatives == PatternAlternatives::Outside
                     && self.compared.is_some()
                     && let Some(first) = self.locals.get(&spelling).copied()
                 {
@@ -95,7 +95,7 @@ impl ClauseResolver<'_> {
                     }
                     return Ok(h::Pattern::Bind(again));
                 }
-                if again_here && !self.choosing {
+                if again_here && self.alternatives == PatternAlternatives::Outside {
                     let shown = name.text(self.source);
                     return Err(error(
                         self.module,
@@ -251,7 +251,7 @@ impl ClauseResolver<'_> {
             s::Pattern::Or { span, alternatives } => self.alternatives(*span, &tree[*alternatives]),
             s::Pattern::Equal { span, name } => {
                 let shown = span.text(self.source);
-                if self.choosing {
+                if self.alternatives == PatternAlternatives::Inside {
                     return Err(error(
                         self.module,
                         *span,

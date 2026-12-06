@@ -1,4 +1,4 @@
-use super::{Checker, Reading, Symbol, Ty, View, h, show};
+use super::{Checker, Coverage, CoverageRow, Reading, Symbol, Ty, View, h, show};
 
 impl Checker<'_> {
     /// Close every open tag row the patterns take apart without a catch-all.
@@ -14,21 +14,28 @@ impl Checker<'_> {
     pub(super) fn close_rows(
         &mut self,
         ty: &Ty,
-        rows: Vec<(h::Pattern, bool)>,
+        rows: Vec<CoverageRow<h::Pattern>>,
     ) -> Result<(), String> {
         let rows: Vec<_> = rows
             .into_iter()
-            .flat_map(|(pattern, guarded)| {
+            .flat_map(|CoverageRow { pattern, coverage }| {
                 pattern
                     .choices()
                     .into_iter()
-                    .map(move |choice| (choice, guarded))
+                    .map(move |choice| CoverageRow {
+                        pattern: choice,
+                        coverage,
+                    })
             })
-            .map(|(pattern, guarded)| (self.desugared(pattern), guarded))
+            .map(|CoverageRow { pattern, coverage }| CoverageRow {
+                pattern: self.desugared(pattern),
+                coverage,
+            })
             .collect();
         if rows.is_empty()
-            || rows.iter().any(|(pattern, guarded)| {
-                !guarded && matches!(pattern, h::Pattern::Wild | h::Pattern::Bind(_))
+            || rows.iter().any(|CoverageRow { pattern, coverage }| {
+                *coverage == Coverage::Unconditional
+                    && matches!(pattern, h::Pattern::Wild | h::Pattern::Bind(_))
             })
         {
             return Ok(());
@@ -37,7 +44,7 @@ impl Checker<'_> {
             View::Variants(tags, tail) => {
                 let tagged = rows
                     .iter()
-                    .any(|(pattern, _)| matches!(pattern, h::Pattern::Tag(..)));
+                    .any(|row| matches!(row.pattern, h::Pattern::Tag(..)));
                 let closed = || {
                     let tags = tags
                         .iter()
@@ -63,10 +70,11 @@ impl Checker<'_> {
                 for (label, fields) in tags {
                     let constructor_rows: Vec<_> = rows
                         .iter()
-                        .filter_map(|(pattern, guarded)| match pattern {
-                            h::Pattern::Tag(found, subs) if found == label => {
-                                Some((subs.clone(), *guarded))
-                            }
+                        .filter_map(|CoverageRow { pattern, coverage }| match pattern {
+                            h::Pattern::Tag(found, subs) if found == label => Some(CoverageRow {
+                                pattern: subs.clone(),
+                                coverage: *coverage,
+                            }),
                             _ => None,
                         })
                         .collect();
@@ -75,7 +83,7 @@ impl Checker<'_> {
             }
             View::Named(..) => {
                 let mut constructors: Vec<Symbol> = Vec::new();
-                for (pattern, _) in &rows {
+                for CoverageRow { pattern, .. } in &rows {
                     if let h::Pattern::Constructor(constructor, _) = pattern
                         && !constructors.contains(constructor)
                     {
@@ -96,9 +104,12 @@ impl Checker<'_> {
                         .map_err(|reason| reason.describe(self.symbols))?;
                     let constructor_rows: Vec<_> = rows
                         .iter()
-                        .filter_map(|(pattern, guarded)| match pattern {
+                        .filter_map(|CoverageRow { pattern, coverage }| match pattern {
                             h::Pattern::Constructor(found, subs) if *found == constructor => {
-                                Some((subs.clone(), *guarded))
+                                Some(CoverageRow {
+                                    pattern: subs.clone(),
+                                    coverage: *coverage,
+                                })
                             }
                             _ => None,
                         })
@@ -111,14 +122,14 @@ impl Checker<'_> {
                     // A record pattern not naming the field takes any.
                     let column = rows
                         .iter()
-                        .filter_map(|(pattern, guarded)| match pattern {
-                            h::Pattern::Record(patterns, _) => Some((
-                                patterns
+                        .filter_map(|CoverageRow { pattern, coverage }| match pattern {
+                            h::Pattern::Record(patterns, _) => Some(CoverageRow {
+                                pattern: patterns
                                     .iter()
                                     .find(|(found, _)| found == name)
                                     .map_or(h::Pattern::Wild, |(_, pattern)| pattern.clone()),
-                                *guarded,
-                            )),
+                                coverage: *coverage,
+                            }),
                             _ => None,
                         })
                         .collect();
@@ -129,9 +140,12 @@ impl Checker<'_> {
                 for (at, member) in members.iter().enumerate() {
                     let column = rows
                         .iter()
-                        .filter_map(|(pattern, guarded)| match pattern {
+                        .filter_map(|CoverageRow { pattern, coverage }| match pattern {
                             h::Pattern::Tuple(patterns) => {
-                                patterns.get(at).map(|pattern| (pattern.clone(), *guarded))
+                                patterns.get(at).map(|pattern| CoverageRow {
+                                    pattern: pattern.clone(),
+                                    coverage: *coverage,
+                                })
                             }
                             _ => None,
                         })
@@ -149,12 +163,17 @@ impl Checker<'_> {
     pub(super) fn close_fields(
         &mut self,
         fields: &[Ty],
-        constructor_rows: &[(Vec<h::Pattern>, bool)],
+        constructor_rows: &[CoverageRow<Vec<h::Pattern>>],
     ) -> Result<(), String> {
         for (at, field) in fields.iter().enumerate() {
             let column = constructor_rows
                 .iter()
-                .filter_map(|(subs, guarded)| subs.get(at).map(|sub| (sub.clone(), *guarded)))
+                .filter_map(|row| {
+                    row.pattern.get(at).map(|sub| CoverageRow {
+                        pattern: sub.clone(),
+                        coverage: row.coverage,
+                    })
+                })
                 .collect();
             self.close_rows(field, column)?;
         }

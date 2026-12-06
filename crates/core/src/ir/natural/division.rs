@@ -1,7 +1,7 @@
 use super::{
-    A, Binary, Builder, Direction, FunctionId, Program, Run, Runs, Storage, ValueId, W, add,
-    carried_on, declare, digit_address, eq, first_digit, handle, length, lt, mul_wide, number,
-    promotion, read_digit, set_length, small, sub, write_digit,
+    A, Binary, Builder, Carry, DigitTail, Direction, FunctionId, Program, Run, Runs, Storage,
+    ValueId, W, add, carried_on, declare, digit_address, eq, first_digit, handle, length, lt,
+    mul_wide, number, promotion, read_digit, set_length, small, sub, write_digit,
 };
 
 /// The quotient of the two digits `high:low` by `divisor`, whose top bit
@@ -566,7 +566,18 @@ fn copied(b: &mut Builder<'_>, runs: Runs, (out, a): (ValueId, ValueId), word: u
         let [to, from] = [out, a].map(|x| first_digit(b, x, word));
         b.call(mul, &[to, from, len, one]);
     } else {
-        carried_on(b, (out, a), (nil, len, nil), false, word);
+        carried_on(
+            b,
+            out,
+            a,
+            DigitTail {
+                from: nil,
+                len,
+                carry: nil,
+            },
+            Carry::Add,
+            word,
+        );
     }
 }
 

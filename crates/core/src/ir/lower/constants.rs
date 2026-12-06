@@ -5,6 +5,16 @@ use super::{
 };
 use crate::ir::{Builder, KnownLeaf, KnownLeaves};
 
+pub(super) struct BindingValue {
+    pub(super) fact: Option<Fact>,
+    pub(super) build: BuildAt,
+}
+
+pub(super) enum BuildAt {
+    Binding,
+    FirstRead,
+}
+
 impl Lowering<'_> {
     /// What is known of `binding` before the program runs, and whether it
     /// is built only where something first reads it: a value known outright
@@ -15,14 +25,19 @@ impl Lowering<'_> {
         b: &mut Builder,
         binding: barb::ExprId,
         statics: &[Option<Fact>],
-    ) -> (Option<Fact>, bool) {
+    ) -> BindingValue {
         let formed = self.formed(b, binding, statics);
         let defer =
             self.aggregate_static(binding) || formed.is_some() && self.formed_aggregate(binding);
         let fact = self
             .propagate_static(binding, statics)
             .or_else(|| formed.map(Fact::Formed));
-        (fact, defer)
+        let build = if defer {
+            BuildAt::FirstRead
+        } else {
+            BuildAt::Binding
+        };
+        BindingValue { fact, build }
     }
 
     /// Whether `expr` is a value known outright held as a cell or a buffer:
@@ -157,7 +172,8 @@ impl Lowering<'_> {
     pub(super) fn lower_function_result(
         &self,
         b: &mut Builder,
-        (id, body): (barb::FnId, barb::Body),
+        id: barb::FnId,
+        body: barb::Body,
         params: &[ValueId],
     ) -> ReturnValue<LoweredValue> {
         if let Some(lowered) = self.formed_constant(b, id, body) {

@@ -229,7 +229,7 @@ impl Reader<'_> {
         let arms = self.program.arms(arms);
         let mut inner = scope.to_vec();
         if let Term::Known(constant) = &*on {
-            let (ctor, fields) = constant
+            let super::constant::DecodedConstructor { ctor, fields } = constant
                 .as_constant(self.program.type_info())
                 .parts(&mut Self::budget())
                 .ok()?;

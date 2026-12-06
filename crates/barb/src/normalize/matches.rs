@@ -2,9 +2,22 @@
 
 use crate::Operation::{Equals, LessThan};
 use crate::rules::{self, Rule, Step::Done};
-use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Local, Operation, Range};
+use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, Local, Range};
 
-use super::{MatchStep, Matching, Rewrite, Scope, rebuilt};
+use super::{BinaryCall, MatchStep, Matching, Rewrite, Scope, rebuilt};
+
+#[derive(Clone, Copy)]
+pub(super) struct CascadedMatch {
+    pub(super) scrutinee: Atom,
+    pub(super) first: Range,
+    pub(super) second: Range,
+}
+
+struct Equality {
+    scrutinee: Atom,
+    yes: CtorId,
+    no: CtorId,
+}
 
 type MatchRule<'a, 'l> = Rule<Rewrite<'a>, Scope, Matching<'l>, Atom>;
 
@@ -124,7 +137,7 @@ impl Rewrite<'_> {
     /// constructor, no two of them one taken by the same arm: the first
     /// match's scrutinee and arms, and the second's arms. `level` is the
     /// level of the body's first binding.
-    pub(super) fn cased(&self, body: Body, level: usize) -> Option<(Atom, Range, Range)> {
+    pub(super) fn cased(&self, body: Body, level: usize) -> Option<CascadedMatch> {
         let bindings = self.program.bindings(body.bindings);
         let &last = bindings.last()?;
         let result = level + bindings.len() - 1;
@@ -158,7 +171,11 @@ impl Rewrite<'_> {
                 result,
             ) > 0
         });
-        (!read).then_some((scrutinee, first, second))
+        (!read).then_some(CascadedMatch {
+            scrutinee,
+            first,
+            second,
+        })
     }
 
     /// The first match, each arm going on into the second's arm for the
@@ -328,39 +345,40 @@ impl Rewrite<'_> {
         let Tags::Split(on, ref branches) = tags else {
             return tags;
         };
-        let Some((
-            called,
-            LessThan {
-                yes: lt_yes,
-                no: lt_no,
-            },
-            [a, b],
-        )) = self.comparison(on)
-        else {
+        let Some(call) = self.comparison(on) else {
             return tags;
         };
+        let LessThan { yes, no } = call.operation else {
+            return tags;
+        };
+        let [a, b] = call.operands;
         let branch = |ctor| {
             branches
                 .iter()
                 .find(|&&(tag, _)| tag == ctor)
                 .map(|(_, tree)| tree)
         };
-        let (Some(Tags::Leaf(below)), Some(rest)) = (branch(lt_yes), branch(lt_no)) else {
+        let (Some(Tags::Leaf(below)), Some(rest)) = (branch(yes), branch(no)) else {
             return tags;
         };
-        let Some((comparison, equal, above)) = self.equality(rest, a, b) else {
+        let Some(equality) = self.equality(rest, a, b) else {
             return tags;
         };
         let below = *below;
-        if below == above {
-            return Tags::Same(comparison);
+        if below == equality.no {
+            return Tags::Same(equality.scrutinee);
         }
-        if below == equal {
-            let swapped = self.emit(called, &[b, a], scope);
+        if below == equality.yes {
+            let swapped = self.emit(call.callee, &[b, a], scope);
             // The arms in the order the type declares its tags.
             let branches = branches
                 .iter()
-                .map(|&(tag, _)| (tag, Tags::Leaf(if tag == lt_yes { above } else { below })))
+                .map(|&(tag, _)| {
+                    (
+                        tag,
+                        Tags::Leaf(if tag == yes { equality.no } else { below }),
+                    )
+                })
                 .collect();
             return Tags::Split(swapped, branches);
         }
@@ -369,19 +387,28 @@ impl Rewrite<'_> {
 
     /// Where `tree` answers whether `a` equals `b`: what asks it, and its
     /// answers for equal and not.
-    fn equality(&self, tree: &Tags, a: Atom, b: Atom) -> Option<(Atom, CtorId, CtorId)> {
+    fn equality(&self, tree: &Tags, a: Atom, b: Atom) -> Option<Equality> {
         let &Tags::Same(comparison) = tree else {
             return None;
         };
-        let (_, Equals { yes, no }, [x, y]) = self.comparison(comparison)? else {
+        let BinaryCall {
+            operation: Equals { yes, no },
+            operands: [x, y],
+            ..
+        } = self.comparison(comparison)?
+        else {
             return None;
         };
-        ((x, y) == (a, b) || (x, y) == (b, a)).then_some((comparison, yes, no))
+        ((x, y) == (a, b) || (x, y) == (b, a)).then_some(Equality {
+            scrutinee: comparison,
+            yes,
+            no,
+        })
     }
 
     /// The recognised operation of two operands a local was written as a
     /// call of, in this scope or one around it.
-    fn comparison(&self, atom: Atom) -> Option<(FnId, Operation, [Atom; 2])> {
+    fn comparison(&self, atom: Atom) -> Option<BinaryCall> {
         self.operation(self.written_as(atom)?)
     }
 

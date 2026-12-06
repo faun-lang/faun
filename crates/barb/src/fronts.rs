@@ -182,10 +182,21 @@ impl Counted {
         }
         // The step binds the one fewer after the parameters.
         let known = HashMap::default();
-        let mut steps = Steps::new((id, count, acc, arity, empty), recognised, &known);
+        let walk = inplace::WalkStep {
+            id,
+            walked: count,
+            acc,
+            rest: arity,
+            empty,
+        };
+        let mut steps = Steps::new(walk, recognised, &known);
         let mut scope = vec![None; arity + 1];
         steps.body(program, succ.body, &mut scope);
-        let (appends, rounds, inner) = steps.builds(program, succ.body)?;
+        let inplace::StepEdits {
+            appends,
+            rounds,
+            inner,
+        } = steps.builds(program, succ.body)?;
         let mut tails = Vec::new();
         ends(program, succ.body, &mut tails);
         let returns_recursive_result = tails.iter().all(|tail| rounds.contains(tail))

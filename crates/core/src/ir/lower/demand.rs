@@ -1,9 +1,14 @@
 use super::{
-    Carried, Class, FLAT_LEAVES, HostArgument, Parameter, Routine, Routines, SEQUENCE_LEAVES,
-    Storage, append_range, authority, byte_element, byte_shaped, classes, describe_host_arguments,
-    describe_parameters, is_intrinsic, leaf_names, peeled, requires_authority, sequence_run,
-    tagged, uninhabited, width,
+    Carried, Class, FLAT_LEAVES, HostArgument, NamedParameter, Parameter, Routine, Routines,
+    SEQUENCE_LEAVES, Storage, append_range, authority, byte_element, byte_shaped, classes,
+    describe_host_arguments, describe_parameters, is_intrinsic, leaf_names, peeled,
+    requires_authority, sequence_run, tagged, uninhabited, width,
 };
+
+pub(super) struct Signature {
+    pub(super) params: Vec<Class>,
+    pub(super) returns: Vec<Class>,
+}
 
 /// Function and representation demand follow the same paths as emission:
 /// recognized definitions become instructions, impossible arms disappear,
@@ -108,7 +113,7 @@ impl<'a> Demand<'a> {
     /// named for the field it is held in where a definition named one, so a
     /// target can supply the entry's by name, and otherwise for the
     /// parameter and its place.
-    pub(super) fn named_params(&self, id: barb::FnId) -> Vec<(String, Class)> {
+    pub(super) fn named_params(&self, id: barb::FnId) -> Vec<NamedParameter> {
         let mut named = Vec::new();
         for (((name, ty), bounds), _) in self
             .program
@@ -125,7 +130,8 @@ impl<'a> Demand<'a> {
             named.extend(
                 leaves
                     .into_iter()
-                    .zip(classes(&self.leaves, &carried).iter().copied()),
+                    .zip(classes(&self.leaves, &carried).iter().copied())
+                    .map(|(name, class)| NamedParameter { name, class }),
             );
         }
         named
@@ -255,7 +261,7 @@ impl<'a> Demand<'a> {
 
     /// Erased and unused parameters take no machine slot; a flat product
     /// takes one per leaf.
-    pub(super) fn signature(&self, id: barb::FnId) -> (Vec<Class>, Vec<Class>) {
+    pub(super) fn signature(&self, id: barb::FnId) -> Signature {
         let mut params = Vec::new();
         for ((ty, bounds), _) in self
             .program
@@ -274,7 +280,7 @@ impl<'a> Demand<'a> {
         let returns = self.carries[result.index()]
             .representation(self.facts.result_bounds(id))
             .map_or_else(Vec::new, |carried| classes(&self.leaves, &carried).to_vec());
-        (params, returns)
+        Signature { params, returns }
     }
 
     pub(super) fn type_(&mut self, ty: barb::TypeId) -> Result<(), String> {

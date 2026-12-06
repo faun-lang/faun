@@ -5,6 +5,17 @@ use super::{
 };
 use crate::ir::Builder;
 
+pub(super) struct ExternalRoutine<'a> {
+    pub(super) routine: &'a Routine,
+    pub(super) arguments: &'a [HostArgument],
+}
+
+struct ByteRun {
+    address: ValueId,
+    len: ValueId,
+    buffer: Option<ValueId>,
+}
+
 impl Lowering<'_> {
     /// The machine values a call to something outside hands over.
     ///
@@ -15,11 +26,16 @@ impl Lowering<'_> {
     pub(super) fn outside_arguments(
         &self,
         b: &mut Builder,
-        function: barb::FnId,
-        arguments: barb::Range,
+        CallSite {
+            function,
+            arguments,
+        }: CallSite,
         locals: &Locals,
         statics: &[Option<Fact>],
-        (routine, host_args): (&Routine, &[HostArgument]),
+        ExternalRoutine {
+            routine,
+            arguments: host_args,
+        }: ExternalRoutine<'_>,
     ) -> Vec<ValueId> {
         let mut args = Vec::with_capacity(host_args.len());
         let carried = self
@@ -82,10 +98,10 @@ impl Lowering<'_> {
                         Parameter::Scalar(_) => args.push(Self::scalar(locals, atom)),
                         Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
                             let bytes = self.byte_element(ty);
-                            let (run, buffer) = self.run(b, atom, locals, statics, bytes);
+                            let run = self.run(b, atom, locals, statics, bytes);
                             // Where they start, and how many where it is asked.
-                            args.extend(run.into_iter().take(takes.width()));
-                            buffers.extend(buffer);
+                            args.extend([run.address, run.len].into_iter().take(takes.width()));
+                            buffers.extend(run.buffer);
                         }
                     }
                 }
@@ -107,7 +123,7 @@ impl Lowering<'_> {
                     .collect();
                 let bytes = self.filled_element(self.barb.function(call.function).result);
                 let count = Self::scalar(locals, *count);
-                Self::filled(b, built.primitive, (&leading, count), bytes).to_vec()
+                Self::filled(b, built.primitive, &leading, count, bytes).to_vec()
             }
         }
     }
@@ -141,14 +157,14 @@ impl Lowering<'_> {
     /// reads there, and the buffer holding them if one does: where it lies
     /// in data if it is known before the program runs, and otherwise where
     /// its bytes lie in the buffer holding them.
-    pub(super) fn run(
+    fn run(
         &self,
         b: &mut Builder,
         atom: barb::Atom,
         locals: &Locals,
         statics: &[Option<Fact>],
         element: Class,
-    ) -> ([ValueId; 2], Option<ValueId>) {
+    ) -> ByteRun {
         if let Some(Known { value, skip }) = statics[atom.0.index()].as_ref().and_then(Fact::bytes)
         {
             let bytes = self.bytes(value);
@@ -156,14 +172,18 @@ impl Lowering<'_> {
             let data = b.data(&bytes);
             let at = b.address_of(data);
             let len = b.data_len(data);
-            let run = skip.map_or([at, len], |count| {
-                let skipped = Self::skipped(b, Self::scalar(locals, count), (len, Some(known)));
+            let [address, len] = skip.map_or([at, len], |count| {
+                let skipped = Self::skipped(b, Self::scalar(locals, count), len, Some(known));
                 let start = b.convert(Class::Word, at);
                 let start = b.binary(Binary::Add, start, skipped);
                 let rest = b.binary(Binary::Sub, len, skipped);
                 [b.convert(Class::Address, start), rest]
             });
-            return (run, None);
+            return ByteRun {
+                address,
+                len,
+                buffer: None,
+            };
         }
         let lowered = locals[atom.0.index()]
             .as_ref()
@@ -173,7 +193,11 @@ impl Lowering<'_> {
         };
         let bytes = b.shape(&[element]);
         let at = b.buffer_at(BufferPosition::new(*buffer, *first), bytes);
-        ([at, *len], Some(*buffer))
+        ByteRun {
+            address: at,
+            len: *len,
+            buffer: Some(*buffer),
+        }
     }
 
     /// The class the byte string a read answers holds each byte at: the
@@ -188,10 +212,11 @@ impl Lowering<'_> {
     /// Room for `count` bytes, which the primitive fills, handed `leading`
     /// first: as many of them as it says it filled, and what it answered,
     /// which is more than `count` only where it refused.
-    pub(super) fn filled(
+    fn filled(
         b: &mut Builder,
         primitive: FunctionId,
-        (leading, count): (&[ValueId], ValueId),
+        leading: &[ValueId],
+        count: ValueId,
         element: Class,
     ) -> [ValueId; 4] {
         let count = met(b, count, Class::Word);

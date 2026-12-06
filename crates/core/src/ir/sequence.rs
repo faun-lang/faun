@@ -44,7 +44,6 @@
 //! the sequence is long, since a grown sequence ends its buffer.
 
 mod runtime;
-use runtime::Runtime;
 use runtime::copy_run;
 use runtime::define_after;
 use runtime::define_claims;
@@ -58,6 +57,7 @@ use runtime::element_at;
 use runtime::in_place;
 use runtime::scalar_width;
 use runtime::scalar_workspace;
+use runtime::{CopyOrder, Runtime};
 pub(super) use runtime::{acquire_input, allocate, input_storage};
 
 use std::collections::BTreeMap;
@@ -66,7 +66,8 @@ use super::cell::{self, Claims, byte_offset, number};
 use super::natural::{Helper, Library as NaturalLibrary};
 use super::packing::{BUFFER, NATURAL, Packed};
 use super::{
-    Binary, Builder, Class, DataId, FunctionId, Offset, Program, Relation, ValueId, Width,
+    Binary, BufferMove, BufferSlice, Builder, Class, DataId, FunctionId, Offset, Program, Relation,
+    ValueId, Width,
 };
 
 const A: Class = Class::Address;
@@ -151,6 +152,18 @@ struct Copies {
 
 /// How two sequences neither of which is empty are joined.
 #[derive(Clone, Copy)]
+pub(super) enum JoinBuffer {
+    Separate,
+    Shared,
+}
+
+#[derive(Clone, Copy)]
+enum ClaimRelease {
+    WhenTrue,
+    WhenFalse,
+}
+
+#[derive(Clone, Copy)]
 enum Joining {
     /// The second written after the first.
     After,
@@ -191,7 +204,7 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
         let reserve = self.routines[&(Growth::Push, key(element))];
         let one = number(b, 1);
@@ -241,14 +254,14 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
         index: ValueId,
     ) -> [ValueId; 3] {
         let own = self.routines[&(Growth::Replace, key(element))];
         let owned = if !self.giving_inline || element.managed().count() > INLINE_GIVING {
             b.call_one(own, &[buffer, start, len, index])
         } else if element.managed().next().is_some() {
-            self.replace_existing(b, element, (buffer, start, len), index)
+            self.replace_existing(b, element, BufferSlice::new(buffer, start, len), index)
         } else {
             let refs = b.load(Width::Word, buffer, Offset::Words(1));
             let one = number(b, 1);
@@ -279,7 +292,7 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
         index: ValueId,
     ) -> ValueId {
         let own = self.routines[&(Growth::Replace, key(element))];
@@ -314,7 +327,7 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, start, _): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, .. }: BufferSlice,
         index: ValueId,
     ) -> [ValueId; 3] {
         let at = b.binary(Binary::Add, start, index);
@@ -330,7 +343,7 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 2] {
         let own = self.routines[&(Growth::Replace, key(element))];
         let refs = b.load(Width::Word, buffer, Offset::Words(1));
@@ -363,12 +376,16 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
-        (from, from_start, count): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
+        BufferSlice {
+            buffer: from,
+            start: from_start,
+            len: count,
+        }: BufferSlice,
     ) -> [ValueId; 2] {
         let copies = self.copies.expect("growing by a sequence copies one");
-        let from_run = (from, from_start, count);
-        let turned = in_place(b, (buffer, start, len), from_run);
+        let from_run = BufferSlice::new(from, from_start, count);
+        let turned = in_place(b, BufferSlice::new(buffer, start, len), from_run);
         let joined = b.if_(
             turned,
             &[A, W],
@@ -383,7 +400,8 @@ impl Library {
                 b.yield_(&[from, from_start]);
             },
             |b| {
-                let joined = self.prepend_copied(b, element, (buffer, start, len), from_run);
+                let joined =
+                    self.prepend_copied(b, element, BufferSlice::new(buffer, start, len), from_run);
                 b.yield_(&joined);
             },
         );
@@ -397,8 +415,12 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
-        (from, from_start, count): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
+        BufferSlice {
+            buffer: from,
+            start: from_start,
+            len: count,
+        }: BufferSlice,
     ) -> [ValueId; 2] {
         let copies = self.copies.expect("growing by a sequence copies one");
         let routine = self.routines[&(Growth::Prepend, key(element))];
@@ -410,7 +432,13 @@ impl Library {
         let last = b.binary(Binary::Sub, past, one);
         let last = self.element(b, from, element.size, last);
         if let Some(width) = self.copied_width(element) {
-            copy_run(b, (width, element.size), (last, into), count, true);
+            copy_run(
+                b,
+                width,
+                element.size,
+                BufferMove::new(last, count, into),
+                CopyOrder::Reverse,
+            );
         } else {
             b.call(copies.copy_reversed, &[last, into, count, room]);
         }
@@ -443,7 +471,7 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
         (from_start, count): (ValueId, ValueId),
     ) -> [ValueId; 2] {
         let width = self
@@ -457,11 +485,23 @@ impl Library {
         let last = b.binary(Binary::Sub, past, one);
         let last = self.element(b, buffer, element.size, last);
         let into = self.element(b, fresh, element.size, front);
-        copy_run(b, (width, element.size), (last, into), count, true);
+        copy_run(
+            b,
+            width,
+            element.size,
+            BufferMove::new(last, count, into),
+            CopyOrder::Reverse,
+        );
         let rest = self.element(b, buffer, element.size, start);
         let after = b.binary(Binary::Add, front, count);
         let after = self.element(b, fresh, element.size, after);
-        copy_run(b, (width, element.size), (rest, after), len, false);
+        copy_run(
+            b,
+            width,
+            element.size,
+            BufferMove::new(rest, len, after),
+            CopyOrder::Forward,
+        );
         self.claims.release(b, BUFFER, buffer);
         [fresh, front]
     }
@@ -493,7 +533,11 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, from_start, count): (ValueId, ValueId, ValueId),
+        BufferSlice {
+            buffer,
+            start: from_start,
+            len: count,
+        }: BufferSlice,
     ) {
         let first = self.element(b, buffer, element.size, from_start);
         let width = if element.size == u64::from(self.word_bits / 8) {
@@ -549,17 +593,28 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (first, then): ((ValueId, ValueId, ValueId), (ValueId, ValueId, ValueId)),
-        run: bool,
+        first: BufferSlice,
+        then: BufferSlice,
+        join: JoinBuffer,
     ) -> [ValueId; 2] {
         match self.routines.get(&(Growth::Join, key(element))) {
-            Some(&join) if !run => {
-                let args = [first.0, first.1, first.2, then.0, then.1, then.2];
-                let joined = b.call(join, &args);
+            Some(&routine) if matches!(join, JoinBuffer::Separate) => {
+                let args = [
+                    first.buffer,
+                    first.start,
+                    first.len,
+                    then.buffer,
+                    then.start,
+                    then.len,
+                ];
+                let joined = b.call(routine, &args);
                 [joined[0], joined[1]]
             }
             _ => {
-                let joining = if run { Joining::Run } else { Joining::After };
+                let joining = match join {
+                    JoinBuffer::Shared => Joining::Run,
+                    JoinBuffer::Separate => Joining::After,
+                };
                 self.extended(b, element, first, then, joining)
             }
         }
@@ -571,8 +626,16 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (first, first_start, first_len): (ValueId, ValueId, ValueId),
-        (then, then_start, then_len): (ValueId, ValueId, ValueId),
+        BufferSlice {
+            buffer: first,
+            start: first_start,
+            len: first_len,
+        }: BufferSlice,
+        BufferSlice {
+            buffer: then,
+            start: then_start,
+            len: then_len,
+        }: BufferSlice,
         joining: Joining,
     ) -> [ValueId; 2] {
         let zero = number(b, 0);
@@ -594,8 +657,8 @@ impl Library {
                         b.yield_(&[first, first_start]);
                     },
                     |b| {
-                        let first = (first, first_start, first_len);
-                        let then = (then, then_start, then_len);
+                        let first = BufferSlice::new(first, first_start, first_len);
+                        let then = BufferSlice::new(then, then_start, then_len);
                         let joined = match joining {
                             Joining::After => self.joined(b, element, first, then),
                             Joining::Either => self.joined_either(b, element, first, then),
@@ -622,7 +685,7 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (buffer, start, len): (ValueId, ValueId, ValueId),
+        BufferSlice { buffer, start, len }: BufferSlice,
     ) -> [ValueId; 3] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let one = number(b, 1);
@@ -666,8 +729,16 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (first, first_start, first_len): (ValueId, ValueId, ValueId),
-        (then, then_start, then_len): (ValueId, ValueId, ValueId),
+        BufferSlice {
+            buffer: first,
+            start: first_start,
+            len: first_len,
+        }: BufferSlice,
+        BufferSlice {
+            buffer: then,
+            start: then_start,
+            len: then_len,
+        }: BufferSlice,
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let copies = self.copies.expect("growing by a sequence copies one");
@@ -695,13 +766,21 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (first, first_start, first_len): (ValueId, ValueId, ValueId),
-        (then, then_start, then_len): (ValueId, ValueId, ValueId),
+        BufferSlice {
+            buffer: first,
+            start: first_start,
+            len: first_len,
+        }: BufferSlice,
+        BufferSlice {
+            buffer: then,
+            start: then_start,
+            len: then_len,
+        }: BufferSlice,
     ) -> [ValueId; 2] {
         let after = self.routines[&(Growth::Extend, key(element))];
         let copies = self.copies.expect("growing by a sequence copies one");
         let inside = run_of(b, (first_start, first_len), (then_start, then_len));
-        self.release_where(b, (inside, true), then);
+        self.release_where(b, inside, ClaimRelease::WhenTrue, then);
         let room = b.call_one(after, &[first, first_start, first_len, then_len]);
         let start = kept_start(b, (first, room), first_start);
         let end = b.binary(Binary::Add, start, first_len);
@@ -718,7 +797,7 @@ impl Library {
         );
         let from = self.element(b, source[0], element.size, source[1]);
         b.call(copies.copy, &[from, into, then_len, room]);
-        self.release_where(b, (inside, false), then);
+        self.release_where(b, inside, ClaimRelease::WhenFalse, then);
         [room, start]
     }
 
@@ -726,16 +805,18 @@ impl Library {
     fn release_where(
         &self,
         b: &mut Builder<'_>,
-        (condition, yes): (ValueId, bool),
+        condition: ValueId,
+        release_on: ClaimRelease,
         buffer: ValueId,
     ) {
-        let release = |b: &mut Builder<'_>, here: bool| {
-            if here {
-                b.call(self.release, &[buffer]);
-            }
+        let release = |b: &mut Builder<'_>| {
+            b.call(self.release, &[buffer]);
             b.yield_(&[]);
         };
-        b.if_(condition, &[], |b| release(b, yes), |b| release(b, !yes));
+        match release_on {
+            ClaimRelease::WhenTrue => b.if_(condition, &[], release, |b| b.yield_(&[])),
+            ClaimRelease::WhenFalse => b.if_(condition, &[], |b| b.yield_(&[]), release),
+        };
     }
 
     /// Two sequences neither of which is empty, the second grown at its
@@ -747,30 +828,28 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        first: (ValueId, ValueId, ValueId),
-        then: (ValueId, ValueId, ValueId),
+        first: BufferSlice,
+        then: BufferSlice,
     ) -> [ValueId; 2] {
-        let (first_buffer, first_start, first_len) = first;
-        let (then_buffer, then_start, then_len) = then;
         let one = number(b, 1);
         let zero = number(b, 0);
-        let refs = b.load(Width::Word, first_buffer, Offset::Words(1));
+        let refs = b.load(Width::Word, first.buffer, Offset::Words(1));
         let first_alone = b.compare(Relation::Equal, refs, one);
-        let capacity = b.load(Width::Word, first_buffer, Offset::Words(CAPACITY));
-        let end = b.binary(Binary::Add, first_start, first_len);
-        let past = b.binary(Binary::Add, end, then_len);
+        let capacity = b.load(Width::Word, first.buffer, Offset::Words(CAPACITY));
+        let end = b.binary(Binary::Add, first.start, first.len);
+        let past = b.binary(Binary::Add, end, then.len);
         let short = b.compare(Relation::Less, capacity, past);
         let fits = b.binary(Binary::Sub, one, short);
         let after = b.binary(Binary::Mul, first_alone, fits);
-        let refs = b.load(Width::Word, then_buffer, Offset::Words(1));
+        let refs = b.load(Width::Word, then.buffer, Offset::Words(1));
         let then_alone = b.compare(Relation::Equal, refs, one);
-        let cramped = b.compare(Relation::Less, then_start, first_len);
+        let cramped = b.compare(Relation::Less, then.start, first.len);
         let roomy = b.binary(Binary::Sub, one, cramped);
         // Strictly longer: two of a length, as a stream's chunks read onto
         // what came before are, grow the first at its end, so a sequence
         // built at its end never switches ends and leaves blocks of every
         // size behind it.
-        let longer = b.compare(Relation::Less, first_len, then_len);
+        let longer = b.compare(Relation::Less, first.len, then.len);
         let either = b.binary(Binary::Add, roomy, longer);
         let grows = b.compare(Relation::Less, zero, either);
         let no_after = b.binary(Binary::Sub, one, after);
@@ -797,8 +876,16 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        (first, first_start, first_len): (ValueId, ValueId, ValueId),
-        (then, then_start, then_len): (ValueId, ValueId, ValueId),
+        BufferSlice {
+            buffer: first,
+            start: first_start,
+            len: first_len,
+        }: BufferSlice,
+        BufferSlice {
+            buffer: then,
+            start: then_start,
+            len: then_len,
+        }: BufferSlice,
     ) -> [ValueId; 2] {
         let before = self.routines[&(Growth::Prepend, key(element))];
         let copies = self.copies.expect("growing by a sequence copies one");
@@ -820,8 +907,8 @@ impl Library {
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
-        sequence: (ValueId, ValueId, ValueId),
-        (from, count, to): (ValueId, ValueId, ValueId),
+        sequence: BufferSlice,
+        BufferMove { from, count, to }: BufferMove,
     ) -> [ValueId; 2] {
         let [owned, front] = self.own(b, element, sequence);
         let read = b.binary(Binary::Add, front, from);
@@ -829,7 +916,13 @@ impl Library {
         let written = b.binary(Binary::Add, front, to);
         let written = self.element(b, owned, element.size, written);
         if let Some(width) = self.copied_width(element) {
-            copy_run(b, (width, element.size), (read, written), count, false);
+            copy_run(
+                b,
+                width,
+                element.size,
+                BufferMove::new(read, count, written),
+                CopyOrder::Forward,
+            );
             return [owned, front];
         }
         let stride = number(b, element.size);
@@ -1031,8 +1124,8 @@ fn define_joins(program: &mut Program, library: &mut Library, joins: &[Packed]) 
     for (n, element) in joins.iter().enumerate() {
         let id = program.declare(&format!("seq.join.{n}"), &[A, W, W, A, W, W], &[A, W]);
         program.define(id, |b, args| {
-            let first = (args[0], args[1], args[2]);
-            let then = (args[3], args[4], args[5]);
+            let first = BufferSlice::new(args[0], args[1], args[2]);
+            let then = BufferSlice::new(args[3], args[4], args[5]);
             let joined = library.extended(b, element, first, then, Joining::Either);
             b.ret(&joined);
         });

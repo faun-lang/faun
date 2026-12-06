@@ -554,15 +554,37 @@ pub(super) fn first_digit(b: &mut Builder<'_>, a: ValueId, word: usize) -> Value
     address(b, a, header)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Carry {
+    Add,
+    Subtract,
+}
+
+impl Carry {
+    const fn run(self) -> Run {
+        match self {
+            Self::Add => Run::Add,
+            Self::Subtract => Run::Sub,
+        }
+    }
+}
+
+pub(super) struct DigitTail {
+    pub(super) from: ValueId,
+    pub(super) len: ValueId,
+    pub(super) carry: ValueId,
+}
+
 /// Digits `from` up to `len` of `a` written to `out`, `carry` added to the
 /// first and what that carries to the next, and what carries out of the
 /// last: the rest of a sum past the shorter operand. A borrow taken
-/// likewise where `borrows` says, for the rest of a difference.
+/// propagates through the remaining digits of a difference.
 pub(super) fn carried_on(
     b: &mut Builder<'_>,
-    (out, a): (ValueId, ValueId),
-    (from, len, carry): (ValueId, ValueId, ValueId),
-    borrows: bool,
+    out: ValueId,
+    a: ValueId,
+    DigitTail { from, len, carry }: DigitTail,
+    operation: Carry,
     word: usize,
 ) -> ValueId {
     let one = number(b, 1);
@@ -571,11 +593,12 @@ pub(super) fn carried_on(
         let done = eq(b, i, len);
         b.exit_if(done, |b| b.break_(&[carry]));
         let x = read_digit(b, a, i, word);
-        let (digit, carry) = if borrows {
-            (sub(b, x, carry), lt(b, x, carry))
-        } else {
-            let sum = add(b, x, carry);
-            (sum, lt(b, sum, carry))
+        let (digit, carry) = match operation {
+            Carry::Subtract => (sub(b, x, carry), lt(b, x, carry)),
+            Carry::Add => {
+                let sum = add(b, x, carry);
+                (sum, lt(b, sum, carry))
+            }
         };
         write_digit(b, out, i, digit, word);
         let next = add(b, i, one);
@@ -588,19 +611,31 @@ pub(super) fn carried_on(
 /// run, it takes the digits both have, and the carry is carried on through
 /// the rest; otherwise one loop reads a digit of `short` or nought past
 /// its last, which is less to write than a loop and another after it.
+struct Operands {
+    out: ValueId,
+    long: ValueId,
+    short: ValueId,
+}
+
 fn paired(
     b: &mut Builder<'_>,
-    (runs, run): (Runs, Run),
-    (out, long, short): (ValueId, ValueId, ValueId),
+    runs: Runs,
+    operation: Carry,
+    Operands { out, long, short }: Operands,
     word: usize,
 ) -> ValueId {
     let len = length(b, long);
     let common = length(b, short);
-    let borrows = run == Run::Sub;
+    let run = operation.run();
     if runs.provided(run).is_some() {
         let at = [out, long, short].map(|v| first_digit(b, v, word));
         let carry = runs.call(b, run, [at[0], at[1], at[2], common]);
-        return carried_on(b, (out, long), (common, len, carry), borrows, word);
+        let tail = DigitTail {
+            from: common,
+            len,
+            carry,
+        };
+        return carried_on(b, out, long, tail, operation, word);
     }
     let (zero, one) = (number(b, 0), number(b, 1));
     b.loop_(&[zero, zero], &[W], |b, state| {
@@ -618,10 +653,9 @@ fn paired(
             },
             |b| b.yield_(&[zero]),
         )[0];
-        let (digit, carry) = if borrows {
-            crate::ir::digits::sub_borrow(b, x, y, carry)
-        } else {
-            crate::ir::digits::add_carry(b, x, y, carry)
+        let (digit, carry) = match operation {
+            Carry::Subtract => crate::ir::digits::sub_borrow(b, x, y, carry),
+            Carry::Add => crate::ir::digits::add_carry(b, x, y, carry),
         };
         write_digit(b, out, i, digit, word);
         let next = add(b, i, one);
@@ -649,7 +683,7 @@ pub(super) fn addition(p: &mut Program, storage: Storage) -> FunctionId {
         let one = number(b, 1);
         let cap = add(b, len, one);
         let out = b.call_one(alloc, &[cap]);
-        let carry = paired(b, (runs, Run::Add), (out, long, short), word);
+        let carry = paired(b, runs, Carry::Add, Operands { out, long, short }, word);
         write_digit(b, out, len, carry, word);
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
@@ -915,7 +949,17 @@ pub(super) fn monus(p: &mut Program, storage: Storage, compare: FunctionId) -> F
         });
         let len = length(b, a);
         let out = b.call_one(alloc, &[len]);
-        paired(b, (runs, Run::Sub), (out, a, c), word);
+        paired(
+            b,
+            runs,
+            Carry::Subtract,
+            Operands {
+                out,
+                long: a,
+                short: c,
+            },
+            word,
+        );
         let result = b.call_one(finish, &[out]);
         b.ret(&[result]);
     });

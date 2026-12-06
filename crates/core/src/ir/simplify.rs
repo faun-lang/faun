@@ -365,9 +365,13 @@ impl rewrite::Pass for Simplify {
                 left,
                 right,
             } => {
-                let Some((format, a, c)) =
-                    self.wrote
-                        .nonnegative_difference(rebuild.source(), left, right)
+                let Some(float_sign::Difference {
+                    format,
+                    left: a,
+                    right: c,
+                }) = self
+                    .wrote
+                    .nonnegative_difference(rebuild.source(), left, right)
                 else {
                     return false;
                 };
@@ -478,10 +482,17 @@ impl Simplify {
             }
             return true;
         }
-        let Some((test, swapped)) = self.wrote.asks(rebuild.source(), condition) else {
+        let Some(BranchTest {
+            condition: test,
+            order,
+        }) = self.wrote.asks(rebuild.source(), condition)
+        else {
             return self.threading(rebuild, b, condition, arms, results);
         };
-        let [then_region, else_region] = if swapped { [arms[1], arms[0]] } else { arms };
+        let [then_region, else_region] = match order {
+            ArmOrder::Same => arms,
+            ArmOrder::Reversed => [arms[1], arms[0]],
+        };
         if self.threading(rebuild, b, test, [then_region, else_region], results) {
             return true;
         }
@@ -578,13 +589,27 @@ enum BranchValue {
 }
 
 /// A branch's arms, then and else, and its results.
-type Branch<'a> = ([RegionId; 2], &'a [ValueId]);
+#[derive(Clone)]
+struct Branch<T> {
+    regions: [RegionId; 2],
+    results: T,
+}
+
+enum ArmOrder {
+    Same,
+    Reversed,
+}
+
+struct BranchTest {
+    condition: ValueId,
+    order: ArmOrder,
+}
 
 /// What wrote each value, and which of its results the value is, which is
 /// what lets one instruction be read together with the ones it reads.
 struct Wrote(
     Vec<Option<(Op, Class, usize)>>,
-    Vec<Vec<([RegionId; 2], Vec<ValueId>)>>,
+    Vec<Vec<Branch<Vec<ValueId>>>>,
 );
 
 impl Wrote {
@@ -603,7 +628,10 @@ impl Wrote {
                 } = op
                     && !results.is_empty()
                 {
-                    branches[condition.index()].push(([then_region, else_region], results.clone()));
+                    branches[condition.index()].push(Branch {
+                        regions: [then_region, else_region],
+                        results: results.clone(),
+                    });
                 }
                 for (at, value) in results.into_iter().enumerate() {
                     bounded[value.index()] = Some((op, source.class(value), at));
@@ -614,10 +642,13 @@ impl Wrote {
     }
 
     /// Every branch answering something on `condition`.
-    fn branches_for(&self, condition: ValueId) -> Vec<Branch<'_>> {
+    fn branches_for(&self, condition: ValueId) -> Vec<Branch<&[ValueId]>> {
         self.1[condition.index()]
             .iter()
-            .map(|(regions, results)| (*regions, results.as_slice()))
+            .map(|branch| Branch {
+                regions: branch.regions,
+                results: branch.results.as_slice(),
+            })
             .collect()
     }
 
@@ -630,7 +661,7 @@ impl Wrote {
     ) -> [Vec<(ValueId, BranchValue)>; 2] {
         let source = rebuild.source();
         let mut sides: [Vec<(ValueId, BranchValue)>; 2] = [Vec::new(), Vec::new()];
-        for (regions, results) in self.branches_for(condition) {
+        for Branch { regions, results } in self.branches_for(condition) {
             // One not yet written is not before this one.
             if results.iter().all(|&was| rebuild.standing(was).is_none()) {
                 continue;
@@ -674,7 +705,7 @@ impl Wrote {
     /// asking whether one of its results is a number one arm answers and
     /// the other cannot: if so, that branch's own condition and whether the
     /// answer runs the arms the other way round.
-    fn asks(&self, source: &Program, condition: ValueId) -> Option<(ValueId, bool)> {
+    fn asks(&self, source: &Program, condition: ValueId) -> Option<BranchTest> {
         let Op::Compare {
             relation: Relation::Equal,
             left,
@@ -700,8 +731,14 @@ impl Wrote {
         let otherwise = self.branch_returns(source, else_region, at, expected)?;
         // Nothing is decided where both arms answer alike.
         match (taken, otherwise) {
-            (true, false) => Some((test, false)),
-            (false, true) => Some((test, true)),
+            (true, false) => Some(BranchTest {
+                condition: test,
+                order: ArmOrder::Same,
+            }),
+            (false, true) => Some(BranchTest {
+                condition: test,
+                order: ArmOrder::Reversed,
+            }),
             _ => None,
         }
     }

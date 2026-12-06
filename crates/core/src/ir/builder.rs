@@ -632,10 +632,10 @@ impl Builder<'_> {
     /// Avoid allocating a result vector for a single value.
     fn push_one(&mut self, op: Op, class: Class) -> ValueId {
         self.open();
-        let (value, results) = self.program.mint_one(class);
+        let minted = self.program.mint_one(class);
         self.ops.push(op);
-        self.results.push(results);
-        value
+        self.results.push(minted.range);
+        minted.value
     }
 
     fn push(&mut self, op: Op, classes: &[Class]) -> Vec<ValueId> {

@@ -1,6 +1,7 @@
 use super::{
-    Advised, ClauseResolver, HashMap, HashSet, ModuleSyntax, PassError, Rebinding, Symbol,
-    equalities, error, h, names_bound, prepend_equalities, s,
+    Advised, Alternatives, BindingContext, ClauseResolver, HashMap, HashSet, ModuleSyntax,
+    PassError, PatternAlternatives, PatternContext, Rebinding, RebindingScope, Symbol, equalities,
+    error, h, names_bound, prepend_equalities, s,
 };
 
 impl ClauseResolver<'_> {
@@ -40,12 +41,12 @@ impl ClauseResolver<'_> {
             s::ExprKind::Is(tested, pattern) => {
                 self.part_compared(pattern, tree[tested].span.text(self.source))?;
                 let value = self.expr(tested)?;
-                let outer = std::mem::replace(&mut self.matching, true);
+                let outer = std::mem::replace(&mut self.pattern_context, PatternContext::Match);
                 let comparing = self.compared.replace(Vec::new());
                 self.shadowing = Some(HashSet::default());
                 let pattern = self.pattern(pattern);
                 self.shadowing = None;
-                self.matching = outer;
+                self.pattern_context = outer;
                 let compared = std::mem::replace(&mut self.compared, comparing);
                 let tested = h::ExprKind::Is(Box::new(value), pattern?);
                 let tested = self.sites.expr(expression.span, tested);
@@ -69,7 +70,7 @@ impl ClauseResolver<'_> {
                 left,
                 right,
             } => {
-                let (left, right) = self.either(left, right)?;
+                let Alternatives { left, right } = self.either(left, right)?;
                 h::ExprKind::Binary(s::BinaryOp::Or, Box::new(left), Box::new(right))
             }
             _ => return self.expr(id),
@@ -82,12 +83,12 @@ impl ClauseResolver<'_> {
     pub(super) fn arm(&mut self, arm: s::Arm) -> Result<h::Arm, PassError> {
         self.part_compared(arm.pattern, "value")?;
         let before = self.locals.clone();
-        let outer = std::mem::replace(&mut self.matching, true);
+        let outer = std::mem::replace(&mut self.pattern_context, PatternContext::Match);
         let comparing = self.compared.replace(Vec::new());
         self.shadowing = Some(HashSet::default());
         let pattern = self.pattern(arm.pattern);
         self.shadowing = None;
-        self.matching = outer;
+        self.pattern_context = outer;
         let compared = std::mem::replace(&mut self.compared, comparing).unwrap_or_default();
         let resolved = pattern.and_then(|pattern| {
             let written = arm.guard.map(|guard| self.condition(guard)).transpose()?;
@@ -168,12 +169,16 @@ impl ClauseResolver<'_> {
         }
         let local = self.fresh_local();
         self.locals.insert(spelling, local);
-        if self.binding {
+        if self.binding_context == BindingContext::Binding {
             self.rebound.push(Rebinding {
                 local,
                 span: name.0,
                 name: spelling,
-                nested: self.nested > 0,
+                scope: if self.nested > 0 {
+                    RebindingScope::Nested
+                } else {
+                    RebindingScope::Clause
+                },
             });
         }
         Ok(h::Pattern::Bind(local))
@@ -184,7 +189,7 @@ impl ClauseResolver<'_> {
     /// one is gone after the branch.
     pub(super) fn all_read(&self) -> Result<(), PassError> {
         let Some(&Rebinding {
-            span, name, nested, ..
+            span, name, scope, ..
         }) = self
             .rebound
             .iter()
@@ -193,7 +198,7 @@ impl ClauseResolver<'_> {
             return Ok(());
         };
         let shown = self.symbols.text(name);
-        let help = if nested {
+        let help = if scope == RebindingScope::Nested {
             format!(
                 "bind the branch result to keep the updated value: `{shown} = if … then … else {shown}`"
             )
@@ -251,7 +256,7 @@ impl ClauseResolver<'_> {
         &mut self,
         left: s::ExprId,
         right: s::ExprId,
-    ) -> Result<(h::Expr, h::Expr), PassError> {
+    ) -> Result<Alternatives, PassError> {
         let before = self.locals.clone();
         let left = self.condition(left)?;
         let after_left = std::mem::replace(&mut self.locals, before.clone());
@@ -276,7 +281,7 @@ impl ClauseResolver<'_> {
                 self.tested.push(*name);
             }
         }
-        Ok((left, right))
+        Ok(Alternatives { left, right })
     }
 
     /// A clause's body: a block's lines, or one expression, its answer.
@@ -322,7 +327,7 @@ impl ClauseResolver<'_> {
             };
             let resolved = self.expr(value)?;
             self.shadowing = Some(HashSet::default());
-            self.binding = true;
+            self.binding_context = BindingContext::Binding;
             let pattern = match pattern {
                 Some(pattern) => self.total_pattern(pattern),
                 None if tree.is_unit_valued(value) => self.pattern_written(&s::Pattern::Record {
@@ -332,7 +337,7 @@ impl ClauseResolver<'_> {
                 }),
                 None => self.pattern_written(&s::Pattern::Wild(tree[value].span)),
             };
-            self.binding = false;
+            self.binding_context = BindingContext::Outside;
             self.shadowing = None;
             bindings.push(h::Binding {
                 pattern: pattern?,
@@ -459,7 +464,7 @@ impl ClauseResolver<'_> {
         };
         // A name bound twice, or `==name`, asks an equality of the whole
         // clause, which an alternative not holding it could not answer.
-        let choosing = std::mem::replace(&mut self.choosing, true);
+        let choosing = std::mem::replace(&mut self.alternatives, PatternAlternatives::Inside);
         let first = self.pattern(alternatives[0])?;
         let bound = newly(&self.locals);
         let outer = self.alternative.replace(bound.clone());
@@ -485,7 +490,7 @@ impl ClauseResolver<'_> {
             resolved.push(pattern);
         }
         self.alternative = outer;
-        self.choosing = choosing;
+        self.alternatives = choosing;
         Ok(h::Pattern::Or(resolved))
     }
 

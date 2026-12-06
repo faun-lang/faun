@@ -68,7 +68,23 @@ pub(crate) fn lower_definition(program: p::Program, cx: &Context) -> Result<Defi
     })
 }
 
-type Widening = Vec<(Option<Symbol>, Vec<(Type, Type)>)>;
+struct Widening {
+    constructor: Option<Symbol>,
+    fields: Vec<FieldWidening>,
+}
+
+struct FieldWidening {
+    source: Type,
+    target: Type,
+}
+
+fn pair_fields(source: Vec<Type>, target: impl IntoIterator<Item = Type>) -> Vec<FieldWidening> {
+    source
+        .into_iter()
+        .zip(target)
+        .map(|(source, target)| FieldWidening { source, target })
+        .collect()
+}
 
 struct Lowerer<'a> {
     cx: &'a Context,
@@ -326,19 +342,22 @@ impl<'a> Lowerer<'a> {
         }
         self.collect_type(from)?;
         self.collect_type(to)?;
-        for (source, target) in self
+        for FieldWidening { source, target } in self
             .widening_fields(from, to)?
             .into_iter()
-            .flat_map(|(_, pairs)| pairs)
+            .flat_map(|widening| widening.fields)
         {
             self.collect_widening(source, target)?;
         }
         Ok(())
     }
 
-    fn widening_fields(&self, from: Type, to: Type) -> Result<Widening, PassError> {
+    fn widening_fields(&self, from: Type, to: Type) -> Result<Vec<Widening>, PassError> {
         if let (Some(source), Some(target)) = (from.members(), to.members()) {
-            return Ok(vec![(None, source.into_iter().zip(target).collect())]);
+            return Ok(vec![Widening {
+                constructor: None,
+                fields: pair_fields(source, target),
+            }]);
         }
         let target = to.constructors(&self.program.data, &self.cx.symbols)?;
         from.constructors(&self.program.data, &self.cx.symbols)?
@@ -350,10 +369,10 @@ impl<'a> Lowerer<'a> {
                     .ok_or_else(|| {
                         error("a widened type lacks one of its source's constructors")
                     })?;
-                Ok((
-                    Some(constructor),
-                    fields.into_iter().zip(widened.iter().copied()).collect(),
-                ))
+                Ok(Widening {
+                    constructor: Some(constructor),
+                    fields: pair_fields(fields, widened.iter().copied()),
+                })
             })
             .collect()
     }
@@ -570,28 +589,28 @@ impl<'a> Lowerer<'a> {
                     parameters[0],
                     context.type_ids[&from],
                     |builder, built, fields| {
-                        let (constructor, pairs) = plan
+                        let widening = plan
                             .iter()
-                            .find(|(constructor, _)| {
-                                constructor.is_none_or(|constructor| {
+                            .find(|widening| {
+                                widening.constructor.is_none_or(|constructor| {
                                     context.constructor_ids[&(constructor, from)] == built
                                 })
                             })
                             .expect("the plan has every constructor of its source");
-                        let fields = match constructor {
+                        let fields = match widening.constructor {
                             Some(_) => context.arm_fields(builder, from, fields),
                             None => fields.to_vec(),
                         };
                         let widened: Vec<_> = fields
                             .iter()
-                            .zip(pairs)
-                            .map(|(field, (source, target))| {
+                            .zip(&widening.fields)
+                            .map(|(field, FieldWidening { source, target })| {
                                 context.widen(builder, *field, *source, *target)
                             })
                             .collect();
-                        match constructor {
+                        match widening.constructor {
                             Some(constructor) => {
-                                context.construct(builder, *constructor, to, &widened)
+                                context.construct(builder, constructor, to, &widened)
                             }
                             None => builder.con(context.record_constructor_ids[&to], &widened),
                         }

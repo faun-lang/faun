@@ -1,7 +1,7 @@
 use super::{
     BoundSubstitutions, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, ModuleId,
-    PassError, Signature, Specializer, Symbol, Ty, Type, TypeKind, TypeVariable, View, error,
-    match_type, meet, ordinary_variables, substitute_type, surface_type, t,
+    ModuleSite, PassError, Signature, Specializer, Symbol, Ty, Type, TypeKind, TypeVariable, View,
+    error, match_type, meet, ordinary_variables, substitute_type, surface_type, t,
 };
 
 impl Specializer<'_> {
@@ -98,7 +98,7 @@ impl Specializer<'_> {
                 instance: Instance::Written,
             }
         };
-        self.request_at(key.clone(), (module, span))?;
+        self.request_at(key.clone(), ModuleSite { module, span })?;
         Ok(ExprKind::DirectCall(key, arguments))
     }
 

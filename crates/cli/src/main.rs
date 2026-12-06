@@ -19,6 +19,7 @@ use faun_aarch64_macos::Aarch64Macos;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{DependencyScope, Packages};
+use faun_frontend::platform::DebugMode;
 use faun_frontend::{Comparison, Failure, Reporting, Side};
 use faun_mos6502_sim65::{Mos6502Nes, Mos6502Sim65};
 use faun_wasm32_wasi::Wasm32Wasi;
@@ -176,11 +177,11 @@ fn build(
     output: &Path,
     favour: Favour,
     symbols: SymbolTable,
-    debug: bool,
+    debug: DebugMode,
 ) -> Result<(), Diagnostic> {
     let faun_frontend::Package::Application(barb) = faun_frontend::check_package_using(
         source,
-        &faun_driver::platform(target).with_debug(debug.into()),
+        &faun_driver::platform(target).with_debug(debug),
         &resolve_packages(source)?,
     )?
     else {
@@ -201,14 +202,14 @@ fn build(
 fn run(
     source: &Path,
     target: &dyn Target,
-    debug: bool,
+    debug: DebugMode,
     args: &[String],
 ) -> Result<ExitCode, Diagnostic> {
     let runner = find_runner(target)?;
     let image = faun_driver::compile_barb(
         faun_frontend::lower_to_barb_using(
             source,
-            &faun_driver::platform(target).with_debug(debug.into()),
+            &faun_driver::platform(target).with_debug(debug),
             &resolve_packages(source)?,
         )?,
         target,
@@ -241,12 +242,17 @@ fn stopping_signal(_status: std::process::ExitStatus) -> Option<i32> {
     None
 }
 
-fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result<(), Diagnostic> {
+fn test(
+    source: &Path,
+    target: &dyn Target,
+    debug: DebugMode,
+    color: Color,
+) -> Result<(), Diagnostic> {
     let runner = find_runner(target)?;
     let packages = resolve_packages(source)?;
     let mut tests = faun_frontend::lower_tests_to_barb_using(
         source,
-        &faun_driver::platform(target).with_debug(debug.into()),
+        &faun_driver::platform(target).with_debug(debug),
         &packages,
         Reporting::Each,
     )?;
