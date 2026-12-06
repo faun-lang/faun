@@ -85,7 +85,7 @@ impl Checker<'_> {
                     .then(|| self.mismatch_in(module, value, actual, expected, reason))
             })
             // The update inside a path has the span of the whole one.
-            .find(|error| error.at != Some(ModuleSite { module, span }));
+            .find(|error| error.at != ModuleSite { module, span });
         replaced.map_or_else(
             || self.mismatch(module, span, &copied.ty, &shape, reason),
             |error| self.explain(error, module, Cause::Containing(copied), None),

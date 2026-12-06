@@ -123,12 +123,50 @@ pub(crate) struct SiteLabel {
     pub(crate) text: String,
 }
 
+/// What an error says, before its place is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unplaced {
+    message: String,
+    advice: Box<Advice>,
+}
+
+impl Unplaced {
+    pub(crate) fn at(self, module: crate::ModuleId, span: Span) -> PassError {
+        PassError {
+            message: self.message,
+            at: ModuleSite { module, span },
+            advice: self.advice,
+            secondary: Vec::new(),
+        }
+    }
+}
+
+impl From<String> for Unplaced {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            advice: Box::default(),
+        }
+    }
+}
+
+impl From<&str> for Unplaced {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_owned())
+    }
+}
+
+impl Advised for Unplaced {
+    fn advice(&mut self) -> &mut Advice {
+        &mut self.advice
+    }
+}
+
 /// Passes record module spans so they can report errors without source text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PassError {
     pub message: String,
-    /// A later pass may supply the location when it is unknown here.
-    pub at: Option<ModuleSite>,
+    pub at: ModuleSite,
     /// Boxing keeps the result small on the success path.
     pub advice: Box<Advice>,
     pub secondary: Vec<SiteLabel>,
@@ -136,13 +174,7 @@ pub(crate) struct PassError {
 
 impl PassError {
     pub(crate) fn at(module: crate::ModuleId, span: Span, message: impl Into<String>) -> Self {
-        Self::from(message.into()).placed(module, span)
-    }
-
-    #[must_use]
-    pub(crate) const fn placed(mut self, module: crate::ModuleId, span: Span) -> Self {
-        self.at = Some(ModuleSite { module, span });
-        self
+        Unplaced::from(message.into()).at(module, span)
     }
 
     #[must_use]
@@ -169,11 +201,8 @@ impl PassError {
         self,
         source: impl Fn(crate::ModuleId) -> &'s Source,
     ) -> Diagnostic {
-        let diagnostic = Diagnostic::new(self.message);
-        let diagnostic = match self.at {
-            Some(ModuleSite { module, span }) => diagnostic.at(source(module), span),
-            None => diagnostic,
-        };
+        let ModuleSite { module, span } = self.at;
+        let diagnostic = Diagnostic::new(self.message).at(source(module), span);
         let mut diagnostic = diagnostic.advised(*self.advice);
         for SiteLabel {
             site: ModuleSite { module, span },
@@ -186,26 +215,65 @@ impl PassError {
     }
 }
 
-impl From<String> for PassError {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            at: None,
-            advice: Box::default(),
-            secondary: Vec::new(),
-        }
-    }
-}
-
-impl From<&str> for PassError {
-    fn from(message: &str) -> Self {
-        Self::from(message.to_owned())
-    }
-}
-
 impl Advised for PassError {
     fn advice(&mut self) -> &mut Advice {
         &mut self.advice
+    }
+}
+
+const REPORT_BUG: &str = "report the bug with the program that triggers it";
+
+/// A rule of the compiler's own that it found broken after checking.
+///
+/// It is not a [`PassError`] until it has a place, so a pass cannot report
+/// one without.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Defect {
+    rule: String,
+}
+
+pub(crate) fn defect(rule: impl Into<String>) -> Defect {
+    Defect { rule: rule.into() }
+}
+
+impl Defect {
+    pub(crate) fn at(self, ModuleSite { module, span }: ModuleSite) -> PassError {
+        PassError::at(module, span, "this code triggers a compiler bug")
+            .note(self.rule)
+            .help(REPORT_BUG)
+    }
+}
+
+/// The error of a step that may not know its own place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StepError {
+    Located(PassError),
+    Defect(Defect),
+}
+
+impl From<PassError> for StepError {
+    fn from(error: PassError) -> Self {
+        Self::Located(error)
+    }
+}
+
+impl From<Defect> for StepError {
+    fn from(defect: Defect) -> Self {
+        Self::Defect(defect)
+    }
+}
+
+pub(crate) trait LocateDefect<T> {
+    /// Places a defect at `site`, and leaves an error its own place.
+    fn or_defect_at(self, site: ModuleSite) -> Result<T, PassError>;
+}
+
+impl<T, E: Into<StepError>> LocateDefect<T> for Result<T, E> {
+    fn or_defect_at(self, site: ModuleSite) -> Result<T, PassError> {
+        self.map_err(|error| match error.into() {
+            StepError::Located(error) => error,
+            StepError::Defect(defect) => defect.at(site),
+        })
     }
 }
 
@@ -292,6 +360,14 @@ impl Diagnostic {
             help: Vec::new(),
             also: Vec::new(),
         }
+    }
+
+    /// Reports a broken rule of a stage that has no source locations.
+    #[must_use]
+    pub fn compiler_bug(rule: impl Into<String>) -> Self {
+        Self::new("this program triggers a compiler bug")
+            .note(rule)
+            .help(REPORT_BUG)
     }
 
     #[must_use]
@@ -719,6 +795,23 @@ impl From<Diagnostic> for String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ModuleId;
+
+    #[test]
+    fn places_only_defects() {
+        let site = |start| ModuleSite {
+            module: ModuleId::FIRST,
+            span: Span::new(start, start + 1),
+        };
+        let broken: Result<(), _> = Err(defect("a rule"));
+        let error = broken.or_defect_at(site(3)).unwrap_err();
+        assert_eq!(error.at, site(3));
+        assert_eq!(error.advice.notes, ["a rule"]);
+        assert_eq!(
+            Err::<(), _>(error.clone()).or_defect_at(site(9)),
+            Err(error)
+        );
+    }
     use crate::source::Sources;
 
     #[test]

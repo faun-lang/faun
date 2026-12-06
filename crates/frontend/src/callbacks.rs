@@ -12,8 +12,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::Symbol;
-use crate::context::Context;
-use crate::diagnostic::{Advised, Diagnostic, PassError};
+use crate::diagnostic::{Advised, PassError, defect};
 use crate::first_order as d;
 use crate::hir::{LocalId, SiteId};
 use crate::specialize::{
@@ -25,11 +24,7 @@ use crate::specialize::{
 ///
 /// The input must pass [`crate::second_class::check`]. Site identity
 /// distinguishes lambdas that share a diagnostic span.
-pub(crate) fn lower(program: Program, cx: &Context) -> Result<d::Program, Diagnostic> {
-    first_order(program).map_err(|error| cx.to_diagnostic(error))
-}
-
-fn first_order(program: Program) -> Result<d::Program, PassError> {
+pub(crate) fn lower(program: Program) -> Result<d::Program, PassError> {
     let mut pass = Callbacks::new(&program);
     let mut functions = Vec::with_capacity(program.functions.len());
     for function in &program.functions {
@@ -277,6 +272,7 @@ impl<'a> Callbacks<'a> {
             Definition::External(provider) => {
                 return Ok(d::Function {
                     key,
+                    site: function.site,
                     definition: d::Definition::External(*provider),
                 });
             }
@@ -290,9 +286,9 @@ impl<'a> Callbacks<'a> {
             let mut patterns = Vec::with_capacity(clause.patterns.len());
             for (pattern, ty) in clause.patterns.iter().zip(parameters) {
                 if matches!(ty.kind(), TypeKind::Function(..)) {
-                    let callback = provided
-                        .next()
-                        .ok_or_else(|| internal("a callback for each function parameter"))?;
+                    let callback = provided.next().ok_or_else(|| {
+                        defect("a function parameter has no callback").at(function.site)
+                    })?;
                     frame.bind(pattern, callback, &self.lambdas, &mut patterns);
                 } else {
                     patterns.push(pattern.clone());
@@ -312,6 +308,7 @@ impl<'a> Callbacks<'a> {
         }
         Ok(d::Function {
             key,
+            site: function.site,
             definition: d::Definition::Body(clauses),
         })
     }
@@ -322,11 +319,12 @@ impl<'a> Callbacks<'a> {
         &mut self,
         key: FunctionKey,
         owner: &FunctionKey,
-        site: SiteId,
+        id: SiteId,
         callbacks: &[Callback],
     ) -> Result<d::Function, PassError> {
-        let lambda = &self.lambdas[&(owner.clone(), site)];
+        let lambda = &self.lambdas[&(owner.clone(), id)];
         let (patterns, body, ty) = (lambda.patterns, lambda.body, lambda.ty);
+        let site = body.site();
         let captures = captures(patterns, body);
         let mut highest = expr_highest(body);
         for pattern in patterns {
@@ -346,7 +344,7 @@ impl<'a> Callbacks<'a> {
             if matches!(ty.kind(), TypeKind::Function(..)) {
                 let callback = provided
                     .next()
-                    .ok_or_else(|| internal("a callback for each function capture"))?;
+                    .ok_or_else(|| defect("a captured function has no callback").at(site))?;
                 frame.bind(
                     &Pattern::Bind(*local),
                     callback,
@@ -358,13 +356,13 @@ impl<'a> Callbacks<'a> {
             }
         }
         let TypeKind::Function(signature) = ty.kind() else {
-            return Err(internal("a lambda of a function type"));
+            return Err(defect("a lambda does not have a function type").at(site));
         };
         for (pattern, ty) in patterns.iter().zip(&signature.parameters) {
             if matches!(ty.kind(), TypeKind::Function(..)) {
-                let callback = provided
-                    .next()
-                    .ok_or_else(|| internal("a callback for each function parameter"))?;
+                let callback = provided.next().ok_or_else(|| {
+                    defect("a lambda's function parameter has no callback").at(site)
+                })?;
                 frame.bind(pattern, callback, &self.lambdas, &mut parameters);
             } else {
                 parameters.push(pattern.clone());
@@ -373,6 +371,7 @@ impl<'a> Callbacks<'a> {
         let result = self.expr(&mut frame, body)?;
         Ok(d::Function {
             key,
+            site,
             definition: d::Definition::Body(vec![d::Clause {
                 patterns: parameters,
                 effects: Vec::new(),
@@ -410,16 +409,10 @@ impl<'a> Callbacks<'a> {
         let kind = match &expression.kind {
             ExprKind::Block(body) => d::ExprKind::Block(Box::new(self.body(frame, body)?)),
             ExprKind::Local(local) if frame.functions.contains_key(local) => {
-                return Err(located(
-                    expression,
-                    "a function may only be passed straight into a call",
-                ));
+                return Err(defect(FUNCTION_OUTSIDE_CALL).at(expression.site()));
             }
             ExprKind::Function(..) | ExprKind::ConstructorFunction(..) | ExprKind::Lambda(..) => {
-                return Err(located(
-                    expression,
-                    "a function may only be passed straight into a call",
-                ));
+                return Err(defect(FUNCTION_OUTSIDE_CALL).at(expression.site()));
             }
             ExprKind::Local(local) => d::ExprKind::Local(*local),
             ExprKind::Natural(magnitude) => d::ExprKind::Natural(magnitude.clone()),
@@ -610,7 +603,7 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<CallbackValue<d::Expr>, 
             let CallbackValue { callback, carried } = frame
                 .functions
                 .get(id)
-                .ok_or_else(|| located(expression, "a function value no callback is known for"))?;
+                .ok_or_else(|| defect("a function has no callback").at(expression.site()))?;
             Ok(CallbackValue {
                 callback: callback.clone(),
                 carried: carried.iter().map(local).collect(),
@@ -651,10 +644,7 @@ fn callback(frame: &Frame, expression: &Expr) -> Result<CallbackValue<d::Expr>, 
                 carried,
             })
         }
-        _ => Err(located(
-            expression,
-            "a function may only be passed straight into a call",
-        )),
+        _ => Err(defect(FUNCTION_OUTSIDE_CALL).at(expression.site())),
     }
 }
 
@@ -709,9 +699,7 @@ fn located(expression: &Expr, message: &str) -> PassError {
     PassError::at(expression.module, expression.span, message)
 }
 
-fn internal(what: &str) -> PassError {
-    PassError::from(format!("callback specialization expected {what}"))
-}
+const FUNCTION_OUTSIDE_CALL: &str = "a function is used outside a call";
 
 /// Clause-wide distinct local IDs let us exclude bindings anywhere in the
 /// lambda.
@@ -740,6 +728,7 @@ fn captures(patterns: &[Pattern], body: &Expr) -> Vec<LocalCapture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostic::ModuleSite;
 
     #[test]
     fn preserves_empty_definitions() {
@@ -755,16 +744,22 @@ mod tests {
         };
         let external = key(symbols.intern("external"));
         let defined = key(symbols.intern("defined"));
+        let site = ModuleSite {
+            module: crate::ModuleId::FIRST,
+            span: crate::ast::Span::default(),
+        };
         // An uninhabited parameter allows an empty body.
-        let program = first_order(Program {
+        let program = lower(Program {
             entry: None,
             functions: vec![
                 Function {
                     key: external.clone(),
+                    site,
                     definition: Definition::External(provider),
                 },
                 Function {
                     key: defined.clone(),
+                    site,
                     definition: Definition::Body(Vec::new()),
                 },
             ],

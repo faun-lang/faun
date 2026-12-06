@@ -13,7 +13,7 @@ use barb::{Atom, Builder, CtorId, FnId, TypeId};
 use crate::Symbol;
 use crate::blessed::PreludeIds;
 use crate::context::Context;
-use crate::diagnostic::{Diagnostic, PassError};
+use crate::diagnostic::{Defect, LocateDefect, PassError, StepError, defect};
 use crate::first_order::{Expr, ExprKind};
 use crate::hir::LocalId;
 use crate::pattern_compile::{self as p, Decision, Unpack, Value};
@@ -21,16 +21,15 @@ use crate::platform::Platform;
 use crate::specialize::{self, Connective, FunctionKey, Type, TypeKind};
 
 #[cfg(test)]
-fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, Diagnostic> {
+fn program(checked: &crate::Checked, entry: Symbol) -> Result<barb::Program, PassError> {
     let cx = &checked.cx;
-    let specialized = specialize::monomorphize_from_entry(&checked.program, cx, entry)
-        .map_err(|error| cx.to_diagnostic(error))?;
+    let mut functions = checked.program.functions.iter();
+    let entry = functions.find(|function| function.name == entry).unwrap();
+    let specialized = specialize::monomorphize_from_entry(&checked.program, cx, entry)?;
     crate::second_class::check(&specialized, cx)?;
-    let program = crate::callbacks::lower(specialized, cx)?;
+    let program = crate::callbacks::lower(specialized)?;
     let program = p::compile(program, cx)?;
-    Lowerer::new(program, cx, None)
-        .and_then(Lowerer::lower)
-        .map_err(|error| cx.to_diagnostic(error))
+    Lowerer::new(program, cx, None)?.lower()
 }
 
 /// The Barb entry preserves the source `main!` and its host parameter.
@@ -41,10 +40,8 @@ pub(crate) fn lower_package_to_barb(
     program: p::Program,
     cx: &Context,
     platform: &Platform,
-) -> Result<barb::Program, Diagnostic> {
-    Lowerer::new(program, cx, Some(platform))
-        .and_then(Lowerer::lower)
-        .map_err(|error| cx.to_diagnostic(error))
+) -> Result<barb::Program, PassError> {
+    Lowerer::new(program, cx, Some(platform))?.lower()
 }
 
 pub(crate) struct Definition {
@@ -143,6 +140,20 @@ impl<'a> Lowerer<'a> {
     }
 
     fn emit(&mut self) -> Result<FnId, PassError> {
+        let entry = self
+            .program
+            .entry
+            .clone()
+            .expect("only an application, which has an entry, is lowered to Barb");
+        let mut functions = self.program.functions.iter();
+        let site = functions
+            .find(|function| function.key == entry)
+            .expect("an entry is one of its program's functions")
+            .site;
+        self.define(&entry).or_defect_at(site)
+    }
+
+    fn define(&mut self, entry: &FunctionKey) -> Result<FnId, Defect> {
         self.declare_types();
         self.define_types()?;
         self.declare_functions();
@@ -152,13 +163,8 @@ impl<'a> Lowerer<'a> {
         if let Some(platform) = self.platform
             && platform.routine("exit!").is_none()
         {
-            return Err(error("the selected target does not provide `exit!`"));
+            return Err(defect("the selected target does not provide `exit!`"));
         }
-        let entry = self
-            .program
-            .entry
-            .as_ref()
-            .expect("only an application, which has an entry, is lowered to Barb");
         // Barb validation failures indicate a compiler bug.
         let entry = self.function_ids[entry];
         self.output.set_entry(entry);
@@ -167,22 +173,21 @@ impl<'a> Lowerer<'a> {
 
     fn discover(&mut self) -> Result<(), PassError> {
         let functions = std::mem::take(&mut self.program.functions);
-        let found = self.discover_in(&functions);
+        let found = functions
+            .iter()
+            .try_for_each(|function| self.discover_in(function).or_defect_at(function.site));
         self.program.functions = functions;
         found
     }
 
-    fn discover_in(&mut self, functions: &[p::Function]) -> Result<(), PassError> {
-        for function in functions {
-            let parameters = &function.key.signature.parameters;
-            let result = function.key.signature.result;
-            for parameter in parameters {
-                self.collect_type(*parameter)?;
-            }
-            self.collect_type(result)?;
-            if let p::Definition::Body(decision) = &function.definition {
-                self.collect_decision(decision, result)?;
-            }
+    fn discover_in(&mut self, function: &p::Function) -> Result<(), StepError> {
+        let result = function.key.signature.result;
+        for parameter in &function.key.signature.parameters {
+            self.collect_type(*parameter)?;
+        }
+        self.collect_type(result)?;
+        if let p::Definition::Body(decision) = &function.definition {
+            self.collect_decision(decision, result)?;
         }
         // A declared type can introduce more declared types through its fields.
         while let Some(ty) = self.unexpanded.pop() {
@@ -210,7 +215,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         decision: &Decision,
         result_type: Type,
-    ) -> Result<(), PassError> {
+    ) -> Result<(), StepError> {
         match decision {
             Decision::Body { body, .. } => self.collect_body(body, result_type)?,
             Decision::Match { owner, arms, .. } => {
@@ -260,7 +265,7 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    fn collect_body(&mut self, body: &p::Body, result_type: Type) -> Result<(), PassError> {
+    fn collect_body(&mut self, body: &p::Body, result_type: Type) -> Result<(), StepError> {
         for binding in &body.bindings {
             match &binding.value {
                 p::Bound::Value(value) => self.collect_expr(value, result_type)?,
@@ -275,10 +280,15 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
-        self.collect_expr(&body.result, result_type)
+        Ok(self.collect_expr(&body.result, result_type)?)
     }
 
     fn collect_expr(&mut self, expression: &Expr, result_type: Type) -> Result<(), PassError> {
+        self.collect_within(expression, result_type)
+            .or_defect_at(expression.site())
+    }
+
+    fn collect_within(&mut self, expression: &Expr, result_type: Type) -> Result<(), StepError> {
         self.collect_type(expression.ty)?;
         match &expression.kind {
             ExprKind::Function(_, never)
@@ -336,7 +346,7 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    fn collect_widening(&mut self, from: Type, to: Type) -> Result<(), PassError> {
+    fn collect_widening(&mut self, from: Type, to: Type) -> Result<(), Defect> {
         if from == to || !self.widenings.insert((from, to)) {
             return Ok(());
         }
@@ -352,7 +362,7 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    fn widening_fields(&self, from: Type, to: Type) -> Result<Vec<Widening>, PassError> {
+    fn widening_fields(&self, from: Type, to: Type) -> Result<Vec<Widening>, Defect> {
         if let (Some(source), Some(target)) = (from.members(), to.members()) {
             return Ok(vec![Widening {
                 constructor: None,
@@ -367,7 +377,7 @@ impl<'a> Lowerer<'a> {
                     .iter()
                     .find(|(found, _)| *found == constructor)
                     .ok_or_else(|| {
-                        error("a widened type lacks one of its source's constructors")
+                        defect("a widened type lacks one of its source's constructors")
                     })?;
                 Ok(Widening {
                     constructor: Some(constructor),
@@ -377,14 +387,14 @@ impl<'a> Lowerer<'a> {
             .collect()
     }
 
-    fn collect_type(&mut self, ty: Type) -> Result<(), PassError> {
+    fn collect_type(&mut self, ty: Type) -> Result<(), Defect> {
         if !self.types.insert(ty) {
             return Ok(());
         }
         match ty.kind() {
             TypeKind::Named(name, _) => {
                 if !self.program.data.contains_key(name) {
-                    return Err(error(format!(
+                    return Err(defect(format!(
                         "type `{}` has no data declaration",
                         self.cx.symbols.text(*name)
                     )));
@@ -392,7 +402,7 @@ impl<'a> Lowerer<'a> {
                 self.unexpanded.push(ty);
             }
             TypeKind::Function(..) => {
-                return Err(error(
+                return Err(defect(
                     "a function is never a value once its callbacks are specialized",
                 ));
             }
@@ -430,7 +440,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn define_types(&mut self) -> Result<(), PassError> {
+    fn define_types(&mut self) -> Result<(), Defect> {
         let types: Vec<_> = self.types.iter().copied().collect();
         for ty in types {
             let id = self.type_ids[&ty];
@@ -487,7 +497,7 @@ impl<'a> Lowerer<'a> {
         if let Some(&nat) = self.type_ids.get(&nat) {
             self.output
                 .intern_number(nat, 0)
-                .map_err(|cause| error(cause.to_string()))?;
+                .map_err(|cause| defect(cause.to_string()))?;
         }
         Ok(())
     }
@@ -567,7 +577,7 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    fn define_widenings(&mut self) -> Result<(), PassError> {
+    fn define_widenings(&mut self) -> Result<(), Defect> {
         let widenings: Vec<_> = self.widenings.iter().copied().collect();
         for (from, to) in widenings {
             let plan = self.widening_fields(from, to)?;
@@ -844,10 +854,6 @@ fn function_name(key: &FunctionKey, symbols: &crate::Symbols) -> String {
     }
 }
 
-fn error(message: impl Into<String>) -> PassError {
-    PassError::from(message.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -906,7 +912,7 @@ mod tests {
         crate::host::check_application_abi(&typed, &cx, &main).unwrap();
         let specialized = specialize::monomorphize_package(&typed, &cx, Some(&main)).unwrap();
         crate::second_class::check(&specialized, &cx).unwrap();
-        let program = crate::callbacks::lower(specialized, &cx).unwrap();
+        let program = crate::callbacks::lower(specialized).unwrap();
         let program = p::compile(program, &cx).unwrap();
         let mut program = lower_package_to_barb(program, &cx, &crate::test_platform()).unwrap();
         barb::test_support::schedule(&mut program);

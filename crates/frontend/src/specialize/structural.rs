@@ -9,11 +9,11 @@
 
 use super::{
     Body, Clause, Connective, Definition, Expr, ExprKind, Function, FunctionKey, Pattern,
-    Specializer, Type, TypeKind, error,
+    Specializer, Type, TypeKind, defect,
 };
 use crate::Symbol;
 use crate::check::Ty;
-use crate::diagnostic::{ModuleSite, PassError};
+use crate::diagnostic::{Defect, LocateDefect, ModuleSite, PassError};
 use crate::hir as h;
 
 /// One way a value of a structural type is built: a tag of a row, a tuple,
@@ -142,6 +142,7 @@ impl Specializer<'_> {
         }
         Ok(Function {
             key: key.clone(),
+            site: at,
             definition: Definition::Body(clauses),
         })
     }
@@ -169,7 +170,7 @@ impl Specializer<'_> {
             Kind::Tag(_) | Kind::Tuple => vec![None; shape.components.len()],
         };
         let str_ = Type::named(self.prelude.str_, Vec::new());
-        let count = components(shape)?;
+        let count = components(shape).or_defect_at(at)?;
         let mut pieces = Vec::new();
         let mut before = open;
         for ((index, component), name) in (0..count).zip(&shape.components).zip(names) {
@@ -184,16 +185,19 @@ impl Specializer<'_> {
         }
         let closing = if count == 0 { empty } else { close.to_owned() };
         pieces.push(self.text(at, &closing)?);
-        let concat = self.method_key(
-            self.prelude.str_concat,
-            str_,
-            std::slice::from_ref(&str_),
-            str_,
-        )?;
+        let concat = self
+            .method_key(
+                self.prelude.str_concat,
+                str_,
+                std::slice::from_ref(&str_),
+                str_,
+            )
+            .or_defect_at(at)?;
         let mut pieces = pieces.into_iter();
         let mut result = pieces
             .next()
-            .ok_or_else(|| error("a shape is shown as something"))?;
+            .ok_or_else(|| defect("a shape has no text"))
+            .or_defect_at(at)?;
         for next in pieces {
             self.request(concat.clone());
             result = expr(
@@ -216,7 +220,7 @@ impl Specializer<'_> {
         result_type: Type,
         shape: &Shape,
     ) -> Result<Clause, PassError> {
-        let count = components(shape)?;
+        let count = components(shape).or_defect_at(at)?;
         let mut compared = Vec::with_capacity(shape.components.len());
         for (index, component) in (0..count).zip(&shape.components) {
             let sides = vec![
@@ -240,7 +244,8 @@ impl Specializer<'_> {
                     result_type,
                 )
             })
-            .transpose()?;
+            .transpose()
+            .or_defect_at(at)?;
         let mut result = expr(at, result_type, ExprKind::Construct(unit, Vec::new()));
         if let Some(last) = compared.pop() {
             result = last;
@@ -268,7 +273,7 @@ impl Specializer<'_> {
         hasher: Type,
         shape: &Shape,
     ) -> Result<Clause, PassError> {
-        let count = components(shape)?;
+        let count = components(shape).or_defect_at(at)?;
         let mut result = local(at, count, hasher);
         for (index, component) in (0..count).zip(&shape.components) {
             let arguments = vec![local(at, index, *component), result];
@@ -301,16 +306,18 @@ impl Specializer<'_> {
         result_type: Type,
         arguments: Vec<Expr>,
     ) -> Result<Expr, PassError> {
-        let target = self.implementation(component, member)?;
-        let call = self.method_key(target, component, others, result_type)?;
+        let call = self
+            .implementation(component, member)
+            .and_then(|target| self.method_key(target, component, others, result_type))
+            .or_defect_at(at)?;
         self.request_at(call.clone(), at)?;
         Ok(expr(at, result_type, ExprKind::DirectCall(call, arguments)))
     }
 }
 
 /// How many components `shape` has, as locals count.
-fn components(shape: &Shape) -> Result<u32, PassError> {
-    u32::try_from(shape.components.len()).map_err(|_| error("a shape has too many components"))
+fn components(shape: &Shape) -> Result<u32, Defect> {
+    u32::try_from(shape.components.len()).map_err(|_| defect("a shape has too many components"))
 }
 
 const fn local(at: ModuleSite, index: u32, ty: Type) -> Expr {

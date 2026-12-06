@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 
 use crate::ModuleId;
 use crate::context::Context;
-use crate::diagnostic::{Advised, Diagnostic, PassError};
+use crate::diagnostic::{Advised, PassError};
 use crate::hir::LocalId;
 use crate::specialize::{
     Clause, Definition, Expr, ExprKind, FunctionKey, Pattern, Program, TypeKind,
@@ -26,10 +26,9 @@ use crate::specialize::{
 
 /// Reject the first function value held anywhere but a call's argument,
 /// and the first effectful one passed to a parameter that is no callback.
-pub(crate) fn check(program: &Program, cx: &Context) -> Result<(), Diagnostic> {
-    check_function_values(program, &cx.package)
-        .and_then(|()| first_effect_misplaced(program, &cx.package, &cx.symbols))
-        .map_err(|error| cx.to_diagnostic(error))
+pub(crate) fn check(program: &Program, cx: &Context) -> Result<(), PassError> {
+    check_function_values(program, &cx.package)?;
+    first_effect_misplaced(program, &cx.package, &cx.symbols)
 }
 
 /// Reject the first effectful function passed to a parameter its callee
@@ -148,9 +147,7 @@ fn blamed(
     callee: &FunctionKey,
     error: PassError,
 ) -> PassError {
-    let Some(site) = error.at else {
-        return error;
-    };
+    let site = error.at;
     if package.contains(&site.module) {
         return error;
     }

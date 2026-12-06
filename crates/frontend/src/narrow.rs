@@ -13,7 +13,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::Symbol;
 use crate::blessed::LiteralExpr;
 use crate::context::Context;
-use crate::diagnostic::PassError;
+use crate::diagnostic::{Advised, ModuleSite, PassError, defect};
 use crate::specialize::FunctionKey;
 use crate::typed as t;
 
@@ -59,24 +59,26 @@ impl<'a> Narrowings<'a> {
         key: &FunctionKey,
         shown: &str,
         written: &BigUint,
+        at: ModuleSite,
     ) -> Result<Narrowed, PassError> {
         let cached = (key.clone(), written.clone());
         if let Some(found) = self.results.borrow().get(&cached) {
             return Ok(found.clone());
         }
-        let narrowing = self.narrowing(key, shown)?;
+        let narrowing = self.narrowing(key, shown, at)?;
         let constant = narrowing
             .evaluator
             .evaluate(narrowing.function, std::slice::from_ref(written))
             .map_err(|error| {
-                PassError::from(match error {
+                let message = match error {
                     ConstEvalError::NeedsRuntime => format!(
                         "cannot evaluate `{shown}({written})` at compile time because it needs a runtime value"
                     ),
                     ConstEvalError::Limit(_) => format!(
                         "compile-time evaluation of `{shown}({written})` exceeded its budget"
                     ),
-                })
+                };
+                PassError::at(at.module, at.span, message)
             })?;
         let constant = narrowing.evaluator.view(&constant);
         let ok =
@@ -85,14 +87,13 @@ impl<'a> Narrowings<'a> {
             (true, ConstantView::Constructor(view)) => {
                 let fields = view.fields();
                 let [value] = fields.as_slice() else {
-                    return Err(PassError::from(
-                        "`Ok` must contain exactly one value".to_owned(),
-                    ));
+                    return Err(defect("`Ok` does not contain exactly one value").at(at));
                 };
                 Narrowed::Value(narrowing.literal(*value).ok_or_else(|| {
-                    PassError::from(format!(
+                    let message = format!(
                         "`{shown}({written})` returns a value the compiler cannot represent as a numeral"
-                    ))
+                    );
+                    PassError::at(at.module, at.span, message)
                 })?)
             }
             _ => Narrowed::Rejected(narrowing.shown(constant, self.cx)),
@@ -105,42 +106,41 @@ impl<'a> Narrowings<'a> {
         self: &Rc<Self>,
         key: &FunctionKey,
         shown: &str,
+        at: ModuleSite,
     ) -> Result<Rc<Narrowing>, PassError> {
         match self.compiled_functions.borrow().get(key) {
             Some(Some(compiled)) => return Ok(Rc::clone(compiled)),
             Some(None) => {
-                return Err(PassError::from(format!(
-                    "`{shown}` cannot use a numeral of its own type: the compiler runs it to read one"
-                )));
+                let message = format!("`{shown}` cannot use a numeral of its own type");
+                return Err(PassError::at(at.module, at.span, message)
+                    .note(format!("the compiler runs `{shown}` to read one")));
             }
             None => {}
         }
         self.compiled_functions
             .borrow_mut()
             .insert(key.clone(), None);
-        let compiled = Rc::new(self.compile(key)?);
+        let compiled = Rc::new(self.compile(key, at)?);
         self.compiled_functions
             .borrow_mut()
             .insert(key.clone(), Some(Rc::clone(&compiled)));
         Ok(compiled)
     }
 
-    fn compile(self: &Rc<Self>, key: &FunctionKey) -> Result<Narrowing, PassError> {
+    fn compile(self: &Rc<Self>, key: &FunctionKey, at: ModuleSite) -> Result<Narrowing, PassError> {
         let cx = self.cx;
-        let to_error =
-            |diagnostic: crate::diagnostic::Diagnostic| PassError::from(diagnostic.message);
         let program = crate::specialize::monomorphize_definition(
             self.program,
             cx,
             key.clone(),
             Rc::clone(self),
         )?;
-        crate::second_class::check(&program, cx).map_err(to_error)?;
-        let program = crate::callbacks::lower(program, cx).map_err(to_error)?;
-        let program = crate::pattern_compile::compile(program, cx).map_err(to_error)?;
+        crate::second_class::check(&program, cx)?;
+        let program = crate::callbacks::lower(program)?;
+        let program = crate::pattern_compile::compile(program, cx)?;
         let lowered = crate::barb_lower::lower_definition(program, cx)?;
         let evaluator = ConstEvaluator::new(lowered.program)
-            .map_err(|error| PassError::from(error.to_string()))?;
+            .map_err(|error| defect(error.to_string()).at(at))?;
         Ok(Narrowing {
             evaluator,
             function: lowered.function,

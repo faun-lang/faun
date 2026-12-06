@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::ast::Span;
 use crate::blessed::LiteralExpr;
 use crate::check::{InferredBound, InferredScheme, Ty};
+use crate::diagnostic::ModuleSite;
 use crate::hir::{self as h, LocalId, SiteId};
 use crate::{ModuleId, Symbol};
 
@@ -40,6 +41,15 @@ pub struct Function {
     pub name: Symbol,
     pub scheme: InferredScheme,
     pub definition: Definition,
+}
+
+impl Function {
+    pub(crate) const fn site(&self) -> ModuleSite {
+        ModuleSite {
+            module: self.module,
+            span: self.span,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

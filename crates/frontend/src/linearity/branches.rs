@@ -386,7 +386,7 @@ impl Walk<'_, '_> {
         let resource = self.facts.called(self.resource_of(slot), "resource");
         if matches!(expr.kind, ExprKind::Match(..)) {
             return ResourceError {
-                at: Some(gone),
+                at: gone,
                 message: format!(
                     "this {resource} is consumed in one arm of an `is` and not another"
                 ),
@@ -399,7 +399,7 @@ impl Walk<'_, '_> {
             };
         }
         ResourceError {
-            at: Some(gone),
+            at: gone,
             message: format!(
                 "this {resource} is consumed in one branch of an `if` and not the other"
             ),

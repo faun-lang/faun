@@ -444,16 +444,18 @@ fn lower(
     if let Some(main) = main {
         host::check_application_abi(&typed, &cx, main)?;
     }
-    let program = specialize::monomorphize_package(&typed, &cx, main)?;
-    second_class::check(&program, &cx)?;
-    let program = callbacks::lower(program, &cx)?;
+    let to_diagnostic = |error| cx.to_diagnostic(error);
+    let program = specialize::monomorphize_package(&typed, &cx, main).map_err(to_diagnostic)?;
+    second_class::check(&program, &cx).map_err(to_diagnostic)?;
+    let program = callbacks::lower(program).map_err(to_diagnostic)?;
     linearity::check(&program, &typed, &cx, platform)?;
-    let program = pattern_compile::compile(program, &cx)?;
+    let program = pattern_compile::compile(program, &cx).map_err(to_diagnostic)?;
     if main.is_none() {
         return Ok(Package::Library);
     }
     barb_lower::lower_package_to_barb(program, &cx, platform)
         .map(|barb| Package::Application(Box::new(barb)))
+        .map_err(to_diagnostic)
 }
 
 /// Checks types and pattern coverage.

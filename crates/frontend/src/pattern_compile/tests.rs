@@ -114,11 +114,9 @@ fn orders_unpacks_and_locates_errors() {
         })
         .unwrap_err();
     assert_eq!(
-        failure.at,
-        Some(crate::diagnostic::ModuleSite {
-            module: value.module,
-            span: value.span
-        })
+        failure,
+        defect("a binding's constructor is one of several")
+            .at(value.site())
+            .into()
     );
-    assert!(failure.message.contains("one of several constructors"));
 }

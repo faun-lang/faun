@@ -22,7 +22,7 @@ impl<'f, 'a> Walk<'f, 'a> {
             paths: Vec::new(),
             errors: Vec::new(),
             context: WalkContext::Body,
-            return_site: Some(return_site),
+            return_site,
             flow: BranchFlow::Continues,
             destructured: HashSet::default(),
             fields: HashMap::default(),

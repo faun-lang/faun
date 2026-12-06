@@ -296,9 +296,9 @@ impl<'a> Facts<'a> {
             .and_then(|ty| self.resource_in(*ty));
         let resource = self.called(resource, "resource");
         let label = if taken.is_some() {
-            "consumed here".to_owned()
+            "consumed here"
         } else {
-            "not consumed here".to_owned()
+            "not consumed here"
         };
         let kind = if partly.is_some() {
             Disagreement::PartialParameter
@@ -307,9 +307,9 @@ impl<'a> Facts<'a> {
         };
         let Advice { message, help } = disagreeing(name, &resource, parameter, kind);
         ResourceError {
-            at: taken.or_else(|| kept.map(|end| end.site)),
+            at: taken.unwrap_or_else(|| kept.unwrap_or(paths[0].end).site),
             message,
-            label,
+            label: label.to_owned(),
             also: kept
                 .filter(|_| taken.is_some())
                 .map(|end| end.unconsumed(name)),
@@ -526,10 +526,8 @@ impl<'a> Facts<'a> {
     }
 
     fn diagnostic(&self, error: ResourceError) -> Diagnostic {
-        let mut diagnostic = match error.at {
-            Some(Place { module, span }) => self.cx.diagnostic(module, span, error.message),
-            None => Diagnostic::new(error.message),
-        };
+        let Place { module, span } = error.at;
+        let mut diagnostic = self.cx.diagnostic(module, span, error.message);
         diagnostic = diagnostic.label(error.label);
         if let Some(SiteLabel { site, text }) = error.also {
             let location = self.cx.location(site.module, site.span);
@@ -724,7 +722,7 @@ impl Path {
 }
 
 struct ResourceError {
-    at: Option<Place>,
+    at: Place,
     message: String,
     label: String,
     also: Option<SiteLabel>,
@@ -742,7 +740,7 @@ struct Walk<'f, 'a> {
     /// Guards may lend a resource but cannot take it.
     context: WalkContext,
     /// Use the result site to diagnose ownership from a clause head.
-    return_site: Option<Place>,
+    return_site: Place,
     /// An early return ends the branch's ownership state.
     flow: BranchFlow,
     destructured: HashSet<Place>,

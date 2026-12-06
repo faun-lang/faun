@@ -1,8 +1,8 @@
 use super::{
     Arm, Binding, Body, Callable, Clause, Connective, Expr, ExprKind, FunctionKey, GuardedPattern,
-    HashMap, Instance, IntegerLiteral, ModuleId, ModuleSite, Notation, NumeralType, PassError,
-    Pattern, PatternTests, RowBody, Specializer, Split, Symbol, Type, TypeKind, TypeVariable,
-    convert_pattern, error, h, located, t,
+    HashMap, Instance, IntegerLiteral, LocateDefect, ModuleId, ModuleSite, Notation, NumeralType,
+    PassError, Pattern, PatternTests, RowBody, Specializer, Split, StepError, Symbol, Type,
+    TypeKind, TypeVariable, convert_pattern, defect, h, located, t,
 };
 
 struct ConstructorPattern<'a> {
@@ -92,11 +92,12 @@ impl Specializer<'_> {
     /// locals. Run those tests before the clause guard.
     pub(super) fn tested(
         &mut self,
-        ModuleSite { module, span }: ModuleSite,
+        site: ModuleSite,
         pattern: &t::Pattern,
         ty: Type,
         PatternTests { next, tests }: PatternTests<'_>,
     ) -> Result<Pattern, PassError> {
+        let ModuleSite { module, span } = site;
         // Use the type's `cmp` to test each written endpoint.
         if let t::Pattern::Range(start, end) = pattern {
             let local = h::LocalId(*next);
@@ -118,7 +119,7 @@ impl Specializer<'_> {
                     },
                     ty,
                 )?;
-                tests.push(self.at_most(ModuleSite { module, span }, low, subject.clone(), ty)?);
+                tests.push(self.at_most(site, low, subject.clone(), ty)?);
             }
             if let Some(end) = end {
                 let high = self.natural_numeral(
@@ -131,7 +132,7 @@ impl Specializer<'_> {
                     },
                     ty,
                 )?;
-                tests.push(self.at_most(ModuleSite { module, span }, subject, high, ty)?);
+                tests.push(self.at_most(site, subject, high, ty)?);
             }
             return Ok(Pattern::Bind(local));
         }
@@ -187,7 +188,9 @@ impl Specializer<'_> {
                 kind: ExprKind::Local(local),
             };
             let bool_ty = Type::named(self.prelude.bool_, Vec::new());
-            let key = self.method_key(equals, ty, std::slice::from_ref(&ty), bool_ty)?;
+            let key = self
+                .method_key(equals, ty, std::slice::from_ref(&ty), bool_ty)
+                .or_defect_at(site)?;
             self.request(key.clone());
             tests.push(Expr {
                 module,
@@ -199,7 +202,9 @@ impl Specializer<'_> {
         }
         let fields = match (pattern, ty.kind()) {
             (t::Pattern::Constructor(constructor, fields), TypeKind::Named(..)) => {
-                let types = self.constructor_fields(*constructor, ty)?;
+                let types = self
+                    .constructor_fields(*constructor, ty)
+                    .or_defect_at(site)?;
                 Some(ConstructorPattern {
                     constructor: *constructor,
                     fields: fields
@@ -237,12 +242,7 @@ impl Specializer<'_> {
             let fields = fields
                 .into_iter()
                 .map(|PatternField { pattern, ty }| {
-                    self.tested(
-                        ModuleSite { module, span },
-                        pattern,
-                        ty,
-                        PatternTests { next, tests },
-                    )
+                    self.tested(site, pattern, ty, PatternTests { next, tests })
                 })
                 .collect::<Result<_, _>>()?;
             return Ok(Pattern::Constructor(constructor, fields));
@@ -255,24 +255,10 @@ impl Specializer<'_> {
                 Pattern::List(
                     elements
                         .iter()
-                        .map(|item| {
-                            self.tested(
-                                ModuleSite { module, span },
-                                item,
-                                element,
-                                PatternTests { next, tests },
-                            )
-                        })
+                        .map(|item| self.tested(site, item, element, PatternTests { next, tests }))
                         .collect::<Result<_, _>>()?,
                     rest.as_deref()
-                        .map(|rest| {
-                            self.tested(
-                                ModuleSite { module, span },
-                                rest,
-                                ty,
-                                PatternTests { next, tests },
-                            )
-                        })
+                        .map(|rest| self.tested(site, rest, ty, PatternTests { next, tests }))
                         .transpose()?
                         .map(Box::new),
                 )
@@ -282,30 +268,21 @@ impl Specializer<'_> {
             {
                 let element = arguments[0];
                 let nat = Type::named(self.prelude.nat, Vec::new());
-                let len = self.method_key(self.prelude.list_len, ty, &[], nat)?;
-                let take =
-                    self.method_key(self.prelude.list_take, ty, std::slice::from_ref(&nat), ty)?;
-                let drop = self.method_key(self.prelude.list_drop, ty, &[nat], ty)?;
+                let method = |name, arguments: &[Type], result| {
+                    self.method_key(name, ty, arguments, result)
+                        .or_defect_at(site)
+                };
+                let len = method(self.prelude.list_len, &[], nat)?;
+                let take = method(self.prelude.list_take, &[nat], ty)?;
+                let drop = method(self.prelude.list_drop, &[nat], ty)?;
                 for key in [&len, &take, &drop] {
                     self.request(key.clone());
                 }
                 Pattern::Split(Box::new(Split {
-                    front: self.tested(
-                        ModuleSite { module, span },
-                        front,
-                        ty,
-                        PatternTests { next, tests },
-                    )?,
+                    front: self.tested(site, front, ty, PatternTests { next, tests })?,
                     last: last
                         .iter()
-                        .map(|item| {
-                            self.tested(
-                                ModuleSite { module, span },
-                                item,
-                                element,
-                                PatternTests { next, tests },
-                            )
-                        })
+                        .map(|item| self.tested(site, item, element, PatternTests { next, tests }))
                         .collect::<Result<_, _>>()?,
                     len,
                     take,
@@ -321,16 +298,11 @@ impl Specializer<'_> {
                             .find(|(found, _)| found == name)
                             .map(|(_, ty)| *ty)
                             .ok_or_else(|| {
-                                error("a record pattern names a field its type lacks")
+                                defect("a record pattern names a field its type lacks").at(site)
                             })?;
                         Ok((
                             *name,
-                            self.tested(
-                                ModuleSite { module, span },
-                                field,
-                                field_ty,
-                                PatternTests { next, tests },
-                            )?,
+                            self.tested(site, field, field_ty, PatternTests { next, tests })?,
                         ))
                     })
                     .collect::<Result<_, PassError>>()?,
@@ -340,23 +312,13 @@ impl Specializer<'_> {
                     .iter()
                     .zip(types)
                     .map(|(member, ty)| {
-                        self.tested(
-                            ModuleSite { module, span },
-                            member,
-                            *ty,
-                            PatternTests { next, tests },
-                        )
+                        self.tested(site, member, *ty, PatternTests { next, tests })
                     })
                     .collect::<Result<_, _>>()?,
             ),
             (t::Pattern::As(local, pattern), _) => Pattern::As(
                 *local,
-                Box::new(self.tested(
-                    ModuleSite { module, span },
-                    pattern,
-                    ty,
-                    PatternTests { next, tests },
-                )?),
+                Box::new(self.tested(site, pattern, ty, PatternTests { next, tests })?),
             ),
             _ => convert_pattern(pattern),
         })
@@ -411,6 +373,19 @@ impl Specializer<'_> {
         expression: &t::Expr,
         substitution: &HashMap<TypeVariable, Type>,
     ) -> Result<Expr, PassError> {
+        self.specialized(module, expression, substitution)
+            .or_defect_at(ModuleSite {
+                module,
+                span: expression.span,
+            })
+    }
+
+    fn specialized(
+        &mut self,
+        module: ModuleId,
+        expression: &t::Expr,
+        substitution: &HashMap<TypeVariable, Type>,
+    ) -> Result<Expr, StepError> {
         let ty = self.site_type(&expression.ty, substitution)?;
         let span = expression.span;
         let kind = match &expression.kind {
@@ -441,8 +416,8 @@ impl Specializer<'_> {
                     .map(|e| self.expr(module, e, substitution))
                     .collect::<Result<_, _>>()?,
             ),
-            t::ExprKind::Literal(literal) => return self.literal(module, span, literal, ty),
-            t::ExprKind::Numeral(numeral) => return self.numeral(module, span, numeral, ty),
+            t::ExprKind::Literal(literal) => return Ok(self.literal(module, span, literal, ty)?),
+            t::ExprKind::Numeral(numeral) => return Ok(self.numeral(module, span, numeral, ty)?),
             t::ExprKind::Record(fields) => ExprKind::Record(
                 fields
                     .iter()
@@ -497,7 +472,9 @@ impl Specializer<'_> {
                 .is_some() =>
             {
                 let [receiver] = arguments.as_slice() else {
-                    return Err(error("a field is read off one value"));
+                    return Err(
+                        defect("a field access has another number of arguments than one").into(),
+                    );
                 };
                 let receiver = self.expr(module, receiver, substitution)?;
                 ExprKind::Project(Box::new(receiver), *member)
