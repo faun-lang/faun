@@ -32,7 +32,7 @@ fn division_program() -> (Program, FunctionId) {
         let one = b.constant(Class::Word, 1);
         let is_zero = b.compare(Relation::Equal, args[1], zero);
         b.if_(is_zero, &[], |b| b.ret(&[zero, args[0]]), |b| b.yield_(&[]));
-        let answer = b.loop_(&[zero, args[0]], &[Class::Word, Class::Word], |b, state| {
+        let result = b.loop_(&[zero, args[0]], &[Class::Word, Class::Word], |b, state| {
             let done = b.compare(Relation::Less, state[1], args[1]);
             b.if_(
                 done,
@@ -45,7 +45,7 @@ fn division_program() -> (Program, FunctionId) {
                 },
             );
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     (p, divmod)
 }
@@ -181,16 +181,16 @@ fn a_monus_saturates_and_answers_at_its_own_class() {
     // What the answer can be is narrower than either operand, as a bound
     // proved above this tier can say.
     p.define(check, |b, args| {
-        let answer = b.binary_at(Class::fixed(5), Binary::Monus, args[0], args[1]);
-        b.ret(&[answer]);
+        let result = b.binary_at(Class::fixed(5), Binary::Monus, args[0], args[1]);
+        b.ret(&[result]);
     });
-    for (left, right, answer) in [(281, 255, 26u8), (255, 255, 0), (250, 255, 0), (0, 511, 0)] {
+    for (left, right, result) in [(281, 255, 26u8), (255, 255, 0), (250, 255, 0), (0, 511, 0)] {
         assert_eq!(
             run(&p, check, &[left, right], 16)
                 .unwrap()
                 .returned()
                 .unwrap(),
-            vec![BigUint::from(answer)],
+            vec![BigUint::from(result)],
             "{left} {right}"
         );
     }

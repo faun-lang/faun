@@ -31,9 +31,9 @@ pub(super) fn program(early_return: bool) -> Program {
     p.define(main, |b, params| {
         let argc = params[0];
         let iterations = b.constant(Class::Word, ITERATIONS);
-        let answer = b.call_one(accumulate, &[argc, iterations]);
+        let total = b.call_one(accumulate, &[argc, iterations]);
         let address = b.address_of(buffer);
-        b.call(serialize, &[answer, address]);
+        b.call(serialize, &[total, address]);
         let length = b.constant(Class::Word, u64::try_from(OUTPUT_BYTES).unwrap());
         b.call(write, &[address, length]);
         let status = b.constant(Class::Word, 0);

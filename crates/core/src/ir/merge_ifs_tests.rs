@@ -60,9 +60,9 @@ fn a_run_is_merged_only_as_wide_as_a_branch_carries() {
         let three = b.constant(Class::Word, 3);
         let four = b.constant(Class::Word, 4);
         let below = b.compare(Relation::Less, three, four);
-        let mut answers = Vec::new();
+        let mut results = Vec::new();
         for (yes, no) in [(1, 2), (10, 20), (100, 200)] {
-            let answered = b.if_(
+            let branch_values = b.if_(
                 below,
                 &[Class::Word],
                 |b| {
@@ -74,10 +74,10 @@ fn a_run_is_merged_only_as_wide_as_a_branch_carries() {
                     b.yield_(&[no]);
                 },
             );
-            answers.push(answered[0]);
+            results.push(branch_values[0]);
         }
-        let some = b.binary(Binary::Add, answers[0], answers[1]);
-        let all = b.binary(Binary::Add, some, answers[2]);
+        let some = b.binary(Binary::Add, results[0], results[1]);
+        let all = b.binary(Binary::Add, some, results[2]);
         b.ret(&[all]);
     });
     let merged = merge_ifs(&p, 2);
@@ -115,11 +115,11 @@ fn what_only_later_arms_read_stays_inside_the_merged_branch() {
     let merged = merge_ifs(&p, usize::MAX);
     validate(&merged).unwrap();
     let body = merged.function(merged.entry()).body().unwrap();
-    let answered: Vec<usize> = merged
+    let branch_values: Vec<usize> = merged
         .walk(body)
         .filter(|(op, _)| matches!(op, Op::If { .. }))
         .map(|(_, results)| results.len())
         .collect();
-    assert_eq!(answered, [1]);
+    assert_eq!(branch_values, [1]);
     assert_eq!(returned(&merged, merged.entry()), [6u8.into()]);
 }

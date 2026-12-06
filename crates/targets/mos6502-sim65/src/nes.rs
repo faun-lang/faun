@@ -15,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_core::ir::{Budget, Class, Program};
-use faun_core::platform::{Returns, Routine, Routines, Takes};
+use faun_core::platform::{Parameter, Returns, Routine, Routines};
 use faun_core::targets::{Target, write_image};
 
 use super::machine::Machine;
@@ -95,14 +95,14 @@ impl Target for Mos6502Nes {
     }
 
     fn routines(&self) -> Routines {
-        let word = Takes::Scalar(Class::Word);
+        let word = Parameter::Scalar(Class::Word);
         // These need the authority of the host module's own token, which no
         // program can make.
-        let host_routine = |name: &str, takes: &[Takes], returns| Routine {
+        let host_routine = |name: &str, parameters: &[Parameter], returns| Routine {
             name: name.to_owned(),
             offered: true,
             authority: true,
-            takes: takes.to_vec(),
+            parameters: parameters.to_vec(),
             returns,
             built: None,
             consumes: false,

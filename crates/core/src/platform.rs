@@ -31,7 +31,7 @@ use crate::ir::Class;
 /// recognising a name, and a second routine taking a string needs nothing
 /// added to the tier below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Takes {
+pub enum Parameter {
     /// One value, in the machine's terms.
     Scalar(Class),
     /// A run of bytes known before the program runs, handed over as the
@@ -47,7 +47,7 @@ pub enum Takes {
     Address,
 }
 
-impl Takes {
+impl Parameter {
     /// The machine values one source argument becomes, in order. A byte
     /// string becomes two; everything else so far becomes itself.
     #[must_use]
@@ -81,7 +81,7 @@ pub enum Returns {
 }
 
 /// A routine, as every tier that reads one reads it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Routine {
     /// The one name it has: what a program writes, and what a target is
     /// asked by. Nothing translates between those, so no two tiers can
@@ -107,10 +107,10 @@ pub struct Routine {
     /// What it reads and what it leaves.
     ///
     /// One entry per argument a program hands it, which is not always one
-    /// machine value: [`Takes::StaticBytes`] is two. A token carrying
+    /// machine value: [`Parameter::StaticBytes`] is two. A token carrying
     /// nothing takes no slot here and is still written at the call, so what
     /// this counts is what a machine reads rather than what a source wrote.
-    pub takes: Vec<Takes>,
+    pub parameters: Vec<Parameter>,
     pub returns: Returns,
     /// What lowering builds this from, where it is not a routine a target
     /// answers for itself. A target answers only for primitives, which never
@@ -121,6 +121,21 @@ pub struct Routine {
     /// routine uses up is a resource, which a program must use up exactly
     /// once; nothing else says what one is.
     pub consumes: bool,
+}
+
+impl std::fmt::Debug for Routine {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Routine")
+            .field("name", &self.name)
+            .field("offered", &self.offered)
+            .field("authority", &self.authority)
+            .field("takes", &self.parameters)
+            .field("returns", &self.returns)
+            .field("built", &self.built)
+            .field("consumes", &self.consumes)
+            .finish()
+    }
 }
 
 /// A routine lowering builds on a primitive.
@@ -151,22 +166,22 @@ impl Routine {
     /// The machine program retains no catalog; targets check the declaration
     /// against their own contracts before emission.
     pub fn declare(&self, program: &mut crate::ir::Program) -> crate::ir::FunctionId {
-        let answers = self.answers();
-        let returns = if self.comes_back() {
-            crate::ir::Returns::Values(answers.as_slice())
+        let result_class = self.result_class();
+        let returns = if self.can_return() {
+            crate::ir::Returns::Values(result_class.as_slice())
         } else {
             crate::ir::Returns::Never
         };
-        program.external(&self.name, &self.reads(), returns)
+        program.external(&self.name, &self.parameter_classes(), returns)
     }
 
     /// The machine classes it reads, one argument expanded at a time.
     #[must_use]
-    pub fn reads(&self) -> Vec<Class> {
-        self.takes
+    pub fn parameter_classes(&self) -> Vec<Class> {
+        self.parameters
             .iter()
             .copied()
-            .flat_map(Takes::classes)
+            .flat_map(Parameter::classes)
             .collect()
     }
 
@@ -180,28 +195,28 @@ impl Routine {
         program: &mut crate::ir::Program,
         names: &[&str],
     ) -> crate::ir::FunctionId {
-        assert_eq!(names.len(), self.takes.len(), "one name per argument");
+        assert_eq!(names.len(), self.parameters.len(), "one name per argument");
         // An argument becoming two machine values needs a name for each. The
         // source wrote one, so the second is derived from it rather than
         // asked for: a name is diagnostic here, not part of the contract.
-        let mut owned: Vec<(String, Class)> = Vec::with_capacity(self.takes.len());
-        for (&name, takes) in names.iter().zip(&self.takes) {
-            match takes {
-                Takes::Scalar(class) => owned.push((name.to_owned(), *class)),
-                Takes::StaticBytes | Takes::Bytes => {
+        let mut owned: Vec<(String, Class)> = Vec::with_capacity(self.parameters.len());
+        for (&name, parameter) in names.iter().zip(&self.parameters) {
+            match parameter {
+                Parameter::Scalar(class) => owned.push((name.to_owned(), *class)),
+                Parameter::StaticBytes | Parameter::Bytes => {
                     owned.push((format!("{name}.at"), Class::Address));
                     owned.push((format!("{name}.len"), Class::Word));
                 }
-                Takes::Address => owned.push((format!("{name}.at"), Class::Address)),
+                Parameter::Address => owned.push((format!("{name}.at"), Class::Address)),
             }
         }
         let params: Vec<(&str, Class)> = owned
             .iter()
             .map(|(name, class)| (name.as_str(), *class))
             .collect();
-        let answers = self.answers();
-        let returns = if self.comes_back() {
-            crate::ir::Returns::Values(answers.as_slice())
+        let result_class = self.result_class();
+        let returns = if self.can_return() {
+            crate::ir::Returns::Values(result_class.as_slice())
         } else {
             crate::ir::Returns::Never
         };
@@ -209,7 +224,7 @@ impl Routine {
     }
 
     #[must_use]
-    pub const fn answers(&self) -> Option<Class> {
+    pub const fn result_class(&self) -> Option<Class> {
         match self.returns {
             Returns::Value(class) => Some(class),
             Returns::Unit | Returns::Never | Returns::Filled => None,
@@ -217,7 +232,7 @@ impl Routine {
     }
 
     #[must_use]
-    pub const fn comes_back(&self) -> bool {
+    pub const fn can_return(&self) -> bool {
         !matches!(self.returns, Returns::Never)
     }
 
@@ -229,7 +244,7 @@ impl Routine {
     /// nothing, or answers something that is not a number, bounds nothing.
     #[must_use]
     pub fn bounds(&self) -> Option<barb::Bounds> {
-        self.answers().map(held_bounds)
+        self.result_class().map(natural_bounds)
     }
 }
 
@@ -249,15 +264,15 @@ impl Startup {
     /// What a program may assume about the number it is handed.
     #[must_use]
     pub fn bounds(&self) -> barb::Bounds {
-        held_bounds(self.class)
+        natural_bounds(self.class)
     }
 }
 
 /// The numbers a machine value of `class` can hold.
-fn held_bounds(class: Class) -> barb::Bounds {
+fn natural_bounds(class: Class) -> barb::Bounds {
     let high = match class {
         Class::Word => Some(u64::MAX),
-        held @ Class::Held(_) => held.width().map(|bits| {
+        bounded @ Class::Bounded(_) => bounded.width().map(|bits| {
             if bits < 64 {
                 (1u64 << bits) - 1
             } else {
@@ -327,31 +342,35 @@ impl Routines {
         reason = "one contract per line, in the order a reader looks for them"
     )]
     pub fn builtin() -> Self {
-        let held = |name: &str, (offered, authority), takes: &[Takes], returns, built| Routine {
-            name: name.to_owned(),
-            offered,
-            authority,
-            takes: takes.to_vec(),
-            returns,
-            built,
-            consumes: false,
-        };
+        let define_routine =
+            |name: &str, (offered, authority), parameters: &[Parameter], returns, built| Routine {
+                name: name.to_owned(),
+                offered,
+                authority,
+                parameters: parameters.to_vec(),
+                returns,
+                built,
+                consumes: false,
+            };
         // What a program asks, it asks with the authority it was handed.
-        let offered =
-            |name: &str, takes: &[Takes], returns| held(name, (true, true), takes, returns, None);
+        let offered = |name: &str, parameters: &[Parameter], returns| {
+            define_routine(name, (true, true), parameters, returns, None)
+        };
         // What a descriptor names, a program asks of by holding the
         // descriptor, which the routine reads.
-        let described = |name: &str, takes: &[Takes], returns, built: Built| {
-            held(name, (true, false), takes, returns, Some(built))
+        let described = |name: &str, parameters: &[Parameter], returns, built: Built| {
+            define_routine(name, (true, false), parameters, returns, Some(built))
         };
         // A primitive a program's routines are built on is asked with the
         // same authority, though no program names it.
-        let primitive =
-            |name: &str, takes: &[Takes], returns| held(name, (false, true), takes, returns, None);
+        let primitive = |name: &str, parameters: &[Parameter], returns| {
+            define_routine(name, (false, true), parameters, returns, None)
+        };
         // What a target uses to build what it offers, nobody asks.
-        let hidden =
-            |name: &str, takes: &[Takes], returns| held(name, (false, false), takes, returns, None);
-        let word = Takes::Scalar(Class::Word);
+        let hidden = |name: &str, parameters: &[Parameter], returns| {
+            define_routine(name, (false, false), parameters, returns, None)
+        };
+        let word = Parameter::Scalar(Class::Word);
         let count = Returns::Value(Class::Word);
         let contracts = vec![
             // What a descriptor names, bytes where they lie, and a name
@@ -359,7 +378,7 @@ impl Routines {
             // three. How many bytes moved, or the descriptor, or an error.
             described(
                 "fd_put!",
-                &[word, Takes::Bytes],
+                &[word, Parameter::Bytes],
                 count,
                 Built::Put("write_fd!".into()),
             ),
@@ -373,21 +392,21 @@ impl Routines {
             // who may then read or write what it names, where it is made.
             // A target whose kernel reads names up to a nought byte has its
             // host module end the name with one.
-            held(
+            define_routine(
                 "fd_open!",
                 (true, true),
-                &[Takes::Bytes, word, word],
+                &[Parameter::Bytes, word, word],
                 count,
                 Some(Built::Put("open_at!".into())),
             ),
             Routine {
                 consumes: true,
-                ..held("fd_close!", (true, false), &[word], count, None)
+                ..define_routine("fd_close!", (true, false), &[word], count, None)
             },
             // Up to a count of bytes from the target's cryptographically
             // secure generator, into a new byte string: as many as came, and
             // what the generator answered.
-            held(
+            define_routine(
                 "random_fill!",
                 (true, true),
                 &[word],
@@ -397,7 +416,7 @@ impl Routines {
             // A clock, by the number the target names it by: its time in
             // nanoseconds, 64 bits wherever a word is narrower, which a
             // machine of 32-bit words answers as two.
-            held(
+            define_routine(
                 "clock_now!",
                 (true, true),
                 &[word],
@@ -408,10 +427,10 @@ impl Routines {
             // reads a time in nanoseconds, handed as `clock_now!` answers
             // one: nought, or the error that woke it sooner, as a kernel
             // answers `-errno`.
-            held(
+            define_routine(
                 "clock_sleep!",
                 (true, true),
-                &[word, Takes::Scalar(Class::fixed(64))],
+                &[word, Parameter::Scalar(Class::fixed(64))],
                 count,
                 None,
             ),
@@ -422,15 +441,15 @@ impl Routines {
             // is asked of by holding the descriptor; a listener, a
             // connection and a poller are each used up by closing them.
             offered("socket_open!", &[word, word, word], count),
-            held("socket_listen!", (true, false), &[word, word], count, None),
-            held(
+            define_routine("socket_listen!", (true, false), &[word, word], count, None),
+            define_routine(
                 "socket_accept!",
                 (true, false),
                 &[word, word, word, word],
                 count,
                 None,
             ),
-            held(
+            define_routine(
                 "fd_control!",
                 (true, false),
                 &[word, word, word],
@@ -439,26 +458,26 @@ impl Routines {
             ),
             described(
                 "socket_option!",
-                &[word, word, word, Takes::Bytes],
+                &[word, word, word, Parameter::Bytes],
                 count,
                 Built::Put("setsockopt!".into()),
             ),
             described(
                 "socket_bind!",
-                &[word, Takes::Bytes],
+                &[word, Parameter::Bytes],
                 count,
                 Built::Put("bind!".into()),
             ),
             described(
                 "socket_send!",
-                &[word, Takes::Bytes, word, word, word],
+                &[word, Parameter::Bytes, word, word, word],
                 count,
                 Built::Put("sendto!".into()),
             ),
             offered("poller_open!", &[word], count),
             described(
                 "poller_control!",
-                &[word, word, word, Takes::Bytes],
+                &[word, word, word, Parameter::Bytes],
                 count,
                 Built::Put("epoll_ctl!".into()),
             ),
@@ -476,33 +495,33 @@ impl Routines {
             // held back, on Linux; and what one does, on Darwin.
             described(
                 "signal_mask!",
-                &[word, Takes::Address, word, word],
+                &[word, Parameter::Address, word, word],
                 count,
                 Built::Put("rt_sigprocmask!".into()),
             ),
             described(
                 "signal_fd!",
-                &[word, Takes::Bytes, word],
+                &[word, Parameter::Bytes, word],
                 count,
                 Built::Put("signalfd4!".into()),
             ),
             described(
                 "signal_action!",
-                &[word, Takes::Address, word],
+                &[word, Parameter::Address, word],
                 count,
                 Built::Put("sigaction!".into()),
             ),
             Routine {
                 consumes: true,
-                ..held("socket_close!", (true, false), &[word], count, None)
+                ..define_routine("socket_close!", (true, false), &[word], count, None)
             },
             Routine {
                 consumes: true,
-                ..held("listener_close!", (true, false), &[word], count, None)
+                ..define_routine("listener_close!", (true, false), &[word], count, None)
             },
             Routine {
                 consumes: true,
-                ..held("poller_close!", (true, false), &[word], count, None)
+                ..define_routine("poller_close!", (true, false), &[word], count, None)
             },
             // A connection or a listener handed into a poller's custody:
             // its descriptor, which the poller hands back as a connection
@@ -510,53 +529,57 @@ impl Routines {
             // happens outside the program.
             Routine {
                 consumes: true,
-                ..held("stream_held!", (true, false), &[word], count, None)
+                ..define_routine("stream_held!", (true, false), &[word], count, None)
             },
             Routine {
                 consumes: true,
-                ..held("listener_held!", (true, false), &[word], count, None)
+                ..define_routine("listener_held!", (true, false), &[word], count, None)
             },
             // Bytes where they lie to or from what a descriptor names, and a
             // name opened: how many, or the descriptor, or an error.
-            primitive("write_fd!", &[word, Takes::StaticBytes], count),
+            primitive("write_fd!", &[word, Parameter::StaticBytes], count),
             primitive(
                 "read_fd!",
-                &[word, Takes::Scalar(Class::Address), word],
+                &[word, Parameter::Scalar(Class::Address), word],
                 count,
             ),
-            primitive("open_at!", &[Takes::StaticBytes, word, word], count),
+            primitive("open_at!", &[Parameter::StaticBytes, word, word], count),
             primitive(
                 "setsockopt!",
-                &[word, word, word, Takes::StaticBytes],
+                &[word, word, word, Parameter::StaticBytes],
                 count,
             ),
-            primitive("bind!", &[word, Takes::StaticBytes], count),
+            primitive("bind!", &[word, Parameter::StaticBytes], count),
             primitive(
                 "sendto!",
-                &[word, Takes::StaticBytes, word, word, word],
+                &[word, Parameter::StaticBytes, word, word, word],
                 count,
             ),
-            primitive("epoll_ctl!", &[word, word, word, Takes::StaticBytes], count),
+            primitive(
+                "epoll_ctl!",
+                &[word, word, word, Parameter::StaticBytes],
+                count,
+            ),
             primitive(
                 "epoll_wait!",
-                &[word, word, Takes::Scalar(Class::Address), word],
+                &[word, word, Parameter::Scalar(Class::Address), word],
                 count,
             ),
-            primitive("random!", &[Takes::Scalar(Class::Address), word], count),
+            primitive("random!", &[Parameter::Scalar(Class::Address), word], count),
             primitive(
                 "rt_sigprocmask!",
-                &[word, Takes::Scalar(Class::Address), word, word],
+                &[word, Parameter::Scalar(Class::Address), word, word],
                 count,
             ),
-            primitive("signalfd4!", &[word, Takes::StaticBytes, word], count),
+            primitive("signalfd4!", &[word, Parameter::StaticBytes, word], count),
             primitive(
                 "sigaction!",
-                &[word, Takes::Scalar(Class::Address), word],
+                &[word, Parameter::Scalar(Class::Address), word],
                 count,
             ),
             // One argument, two machine values: a machine reads where a run
             // of bytes starts and how long it is.
-            primitive("write!", &[Takes::StaticBytes], Returns::Unit),
+            primitive("write!", &[Parameter::StaticBytes], Returns::Unit),
             // One byte from standard input, offset by one so nought can say
             // EOF without losing the byte whose bits are all nought.
             primitive("read_byte!", &[], Returns::Value(Class::fixed(9))),
@@ -569,8 +592,8 @@ impl Routines {
         let contracts = contracts
             .into_iter()
             .chain(crate::ir::natural::Run::ALL.map(|run| {
-                let takes = run.params().map(Takes::Scalar);
-                hidden(run.name(), &takes, count)
+                let parameters = run.params().map(Parameter::Scalar);
+                hidden(run.name(), &parameters, count)
             }))
             .collect();
         let startup = vec![
@@ -669,7 +692,7 @@ impl Routines {
     /// above any count.
     #[must_use]
     pub fn word_bounds(&self) -> barb::Bounds {
-        held_bounds(Class::fixed(self.word))
+        natural_bounds(Class::fixed(self.word))
     }
 
     /// What a sequence's length can be. A sequence is held in memory, and
@@ -682,7 +705,7 @@ impl Routines {
     /// eight, a count of bits, still fits a word.
     #[must_use]
     pub fn length(&self) -> barb::Bounds {
-        let word = held_bounds(Class::fixed(self.word));
+        let word = natural_bounds(Class::fixed(self.word));
         let memory = self
             .address
             .filter(|&bits| bits < 64)
@@ -760,15 +783,17 @@ impl Routines {
 
 /// A run of arguments as a sentence, for saying what a routine wanted.
 #[must_use]
-pub fn takes(takes: &[Takes]) -> String {
-    if takes.is_empty() {
+pub fn describe_parameters(parameters: &[Parameter]) -> String {
+    if parameters.is_empty() {
         return "nothing".to_owned();
     }
-    takes
+    parameters
         .iter()
-        .map(|takes| match takes {
-            Takes::StaticBytes | Takes::Bytes | Takes::Address => "a byte string".to_owned(),
-            Takes::Scalar(class) => reads(std::slice::from_ref(class)),
+        .map(|parameter| match parameter {
+            Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
+                "a byte string".to_owned()
+            }
+            Parameter::Scalar(class) => describe_classes(std::slice::from_ref(class)),
         })
         .collect::<Vec<_>>()
         .join(" and ")
@@ -777,7 +802,7 @@ pub fn takes(takes: &[Takes]) -> String {
 /// A run of classes as a sentence, for saying what a routine wanted and
 /// what it was handed instead.
 #[must_use]
-pub fn reads(classes: &[Class]) -> String {
+pub fn describe_classes(classes: &[Class]) -> String {
     if classes.is_empty() {
         return "nothing".to_owned();
     }
@@ -789,7 +814,7 @@ pub fn reads(classes: &[Class]) -> String {
             Class::Natural => "an arbitrary-precision natural".to_owned(),
             Class::Word => "a word".to_owned(),
             Class::Address => "an address".to_owned(),
-            Class::Held(_) => class.width().map_or_else(
+            Class::Bounded(_) => class.width().map_or_else(
                 || "a number with no greatest".to_owned(),
                 |bits| format!("{bits} bits"),
             ),

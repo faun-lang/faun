@@ -20,8 +20,8 @@ fn program(
     });
     let test = p.declare("test", params, results);
     p.define(test, |b, args| {
-        let answer = body(b, args);
-        b.ret(&answer);
+        let result = body(b, args);
+        b.ret(&result);
     });
     super::validate(&p).unwrap();
     (p, test)
@@ -75,8 +75,8 @@ fn joined(words: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> 
             let whole = words[at..at + n]
                 .iter()
                 .rev()
-                .fold(BigUint::default(), |held, word| {
-                    (held << usize::from(word_bits)) + word
+                .fold(BigUint::default(), |value, word| {
+                    (value << usize::from(word_bits)) + word
                 });
             at += n;
             whole
@@ -155,14 +155,14 @@ fn pairs(left: u16, right: u16) -> Vec<(BigUint, BigUint)> {
 #[test]
 fn arithmetic_on_words_answers_what_it_does_whole() {
     let (a, c) = (Class::fixed(40), Class::fixed(24));
-    for (op, answer) in [
+    for (op, result) in [
         (Binary::Add, Class::fixed(41)),
         (Binary::Sub, Class::fixed(40)),
         (Binary::Monus, Class::fixed(40)),
         (Binary::Mul, Class::fixed(64)),
     ] {
-        let (p, test) = program(&[a, c], &[answer], |b, args| {
-            vec![b.binary_at(answer, op, args[0], args[1])]
+        let (p, test) = program(&[a, c], &[result], |b, args| {
+            vec![b.binary_at(result, op, args[0], args[1])]
         });
         let cases: Vec<_> = pairs(40, 24)
             .into_iter()
@@ -170,7 +170,7 @@ fn arithmetic_on_words_answers_what_it_does_whole() {
             .filter(|(x, y)| op != Binary::Sub || x >= y)
             .map(|(x, y)| vec![x, y])
             .collect();
-        same(&p, test, (&[a, c], &[answer]), &cases);
+        same(&p, test, (&[a, c], &[result]), &cases);
     }
 }
 
@@ -211,7 +211,7 @@ fn orders_on_words_answer_what_they_do_whole() {
 #[test]
 fn shifts_on_words_answer_what_they_do_whole() {
     let a = Class::fixed(40);
-    for (direction, by, answer) in [
+    for (direction, by, result) in [
         (Direction::Up, 3, Class::fixed(43)),
         (Direction::Up, 16, Class::fixed(56)),
         (Direction::Up, 21, Class::fixed(61)),
@@ -220,11 +220,11 @@ fn shifts_on_words_answer_what_they_do_whole() {
         (Direction::Down, 32, a),
         (Direction::Down, 17, a),
     ] {
-        let (p, test) = program(&[a], &[answer], |b, args| {
-            vec![b.shift(answer, direction, args[0], by)]
+        let (p, test) = program(&[a], &[result], |b, args| {
+            vec![b.shift(result, direction, args[0], by)]
         });
         let cases: Vec<_> = numbers(40, 5).into_iter().map(|x| vec![x]).collect();
-        same(&p, test, (&[a], &[answer]), &cases);
+        same(&p, test, (&[a], &[result]), &cases);
     }
 }
 
@@ -233,16 +233,16 @@ fn shifts_on_words_answer_what_they_do_whole() {
 #[test]
 fn conversions_on_words_answer_what_they_do_whole() {
     let a = Class::fixed(40);
-    for answer in [
+    for result in [
         Class::fixed(60),
         Class::fixed(20),
         Class::fixed(36),
         Class::Word,
         Class::fixed(8),
     ] {
-        let (p, test) = program(&[a], &[answer], |b, args| vec![b.convert(answer, args[0])]);
+        let (p, test) = program(&[a], &[result], |b, args| vec![b.convert(result, args[0])]);
         let cases: Vec<_> = numbers(40, 13).into_iter().map(|x| vec![x]).collect();
-        same(&p, test, (&[a], &[answer]), &cases);
+        same(&p, test, (&[a], &[result]), &cases);
     }
 }
 
@@ -279,11 +279,11 @@ fn crossing(wide: Class) -> (Program, FunctionId) {
         let shape = b.shape(&[Class::Word, wide]);
         let seven = b.constant(Class::Word, 7);
         let cell = b.cell(1, shape, &[seven, looped]);
-        let held = b.cell_field((wide, shape), cell, 1);
+        let value = b.cell_field((wide, shape), cell, 1);
         let elements = b.shape(&[wide]);
         let empty = b.buffer_empty(elements);
         let none = b.constant(Class::Word, 0);
-        let pushed = b.buffer_push((empty, none, none), elements, &[held]);
+        let pushed = b.buffer_push((empty, none, none), elements, &[value]);
         let read = b.buffer_field((wide, elements), pushed.into(), 0);
         let constant = b.constant(wide, 0x1234_5678_9abc);
         b.ret(&[read, constant]);
@@ -322,13 +322,13 @@ fn halving(b: &mut Builder, start: [ValueId; 2], (wide, twice): (Class, Function
 }
 
 /// A routine answering one 64-bit number, in as many words as `words`.
-struct Answering {
+struct ReturnHost {
     value: u64,
     words: usize,
     word_bits: u16,
 }
 
-impl evaluate::Host for Answering {
+impl evaluate::Host for ReturnHost {
     fn call(
         &mut self,
         name: &str,
@@ -362,7 +362,7 @@ fn a_routine_answers_a_wide_number_in_words() {
         &p,
         main,
         64,
-        &mut Answering {
+        &mut ReturnHost {
             value,
             words: 1,
             word_bits: 64,
@@ -379,18 +379,18 @@ fn a_routine_answers_a_wide_number_in_words() {
             split.signature(declared.returns.classes()),
             vec![Class::Word; words]
         );
-        let answered = run_with(
+        let returned = run_with(
             &split,
             main,
             word_bits,
-            &mut Answering {
+            &mut ReturnHost {
                 value,
                 words,
                 word_bits,
             },
         );
         assert_eq!(
-            joined(&answered, &[wide], word_bits),
+            joined(&returned, &[wide], word_bits),
             whole,
             "{word_bits} bits"
         );
@@ -447,9 +447,9 @@ fn run_with(
 
 /// What a routine was handed, word by word, and answering nought.
 #[derive(Default)]
-struct Handed(Vec<BigUint>);
+struct ArgumentHost(Vec<BigUint>);
 
-impl evaluate::Host for Handed {
+impl evaluate::Host for ArgumentHost {
     fn call(
         &mut self,
         name: &str,
@@ -483,8 +483,8 @@ fn a_routine_is_handed_a_wide_number_in_words() {
     p.define(test, |b, _| {
         let id = b.constant(Class::Word, 1);
         let at = b.constant(wide, deadline);
-        let answer = b.call_one(routine, &[id, at]);
-        b.ret(&[answer]);
+        let result = b.call_one(routine, &[id, at]);
+        b.ret(&[result]);
     });
     super::validate(&p).unwrap();
     for word_bits in [16, 32] {
@@ -496,13 +496,13 @@ fn a_routine_is_handed_a_wide_number_in_words() {
             split.signature(declared.params),
             vec![Class::Word; 1 + words]
         );
-        let mut handed = Handed::default();
-        run_with(&split, test, word_bits, &mut handed);
+        let mut captured = ArgumentHost::default();
+        run_with(&split, test, word_bits, &mut captured);
         let expected = split_args(
             &[BigUint::from(1u8), BigUint::from(deadline)],
             &[Class::Word, wide],
             word_bits,
         );
-        assert_eq!(handed.0, expected, "{word_bits} bits");
+        assert_eq!(captured.0, expected, "{word_bits} bits");
     }
 }

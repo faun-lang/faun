@@ -61,8 +61,8 @@ fn a_natural_held_in_its_word_takes_no_claim() {
         let byte = b.constant(Class::fixed(8), 200);
         let wide = b.convert(Class::Natural, byte);
         let doubled = b.binary(Binary::Add, wide, wide);
-        let answer = b.call(keep, &[doubled, wide]);
-        b.ret(&answer);
+        let result = b.call(keep, &[doubled, wide]);
+        b.ret(&result);
     });
     validate(&p).unwrap();
     let placed = place(&p, 64, true);
@@ -105,10 +105,10 @@ fn summed() -> (Program, super::FunctionId) {
     );
     p.define(sum, |b, params| {
         let zero = b.constant(Class::Word, 0);
-        let answer = b.loop_(&[params[0], zero, zero], &[Class::Word], |b, state| {
+        let result = b.loop_(&[params[0], zero, zero], &[Class::Word], |b, state| {
             let (buffer, at, total) = (state[0], state[1], state[2]);
             let done = b.compare(super::Relation::Equal, at, params[2]);
-            b.leave_if(done, |b| b.break_(&[total]));
+            b.exit_if(done, |b| b.break_(&[total]));
             let start = b.binary(Binary::Add, params[1], at);
             let read = b.buffer_field((Class::Word, word), (buffer, start), 0);
             let total = b.binary(Binary::Add, total, read);
@@ -116,7 +116,7 @@ fn summed() -> (Program, super::FunctionId) {
             let next = b.binary(Binary::Add, at, one);
             b.continue_(&[buffer, next, total]);
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -124,8 +124,8 @@ fn summed() -> (Program, super::FunctionId) {
         let seven = b.constant(Class::Word, 7);
         let [one, start] = b.buffer_push((empty, zero, zero), word, &[seven]);
         let count = b.constant(Class::Word, 1);
-        let answer = b.call(sum, &[one, start, count]);
-        b.ret(&answer);
+        let result = b.call(sum, &[one, start, count]);
+        b.ret(&result);
     });
     (p, sum)
 }

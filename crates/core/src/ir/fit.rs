@@ -183,8 +183,8 @@ impl rewrite::Pass for Fit {
                 if rebuild.source().function(function).external().is_none() =>
             {
                 let args = pack(b, &rebuild.args(args), self.budget.params);
-                let answered = b.call(function, &args);
-                unpack(b, &answered, &rebuild.classes(results), self.budget.results)
+                let result = b.call(function, &args);
+                unpack(b, &result, &rebuild.classes(results), self.budget.results)
             }
             Op::If {
                 condition,
@@ -271,7 +271,7 @@ fn classes(classes: &[Class], limit: usize) -> Vec<Class> {
 /// the classes it holds, so both lay it out by what neither can disagree on.
 const fn crossing(class: Class) -> Class {
     match class {
-        Class::Held(_) => Class::Word,
+        Class::Bounded(_) => Class::Word,
         other => other,
     }
 }

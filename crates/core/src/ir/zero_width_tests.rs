@@ -64,8 +64,8 @@ fn host_routines(p: &mut barb::Program, nat: TypeId) -> (TypeId, TypeId, FnId, F
 
 /// `n` as the chain of constructors a program writes for it.
 fn written(b: &mut Builder, (zero, succ): (CtorId, CtorId), n: usize) -> Atom {
-    let nought = b.con(zero, &[]);
-    (0..n).fold(nought, |held, _| b.con(succ, &[held]))
+    let zero_value = b.con(zero, &[]);
+    (0..n).fold(zero_value, |value, _| b.con(succ, &[value]))
 }
 
 /// Every stage, or none of them.
@@ -366,12 +366,12 @@ fn declare_probe(
             Probe::DividesByOne => {
                 let one = written(b, (zero, succ), 1);
                 let r = b.call(ops.modulo, &[n, one]);
-                let nought = b.con(zero, &[]);
-                b.call(ops.equals, &[r, nought])
+                let zero_value = b.con(zero, &[]);
+                b.call(ops.equals, &[r, zero_value])
             }
             Probe::BelowZero => {
-                let nought = b.con(zero, &[]);
-                b.call(ops.less_than, &[n, nought])
+                let zero_value = b.con(zero, &[]);
+                b.call(ops.less_than, &[n, zero_value])
             }
         }
     });
@@ -398,15 +398,15 @@ fn comparison_programs(word_bits: u16, order: [&str; 2], probe: Probe) -> (Progr
     let status = p.declare_named("status!", &[("h", host), ("flag", ops.bool_)], never);
     p.define(status, |b, args| {
         b.match_(args[1], ops.bool_, |b, ctor, _| {
-            let answer = written(b, (zero, succ), usize::from(ctor != ops.no));
-            b.call(exit, &[args[0], answer])
+            let status = written(b, (zero, succ), usize::from(ctor != ops.no));
+            b.call(exit, &[args[0], status])
         })
     });
     let main = p.declare_named("main!", &[("h", host)], never);
     p.define(main, |b, args| {
         let n = b.call(input, &[args[0]]);
-        let asked = b.call(probe, &[n]);
-        b.call(status, &[args[0], asked])
+        let result = b.call(probe, &[n]);
+        b.call(status, &[args[0], result])
     });
     p.set_entry(main);
 
@@ -455,7 +455,7 @@ fn comparison_arms(p: &Program, yes_tag: u64) {
 fn comparison_arms_use_minimal_constants_and_a_wide_enough_join() {
     for word_bits in [16, 32, 64] {
         for (order, yes_tag) in [(["False", "True"], 1), (["True", "False"], 0)] {
-            for (probe, answers, known) in [
+            for (probe, expected_values, known) in [
                 (Probe::IsOne, [0u8, 1, 0, 0], None),
                 (Probe::BelowOne, [1, 0, 0, 0], None),
                 (Probe::DividesByOne, [1, 1, 1, 1], Some(true)),
@@ -472,7 +472,7 @@ fn comparison_arms_use_minimal_constants_and_a_wide_enough_join() {
                         "a proven zero is narrowed after the join"
                     );
                 }
-                for (input, answer) in [0, 1, 2, 33].into_iter().zip(answers) {
+                for (input, expected) in [0, 1, 2, 33].into_iter().zip(expected_values) {
                     for p in [&lowered, &optimized] {
                         let mut host = Host {
                             input,
@@ -481,7 +481,7 @@ fn comparison_arms_use_minimal_constants_and_a_wide_enough_join() {
                         let result = evaluate_entry(p, word_bits, &mut host);
                         assert_eq!(
                             result.halted().unwrap(),
-                            [BigUint::from(answer)],
+                            [BigUint::from(expected)],
                             "{order:?}: {probe:?}, input={input}"
                         );
                         assert_eq!(host.calls, ["read_byte!", "exit!"]);
@@ -547,12 +547,12 @@ fn zero_results_preserve_eager_calls_and_nonreturning_execution() {
                         ..Host::default()
                     };
                     let result = evaluate_entry(&p, word_bits, &mut host);
-                    let (answer, calls): (u8, &[&str]) = if halt_on_read.is_some() {
+                    let (expected, calls): (u8, &[&str]) = if halt_on_read.is_some() {
                         (7, &["read_byte!", "read_byte!"])
                     } else {
                         (u8::from(input == 1), &["read_byte!", "read_byte!", "exit!"])
                     };
-                    assert_eq!(result.halted().unwrap(), [BigUint::from(answer)]);
+                    assert_eq!(result.halted().unwrap(), [BigUint::from(expected)]);
                     assert_eq!(host.calls, calls);
                 }
             }

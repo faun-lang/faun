@@ -52,11 +52,11 @@ impl Statics {
         if order.is_empty() {
             return Ok(Self::default());
         }
-        let (arena_order, arena_held) = arena_objects(source, &order, word_bits);
+        let (arena_order, arena_address) = arena_objects(source, &order, word_bits);
         let plain: Vec<_> = order
             .iter()
             .copied()
-            .filter(|id| !arena_held.contains_key(id))
+            .filter(|id| !arena_address.contains_key(id))
             .collect();
         let mut places = HashMap::new();
         if !plain.is_empty() {
@@ -116,14 +116,14 @@ impl Statics {
         b.loop_(&[table], &[], |b, state| {
             let at = state[0];
             let more = b.compare(Relation::Less, at, end);
-            b.leave_unless(more, |b| b.break_(&[]));
+            b.exit_unless(more, |b| b.break_(&[]));
             let entry_at = b.convert(Class::Address, at);
             let place = b.load(entry, entry_at, Offset::Bytes(0));
             let place = b.binary(Binary::Add, base, place);
             let place = b.convert(Class::Address, place);
-            let held = b.load(Width::Word, place, Offset::Bytes(0));
-            let held = b.binary(Binary::Add, held, base);
-            b.store(Width::Word, place, Offset::Bytes(0), held);
+            let known = b.load(Width::Word, place, Offset::Bytes(0));
+            let known = b.binary(Binary::Add, known, base);
+            b.store(Width::Word, place, Offset::Bytes(0), known);
             let next = b.binary(Binary::Add, at, step);
             b.continue_(&[next]);
         });
@@ -152,19 +152,19 @@ fn arena_objects(
     order: &[KnownId],
     word_bits: u16,
 ) -> (Vec<KnownId>, HashMap<KnownId, u64>) {
-    let mut held = HashMap::new();
+    let mut known = HashMap::new();
     let mut arena = Vec::new();
     for &id in order {
-        if holds_address(source, source.known(id), word_bits) {
-            reach(source, id, &mut arena, &mut held);
+        if has_address(source, source.known(id), word_bits) {
+            reach(source, id, &mut arena, &mut known);
         }
     }
-    (arena, held)
+    (arena, known)
 }
 
 /// Whether `known` holds an address, which the entry must patch: another
 /// object's, or a natural's too wide to be held in place.
-fn holds_address(source: &Program, known: &Known, word_bits: u16) -> bool {
+fn has_address(source: &Program, known: &Known, word_bits: u16) -> bool {
     if known.leaves.names_objects() || matches!(known.leaves, KnownLeaves::Mixed(_)) {
         return true;
     }

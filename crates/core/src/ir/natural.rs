@@ -350,8 +350,8 @@ impl Library {
             fits,
             &[A],
             |b| {
-                let held = small_word(b, n);
-                b.yield_(&[held]);
+                let encoded = small_word(b, n);
+                b.yield_(&[encoded]);
             },
             |b| {
                 let out = b.call_one(from_word, &[n]);
@@ -463,16 +463,16 @@ impl Library {
                     let sum = add(b, x, y);
                     let outside = lt(b, sum, x);
                     let out = b.if_(outside, &[A], called, |b| {
-                        let held = b.convert(A, sum);
-                        b.yield_(&[held]);
+                        let encoded = b.convert(A, sum);
+                        b.yield_(&[encoded]);
                     })[0];
                     b.yield_(&[out]);
                 }
                 Inline::Monus => {
                     // Twice the difference, or nought: what holds it.
                     let rest = b.binary(Binary::Monus, x, y);
-                    let held = b.convert(A, rest);
-                    b.yield_(&[held]);
+                    let encoded = b.convert(A, rest);
+                    b.yield_(&[encoded]);
                 }
             }
         })[0]
@@ -515,8 +515,8 @@ impl Library {
             |b| {
                 let by = b.constant(W, factor);
                 let product = b.binary(Binary::Mul, x, by);
-                let held = b.convert(A, product);
-                b.yield_(&[held]);
+                let encoded = b.convert(A, product);
+                b.yield_(&[encoded]);
             },
         )[0]
     }
@@ -540,8 +540,8 @@ impl Library {
         let helper = self.require(Helper::Compare);
         let ordered = |b: &mut Builder<'_>| {
             let order = b.call_one(helper, &[a, c]);
-            let wanted = b.constant(W, u64::from(relation == Relation::Equal));
-            b.compare(Relation::Equal, order, wanted)
+            let expected_order = b.constant(W, u64::from(relation == Relation::Equal));
+            b.compare(Relation::Equal, order, expected_order)
         };
         if !self.inline_small {
             return ordered(b);
@@ -551,14 +551,14 @@ impl Library {
             objects,
             &[W],
             |b| {
-                let answer = ordered(b);
-                b.yield_(&[answer]);
+                let result = ordered(b);
+                b.yield_(&[result]);
             },
             |b| {
                 let x = b.convert(W, a);
                 let y = b.convert(W, c);
-                let answer = b.compare(relation, x, y);
-                b.yield_(&[answer]);
+                let result = b.compare(relation, x, y);
+                b.yield_(&[result]);
             },
         )[0]
     }
@@ -612,8 +612,8 @@ impl Library {
             |b| {
                 let n = unwrapped(b, a);
                 let out = b.binary(op, n, divisor);
-                let held = small_word(b, out);
-                b.yield_(&[held]);
+                let encoded = small_word(b, out);
+                b.yield_(&[encoded]);
             },
             |b| {
                 let out = b.call_one(helper, &[a, divisor]);
@@ -879,7 +879,7 @@ pub(super) fn append(
         let boxed = boxing(program, digits, trim, word);
         let runs = Runs::append(
             program,
-            &wanted_runs(needs, config.digit_runs),
+            &required_runs(needs, config.digit_runs),
             config.digit_runs,
             word,
         );
@@ -938,9 +938,9 @@ fn scratch_object(p: &mut Program, word: usize) -> DataId {
 /// target provides one: written here, it would be a second loop much like
 /// the one adding the rows after it, so the product clears its first row
 /// and adds into it instead.
-fn wanted_runs(needs: Needs, provided: bool) -> Vec<Run> {
-    let mut wanted = Vec::new();
-    for (helper, runs) in [
+fn required_runs(needs: Needs, provided: bool) -> Vec<Run> {
+    let mut runs = Vec::new();
+    for (helper, dependencies) in [
         (Helper::Add, &[Run::Add][..]),
         (Helper::Sub, &[Run::Sub]),
         (Helper::Mul, &[Run::MulAdd]),
@@ -948,15 +948,15 @@ fn wanted_runs(needs: Needs, provided: bool) -> Vec<Run> {
         (Helper::Mod, &[Run::MulSub, Run::Add]),
     ] {
         if needs.contains(helper) {
-            wanted.extend_from_slice(runs);
+            runs.extend_from_slice(dependencies);
         }
     }
     // Where it is provided, it copies a long division's dividend too.
     let products = [Helper::Mul, Helper::Div, Helper::Mod];
     if provided && products.into_iter().any(|h| needs.contains(h)) {
-        wanted.push(Run::Mul);
+        runs.push(Run::Mul);
     }
-    wanted
+    runs
 }
 
 /// Where immediates end: half a word. A number below it is held as twice
@@ -967,8 +967,8 @@ pub(super) const fn half(word_bits: u16) -> u64 {
 
 /// The immediate holding `n`, which must be below `half`.
 fn small(b: &mut Builder<'_>, n: u64) -> ValueId {
-    let held = number(b, 2 * n);
-    b.convert(A, held)
+    let encoded = number(b, 2 * n);
+    b.convert(A, encoded)
 }
 
 /// The immediate holding a word known to be below `half`.
@@ -980,8 +980,8 @@ fn small_word(b: &mut Builder<'_>, n: ValueId) -> ValueId {
 /// One where `value` is an immediate, nought where it names an object:
 /// where its lowest bit is clear, which only a handle's is not.
 fn is_small(b: &mut Builder<'_>, value: ValueId) -> ValueId {
-    let held = b.convert(W, value);
-    let bit = b.convert(Class::fixed(1), held);
+    let encoded = b.convert(W, value);
+    let bit = b.convert(Class::fixed(1), encoded);
     let zero = number(b, 0);
     eq(b, bit, zero)
 }
@@ -989,8 +989,8 @@ fn is_small(b: &mut Builder<'_>, value: ValueId) -> ValueId {
 /// One where `value` names an object, nought where it is an immediate: its
 /// lowest bit, which a branch reads as it stands.
 fn is_object(b: &mut Builder<'_>, value: ValueId) -> ValueId {
-    let held = b.convert(W, value);
-    b.convert(Class::fixed(1), held)
+    let encoded = b.convert(W, value);
+    b.convert(Class::fixed(1), encoded)
 }
 
 /// Nought where both `a` and `c` are immediates, and not where either names
@@ -1004,9 +1004,9 @@ fn either_object(b: &mut Builder<'_>, a: ValueId, c: ValueId) -> ValueId {
 
 /// The object a handle names: its address, which is one less.
 fn object(b: &mut Builder<'_>, handle: ValueId) -> ValueId {
-    let held = b.convert(W, handle);
+    let encoded = b.convert(W, handle);
     let one = number(b, 1);
-    let at = sub(b, held, one);
+    let at = sub(b, encoded, one);
     b.convert(A, at)
 }
 
@@ -1019,9 +1019,9 @@ fn where_named(b: &mut Builder<'_>, value: ValueId, then: impl FnOnce(&mut Build
 
 /// The handle naming the object at `address`: one more.
 fn handle(b: &mut Builder<'_>, address: ValueId) -> ValueId {
-    let held = b.convert(W, address);
+    let encoded = b.convert(W, address);
     let one = number(b, 1);
-    let named = add(b, held, one);
+    let named = add(b, encoded, one);
     b.convert(A, named)
 }
 
@@ -1033,18 +1033,18 @@ pub(super) fn below_power_of_two(
     limit: u64,
     bits: u16,
 ) -> ValueId {
-    let held = b.convert(W, value);
+    let encoded = b.convert(W, value);
     let payload = (limit - 1) << 1;
     let excluded = number(b, !payload & (u64::MAX >> (64 - bits)));
-    let excess = b.binary(Binary::And, held, excluded);
+    let excess = b.binary(Binary::And, encoded, excluded);
     let zero = number(b, 0);
     eq(b, excess, zero)
 }
 
 /// The number an immediate holds.
 pub(super) fn unwrapped(b: &mut Builder<'_>, value: ValueId) -> ValueId {
-    let held = b.convert(W, value);
-    b.shift(W, Direction::Down, held, 1)
+    let encoded = b.convert(W, value);
+    b.shift(W, Direction::Down, encoded, 1)
 }
 
 /// A routine calling `count` with a natural where it is an object, and
@@ -1227,9 +1227,9 @@ impl Storage {
                 let sum = add(b, x, y);
                 let top = number(b, half);
                 let fits = lt(b, sum, top);
-                b.leave_if(fits, |b| {
-                    let held = small_word(b, sum);
-                    b.ret(&[held]);
+                b.exit_if(fits, |b| {
+                    let encoded = small_word(b, sum);
+                    b.ret(&[encoded]);
                 });
                 b.yield_(&[]);
             });
@@ -1251,9 +1251,9 @@ impl Storage {
         p.define(f, |b, args| {
             let (a, c) = (args[0], args[1]);
             both_small(b, a, c, |b, x, y| {
-                let answer = b.binary(op, x, y);
-                let held = small_word(b, answer);
-                b.ret(&[held]);
+                let result = b.binary(op, x, y);
+                let encoded = small_word(b, result);
+                b.ret(&[encoded]);
             });
             let out = self.through_scratch(b, objects, a, c);
             b.ret(&[out]);
@@ -1277,10 +1277,10 @@ impl Storage {
         p.define(f, |b, args| {
             let (a, k) = (args[0], args[1]);
             let far = is_object(b, k);
-            b.leave_if(far, |b| self.shift_far(b, direction, a));
+            b.exit_if(far, |b| self.shift_far(b, direction, a));
             let k = unwrapped(b, k);
             let named = is_object(b, a);
-            b.leave_unless(named, |b| {
+            b.exit_unless(named, |b| {
                 let x = unwrapped(b, a);
                 self.shift_immediate(b, direction, x, k);
             });
@@ -1294,15 +1294,15 @@ impl Storage {
     /// nought if it is, and otherwise more digits than any request may ask
     /// for, which fails.
     fn shift_far(self, b: &mut Builder<'_>, direction: Direction, a: ValueId) {
-        let nought = small(b, 0);
+        let zero = small(b, 0);
         if direction == Direction::Up {
-            let none = eq(b, a, nought);
-            b.leave_if(none, |b| b.ret(&[nought]));
+            let none = eq(b, a, zero);
+            b.exit_if(none, |b| b.ret(&[zero]));
             let most = number(b, u64::MAX >> (64 - word_bits(self.word)));
             let all = b.call_one(self.alloc, &[most]);
             b.ret(&[all]);
         } else {
-            b.ret(&[nought]);
+            b.ret(&[zero]);
         }
     }
 
@@ -1321,7 +1321,7 @@ impl Storage {
         let whole = b.binary(Binary::Div, k, size);
         let part = b.binary(Binary::Mod, k, size);
         let part = b.convert(distance_class(bits), part);
-        let held = b.if_(
+        let encoded = b.if_(
             named,
             &[A],
             |b| {
@@ -1334,9 +1334,9 @@ impl Storage {
                 b.yield_(&[at]);
             },
         )[0];
-        let out = b.call_one(objects, &[held, whole, part]);
+        let out = b.call_one(objects, &[encoded, whole, part]);
         b.unless(named, |b| {
-            b.call(self.release, &[held]);
+            b.call(self.release, &[encoded]);
         });
         out
     }
@@ -1352,25 +1352,25 @@ impl Storage {
         let near = lt(b, k, width);
         if direction == Direction::Down {
             let moved = shifted_down_within(b, x, k, (near, narrow));
-            let held = small_word(b, moved);
-            b.ret(&[held]);
+            let encoded = small_word(b, moved);
+            b.ret(&[encoded]);
             return;
         }
         let zero = number(b, 0);
         let none = eq(b, x, zero);
-        b.leave_if(none, |b| {
-            let nought = small(b, 0);
-            b.ret(&[nought]);
+        b.exit_if(none, |b| {
+            let encoded_zero = small(b, 0);
+            b.ret(&[encoded_zero]);
         });
-        b.leave_if(near, |b| {
+        b.exit_if(near, |b| {
             let by = b.convert(narrow, k);
             let top = number(b, self.half - 1);
             let room = b.binary(Binary::ShiftDown, top, by);
             let over = lt(b, room, x);
-            b.leave_unless(over, |b| {
+            b.exit_unless(over, |b| {
                 let moved = b.binary(Binary::ShiftUp, x, by);
-                let held = small_word(b, moved);
-                b.ret(&[held]);
+                let encoded = small_word(b, moved);
+                b.ret(&[encoded]);
             });
             b.yield_(&[]);
         });
@@ -1382,11 +1382,11 @@ impl Storage {
         p.define(f, |b, args| {
             let (a, c) = (args[0], args[1]);
             let small_a = is_small(b, a);
-            b.leave_if(small_a, |b| {
+            b.exit_if(small_a, |b| {
                 both_small(b, a, c, |b, x, y| {
                     let rest = b.binary(Binary::Monus, x, y);
-                    let held = small_word(b, rest);
-                    b.ret(&[held]);
+                    let encoded = small_word(b, rest);
+                    b.ret(&[encoded]);
                 });
                 // An object is more than any immediate.
                 let z = small(b, 0);
@@ -1409,10 +1409,10 @@ impl Storage {
                 let bound = number(b, root);
                 let low_x = lt(b, x, bound);
                 let both = b.both(low_x, |b| lt(b, y, bound));
-                b.leave_if(both, |b| {
+                b.exit_if(both, |b| {
                     let product = b.binary(Binary::Mul, x, y);
-                    let held = small_word(b, product);
-                    b.ret(&[held]);
+                    let encoded = small_word(b, product);
+                    b.ret(&[encoded]);
                 });
                 b.yield_(&[]);
             });
@@ -1445,18 +1445,18 @@ impl Storage {
                 b.ret(&[out]);
             };
             let small_a = is_small(b, a);
-            b.leave_if(small_a, |b| {
+            b.exit_if(small_a, |b| {
                 both_small(b, a, c, |b, x, y| {
                     let nil = number(b, 0);
-                    let by_nought = eq(b, y, nil);
-                    b.leave_if(by_nought, |b| whole(b));
+                    let divisor_is_zero = eq(b, y, nil);
+                    b.exit_if(divisor_is_zero, |b| whole(b));
                     let op = match result {
                         DivisionResult::Quotient => Binary::Div,
                         DivisionResult::Remainder => Binary::Mod,
                     };
                     let out = b.binary(op, x, y);
-                    let held = small_word(b, out);
-                    b.ret(&[held]);
+                    let encoded = small_word(b, out);
+                    b.ret(&[encoded]);
                 });
                 whole(b);
             });
@@ -1485,17 +1485,17 @@ impl Storage {
         p.define(f, |b, args| {
             let (a, d) = (args[0], args[1]);
             let zero = number(b, 0);
-            let by_nought = eq(b, d, zero);
+            let divisor_is_zero = eq(b, d, zero);
             let small_a = is_small(b, a);
-            b.leave_if(by_nought, |b| {
-                let out = by_nought_answer(b, (a, small_a), result, retain);
+            b.exit_if(divisor_is_zero, |b| {
+                let out = divide_by_zero_result(b, (a, small_a), result, retain);
                 b.ret(&[out]);
             });
-            b.leave_if(small_a, |b| {
+            b.exit_if(small_a, |b| {
                 let x = unwrapped(b, a);
                 let out = b.binary(op, x, d);
-                let held = small_word(b, out);
-                b.ret(&[held]);
+                let encoded = small_word(b, out);
+                b.ret(&[encoded]);
             });
             let mode = number(b, mode);
             let at = object(b, a);
@@ -1520,7 +1520,7 @@ impl Storage {
         let Some(scratch) = self.scratch else {
             return self.through_digits(b, objects, a, c, &[]);
         };
-        let held = [(a, scratch[0]), (c, scratch[1])].map(|(value, scratch)| {
+        let encoded = [(a, scratch[0]), (c, scratch[1])].map(|(value, scratch)| {
             let named = is_object(b, value);
             b.if_(
                 named,
@@ -1541,7 +1541,7 @@ impl Storage {
                 },
             )[0]
         });
-        b.call_one(objects, &held)
+        b.call_one(objects, &encoded)
     }
 
     /// Call a routine reading digits with `a` and `c` as objects, then
@@ -1556,7 +1556,7 @@ impl Storage {
         rest: &[ValueId],
     ) -> ValueId {
         let (boxed, release) = (self.boxed, self.release);
-        let held = [a, c].map(|value| {
+        let encoded = [a, c].map(|value| {
             let named = is_object(b, value);
             let object = b.if_(
                 named,
@@ -1573,10 +1573,10 @@ impl Storage {
             )[0];
             (named, object)
         });
-        let mut args = vec![held[0].1, held[1].1];
+        let mut args = vec![encoded[0].1, encoded[1].1];
         args.extend_from_slice(rest);
         let out = b.call_one(objects, &args);
-        for (named, object) in held {
+        for (named, object) in encoded {
             b.unless(named, |b| {
                 b.call(release, &[object]);
             });
@@ -1587,7 +1587,7 @@ impl Storage {
 
 /// What dividing `a` by nought answers: nought, or `a` itself, which is
 /// owned where it is answered, as the `a` handed in is not.
-fn by_nought_answer(
+fn divide_by_zero_result(
     b: &mut Builder<'_>,
     (a, small_a): (ValueId, ValueId),
     result: DivisionResult,
@@ -1614,7 +1614,7 @@ fn both_small(
     then: impl FnOnce(&mut Builder<'_>, ValueId, ValueId),
 ) {
     let objects = either_object(b, a, c);
-    b.leave_unless(objects, |b| {
+    b.exit_unless(objects, |b| {
         let x = unwrapped(b, a);
         let y = unwrapped(b, c);
         then(b, x, y);
@@ -1630,7 +1630,7 @@ fn comparing(p: &mut Program, objects: FunctionId) -> FunctionId {
         let (a, c) = (args[0], args[1]);
         let small_a = is_small(b, a);
         let small_c = is_small(b, c);
-        b.leave_if(small_a, |b| {
+        b.exit_if(small_a, |b| {
             b.if_(
                 small_c,
                 &[],
@@ -1655,7 +1655,7 @@ fn comparing(p: &mut Program, objects: FunctionId) -> FunctionId {
                 },
             );
         });
-        b.leave_if(small_c, |b| {
+        b.exit_if(small_c, |b| {
             let greater = number(b, 2);
             b.ret(&[greater]);
         });
@@ -1672,7 +1672,7 @@ fn lowering(p: &mut Program, objects: FunctionId) -> FunctionId {
     p.define(f, |b, args| {
         let a = args[0];
         let small_a = is_small(b, a);
-        b.leave_if(small_a, |b| {
+        b.exit_if(small_a, |b| {
             let n = unwrapped(b, a);
             b.ret(&[n]);
         });
@@ -1763,7 +1763,7 @@ fn allocator(
         let cap = args[0];
         let nil = number(b, 0);
         let empty = eq(b, cap, nil);
-        b.leave_if(empty, |b| {
+        b.exit_if(empty, |b| {
             let z = b.address_of(zero);
             b.ret(&[z]);
         });
@@ -1775,7 +1775,7 @@ fn allocator(
         let size = add(b, cap, overhead);
         let unit = number(b, size64(word));
         let units = b.binary(Binary::Div, size, unit);
-        let wanted = b.binary(Binary::Mul, units, unit);
+        let requested = b.binary(Binary::Mul, units, unit);
         let base = b.address_of(heap);
         let pool = number(b, size64(config.heap_bytes));
         let result = b.loop_(&[nil], &[A], |b, state| {
@@ -1792,7 +1792,7 @@ fn allocator(
                 |b| {
                     let merged = b.call_one(coalesce, &[base, offset, pool]);
                     b.store(Width::Word, at, Offset::Words(0), merged);
-                    let small = lt(b, merged, wanted);
+                    let small = lt(b, merged, requested);
                     b.if_(
                         small,
                         &[],
@@ -1801,7 +1801,7 @@ fn allocator(
                             b.continue_(&[next]);
                         },
                         |b| {
-                            b.call(claim, &[at, wanted, cap]);
+                            b.call(claim, &[at, requested, cap]);
                             b.break_(&[at]);
                         },
                     );
@@ -1895,7 +1895,7 @@ fn growing(
         let cap = args[0];
         let nil = number(b, 0);
         let empty = eq(b, cap, nil);
-        b.leave_if(empty, |b| {
+        b.exit_if(empty, |b| {
             let z = b.address_of(zero);
             b.ret(&[z]);
         });
@@ -1907,9 +1907,9 @@ fn growing(
         let size = add(b, cap, overhead);
         let unit = number(b, size64(word));
         let units = b.binary(Binary::Div, size, unit);
-        let wanted = b.binary(Binary::Mul, units, unit);
+        let requested = b.binary(Binary::Mul, units, unit);
         if let Some(classes) = classes {
-            classes.take(b, (wanted, cap), claim);
+            classes.take(b, (requested, cap), claim);
         }
         let first = b.address_of(heap);
         let kept = b.address_of(kept_at);
@@ -1939,7 +1939,7 @@ fn growing(
             let (arena, offset) = (state[0], state[1]);
             let end = b.load(Width::Word, arena, Offset::Words(1));
             let at_end = eq(b, offset, end);
-            b.leave_if(at_end, |b| {
+            b.exit_if(at_end, |b| {
                 // On to the next arena, having begun as many as there
                 // are after the one the search began part way through.
                 let kept = b.address_of(kept_at);
@@ -1948,7 +1948,7 @@ fn growing(
                 let more = add(b, starts, one);
                 b.store(Width::Word, kept, Offset::Words(4), more);
                 let done = lt(b, arenas, more);
-                b.leave_if(done, |b| {
+                b.exit_if(done, |b| {
                     let nil = number(b, 0);
                     let first = b.address_of(heap);
                     b.break_(&[first, nil]);
@@ -1969,7 +1969,7 @@ fn growing(
                 |b| {
                     let merged = b.call_one(coalesce, &[arena, offset, end]);
                     b.store(Width::Word, at, Offset::Words(0), merged);
-                    let small = lt(b, merged, wanted);
+                    let small = lt(b, merged, requested);
                     b.if_(
                         small,
                         &[],
@@ -1978,7 +1978,7 @@ fn growing(
                             b.continue_(&[arena, next]);
                         },
                         |b| {
-                            b.call(claim, &[at, wanted, cap]);
+                            b.call(claim, &[at, requested, cap]);
                             let taken = b.load(Width::Word, at, Offset::Words(0));
                             let after = add(b, offset, taken);
                             let named = b.convert(W, arena);
@@ -1999,13 +1999,13 @@ fn growing(
         let (block, met) = (found[0], found[1]);
         let one = number(b, 1);
         let met = eq(b, met, one);
-        b.leave_if(met, |b| b.ret(&[block]));
+        b.exit_if(met, |b| b.ret(&[block]));
         // Nothing had room. Blocks kept on the size lists go back to the
         // search first, which looks again, joining them with what lies
         // around them; the lists are then empty, so it looks again once.
         if let Some(classes) = classes {
             let given = b.call_one(classes.flush, &[]);
-            b.leave_if(given, |b| {
+            b.exit_if(given, |b| {
                 // The search went round every arena, joining free blocks
                 // as it went, and may have joined the one it began at into
                 // the block before it: where it began is then inside a
@@ -2023,7 +2023,7 @@ fn growing(
         // Nothing had room: a new arena, at least as large as the heap.
         let total = b.load(Width::Word, kept, Offset::Words(3));
         let header_bytes = number(b, size64(start));
-        let least = add(b, wanted, header_bytes);
+        let least = add(b, requested, header_bytes);
         // A 16-bit heap grows by a quarter of itself rather than doubling:
         // it searches on from its last allocation, so it writes through
         // all it has before coming back to what was freed, and on a
@@ -2042,16 +2042,16 @@ fn growing(
         // A target that has no more answers an address the chunk would run
         // past the end of the address space from. Refused as much as the
         // heap so far, it is asked for as much as is wanted.
-        let refused = |b: &mut Builder<'_>, page: ValueId, chunk: ValueId| {
+        let growth_failed = |b: &mut Builder<'_>, page: ValueId, chunk: ValueId| {
             let top = number(b, max);
             let room = sub(b, top, chunk);
             let from = b.convert(W, page);
             lt(b, room, from)
         };
         let page = b.call_one(grow, &[chunk]);
-        let first_refused = refused(b, page, chunk);
+        let initial_growth_failed = growth_failed(b, page, chunk);
         let got = b.if_(
-            first_refused,
+            initial_growth_failed,
             &[A, W],
             |b| {
                 let page = b.call_one(grow, &[least]);
@@ -2060,8 +2060,8 @@ fn growing(
             |b| b.yield_(&[page, chunk]),
         );
         let (page, chunk) = (got[0], got[1]);
-        let refused = refused(b, page, chunk);
-        b.fail_if(refused, fail);
+        let growth_failed = growth_failed(b, page, chunk);
+        b.fail_if(growth_failed, fail);
         let from = b.convert(W, page);
         let after_first = b.load(Width::Word, first, Offset::Words(0));
         let grown = add(b, total, chunk);
@@ -2083,14 +2083,14 @@ fn growing(
             },
             |b| b.yield_(&[nil]),
         )[0];
-        b.leave_if(extends, |b| {
+        b.exit_if(extends, |b| {
             let end = b.load(Width::Word, latest, Offset::Words(1));
             let longer = add(b, end, chunk);
             b.store(Width::Word, latest, Offset::Words(1), longer);
             let nil = number(b, 0);
             b.store(Width::Word, page, Offset::Words(0), chunk);
             b.store(Width::Word, page, Offset::Words(1), nil);
-            b.call(claim, &[page, wanted, cap]);
+            b.call(claim, &[page, requested, cap]);
             let taken = b.load(Width::Word, page, Offset::Words(0));
             let after = add(b, end, taken);
             let kept = b.address_of(kept_at);
@@ -2109,7 +2109,7 @@ fn growing(
         let one = number(b, 1);
         let arenas = add(b, arenas, one);
         b.store(Width::Word, kept, Offset::Words(2), arenas);
-        b.call(claim, &[at, wanted, cap]);
+        b.call(claim, &[at, requested, cap]);
         let taken = b.load(Width::Word, at, Offset::Words(0));
         let after = add(b, header_bytes, taken);
         b.store(Width::Word, kept, Offset::Words(0), from);
@@ -2169,7 +2169,7 @@ impl SizeClasses {
                 let (class, any) = (state[0], state[1]);
                 let all = number(b, SIZE_CLASSES);
                 let done = eq(b, class, all);
-                b.leave_if(done, |b| b.break_(&[any]));
+                b.exit_if(done, |b| b.break_(&[any]));
                 let slot = Self::slot(b, heads, class, word);
                 let first = b.load(Width::Word, slot, Offset::Words(0));
                 let nil = number(b, 0);
@@ -2178,7 +2178,7 @@ impl SizeClasses {
                     let (listed, any) = (state[0], state[1]);
                     let nil = number(b, 0);
                     let end = eq(b, listed, nil);
-                    b.leave_if(end, |b| b.break_(&[any]));
+                    b.exit_if(end, |b| b.break_(&[any]));
                     let block = b.convert(A, listed);
                     let next = b.load(Width::Word, block, Offset::Words(2));
                     b.store(Width::Word, block, Offset::Words(1), nil);
@@ -2219,7 +2219,7 @@ impl SizeClasses {
     fn put(self, b: &mut Builder<'_>, block: ValueId) {
         let size = b.load(Width::Word, block, Offset::Words(0));
         let (class, kept) = self.class(b, size);
-        b.leave_if(kept, |b| {
+        b.exit_if(kept, |b| {
             let slot = Self::slot(b, self.heads, class, self.word);
             let first = b.load(Width::Word, slot, Offset::Words(0));
             b.store(Width::Word, block, Offset::Words(2), first);
@@ -2231,20 +2231,20 @@ impl SizeClasses {
         });
     }
 
-    /// Answer a block of `wanted` bytes from its size's list, claimed for
+    /// Answer a block of `requested` bytes from its size's list, claimed for
     /// `cap` bytes, where the list has one.
-    fn take(self, b: &mut Builder<'_>, (wanted, cap): (ValueId, ValueId), claim: FunctionId) {
-        let (class, kept) = self.class(b, wanted);
+    fn take(self, b: &mut Builder<'_>, (requested, cap): (ValueId, ValueId), claim: FunctionId) {
+        let (class, kept) = self.class(b, requested);
         b.when(kept, |b| {
             let slot = Self::slot(b, self.heads, class, self.word);
             let first = b.load(Width::Word, slot, Offset::Words(0));
             let nil = number(b, 0);
             let any = lt(b, nil, first);
-            b.leave_if(any, |b| {
+            b.exit_if(any, |b| {
                 let block = b.convert(A, first);
                 let next = b.load(Width::Word, block, Offset::Words(2));
                 b.store(Width::Word, slot, Offset::Words(0), next);
-                b.call(claim, &[block, wanted, cap]);
+                b.call(claim, &[block, requested, cap]);
                 b.ret(&[block]);
             });
         });
@@ -2264,7 +2264,7 @@ fn coalescing(p: &mut Program) -> FunctionId {
             let size = state[0];
             let next = add(b, offset, size);
             let end = eq(b, next, pool);
-            b.leave_if(end, |b| b.break_(&[size]));
+            b.exit_if(end, |b| b.break_(&[size]));
             let after = address(b, base, next);
             let refs = b.load(Width::Word, after, Offset::Words(1));
             let free = eq(b, refs, nil);
@@ -2288,20 +2288,20 @@ fn claiming(p: &mut Program, word: usize) -> FunctionId {
     let f = declare(p, "nat.claim", &[A, W, W], &[]);
     p.define(f, |b, args| {
         let at = args[0];
-        let wanted = args[1];
+        let requested = args[1];
         let cap = args[2];
         let merged = b.load(Width::Word, at, Offset::Words(0));
-        let rest = sub(b, merged, wanted);
+        let rest = sub(b, merged, requested);
         let minimum = number(b, size64(4 * word));
         let tiny = lt(b, rest, minimum);
         let nil = number(b, 0);
         let one = number(b, 1);
         b.unless(tiny, |b| {
-            let tail = address(b, at, wanted);
+            let tail = address(b, at, requested);
             b.store(Width::Word, tail, Offset::Words(0), rest);
             b.store(Width::Word, tail, Offset::Words(1), nil);
             b.store(Width::Word, tail, Offset::Words(2), nil);
-            b.store(Width::Word, at, Offset::Words(0), wanted);
+            b.store(Width::Word, at, Offset::Words(0), requested);
         });
         b.store(Width::Word, at, Offset::Words(1), one);
         set_length(b, at, cap);
@@ -2342,7 +2342,7 @@ fn trimming(p: &mut Program, word: usize) -> FunctionId {
         let n = b.loop_(&[len], &[W], |b, state| {
             let n = state[0];
             let empty = eq(b, n, zero);
-            b.leave_if(empty, |b| b.break_(&[n]));
+            b.exit_if(empty, |b| b.break_(&[n]));
             let last = sub(b, n, one);
             let digit = read_digit(b, a, last, word);
             let empty = eq(b, digit, zero);
@@ -2370,17 +2370,17 @@ fn finishing(
         // Two digits is more than half a word holds.
         let one = number(b, 1);
         let wide = lt(b, one, len);
-        b.leave_if(wide, |b| {
+        b.exit_if(wide, |b| {
             let named = handle(b, a);
             b.ret(&[named]);
         });
         let value = b.call_one(narrow, &[a]);
         let top = number(b, half);
         let fits = lt(b, value, top);
-        b.leave_if(fits, |b| {
+        b.exit_if(fits, |b| {
             b.call(release, &[a]);
-            let held = small_word(b, value);
-            b.ret(&[held]);
+            let encoded = small_word(b, value);
+            b.ret(&[encoded]);
         });
         let named = handle(b, a);
         b.ret(&[named]);
@@ -2437,18 +2437,18 @@ fn comparison(p: &mut Program, word: usize) -> FunctionId {
         let one = number(b, 1);
         let two = number(b, 2);
         let less = lt(b, la, lc);
-        b.leave_if(less, |b| b.ret(&[zero]));
+        b.exit_if(less, |b| b.ret(&[zero]));
         let greater = lt(b, lc, la);
-        b.leave_if(greater, |b| b.ret(&[two]));
+        b.exit_if(greater, |b| b.ret(&[two]));
         let order = b.loop_(&[la], &[W], |b, state| {
             let n = state[0];
             let empty = eq(b, n, zero);
-            b.leave_if(empty, |b| b.break_(&[one]));
+            b.exit_if(empty, |b| b.break_(&[one]));
             let i = sub(b, n, one);
             let x = read_digit(b, a, i, word);
             let y = read_digit(b, c, i, word);
             let less = lt(b, x, y);
-            b.leave_if(less, |b| b.break_(&[zero]));
+            b.exit_if(less, |b| b.break_(&[zero]));
             let greater = lt(b, y, x);
             b.if_(greater, &[], |b| b.break_(&[two]), |b| b.continue_(&[i]));
         })[0];
@@ -2487,7 +2487,7 @@ fn carried_on(
     b.loop_(&[from, carry], &[W], |b, state| {
         let (i, carry) = (state[0], state[1]);
         let done = eq(b, i, len);
-        b.leave_if(done, |b| b.break_(&[carry]));
+        b.exit_if(done, |b| b.break_(&[carry]));
         let x = read_digit(b, a, i, word);
         let (digit, carry) = if borrows {
             (sub(b, x, carry), lt(b, x, carry))
@@ -2524,7 +2524,7 @@ fn paired(
     b.loop_(&[zero, zero], &[W], |b, state| {
         let (i, carry) = (state[0], state[1]);
         let done = eq(b, i, len);
-        b.leave_if(done, |b| b.break_(&[carry]));
+        b.exit_if(done, |b| b.break_(&[carry]));
         let x = read_digit(b, long, i, word);
         let inside = lt(b, i, common);
         let y = b.if_(
@@ -2609,11 +2609,11 @@ fn bitwise_digits(
         b.loop_(&[zero], &[], |b, state| {
             let i = state[0];
             let done = eq(b, i, len);
-            b.leave_if(done, |b| b.break_(&[]));
+            b.exit_if(done, |b| b.break_(&[]));
             let x = b.call_one(digit, &[a, i]);
             let y = b.call_one(digit, &[c, i]);
-            let answer = b.binary(op, x, y);
-            write_digit(b, out, i, answer, word);
+            let result = b.binary(op, x, y);
+            write_digit(b, out, i, result, word);
             let next = add(b, i, one);
             b.continue_(&[next]);
         });
@@ -2648,12 +2648,12 @@ fn shifted_down_within(
 }
 
 /// `count` noughts written from the start of `out`.
-fn noughts(b: &mut Builder<'_>, out: ValueId, count: ValueId, word: usize) {
+fn write_zeros(b: &mut Builder<'_>, out: ValueId, count: ValueId, word: usize) {
     let (one, zero) = (number(b, 1), number(b, 0));
     b.loop_(&[zero], &[], |b, state| {
         let i = state[0];
         let done = eq(b, i, count);
-        b.leave_if(done, |b| b.break_(&[]));
+        b.exit_if(done, |b| b.break_(&[]));
         write_digit(b, out, i, zero, word);
         let next = add(b, i, one);
         b.continue_(&[next]);
@@ -2741,19 +2741,19 @@ impl Moved {
         let len = add(b, la, whole);
         let cap = add(b, len, one);
         let out = b.call_one(storage.alloc, &[cap]);
-        noughts(b, out, whole, word);
+        write_zeros(b, out, whole, word);
         let all = number(b, u64::MAX >> (64 - word_bits(word)));
         let low = b.binary(Binary::ShiftDown, all, part);
         let carry = b.loop_(&[zero, zero], &[W], |b, state| {
             let (i, carry) = (state[0], state[1]);
             let done = eq(b, i, la);
-            b.leave_if(done, |b| b.break_(&[carry]));
+            b.exit_if(done, |b| b.break_(&[carry]));
             let x = b.call_one(digit, &[a, i]);
             let kept = b.binary(Binary::And, x, low);
             let moved = b.binary(Binary::ShiftUp, kept, part);
-            let answer = b.binary(Binary::Or, moved, carry);
+            let result = b.binary(Binary::Or, moved, carry);
             let at = add(b, i, whole);
-            write_digit(b, out, at, answer, word);
+            write_digit(b, out, at, result, word);
             let halved = b.binary(Binary::ShiftDown, x, single);
             let carried = b.binary(Binary::ShiftDown, halved, rest);
             let next = add(b, i, one);
@@ -2778,9 +2778,9 @@ impl Moved {
         let la = length(b, a);
         let (one, zero) = (number(b, 1), number(b, 0));
         let gone = lt(b, whole, la);
-        b.leave_unless(gone, |b| {
-            let nought = small(b, 0);
-            b.ret(&[nought]);
+        b.exit_unless(gone, |b| {
+            let zero = small(b, 0);
+            b.ret(&[zero]);
         });
         let len = sub(b, la, whole);
         let cap = add(b, len, one);
@@ -2790,7 +2790,7 @@ impl Moved {
         b.loop_(&[zero], &[], |b, state| {
             let i = state[0];
             let done = eq(b, i, len);
-            b.leave_if(done, |b| b.break_(&[]));
+            b.exit_if(done, |b| b.break_(&[]));
             let at = add(b, i, whole);
             let x = b.call_one(digit, &[a, at]);
             let moved = b.binary(Binary::ShiftDown, x, part);
@@ -2799,8 +2799,8 @@ impl Moved {
             let kept = b.binary(Binary::And, y, below);
             let lifted = b.binary(Binary::ShiftUp, kept, single);
             let lifted = b.binary(Binary::ShiftUp, lifted, rest);
-            let answer = b.binary(Binary::Or, moved, lifted);
-            write_digit(b, out, i, answer, word);
+            let result = b.binary(Binary::Or, moved, lifted);
+            write_digit(b, out, i, result, word);
             let next = add(b, i, one);
             b.continue_(&[next]);
         });
@@ -2827,7 +2827,7 @@ fn monus(p: &mut Program, storage: Storage, compare: FunctionId) -> FunctionId {
         let order = b.call_one(compare, &[a, c]);
         let two = number(b, 2);
         let greater = eq(b, order, two);
-        b.leave_unless(greater, |b| {
+        b.exit_unless(greater, |b| {
             let z = small(b, 0);
             b.ret(&[z]);
         });
@@ -2862,7 +2862,7 @@ fn multiplication(p: &mut Program, storage: Storage) -> FunctionId {
         let nil = number(b, 0);
         // The shorter is no longer than the longer, so one empty is enough.
         let empty = eq(b, ls, nil);
-        b.leave_if(empty, |b| {
+        b.exit_if(empty, |b| {
             let z = small(b, 0);
             b.ret(&[z]);
         });
@@ -2904,13 +2904,13 @@ fn rows(
         write_digit(b, out, ll, carry, word);
         one
     } else {
-        noughts(b, out, ll, word);
+        write_zeros(b, out, ll, word);
         nil
     };
     b.loop_(&[first], &[], |b, state| {
         let i = state[0];
         let done = eq(b, i, ls);
-        b.leave_if(done, |b| b.break_(&[]));
+        b.exit_if(done, |b| b.break_(&[]));
         let x = read_digit(b, short, i, word);
         let to = digit_address(b, out, i, word);
         let carry = runs.call(b, Run::MulAdd, [to, from, ll, x]);
@@ -2988,7 +2988,7 @@ fn half_quotient(
         )[0];
         let one = number(b, 1);
         let fine = lt(b, over, one);
-        b.leave_if(fine, |b| b.break_(&[q]));
+        b.exit_if(fine, |b| b.break_(&[q]));
         let q = sub(b, q, one);
         let r = add(b, r, upper);
         let small = lt(b, r, base);
@@ -3007,7 +3007,7 @@ fn normalizing(p: &mut Program, half: u64) -> FunctionId {
             let (pow, x) = (state[0], state[1]);
             let below = number(b, half - 1);
             let set = lt(b, below, x);
-            b.leave_if(set, |b| b.break_(&[pow]));
+            b.exit_if(set, |b| b.break_(&[pow]));
             let pow = b.binary(Binary::Mul, pow, two);
             let x = b.binary(Binary::Mul, x, two);
             b.continue_(&[pow, x]);
@@ -3046,7 +3046,7 @@ fn estimating(p: &mut Program, divide: FunctionId, half: u64, word: usize) -> Fu
         let settled = add(b, over, short);
         let zero = number(b, 0);
         let open = eq(b, settled, zero);
-        b.leave_unless(open, |b| b.ret(&[q]));
+        b.exit_unless(open, |b| b.ret(&[q]));
         let next = sub(b, top, one);
         let v2 = scaled(b, v, next);
         let at = sub(b, at, one);
@@ -3113,7 +3113,7 @@ fn corrected(
         let over = add(b, past, level_past);
         let one = number(b, 1);
         let fine = lt(b, over, one);
-        b.leave_if(fine, |b| b.break_(&[q]));
+        b.exit_if(fine, |b| b.break_(&[q]));
         let q = sub(b, q, one);
         let grown = add(b, r, v1);
         let wrapped = lt(b, grown, r);
@@ -3146,14 +3146,14 @@ fn quotient_digit(
     let n = length(b, v);
     let at = digit_address(b, u, j, word);
     let from = first_digit(b, v, word);
-    let owed = steps.runs.call(b, Run::MulSub, [at, from, n, q]);
+    let carry = steps.runs.call(b, Run::MulSub, [at, from, n, q]);
     let top = add(b, j, n);
     let x = read_digit(b, u, top, word);
-    let rest = sub(b, x, owed);
+    let rest = sub(b, x, carry);
     write_digit(b, u, top, rest, word);
     // Taking too much leaves the top digit short; the estimate was one too
     // big, and one `v` goes back.
-    let short = lt(b, x, owed);
+    let short = lt(b, x, carry);
     b.if_(
         short,
         &[W],
@@ -3211,7 +3211,7 @@ fn short_division(
     let f = declare(p, "nat.divide_short", &[A, W, W], &[A]);
     p.define(f, |b, args| {
         let (a, d, remainder) = (args[0], args[1], args[2]);
-        nought_if_empty(b, a);
+        zero_if_empty(b, a);
         let pow = b.call_one(normal, &[d]);
         let q = quotient_room(b, alloc, (a, remainder));
         let short = Shortened {
@@ -3244,11 +3244,11 @@ fn short_division(
 
 /// Answer nought where `a` is an object with no digits, which is nought,
 /// and so is all it divides to.
-fn nought_if_empty(b: &mut Builder<'_>, a: ValueId) {
+fn zero_if_empty(b: &mut Builder<'_>, a: ValueId) {
     let len = length(b, a);
     let zero = number(b, 0);
     let empty = eq(b, len, zero);
-    b.leave_if(empty, |b| {
+    b.exit_if(empty, |b| {
         let none = small(b, 0);
         b.ret(&[none]);
     });
@@ -3311,7 +3311,7 @@ fn short_digits(b: &mut Builder<'_>, short: Shortened, divide: FunctionId, word:
     b.loop_(&[len, first], &[W], |b, state| {
         let (n, r) = (state[0], state[1]);
         let done = eq(b, n, zero);
-        b.leave_if(done, |b| b.break_(&[r]));
+        b.exit_if(done, |b| b.break_(&[r]));
         let i = sub(b, n, one);
         let digit = scaled_digit(b, (a, i), (pow, worth), word);
         let quotient = b.call_one(divide, &[r, digit, divisor]);
@@ -3408,8 +3408,8 @@ fn division(
         let less = eq(b, order, nil);
         // Both trivial paths borrow `a` and must create an owned result.
         for trivial in [empty, less] {
-            b.leave_if(trivial, |b| {
-                let answer = b.if_(
+            b.exit_if(trivial, |b| {
+                let result = b.if_(
                     remainder,
                     &[A],
                     |b| {
@@ -3422,13 +3422,13 @@ fn division(
                         b.yield_(&[z]);
                     },
                 )[0];
-                b.ret(&[answer]);
+                b.ret(&[result]);
             });
         }
         let last = sub(b, lc, one);
         let top = read_digit(b, c, last, word);
         let single = eq(b, lc, one);
-        b.leave_if(single, |b| {
+        b.exit_if(single, |b| {
             let out = b.call_one(short, &[a, top, remainder]);
             b.ret(&[out]);
         });
@@ -3447,7 +3447,7 @@ fn division(
         b.loop_(&[count], &[], |b, state| {
             let n = state[0];
             let done = eq(b, n, nil);
-            b.leave_if(done, |b| b.break_(&[]));
+            b.exit_if(done, |b| b.break_(&[]));
             let j = sub(b, n, one);
             let digit = quotient_digit(b, steps, (u, v, j, pow), word);
             write_digit(b, q, j, digit, word);
@@ -3502,9 +3502,9 @@ fn promotion(p: &mut Program, storage: Storage) -> FunctionId {
         let value = args[0];
         let top = number(b, half);
         let fits = lt(b, value, top);
-        b.leave_if(fits, |b| {
-            let held = small_word(b, value);
-            b.ret(&[held]);
+        b.exit_if(fits, |b| {
+            let encoded = small_word(b, value);
+            b.ret(&[encoded]);
         });
         let out = b.call_one(boxed, &[value]);
         let out = handle(b, out);

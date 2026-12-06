@@ -27,19 +27,19 @@ fn settled(p: &Program) -> Program {
     held
 }
 
-fn count(p: &Program, wanted: impl Fn(&Op) -> bool) -> usize {
+fn count(p: &Program, expected: impl Fn(&Op) -> bool) -> usize {
     let body = p.function(p.entry()).body().expect("a body");
-    p.every(body).filter(|op| wanted(op)).count()
+    p.every(body).filter(|op| expected(op)).count()
 }
 
 /// The same, where what an instruction writes is held at decides.
-fn count_at(p: &Program, wanted: impl Fn(&Op, Class) -> bool) -> usize {
+fn count_at(p: &Program, expected: impl Fn(&Op, Class) -> bool) -> usize {
     let body = p.function(p.entry()).body().expect("a body");
     p.walk_within(body)
         .filter(|(op, results)| {
             results
                 .first()
-                .is_some_and(|&value| wanted(op, p.class(value)))
+                .is_some_and(|&value| expected(op, p.class(value)))
         })
         .count()
 }
@@ -71,8 +71,8 @@ fn tagged(tags: (u64, u64)) -> Program {
                 b.yield_(&[held]);
             },
         )[0];
-        let nought = b.constant(BIT, 0);
-        let asks = b.compare(Relation::Equal, tag, nought);
+        let zero = b.constant(BIT, 0);
+        let asks = b.compare(Relation::Equal, tag, zero);
         let answer = arms(b, asks);
         b.ret(&[answer]);
     });
@@ -156,8 +156,8 @@ fn a_tag_read_elsewhere_survives_the_branch_that_no_longer_needs_it() {
                 b.yield_(&[held]);
             },
         )[0];
-        let nought = b.constant(BIT, 0);
-        let asks = b.compare(Relation::Equal, tag, nought);
+        let zero = b.constant(BIT, 0);
+        let asks = b.compare(Relation::Equal, tag, zero);
         let answer = arms(b, asks);
         let held = b.convert(Class::Word, tag);
         let total = b.binary(Binary::Add, answer, held);
@@ -309,7 +309,7 @@ fn a_run_of_steps_past_a_value_is_one_step() {
     // The number it steps by can be nothing but four.
     assert_eq!(
         count_at(&held, |op, class| {
-            *op == Op::Constant { value: 4 } && class == Class::Held(Bounds::at(4))
+            *op == Op::Constant { value: 4 } && class == Class::Bounded(Bounds::at(4))
         }),
         1
     );
@@ -683,8 +683,8 @@ fn a_difference_asked_whether_it_is_nought_is_a_comparison() {
             let held = unknown(b, class, value);
             let bound = b.constant(class, 200);
             let rest = b.binary_at(class, Binary::Monus, held, bound);
-            let nought = b.constant(class, 0);
-            let at_most = b.compare(Relation::Equal, rest, nought);
+            let zero = b.constant(class, 0);
+            let at_most = b.compare(Relation::Equal, rest, zero);
             b.ret(&[at_most]);
         });
         let held = settled(&p);
@@ -1028,7 +1028,7 @@ fn a_branch_on_a_number_known_before_it_runs_is_the_arm_it_takes() {
         .expect("a layout the program allows");
     let note = p.external("note", &[Class::Word], Returns::Values(&[]));
     p.define(main, |b, _| {
-        let three = b.constant(Class::Held(Bounds::at(3)), 3);
+        let three = b.constant(Class::Bounded(Bounds::at(3)), 3);
         let doubled = b.shift(Class::Word, super::Direction::Up, three, 1);
         let handle = b.convert(Class::Address, doubled);
         let held = b.convert(Class::Word, handle);
@@ -1038,8 +1038,8 @@ fn a_branch_on_a_number_known_before_it_runs_is_the_arm_it_takes() {
             &[Class::Word],
             |b| {
                 b.call(note, &[held]);
-                let nought = b.constant(Class::Word, 0);
-                b.yield_(&[nought]);
+                let zero = b.constant(Class::Word, 0);
+                b.yield_(&[zero]);
             },
             |b| b.yield_(&[held]),
         )[0];
@@ -1087,8 +1087,8 @@ fn a_number_moved_up_has_its_low_bits_clear_and_comes_back_down() {
                 low,
                 &[Class::Word],
                 |b| {
-                    let nought = b.constant(Class::Word, 0);
-                    b.yield_(&[nought]);
+                    let zero = b.constant(Class::Word, 0);
+                    b.yield_(&[zero]);
                 },
                 |b| b.yield_(&[back]),
             )[0];
@@ -1161,7 +1161,7 @@ fn a_word_divided_by_a_held_power_of_two_is_moved_down() {
     p.bind_layout(super::Layout { word_bits: 64 })
         .expect("a layout the program allows");
     p.define(main, |b, args| {
-        let eight = b.constant(Class::Held(Bounds::at(8)), 8);
+        let eight = b.constant(Class::Bounded(Bounds::at(8)), 8);
         let eight = b.convert(Class::Word, eight);
         let halved = b.shift(Class::Word, super::Direction::Down, args[0], 1);
         let quotient = b.binary_at(Class::Word, Binary::Div, halved, eight);
@@ -1186,7 +1186,7 @@ fn a_word_divided_by_a_held_power_of_two_is_moved_down() {
 /// less `x`: `!x + 1` is the negation `0 - x` is, worked out the same way.
 #[test]
 fn a_words_complement_plus_one_is_its_negation() {
-    let word = Class::Held(Bounds {
+    let word = Class::Bounded(Bounds {
         low: 0,
         high: Some(u64::MAX),
     });
@@ -1196,7 +1196,7 @@ fn a_words_complement_plus_one_is_its_negation() {
     p.define(main, |b, args| {
         let ones = b.constant(word, u64::MAX);
         let flipped = b.binary_at(word, Binary::Monus, ones, args[0]);
-        let one = b.constant(Class::Held(Bounds::at(1)), 1);
+        let one = b.constant(Class::Bounded(Bounds::at(1)), 1);
         let negated = b.binary_at(word, Binary::Add, flipped, one);
         let kept = b.binary_at(word, Binary::And, args[0], negated);
         b.ret(&[kept]);
@@ -1204,10 +1204,10 @@ fn a_words_complement_plus_one_is_its_negation() {
     validate(&p).unwrap();
     let held = optimize(&p);
     validate(&held).unwrap();
-    let binaries = |wanted: Binary| {
+    let binaries = |expected: Binary| {
         count(
             &held,
-            |op| matches!(*op, Op::Binary { op, .. } if op == wanted),
+            |op| matches!(*op, Op::Binary { op, .. } if op == expected),
         )
     };
     assert_eq!(

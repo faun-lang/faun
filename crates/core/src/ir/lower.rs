@@ -54,7 +54,9 @@ use barb::index::append_range;
 use super::model::{Binary, Class, FunctionId, Relation, ShapeId, ValueId};
 use super::program::Program;
 use super::validate::validate;
-use crate::platform::{Built, Returns, Routine, Routines, Takes, reads, takes as takes_sentence};
+use crate::platform::{
+    Built, Parameter, Returns, Routine, Routines, describe_classes, describe_parameters,
+};
 
 #[path = "lower/constant_calls.rs"]
 mod constant_calls;
@@ -77,7 +79,7 @@ mod tests;
 ///
 /// Names the first type whose representation is not decided.
 pub fn lower(optimized: &barb::Optimized, routines: &Routines) -> Result<Program, String> {
-    Prepared::new(optimized, routines).made()
+    Prepared::new(optimized, routines).build_with_arguments()
 }
 
 /// [`lower`], for a program built by hand and not optimized: what a test of
@@ -111,13 +113,13 @@ pub fn lower_counting_arguments(
 
 /// The name of the routine making the arguments a list, which a caller may
 /// look for to learn whether anything still reads the list.
-pub const MAKE_ARGUMENTS: &str = "host.arguments";
+pub const BUILD_ARGUMENTS: &str = "host.arguments";
 
 /// What the entry does with the arguments it is handed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Arguments {
     /// Makes them the list of strings the program holds.
-    Made,
+    Constructed,
     /// Counts them, and holds an empty list the program never reads.
     Counted,
 }
@@ -139,8 +141,13 @@ impl<'a> Prepared<'a> {
         }
     }
 
-    pub(crate) fn made(&self) -> Result<Program, String> {
-        lowered(self.program, self.routines, self.facts, Arguments::Made)
+    pub(crate) fn build_with_arguments(&self) -> Result<Program, String> {
+        lowered(
+            self.program,
+            self.routines,
+            self.facts,
+            Arguments::Constructed,
+        )
     }
 
     pub(crate) fn counted(&self) -> Result<Program, String> {
@@ -153,13 +160,13 @@ fn lowered(
     program: &barb::Program,
     routines: &Routines,
     facts: &barb::Facts,
-    wanted: Arguments,
+    required: Arguments,
 ) -> Result<Program, String> {
     let entry = program.entry();
     // Only values actually lowered need a representation. Merely declaring
     // a library type (or retaining an old expression in the arena) does not.
     let demand = Demand::discover(program, facts, routines, entry)?;
-    let (entry_params, arguments) = entry_parameters(&demand, entry, routines, wanted)?;
+    let (entry_params, arguments) = entry_parameters(&demand, entry, routines, required)?;
     let (mut machine, main) = begun(program, entry, &entry_params);
     let callees = declare(&demand, routines, &mut machine, (entry, main))?;
     transfer_facts(&mut machine, program, &callees, facts);
@@ -173,15 +180,15 @@ fn lowered(
         leaves: demand.leaves,
         takes: demand.takes,
         callees,
-        refused: std::cell::RefCell::default(),
+        error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
         arguments: arguments.map(|at| {
-            let made = (wanted == Arguments::Made)
-                .then(|| making_arguments(&mut machine, routines, bytes));
-            (at, made)
+            let constructor = (required == Arguments::Constructed)
+                .then(|| declare_argument_builder(&mut machine, routines, bytes));
+            (at, constructor)
         }),
     };
     for (id, callee) in program.function_ids().zip(&lowering.callees) {
@@ -190,7 +197,7 @@ fn lowered(
         }
     }
     validate(&machine)?;
-    Ok(constant_calls::answered_in_place(&machine))
+    Ok(constant_calls::replace_constant_calls(&machine))
 }
 
 /// Carry semantic summaries into machine IR; never remove its terminators.
@@ -236,7 +243,7 @@ fn entry_parameters(
     demand: &Demand<'_>,
     entry: barb::FnId,
     routines: &Routines,
-    wanted: Arguments,
+    required: Arguments,
 ) -> Result<(NamedParams, Option<usize>), String> {
     let mut params = demand.named_params(entry);
     let arguments = params.windows(3).position(|run| {
@@ -247,11 +254,11 @@ fn entry_parameters(
         ]
     });
     if let Some(at) = arguments {
-        let handed: &[&str] = match wanted {
-            Arguments::Made => &["argc", "argv"],
+        let arguments: &[&str] = match required {
+            Arguments::Constructed => &["argc", "argv"],
             Arguments::Counted => &["argc"],
         };
-        let handed = handed
+        let arguments = arguments
             .iter()
             .map(|&name| {
                 routines
@@ -260,26 +267,30 @@ fn entry_parameters(
                     .ok_or_else(|| format!("the target hands the entry no `{name}`"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        params.splice(at..at + SEQUENCE_LEAVES.len(), handed);
+        params.splice(at..at + SEQUENCE_LEAVES.len(), arguments);
     }
     Ok((params, arguments))
 }
 
 /// The routine making the arguments a list of strings, which does nothing
 /// else, so a call of it nothing reads goes.
-fn making_arguments(machine: &mut Program, routines: &Routines, bytes: Class) -> FunctionId {
+fn declare_argument_builder(
+    machine: &mut Program,
+    routines: &Routines,
+    bytes: Class,
+) -> FunctionId {
     let word = u64::from(routines.word() / 8);
-    let made = machine.declare(
-        MAKE_ARGUMENTS,
+    let constructor = machine.declare(
+        BUILD_ARGUMENTS,
         &[Class::Word, Class::Address],
         &SEQUENCE_LEAVES,
     );
-    machine.define(made, |b, args| {
+    machine.define(constructor, |b, args| {
         let list = Lowering::arguments(b, (args[0], args[1]), (word, bytes));
         b.ret(&list);
     });
-    machine.mark_inert(made);
-    made
+    machine.mark_inert(constructor);
+    constructor
 }
 
 /// A run of bytes known before the program runs, as a local holding one is:
@@ -363,7 +374,7 @@ enum Callee<'a> {
         id: FunctionId,
         routine: &'a Routine,
         /// What each argument it is handed becomes, after erasure.
-        handed: Vec<Handed>,
+        host_args: Vec<HostArgument>,
     },
     /// A routine built here on a primitive, which reads or fills bytes
     /// where they lie.
@@ -381,9 +392,9 @@ fn bits_of(
     b: &mut super::Builder,
     count: barb::BitCount,
     value: ValueId,
-    (word, answered): (u16, bool),
+    (word, has_native_count): (u16, bool),
 ) -> ValueId {
-    if answered {
+    if has_native_count {
         return b.count(count, value);
     }
     let bits = count.bits;
@@ -439,7 +450,7 @@ const fn mask(bits: u16) -> u64 {
 
 /// What a count of a number `bits` wide can be: nought to the width.
 fn counted_class(bits: u16) -> Class {
-    Class::Held(barb::Bounds {
+    Class::Bounded(barb::Bounds {
         low: 0,
         high: Some(u64::from(bits)),
     })
@@ -479,9 +490,9 @@ fn ones(b: &mut super::Builder, bits: u16, value: ValueId, word: u16) -> ValueId
         // A product by a byte of one in every byte adds every byte into
         // the highest, taken modulo sixty-four bits, which wrap.
         let wide = Class::fixed(64);
-        let held = b.convert(wide, summed);
+        let lowered = b.convert(wide, summed);
         let ones = b.constant(wide, 0x0101_0101_0101_0101 & all);
-        let product = b.binary_at(wide, Binary::Mul, held, ones);
+        let product = b.binary_at(wide, Binary::Mul, lowered, ones);
         let top = b.shift(wide, super::Direction::Down, product, bits - 8);
         let low_byte = b.constant(wide, 0xff);
         let counted = b.binary_at(wide, Binary::And, top, low_byte);
@@ -506,7 +517,7 @@ fn word_counts(
     b: &mut super::Builder,
     count: barb::BitCount,
     value: ValueId,
-    (word, answered): (u16, bool),
+    (word, has_native_count): (u16, bool),
 ) -> Vec<ValueId> {
     let part = barb::BitCount {
         count: count.count,
@@ -523,7 +534,7 @@ fn word_counts(
                 b.shift(class, super::Direction::Down, value, at * word)
             };
             let piece = b.convert(Class::fixed(word), moved);
-            bits_of(b, part, piece, (word, answered))
+            bits_of(b, part, piece, (word, has_native_count))
         })
         .collect()
 }
@@ -536,16 +547,16 @@ fn bits_counted(
     b: &mut super::Builder,
     count: barb::BitCount,
     value: ValueId,
-    (word, answered): (u16, bool),
+    (word, has_native_count): (u16, bool),
 ) -> ValueId {
     if count.bits <= word {
-        return bits_of(b, count, value, (word, answered));
+        return bits_of(b, count, value, (word, has_native_count));
     }
-    let most = Class::Held(barb::Bounds {
+    let most = Class::Bounded(barb::Bounds {
         low: 0,
         high: Some(u64::from(count.bits)),
     });
-    let counts = word_counts(b, count, value, (word, answered));
+    let counts = word_counts(b, count, value, (word, has_native_count));
     // Where a word is nought, its count, the word's width, and what the
     // words after it count.
     let onward = |b: &mut super::Builder, here: ValueId, after: ValueId| {
@@ -583,21 +594,21 @@ fn bits_counted(
 /// not always what a program wrote. This is read from the routine's
 /// contract, so a second routine taking a string needs nothing added here.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Handed {
+enum HostArgument {
     Value(Class),
     Bytes,
 }
 
 /// What a call hands over, for saying so beside what a routine reads.
-fn handed_sentence(handed: &[Handed]) -> String {
-    if handed.is_empty() {
+fn describe_host_arguments(arguments: &[HostArgument]) -> String {
+    if arguments.is_empty() {
         return "nothing".to_owned();
     }
-    handed
+    arguments
         .iter()
-        .map(|handed| match handed {
-            Handed::Bytes => "a byte string".to_owned(),
-            Handed::Value(class) => reads(std::slice::from_ref(class)),
+        .map(|arguments| match arguments {
+            HostArgument::Bytes => "a byte string".to_owned(),
+            HostArgument::Value(class) => describe_classes(std::slice::from_ref(class)),
         })
         .collect::<Vec<_>>()
         .join(" and ")
@@ -687,12 +698,12 @@ fn declare<'a>(
                     continue;
                 }
                 if outside == barb::AS_LENGTH {
-                    let checked = handed_length(routines)
+                    let checked = forwarded_length_bound(routines)
                         .map(|most| (most, *too_long.get_or_insert_with(|| out_of_room(machine))));
                     callees.push(Callee::AsLength(checked));
                     continue;
                 }
-                let Some(wanted) = routines.get(outside) else {
+                let Some(required) = routines.get(outside) else {
                     return Err(format!("nothing answers for `{name}`"));
                 };
                 // A routine the walk found nothing calling is named only
@@ -704,8 +715,8 @@ fn declare<'a>(
                     callees.push(Callee::NeverCalled(fail));
                     continue;
                 }
-                let handed = demand.handed(id, wanted)?;
-                provided(wanted, &handed, &returns).map_err(|error| {
+                let host_args = demand.host_arguments(id, required)?;
+                provided(required, &host_args, &returns).map_err(|error| {
                     let culprits = unbounded_callers(program, facts, id);
                     if culprits.is_empty() {
                         error
@@ -717,12 +728,12 @@ fn declare<'a>(
                         )
                     }
                 })?;
-                if wanted.comes_back() == uninhabited(program, function.result) {
+                if required.can_return() == uninhabited(program, function.result) {
                     return Err(format!(
                         "`{outside}` disagrees with `{name}` about returning"
                     ));
                 }
-                if let Some(built) = &wanted.built {
+                if let Some(built) = &required.built {
                     let (Built::Put(through) | Built::Read(through)) = built;
                     let Some(primitive) = routines.get(through) else {
                         return Err(format!(
@@ -730,18 +741,18 @@ fn declare<'a>(
                         ));
                     };
                     callees.push(Callee::Built {
-                        routine: wanted,
+                        routine: required,
                         built,
                         primitive: primitive.declare(machine),
                     });
                     continue;
                 }
-                let taken = demand.handed_names(id, wanted);
+                let taken = demand.host_parameter_names(id, required);
                 let borrowed: Vec<_> = taken.iter().map(String::as_str).collect();
                 Callee::External {
-                    id: wanted.declare_named(machine, &borrowed),
-                    routine: wanted,
-                    handed,
+                    id: required.declare_named(machine, &borrowed),
+                    routine: required,
+                    host_args,
                 }
             }
         });
@@ -755,7 +766,7 @@ fn declare<'a>(
 /// Where a length is nearly a word, a product of one is wider than a word,
 /// worked out a word at a time, which costs more than a natural's arithmetic
 /// on the small numbers it mostly is; there a length is handed on as it is.
-fn handed_length(routines: &Routines) -> Option<u64> {
+fn forwarded_length_bound(routines: &Routines) -> Option<u64> {
     let word = routines.word();
     let most = routines.length().high?;
     let bits = u16::try_from(u64::BITS - most.leading_zeros()).ok()?;
@@ -812,13 +823,13 @@ fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
             }
             let rest: Vec<_> = sites[at]
                 .iter()
-                .filter(|&&(caller, _)| !held_in(program, &hosts, entry, caller, id))
+                .filter(|&&(caller, _)| !can_nest_loop(program, &hosts, entry, caller, id))
                 .collect();
             let &[&site] = rest.as_slice() else {
                 continue;
             };
             hosts[at] = Some(site);
-            if held_in(program, &hosts, entry, id, site.0) {
+            if can_nest_loop(program, &hosts, entry, id, site.0) {
                 more = true;
             } else {
                 hosts[at] = None;
@@ -847,7 +858,7 @@ fn float_here(
 /// operation, a sequence question, a rotation or a count of a word's bits
 /// the tier below writes as what it is, and a float the machine works out
 /// itself.
-fn answered_here(facts: &barb::Facts, routines: &Routines, id: barb::FnId) -> bool {
+fn is_intrinsic(facts: &barb::Facts, routines: &Routines, id: barb::FnId) -> bool {
     facts.operation(id).is_some()
         || facts.sequence_operation(id).is_some()
         || facts.rotation(id).is_some()
@@ -867,7 +878,7 @@ fn loops(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
                 && facts.operation(id).is_none()
                 && float_here(facts, demand.routines, id).is_none()
                 && facts.sequence_operation(id).is_none()
-                && goes_round_or_leaves(program, id)
+                && is_recursive_or_diverging(program, id)
         })
         .collect()
 }
@@ -876,7 +887,7 @@ fn loops(demand: &Demand<'_>, entry: barb::FnId) -> Vec<bool> {
 /// leaves on some path: a loop. One answering nothing is left a function,
 /// since it never leaves, and so is one every path of which goes round
 /// again: nothing follows a loop that never leaves.
-fn goes_round_or_leaves(program: &barb::Program, id: barb::FnId) -> bool {
+fn is_recursive_or_diverging(program: &barb::Program, id: barb::FnId) -> bool {
     let Some(body) = program.function(id).body() else {
         return false;
     };
@@ -920,32 +931,33 @@ fn outside_calls(
     found
 }
 
-/// Whether the loop `held`, written where it is called, is written where
+/// Whether the loop `lowered`, written where it is called, is written where
 /// `host` answers and calls `host` only as what it answers, with `host`
 /// lowered as a loop for it to go on to: a function of its own other than
 /// the entry, or held itself.
-fn held_in(
+fn can_nest_loop(
     program: &barb::Program,
     hosts: &[Option<(barb::FnId, barb::ExprId)>],
     entry: barb::FnId,
-    held: barb::FnId,
+    inner: barb::FnId,
     host: barb::FnId,
 ) -> bool {
-    let mut held = held;
+    let mut inner = inner;
     let mut host = host;
     // A chain of hosts is no longer than there are functions.
     for _ in 0..hosts.len() {
-        let Some((called_from, site)) = hosts[held.index()] else {
+        let Some((called_from, site)) = hosts[inner.index()] else {
             return false;
         };
-        let (Some(holding), Some(body)) =
-            (program.function(host).body(), program.function(held).body())
-        else {
+        let (Some(host_body), Some(body)) = (
+            program.function(host).body(),
+            program.function(inner).body(),
+        ) else {
             return false;
         };
         let onward = tail_calls(program, host, body);
         if called_from != host
-            || !tails(program, holding).contains(&site)
+            || !tails(program, host_body).contains(&site)
             || onward.is_empty()
             || calls_of(program, body, host).len() != onward.len()
         {
@@ -953,7 +965,7 @@ fn held_in(
         }
         match hosts[host.index()] {
             None => return host != entry,
-            Some((outer, _)) => (held, host) = (host, outer),
+            Some((outer, _)) => (inner, host) = (host, outer),
         }
     }
     false
@@ -993,7 +1005,7 @@ fn unbounded_callers(
             continue;
         };
         let locals = facts.parameter_bounds(id).to_vec();
-        if hands_unbounded(program, facts, callee, body, locals) {
+        if passes_unbounded_value(program, facts, callee, body, locals) {
             callers.push(format!("`{}`", program.name(function.name)));
         }
     }
@@ -1002,7 +1014,7 @@ fn unbounded_callers(
 
 /// Whether `body`, its locals bounded by `locals`, calls `callee` with an
 /// argument that has no greatest bound.
-fn hands_unbounded(
+fn passes_unbounded_value(
     program: &barb::Program,
     facts: &barb::Facts,
     callee: barb::FnId,
@@ -1026,7 +1038,7 @@ fn hands_unbounded(
                         (0..program.ctor(arm.ctor).fields.len())
                             .map(|field| facts.field_bounds(program, arm.ctor, field)),
                     );
-                    if hands_unbounded(program, facts, callee, arm.body, inner) {
+                    if passes_unbounded_value(program, facts, callee, arm.body, inner) {
                         return true;
                     }
                 }
@@ -1084,38 +1096,46 @@ fn tails(program: &barb::Program, body: barb::Body) -> Vec<barb::ExprId> {
 /// carries nothing is not handed over at all. So a status that carries
 /// nothing is no status, and saying so here beats three targets reading
 /// past the end of their arguments.
-fn provided(wanted: &Routine, handed: &[Handed], returns: &[Class]) -> Result<(), String> {
-    let held = wanted.name.as_str();
+fn provided(
+    required: &Routine,
+    arguments: &[HostArgument],
+    returns: &[Class],
+) -> Result<(), String> {
+    let name = required.name.as_str();
     // Unlike internal range-proven narrowing, a host signature is not a
     // proof that its argument fits. In particular runtime Natural support
     // must never turn an implicit effect argument into modulo-word Convert.
-    for (actual, &expected) in handed.iter().zip(&wanted.takes) {
+    for (actual, &expected) in arguments.iter().zip(&required.parameters) {
         match (actual, expected) {
-            (Handed::Bytes, Takes::StaticBytes | Takes::Bytes | Takes::Address) => {}
-            (Handed::Value(actual), Takes::Scalar(expected)) if actual.fits(expected) => {}
-            (Handed::Value(actual), Takes::Scalar(expected)) => {
+            (
+                HostArgument::Bytes,
+                Parameter::StaticBytes | Parameter::Bytes | Parameter::Address,
+            ) => {}
+            (HostArgument::Value(actual), Parameter::Scalar(expected)) if actual.fits(expected) => {
+            }
+            (HostArgument::Value(actual), Parameter::Scalar(expected)) => {
                 return Err(format!(
-                    "`{held}` requires {expected:?}, but its argument needs {actual:?}; host arguments must be proven to fit"
+                    "`{name}` requires {expected:?}, but its argument needs {actual:?}; host arguments must be proven to fit"
                 ));
             }
             (actual, expected) => {
                 return Err(format!(
-                    "`{held}` reads {}, and is handed {}",
-                    takes_sentence(std::slice::from_ref(&expected)),
-                    handed_sentence(std::slice::from_ref(actual)),
+                    "`{name}` reads {}, and is handed {}",
+                    describe_parameters(std::slice::from_ref(&expected)),
+                    describe_host_arguments(std::slice::from_ref(actual)),
                 ));
             }
         }
     }
-    let answers: Vec<Class> = match wanted.returns {
+    let result_class: Vec<Class> = match required.returns {
         Returns::Filled => [SEQUENCE_LEAVES.as_slice(), &[Class::Word]].concat(),
-        _ => wanted.answers().into_iter().collect(),
+        _ => required.result_class().into_iter().collect(),
     };
-    if returns.len() != answers.len() {
+    if returns.len() != result_class.len() {
         return Err(format!(
-            "`{held}` answers {}, and what is taken back is {}",
-            reads(&answers),
-            reads(returns),
+            "`{name}` answers {}, and what is taken back is {}",
+            describe_classes(&result_class),
+            describe_classes(returns),
         ));
     }
     Ok(())
@@ -1156,15 +1176,15 @@ const SEQUENCE_LEAVES: [Class; 3] = [Class::Buffer, Class::Word, Class::Word];
 /// rather than asked. A length known only to lie in a range is left a word:
 /// converting it to a class saying so costs more where it is read than the
 /// questions it answers save.
-fn counted(b: &mut super::Builder, held: Held, count: barb::Bounds) -> Held {
-    let Held::Flat { leaves, values } = &held else {
-        return held;
+fn counted(b: &mut super::Builder, lowered: LoweredValue, count: barb::Bounds) -> LoweredValue {
+    let LoweredValue::Flat { leaves, values } = &lowered else {
+        return lowered;
     };
     if *leaves != sequence_run() || count.high != Some(count.low) {
-        return held;
+        return lowered;
     }
-    let len = b.constant(Class::Held(count), count.low);
-    Held::Flat {
+    let len = b.constant(Class::Bounded(count), count.low);
+    LoweredValue::Flat {
         leaves: *leaves,
         values: [values[0], values[1], len].as_slice().into(),
     }
@@ -1194,7 +1214,7 @@ impl Storage {
 
     /// What a value is held as, given what the tier above proved about it.
     /// Only a scalar's class reads the bounds.
-    fn held(self, bounds: barb::Bounds) -> Option<Carried> {
+    fn representation(self, bounds: barb::Bounds) -> Option<Carried> {
         match self {
             Self::Scalar => Some(Carried::One(width(bounds))),
             Self::Cell => Some(Carried::One(Class::Cell)),
@@ -1224,7 +1244,7 @@ fn classes<'a>(leaves: &'a [Class], carried: &'a Carried) -> &'a [Class] {
 
 /// The machine values holding one source value.
 #[derive(Clone, Debug)]
-enum Held {
+enum LoweredValue {
     One(ValueId),
     /// A product's leaves, at the classes of its run in the leaf pool.
     Flat {
@@ -1233,7 +1253,7 @@ enum Held {
     },
 }
 
-impl Held {
+impl LoweredValue {
     /// What `values` hold, where they are held as `carried` says.
     fn of(carried: Carried, values: &[ValueId]) -> Self {
         match carried {
@@ -1312,7 +1332,7 @@ impl<'a> Demand<'a> {
             }
             let function = program.function(id);
             demand.type_(function.result)?;
-            if !answered_here(facts, routines, id)
+            if !is_intrinsic(facts, routines, id)
                 && let Some(body) = function.body()
             {
                 demand.body(body)?;
@@ -1349,7 +1369,7 @@ impl<'a> Demand<'a> {
             let mut changed = false;
             for id in self.program.function_ids() {
                 let at = id.index();
-                if !self.reached[at] || answered_here(self.facts, self.routines, id) {
+                if !self.reached[at] || is_intrinsic(self.facts, self.routines, id) {
                     continue;
                 }
                 let Some(body) = self.program.function(id).body() else {
@@ -1357,9 +1377,9 @@ impl<'a> Demand<'a> {
                 };
                 let mut found = vec![false; self.program.params(id).len()];
                 self.demanded_parameters(body, &previous, &mut found);
-                for (held, found) in self.takes[at].iter_mut().zip(found) {
-                    if found && !*held {
-                        *held = true;
+                for (is_read, found) in self.takes[at].iter_mut().zip(found) {
+                    if found && !*is_read {
+                        *is_read = true;
                         changed = true;
                     }
                 }
@@ -1376,7 +1396,7 @@ impl<'a> Demand<'a> {
     /// parameter and its place.
     fn named_params(&self, id: barb::FnId) -> Vec<(String, Class)> {
         let mut named = Vec::new();
-        for (((name, ty), held), _) in self
+        for (((name, ty), bounds), _) in self
             .program
             .parameter_names(id)
             .zip(self.program.params(id))
@@ -1385,7 +1405,7 @@ impl<'a> Demand<'a> {
             .filter(|(((_, ty), _), used)| **used && self.carries[ty.index()].carried())
         {
             let carried = self.carries[ty.index()]
-                .held(*held)
+                .representation(*bounds)
                 .expect("a carried parameter has a class");
             let leaves = leaf_names(self, *ty, carried, name);
             named.extend(
@@ -1414,11 +1434,15 @@ impl<'a> Demand<'a> {
         carried
             .iter()
             .map(
-                |(ty, bounds)| match self.carries[ty.index()].held(**bounds) {
-                    Some(Carried::One(Class::Cell)) => handed_sentence(&[Handed::Bytes]),
-                    Some(Carried::One(class)) => handed_sentence(&[Handed::Value(class)]),
+                |(ty, bounds)| match self.carries[ty.index()].representation(**bounds) {
+                    Some(Carried::One(Class::Cell)) => {
+                        describe_host_arguments(&[HostArgument::Bytes])
+                    }
+                    Some(Carried::One(class)) => {
+                        describe_host_arguments(&[HostArgument::Value(class)])
+                    }
                     Some(Carried::Flat(_)) if self.carries[ty.index()] == Storage::Seq => {
-                        handed_sentence(&[Handed::Bytes])
+                        describe_host_arguments(&[HostArgument::Bytes])
                     }
                     Some(Carried::Flat(_)) => "a product".to_owned(),
                     None => unreachable!("an argument handed over is carried"),
@@ -1433,13 +1457,13 @@ impl<'a> Demand<'a> {
     fn read_by(
         &self,
         id: barb::FnId,
-        wanted: &Routine,
+        required: &Routine,
     ) -> Result<Vec<(&barb::TypeId, &barb::Bounds)>, String> {
-        let asked = authority(wanted);
-        if self.program.params(id).len() < asked {
+        let call = authority(required);
+        if self.program.params(id).len() < call {
             return Err(format!(
                 "`{}` is asked with authority, and a declaration of it takes none",
-                wanted.name
+                required.name
             ));
         }
         Ok(self
@@ -1447,31 +1471,35 @@ impl<'a> Demand<'a> {
             .params(id)
             .iter()
             .zip(self.facts.parameter_bounds(id))
-            .skip(asked)
+            .skip(call)
             .filter(|(ty, _)| self.carries[ty.index()] != Storage::Erased)
             .collect())
     }
 
-    fn handed(&self, id: barb::FnId, wanted: &Routine) -> Result<Vec<Handed>, String> {
-        let held = wanted.name.as_str();
-        let carried = self.read_by(id, wanted)?;
+    fn host_arguments(
+        &self,
+        id: barb::FnId,
+        required: &Routine,
+    ) -> Result<Vec<HostArgument>, String> {
+        let name = required.name.as_str();
+        let carried = self.read_by(id, required)?;
         // What is handed over is converted to what the routine reads, so
         // what has to agree is how many of them: a value of a type carrying
         // nothing is not handed over at all, and then there is no value
         // where one is read. An argument is counted once here even where a
         // machine reads it as two, which a byte string is.
-        if carried.len() != wanted.takes.len() {
+        if carried.len() != required.parameters.len() {
             return Err(format!(
-                "`{held}` reads {}, and is handed {}",
-                takes_sentence(&wanted.takes),
+                "`{name}` reads {}, and is handed {}",
+                describe_parameters(&required.parameters),
                 self.carried_sentence(&carried),
             ));
         }
         carried
             .into_iter()
-            .zip(&wanted.takes)
+            .zip(&required.parameters)
             .map(|((ty, bounds), takes)| match takes {
-                Takes::StaticBytes | Takes::Bytes | Takes::Address => {
+                Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
                     // The primitive reads the bytes where they lie, so each
                     // must be held in one byte.
                     let one_byte = |ty| {
@@ -1480,19 +1508,19 @@ impl<'a> Demand<'a> {
                             .is_some_and(|bits| (1..=8).contains(&bits))
                     };
                     if byte_shaped(self.program, *ty) && one_byte(*ty) {
-                        Ok(Handed::Bytes)
+                        Ok(HostArgument::Bytes)
                     } else {
                         Err(format!(
-                            "`{held}` reads a byte string, and `{}` is not one",
+                            "`{name}` reads a byte string, and `{}` is not one",
                             self.program.name(self.program.type_(*ty).name)
                         ))
                     }
                 }
-                Takes::Scalar(_) => match self.carries[ty.index()].held(*bounds) {
-                    Some(Carried::One(class)) => Ok(Handed::Value(class)),
+                Parameter::Scalar(_) => match self.carries[ty.index()].representation(*bounds) {
+                    Some(Carried::One(class)) => Ok(HostArgument::Value(class)),
                     _ => Err(format!(
-                        "`{held}` reads {}, and `{}` is a product",
-                        takes_sentence(std::slice::from_ref(takes)),
+                        "`{name}` reads {}, and `{}` is a product",
+                        describe_parameters(std::slice::from_ref(takes)),
                         self.program.name(self.program.type_(*ty).name)
                     )),
                 },
@@ -1501,11 +1529,11 @@ impl<'a> Demand<'a> {
     }
 
     /// One diagnostic name per handed argument, in the same order.
-    fn handed_names(&self, id: barb::FnId, wanted: &Routine) -> Vec<String> {
+    fn host_parameter_names(&self, id: barb::FnId, required: &Routine) -> Vec<String> {
         self.program
             .parameter_names(id)
             .zip(self.program.params(id))
-            .skip(authority(wanted))
+            .skip(authority(required))
             .filter(|(_, ty)| self.carries[ty.index()] != Storage::Erased)
             .map(|(name, _)| name.to_owned())
             .collect()
@@ -1515,7 +1543,7 @@ impl<'a> Demand<'a> {
     /// takes one per leaf.
     fn signature(&self, id: barb::FnId) -> (Vec<Class>, Vec<Class>) {
         let mut params = Vec::new();
-        for ((ty, held), _) in self
+        for ((ty, bounds), _) in self
             .program
             .params(id)
             .iter()
@@ -1524,13 +1552,13 @@ impl<'a> Demand<'a> {
             .filter(|((ty, _), used)| **used && self.carries[ty.index()].carried())
         {
             let carried = self.carries[ty.index()]
-                .held(*held)
+                .representation(*bounds)
                 .expect("a carried parameter has a class");
             params.extend_from_slice(classes(&self.leaves, &carried));
         }
         let result = self.program.function(id).result;
         let returns = self.carries[result.index()]
-            .held(self.facts.result_bounds(id))
+            .representation(self.facts.result_bounds(id))
             .map_or_else(Vec::new, |carried| classes(&self.leaves, &carried).to_vec());
         (params, returns)
     }
@@ -1640,7 +1668,7 @@ impl<'a> Demand<'a> {
                 for &class in classes(&self.leaves, &carried) {
                     match class {
                         Class::Natural => natural += 1,
-                        Class::Held(_) | Class::Word => {
+                        Class::Bounded(_) | Class::Word => {
                             match scalars.get_mut(scalar) {
                                 Some(slot) => *slot = super::arithmetic::widest(*slot, class),
                                 None => scalars.push(class),
@@ -1660,7 +1688,7 @@ impl<'a> Demand<'a> {
             return Ok(None);
         }
         let most = u64::try_from(ctors.len() - 1).expect("a sane constructor count");
-        let mut leaves = vec![Class::Held(barb::Bounds {
+        let mut leaves = vec![Class::Bounded(barb::Bounds {
             low: 0,
             high: Some(most),
         })];
@@ -1917,13 +1945,13 @@ fn field_carried(
     at: usize,
 ) -> Option<Carried> {
     let ty = program.fields(ctor)[at];
-    let held = facts.field_bounds(program, ctor, at);
+    let bounds = facts.field_bounds(program, ctor, at);
     match carries[ty.index()] {
         Storage::Cell => Some(Carried::One(Class::Cell)),
-        Storage::Scalar if held.width().is_none() && tagged(program, ty) => {
+        Storage::Scalar if bounds.width().is_none() && tagged(program, ty) => {
             Some(Carried::One(Class::Word))
         }
-        Storage::Scalar => Some(Carried::One(width(held))),
+        Storage::Scalar => Some(Carried::One(width(bounds))),
         Storage::Flat(run) | Storage::Tagged(run) => Some(Carried::Flat(run)),
         Storage::Seq => Some(Carried::Flat(sequence_run())),
         Storage::Erased => None,
@@ -1945,11 +1973,11 @@ fn read_before_walking(
         .zip(program.functions())
         .map(|(id, function)| {
             let mut takes = vec![
-                function.body().is_none() || answered_here(facts, routines, id);
+                function.body().is_none() || is_intrinsic(facts, routines, id);
                 program.params(id).len()
             ];
             if let Some(first) = takes.first_mut()
-                && asks_with_authority(program, routines, function)
+                && requires_authority(program, routines, function)
             {
                 *first = false;
             }
@@ -1966,7 +1994,7 @@ const fn authority(routine: &Routine) -> usize {
 
 /// Whether a declaration with no body is answered by a routine asked with
 /// authority.
-fn asks_with_authority(
+fn requires_authority(
     program: &barb::Program,
     routines: &Routines,
     function: &barb::Function,
@@ -1987,9 +2015,14 @@ pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target
         longest: routines.length().high.unwrap_or(u64::MAX),
         routines: routines
             .all()
-            .filter_map(|routine| Some((routine.name.clone(), answered(routine, routines)?)))
+            .filter_map(|routine| {
+                Some((
+                    routine.name.clone(),
+                    external_result_bounds(routine, routines)?,
+                ))
+            })
             .collect(),
-        entry: handed(program, routines, program.entry()),
+        entry: entry_parameter_bounds(program, routines, program.entry()),
     }
 }
 
@@ -1999,7 +2032,10 @@ pub fn barb_target(program: &barb::Program, routines: &Routines) -> barb::Target
 /// error that far short of the top of a word, `-errno`, so it is bounded by
 /// the word, never by how long a list can be, which would cut the error's
 /// high bits off and leave it a count.
-fn answered(routine: &Routine, routines: &Routines) -> Option<barb::ExternalValueBounds> {
+fn external_result_bounds(
+    routine: &Routine,
+    routines: &Routines,
+) -> Option<barb::ExternalValueBounds> {
     match routine.returns {
         Returns::Filled => Some(barb::ExternalValueBounds::Fields(vec![
             barb::ExternalValueBounds::Elements(Box::new(barb::ExternalValueBounds::Natural(BYTE))),
@@ -2020,7 +2056,7 @@ const BYTE: barb::Bounds = barb::Bounds {
 /// wrappers and products, and holds what the target's startup table says;
 /// the arguments are strings of bytes the target handed over, so their
 /// bytes are bytes.
-fn handed(
+fn entry_parameter_bounds(
     program: &barb::Program,
     routines: &Routines,
     entry: barb::FnId,
@@ -2029,12 +2065,12 @@ fn handed(
     program
         .parameter_names(entry)
         .zip(program.params(entry))
-        .map(|(name, &ty)| holding(program, routines, Some(name), ty, &mut seen))
+        .map(|(name, &ty)| startup_value_bounds(program, routines, Some(name), ty, &mut seen))
         .collect()
 }
 
 /// What a value of `ty` the target hands the entry holds, named `name`.
-fn holding(
+fn startup_value_bounds(
     program: &barb::Program,
     routines: &Routines,
     name: Option<&str>,
@@ -2072,7 +2108,7 @@ fn holding(
         .enumerate()
         .map(|(at, field)| {
             let name = program.field_name(constructor, at);
-            holding(program, routines, name, field, seen)
+            startup_value_bounds(program, routines, name, field, seen)
         })
         .collect();
     seen[ty.index()] = false;
@@ -2107,17 +2143,17 @@ fn unwrapped(
     mut ty: barb::TypeId,
     fallback: &str,
 ) -> (barb::TypeId, String) {
-    let mut held_as = fallback.to_owned();
+    let mut storage_name = fallback.to_owned();
     for _ in 0..=program.types().len() {
         let barb::TypeShape::Wrapper { constructor, field } = barb::type_shape(program, ty) else {
             break;
         };
         if let Some(name) = program.field_name(constructor, 0) {
-            name.clone_into(&mut held_as);
+            name.clone_into(&mut storage_name);
         }
         ty = field;
     }
-    (ty, held_as)
+    (ty, storage_name)
 }
 
 fn leaf_names(
@@ -2129,14 +2165,14 @@ fn leaf_names(
     let program = demand.program;
     let count = classes(&demand.leaves, &carried).len();
     let placed = |base: &str| (0..count).map(|at| format!("{base}.{at}")).collect();
-    let (ty, held_as) = unwrapped(program, ty, fallback);
+    let (ty, storage_name) = unwrapped(program, ty, fallback);
     let (Carried::Flat(_), barb::TypeShape::Product { constructor }) =
         (carried, barb::type_shape(program, ty))
     else {
         return if count == 1 {
-            vec![held_as]
+            vec![storage_name]
         } else {
-            placed(&held_as)
+            placed(&storage_name)
         };
     };
     let mut found = Vec::with_capacity(count);
@@ -2147,7 +2183,7 @@ fn leaf_names(
         };
         let field = program
             .field_name(constructor, at)
-            .map_or_else(|| format!("{held_as}.{at}"), str::to_owned);
+            .map_or_else(|| format!("{storage_name}.{at}"), str::to_owned);
         found.extend(leaf_names(
             demand,
             program.fields(constructor)[at],
@@ -2215,7 +2251,7 @@ fn argument_bytes(
         .iter()
         .find_map(|&ty| within(program, ty, ""))
         .filter(|&strings| {
-            peeled(program, strings).is_some_and(|held| carries[held.index()] == Storage::Seq)
+            peeled(program, strings).is_some_and(|lowered| carries[lowered.index()] == Storage::Seq)
         })
         .map_or(Class::fixed(8), |strings| {
             byte_element(program, facts, carries, strings)
@@ -2279,14 +2315,14 @@ fn peeled(program: &barb::Program, mut id: barb::TypeId) -> Option<barb::TypeId>
 ///
 /// Where nothing bounds the values, only an arbitrary-precision natural
 /// preserves the semantics. A target may reject it, but may not wrap it.
-fn width(held: barb::Bounds) -> Class {
+fn width(bounds: barb::Bounds) -> Class {
     // Everything worked out above is carried, not just how wide it makes
     // the value: what a value can be is what says whether reading it at
     // another width takes anything off it. The singleton zero needs no
     // value bits and is still a scalar; physical storage and
     // calling-convention slots are target decisions.
-    if held.width().is_some() {
-        Class::Held(held)
+    if bounds.width().is_some() {
+        Class::Bounded(bounds)
     } else {
         Class::Natural
     }
@@ -2326,26 +2362,26 @@ fn known_object(b: &mut super::Builder, id: super::KnownId, class: Class) -> Val
 /// What a term answers: a value, nothing because its type carries nothing,
 /// or nothing ever because the term does not come back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Answer<T> {
+enum ReturnValue<T> {
     Value(T),
     Nothing,
     Never,
 }
 
-impl<T> From<Option<T>> for Answer<T> {
+impl<T> From<Option<T>> for ReturnValue<T> {
     /// What something that may hold a value answers. A type carrying nothing
     /// holds none, and that is `Nothing`: it is the term that says `Never`,
     /// not the storage.
-    fn from(held: Option<T>) -> Self {
-        held.map_or(Self::Nothing, Self::Value)
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Nothing, Self::Value)
     }
 }
 
-impl<T> Answer<T> {
+impl<T> ReturnValue<T> {
     /// The value, where there is one. `Nothing` and `Never` both hold none:
     /// what tells them apart is what a region does after them, not what it
     /// carries out.
-    fn held(self) -> Option<T> {
+    fn into_option(self) -> Option<T> {
         match self {
             Self::Value(value) => Some(value),
             Self::Nothing | Self::Never => None,
@@ -2357,15 +2393,15 @@ impl<T> Answer<T> {
     fn or(self, other: Self) -> Self {
         match self {
             Self::Never => other,
-            held => held,
+            lowered => lowered,
         }
     }
 
-    fn map<U>(self, held: impl FnOnce(T) -> U) -> Answer<U> {
+    fn map<U>(self, map_value: impl FnOnce(T) -> U) -> ReturnValue<U> {
         match self {
-            Self::Value(value) => Answer::Value(held(value)),
-            Self::Nothing => Answer::Nothing,
-            Self::Never => Answer::Never,
+            Self::Value(value) => ReturnValue::Value(map_value(value)),
+            Self::Nothing => ReturnValue::Nothing,
+            Self::Never => ReturnValue::Never,
         }
     }
 }
@@ -2382,32 +2418,32 @@ impl<T> Answer<T> {
 /// what it reads whatever a program worked out, so a value not fitting one
 /// is a program refused rather than a value quietly made to fit -- which is
 /// what [`super::model::Op::Convert`] is for, a program asking.
-fn met(b: &mut super::Builder, arg: ValueId, wanted: Class) -> ValueId {
-    if b.class(arg).fits(wanted) {
+fn met(b: &mut super::Builder, arg: ValueId, required: Class) -> ValueId {
+    if b.class(arg).fits(required) {
         arg
     } else {
-        b.convert(wanted, arg)
+        b.convert(required, arg)
     }
 }
 
 /// Where two arms meet: what they leave with is one place, so it is as wide
 /// as either of them needs. A flat product's leaves are held at the classes
 /// its type says, so two arms answering one already agree.
-fn widest(held: Answer<Carried>, other: Answer<Carried>) -> Answer<Carried> {
-    match (held.held(), other.held()) {
-        (Some(Carried::One(held)), Some(Carried::One(other))) => {
-            Answer::Value(Carried::One(super::arithmetic::widest(held, other)))
+fn widest(lowered: ReturnValue<Carried>, other: ReturnValue<Carried>) -> ReturnValue<Carried> {
+    match (lowered.into_option(), other.into_option()) {
+        (Some(Carried::One(lowered)), Some(Carried::One(other))) => {
+            ReturnValue::Value(Carried::One(super::arithmetic::widest(lowered, other)))
         }
-        (Some(flat @ Carried::Flat(_)), Some(Carried::Flat(_))) => Answer::Value(flat),
+        (Some(flat @ Carried::Flat(_)), Some(Carried::Flat(_))) => ReturnValue::Value(flat),
         (Some(_), Some(_)) => unreachable!("the arms of one match answer one type"),
-        _ => held.or(other),
+        _ => lowered.or(other),
     }
 }
 
 /// A tagged arm and the join of this arm with all following arms.
 struct TagArm {
     arm: barb::Arm,
-    suffix: Answer<Carried>,
+    suffix: ReturnValue<Carried>,
 }
 
 // Analyze each body once, then accumulate joins backward. Returning arms of a
@@ -2415,15 +2451,15 @@ struct TagArm {
 // here. Keep the narrower suffix joins, not just the width of the whole match.
 fn tag_plan(
     arms: impl Iterator<Item = barb::Arm>,
-    mut answer: impl FnMut(barb::Body) -> Answer<Carried>,
+    mut result: impl FnMut(barb::Body) -> ReturnValue<Carried>,
 ) -> Vec<TagArm> {
     let mut planned: Vec<_> = arms
         .map(|arm| TagArm {
-            suffix: answer(arm.body),
+            suffix: result(arm.body),
             arm,
         })
         .collect();
-    let mut suffix = Answer::Never;
+    let mut suffix = ReturnValue::Never;
     for arm in planned.iter_mut().rev() {
         suffix = widest(arm.suffix, suffix);
         arm.suffix = suffix;
@@ -2433,10 +2469,10 @@ fn tag_plan(
 
 /// Leave an arm with what its body answered. An arm that does not come back
 /// never reaches the join, so it carries nothing there.
-fn yielded(b: &mut super::Builder, answer: Answer<Held>, classes: &[Class]) {
-    match answer {
-        Answer::Value(held) => {
-            let values: Vec<_> = held
+fn yielded(b: &mut super::Builder, result: ReturnValue<LoweredValue>, classes: &[Class]) {
+    match result {
+        ReturnValue::Value(lowered) => {
+            let values: Vec<_> = lowered
                 .values()
                 .iter()
                 .zip(classes)
@@ -2444,8 +2480,8 @@ fn yielded(b: &mut super::Builder, answer: Answer<Held>, classes: &[Class]) {
                 .collect();
             b.yield_(&values);
         }
-        Answer::Nothing => b.yield_(&[]),
-        Answer::Never => (),
+        ReturnValue::Nothing => b.yield_(&[]),
+        ReturnValue::Never => (),
     }
 }
 
@@ -2455,7 +2491,7 @@ fn yielded(b: &mut super::Builder, answer: Answer<Held>, classes: &[Class]) {
 /// when it ends.
 struct Round {
     id: barb::FnId,
-    held: Vec<barb::FnId>,
+    nested: Vec<barb::FnId>,
     /// What it goes round with, one class per machine value.
     params: Vec<Class>,
     destination: ReturnTo,
@@ -2471,27 +2507,27 @@ enum ReturnTo {
 /// The entry's implicit status is a host word, not a request for modulo.
 fn returned(
     b: &mut super::Builder,
-    answer: Answer<Held>,
+    result: ReturnValue<LoweredValue>,
     destination: &ReturnTo,
 ) -> Result<(), String> {
-    match (answer, destination) {
-        (Answer::Value(held), ReturnTo::Entry) => {
-            let &[answer] = held.values() else {
+    match (result, destination) {
+        (ReturnValue::Value(lowered), ReturnTo::Entry) => {
+            let &[result] = lowered.values() else {
                 return Err(
                     "the entry's result is a product, but its exit status is one word".to_owned(),
                 );
             };
-            if b.class(answer) == Class::Natural {
+            if b.class(result) == Class::Natural {
                 return Err(
                     "the entry's result is unbounded, but its exit status must fit a word"
                         .to_owned(),
                 );
             }
-            let answer = met(b, answer, Class::Word);
-            b.ret(&[answer]);
+            let result = met(b, result, Class::Word);
+            b.ret(&[result]);
         }
-        (Answer::Value(held), ReturnTo::Function(classes)) => {
-            let values: Vec<_> = held
+        (ReturnValue::Value(lowered), ReturnTo::Function(classes)) => {
+            let values: Vec<_> = lowered
                 .values()
                 .iter()
                 .zip(classes)
@@ -2499,12 +2535,12 @@ fn returned(
                 .collect();
             b.ret(&values);
         }
-        (Answer::Nothing, ReturnTo::Entry) => {
+        (ReturnValue::Nothing, ReturnTo::Entry) => {
             let status = b.constant(Class::Word, 0);
             b.ret(&[status]);
         }
-        (Answer::Nothing, ReturnTo::Function(_)) => b.ret(&[]),
-        (Answer::Never, _) => (),
+        (ReturnValue::Nothing, ReturnTo::Function(_)) => b.ret(&[]),
+        (ReturnValue::Never, _) => (),
     }
     Ok(())
 }
@@ -2525,7 +2561,7 @@ struct Lowering<'a> {
     /// The first thing emission found it cannot lay out, read back once a
     /// body is built. Region callbacks answer values rather than results,
     /// so a refusal is kept here instead of returned from each of them.
-    refused: std::cell::RefCell<Option<String>>,
+    error: std::cell::RefCell<Option<String>>,
     /// What each constant called so far answers, where it answers a value
     /// formed of known parts.
     formed_calls: std::cell::RefCell<std::collections::HashMap<barb::FnId, Option<Rc<Formed>>>>,
@@ -2546,7 +2582,7 @@ struct Lowering<'a> {
 }
 
 /// Local values, one entry per source local: `None` where it carries nothing.
-type Locals = [Option<Held>];
+type Locals = [Option<LoweredValue>];
 
 impl Lowering<'_> {
     /// What a term answers as. Two scalar values of one type may be held
@@ -2554,7 +2590,7 @@ impl Lowering<'_> {
     /// selected for its source type.
     fn carried(&self, ty: barb::TypeId, bounds: barb::Bounds) -> Carried {
         self.carries[ty.index()]
-            .held(bounds)
+            .representation(bounds)
             .expect("a carried type has a class")
     }
 
@@ -2563,9 +2599,9 @@ impl Lowering<'_> {
     }
 
     /// What a join carries out, one class per machine value.
-    fn join(&self, answer: Answer<Carried>) -> Vec<Class> {
-        answer
-            .held()
+    fn join(&self, result: ReturnValue<Carried>) -> Vec<Class> {
+        result
+            .into_option()
             .map_or_else(Vec::new, |carried| self.classes(&carried).to_vec())
     }
 
@@ -2633,51 +2669,51 @@ impl Lowering<'_> {
             let result = self.barb.function(id).result;
             ReturnTo::Function(
                 self.carries[result.index()]
-                    .held(self.facts.result_bounds(id))
+                    .representation(self.facts.result_bounds(id))
                     .map_or_else(Vec::new, |carried| self.classes(&carried).to_vec()),
             )
         };
-        let (tails, held) = if entry {
+        let (tails, nested) = if entry {
             (Vec::new(), Vec::new())
         } else {
-            (self.tail_calls(id, body), self.held_rounds(id, body))
+            (self.tail_calls(id, body), self.nested_loops(id, body))
         };
-        if tails.is_empty() && held.is_empty() {
+        if tails.is_empty() && nested.is_empty() {
             machine.try_define(into, |b, params| {
                 let params = if entry {
-                    self.arguments_made(b, params)
+                    self.build_entry_arguments(b, params)
                 } else {
                     params.to_vec()
                 };
-                let answer = self.function_answer(b, (id, body), &params);
-                returned(b, answer, &destination)
+                let result = self.lower_function_result(b, (id, body), &params);
+                returned(b, result, &destination)
             })?;
         } else {
-            self.looped(machine, (id, into), (body, tails, held), &destination)?;
+            self.looped(machine, (id, into), (body, tails, nested), &destination)?;
         }
         // A body is built before this can be read: emission answers values,
         // and what it could not lay out is said once, here, where lowering
         // can still refuse the program.
-        self.refused.borrow_mut().take().map_or(Ok(()), Err)
+        self.error.borrow_mut().take().map_or(Ok(()), Err)
     }
 
     /// The entry's parameters, with the arguments' count and array made the
     /// list of strings the program holds.
-    fn arguments_made(&self, b: &mut super::Builder, params: &[ValueId]) -> Vec<ValueId> {
-        let Some((at, made)) = self.arguments else {
+    fn build_entry_arguments(&self, b: &mut super::Builder, params: &[ValueId]) -> Vec<ValueId> {
+        let Some((at, constructor)) = self.arguments else {
             return params.to_vec();
         };
         // How many there are is the count: a program that asks only that
         // reads no list, and the call making one goes.
-        let (list, handed) = if let Some(made) = made {
-            let list = b.call(made, &[params[at], params[at + 1]]);
+        let (list, arguments) = if let Some(constructor) = constructor {
+            let list = b.call(constructor, &[params[at], params[at + 1]]);
             ([list[0], list[1]], 2)
         } else {
             let strings = b.shape(&SEQUENCE_LEAVES);
             ([b.buffer_empty(strings), b.constant(Class::Word, 0)], 1)
         };
         let mut params = params.to_vec();
-        params.splice(at..at + handed, [list[0], list[1], params[at]]);
+        params.splice(at..at + arguments, [list[0], list[1], params[at]]);
         params
     }
 
@@ -2693,9 +2729,9 @@ impl Lowering<'_> {
         let empty = b.buffer_empty(strings);
         let none = b.constant(Class::Word, 0);
         let built = b.loop_(&[empty, none, none], &SEQUENCE_LEAVES, |b, state| {
-            let (held, first, len) = (state[0], state[1], state[2]);
+            let (buffer, first, len) = (state[0], state[1], state[2]);
             let done = b.compare(Relation::Equal, len, count);
-            b.leave_if(done, |b| b.break_(&[held, first, len]));
+            b.exit_if(done, |b| b.break_(&[buffer, first, len]));
             let one = b.constant(Class::Word, 1);
             let rest = b.binary(Binary::Sub, count, len);
             let index = b.binary(Binary::Sub, rest, one);
@@ -2708,7 +2744,7 @@ impl Lowering<'_> {
             let start = b.convert(Class::Address, start);
             let length = Self::terminated(b, start);
             let text = Self::pushed_bytes(b, start, length, bytes);
-            let [longer, earlier] = b.buffer_push((held, first, len), strings, &text);
+            let [longer, earlier] = b.buffer_push((buffer, first, len), strings, &text);
             let more = b.binary(Binary::Add, len, one);
             b.continue_(&[longer, earlier, more]);
         });
@@ -2724,9 +2760,9 @@ impl Lowering<'_> {
             let place = b.binary(Binary::Add, base, len);
             let place = b.convert(Class::Address, place);
             let byte = b.load(super::Width::Byte, place, super::Offset::Bytes(0));
-            let nought = b.constant(Class::Word, 0);
-            let ended = b.compare(Relation::Equal, byte, nought);
-            b.leave_if(ended, |b| b.break_(&[len]));
+            let zero = b.constant(Class::Word, 0);
+            let ended = b.compare(Relation::Equal, byte, zero);
+            b.exit_if(ended, |b| b.break_(&[len]));
             let one = b.constant(Class::Word, 1);
             let more = b.binary(Binary::Add, len, one);
             b.continue_(&[more]);
@@ -2742,7 +2778,7 @@ impl Lowering<'_> {
         mut body: barb::Body,
         args: &[ValueId],
         returns: &[Class],
-        finish: impl FnOnce(&mut super::Builder, Answer<Held>),
+        finish: impl FnOnce(&mut super::Builder, ReturnValue<LoweredValue>),
     ) -> Vec<ValueId> {
         let mut prefix = Vec::new();
         for &binding in self.barb.bindings(body.bindings) {
@@ -2757,12 +2793,12 @@ impl Lowering<'_> {
             let barb::TypeShape::Sequence { element, .. } = barb::type_shape(self.barb, ty) else {
                 break;
             };
-            if !self.holds_bytes(element) {
+            if !self.is_byte_sequence(element) {
                 break;
             }
             let bounds = self.facts.expression_bounds(binding);
-            let held = self.static_held(b, self.carried(ty, bounds), value);
-            prefix.push(counted(b, held, bounds));
+            let lowered = self.lower_static_value(b, self.carried(ty, bounds), value);
+            prefix.push(counted(b, lowered, bounds));
         }
         let run = body.bindings.range();
         body.bindings = barb::Range::of(run.start + prefix.len(), run.len() - prefix.len());
@@ -2770,8 +2806,8 @@ impl Lowering<'_> {
             let mut locals = self.parameters(b, id, state);
             locals.extend(prefix.into_iter().map(Some));
             let mut statics = vec![None; locals.len()];
-            let answer = self.body(b, body, &mut locals, &mut statics);
-            finish(b, answer);
+            let result = self.body(b, body, &mut locals, &mut statics);
+            finish(b, result);
         })
     }
 
@@ -2784,20 +2820,20 @@ impl Lowering<'_> {
         &self,
         machine: &mut Program,
         (id, into): (barb::FnId, FunctionId),
-        (body, tails, held): (barb::Body, Vec<barb::ExprId>, Vec<barb::FnId>),
+        (body, tails, nested): (barb::Body, Vec<barb::ExprId>, Vec<barb::FnId>),
         destination: &ReturnTo,
     ) -> Result<(), String> {
         *self.looping.borrow_mut() = Some((id, tails));
         let defined = machine.try_define(into, |b, params| {
             self.round.borrow_mut().push(Round {
                 id,
-                held,
-                params: b.takes(into).to_vec(),
+                nested,
+                params: b.parameter_classes(into).to_vec(),
                 destination: destination.clone(),
             });
             let mut lowered = Ok(());
-            self.source_loop(b, id, body, params, &[], |b, answer| {
-                lowered = returned(b, answer, destination);
+            self.source_loop(b, id, body, params, &[], |b, result| {
+                lowered = returned(b, result, destination);
             });
             lowered
         });
@@ -2808,8 +2844,8 @@ impl Lowering<'_> {
 
     /// The loops `body` holds where it answers, each written there, that go
     /// on to another round of `id` by calling it, and only in tail position:
-    /// what [`held_in`] says, for a loop being lowered.
-    fn held_rounds(&self, id: barb::FnId, body: barb::Body) -> Vec<barb::FnId> {
+    /// what [`can_nest_loop`] says, for a loop being lowered.
+    fn nested_loops(&self, id: barb::FnId, body: barb::Body) -> Vec<barb::FnId> {
         tails(self.barb, body)
             .into_iter()
             .filter_map(|expr| match self.barb.expr(expr) {
@@ -2817,9 +2853,9 @@ impl Lowering<'_> {
                     if callee != id
                         && matches!(self.callees[callee.index()], Callee::Inline { .. }) =>
                 {
-                    let held = self.barb.function(callee).body()?;
-                    let onward = tail_calls(self.barb, id, held);
-                    let all = calls_of(self.barb, held, id);
+                    let nested_body = self.barb.function(callee).body()?;
+                    let onward = tail_calls(self.barb, id, nested_body);
+                    let all = calls_of(self.barb, nested_body, id);
                     (!onward.is_empty() && all.len() == onward.len()).then_some(callee)
                 }
                 _ => None,
@@ -2830,9 +2866,9 @@ impl Lowering<'_> {
     /// The function being lowered as a loop, where `id` is a loop it holds
     /// that goes on to its next round: what that round takes, and how the
     /// function answers.
-    fn holding(&self, id: barb::FnId) -> Option<(barb::FnId, Vec<Class>, ReturnTo)> {
+    fn enclosing_loop(&self, id: barb::FnId) -> Option<(barb::FnId, Vec<Class>, ReturnTo)> {
         let round = self.round.borrow();
-        let round = round.last().filter(|round| round.held.contains(&id))?;
+        let round = round.last().filter(|round| round.nested.contains(&id))?;
         Some((round.id, round.params.clone(), round.destination.clone()))
     }
 
@@ -2842,7 +2878,7 @@ impl Lowering<'_> {
     /// goes round. What else it answers, the function answers, from inside
     /// it. Calling the function from inside would leave a frame on the
     /// stack for every round of the function.
-    fn held(
+    fn lower_nested_loop(
         &self,
         b: &mut super::Builder,
         id: barb::FnId,
@@ -2858,15 +2894,15 @@ impl Lowering<'_> {
         // It may hold loops of its own, which go on to its next round.
         self.round.borrow_mut().push(Round {
             id,
-            held: self.held_rounds(id, body),
+            nested: self.nested_loops(id, body),
             params: own.clone(),
             destination: destination.clone(),
         });
         let looping = self.looping.replace(Some((id, tails)));
         let leaving = self.onward.replace(onward);
-        let next = self.source_loop(b, id, body, args, &params, |b, answer| {
-            if let Err(why) = returned(b, answer, &destination) {
-                self.refuse(why);
+        let next = self.source_loop(b, id, body, args, &params, |b, result| {
+            if let Err(why) = returned(b, result, &destination) {
+                self.record_error(why);
             }
         });
         *self.looping.borrow_mut() = looping;
@@ -2891,9 +2927,9 @@ impl Lowering<'_> {
         // The place calling it may be going round a loop of its own, which
         // it goes back to once this one is left.
         let outer = self.looping.replace(Some((id, tails)));
-        let left = self.source_loop(b, id, body, args, returns, |b, answer| match answer {
-            Answer::Value(held) => {
-                let values: Vec<_> = held
+        let left = self.source_loop(b, id, body, args, returns, |b, result| match result {
+            ReturnValue::Value(lowered) => {
+                let values: Vec<_> = lowered
                     .values()
                     .iter()
                     .zip(returns)
@@ -2901,14 +2937,14 @@ impl Lowering<'_> {
                     .collect();
                 b.break_(&values);
             }
-            Answer::Nothing => b.break_(&[]),
-            Answer::Never => {}
+            ReturnValue::Nothing => b.break_(&[]),
+            ReturnValue::Never => {}
         });
         *self.looping.borrow_mut() = outer;
         left
     }
 
-    fn goes_round(&self, expr: barb::ExprId) -> bool {
+    fn is_loop_back_edge(&self, expr: barb::ExprId) -> bool {
         self.looping
             .borrow()
             .as_ref()
@@ -2929,7 +2965,7 @@ impl Lowering<'_> {
         b: &mut super::Builder,
         id: barb::FnId,
         params: &[ValueId],
-    ) -> Vec<Option<Held>> {
+    ) -> Vec<Option<LoweredValue>> {
         let mut taken = params.iter().copied();
         self.barb
             .params(id)
@@ -2944,7 +2980,7 @@ impl Lowering<'_> {
                         .iter()
                         .map(|_| taken.next().expect("a parameter"))
                         .collect();
-                    counted(b, Held::of(carried, &values), *bounds)
+                    counted(b, LoweredValue::of(carried, &values), *bounds)
                 })
             })
             .collect()
@@ -2955,9 +2991,9 @@ impl Lowering<'_> {
         &self,
         b: &mut super::Builder,
         body: barb::Body,
-        locals: &mut Vec<Option<Held>>,
+        locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
-    ) -> Answer<Held> {
+    ) -> ReturnValue<LoweredValue> {
         let bindings = self.barb.bindings(body.bindings);
         let modular = modular_powers::find(self, body, locals.len());
         // Values known outright, each built where something first reads it
@@ -2983,20 +3019,20 @@ impl Lowering<'_> {
                 self.build_read(b, (binding, &inputs), &mut deferred, locals, statics);
             }
             match self.body_expr(b, binding, modular.at(at), locals, statics) {
-                Answer::Value(value) => {
+                ReturnValue::Value(value) => {
                     let bounds = self.facts.expression_bounds(binding);
                     locals.push(Some(counted(b, value, bounds)));
                 }
-                Answer::Nothing => locals.push(None),
+                ReturnValue::Nothing => locals.push(None),
                 // A body leaves where its bindings do: nothing after this
                 // one is reached, so nothing after it is lowered.
-                Answer::Never => return Answer::Never,
+                ReturnValue::Never => return ReturnValue::Never,
             }
             statics.push(static_value);
         }
         // A modular power's call answers no value formed of known parts.
-        if let Some(held) = self.formed_tail(b, body.tail, statics) {
-            return Answer::Value(held);
+        if let Some(lowered) = self.formed_tail(b, body.tail, statics) {
+            return ReturnValue::Value(lowered);
         }
         if !deferred.is_empty() {
             let inputs = modular
@@ -3037,7 +3073,7 @@ impl Lowering<'_> {
     /// buffer, whose element is carried in at most eight bits. What it is
     /// called, and whether its bytes spell text, does not matter: a row
     /// stores its length apart from its bytes.
-    pub(super) fn holds_bytes(&self, ty: barb::TypeId) -> bool {
+    pub(super) fn is_byte_sequence(&self, ty: barb::TypeId) -> bool {
         if self.carries[ty.index()] != Storage::Seq {
             return false;
         }
@@ -3063,12 +3099,12 @@ impl Lowering<'_> {
         b: &mut super::Builder,
         tail: barb::ExprId,
         statics: &[Option<Fact>],
-    ) -> Option<Held> {
+    ) -> Option<LoweredValue> {
         if !self.formed_aggregate(tail) {
             return None;
         }
         let formed = self.formed(b, tail, statics)?;
-        self.formed_held(b, tail, &formed)
+        self.lower_formed_value(b, tail, &formed)
     }
 
     /// Whether `expr` builds a value held as a cell or a buffer, or as more
@@ -3090,7 +3126,7 @@ impl Lowering<'_> {
         self.carries[id.index()].carried()
             && !matches!(
                 self.carried(id, self.facts.expression_bounds(expr)),
-                Carried::One(Class::Held(_) | Class::Natural | Class::Word)
+                Carried::One(Class::Bounded(_) | Class::Natural | Class::Word)
             )
     }
 
@@ -3155,14 +3191,14 @@ impl Lowering<'_> {
     /// What the function `id`'s `body` answers, handed `params`. A
     /// constant formed of known parts answers it laid out, as what calls it
     /// would read it.
-    fn function_answer(
+    fn lower_function_result(
         &self,
         b: &mut super::Builder,
         (id, body): (barb::FnId, barb::Body),
         params: &[ValueId],
-    ) -> Answer<Held> {
-        if let Some(held) = self.formed_constant(b, id, body) {
-            return Answer::Value(held);
+    ) -> ReturnValue<LoweredValue> {
+        if let Some(lowered) = self.formed_constant(b, id, body) {
+            return ReturnValue::Value(lowered);
         }
         let mut locals = self.parameters(b, id, params);
         let mut statics = vec![None; locals.len()];
@@ -3176,13 +3212,13 @@ impl Lowering<'_> {
         b: &mut super::Builder,
         id: barb::FnId,
         body: barb::Body,
-    ) -> Option<Held> {
+    ) -> Option<LoweredValue> {
         let constant = id != self.barb.entry() && self.barb.params(id).is_empty();
         if !constant || !self.formed_aggregate(body.tail) {
             return None;
         }
         let formed = self.formed_call(b, id)?;
-        self.formed_held(b, body.tail, &formed)
+        self.lower_formed_value(b, body.tail, &formed)
     }
 
     fn formed_of(atom: barb::Atom, statics: &[Option<Fact>]) -> Option<Rc<Formed>> {
@@ -3368,12 +3404,12 @@ impl Lowering<'_> {
 
     /// A formed value, held as its type is: each object it holds laid out
     /// in the image, and each number written as it is.
-    fn formed_held(
+    fn lower_formed_value(
         &self,
         b: &mut super::Builder,
         expr: barb::ExprId,
         formed: &Formed,
-    ) -> Option<Held> {
+    ) -> Option<LoweredValue> {
         let owner = self.owner(expr).expect("a formed value has a type");
         let carried = self.carried(owner, self.facts.expression_bounds(expr));
         let leaves = self.formed_leaves(b, formed, carried)?;
@@ -3390,8 +3426,8 @@ impl Lowering<'_> {
             })
             .collect();
         Some(match carried {
-            Carried::One(_) => Held::One(values[0]),
-            Carried::Flat(leaves) => Held::Flat {
+            Carried::One(_) => LoweredValue::One(values[0]),
+            Carried::Flat(leaves) => LoweredValue::Flat {
                 leaves,
                 values: values.into(),
             },
@@ -3406,7 +3442,7 @@ impl Lowering<'_> {
         b: &mut super::Builder,
         (expr, inputs): (barb::ExprId, &[barb::Atom]),
         deferred: &mut BTreeMap<usize, barb::ExprId>,
-        locals: &mut [Option<Held>],
+        locals: &mut [Option<LoweredValue>],
         statics: &[Option<Fact>],
     ) {
         let mut read: Vec<usize> = inputs.iter().map(|atom| atom.0.index()).collect();
@@ -3424,11 +3460,11 @@ impl Lowering<'_> {
             };
             let value = match formed {
                 Some(formed) => self
-                    .formed_held(b, binding, &formed)
-                    .map_or(Answer::Nothing, Answer::Value),
+                    .lower_formed_value(b, binding, &formed)
+                    .map_or(ReturnValue::Nothing, ReturnValue::Value),
                 None => self.expr(b, binding, locals, statics),
             };
-            if let Answer::Value(value) = value {
+            if let ReturnValue::Value(value) = value {
                 locals[local] = Some(counted(b, value, self.facts.expression_bounds(binding)));
             }
         }
@@ -3466,10 +3502,10 @@ impl Lowering<'_> {
         modular: Option<[barb::Atom; 3]>,
         locals: &Locals,
         statics: &[Option<Fact>],
-    ) -> Answer<Held> {
+    ) -> ReturnValue<LoweredValue> {
         if let Some(inputs) = modular {
             let [base, exp, modulus] = inputs.map(|atom| Self::scalar(locals, atom));
-            return Answer::Value(Held::One(super::arithmetic::power_mod(
+            return ReturnValue::Value(LoweredValue::One(super::arithmetic::power_mod(
                 b,
                 self.width(expr),
                 base,
@@ -3549,26 +3585,26 @@ impl Lowering<'_> {
         expr: barb::ExprId,
         locals: &Locals,
         statics: &[Option<Fact>],
-    ) -> Answer<Held> {
+    ) -> ReturnValue<LoweredValue> {
         if let Some(comparison) = self.facts.float_comparison(expr) {
             let result = self.float_comparison(b, comparison, locals);
-            return Answer::Value(Held::One(b.convert(self.width(expr), result)));
+            return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), result)));
         }
         match self.barb.expr(expr) {
             barb::Expr::Atom(atom) => {
-                let held = locals[atom.0.index()].clone();
+                let lowered = locals[atom.0.index()].clone();
                 // A natural held where its type's values are, a field of
                 // one built anywhere, read where it is known to be less:
                 // read as what it is known to be.
-                if let Some(Held::One(value)) = &held
+                if let Some(LoweredValue::One(value)) = &lowered
                     && b.class(*value) == Class::Natural
                 {
                     let class = self.width(expr);
                     if class != Class::Natural {
-                        return Answer::Value(Held::One(b.convert(class, *value)));
+                        return ReturnValue::Value(LoweredValue::One(b.convert(class, *value)));
                     }
                 }
-                held.into()
+                lowered.into()
             }
             // A value the tier above worked out, as the word it lowers to:
             // which constructor for a tag, and what it counts to for a
@@ -3577,10 +3613,10 @@ impl Lowering<'_> {
                 let value = self.barb.constant(value);
                 let id = value.owner();
                 if !self.carries[id.index()].carried() {
-                    return Answer::Nothing;
+                    return ReturnValue::Nothing;
                 }
                 let carried = self.carried(id, self.facts.expression_bounds(expr));
-                Answer::Value(self.static_held(b, carried, value))
+                ReturnValue::Value(self.lower_static_value(b, carried, value))
             }
             barb::Expr::Con(ctor, args) => self.construct(b, expr, ctor, args, locals).into(),
             barb::Expr::Call(function, args) => self.call(b, expr, function, args, locals, statics),
@@ -3600,18 +3636,18 @@ impl Lowering<'_> {
     }
 
     /// A known value, held as its type is.
-    fn static_held(
+    fn lower_static_value(
         &self,
         b: &mut super::Builder,
         carried: Carried,
         value: barb::Constant<'_>,
-    ) -> Held {
+    ) -> LoweredValue {
         match carried {
-            Carried::One(class) => Held::One(self.static_value(b, class, value)),
+            Carried::One(class) => LoweredValue::One(self.static_value(b, class, value)),
             Carried::Flat(leaves) => {
                 let mut values = Vec::new();
                 self.static_leaves(b, value, &mut values);
-                Held::Flat {
+                LoweredValue::Flat {
                     leaves,
                     values: values.into(),
                 }
@@ -3634,13 +3670,13 @@ impl Lowering<'_> {
                 b.constant(class, u64::from(self.barb.tag(ctor.constructor())))
             }
             barb::ConstantView::Natural(number) => match number.try_u64() {
-                Ok(held) => b.constant(class, held),
+                Ok(lowered) => b.constant(class, lowered),
                 Err(barb::TooWide) => b.natural(&number.to_biguint()),
             },
             // A sequence is held as two values and never reaches here; a
             // spine with wider steps is a cell nothing builds from bytes.
             barb::ConstantView::Spine(_) => {
-                self.refuse(format!(
+                self.record_error(format!(
                     "`{}` is a known spine of wide steps, which this tier cannot lay out yet",
                     self.barb.name(self.barb.type_(value.owner()).name)
                 ));
@@ -3686,8 +3722,8 @@ impl Lowering<'_> {
         if let Storage::Tagged(run) = storage {
             let mut fields = Vec::new();
             self.static_fields(b, ctor, &mut fields);
-            let held = self.tagged(b, ctor.constructor(), run, &fields);
-            out.extend_from_slice(held.values());
+            let lowered = self.tagged(b, ctor.constructor(), run, &fields);
+            out.extend_from_slice(lowered.values());
             return;
         }
         self.static_fields(b, ctor, out);
@@ -3740,7 +3776,7 @@ impl Lowering<'_> {
                 super::KnownLeaf::Number(u64::from(self.barb.tag(ctor.constructor())))
             }
             barb::ConstantView::Natural(number) => match number.try_u64() {
-                Ok(held) => super::KnownLeaf::Number(held),
+                Ok(lowered) => super::KnownLeaf::Number(lowered),
                 Err(barb::TooWide) => {
                     super::KnownLeaf::Natural(number.to_biguint().to_bytes_le().into())
                 }
@@ -3939,13 +3975,13 @@ impl Lowering<'_> {
         }
         // Laid out before the program runs, however long: nothing is built,
         // and its size is its bytes.
-        let known = self.known_held(b, value);
+        let known = self.lower_known_sequence(b, value);
         known.expect("bytes held as no number are a count, laid out")
     }
 
     /// A known sequence laid out in the image whole, where every part of it
     /// can be: its buffer, from its first element, and its length.
-    fn known_held(
+    fn lower_known_sequence(
         &self,
         b: &mut super::Builder,
         value: barb::Constant<'_>,
@@ -3975,7 +4011,7 @@ impl Lowering<'_> {
         let elements = spine.elements();
         let shape = self.element_shape(b, push, usize::from(recursive == 0));
         let len = u64::try_from(elements.len()).expect("a length fits 64 bits");
-        if let Some(sequence) = self.known_held(b, value) {
+        if let Some(sequence) = self.lower_known_sequence(b, value) {
             return sequence;
         }
         // Each element built just before it is pushed, from the last, so
@@ -4018,10 +4054,10 @@ impl Lowering<'_> {
     /// error channel of its own -- a region is built by callbacks that
     /// answer values -- so the failure is kept here and read back once the
     /// body is built, which is where lowering can still refuse the program.
-    fn refuse(&self, why: String) {
-        let mut held = self.refused.borrow_mut();
-        if held.is_none() {
-            *held = Some(why);
+    fn record_error(&self, why: String) {
+        let mut error = self.error.borrow_mut();
+        if error.is_none() {
+            *error = Some(why);
         }
     }
 
@@ -4040,8 +4076,8 @@ impl Lowering<'_> {
         arguments: barb::Range,
         locals: &Locals,
         statics: &[Option<Fact>],
-    ) -> Answer<Held> {
-        let (results, answers) = match &self.callees[function.index()] {
+    ) -> ReturnValue<LoweredValue> {
+        let (results, result_class) = match &self.callees[function.index()] {
             Callee::Instruction(operation) => {
                 // An operand the enclosing branch bounds is read at the
                 // width it is proven to have. Left a natural, it would be
@@ -4056,9 +4092,11 @@ impl Lowering<'_> {
                 if matches!(operation, barb::Operation::Add | barb::Operation::Mul)
                     && let Some(affine) = self.facts.affine(expr)
                 {
-                    return Answer::Value(Held::One(self.affine(b, expr, affine, locals)));
+                    return ReturnValue::Value(LoweredValue::One(
+                        self.affine(b, expr, affine, locals),
+                    ));
                 }
-                return Answer::Value(Held::One(self.operation(
+                return ReturnValue::Value(LoweredValue::One(self.operation(
                     b,
                     *operation,
                     self.width(expr),
@@ -4110,13 +4148,13 @@ impl Lowering<'_> {
                     Class::fixed(rotation.bits),
                     &[low, high],
                 );
-                return Answer::Value(Held::One(b.convert(self.width(expr), rotated)));
+                return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), rotated)));
             }
             Callee::Float(float) => {
                 let args = self.call_arguments(function, arguments, locals);
-                return Answer::Value(Held::One(b.float(*float, &args)));
+                return ReturnValue::Value(LoweredValue::One(b.float(*float, &args)));
             }
-            &Callee::Count(count, word, answered) => {
+            &Callee::Count(count, word, has_native_count) => {
                 let args = self.call_arguments(function, arguments, locals);
                 // What is counted is below the count's width, which facts
                 // proved before recognizing it, so reading it there takes
@@ -4126,47 +4164,54 @@ impl Lowering<'_> {
                 } else {
                     b.convert(Class::fixed(count.bits), args[0])
                 };
-                let counted = bits_counted(b, count, value, (word, answered));
-                return Answer::Value(Held::One(b.convert(self.width(expr), counted)));
+                let counted = bits_counted(b, count, value, (word, has_native_count));
+                return ReturnValue::Value(LoweredValue::One(b.convert(self.width(expr), counted)));
             }
             Callee::Sequence(barb::SequenceOperation::Length) => {
-                return Answer::Value(Held::One(self.length(b, expr, arguments, locals, statics)));
+                return ReturnValue::Value(LoweredValue::One(
+                    self.length(b, expr, arguments, locals, statics),
+                ));
             }
             Callee::Sequence(barb::SequenceOperation::Drop) => {
-                return Answer::Value(self.dropped(b, arguments, locals));
+                return ReturnValue::Value(self.dropped(b, arguments, locals));
             }
             Callee::Sequence(barb::SequenceOperation::Take) => {
-                return Answer::Value(self.taken(b, arguments, locals));
+                return ReturnValue::Value(self.taken(b, arguments, locals));
             }
             Callee::Sequence(barb::SequenceOperation::Replace) => {
-                return Answer::Value(self.replaced(b, (function, arguments), locals));
+                return ReturnValue::Value(self.replaced(b, (function, arguments), locals));
             }
             Callee::Sequence(barb::SequenceOperation::Append) => {
-                return Answer::Value(self.appended(b, (function, arguments), locals));
+                return ReturnValue::Value(self.appended(b, (function, arguments), locals));
             }
             Callee::Sequence(
                 operation @ (barb::SequenceOperation::ReverseOnto
                 | barb::SequenceOperation::Prepend),
             ) => {
                 let reversed = *operation == barb::SequenceOperation::ReverseOnto;
-                return Answer::Value(self.prepended(b, (function, arguments), locals, reversed));
+                return ReturnValue::Value(self.prepended(
+                    b,
+                    (function, arguments),
+                    locals,
+                    reversed,
+                ));
             }
             Callee::External {
                 id,
                 routine,
-                handed,
+                host_args,
             } => {
-                let asked = (*routine, handed.as_slice());
-                let args = self.outside_arguments(b, function, arguments, locals, statics, asked);
-                (b.call(*id, &args), routine.answers())
+                let call = (*routine, host_args.as_slice());
+                let args = self.outside_arguments(b, function, arguments, locals, statics, call);
+                (b.call(*id, &args), routine.result_class())
             }
             Callee::Built {
                 routine,
                 built,
                 primitive,
             } => {
-                let asked = (function, arguments);
-                let results = self.built(b, asked, locals, statics, (routine, built, *primitive));
+                let call = (function, arguments);
+                let results = self.built(b, call, locals, statics, (routine, built, *primitive));
                 (results, None)
             }
             Callee::Inline { params, returns } => {
@@ -4174,30 +4219,30 @@ impl Lowering<'_> {
                 // A held loop going on to the next round of a held loop
                 // holding it leaves for it.
                 if self.onward.borrow().contains(&expr) {
-                    for (arg, &wanted) in args.iter_mut().zip(params) {
-                        *arg = met(b, *arg, wanted);
+                    for (arg, &required) in args.iter_mut().zip(params) {
+                        *arg = met(b, *arg, required);
                     }
                     b.break_(&args);
-                    return Answer::Never;
+                    return ReturnValue::Never;
                 }
-                if self.goes_round(expr) {
-                    for (arg, &wanted) in args.iter_mut().zip(params) {
-                        *arg = met(b, *arg, wanted);
+                if self.is_loop_back_edge(expr) {
+                    for (arg, &required) in args.iter_mut().zip(params) {
+                        *arg = met(b, *arg, required);
                     }
                     b.continue_(&args);
-                    return Answer::Never;
+                    return ReturnValue::Never;
                 }
                 // The loop goes round at the classes its parameters are,
                 // which is where it starts too, however narrow what starts
                 // it is.
-                for (arg, &wanted) in args.iter_mut().zip(params) {
-                    if b.class(*arg) != wanted {
-                        *arg = b.convert(wanted, *arg);
+                for (arg, &required) in args.iter_mut().zip(params) {
+                    if b.class(*arg) != required {
+                        *arg = b.convert(required, *arg);
                     }
                 }
-                if let Some(holding) = self.holding(function) {
-                    self.held(b, function, &args, holding);
-                    return Answer::Never;
+                if let Some(enclosing_loop) = self.enclosing_loop(function) {
+                    self.lower_nested_loop(b, function, &args, enclosing_loop);
+                    return ReturnValue::Never;
                 }
                 (self.inlined(b, function, &args, returns), None)
             }
@@ -4205,18 +4250,18 @@ impl Lowering<'_> {
                 let callee = *callee;
                 let mut args = self.call_arguments(function, arguments, locals);
                 for (at, arg) in args.iter_mut().enumerate() {
-                    let wanted = b.takes(callee)[at];
-                    *arg = met(b, *arg, wanted);
+                    let required = b.parameter_classes(callee)[at];
+                    *arg = met(b, *arg, required);
                 }
-                if self.goes_round(expr) {
+                if self.is_loop_back_edge(expr) {
                     b.continue_(&args);
-                    return Answer::Never;
+                    return ReturnValue::Never;
                 }
                 // A held loop going on to the next round of the function
                 // holding it leaves for it.
                 if self.onward.borrow().contains(&expr) {
                     b.break_(&args);
-                    return Answer::Never;
+                    return ReturnValue::Never;
                 }
                 (b.call(callee, &args), None)
             }
@@ -4224,8 +4269,8 @@ impl Lowering<'_> {
                 let args = self.call_arguments(function, arguments, locals);
                 let number = args[0];
                 if let Some((most, fail)) = checked {
-                    let held = b.constant(Class::Word, most);
-                    let most = b.convert(Class::Natural, held);
+                    let lowered = b.constant(Class::Word, most);
+                    let most = b.convert(Class::Natural, lowered);
                     let wide = if b.class(number) == Class::Natural {
                         number
                     } else {
@@ -4235,7 +4280,7 @@ impl Lowering<'_> {
                     b.fail_if(past, fail);
                 }
                 let class = self.width(expr);
-                return Answer::Value(Held::One(if b.class(number) == class {
+                return ReturnValue::Value(LoweredValue::One(if b.class(number) == class {
                     number
                 } else {
                     b.convert(class, number)
@@ -4243,11 +4288,11 @@ impl Lowering<'_> {
             }
             &(Callee::TooLong(fail) | Callee::NeverCalled(fail)) => {
                 b.call(fail, &[]);
-                return Answer::Never;
+                return ReturnValue::Never;
             }
             Callee::Unreachable => unreachable!("a lowered call must have been demanded"),
         };
-        self.answered(b, expr, function, &results, answers)
+        self.lower_call_result(b, expr, function, &results, result_class)
     }
 
     /// One sequence's elements put before another's, in order or reversed:
@@ -4258,27 +4303,27 @@ impl Lowering<'_> {
         (function, arguments): (barb::FnId, barb::Range),
         locals: &Locals,
         reversed: bool,
-    ) -> Held {
+    ) -> LoweredValue {
         let &[from, onto] = self.barb.atoms(arguments) else {
             unreachable!("a prepend is of two sequences");
         };
         let sequence = self.barb.params(function)[0];
         let shape = self.sequence_shape(b, sequence);
-        let held = |atom: barb::Atom| {
+        let lowered = |atom: barb::Atom| {
             let values = locals[atom.0.index()]
                 .as_ref()
                 .expect("a prepended sequence is carried")
                 .values();
             (values[0], values[1], values[2])
         };
-        let (from, onto) = (held(from), held(onto));
+        let (from, onto) = (lowered(from), lowered(onto));
         let [buffer, first] = if reversed {
             b.buffer_prepend(onto, from, shape)
         } else {
             b.buffer_extend(from, onto, shape)
         };
         let len = b.binary_at(Class::Word, Binary::Add, onto.2, from.2);
-        Held::Flat {
+        LoweredValue::Flat {
             leaves: sequence_run(),
             values: [buffer, first, len].as_slice().into(),
         }
@@ -4286,7 +4331,12 @@ impl Lowering<'_> {
 
     /// A sequence without as many of its first elements as a count says:
     /// the same buffer, from that many elements on.
-    fn dropped(&self, b: &mut super::Builder, arguments: barb::Range, locals: &Locals) -> Held {
+    fn dropped(
+        &self,
+        b: &mut super::Builder,
+        arguments: barb::Range,
+        locals: &Locals,
+    ) -> LoweredValue {
         let &[sequence, count] = self.barb.atoms(arguments) else {
             unreachable!("a drop is of a sequence and a count");
         };
@@ -4304,7 +4354,7 @@ impl Lowering<'_> {
             let count = met(b, count, Class::Word);
             let later = b.binary(Binary::Add, first, count);
             let rest = b.binary_at(Class::Word, Binary::Monus, len, count);
-            return Held::Flat {
+            return LoweredValue::Flat {
                 leaves: sequence_run(),
                 values: [buffer, later, rest].as_slice().into(),
             };
@@ -4312,7 +4362,7 @@ impl Lowering<'_> {
         let skipped = Self::skipped(b, count, (len, None));
         let later = b.binary(Binary::Add, first, skipped);
         let rest = b.binary_at(Class::Word, Binary::Sub, len, skipped);
-        Held::Flat {
+        LoweredValue::Flat {
             leaves: sequence_run(),
             values: [buffer, later, rest].as_slice().into(),
         }
@@ -4320,7 +4370,12 @@ impl Lowering<'_> {
 
     /// A sequence's first elements: the same buffer from the same start,
     /// holding fewer, so nothing is copied.
-    fn taken(&self, b: &mut super::Builder, arguments: barb::Range, locals: &Locals) -> Held {
+    fn taken(
+        &self,
+        b: &mut super::Builder,
+        arguments: barb::Range,
+        locals: &Locals,
+    ) -> LoweredValue {
         let &[sequence, count] = self.barb.atoms(arguments) else {
             unreachable!("a take is of a sequence and a count");
         };
@@ -4330,7 +4385,7 @@ impl Lowering<'_> {
             .values();
         let (buffer, first, len) = (values[0], values[1], values[2]);
         let kept = Self::skipped(b, Self::scalar(locals, count), (len, None));
-        Held::Flat {
+        LoweredValue::Flat {
             leaves: sequence_run(),
             values: [buffer, first, kept].as_slice().into(),
         }
@@ -4343,7 +4398,7 @@ impl Lowering<'_> {
         b: &mut super::Builder,
         (function, arguments): (barb::FnId, barb::Range),
         locals: &Locals,
-    ) -> Held {
+    ) -> LoweredValue {
         let &[sequence, value] = self.barb.atoms(arguments) else {
             unreachable!("an append is of a sequence and an element");
         };
@@ -4366,7 +4421,7 @@ impl Lowering<'_> {
         let [written, start] = b.buffer_append((buffer, first, len), shape, &fields);
         let one = b.constant(Class::Word, 1);
         let longer = b.binary_at(Class::Word, Binary::Add, len, one);
-        Held::Flat {
+        LoweredValue::Flat {
             leaves: sequence_run(),
             values: [written, start, longer].as_slice().into(),
         }
@@ -4380,7 +4435,7 @@ impl Lowering<'_> {
         b: &mut super::Builder,
         (function, arguments): (barb::FnId, barb::Range),
         locals: &Locals,
-    ) -> Held {
+    ) -> LoweredValue {
         let &[sequence, count, value] = self.barb.atoms(arguments) else {
             unreachable!("a replacement is of a sequence, a count and a value");
         };
@@ -4416,7 +4471,7 @@ impl Lowering<'_> {
                 |b| b.yield_(&[buffer, first]),
             )
         };
-        Held::Flat {
+        LoweredValue::Flat {
             leaves: sequence_run(),
             values: [written[0], written[1], len].as_slice().into(),
         }
@@ -4493,27 +4548,27 @@ impl Lowering<'_> {
     /// What a call answers: what its result type does, which is nothing
     /// ever where that type has no values -- and at the width the name it
     /// calls was declared at, which the caller may hold wider.
-    fn answered(
+    fn lower_call_result(
         &self,
         b: &mut super::Builder,
         expr: barb::ExprId,
         function: barb::FnId,
         results: &[ValueId],
-        answers: Option<Class>,
-    ) -> Answer<Held> {
+        result_class: Option<Class>,
+    ) -> ReturnValue<LoweredValue> {
         let result = self.barb.function(function).result;
-        self.answer(result).map(|()| {
+        self.return_kind(result).map(|()| {
             let carried = self.carried(result, self.facts.expression_bounds(expr));
             let Carried::One(class) = carried else {
-                return Held::of(carried, results);
+                return LoweredValue::of(carried, results);
             };
-            let held = *results.first().expect("a result where a type carries one");
-            Held::One(if answers == Some(Class::Word) {
-                held
-            } else if answers.is_some_and(|answers| !answers.fits(class)) {
-                b.convert(class, held)
+            let value = *results.first().expect("a result where a type carries one");
+            LoweredValue::One(if result_class == Some(Class::Word) {
+                value
+            } else if result_class.is_some_and(|result_class| !result_class.fits(class)) {
+                b.convert(class, value)
             } else {
-                held
+                value
             })
         })
     }
@@ -4535,10 +4590,10 @@ impl Lowering<'_> {
             .zip(&self.takes[function.index()])
             .filter(|((_, ty), used)| **used && self.carries[ty.index()].carried())
         {
-            let held = locals[atom.0.index()]
+            let lowered = locals[atom.0.index()]
                 .as_ref()
                 .expect("a demanded call argument to carry a value");
-            values.extend_from_slice(held.values());
+            values.extend_from_slice(lowered.values());
         }
         values
     }
@@ -4562,7 +4617,7 @@ impl Lowering<'_> {
         locals: &Locals,
     ) -> ValueId {
         let class = self.width(expr);
-        let mut answer = None;
+        let mut result = None;
         for &(atom, coefficient) in &affine.terms {
             let value = Self::scalar(locals, atom);
             let term = match coefficient {
@@ -4576,19 +4631,19 @@ impl Lowering<'_> {
                     super::arithmetic::lower(b, barb::Operation::Mul, class, value, coefficient)
                 }
             };
-            answer = Some(answer.map_or(term, |held| {
-                super::arithmetic::lower(b, barb::Operation::Add, class, held, term)
+            result = Some(result.map_or(term, |lowered| {
+                super::arithmetic::lower(b, barb::Operation::Add, class, lowered, term)
             }));
         }
-        if affine.constant != 0 || answer.is_none() {
+        if affine.constant != 0 || result.is_none() {
             let constant = b.constant(width(barb::Bounds::at(affine.constant)), affine.constant);
-            answer = Some(answer.map_or(constant, |held| {
-                super::arithmetic::lower(b, barb::Operation::Add, class, held, constant)
+            result = Some(result.map_or(constant, |lowered| {
+                super::arithmetic::lower(b, barb::Operation::Add, class, lowered, constant)
             }));
         }
         met(
             b,
-            answer.expect("an affine form has a term or constant"),
+            result.expect("an affine form has a term or constant"),
             class,
         )
     }
@@ -4606,9 +4661,9 @@ impl Lowering<'_> {
         arguments: barb::Range,
         locals: &Locals,
         statics: &[Option<Fact>],
-        (routine, handed): (&Routine, &[Handed]),
+        (routine, host_args): (&Routine, &[HostArgument]),
     ) -> Vec<ValueId> {
-        let mut args = Vec::with_capacity(handed.len());
+        let mut args = Vec::with_capacity(host_args.len());
         let carried = self
             .barb
             .atoms(arguments)
@@ -4616,10 +4671,10 @@ impl Lowering<'_> {
             .zip(self.barb.params(function))
             .skip(authority(routine))
             .filter(|(_, ty)| self.carries[ty.index()] != Storage::Erased);
-        for ((atom, _), handed) in carried.zip(handed) {
-            match handed {
-                Handed::Value(_) => args.push(Self::scalar(locals, *atom)),
-                Handed::Bytes => {
+        for ((atom, _), host_arg) in carried.zip(host_args) {
+            match host_arg {
+                HostArgument::Value(_) => args.push(Self::scalar(locals, *atom)),
+                HostArgument::Bytes => {
                     // Something outside reads bytes where they lie, which
                     // is somewhere only a value known before the program
                     // runs is. One worked out while it runs would have to
@@ -4631,7 +4686,7 @@ impl Lowering<'_> {
                         .filter(|known| known.skip.is_none());
                     let bytes = whole.map(|known| known.value).map_or_else(
                         || {
-                            self.refuse(format!(
+                            self.record_error(format!(
                                 "`{}` reads a byte string where it lies, and this one is worked out while the program runs",
                                 self.barb.name(self.barb.function(function).name)
                             ));
@@ -4652,35 +4707,35 @@ impl Lowering<'_> {
     fn built(
         &self,
         b: &mut super::Builder,
-        asked: (barb::FnId, barb::Range),
+        call: (barb::FnId, barb::Range),
         locals: &Locals,
         statics: &[Option<Fact>],
         (routine, built, primitive): (&Routine, &Built, FunctionId),
     ) -> Vec<ValueId> {
-        let carried = self.handed_atoms(asked, routine);
+        let carried = self.call_parameter_atoms(call, routine);
         match built {
             Built::Put(_) => {
                 let mut args = Vec::with_capacity(carried.len() + 1);
-                let mut held = Vec::new();
-                for (&(atom, ty), takes) in carried.iter().zip(&routine.takes) {
+                let mut buffers = Vec::new();
+                for (&(atom, ty), takes) in carried.iter().zip(&routine.parameters) {
                     match takes {
-                        Takes::Scalar(_) => args.push(Self::scalar(locals, atom)),
-                        Takes::StaticBytes | Takes::Bytes | Takes::Address => {
+                        Parameter::Scalar(_) => args.push(Self::scalar(locals, atom)),
+                        Parameter::StaticBytes | Parameter::Bytes | Parameter::Address => {
                             let bytes = self.byte_element(ty);
                             let (run, buffer) = self.run(b, atom, locals, statics, bytes);
                             // Where they start, and how many where it is asked.
                             args.extend(run.into_iter().take(takes.width()));
-                            held.extend(buffer);
+                            buffers.extend(buffer);
                         }
                     }
                 }
-                let answer = b.call_one(primitive, &args);
+                let result = b.call_one(primitive, &args);
                 // The primitive read the bytes where they lie, so what holds
                 // them goes only after it answers.
-                for buffer in held {
+                for buffer in buffers {
                     b.keep(buffer);
                 }
-                vec![answer]
+                vec![result]
             }
             Built::Read(_) => {
                 let [leading @ .., (count, _)] = &carried[..] else {
@@ -4690,7 +4745,7 @@ impl Lowering<'_> {
                     .iter()
                     .map(|&(atom, _)| Self::scalar(locals, atom))
                     .collect();
-                let bytes = self.filled_element(self.barb.function(asked.0).result);
+                let bytes = self.filled_element(self.barb.function(call.0).result);
                 Self::filled(
                     b,
                     primitive,
@@ -4704,7 +4759,7 @@ impl Lowering<'_> {
 
     /// The arguments a routine is called with past its authority, those
     /// carrying something, in order.
-    fn handed_atoms(
+    fn call_parameter_atoms(
         &self,
         (function, arguments): (barb::FnId, barb::Range),
         routine: &Routine,
@@ -4752,10 +4807,10 @@ impl Lowering<'_> {
             });
             return (run, None);
         }
-        let held = locals[atom.0.index()]
+        let lowered = locals[atom.0.index()]
             .as_ref()
             .expect("a string handed out is carried");
-        let [buffer, first, len] = held.values() else {
+        let [buffer, first, len] = lowered.values() else {
             unreachable!("a byte string is held as a sequence");
         };
         let bytes = b.shape(&[element]);
@@ -4788,18 +4843,18 @@ impl Lowering<'_> {
         let at = b.buffer_at((room, start), bytes);
         let mut args = leading.to_vec();
         args.extend([at, count]);
-        let answer = b.call_one(primitive, &args);
-        let refused = b.compare(Relation::Less, count, answer);
+        let result = b.call_one(primitive, &args);
+        let read_failed = b.compare(Relation::Less, count, result);
         let got = b.if_(
-            refused,
+            read_failed,
             &[Class::Word],
             |b| {
                 let none = b.constant(Class::Word, 0);
                 b.yield_(&[none]);
             },
-            |b| b.yield_(&[answer]),
+            |b| b.yield_(&[result]),
         )[0];
-        [room, start, got, answer]
+        [room, start, got, result]
     }
 
     /// The first `total` bytes where `data` lies, as a sequence of elements
@@ -4814,9 +4869,9 @@ impl Lowering<'_> {
         let empty = b.buffer_empty(bytes);
         let none = b.constant(Class::Word, 0);
         let built = b.loop_(&[empty, none, none], &SEQUENCE_LEAVES, |b, state| {
-            let (held, first, len) = (state[0], state[1], state[2]);
+            let (buffer, first, len) = (state[0], state[1], state[2]);
             let done = b.compare(Relation::Equal, len, total);
-            b.leave_if(done, |b| b.break_(&[held, first, len]));
+            b.exit_if(done, |b| b.break_(&[buffer, first, len]));
             let one = b.constant(Class::Word, 1);
             let rest = b.binary(Binary::Sub, total, len);
             let at = b.binary(Binary::Sub, rest, one);
@@ -4825,7 +4880,7 @@ impl Lowering<'_> {
             let place = b.convert(Class::Address, place);
             let byte = b.load(super::Width::Byte, place, super::Offset::Bytes(0));
             let byte = b.convert(class, byte);
-            let [longer, earlier] = b.buffer_push((held, first, len), bytes, &[byte]);
+            let [longer, earlier] = b.buffer_push((buffer, first, len), bytes, &[byte]);
             let more = b.binary(Binary::Add, len, one);
             b.continue_(&[longer, earlier, more]);
         });
@@ -4873,7 +4928,7 @@ impl Lowering<'_> {
                     super::arithmetic::widest(yes_class, no_class),
                 );
                 let test = super::arithmetic::compare(b, relation, args[0], args[1]);
-                let answer = b.if_(
+                let result = b.if_(
                     test,
                     &[join],
                     |b| {
@@ -4887,7 +4942,7 @@ impl Lowering<'_> {
                         b.yield_(&[value]);
                     },
                 )[0];
-                met(b, answer, class)
+                met(b, result, class)
             }
             operation => super::arithmetic::lower(b, operation, class, args[0], args[1]),
         }
@@ -4905,7 +4960,7 @@ impl Lowering<'_> {
         ctor: barb::CtorId,
         args: barb::Range,
         locals: &Locals,
-    ) -> Option<Held> {
+    ) -> Option<LoweredValue> {
         let owner = self.barb.ctor(ctor).owner;
         if !self.carries[owner.index()].carried() {
             return None;
@@ -4930,7 +4985,7 @@ impl Lowering<'_> {
             Carried::Flat(leaves) => {
                 let mut values = Vec::new();
                 self.field_values(b, ctor, args, locals, &mut values);
-                return Some(Held::Flat {
+                return Some(LoweredValue::Flat {
                     leaves,
                     values: values.into(),
                 });
@@ -4938,12 +4993,14 @@ impl Lowering<'_> {
             Carried::One(class) => class,
         };
         if class == Class::Cell {
-            return Some(Held::One(self.object(b, ctor, args, locals)));
+            return Some(LoweredValue::One(self.object(b, ctor, args, locals)));
         }
         if tagged(self.barb, owner) {
-            return Some(Held::One(b.constant(class, u64::from(self.barb.tag(ctor)))));
+            return Some(LoweredValue::One(
+                b.constant(class, u64::from(self.barb.tag(ctor))),
+            ));
         }
-        Some(Held::One(self.count(b, class, args, locals)))
+        Some(LoweredValue::One(self.count(b, class, args, locals)))
     }
 
     /// An object of `ctor` holding `args`, stored as its shape says.
@@ -4968,7 +5025,7 @@ impl Lowering<'_> {
         ctor: barb::CtorId,
         run: barb::Range,
         fields: &[ValueId],
-    ) -> Held {
+    ) -> LoweredValue {
         let classes = &self.leaves[run.range()];
         let mut values: Vec<Option<ValueId>> = vec![None; classes.len()];
         values[0] = Some(b.constant(classes[0], u64::from(self.barb.tag(ctor))));
@@ -4989,7 +5046,7 @@ impl Lowering<'_> {
                 })
             })
             .collect();
-        Held::Flat {
+        LoweredValue::Flat {
             leaves: run,
             values: values.into(),
         }
@@ -5030,7 +5087,7 @@ impl Lowering<'_> {
         ctor: barb::CtorId,
         args: barb::Range,
         locals: &Locals,
-    ) -> Held {
+    ) -> LoweredValue {
         let owner = self.barb.ctor(ctor).owner;
         let barb::TypeShape::Sequence {
             empty,
@@ -5048,7 +5105,7 @@ impl Lowering<'_> {
         } else {
             self.pushed(b, (ctor, recursive), args, locals)
         };
-        Held::Flat {
+        LoweredValue::Flat {
             leaves: sequence_run(),
             values: values.as_slice().into(),
         }
@@ -5096,10 +5153,11 @@ impl Lowering<'_> {
         let Some(carried) = self.field_carried(ctor, element) else {
             return Vec::new();
         };
-        let held = locals[value.0.index()]
+        let lowered = locals[value.0.index()]
             .as_ref()
             .expect("a carried element carries a value");
-        held.values()
+        lowered
+            .values()
             .iter()
             .zip(self.classes(&carried))
             .map(|(&value, &class)| met(b, value, class))
@@ -5118,8 +5176,8 @@ impl Lowering<'_> {
             return b.constant(class, 0);
         };
         let one = b.constant(class, 1);
-        let held = Self::scalar(locals, atom);
-        super::arithmetic::lower(b, barb::Operation::Add, class, held, one)
+        let lowered = Self::scalar(locals, atom);
+        super::arithmetic::lower(b, barb::Operation::Add, class, lowered, one)
     }
 
     /// A constructor's fields, each as the values it is held in, at the
@@ -5141,10 +5199,10 @@ impl Lowering<'_> {
             let Some(carried) = carried else {
                 continue;
             };
-            let held = locals[atom.0.index()]
+            let lowered = locals[atom.0.index()]
                 .as_ref()
                 .expect("a carried field to carry a value");
-            for (&value, &class) in held.values().iter().zip(self.classes(&carried)) {
+            for (&value, &class) in lowered.values().iter().zip(self.classes(&carried)) {
                 out.push(met(b, value, class));
             }
         }
@@ -5159,15 +5217,15 @@ impl Lowering<'_> {
     fn branch(
         &self,
         b: &mut super::Builder,
-        scrutinee: Option<&Held>,
+        scrutinee: Option<&LoweredValue>,
         arms: barb::Range,
         locals: &Locals,
         statics: &[Option<Fact>],
         bounds: barb::Bounds,
-    ) -> Answer<Held> {
+    ) -> ReturnValue<LoweredValue> {
         let mut arms = reachable(self.barb, arms, bounds);
         let Some(first) = arms.next() else {
-            return Answer::Never;
+            return ReturnValue::Never;
         };
         let Some(second) = arms.next() else {
             return self.only_arm(b, scrutinee, &first, locals, statics);
@@ -5177,11 +5235,11 @@ impl Lowering<'_> {
         if self.carries[owner.index()] == Storage::Seq {
             return self.sequence_branch(b, scrutinee, [first, second], locals, statics);
         }
-        let held_apart = matches!(
+        let is_destructured = matches!(
             self.carries[owner.index()],
             Storage::Cell | Storage::Tagged(_)
         );
-        if held_apart {
+        if is_destructured {
             let planned = {
                 let mut carried: Vec<_> = locals
                     .iter()
@@ -5193,12 +5251,12 @@ impl Lowering<'_> {
                     .chain(arms)
                     .map(|arm| {
                         carried.extend(self.fields_carried(arm.ctor));
-                        let suffix = self.body_answer(arm.body, &mut carried);
+                        let suffix = self.body_result(arm.body, &mut carried);
                         carried.truncate(base);
                         TagArm { arm, suffix }
                     })
                     .collect();
-                let mut suffix = Answer::Never;
+                let mut suffix = ReturnValue::Never;
                 for arm in planned.iter_mut().rev() {
                     suffix = widest(arm.suffix, suffix);
                     arm.suffix = suffix;
@@ -5208,8 +5266,8 @@ impl Lowering<'_> {
             // A cell says which it is where it lies; a tagged union says it
             // in its first leaf.
             let tag = match scrutinee {
-                Held::One(cell) => b.cell_tag(*cell),
-                Held::Flat { values, .. } => values[0],
+                LoweredValue::One(cell) => b.cell_tag(*cell),
+                LoweredValue::Flat { values, .. } => values[0],
             };
             return self.cell_tags(b, scrutinee, tag, &planned, locals, statics);
         }
@@ -5235,7 +5293,7 @@ impl Lowering<'_> {
                 .map(|value| value.as_ref().map(|value| value.carried(b)))
                 .collect();
             tag_plan([first, second].into_iter().chain(arms), |body| {
-                self.body_answer(body, &mut carried)
+                self.body_result(body, &mut carried)
             })
         };
         let class = b.class(scrutinee);
@@ -5247,24 +5305,24 @@ impl Lowering<'_> {
     fn sequence_branch(
         &self,
         b: &mut super::Builder,
-        scrutinee: &Held,
+        scrutinee: &LoweredValue,
         arms: [barb::Arm; 2],
         locals: &Locals,
         statics: &[Option<Fact>],
-    ) -> Answer<Held> {
-        let answer = {
+    ) -> ReturnValue<LoweredValue> {
+        let result = {
             let mut carried: Vec<_> = locals
                 .iter()
                 .map(|value| value.as_ref().map(|value| value.carried(b)))
                 .collect();
             let base = carried.len();
-            let mut answer = Answer::Never;
+            let mut result = ReturnValue::Never;
             for arm in arms {
                 carried.extend(self.fields_carried(arm.ctor));
-                answer = widest(answer, self.body_answer(arm.body, &mut carried));
+                result = widest(result, self.body_result(arm.body, &mut carried));
                 carried.truncate(base);
             }
-            answer
+            result
         };
         let owner = self.barb.ctor(arms[0].ctor).owner;
         let barb::TypeShape::Sequence { empty, .. } = barb::type_shape(self.barb, owner) else {
@@ -5275,23 +5333,23 @@ impl Lowering<'_> {
         } else {
             (arms[1], arms[0])
         };
-        let join = self.join(answer);
+        let join = self.join(result);
         let len = scrutinee.values()[2];
-        let nought = b.constant(Class::Word, 0);
-        let is_empty = b.compare(Relation::Equal, len, nought);
+        let zero = b.constant(Class::Word, 0);
+        let is_empty = b.compare(Relation::Equal, len, zero);
         let results = b.if_(
             is_empty,
             &join,
             |b| {
-                let answer = self.only_arm(b, Some(scrutinee), &nil, locals, statics);
-                yielded(b, answer, &join);
+                let result = self.only_arm(b, Some(scrutinee), &nil, locals, statics);
+                yielded(b, result, &join);
             },
             |b| {
-                let answer = self.only_arm(b, Some(scrutinee), &step, locals, statics);
-                yielded(b, answer, &join);
+                let result = self.only_arm(b, Some(scrutinee), &step, locals, statics);
+                yielded(b, result, &join);
             },
         );
-        answer.map(|carried| Held::of(carried, &results))
+        result.map(|carried| LoweredValue::of(carried, &results))
     }
 
     fn natural_branch(
@@ -5302,54 +5360,55 @@ impl Lowering<'_> {
         counted: &barb::Arm,
         locals: &Locals,
         statics: &[Option<Fact>],
-    ) -> Answer<Held> {
+    ) -> ReturnValue<LoweredValue> {
         let class = b.class(scrutinee);
         // Both arms answer alike, so whichever of them comes back says what
         // the match holds. An arm that leaves says nothing about it.
         // The counting arm binds what the scrutinee wraps, which holds what
         // the scrutinee holds.
-        let answer = {
+        let result = {
             let mut carried = locals
                 .iter()
                 .map(|value| value.as_ref().map(|value| value.carried(b)))
                 .collect();
-            let answer = self.body_answer(empty.body, &mut carried);
+            let result = self.body_result(empty.body, &mut carried);
             carried.push(Some(Carried::One(class)));
-            widest(answer, self.body_answer(counted.body, &mut carried))
+            widest(result, self.body_result(counted.body, &mut carried))
         };
-        let join = self.join(answer);
-        let nought = b.constant(class, 0);
-        let is_nought = b.compare(Relation::Equal, scrutinee, nought);
+        let join = self.join(result);
+        let zero = b.constant(class, 0);
+        let is_zero = b.compare(Relation::Equal, scrutinee, zero);
         let results = b.if_(
-            is_nought,
+            is_zero,
             &join,
             |b| {
                 let mut inner = locals.to_vec();
                 let mut inner_statics = statics.to_vec();
-                let answer = self.body(b, empty.body, &mut inner, &mut inner_statics);
-                yielded(b, answer, &join);
+                let result = self.body(b, empty.body, &mut inner, &mut inner_statics);
+                yielded(b, result, &join);
             },
             |b| {
                 let mut inner = locals.to_vec();
                 let mut inner_statics = statics.to_vec();
                 let one = b.constant(class, 1);
-                inner.push(Some(Held::One(b.binary(Binary::Sub, scrutinee, one))));
+                let predecessor = b.binary(Binary::Sub, scrutinee, one);
+                inner.push(Some(LoweredValue::One(predecessor)));
                 inner_statics.push(None);
-                let answer = self.body(b, counted.body, &mut inner, &mut inner_statics);
-                yielded(b, answer, &join);
+                let result = self.body(b, counted.body, &mut inner, &mut inner_statics);
+                yielded(b, result, &join);
             },
         );
-        answer.map(|carried| Held::of(carried, &results))
+        result.map(|carried| LoweredValue::of(carried, &results))
     }
 
     fn only_arm(
         &self,
         b: &mut super::Builder,
-        scrutinee: Option<&Held>,
+        scrutinee: Option<&LoweredValue>,
         arm: &barb::Arm,
         locals: &Locals,
         statics: &[Option<Fact>],
-    ) -> Answer<Held> {
+    ) -> ReturnValue<LoweredValue> {
         let mut inner = locals.to_vec();
         let mut inner_statics = statics.to_vec();
         let owner = self.barb.ctor(arm.ctor).owner;
@@ -5379,7 +5438,11 @@ impl Lowering<'_> {
             {
                 let scrutinee = scrutinee.one();
                 let one = b.constant(b.class(scrutinee), 1);
-                inner.push(Some(Held::One(b.binary(Binary::Sub, scrutinee, one))));
+                inner.push(Some(LoweredValue::One(b.binary(
+                    Binary::Sub,
+                    scrutinee,
+                    one,
+                ))));
                 inner_statics.push(None);
             }
         } else {
@@ -5389,10 +5452,8 @@ impl Lowering<'_> {
             for carried in self.fields_carried(arm.ctor) {
                 inner.push(None);
                 inner_statics.push(None);
-                debug_assert!(
-                    carried.is_none(),
-                    "a carried field belongs to a carried type"
-                );
+                let message = "a carried field belongs to a carried type";
+                debug_assert!(carried.is_none(), "{message}");
             }
         }
         self.body(b, arm.body, &mut inner, &mut inner_statics)
@@ -5404,9 +5465,9 @@ impl Lowering<'_> {
     fn bind_sequence_fields(
         &self,
         b: &mut super::Builder,
-        scrutinee: &Held,
+        scrutinee: &LoweredValue,
         ctor: barb::CtorId,
-        locals: &mut Vec<Option<Held>>,
+        locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) {
         let owner = self.barb.ctor(ctor).owner;
@@ -5425,14 +5486,14 @@ impl Lowering<'_> {
                     // says it can be: the host's count of its arguments
                     // says more.
                     let shorter = b.binary_at(Class::Word, Binary::Sub, len, one);
-                    return Held::of(carried, &[buffer, later, shorter]);
+                    return LoweredValue::of(carried, &[buffer, later, shorter]);
                 }
                 let shape = self.element_shape(b, ctor, at);
                 let values: Vec<_> = (0u32..)
                     .zip(self.classes(&carried))
                     .map(|(leaf, &class)| b.buffer_field((class, shape), (buffer, first), leaf))
                     .collect();
-                Held::of(carried, &values)
+                LoweredValue::of(carried, &values)
             });
             locals.push(field);
             statics.push(None);
@@ -5445,7 +5506,7 @@ impl Lowering<'_> {
         &self,
         values: &[ValueId],
         ctor: barb::CtorId,
-        locals: &mut Vec<Option<Held>>,
+        locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) {
         let mut rest = values;
@@ -5453,7 +5514,7 @@ impl Lowering<'_> {
             let field = carried.map(|carried| {
                 let (field, after) = rest.split_at(self.classes(&carried).len());
                 rest = after;
-                Held::of(carried, field)
+                LoweredValue::of(carried, field)
             });
             locals.push(field);
             statics.push(None);
@@ -5469,7 +5530,7 @@ impl Lowering<'_> {
         b: &mut super::Builder,
         values: &[ValueId],
         (ctor, run): (barb::CtorId, barb::Range),
-        locals: &mut Vec<Option<Held>>,
+        locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) {
         let slots = self.slots(ctor, run);
@@ -5484,7 +5545,7 @@ impl Lowering<'_> {
                         met(b, values[slot], class)
                     })
                     .collect();
-                Held::of(carried, &leaves)
+                LoweredValue::of(carried, &leaves)
             });
             locals.push(field);
             statics.push(None);
@@ -5496,7 +5557,7 @@ impl Lowering<'_> {
         b: &mut super::Builder,
         scrutinee: ValueId,
         ctor: barb::CtorId,
-        locals: &mut Vec<Option<Held>>,
+        locals: &mut Vec<Option<LoweredValue>>,
         statics: &mut Vec<Option<Fact>>,
     ) {
         let mut index = 0;
@@ -5512,7 +5573,7 @@ impl Lowering<'_> {
                         field
                     })
                     .collect();
-                Held::of(carried, &values)
+                LoweredValue::of(carried, &values)
             });
             locals.push(field);
             statics.push(None);
@@ -5534,11 +5595,11 @@ impl Lowering<'_> {
         arms: &[TagArm],
         locals: &Locals,
         statics: &[Option<Fact>],
-    ) -> Answer<Held> {
+    ) -> ReturnValue<LoweredValue> {
         let (
             TagArm {
                 arm,
-                suffix: answer,
+                suffix: result,
             },
             rest,
         ) = arms.split_first().expect("an arm to match");
@@ -5547,7 +5608,7 @@ impl Lowering<'_> {
             let mut inner_statics = statics.to_vec();
             return self.body(b, arm.body, &mut inner, &mut inner_statics);
         }
-        let join = self.join(*answer);
+        let join = self.join(*result);
         let tag = b.constant(class, u64::from(self.barb.tag(arm.ctor)));
         let is_this_one = b.compare(Relation::Equal, scrutinee, tag);
         let results = b.if_(
@@ -5556,15 +5617,15 @@ impl Lowering<'_> {
             |b| {
                 let mut inner = locals.to_vec();
                 let mut inner_statics = statics.to_vec();
-                let answer = self.body(b, arm.body, &mut inner, &mut inner_statics);
-                yielded(b, answer, &join);
+                let result = self.body(b, arm.body, &mut inner, &mut inner_statics);
+                yielded(b, result, &join);
             },
             |b| {
-                let answer = self.tags(b, scrutinee, class, rest, locals, statics);
-                yielded(b, answer, &join);
+                let result = self.tags(b, scrutinee, class, rest, locals, statics);
+                yielded(b, result, &join);
             },
         );
-        answer.map(|carried| Held::of(carried, &results))
+        result.map(|carried| LoweredValue::of(carried, &results))
     }
 
     /// Matching a cell or a tagged union asks which constructor its tag
@@ -5572,23 +5633,23 @@ impl Lowering<'_> {
     fn cell_tags(
         &self,
         b: &mut super::Builder,
-        held: &Held,
+        lowered: &LoweredValue,
         discriminator: ValueId,
         arms: &[TagArm],
         locals: &Locals,
         statics: &[Option<Fact>],
-    ) -> Answer<Held> {
+    ) -> ReturnValue<LoweredValue> {
         let (
             TagArm {
                 arm,
-                suffix: answer,
+                suffix: result,
             },
             rest,
         ) = arms.split_first().expect("an arm to match");
         if rest.is_empty() {
-            return self.only_arm(b, Some(held), arm, locals, statics);
+            return self.only_arm(b, Some(lowered), arm, locals, statics);
         }
-        let join = self.join(*answer);
+        let join = self.join(*result);
         let class = b.class(discriminator);
         let tag = b.constant(class, u64::from(self.barb.tag(arm.ctor)));
         let is_this_one = b.compare(Relation::Equal, discriminator, tag);
@@ -5596,15 +5657,15 @@ impl Lowering<'_> {
             is_this_one,
             &join,
             |b| {
-                let answer = self.only_arm(b, Some(held), arm, locals, statics);
-                yielded(b, answer, &join);
+                let result = self.only_arm(b, Some(lowered), arm, locals, statics);
+                yielded(b, result, &join);
             },
             |b| {
-                let answer = self.cell_tags(b, held, discriminator, rest, locals, statics);
-                yielded(b, answer, &join);
+                let result = self.cell_tags(b, lowered, discriminator, rest, locals, statics);
+                yielded(b, result, &join);
             },
         );
-        answer.map(|carried| Held::of(carried, &results))
+        result.map(|carried| LoweredValue::of(carried, &results))
     }
 
     /// What a body answers, read off its shape: an `if` has to be told what
@@ -5612,27 +5673,31 @@ impl Lowering<'_> {
     ///
     /// Local presence is occurrence-specific, not an `ExprId` cache. Reuse the
     /// scratch stack across siblings, restoring it even when a binding exits.
-    fn body_answer(&self, body: barb::Body, carried: &mut Vec<Option<Carried>>) -> Answer<Carried> {
+    fn body_result(
+        &self,
+        body: barb::Body,
+        carried: &mut Vec<Option<Carried>>,
+    ) -> ReturnValue<Carried> {
         let base = carried.len();
-        let answer = 'body: {
+        let result = 'body: {
             for &binding in self.barb.bindings(body.bindings) {
-                let answer = self.expr_answer(binding, carried);
-                if matches!(answer, Answer::Never) {
-                    break 'body answer;
+                let result = self.expression_result(binding, carried);
+                if matches!(result, ReturnValue::Never) {
+                    break 'body result;
                 }
-                carried.push(answer.held());
+                carried.push(result.into_option());
             }
-            self.expr_answer(body.tail, carried)
+            self.expression_result(body.tail, carried)
         };
         carried.truncate(base);
-        answer
+        result
     }
 
     /// Whether a call of `function` at `expr`, not going round, does not
     /// come back where it is written: a held loop, its call of the function
     /// holding it, and a call never made.
     fn stays(&self, function: barb::FnId, expr: barb::ExprId) -> bool {
-        self.holding(function).is_some()
+        self.enclosing_loop(function).is_some()
             || self.onward.borrow().contains(&expr)
             || matches!(
                 self.callees.get(function.index()),
@@ -5640,57 +5705,57 @@ impl Lowering<'_> {
             )
     }
 
-    fn expr_answer(
+    fn expression_result(
         &self,
         expr: barb::ExprId,
         carried: &mut Vec<Option<Carried>>,
-    ) -> Answer<Carried> {
+    ) -> ReturnValue<Carried> {
         match self.barb.expr(expr) {
             barb::Expr::Static(value) => {
                 let ty = self.barb.constant(value).owner();
-                self.answer(ty)
+                self.return_kind(ty)
                     .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
             }
             barb::Expr::Con(ctor, _) => {
                 let ty = self.barb.ctor(ctor).owner;
-                self.answer(ty)
+                self.return_kind(ty)
                     .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
             }
             // A call of itself in tail position goes round again rather
             // than answering here.
-            barb::Expr::Call(..) if self.goes_round(expr) => Answer::Never,
+            barb::Expr::Call(..) if self.is_loop_back_edge(expr) => ReturnValue::Never,
             // So does a held loop, and its call of the function holding it;
             // and a call never made does not come back where it is written.
-            barb::Expr::Call(function, _) if self.stays(function, expr) => Answer::Never,
+            barb::Expr::Call(function, _) if self.stays(function, expr) => ReturnValue::Never,
             barb::Expr::Call(function, _) => {
                 let ty = self.barb.function(function).result;
-                self.answer(ty)
+                self.return_kind(ty)
                     .map(|()| self.carried(ty, self.facts.expression_bounds(expr)))
             }
             barb::Expr::Match(_, arms) => {
                 let base = carried.len();
-                let mut answer = Answer::Never;
+                let mut result = ReturnValue::Never;
                 for arm in reachable(self.barb, arms, self.facts.scrutinee_bounds(expr)) {
                     carried.extend(self.fields_carried(arm.ctor));
-                    answer = widest(answer, self.body_answer(arm.body, carried));
+                    result = widest(result, self.body_result(arm.body, carried));
                     carried.truncate(base);
                 }
-                answer
+                result
             }
             barb::Expr::Atom(atom) => match carried[atom.0.index()] {
-                Some(Carried::One(Class::Cell)) => Answer::Value(Carried::One(Class::Cell)),
-                Some(Carried::One(_)) => Answer::Value(Carried::One(self.width(expr))),
-                Some(flat @ Carried::Flat(_)) => Answer::Value(flat),
-                None => Answer::Nothing,
+                Some(Carried::One(Class::Cell)) => ReturnValue::Value(Carried::One(Class::Cell)),
+                Some(Carried::One(_)) => ReturnValue::Value(Carried::One(self.width(expr))),
+                Some(flat @ Carried::Flat(_)) => ReturnValue::Value(flat),
+                None => ReturnValue::Nothing,
             },
         }
     }
 
     /// Whether a type answers with a value, nothing where it carries
     /// nothing, and nothing ever where it has no values at all.
-    fn answer(&self, id: barb::TypeId) -> Answer<()> {
+    fn return_kind(&self, id: barb::TypeId) -> ReturnValue<()> {
         if uninhabited(self.barb, id) {
-            return Answer::Never;
+            return ReturnValue::Never;
         }
         self.carries[id.index()].carried().then_some(()).into()
     }

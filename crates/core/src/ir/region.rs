@@ -54,7 +54,7 @@ fn constructor(p: &Program, id: FunctionId, packed: &[Packed]) -> bool {
         || !returns_cell(p, id)
         || p.signature(f.params)
             .iter()
-            .any(|c| !matches!(c, Class::Held(_) | Class::Word | Class::Natural))
+            .any(|c| !matches!(c, Class::Bounded(_) | Class::Word | Class::Natural))
     {
         return false;
     }
@@ -66,7 +66,7 @@ fn constructor(p: &Program, id: FunctionId, packed: &[Packed]) -> bool {
             Op::Cell { shape, fields, .. }
                 if p.shaped(shape)
                     .iter()
-                    .all(|c| matches!(c, Class::Held(_) | Class::Word | Class::Cell))
+                    .all(|c| matches!(c, Class::Bounded(_) | Class::Word | Class::Cell))
                     && node_bytes(&packed[shape.index()]) <= CAPACITY =>
             {
                 builds |= !fields.is_empty();
@@ -109,7 +109,7 @@ const fn counts(op: &Op) -> bool {
 
 /// Whether a constructor's instruction may answer a cell: one it builds,
 /// one a call or a branch answers, or one laid out before the program runs.
-const fn answers_cell(op: &Op) -> bool {
+const fn op_returns_cell(op: &Op) -> bool {
     matches!(
         op,
         Op::Cell { .. } | Op::Call { .. } | Op::If { .. } | Op::Known(_)
@@ -138,7 +138,7 @@ fn connected(p: &Program, region: RegionId, exit: super::Exit) -> bool {
             }
         }
         for &v in results.iter().filter(|&&v| p.class(v) == Class::Cell) {
-            if !answers_cell(op) {
+            if !op_returns_cell(op) {
                 return false;
             }
             live.insert(v);
@@ -334,7 +334,7 @@ impl Chunks {
         define_allocate(p, allocate, head, library, payload_offset);
         p.define(release, |b, args| {
             b.loop_(args, &[], |b, state| {
-                b.leave_unless(state[0], |b| b.ret(&[]));
+                b.exit_unless(state[0], |b| b.ret(&[]));
                 let block = b.convert(A, state[0]);
                 let next = b.load(Width::Word, block, Offset::Words(3));
                 // A chunk is exclusively owned from allocation to here.

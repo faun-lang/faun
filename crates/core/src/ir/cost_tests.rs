@@ -79,7 +79,7 @@ fn round_trip(n: u64) -> barb::Program {
     source.define_type(list, &[("Nil", &[]), ("Cons", &[nat, list])]);
     let (nil, cons) = (source.ctor_at(list, 0), source.ctor_at(list, 1));
     let count = source.intern_number(nat, n).unwrap();
-    let nought = source.intern_number(nat, 0).unwrap();
+    let zero_value = source.intern_number(nat, 0).unwrap();
 
     let build = source.declare("build", &[nat, list], list);
     source.define(build, |b, args| {
@@ -126,7 +126,7 @@ fn round_trip(n: u64) -> barb::Program {
     let main = source.declare("main", &[], nat);
     source.define(main, |b, _| {
         b.call(run_it, &[]);
-        b.known(nought)
+        b.known(zero_value)
     });
     source.set_entry(main);
     barb::test_support::validate(&source).unwrap();
@@ -167,15 +167,15 @@ fn only_what_a_function_consumes_is_owned() {
     };
     let (nat, list) = (*nat, *list);
     let nil = source.ctor_at(list, 0);
-    let nought = source.intern_number(nat, 0).unwrap();
+    let zero = source.intern_number(nat, 0).unwrap();
     let twice = source.declare("twice", &[], nat);
     source.define(twice, |b, _| {
         b.call(main, &[]);
-        let none = b.known(nought);
+        let none = b.known(zero);
         let empty = b.con(nil, &[]);
         let listed = b.call(build, &[none, empty]);
         b.call(build, &[none, listed]);
-        b.known(nought)
+        b.known(zero)
     });
     source.set_entry(twice);
     let machine = lower_built(&source, &Routines::builtin().with_word(64)).unwrap();
@@ -213,14 +213,14 @@ fn a_claim_read_last_by_a_branch_is_released_in_each_arm() {
     let (mut p, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     p.define(main, |b, params| {
         let count = params[0];
-        let held = b.convert(Class::Natural, count);
+        let value = b.convert(Class::Natural, count);
         let one = b.constant(Class::Word, 1);
         let test = b.compare(Relation::Equal, count, one);
         b.if_(
             test,
             &[Class::Word],
             |b| {
-                let word = b.convert(Class::Word, held);
+                let word = b.convert(Class::Word, value);
                 b.yield_(&[word]);
             },
             |b| {
@@ -408,9 +408,9 @@ fn run_machine_counting(machine: &Program, inline_counts: bool) -> (Vec<BigUint>
 #[test]
 fn claims_counted_in_place_call_out_only_to_free() {
     let program = pushes(100);
-    let (answer, called) = run_machine(&program);
-    let (counted_answer, counted) = run_machine_counting(&program, true);
-    assert_eq!(counted_answer, answer);
+    let (result, called) = run_machine(&program);
+    let (evaluated_result, counted) = run_machine_counting(&program, true);
+    assert_eq!(evaluated_result, result);
     assert!(called.retains > 0, "{called:?}");
     assert_eq!(counted.retains, 0, "{counted:?} {called:?}");
     assert!(counted.releases < called.releases, "{counted:?} {called:?}");
@@ -421,7 +421,7 @@ fn claims_counted_in_place_call_out_only_to_free() {
 /// count: one held once, whose block is freed with its second field, and
 /// one held twice, whose fields are claimed. It answers three, four and
 /// three, read out of what each left: 10.
-fn taken_apart() -> Program {
+fn destructured() -> Program {
     let (mut p, main) = Program::new("main");
     let wrap = p.declare("wrap", &[Class::Cell], &[Class::Cell]);
     p.define(wrap, |b, args| {
@@ -462,10 +462,10 @@ fn taken_apart() -> Program {
 /// everything is freed.
 #[test]
 fn a_cell_taken_apart_passes_its_claims_where_it_is_held_once() {
-    let program = taken_apart();
-    let (answer, called) = run_machine(&program);
-    let (counted_answer, counted) = run_machine_counting(&program, true);
-    assert_eq!(answer, [BigUint::from(10u8)]);
-    assert_eq!(counted_answer, answer);
+    let program = destructured();
+    let (result, called) = run_machine(&program);
+    let (evaluated_result, counted) = run_machine_counting(&program, true);
+    assert_eq!(result, [BigUint::from(10u8)]);
+    assert_eq!(evaluated_result, result);
     assert_eq!(counted.allocations, called.allocations);
 }

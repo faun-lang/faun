@@ -92,7 +92,7 @@ pub fn two_and_two_in_barb() -> barb::Program {
 /// # Panics
 /// If the fixture's declarations do not describe the shapes it builds.
 #[must_use]
-pub fn an_arm_that_leaves(leave: bool) -> barb::Program {
+pub fn match_with_exit(select_exit: bool) -> barb::Program {
     let mut program = barb::Program::default();
     let host = program.declare_type("Host");
     program.define_type(host, &[("Host", &[])]);
@@ -104,7 +104,7 @@ pub fn an_arm_that_leaves(leave: bool) -> barb::Program {
     let exit = program.declare("exit!", &[host, nat], never);
     let one = program.intern_number(nat, 1).expect("a natural");
     let which = program
-        .intern_number(nat, if leave { 0 } else { 2 })
+        .intern_number(nat, if select_exit { 0 } else { 2 })
         .expect("a natural");
 
     let pick = program.declare_named("pick!", &[("host", host), ("n", nat)], nat);
@@ -121,8 +121,8 @@ pub fn an_arm_that_leaves(leave: bool) -> barb::Program {
     let main = program.declare_named("main!", &[("host", host)], never);
     program.define(main, |b, args| {
         let which = b.known(which);
-        let held = b.call(pick, &[args[0], which]);
-        let status = b.con(succ, &[held]);
+        let picked = b.call(pick, &[args[0], which]);
+        let status = b.con(succ, &[picked]);
         b.call(exit, &[args[0], status])
     });
     program.set_entry(main);
@@ -149,8 +149,8 @@ pub fn a_branch_over_a_long_arm(steps: u64, first: bool) -> Program {
         b.yield_(&[total]);
     }
     fn nothing(b: &mut Builder) {
-        let held = b.constant(Word, 0);
-        b.yield_(&[held]);
+        let zero = b.constant(Word, 0);
+        b.yield_(&[zero]);
     }
 
     let (mut program, main) = Program::new("main");
@@ -158,14 +158,14 @@ pub fn a_branch_over_a_long_arm(steps: u64, first: bool) -> Program {
         // Worked out rather than written, so no target folds the branch away
         // and lays the arms out as one run.
         let zero = b.constant(Word, 0);
-        let held = b.constant(Word, u64::from(!first));
-        let taken = b.compare(Relation::Equal, zero, held);
-        let answer = if first {
-            b.if_(taken, &[Word], |b| counts(b, steps), nothing)
+        let flag = b.constant(Word, u64::from(!first));
+        let is_zero = b.compare(Relation::Equal, zero, flag);
+        let result = if first {
+            b.if_(is_zero, &[Word], |b| counts(b, steps), nothing)
         } else {
-            b.if_(taken, &[Word], nothing, |b| counts(b, steps))
+            b.if_(is_zero, &[Word], nothing, |b| counts(b, steps))
         };
-        b.ret(&answer);
+        b.ret(&result);
     });
     program
 }
@@ -179,20 +179,20 @@ pub fn branches_on_a_flag_it_read() -> Program {
 
     program.define(main, |b, _| {
         let at = b.address_of(flag);
-        let held = b.load(Width::Word, at, Offset::Words(0));
-        let answer = b.if_(
-            held,
+        let flag = b.load(Width::Word, at, Offset::Words(0));
+        let result = b.if_(
+            flag,
             &[Word],
             |b| {
-                let held = b.constant(Word, 7);
-                b.yield_(&[held]);
+                let value = b.constant(Word, 7);
+                b.yield_(&[value]);
             },
             |b| {
-                let held = b.constant(Word, 9);
-                b.yield_(&[held]);
+                let value = b.constant(Word, 9);
+                b.yield_(&[value]);
             },
         );
-        b.ret(&answer);
+        b.ret(&result);
     });
     program
 }
@@ -206,7 +206,7 @@ pub fn branches_on_a_flag_it_read() -> Program {
 ///
 /// If the message outgrew what a word on the smallest target holds.
 #[must_use]
-pub fn writes_a_length_it_worked_out() -> Program {
+pub fn writes_computed_length() -> Program {
     let (mut program, main) = Program::new("main");
     let grow = crate::platform::Routines::builtin().declare(&mut program, "grow");
     let write = crate::platform::Routines::builtin().declare(&mut program, "write!");
@@ -241,7 +241,7 @@ pub fn carries_a_total_into_an_arm(times: u64) -> Program {
     program.define(main, |b, _| {
         let start = b.constant(Word, times);
         let total = b.constant(Word, 0);
-        let answer = b.loop_(&[start, total], &[Word], |b, params| {
+        let result = b.loop_(&[start, total], &[Word], |b, params| {
             let (n, total) = (params[0], params[1]);
             let zero = b.constant(Word, 0);
             let done = b.compare(Relation::Equal, n, zero);
@@ -257,7 +257,7 @@ pub fn carries_a_total_into_an_arm(times: u64) -> Program {
                 },
             );
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     program
 }
@@ -345,8 +345,8 @@ pub fn calls_a_function() -> Program {
 
     program.define(main, |b, _| {
         let twenty_one = b.constant(Word, 21);
-        let answer = b.call(double, &[twenty_one]);
-        b.ret(&answer);
+        let result = b.call(double, &[twenty_one]);
+        b.ret(&result);
     });
     program
 }
@@ -361,7 +361,7 @@ pub fn recurses() -> Program {
         let n = params[0];
         let zero = b.constant(Word, 0);
         let done = b.compare(Relation::Equal, n, zero);
-        let answer = b.if_(
+        let result = b.if_(
             done,
             &[Word],
             |b| {
@@ -376,13 +376,13 @@ pub fn recurses() -> Program {
                 b.yield_(&[total]);
             },
         );
-        b.ret(&answer);
+        b.ret(&result);
     });
 
     program.define(main, |b, _| {
         let three = b.constant(Word, 3);
-        let answer = b.call(sum, &[three]);
-        b.ret(&answer);
+        let result = b.call(sum, &[three]);
+        b.ret(&result);
     });
     program
 }
@@ -426,8 +426,8 @@ pub fn values_survive_a_call() -> Program {
     program.define(main, |b, _| {
         let ten = b.constant(Word, 10);
         let three = b.constant(Word, 3);
-        let answer = b.call(outer, &[ten, three]);
-        b.ret(&answer);
+        let result = b.call(outer, &[ten, three]);
+        b.ret(&result);
     });
     program
 }
@@ -448,29 +448,29 @@ pub fn stores_narrower_than_a_word(word_bits: u16) -> Program {
     program.define(main, |b, _| {
         let size = b.constant(Word, 4096);
         let page = b.call_one(grow, &[size]);
-        let wanted = |b: &mut Builder, width, at, value, fill| {
+        let check_store = |b: &mut Builder, width, at, value, fill| {
             let before = b.constant(Word, fill);
             b.store(Width::Byte, page, Offset::Bytes(at - 1), before);
-            let held = b.constant(Word, value);
-            b.store(width, page, Offset::Bytes(at), held);
+            let stored = b.constant(Word, value);
+            b.store(width, page, Offset::Bytes(at), stored);
             let back = b.load(width, page, Offset::Bytes(at));
             let expected = b.constant(Word, value);
             let same = b.compare(Relation::Equal, back, expected);
             let neighbour = b.load(Width::Byte, page, Offset::Bytes(at - 1));
             let fill = b.constant(Word, fill);
-            let kept = b.compare(Relation::Equal, neighbour, fill);
-            b.binary(Binary::Add, same, kept)
+            let neighbour_matches = b.compare(Relation::Equal, neighbour, fill);
+            b.binary(Binary::Add, same, neighbour_matches)
         };
-        let answer = wanted(b, Width::Bits16, 2, 0xBEEF, 0xAA);
-        let answer = if word_bits >= 32 {
-            let wider = wanted(b, Width::Bits32, 8, 0xDEAD_BEEF, 0x55);
+        let result = check_store(b, Width::Bits16, 2, 0xBEEF, 0xAA);
+        let result = if word_bits >= 32 {
+            let wider = check_store(b, Width::Bits32, 8, 0xDEAD_BEEF, 0x55);
             let wider = b.binary(Binary::Add, wider, wider);
-            b.binary(Binary::Add, answer, wider)
+            b.binary(Binary::Add, result, wider)
         } else {
             let four = b.constant(Word, 4);
-            b.binary(Binary::Add, answer, four)
+            b.binary(Binary::Add, result, four)
         };
-        b.ret(&[answer]);
+        b.ret(&[result]);
     });
     program
 }
@@ -497,8 +497,8 @@ pub fn counts_in_a_global() -> Program {
         b.call(bump, &[]);
         b.call(bump, &[]);
         let at = b.address_of(counter);
-        let answer = b.load(Width::Word, at, Offset::Words(0));
-        b.ret(&[answer]);
+        let result = b.load(Width::Word, at, Offset::Words(0));
+        b.ret(&[result]);
     });
     program
 }
@@ -517,8 +517,8 @@ pub fn wraps_at_eight_bits() -> Program {
         let sum = b.binary(Binary::Add, left, right);
         // Fixed is a fit requirement. Only this explicit conversion wraps.
         let wrapped = b.convert(byte, sum);
-        let answer = b.convert(Word, wrapped);
-        b.ret(&[answer]);
+        let result = b.convert(Word, wrapped);
+        b.ret(&[result]);
     });
     program
 }
@@ -530,7 +530,7 @@ pub fn printing() -> Vec<(&'static str, Program, String)> {
         ("hello world", hello_world(), "Hello, World!\n".to_owned()),
         (
             "a computed length",
-            writes_a_length_it_worked_out(),
+            writes_computed_length(),
             "hi\n".to_owned(),
         ),
         (

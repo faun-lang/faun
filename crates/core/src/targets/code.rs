@@ -197,19 +197,19 @@ impl<I> Code<I> {
         let mut moved = Vec::with_capacity(count + 1);
         // Instructions put in, and those they took the places of, so far:
         // never more taken than stood before.
-        let (mut added, mut taken) = (0, 0);
+        let (mut added, mut removed) = (0, 0);
         let mut next = runs.iter().peekable();
         for at in 0..=count {
-            moved.push(at + added - taken);
+            moved.push(at + added - removed);
             if let Some(&&(replaced, ref run)) = next.peek()
                 && replaced == at
             {
                 added += run.len();
-                taken += 1;
+                removed += 1;
                 next.next();
             }
         }
-        (moved, added.saturating_sub(taken))
+        (moved, added.saturating_sub(removed))
     }
 
     /// Keep the instructions `kept` says to, in order, and move every label
@@ -220,14 +220,14 @@ impl<I> Code<I> {
     /// If `kept` does not say for every instruction.
     pub fn keep(&mut self, kept: &[bool]) {
         assert_eq!(kept.len(), self.insts.len(), "a keep for every instruction");
-        if kept.iter().all(|&held| held) {
+        if kept.iter().all(|&retain| retain) {
             return;
         }
         let mut moved = Vec::with_capacity(kept.len() + 1);
         let mut at = 0;
-        for &held in kept {
+        for &retain in kept {
             moved.push(at);
-            at += usize::from(held);
+            at += usize::from(retain);
         }
         moved.push(at);
         for position in self
@@ -238,9 +238,9 @@ impl<I> Code<I> {
         {
             *position = moved[*position];
         }
-        let mut held = kept.iter();
+        let mut remaining = kept.iter();
         self.insts
-            .retain(|_| *held.next().expect("a keep for every instruction"));
+            .retain(|_| *remaining.next().expect("a keep for every instruction"));
     }
 }
 
@@ -263,12 +263,12 @@ pub fn settled(
     loop {
         // Where each step would land, at the widths it was given.
         let mut at = Vec::with_capacity(count + 1);
-        let mut held = 0;
+        let mut offset = 0;
         for (id, &wide) in far.iter().enumerate() {
-            at.push(held);
-            held += len(id, wide);
+            at.push(offset);
+            offset += len(id, wide);
         }
-        at.push(held);
+        at.push(offset);
         let mut again = false;
         for (id, wide) in far.iter_mut().enumerate() {
             if !*wide && misses(&at, id) {

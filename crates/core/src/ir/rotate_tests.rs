@@ -4,8 +4,8 @@ use super::{Binary, Builder, Class, Op, Program, Relation, ValueId, rotate, vali
 /// `value` as a word no pass knows before the program runs: what a loop
 /// going round no times leaves with.
 fn opaque(b: &mut Builder, value: u64) -> ValueId {
-    let held = b.constant(Class::Word, value);
-    b.loop_(&[held], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
+    let value = b.constant(Class::Word, value);
+    b.loop_(&[value], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
 }
 
 /// The numbers from `start` to fifteen added up, the start known before
@@ -19,7 +19,7 @@ fn count(start: u64, known: bool) -> Program {
             opaque(b, start)
         };
         let zero = b.constant(Class::Word, 0);
-        let answer = b.loop_(&[start, zero], &[Class::Word], |b, state| {
+        let result = b.loop_(&[start, zero], &[Class::Word], |b, state| {
             let (at, sum) = (state[0], state[1]);
             let limit = b.constant(Class::Word, 16);
             let more = b.compare(Relation::Less, at, limit);
@@ -36,14 +36,14 @@ fn count(start: u64, known: bool) -> Program {
             );
             b.break_(&left);
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     p
 }
 
-/// Where `wanted` is among the numbers from `start` to fifteen, or
+/// Where `expected` is among the numbers from `start` to fifteen, or
 /// sixteen: a walk that stops at what it seeks or at the end.
-fn search(start: u64, known: bool, wanted: u64) -> Program {
+fn search(start: u64, known: bool, expected: u64) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let start = if known {
@@ -51,8 +51,8 @@ fn search(start: u64, known: bool, wanted: u64) -> Program {
         } else {
             opaque(b, start)
         };
-        let wanted = opaque(b, wanted);
-        let answer = b.loop_(&[start], &[Class::Word], |b, state| {
+        let expected = opaque(b, expected);
+        let result = b.loop_(&[start], &[Class::Word], |b, state| {
             let at = state[0];
             let limit = b.constant(Class::Word, 16);
             let more = b.compare(Relation::Less, at, limit);
@@ -60,7 +60,7 @@ fn search(start: u64, known: bool, wanted: u64) -> Program {
                 more,
                 &[Class::Word],
                 |b| {
-                    let hit = b.compare(Relation::Equal, at, wanted);
+                    let hit = b.compare(Relation::Equal, at, expected);
                     let found = b.if_(
                         hit,
                         &[Class::Word],
@@ -77,7 +77,7 @@ fn search(start: u64, known: bool, wanted: u64) -> Program {
             );
             b.break_(&left);
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     p
 }
@@ -116,11 +116,11 @@ fn laid_out(p: &Program) -> (bool, bool) {
 fn a_loop_certain_to_go_round_is_begun_without_asking() {
     let source = count(0, true);
     validate(&source).unwrap();
-    let held = rotate(&source);
-    validate(&held).unwrap();
+    let value = rotate(&source);
+    validate(&value).unwrap();
     // No question before it, and its own at the bottom.
-    assert_eq!(laid_out(&held), (false, false));
-    assert_eq!(returned(&held, held.entry()), [120u8.into()]);
+    assert_eq!(laid_out(&value), (false, false));
+    assert_eq!(returned(&value, value.entry()), [120u8.into()]);
 }
 
 #[test]
@@ -128,11 +128,11 @@ fn a_loop_that_may_not_go_round_is_asked_first() {
     for start in [0, 5, 16, 20] {
         let source = count(start, false);
         validate(&source).unwrap();
-        let held = rotate(&source);
-        validate(&held).unwrap();
-        assert_eq!(laid_out(&held), (true, false), "from {start}");
+        let value = rotate(&source);
+        validate(&value).unwrap();
+        assert_eq!(laid_out(&value), (true, false), "from {start}");
         assert_eq!(
-            returned(&held, held.entry()),
+            returned(&value, value.entry()),
             returned(&source, source.entry()),
             "from {start}"
         );
@@ -141,16 +141,16 @@ fn a_loop_that_may_not_go_round_is_asked_first() {
 
 #[test]
 fn a_search_certain_to_go_round_asks_where_it_goes_round() {
-    for wanted in [0, 1, 7, 15, 16, 99] {
-        let source = search(0, true, wanted);
+    for expected in [0, 1, 7, 15, 16, 99] {
+        let source = search(0, true, expected);
         validate(&source).unwrap();
-        let held = rotate(&source);
-        validate(&held).unwrap();
-        assert_eq!(laid_out(&held), (false, false), "seeking {wanted}");
+        let value = rotate(&source);
+        validate(&value).unwrap();
+        assert_eq!(laid_out(&value), (false, false), "seeking {expected}");
         assert_eq!(
-            returned(&held, held.entry()),
-            [wanted.min(16).into()],
-            "seeking {wanted}"
+            returned(&value, value.entry()),
+            [expected.min(16).into()],
+            "seeking {expected}"
         );
     }
 }
@@ -159,16 +159,16 @@ fn a_search_certain_to_go_round_asks_where_it_goes_round() {
 /// be over before it starts: it is left as it was written.
 #[test]
 fn a_search_that_may_not_go_round_is_left_as_written() {
-    for (start, wanted) in [(0, 3), (5, 3), (16, 3), (20, 20), (4, 4)] {
-        let source = search(start, false, wanted);
+    for (start, expected) in [(0, 3), (5, 3), (16, 3), (20, 20), (4, 4)] {
+        let source = search(start, false, expected);
         validate(&source).unwrap();
-        let held = rotate(&source);
-        validate(&held).unwrap();
-        assert_eq!(laid_out(&held), (false, true), "from {start}");
+        let value = rotate(&source);
+        validate(&value).unwrap();
+        assert_eq!(laid_out(&value), (false, true), "from {start}");
         assert_eq!(
-            returned(&held, held.entry()),
+            returned(&value, value.entry()),
             returned(&source, source.entry()),
-            "from {start} seeking {wanted}"
+            "from {start} seeking {expected}"
         );
     }
 }

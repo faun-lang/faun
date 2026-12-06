@@ -54,12 +54,12 @@ impl Pass for Expand {
         let direction = direction(op);
         let value = at_class(b, rebuild.value(left), class);
         let count = rebuild.value(right);
-        let answer = if most.is_some_and(|most| most < u64::from(bits)) {
+        let result = if most.is_some_and(|most| most < u64::from(bits)) {
             self.moved(b, direction, (op, class), value, count)
         } else {
             self.clamped(b, direction, (op, class), value, count)
         };
-        rebuild.stands_for(results[0], answer);
+        rebuild.stands_for(results[0], result);
         true
     }
 }
@@ -101,9 +101,11 @@ impl Expand {
         (left, right): (ValueId, ValueId),
         result: ValueId,
     ) -> bool {
-        let held = b.class(rebuild.value(right));
-        let in_word =
-            held == Class::Word || held.width().is_some_and(|width| width <= self.word_bits);
+        let distance_class = b.class(rebuild.value(right));
+        let in_word = distance_class == Class::Word
+            || distance_class
+                .width()
+                .is_some_and(|width| width <= self.word_bits);
         if in_word {
             return false;
         }
@@ -139,8 +141,8 @@ impl Expand {
                 b.yield_(&[moved]);
             },
             |b| {
-                let nought = b.constant(class, 0);
-                b.yield_(&[nought]);
+                let zero = b.constant(class, 0);
+                b.yield_(&[zero]);
             },
         )[0]
     }
@@ -195,7 +197,7 @@ fn looped(b: &mut Builder, direction: Direction, value: ValueId, count: ValueId)
         let (value, count) = (state[0], state[1]);
         let zero = b.constant(counted, 0);
         let done = b.compare(Relation::Equal, count, zero);
-        b.leave_if(done, |b| b.break_(&[value]));
+        b.exit_if(done, |b| b.break_(&[value]));
         let moved = b.shift(class, direction, value, 1);
         let one = b.constant(counted, 1);
         let rest = b.binary_at(counted, Binary::Sub, count, one);

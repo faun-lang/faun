@@ -53,7 +53,7 @@ impl Builder<'_> {
     /// The classes a function's parameters were declared at, which is what
     /// a call to it hands over.
     #[must_use]
-    pub fn takes(&self, function: FunctionId) -> &[Class] {
+    pub fn parameter_classes(&self, function: FunctionId) -> &[Class] {
         self.program
             .signature(self.program.functions[function].params)
     }
@@ -72,7 +72,7 @@ impl Builder<'_> {
     /// One already placed in the data pool, which is how a pass rebuilding
     /// a program keeps the bytes it was given rather than placing a second
     /// copy of them beside the first.
-    pub fn kept_natural(&mut self, data: DataId) -> ValueId {
+    pub fn natural_constant_at(&mut self, data: DataId) -> ValueId {
         self.push_one(Op::NaturalConstant(data), Class::Natural)
     }
 
@@ -87,7 +87,7 @@ impl Builder<'_> {
 
     /// Construct an immutable algebraic object from borrowed fields.
     pub fn cell(&mut self, tag: u32, shape: ShapeId, fields: &[ValueId]) -> ValueId {
-        let fields = self.program.hold(fields);
+        let fields = self.program.store_operands(fields);
         self.push_one(Op::Cell { tag, fields, shape }, Class::Cell)
     }
 
@@ -169,7 +169,7 @@ impl Builder<'_> {
     ) -> [ValueId; 2] {
         let mut operands = vec![buffer, start, len];
         operands.extend_from_slice(fields);
-        let operands = self.program.hold(&operands);
+        let operands = self.program.store_operands(&operands);
         self.two(Op::BufferPush { operands, shape })
     }
 
@@ -184,7 +184,7 @@ impl Builder<'_> {
     ) -> [ValueId; 2] {
         let mut operands = vec![buffer, start, len];
         operands.extend_from_slice(fields);
-        let operands = self.program.hold(&operands);
+        let operands = self.program.store_operands(&operands);
         self.two(Op::BufferAppend { operands, shape })
     }
 
@@ -200,7 +200,7 @@ impl Builder<'_> {
     ) -> [ValueId; 2] {
         let mut operands = vec![buffer, start, len, index];
         operands.extend_from_slice(fields);
-        let operands = self.program.hold(&operands);
+        let operands = self.program.store_operands(&operands);
         self.two(Op::BufferReplace { operands, shape })
     }
 
@@ -213,7 +213,9 @@ impl Builder<'_> {
         (from, count, to): (ValueId, ValueId, ValueId),
         shape: ShapeId,
     ) -> [ValueId; 2] {
-        let operands = self.program.hold(&[buffer, start, len, from, count, to]);
+        let operands = self
+            .program
+            .store_operands(&[buffer, start, len, from, count, to]);
         self.two(Op::BufferMove { operands, shape })
     }
 
@@ -228,7 +230,7 @@ impl Builder<'_> {
     ) -> [ValueId; 2] {
         let operands = self
             .program
-            .hold(&[buffer, start, len, from, from_start, from_len]);
+            .store_operands(&[buffer, start, len, from, from_start, from_len]);
         self.two(Op::BufferPrepend { operands, shape })
     }
 
@@ -243,7 +245,7 @@ impl Builder<'_> {
     ) -> [ValueId; 2] {
         let operands = self
             .program
-            .hold(&[first.0, first.1, first.2, then.0, then.1, then.2]);
+            .store_operands(&[first.0, first.1, first.2, then.0, then.1, then.2]);
         self.two(Op::BufferExtend { operands, shape })
     }
 
@@ -471,7 +473,7 @@ impl Builder<'_> {
 
     /// `float` of the patterns `operands` hold, a pattern of its format.
     pub fn float(&mut self, float: barb::float::Float, operands: &[ValueId]) -> ValueId {
-        let operands = self.program.hold(operands);
+        let operands = self.program.store_operands(operands);
         self.push_one(
             Op::Float { float, operands },
             Class::fixed(float.format.bits()),
@@ -482,7 +484,7 @@ impl Builder<'_> {
     pub fn count(&mut self, count: barb::BitCount, value: ValueId) -> ValueId {
         self.push_one(
             Op::Count { count, value },
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(u64::from(count.bits)),
             }),
@@ -495,7 +497,7 @@ impl Builder<'_> {
 
     pub fn call(&mut self, function: FunctionId, args: &[ValueId]) -> Vec<ValueId> {
         let returns = self.program.functions[function].returns.classes();
-        let args = self.program.hold(args);
+        let args = self.program.store_operands(args);
         self.push_from(Op::Call { function, args }, returns)
     }
 
@@ -513,7 +515,7 @@ impl Builder<'_> {
         let &[class] = self.program.signature(returns) else {
             panic!("call_one requires exactly one result");
         };
-        let args = self.program.hold(args);
+        let args = self.program.store_operands(args);
         self.push_one(Op::Call { function, args }, class)
     }
 
@@ -550,8 +552,8 @@ impl Builder<'_> {
                 b.yield_(&[second]);
             },
             |b| {
-                let nought = b.constant(Class::Word, 0);
-                b.yield_(&[nought]);
+                let zero = b.constant(Class::Word, 0);
+                b.yield_(&[zero]);
             },
         )[0]
     }
@@ -584,26 +586,26 @@ impl Builder<'_> {
 
     /// Where `condition` holds, do `then`, which leaves the region itself:
     /// it returns, breaks, continues or calls what never returns.
-    pub fn leave_if(&mut self, condition: ValueId, then: impl FnOnce(&mut Builder)) {
+    pub fn exit_if(&mut self, condition: ValueId, then: impl FnOnce(&mut Builder)) {
         self.if_(condition, &[], then, |b| b.yield_(&[]));
     }
 
     /// Where `condition` does not hold, do `otherwise`, which leaves the
     /// region itself.
-    pub fn leave_unless(&mut self, condition: ValueId, otherwise: impl FnOnce(&mut Builder)) {
+    pub fn exit_unless(&mut self, condition: ValueId, otherwise: impl FnOnce(&mut Builder)) {
         self.if_(condition, &[], |b| b.yield_(&[]), otherwise);
     }
 
     /// Call `fail`, which never returns, where `condition` holds.
     pub fn fail_if(&mut self, condition: ValueId, fail: FunctionId) {
-        self.leave_if(condition, |b| {
+        self.exit_if(condition, |b| {
             b.call(fail, &[]);
         });
     }
 
     /// Call `fail`, which never returns, where `condition` does not hold.
     pub fn fail_unless(&mut self, condition: ValueId, fail: FunctionId) {
-        self.leave_unless(condition, |b| {
+        self.exit_unless(condition, |b| {
             b.call(fail, &[]);
         });
     }
@@ -621,7 +623,7 @@ impl Builder<'_> {
             .map(|&value| self.program.class(value))
             .collect();
         let body = self.region(&classes, build);
-        let initial = self.program.hold(initial);
+        let initial = self.program.store_operands(initial);
         self.push(Op::Loop { initial, body }, results)
     }
 
@@ -647,7 +649,7 @@ impl Builder<'_> {
         self.open();
         self.terminator = Some(Terminator {
             exit,
-            values: self.program.hold(values),
+            values: self.program.store_operands(values),
         });
     }
 

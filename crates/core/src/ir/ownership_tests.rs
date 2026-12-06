@@ -73,13 +73,13 @@ fn widened_loop(initial_bits: u16) -> Program {
         b.convert(Class::Natural, one); // Force representation rebuilding.
         let initial = b.constant(Class::fixed(initial_bits), 0);
         let limit = b.constant(Class::Word, 260);
-        let answer = b.loop_(&[initial], &[Class::Word], |b, state| {
+        let result = b.loop_(&[initial], &[Class::Word], |b, state| {
             parameter = Some(state[0]);
             let next = b.binary_at(Class::Word, Binary::Add, state[0], one);
             let done = b.compare(Relation::Equal, next, limit);
             b.if_(done, &[], |b| b.break_(&[next]), |b| b.continue_(&[next]));
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     // Builder derives parameter widths from initial values. A valid arena
     // transform can instead widen the carried slot while retaining that input.

@@ -49,7 +49,7 @@ pub fn spread(source: &Program) -> Program {
         source,
         &mut Spread {
             found,
-            answers: HashMap::default(),
+            op_results: HashMap::default(),
             arms: Vec::new(),
             loops: Vec::new(),
         },
@@ -110,7 +110,7 @@ impl<'a> Facts<'a> {
     }
 
     /// Every value answered at `at` by the `if` or loop `op`.
-    fn answers(&self, op: Op, at: usize) -> Vec<ValueId> {
+    fn op_results(&self, op: Op, at: usize) -> Vec<ValueId> {
         let source = self.source;
         let left = match op {
             Op::If {
@@ -137,9 +137,9 @@ impl<'a> Facts<'a> {
         let ok = match self.writers[value.index()] {
             Some((Op::Cell { .. }, _)) => true,
             Some((op @ (Op::If { .. } | Op::Loop { .. }), at)) => self
-                .answers(op, at)
+                .op_results(op, at)
                 .into_iter()
-                .all(|answer| self.built(answer, members)),
+                .all(|result| self.built(result, members)),
             _ => false,
         };
         if ok {
@@ -176,9 +176,9 @@ impl Found {
         }
         let mut members = Vec::new();
         let built = facts
-            .answers(op, at)
+            .op_results(op, at)
             .into_iter()
-            .all(|answer| facts.built(answer, &mut members));
+            .all(|result| facts.built(result, &mut members));
         let Some(slots) = built.then(|| read_of(source, result)).flatten() else {
             return;
         };
@@ -255,7 +255,7 @@ struct Spread {
     found: Found,
     /// What the new program answers for each spread cell: its tag, then
     /// its group's fields in order.
-    answers: HashMap<ValueId, Vec<ValueId>>,
+    op_results: HashMap<ValueId, Vec<ValueId>>,
     /// For each `if` being written, innermost last, the group of each of
     /// its answers that is spread.
     arms: Vec<Vec<Option<usize>>>,
@@ -280,7 +280,7 @@ impl Pass for Spread {
             }
             // Built where it is answered, from its fields.
             Op::Cell { .. } => self.found.group.contains_key(&results[0]),
-            Op::CellTag { cell } => self.answers.get(&cell).is_some_and(|values| {
+            Op::CellTag { cell } => self.op_results.get(&cell).is_some_and(|values| {
                 rebuild.stands_for(results[0], values[0]);
                 true
             }),
@@ -305,7 +305,7 @@ impl Pass for Spread {
         let mut values = Vec::new();
         for (&old, group) in source.values(terminator.values).iter().zip(groups) {
             match group {
-                Some(group) => values.extend(self.answered(rebuild, b, old, group)),
+                Some(group) => values.extend(self.rewrite_result(rebuild, b, old, group)),
                 None => values.push(rebuild.value(old)),
             }
         }
@@ -327,7 +327,8 @@ impl Spread {
         (cell, index, shape): (ValueId, u32, ShapeId),
         result: ValueId,
     ) -> bool {
-        let (Some(values), Some(&group)) = (self.answers.get(&cell), self.found.group.get(&cell))
+        let (Some(values), Some(&group)) =
+            (self.op_results.get(&cell), self.found.group.get(&cell))
         else {
             return false;
         };
@@ -348,14 +349,14 @@ impl Spread {
 
     /// What an arm answers for the spread cell `old` of `group`: the tag
     /// and fields of the cell it built, or what an inner one answered.
-    fn answered(
+    fn rewrite_result(
         &self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
         old: ValueId,
         group: usize,
     ) -> Vec<ValueId> {
-        if let Some(values) = self.answers.get(&old) {
+        if let Some(values) = self.op_results.get(&old) {
             return values.clone();
         }
         let source = rebuild.source();
@@ -395,7 +396,7 @@ impl Spread {
     }
 
     /// Say what stands for each of `results`, answered as `fresh`.
-    fn answer(
+    fn result(
         &mut self,
         rebuild: &Rebuild<'_>,
         results: &[ValueId],
@@ -407,7 +408,7 @@ impl Spread {
             match group {
                 Some(group) => {
                     let values = fresh.by_ref().take(1 + self.found.slots[*group].len());
-                    self.answers.insert(was, values.collect());
+                    self.op_results.insert(was, values.collect());
                 }
                 None => rebuild.stands_for(was, fresh.next().expect("an answer per result")),
             }
@@ -436,7 +437,7 @@ impl Spread {
             )
         };
         self.arms.pop();
-        self.answer(rebuild, results, &fresh, &groups);
+        self.result(rebuild, results, &fresh, &groups);
     }
 
     fn looped(
@@ -469,7 +470,7 @@ impl Spread {
             rebuild.region(b, body, params, self);
         });
         self.loops.pop();
-        self.answer(rebuild, results, &fresh, &groups);
+        self.result(rebuild, results, &fresh, &groups);
     }
 }
 
@@ -484,7 +485,7 @@ fn stand_in(b: &mut Builder, class: Class) -> ValueId {
             let shape = b.shape(&[]);
             b.cell(0, shape, &[])
         }
-        Class::Natural | Class::Word | Class::Held(_) => b.constant(class, 0),
+        Class::Natural | Class::Word | Class::Bounded(_) => b.constant(class, 0),
         Class::Address => unreachable!("no field read as an address is spread"),
     }
 }

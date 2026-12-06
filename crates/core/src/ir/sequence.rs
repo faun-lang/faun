@@ -192,7 +192,7 @@ impl Library {
             let zero = number(b, 0);
             b.compare(Relation::Less, zero, start)
         });
-        let answer = b.if_(
+        let result = b.if_(
             both,
             &[A, W],
             |b| {
@@ -207,7 +207,7 @@ impl Library {
                 b.yield_(&[room, front]);
             },
         );
-        [answer[0], answer[1]]
+        [result[0], result[1]]
     }
 
     /// The sequence of `len` from `start` of `buffer`, whose claim this
@@ -231,7 +231,7 @@ impl Library {
         let owned = if !self.giving_inline || element.managed().count() > INLINE_GIVING {
             b.call_one(own, &[buffer, start, len, index])
         } else if element.managed().next().is_some() {
-            self.replace_held(b, element, (buffer, start, len), index)
+            self.replace_existing(b, element, (buffer, start, len), index)
         } else {
             let refs = b.load(Width::Word, buffer, Offset::Words(1));
             let one = number(b, 1);
@@ -258,7 +258,7 @@ impl Library {
     /// held is given up here, leaf by leaf as its layout says, rather than
     /// by the routine walking a descriptor; a shared buffer is copied by
     /// the routine, which gives up the copy's.
-    fn replace_held(
+    fn replace_existing(
         &self,
         b: &mut Builder<'_>,
         element: &Packed,
@@ -279,8 +279,8 @@ impl Library {
                 for &(offset, kind) in &leaves {
                     let bytes = number(b, offset);
                     let leaf = byte_offset(b, place, bytes);
-                    let held = b.load(Width::Word, leaf, Offset::Words(0));
-                    self.claims.release(b, kind, held);
+                    let known = b.load(Width::Word, leaf, Offset::Words(0));
+                    self.claims.release(b, kind, known);
                 }
                 b.yield_(&[buffer]);
             },
@@ -499,11 +499,11 @@ impl Library {
         b.loop_(&[first, last], &[], |b, state| {
             let (low, high) = (b.convert(W, state[0]), b.convert(W, state[1]));
             let met = b.compare(Relation::Less, low, high);
-            b.leave_unless(met, |b| b.break_(&[]));
-            let held = b.load(width, state[0], Offset::Words(0));
+            b.exit_unless(met, |b| b.break_(&[]));
+            let known = b.load(width, state[0], Offset::Words(0));
             let other = b.load(width, state[1], Offset::Words(0));
             b.store(width, state[0], Offset::Words(0), other);
-            b.store(width, state[1], Offset::Words(0), held);
+            b.store(width, state[1], Offset::Words(0), known);
             let low = b.binary(Binary::Add, low, stride);
             let high = b.binary(Binary::Sub, high, stride);
             let next = [b.convert(A, low), b.convert(A, high)];
@@ -626,7 +626,7 @@ impl Library {
                 let short = b.compare(Relation::Less, capacity, past);
                 b.binary(Binary::Sub, one, short)
             });
-            let answer = b.if_(
+            let result = b.if_(
                 both,
                 &[A, W],
                 |b| b.yield_(&[buffer, start]),
@@ -636,7 +636,7 @@ impl Library {
                     b.yield_(&[room, zero]);
                 },
             );
-            [answer[0], answer[1]]
+            [result[0], result[1]]
         };
         let end = b.binary(Binary::Add, front, len);
         let into = self.element(b, room, element.size, end);
@@ -909,7 +909,7 @@ pub(super) fn append(
     release: FunctionId,
     naturals: &NaturalLibrary,
     cells: cell::Library,
-    wanted: impl IntoIterator<Item = (Growth, Packed, Option<DataId>)>,
+    needed: impl IntoIterator<Item = (Growth, Packed, Option<DataId>)>,
     config: super::natural::Config,
 ) -> Library {
     let word_bits = config.word_bits;
@@ -933,8 +933,8 @@ pub(super) fn append(
     };
     define_release(program, runtime);
     define_claims(program, runtime);
-    let (routines, joins) = define_growths(program, runtime, wanted);
-    let copies = copies_wanted(program, runtime, &routines);
+    let (routines, joins) = define_growths(program, runtime, needed);
+    let copies = copies_needed(program, runtime, &routines);
     let mut library = Library {
         release,
         routines,
@@ -954,11 +954,11 @@ pub(super) fn append(
 fn define_growths(
     program: &mut Program,
     runtime: Runtime,
-    wanted: impl IntoIterator<Item = (Growth, Packed, Option<DataId>)>,
+    needed: impl IntoIterator<Item = (Growth, Packed, Option<DataId>)>,
 ) -> (BTreeMap<(Growth, Key), FunctionId>, Vec<Packed>) {
     let mut routines = BTreeMap::new();
     let mut joins: Vec<Packed> = Vec::new();
-    for (growth, element, descriptor) in wanted {
+    for (growth, element, descriptor) in needed {
         // A join routine calls the layout's routines growing at either end,
         // and is made once they and the copies are.
         let growths: &[Growth] = if growth == Growth::Join {
@@ -988,7 +988,7 @@ fn define_growths(
 
 /// The copies the growth `routines` call, where any grows by another
 /// sequence's elements.
-fn copies_wanted(
+fn copies_needed(
     program: &mut Program,
     runtime: Runtime,
     routines: &BTreeMap<(Growth, Key), FunctionId>,
@@ -1208,7 +1208,7 @@ fn copy_run(
     b.loop_(&[read, write], &[], |b, state| {
         let (from, to) = (b.convert(W, state[0]), b.convert(W, state[1]));
         let done = b.compare(Relation::Equal, to, end);
-        b.leave_if(done, |b| b.break_(&[]));
+        b.exit_if(done, |b| b.break_(&[]));
         let value = b.load(width, state[0], Offset::Words(0));
         b.store(width, state[1], Offset::Words(0), value);
         let from = if backward {
@@ -1251,8 +1251,8 @@ fn in_place(
             b.yield_(&[alone]);
         },
         |b| {
-            let (held, other) = (b.convert(W, from), b.convert(W, buffer));
-            let same = b.compare(Relation::Equal, held, other);
+            let (known, other) = (b.convert(W, from), b.convert(W, buffer));
+            let same = b.compare(Relation::Equal, known, other);
             let ahead = b.both(same, |b| {
                 let past = b.binary(Binary::Add, from_start, count);
                 let adjoining = b.compare(Relation::Equal, past, start);
@@ -1312,7 +1312,7 @@ fn scalar_workspace(p: &mut Program, heap: FunctionId) -> FunctionId {
                 let at = byte_offset(b, base, offset);
                 let refs = b.load(Width::Word, at, Offset::Words(1));
                 let free = b.compare(Relation::Equal, refs, zero);
-                b.leave_if(free, |b| {
+                b.exit_if(free, |b| {
                     let one = number(b, 1);
                     b.store(Width::Word, at, Offset::Words(1), one);
                     b.ret(&[at, maximum]);
@@ -1439,7 +1439,7 @@ fn define_move(program: &mut Program, word_bits: u16) -> FunctionId {
             b.loop_(&[from], &[], |b, state| {
                 let at = state[0];
                 let done = b.compare(Relation::Equal, at, to);
-                b.leave_if(done, |b| b.break_(&[]));
+                b.exit_if(done, |b| b.break_(&[]));
                 let read = byte_offset(b, source, at);
                 let value = b.load(width, read, Offset::Words(0));
                 let write = byte_offset(b, dest, at);
@@ -1496,7 +1496,7 @@ fn define_reserve(
             let zero = number(b, 0);
             b.compare(Relation::Less, zero, start)
         });
-        let answer = b.if_(
+        let result = b.if_(
             both,
             &[A],
             |b| {
@@ -1518,7 +1518,7 @@ fn define_reserve(
                 b.yield_(&[fresh]);
             },
         );
-        b.ret(&answer);
+        b.ret(&result);
     });
 }
 
@@ -1579,7 +1579,7 @@ fn define_room(
             let short = b.compare(Relation::Less, start, count);
             b.binary(Binary::Sub, one, short)
         });
-        b.leave_if(both, |b| {
+        b.exit_if(both, |b| {
             let first = b.binary(Binary::Sub, start, count);
             if descriptor.is_some() {
                 runtime.claim_slots(b, target, (first, start));
@@ -1621,7 +1621,7 @@ fn define_after(
             let short = b.compare(Relation::Less, capacity, past);
             b.binary(Binary::Sub, one, short)
         });
-        b.leave_if(both, |b| {
+        b.exit_if(both, |b| {
             if descriptor.is_some() {
                 runtime.claim_slots(b, object, (end, past));
             }
@@ -1654,7 +1654,7 @@ fn define_own(
         let refs = b.load(Width::Word, object, Offset::Words(1));
         let alone = b.compare(Relation::Equal, refs, one);
         let (owned, first) = {
-            let answer = b.if_(
+            let result = b.if_(
                 alone,
                 &[A, W],
                 |b| b.yield_(&[object, start]),
@@ -1666,7 +1666,7 @@ fn define_own(
                     b.yield_(&[fresh, first]);
                 },
             );
-            (answer[0], answer[1])
+            (result[0], result[1])
         };
         if descriptor.is_some() {
             let described = b.load(Width::Word, owned, Offset::Words(DESCRIPTOR));
@@ -1705,7 +1705,7 @@ fn define_copy_reversed(program: &mut Program, id: FunctionId, runtime: Runtime,
         b.loop_(&[zero], &[], |b, state| {
             let at = state[0];
             let done = b.compare(Relation::Equal, at, count);
-            b.leave_if(done, |b| b.break_(&[]));
+            b.exit_if(done, |b| b.break_(&[]));
             let distance = b.binary(Binary::Mul, at, stride);
             let read = b.convert(W, last);
             let read = b.binary(Binary::Sub, read, distance);
@@ -1789,7 +1789,7 @@ fn define_reverse(program: &mut Program, id: FunctionId, word_bits: u16) {
         let stride = b.load(Width::Word, like, Offset::Words(STRIDE));
         let zero = number(b, 0);
         let empty = b.compare(Relation::Equal, count, zero);
-        b.leave_if(empty, |b| b.ret(&[]));
+        b.exit_if(empty, |b| b.ret(&[]));
         let one = number(b, 1);
         let before = b.binary(Binary::Sub, count, one);
         let distance = b.binary(Binary::Mul, before, stride);
@@ -1801,7 +1801,7 @@ fn define_reverse(program: &mut Program, id: FunctionId, word_bits: u16) {
             let (low, high) = (state[0], state[1]);
             let (low_at, high_at) = (b.convert(W, low), b.convert(W, high));
             let met = b.compare(Relation::Less, low_at, high_at);
-            b.leave_unless(met, |b| b.break_(&[]));
+            b.exit_unless(met, |b| b.break_(&[]));
             exchange(b, (low, high), (zero, words), (Width::Word, word));
             exchange(b, (low, high), (words, stride), (Width::Byte, 1));
             let low_next = b.binary(Binary::Add, low_at, stride);
@@ -1825,13 +1825,13 @@ fn exchange(
     b.loop_(&[from], &[], |b, state| {
         let at = state[0];
         let done = b.compare(Relation::Equal, at, to);
-        b.leave_if(done, |b| b.break_(&[]));
+        b.exit_if(done, |b| b.break_(&[]));
         let left = byte_offset(b, low, at);
         let right = byte_offset(b, high, at);
-        let held = b.load(width, left, Offset::Words(0));
+        let known = b.load(width, left, Offset::Words(0));
         let other = b.load(width, right, Offset::Words(0));
         b.store(width, left, Offset::Words(0), other);
-        b.store(width, right, Offset::Words(0), held);
+        b.store(width, right, Offset::Words(0), known);
         let step = number(b, step);
         let next = b.binary(Binary::Add, at, step);
         b.continue_(&[next]);
@@ -1925,7 +1925,7 @@ fn each_element(
     b.loop_(&[from], &[], |b, state| {
         let at = state[0];
         let more = b.compare(Relation::Less, at, to);
-        b.leave_unless(more, |b| b.break_(&[]));
+        b.exit_unless(more, |b| b.break_(&[]));
         let place = element(b, at);
         each(b, place);
         let one = number(b, 1);

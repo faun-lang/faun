@@ -43,7 +43,7 @@ pub(super) fn narrow(source: &Program) -> Program {
         source,
         &mut Narrow {
             found,
-            held: vec![None; source.values_count()],
+            bounded: vec![None; source.values_count()],
             arms: Vec::new(),
             loops: Vec::new(),
         },
@@ -87,12 +87,12 @@ impl Found {
                 } => {
                     self.region(source, then_region);
                     self.region(source, else_region);
-                    let answers: Vec<_> = [then_region, else_region]
+                    let branches: Vec<_> = [then_region, else_region]
                         .into_iter()
                         .filter_map(|arm| leaving(source, arm, Exit::Yield))
                         .collect();
-                    self.decide(source, &answers, results);
-                    if let [then, otherwise] = answers.as_slice() {
+                    self.decide(source, &branches, results);
+                    if let [then, otherwise] = branches.as_slice() {
                         self.lesser(source, condition, (then, otherwise), results);
                     }
                 }
@@ -108,18 +108,18 @@ impl Found {
         }
     }
 
-    /// Hold each natural answered as one of `answers` says at what every
+    /// Hold each natural answered as one of `results` says at what every
     /// one of them answers it from, where each does from a number.
-    fn decide(&mut self, source: &Program, answers: &[Vec<ValueId>], results: &[ValueId]) {
+    fn decide(&mut self, source: &Program, branches: &[Vec<ValueId>], results: &[ValueId]) {
         for (at, &result) in results.iter().enumerate() {
             if source.class(result) != Class::Natural {
                 continue;
             }
-            let answered: Option<Vec<Bounds>> = answers
+            let branch_bounds: Option<Vec<Bounds>> = branches
                 .iter()
                 .map(|values| self.number(source, values[at]))
                 .collect();
-            let joined = answered.and_then(|all| all.into_iter().reduce(Bounds::or));
+            let joined = branch_bounds.and_then(|all| all.into_iter().reduce(Bounds::or));
             // A class as wide as a word wraps where it is worked out, which
             // a natural never does; nothing here is worked out, but nothing
             // here needs one that wide either.
@@ -172,14 +172,14 @@ impl Found {
             (Class::Natural, Some(Op::Convert { value })) => source.class(value),
             (class, _) => class,
         };
-        matches!(class, Class::Word | Class::Held(_)).then_some(class)
+        matches!(class, Class::Word | Class::Bounded(_)).then_some(class)
     }
 
     /// What `value` is known to be, where it is a number, or a natural
     /// made from one or answered as one.
     fn number(&self, source: &Program, value: ValueId) -> Option<Bounds> {
         match source.class(value) {
-            Class::Held(bounds) => Some(bounds),
+            Class::Bounded(bounds) => Some(bounds),
             Class::Natural => {
                 self.bounds[value.index()].or_else(|| match self.writers[value.index()]? {
                     Op::Convert { value } => source.class(value).facts(),
@@ -224,7 +224,7 @@ fn breaks(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
 struct Narrow {
     found: Found,
     /// What the new program holds each narrowed answer as, narrow.
-    held: Vec<Option<ValueId>>,
+    bounded: Vec<Option<ValueId>>,
     /// For each `if` being written, innermost last, the class each answer
     /// its arms give is held at where it is narrowed.
     arms: Vec<Vec<Option<Class>>>,
@@ -248,7 +248,7 @@ impl Pass for Narrow {
                 true
             }
             Op::Convert { value } if reads_back(rebuild, results[0]) => {
-                let Some(narrow) = self.held[value.index()] else {
+                let Some(narrow) = self.bounded[value.index()] else {
                     return false;
                 };
                 let class = rebuild.source().class(results[0]);
@@ -276,7 +276,7 @@ impl Pass for Narrow {
             .map(|(&old, class)| {
                 class.map_or_else(
                     || rebuild.value(old),
-                    |class| self.held_at(rebuild, b, old, class),
+                    |class| self.bounded_at(rebuild, b, old, class),
                 )
             })
             .collect();
@@ -320,7 +320,7 @@ impl Narrow {
             )
         };
         self.arms.pop();
-        self.answered(rebuild, b, results, &fresh, &narrowed);
+        self.record_results(rebuild, b, results, &fresh, &narrowed);
     }
 
     /// The loop of `body` started with `initial`, each narrowed answer it
@@ -355,7 +355,7 @@ impl Narrow {
             rebuild.region(b, body, params, self);
         });
         self.loops.pop();
-        self.answered(rebuild, b, results, &fresh, &narrowed);
+        self.record_results(rebuild, b, results, &fresh, &narrowed);
     }
 
     /// Which of `results` are narrowed, to what, and the class each is
@@ -365,7 +365,7 @@ impl Narrow {
             .iter()
             .map(|&result| {
                 self.found.bounds[result.index()]
-                    .map(Class::Held)
+                    .map(Class::Bounded)
                     .or_else(|| self.found.least[result.index()])
             })
             .collect();
@@ -379,7 +379,7 @@ impl Narrow {
 
     /// Say what stands for each of `results`, answered as `fresh`: a
     /// narrowed one, made a natural.
-    fn answered(
+    fn record_results(
         &mut self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
@@ -389,7 +389,7 @@ impl Narrow {
     ) {
         for ((&was, &now), class) in results.iter().zip(fresh).zip(narrowed) {
             if class.is_some() {
-                self.held[was.index()] = Some(now);
+                self.bounded[was.index()] = Some(now);
                 rebuild.stands_for(was, b.convert(Class::Natural, now));
             } else {
                 rebuild.stands_for(was, now);
@@ -398,7 +398,7 @@ impl Narrow {
     }
 
     /// The number `old`, a natural an arm answers, held at `class`.
-    fn held_at(
+    fn bounded_at(
         &self,
         rebuild: &Rebuild<'_>,
         b: &mut Builder,
@@ -407,8 +407,8 @@ impl Narrow {
     ) -> ValueId {
         let source = rebuild.source();
         let number = match (source.class(old), self.found.writers[old.index()]) {
-            (Class::Held(_), _) => rebuild.value(old),
-            _ if let Some(held) = self.held[old.index()] => held,
+            (Class::Bounded(_), _) => rebuild.value(old),
+            _ if let Some(bounded) = self.bounded[old.index()] => bounded,
             (_, Some(Op::Convert { value })) => rebuild.value(value),
             (_, Some(Op::Constant { value })) => return b.constant(class, value),
             // The lesser of two compared, answered where it is no more than

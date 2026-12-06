@@ -61,8 +61,8 @@ pub fn legalize(source: &Program, config: Config) -> Result<Program, String> {
     source.check_layout(config.layout())?;
     let divisors = word_values(source, config.word_bits);
     let needs = inspect(source, config, &divisors)?;
-    let has_naturals = holds(source, Class::Natural);
-    let has_cells = holds(source, Class::Cell) || holds(source, Class::Buffer);
+    let has_naturals = has_class(source, Class::Natural);
+    let has_cells = has_class(source, Class::Cell) || has_class(source, Class::Buffer);
     if !has_naturals && !has_cells {
         return Ok(source.clone());
     }
@@ -203,8 +203,8 @@ fn managed_runtime(
     (config, shapes): (Config, &Shapes),
     remaining: Option<&[(u64, u64)]>,
 ) -> (Option<CellLibrary>, Option<SequenceLibrary>) {
-    let has_buffers = holds(source, Class::Buffer);
-    let has_cells = holds(source, Class::Cell) || has_buffers;
+    let has_buffers = has_class(source, Class::Buffer);
+    let has_cells = has_class(source, Class::Cell) || has_buffers;
     let buffers = has_buffers.then(|| sequence::declare(output));
     let cells =
         has_cells.then(|| cell::append(output, library, buffers, config.word_bits, remaining));
@@ -230,7 +230,7 @@ fn managed_runtime(
 }
 
 /// Whether any value or signature in `source` is held at `class`.
-fn holds(source: &Program, class: Class) -> bool {
+fn has_class(source: &Program, class: Class) -> bool {
     source.classes.as_slice().contains(&class) || source.signature.contains(&class)
 }
 
@@ -292,14 +292,14 @@ fn growths(source: &Program, joins: bool) -> BTreeSet<(Growth, ShapeId)> {
     })
 }
 
-/// What `wanted` says of each instruction a program holds, each once.
-fn shapes_of<T: Ord>(source: &Program, wanted: impl Fn(Op) -> Option<T>) -> BTreeSet<T> {
+/// What `select` says of each instruction a program holds, each once.
+fn shapes_of<T: Ord>(source: &Program, select: impl Fn(Op) -> Option<T>) -> BTreeSet<T> {
     source
         .functions()
         .iter()
         .filter_map(super::Function::body)
         .flat_map(|body| source.walk_within(body))
-        .filter_map(|(op, _)| wanted(*op))
+        .filter_map(|(op, _)| select(*op))
         .collect()
 }
 
@@ -311,13 +311,14 @@ fn empties(
     packed: &[Packed],
     word_bits: u16,
 ) -> Vec<Option<DataId>> {
-    let made = shapes_of(source, |op| match op {
+    let empty_shapes = shapes_of(source, |op| match op {
         Op::BufferEmpty { shape } => Some(shape),
         _ => None,
     });
     (0..packed.len())
         .map(|at| {
-            made.contains(&ShapeId::at(at))
+            empty_shapes
+                .contains(&ShapeId::at(at))
                 .then(|| output.intern(&empty(&packed[at], word_bits)))
         })
         .collect()
@@ -560,7 +561,7 @@ fn conversion(classes: (Class, Class), word_bits: u16) -> Result<Option<Helper>,
 /// Whether every number of `class` is below half a word, and so is held as
 /// a natural without asking whether it is an object.
 fn always_small(class: Class, word_bits: u16) -> bool {
-    matches!(class, Class::Held(_)) && class.width().is_some_and(|bits| bits < word_bits)
+    matches!(class, Class::Bounded(_)) && class.width().is_some_and(|bits| bits < word_bits)
 }
 
 /// How a natural constant is held: as an immediate where it is small, and
@@ -605,7 +606,7 @@ fn constants(
             // Only what writes a value can be a number worth placing.
             let Some(magnitude) = results
                 .first()
-                .and_then(|&held| magnitude(source, *op, source.class(held)))
+                .and_then(|&lowered| magnitude(source, *op, source.class(lowered)))
             else {
                 continue;
             };
@@ -656,7 +657,7 @@ struct Field {
 /// The claims a run of instructions takes on fields of one cell before
 /// giving the cell up: their places in the region, the values claimed, and
 /// the place of the release.
-struct TakenApart {
+struct Destructure {
     claims: Vec<(usize, ValueId)>,
     release: usize,
 }
@@ -728,7 +729,7 @@ impl Pass<'_> {
         );
     }
 
-    fn release_held(&self, b: &mut Builder, old: ValueId) {
+    fn release_value(&self, b: &mut Builder, old: ValueId) {
         if let Some(&head) = self.root_heads.borrow().get(&old) {
             b.call(self.chunks.expect("region root").release, &[head]);
         } else {
@@ -905,7 +906,7 @@ impl Pass<'_> {
         let offset = i32::try_from(at + leaf.offset).expect("checked object layout");
         // A leaf a load reads whole holds what was written there, which was
         // of its class: read as that, nothing is taken off it.
-        if leaf.shift == 0 && leaf.mask.is_none() && matches!(represented, Class::Held(_)) {
+        if leaf.shift == 0 && leaf.mask.is_none() && matches!(represented, Class::Bounded(_)) {
             return b.load_as(width, object, Offset::Bytes(offset), represented);
         }
         let value = b.load(width, object, Offset::Bytes(offset));
@@ -1064,14 +1065,14 @@ impl Pass<'_> {
             if deferred.remove(&at) {
                 continue;
             }
-            if let Some(taken) = self.taken_apart(&ops, at) {
+            if let Some(taken) = self.find_destructure(&ops, at) {
                 deferred.extend(taken.claims.iter().skip(1).map(|&(place, _)| place));
                 let claimed: Vec<_> = taken.claims.iter().map(|&(_, value)| value).collect();
                 fused.insert(taken.release, claimed);
                 continue;
             }
             if let (Some(claimed), Op::Release { value }) = (fused.remove(&at), *op) {
-                self.release_taken_apart(b, value, &claimed);
+                self.release_destructured_cell(b, value, &claimed);
                 continue;
             }
             let fresh = self.op(b, *op, results);
@@ -1088,7 +1089,7 @@ impl Pass<'_> {
     /// of fields read out of one cell, among reads of its fields and tag
     /// and constants, then the cell given up. Only such reads lie between,
     /// so nothing in the run sees a count the claims would change.
-    fn taken_apart(&self, ops: &[(&Op, &[ValueId])], at: usize) -> Option<TakenApart> {
+    fn find_destructure(&self, ops: &[(&Op, &[ValueId])], at: usize) -> Option<Destructure> {
         let Op::Claim { .. } = *ops[at].0 else {
             return None;
         };
@@ -1119,7 +1120,7 @@ impl Pass<'_> {
                         && !self.root_heads.borrow().contains_key(&value)
                         && !self.constructing.get()
                         && !self.nullable_builder.get();
-                    return plain.then_some(TakenApart {
+                    return plain.then_some(Destructure {
                         claims,
                         release: place,
                     });
@@ -1135,7 +1136,7 @@ impl Pass<'_> {
     /// fields pass to the values read, so neither is counted: the other
     /// fields it holds are given up and its block freed. Otherwise the
     /// fields are claimed and the cell's count taken down, as they were.
-    fn release_taken_apart(&self, b: &mut Builder, cell: ValueId, claimed: &[ValueId]) {
+    fn release_destructured_cell(&self, b: &mut Builder, cell: ValueId, claimed: &[ValueId]) {
         let fields = self.fields.borrow();
         let shape = fields[&claimed[0]].shape;
         let object = self.value(cell);
@@ -1146,14 +1147,14 @@ impl Pass<'_> {
             unique,
             &[],
             |b| {
-                self.free_taken_apart(b, (object, shape), claimed, &fields);
+                self.free_destructured_cell(b, (object, shape), claimed, &fields);
                 b.yield_(&[]);
             },
             |b| {
                 for &value in claimed {
                     self.retained(b, self.source.class(value), self.value(value));
                 }
-                self.release_held(b, cell);
+                self.release_value(b, cell);
                 b.yield_(&[]);
             },
         );
@@ -1161,7 +1162,7 @@ impl Pass<'_> {
 
     /// Free a cell of `shape` nothing else holds, whose claims to the
     /// fields `claimed` pass to them, giving up the other fields it holds.
-    fn free_taken_apart(
+    fn free_destructured_cell(
         &self,
         b: &mut Builder,
         (object, shape): (ValueId, ShapeId),
@@ -1174,13 +1175,13 @@ impl Pass<'_> {
                 continue;
             }
             let index = u32::try_from(index).expect("checked leaf index");
-            let mut held = claimed
+            let mut transferred = claimed
                 .iter()
                 .filter(|&&value| fields[&value].index == index);
-            if held.next().is_some() {
+            if transferred.next().is_some() {
                 // The cell's claim is the first's; any more are claims of
                 // their own.
-                for &again in held {
+                for &again in transferred {
                     self.retained(b, class, self.value(again));
                 }
             } else {
@@ -1229,7 +1230,7 @@ impl Pass<'_> {
                 }
             }
             Op::Constant { value } => b.constant(self.source.class(results[0]), value),
-            Op::NaturalConstant(data) => b.kept_natural(data),
+            Op::NaturalConstant(data) => b.natural_constant_at(data),
             Op::AddressOf(data) => b.address_of(data),
             Op::Cell { tag, fields, shape } => {
                 let claimed: Vec<_> = self
@@ -1289,7 +1290,7 @@ impl Pass<'_> {
                 return Vec::new();
             }
             Op::Release { value } => {
-                self.release_held(b, value);
+                self.release_value(b, value);
                 return Vec::new();
             }
             Op::BufferPush { operands, shape } => {
@@ -1438,7 +1439,7 @@ impl Pass<'_> {
                         let small = most
                             .filter(|&most| op == Binary::Mod && most < self.library.half)
                             .map(|most| {
-                                Class::Held(barb::Bounds {
+                                Class::Bounded(barb::Bounds {
                                     low: 0,
                                     high: Some(most),
                                 })
@@ -1532,9 +1533,14 @@ impl Pass<'_> {
             }
             Op::Call {
                 function,
-                args: held,
+                args: operands,
             } => {
-                let args: Vec<_> = self.source.values(held).iter().map(|&old| v(old)).collect();
+                let args: Vec<_> = self
+                    .source
+                    .values(operands)
+                    .iter()
+                    .map(|&old| v(old))
+                    .collect();
                 let fresh = b.call(function, &args);
                 if let [root] = results
                     && self.plan.roots.contains(root)

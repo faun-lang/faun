@@ -32,10 +32,7 @@ fn corpus() -> [(&'static str, Program); 12] {
         ("recursion", programs::recurses()),
         ("values across a call", programs::values_survive_a_call()),
         ("a global", programs::counts_in_a_global()),
-        (
-            "a computed length",
-            programs::writes_a_length_it_worked_out(),
-        ),
+        ("a computed length", programs::writes_computed_length()),
         ("eight bits", programs::wraps_at_eight_bits()),
         ("a flag", programs::branches_on_a_flag_it_read()),
         ("a carried total", programs::carries_a_total_into_an_arm(3)),
@@ -263,7 +260,7 @@ fn execute_cases(program: &Program, cases: &[(u16, &[u8])]) -> Vec<(i32, String)
     let path = TARGET
         .write(&TARGET.emit(program), &dir.join("program"))
         .expect("somewhere to write it");
-    let answers = cases
+    let results = cases
         .iter()
         .map(|&(argc, input)| {
             assert!(argc >= 1, "the program name is an argument");
@@ -301,7 +298,7 @@ fn execute_cases(program: &Program, cases: &[(u16, &[u8])]) -> Vec<(i32, String)
         })
         .collect();
     fs::remove_dir_all(&dir).expect("the scratch directory to go");
-    answers
+    results
 }
 
 pub(super) fn status(program: &Program) -> i32 {
@@ -404,8 +401,8 @@ fn target_runs_managed_products_across_calls_and_matches() {
     let value = machine.declare("value", &[Class::Cell], &[Class::Word]);
     machine.define(value, |b, params| {
         let tag = b.cell_tag(params[0]);
-        let wanted = b.constant(Class::Word, 1);
-        let matches = b.compare(faun_core::ir::Relation::Equal, tag, wanted);
+        let expected = b.constant(Class::Word, 1);
+        let matches = b.compare(faun_core::ir::Relation::Equal, tag, expected);
         let result = b.if_(
             matches,
             &[Class::Word],
@@ -474,8 +471,8 @@ fn forwarded_managed_fields_survive_both_calls() {
         let right = b.cell_field((Class::Cell, cells), outer, 1);
         let first = b.call_one(read, &[left]);
         let second = b.call_one(read, &[right]);
-        let answer = b.binary(Binary::Add, first, second);
-        b.ret(&[answer]);
+        let sum = b.binary(Binary::Add, first, second);
+        b.ret(&[sum]);
     });
     faun_core::ir::validate(&machine).unwrap();
     let optimized = faun_core::ir::optimize(&machine);
@@ -671,14 +668,14 @@ const BIT_PATTERNS: [u64; 11] = [
 fn the_words_count_their_bits_as_their_definitions_do() {
     for bits in [8u16, 16, 32, 64] {
         let text = bit_counts_program(bits);
-        let answered = TARGET
+        let optimized = TARGET
             .prepare(&read(&text).expect("a program counting bits"))
             .expect("a program any target holds");
         let walked = TARGET
             .prepare(&faun::walking_counts(&text, &TARGET).expect("a program counting bits"))
             .expect("a program any target holds");
         assert_eq!(
-            counts_bits(&answered),
+            counts_bits(&optimized),
             TARGET.counts() != barb::Counts::NONE
         );
         assert!(!counts_bits(&walked));
@@ -690,7 +687,7 @@ fn the_words_count_their_bits_as_their_definitions_do() {
             let (expected, input) = counted_by_rust(value, bits);
             let input = input.as_slice();
             assert_eq!(
-                execute_with_input(&answered, input),
+                execute_with_input(&optimized, input),
                 (0, expected.clone()),
                 "{bits}: {value:#x}"
             );
@@ -780,11 +777,11 @@ fn a_list_is_counted_by_the_length_it_holds() {
 #[test]
 fn prepared_programs_carry_more_across_a_boundary_than_a_target_passes() {
     use programs::abi::{self, Transfer};
-    let mut held = vec![abi::function(7, 3), abi::function(5, 2)];
+    let mut programs = vec![abi::function(7, 3), abi::function(5, 2)];
     for kind in [Transfer::If, Transfer::LoopState, Transfer::LoopResults] {
-        held.push(abi::region(kind, 3));
+        programs.push(abi::region(kind, 3));
     }
-    for program in held {
+    for program in programs {
         let prepared = TARGET
             .prepare(&program)
             .expect("a program any target holds");
@@ -822,9 +819,9 @@ fn target_supplies_named_entry_parameters() {
         b.call(exit, &[params[0]]);
     });
     faun_core::ir::validate(&program).unwrap();
-    let answers = execute_counts(&program, &[1, 4, 9]);
+    let results = execute_counts(&program, &[1, 4, 9]);
     assert_eq!(
-        answers
+        results
             .iter()
             .map(|(status, _)| *status)
             .collect::<Vec<_>>(),
@@ -873,21 +870,21 @@ pub(super) fn bytes(program: &Program) -> Vec<u8> {
 /// fact about the program, so it is said once rather than once per
 /// machine, and every target has to answer the same.
 fn running() -> Vec<(&'static str, Program, i32)> {
-    let mut held = built();
-    for (name, leave, answer) in [
+    let mut programs = built();
+    for (name, select_exit, expected) in [
         ("an arm that comes back", false, 2),
         ("an arm that leaves", true, 1),
     ] {
         let routines = TARGET.routines();
-        let barb = faun_core::optimize(programs::an_arm_that_leaves(leave), &routines);
+        let barb = faun_core::optimize(programs::match_with_exit(select_exit), &routines);
         let machine = faun_core::lower_to_machine_ir(&barb, &routines).expect("a program");
-        held.push((name, machine, answer));
+        programs.push((name, machine, expected));
     }
-    for (name, text, answer) in WRITTEN {
+    for (name, text, expected) in WRITTEN {
         let program = read(text).unwrap_or_else(|error| panic!("{name}: {error}\n{text}"));
-        held.push((name, program, *answer));
+        programs.push((name, program, *expected));
     }
-    held
+    programs
 }
 
 /// The programs built in machine IR, and what each leaves with.
@@ -1026,7 +1023,7 @@ const ORDER_GT: &str = ordering!("1");
 /// Two columns matched at once. Subtraction stops at nought rather than
 /// wrapping, which is what the second column buys.
 macro_rules! columns {
-    ($answer:literal) => {
+    ($expected:literal) => {
         concat!(
             "import std.host {Host}
              sub : (Nat, Nat) -> Nat
@@ -1044,7 +1041,7 @@ macro_rules! columns {
              rank(Gt) -> 2
              main! : Host -> []
              main!(host) -> host.exit!(U8.of_nat(",
-            $answer,
+            $expected,
             "))"
         )
     };
@@ -1058,7 +1055,7 @@ const COLUMNS_MORE: &str = columns!("rank(cmp(3, 1))");
 /// Runtime arithmetic: the count cannot fold, and the guard is what makes
 /// what follows fit even on the smallest target.
 macro_rules! arithmetic {
-    ($answer:literal) => {
+    ($expected:literal) => {
         concat!(
             "import std.host {Host}
              below : (Nat, Nat) -> Bool
@@ -1072,7 +1069,7 @@ macro_rules! arithmetic {
                b = n + 1
                z = n - n
                host.exit!(U8.of_nat(",
-            $answer,
+            $expected,
             "))
              )
              main! : Host -> []
@@ -1099,7 +1096,7 @@ const ARITHMETIC_UNEQUAL: &str = arithmetic!("a.equals(b).to_nat()");
 /// is worked out while the program runs so that nothing here is folded
 /// before a target sees it.
 macro_rules! listed {
-    ($answer:literal) => {
+    ($expected:literal) => {
         concat!(
             "import std.host {Host}
              small : Nat -> Nat
@@ -1110,7 +1107,7 @@ macro_rules! listed {
                n = 4 + small(host.args.len())
                xs = [0, 1, 2, 3, n - 1]
                host.exit!(U8.of_nat(",
-            $answer,
+            $expected,
             "))
              )"
         )
@@ -1526,7 +1523,7 @@ const PREPARED: &[(&str, &str, &[u16], &[i32])] = &[
 
 #[test]
 fn prepared_programs_answer_what_they_say() {
-    for (name, text, counts, answers) in PREPARED {
+    for (name, text, counts, expected) in PREPARED {
         let program = read(text).unwrap_or_else(|error| panic!("{name}: {error}\n{text}"));
         let prepared = TARGET
             .prepare(&program)
@@ -1535,21 +1532,21 @@ fn prepared_programs_answer_what_they_say() {
             .into_iter()
             .map(|(status, _)| status)
             .collect();
-        assert_eq!(statuses, *answers, "{name}");
+        assert_eq!(statuses, *expected, "{name}");
     }
 }
 
 #[test]
 fn it_answers_what_a_program_says() {
-    for (name, program, answer) in running() {
-        assert_eq!(status(&program), answer, "{name}");
+    for (name, program, expected) in running() {
+        assert_eq!(status(&program), expected, "{name}");
     }
 }
 
 #[test]
 fn it_writes_what_a_program_writes() {
-    for (name, program, held) in programs::printing() {
-        assert_eq!(execute(&program).1, held, "{name}");
+    for (name, program, expected) in programs::printing() {
+        assert_eq!(execute(&program).1, expected, "{name}");
     }
 }
 
@@ -1682,8 +1679,8 @@ fn a_walk_keeps_its_effects_in_order() {
     let program = TARGET
         .prepare(&program)
         .expect("a program this machine holds");
-    let answers = execute_counts(&program, &[1, 2]);
-    assert_eq!(answers, [(46, "1;3;".to_owned()), (46, "1;3;".to_owned())]);
+    let results = execute_counts(&program, &[1, 2]);
+    assert_eq!(results, [(46, "1;3;".to_owned()), (46, "1;3;".to_owned())]);
 }
 
 /// The arguments a program is run with are a list of strings, its own name
@@ -2008,7 +2005,7 @@ fn a_counted_walk_answers_the_same_either_side_of_its_copy() {
 fn a_list_read_by_position_answers_as_the_list_built() {
     // Each reader, how it is handed its list, and what the list built
     // answers for `n` elements. The 6502 holds two of them at a time.
-    type Answer = fn(u64) -> u64;
+    type Reference = fn(u64) -> u64;
     fn get(xs: &[u64], i: u64, or: u64) -> u64 {
         usize::try_from(i)
             .ok()
@@ -2016,7 +2013,7 @@ fn a_list_read_by_position_answers_as_the_list_built() {
             .copied()
             .unwrap_or(or)
     }
-    let readers: [(&str, &str, Answer); 5] = [
+    let readers: [(&str, &str, Reference); 5] = [
         (
             "past : (List(Nat), Nat, Nat) -> Nat
              past(xs, i, sum) -> (
@@ -2108,11 +2105,11 @@ fn a_list_read_by_position_answers_as_the_list_built() {
             .iter()
             .map(|&count| {
                 let n = 3 + u64::from(count);
-                let answers: Vec<String> = some
+                let results: Vec<String> = some
                     .iter()
-                    .map(|(_, _, answer)| answer(n).to_string())
+                    .map(|(_, _, expected)| expected(n).to_string())
                     .collect();
-                (0, format!("{}\n", answers.join(" ")))
+                (0, format!("{}\n", results.join(" ")))
             })
             .collect();
         assert_eq!(execute_counts(&program, &counts), expected, "{text}");
@@ -2423,10 +2420,10 @@ fn it_compiles_to_the_sizes_recorded() {
 #[test]
 fn it_provides_routines_that_exist() {
     let routines = TARGET.routines();
-    for held in TARGET.provides() {
+    for export in TARGET.provides() {
         assert!(
-            routines.get(held).is_some() || routines.startup(held).is_some(),
-            "it answers for `{held}`, which is neither a routine nor a startup value"
+            routines.get(export).is_some() || routines.startup(export).is_some(),
+            "it answers for `{export}`, which is neither a routine nor a startup value"
         );
     }
 }
@@ -2434,8 +2431,8 @@ fn it_provides_routines_that_exist() {
 pub(super) fn wide(value: u64) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
-        let held = b.constant(Class::Word, value);
-        b.ret(&[held]);
+        let value = b.constant(Class::Word, value);
+        b.ret(&[value]);
     });
     program
 }
@@ -2443,8 +2440,8 @@ pub(super) fn wide(value: u64) -> Program {
 pub(super) fn narrow(bits: u16) -> Program {
     let (mut program, main) = Program::new("main");
     program.define(main, |b, _| {
-        let held = b.constant(Class::fixed(bits), 1);
-        b.ret(&[held]);
+        let value = b.constant(Class::fixed(bits), 1);
+        b.ret(&[value]);
     });
     program
 }
@@ -2498,11 +2495,11 @@ fn it_lays_out_nothing_that_is_not_reached() {
 
 #[test]
 fn it_lays_out_a_chain_as_the_number_it_builds() {
-    let chain = |held: usize| {
+    let chain = |depth: usize| {
         let text = format!(
             "import std.host {{Host}}\n\nmain! : Host -> []\nmain!(host) -> host.exit!(U8.of_nat({}0{}))",
-            "Succ(".repeat(held),
-            ")".repeat(held)
+            "Succ(".repeat(depth),
+            ")".repeat(depth)
         );
         read(&text).expect("a program")
     };
@@ -2558,8 +2555,8 @@ fn guarded_argc_expressions_fold_constants_but_compute_runtime_inputs() {
             !has_constant_only_multiply(&program, &instructions),
             "{case:?}: constant-only multiplication must fold"
         );
-        let answers = execute_counts(&program, expressions::COUNTS);
-        for (&argc, (status, stdout)) in expressions::COUNTS.iter().zip(answers) {
+        let results = execute_counts(&program, expressions::COUNTS);
+        for (&argc, (status, stdout)) in expressions::COUNTS.iter().zip(results) {
             assert_eq!(status, case.expected(argc), "{case:?}, argc={argc}");
             assert!(stdout.is_empty(), "{case:?}, argc={argc}: {stdout:?}");
         }
@@ -2594,8 +2591,8 @@ fn a_sixty_four_bit_words_arithmetic_wraps_in_the_machine() {
     let program = TARGET
         .prepare(&program)
         .expect("a program this machine holds");
-    let answers = execute_counts(&program, &[1, 3]);
-    let statuses: Vec<_> = answers.iter().map(|(status, _)| *status).collect();
+    let results = execute_counts(&program, &[1, 3]);
+    let statuses: Vec<_> = results.iter().map(|(status, _)| *status).collect();
     assert_eq!(statuses, [31, 18]);
 }
 
@@ -2635,8 +2632,8 @@ fn a_narrower_words_of_nat_reads_the_low_bits() {
     let program = TARGET
         .prepare(&program)
         .expect("a program this machine holds");
-    let answers = execute_counts(&program, &[1, 3]);
-    let statuses: Vec<_> = answers.iter().map(|(status, _)| *status).collect();
+    let results = execute_counts(&program, &[1, 3]);
+    let statuses: Vec<_> = results.iter().map(|(status, _)| *status).collect();
     let expected: Vec<_> = [1u128, 3]
         .iter()
         .map(|&count| {
@@ -2700,13 +2697,13 @@ fn a_number_past_every_word_is_worked_out_and_written() {
 /// number of its own, all wanted after a call, then added up.
 #[test]
 fn a_frame_holds_more_than_an_index_reaches() {
-    const HELD: u64 = 200;
+    const ELEMENT_COUNT: u64 = 200;
     let (mut program, main) = Program::new_with_params("main", &[("argc", Class::Word)]);
     let echo = program.declare("echo", &[Class::Word], &[Class::Word]);
     program.define(echo, |b, params| b.ret(&[params[0]]));
     program.define(main, |b, params| {
         let argc = params[0];
-        let held: Vec<_> = (1..=HELD)
+        let items: Vec<_> = (1..=ELEMENT_COUNT)
             .map(|at| {
                 let at = b.constant(Class::Word, at);
                 b.binary(Binary::Mul, argc, at)
@@ -2715,7 +2712,7 @@ fn a_frame_holds_more_than_an_index_reaches() {
         // A call, which each held value outlives, so none can sit anywhere
         // a callee might write.
         let echoed = b.call_one(echo, &[argc]);
-        let total = held
+        let total = items
             .iter()
             .fold(echoed, |total, &value| b.binary(Binary::Add, total, value));
         // A status wasmtime passes on is below 126.
@@ -2727,7 +2724,7 @@ fn a_frame_holds_more_than_an_index_reaches() {
         .prepare(&program)
         .expect("a program this machine holds");
     // One argument: one, and one to two hundred, is 20101.
-    let expected = (1 + HELD * (HELD + 1) / 2) % 97;
+    let expected = (1 + ELEMENT_COUNT * (ELEMENT_COUNT + 1) / 2) % 97;
     assert_eq!(execute(&program).0, i32::try_from(expected).unwrap());
 }
 
@@ -3059,7 +3056,7 @@ fn the_ladder_answers_what_its_programs_say() {
                 ""
             };
             assert_eq!(stdout, said, "{name}, argc={argc}");
-            let answer = match name {
+            let expected = match name {
                 "the count" => i32::from(argc),
                 // Four past the count, and twice it, each keeping every bit
                 // below the eighth and throwing the rest away.
@@ -3080,7 +3077,7 @@ fn the_ladder_answers_what_its_programs_say() {
                 _ if argc < 4 => i32::from(argc) + 4,
                 _ => 0,
             };
-            assert_eq!(status, answer, "{name}, argc={argc}");
+            assert_eq!(status, expected, "{name}, argc={argc}");
         }
     }
 }

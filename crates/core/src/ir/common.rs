@@ -68,7 +68,7 @@ impl rewrite::Pass for Common {
     ) -> bool {
         let [result] = *results else { return false };
         let class = rebuild.source().class(result);
-        if !matches!(class, Class::Held(_) | Class::Word | Class::Address) {
+        if !matches!(class, Class::Bounded(_) | Class::Word | Class::Address) {
             return false;
         }
         if let Op::Constant { value } = op {
@@ -117,9 +117,9 @@ impl rewrite::Pass for Common {
             self.current = Some(region);
         }
         let key = (class, expression);
-        if let Some(&held) = self.available.get(&key) {
-            self.canonical[result.index()] = self.canonical[held.index()];
-            rebuild.stands_for(result, rebuild.value(held));
+        if let Some(&previous) = self.available.get(&key) {
+            self.canonical[result.index()] = self.canonical[previous.index()];
+            rebuild.stands_for(result, rebuild.value(previous));
         } else {
             rebuild.copy(b, op, results, self);
             if self.available.len() == MAX_EXPRESSIONS {

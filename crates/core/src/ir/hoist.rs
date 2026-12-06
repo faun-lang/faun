@@ -161,8 +161,8 @@ fn closed(source: &Program, region: RegionId, constant: &[bool]) -> bool {
 
 fn within(source: &Program, region: RegionId, constant: &[bool], own: &mut [bool]) -> bool {
     let read = |own: &[bool], value: ValueId| constant[value.index()] || own[value.index()];
-    let held = source.region(region);
-    for &param in source.values(held.params) {
+    let available = source.region(region);
+    for &param in source.values(available.params) {
         own[param.index()] = true;
     }
     for (op, results) in source.walk(region) {
@@ -189,7 +189,7 @@ fn within(source: &Program, region: RegionId, constant: &[bool], own: &mut [bool
             own[value.index()] = true;
         }
     }
-    held.terminator.is_none_or(|terminator| {
+    available.terminator.is_none_or(|terminator| {
         terminator.exit != Exit::Return
             && source
                 .values(terminator.values)
@@ -229,14 +229,14 @@ impl Pass for Hoist {
         self.carried.push(carried.clone());
         let fresh = b.loop_(&start, &rebuild.classes(results), |b, now| {
             let (own, round) = now.split_at(params.len());
-            for (&was, &held) in carried.iter().zip(round) {
-                rebuild.stands_for(was, held);
+            for (&was, &available) in carried.iter().zip(round) {
+                rebuild.stands_for(was, available);
             }
             rebuild.region(b, body, own, self);
         });
         self.carried.pop();
-        for (&was, &held) in carried.iter().zip(&before) {
-            rebuild.stands_for(was, held);
+        for (&was, &available) in carried.iter().zip(&before) {
+            rebuild.stands_for(was, available);
         }
         for (&was, now) in results.iter().zip(fresh) {
             rebuild.stands_for(was, now);
@@ -263,11 +263,11 @@ impl Hoist {
     /// constants alone, with what each is worked out from.
     fn write_before(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, body: RegionId) {
         let source = rebuild.source();
-        let mut wanted = vec![false; source.values_count()];
+        let mut needed = vec![false; source.values_count()];
         let mut order = Vec::new();
-        self.roots(source, body, &mut wanted, &mut order);
+        self.roots(source, body, &mut needed, &mut order);
         for (op, results) in order {
-            if results.iter().all(|value| wanted[value.index()]) {
+            if results.iter().all(|value| needed[value.index()]) {
                 // Written as it stands: it is closed, and goes round with
                 // nothing of the loop it leaves.
                 rebuild.copy(b, op, &results, &mut AsItStands);
@@ -294,13 +294,13 @@ impl Hoist {
 
     /// Every instruction in `region` and the regions within it worked out
     /// from constants alone, in the order they are written, not looking
-    /// inside one that holds regions of its own; and, in `wanted`, the
+    /// inside one that holds regions of its own; and, in `needed`, the
     /// constructions among them and what each is worked out from.
     fn roots(
         &self,
         source: &Program,
         region: RegionId,
-        wanted: &mut Vec<bool>,
+        needed: &mut Vec<bool>,
         order: &mut Vec<(Op, Vec<ValueId>)>,
     ) {
         for (op, results) in source.walk(region) {
@@ -311,9 +311,9 @@ impl Hoist {
             if !results.is_empty() && results.iter().all(|value| self.constant[value.index()]) {
                 if constructs(source, op, results) {
                     for &value in results {
-                        wanted[value.index()] = true;
+                        needed[value.index()] = true;
                     }
-                    self.want(source, op, wanted);
+                    self.want(source, op, needed);
                 }
                 order.push((*op, results.to_vec()));
                 continue;
@@ -324,10 +324,10 @@ impl Hoist {
                     else_region,
                     ..
                 } => {
-                    self.roots(source, then_region, wanted, order);
-                    self.roots(source, else_region, wanted, order);
+                    self.roots(source, then_region, needed, order);
+                    self.roots(source, else_region, needed, order);
                 }
-                Op::Loop { body, .. } => self.roots(source, body, wanted, order),
+                Op::Loop { body, .. } => self.roots(source, body, needed, order),
                 _ => {}
             }
         }
@@ -335,7 +335,7 @@ impl Hoist {
 
     /// Mark as wanted everything `op` is worked out from, and what that is
     /// worked out from in turn.
-    fn want(&self, source: &Program, op: &Op, wanted: &mut [bool]) {
+    fn want(&self, source: &Program, op: &Op, needed: &mut [bool]) {
         let reads: Vec<ValueId> = match *op {
             Op::If {
                 condition,
@@ -355,10 +355,10 @@ impl Hoist {
             _ => source.operands(op).collect(),
         };
         for value in reads {
-            if !wanted[value.index()] {
-                wanted[value.index()] = true;
+            if !needed[value.index()] {
+                needed[value.index()] = true;
                 if let Some(writer) = self.writers[value.index()] {
-                    self.want(source, &writer, wanted);
+                    self.want(source, &writer, needed);
                 }
             }
         }
@@ -419,8 +419,8 @@ fn outside(source: &Program, region: RegionId) -> Vec<ValueId> {
 }
 
 fn gather(source: &Program, region: RegionId, own: &mut [bool], reads: &mut Vec<ValueId>) {
-    let held = source.region(region);
-    for &param in source.values(held.params) {
+    let available = source.region(region);
+    for &param in source.values(available.params) {
         own[param.index()] = true;
     }
     for (op, results) in source.walk(region) {
@@ -445,7 +445,7 @@ fn gather(source: &Program, region: RegionId, own: &mut [bool], reads: &mut Vec<
             own[value.index()] = true;
         }
     }
-    if let Some(terminator) = held.terminator {
+    if let Some(terminator) = available.terminator {
         let left: Vec<ValueId> = source.values(terminator.values).to_vec();
         reads.extend(left.into_iter().filter(|value| !own[value.index()]));
     }

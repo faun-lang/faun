@@ -78,10 +78,10 @@ fn rows_of_an_immortal_buffer_count_no_claims_to_it() {
         let mut outer = b.buffer_empty(rows);
         let mut start = b.constant(Class::Word, 0);
         for (at, (first, len)) in [(0, 2), (2, 3)].into_iter().enumerate() {
-            let held = b.constant(Class::Word, u64::try_from(at).unwrap());
+            let value = b.constant(Class::Word, u64::try_from(at).unwrap());
             let first = b.constant(Class::Word, first);
             let len = b.constant(Class::Word, len);
-            [outer, start] = b.buffer_push((outer, start, held), rows, &[table, first, len]);
+            [outer, start] = b.buffer_push((outer, start, value), rows, &[table, first, len]);
         }
         let len = b.buffer_field((Class::Word, rows), (outer, start), 2);
         b.ret(&[len]);
@@ -231,11 +231,11 @@ fn arithmetic_across_the_immediate_boundary_matches_the_reference() {
             p.define(test, |b, args| {
                 let left = b.convert(Class::Natural, args[0]);
                 let right = b.convert(Class::Natural, args[1]);
-                let answer = match op {
+                let result = match op {
                     Ok(op) => b.binary(op, left, right),
                     Err(relation) => b.compare(relation, left, right),
                 };
-                b.ret(&[answer]);
+                b.ret(&[result]);
             });
             let config = Config {
                 word_bits: bits,
@@ -253,15 +253,15 @@ fn arithmetic_across_the_immediate_boundary_matches_the_reference() {
                     let args = [BigUint::from(x), BigUint::from(y)];
                     let expected = run(&p, test, &args, bits).returned().unwrap()[0].clone();
                     let actual = run(&scalar, test, &args, bits);
-                    let answer = if op.is_ok() {
+                    let result = if op.is_ok() {
                         decoded(&scalar, &actual, bits)
                     } else {
                         actual.returned().unwrap()[0].clone()
                     };
-                    assert_eq!(answer, expected, "{bits} {op:?} {x} {y}");
+                    assert_eq!(result, expected, "{bits} {op:?} {x} {y}");
                     // An answer below half a word is an immediate, and one
                     // at or past it the one object still claimed.
-                    let object = op.is_ok() && answer >= BigUint::from(half);
+                    let object = op.is_ok() && result >= BigUint::from(half);
                     assert_eq!(
                         live_objects(&scalar, &actual, config),
                         usize::from(object),
@@ -405,7 +405,7 @@ fn natural_host_signatures_do_not_become_address_signatures() {
         name: "foreign".into(),
         offered: false,
         authority: false,
-        takes: vec![crate::platform::Takes::Scalar(Class::Natural)],
+        parameters: vec![crate::platform::Parameter::Scalar(Class::Natural)],
         returns: crate::platform::Returns::Value(Class::Natural),
         built: None,
         consumes: false,
@@ -447,7 +447,7 @@ fn exhaustion_preserves_effect_order_and_exits_instead_of_returning_zero() {
             name: "mark".into(),
             offered: false,
             authority: false,
-            takes: vec![],
+            parameters: vec![],
             returns: crate::platform::Returns::Unit,
             built: None,
             consumes: false,
@@ -546,8 +546,8 @@ fn source_host_arguments_are_not_implicitly_truncated() {
 fn scalar_fast_path_has_no_runtime_code_data_or_globals() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
-        let answer = b.constant(Class::Word, 42);
-        b.ret(&[answer]);
+        let result = b.constant(Class::Word, 42);
+        b.ret(&[result]);
     });
     let scalar = legalize(
         &p,
@@ -584,8 +584,8 @@ fn a_natural_written_over_in_place_is_given_up_where_it_is_written() {
         let seven = b.constant(Class::Natural, 7);
         let [buffer, start] = b.buffer_replace((buffer, start, one), zero, naturals, &[seven]);
         let read = b.buffer_field((Class::Natural, naturals), [buffer, start].into(), 0);
-        let held = b.convert(Class::fixed(8), read);
-        b.ret(&[held]);
+        let value = b.convert(Class::fixed(8), read);
+        b.ret(&[value]);
     });
     let config = fixed_heap(64, 512);
     let legalized = legalize(&source, config).unwrap();
@@ -679,16 +679,16 @@ fn a_front_of_words_turned_round_before_its_rest_held_twice_is_copied_where_it_i
         let one = b.constant(Class::Word, 1);
         let rest = b.binary(Binary::Add, start, two);
         let turned = b.buffer_prepend((buffer, rest, one), (buffer, start, two), word);
-        let mut answer = b.buffer_field((Class::Word, word), [buffer, start].into(), 0);
+        let mut result = b.buffer_field((Class::Word, word), [buffer, start].into(), 0);
         for at in 0..3 {
             let at = b.constant(Class::Word, at);
             let at = b.binary(Binary::Add, turned[1], at);
             let element = b.buffer_field((Class::Word, word), [turned[0], at].into(), 0);
             let ten = b.constant(Class::Word, 10);
-            answer = b.binary(Binary::Mul, answer, ten);
-            answer = b.binary(Binary::Add, answer, element);
+            result = b.binary(Binary::Mul, result, ten);
+            result = b.binary(Binary::Add, result, element);
         }
-        b.ret(&[answer]);
+        b.ret(&[result]);
     });
     let config = fixed_heap(64, 4096);
     let legalized = legalize(&source, config).unwrap();
@@ -719,16 +719,16 @@ fn words_moved_within_a_list_are_copied_where_they_are_moved() {
         }
         let (one, three) = (b.constant(Class::Word, 1), b.constant(Class::Word, 3));
         let moved = b.buffer_move(list, (one, three, zero), word);
-        let mut answer = zero;
+        let mut result = zero;
         for at in 0..4 {
             let at = b.constant(Class::Word, at);
             let at = b.binary(Binary::Add, moved[1], at);
             let element = b.buffer_field((Class::Word, word), [moved[0], at].into(), 0);
             let ten = b.constant(Class::Word, 10);
-            answer = b.binary(Binary::Mul, answer, ten);
-            answer = b.binary(Binary::Add, answer, element);
+            result = b.binary(Binary::Mul, result, ten);
+            result = b.binary(Binary::Add, result, element);
         }
-        b.ret(&[answer]);
+        b.ret(&[result]);
     });
     let mut moves = Vec::new();
     for inline_small in [true, false] {
@@ -769,7 +769,7 @@ fn two_byte_elements_put_last_first_are_copied_where_they_are_put() {
         let empty = (b.buffer_empty(short), zero, zero);
         let turned = b.buffer_prepend(empty, lists[2], short);
         let joined = b.buffer_prepend(lists[0], lists[1], short);
-        let mut answer = zero;
+        let mut result = zero;
         let ten = b.constant(Class::Word, 10);
         for (list, len) in [(turned, 2), (joined, 3)] {
             for at in 0..len {
@@ -777,11 +777,11 @@ fn two_byte_elements_put_last_first_are_copied_where_they_are_put() {
                 let at = b.binary(Binary::Add, list[1], at);
                 let element = b.buffer_field((Class::fixed(16), short), [list[0], at].into(), 0);
                 let element = b.convert(Class::Word, element);
-                answer = b.binary(Binary::Mul, answer, ten);
-                answer = b.binary(Binary::Add, answer, element);
+                result = b.binary(Binary::Mul, result, ten);
+                result = b.binary(Binary::Add, result, element);
             }
         }
-        b.ret(&[answer]);
+        b.ret(&[result]);
     });
     let config = fixed_heap(64, 4096);
     let legalized = legalize(&source, config).unwrap();
@@ -796,8 +796,8 @@ fn two_byte_elements_put_last_first_are_copied_where_they_are_put() {
 
 /// `made(n)`: a perfect tree `n` deep, each leaf the one object of seven
 /// laid out before the program runs.
-fn define_made(source: &mut Program, made: FunctionId) {
-    source.define(made, |b, args| {
+fn define_tree_builder(source: &mut Program, build_tree: FunctionId) {
+    source.define(build_tree, |b, args| {
         let zero = b.constant(Class::Word, 0);
         let done = b.compare(Relation::Equal, args[0], zero);
         let tree = b.if_(
@@ -816,8 +816,8 @@ fn define_made(source: &mut Program, made: FunctionId) {
             |b| {
                 let one = b.constant(Class::Word, 1);
                 let less = b.binary(Binary::Sub, args[0], one);
-                let left = b.call_one(made, &[less]);
-                let right = b.call_one(made, &[less]);
+                let left = b.call_one(build_tree, &[less]);
+                let right = b.call_one(build_tree, &[less]);
                 let node = b.shape(&[Class::Cell, Class::Cell]);
                 let tree = b.cell(1, node, &[left, right]);
                 b.yield_(&[tree]);
@@ -827,7 +827,7 @@ fn define_made(source: &mut Program, made: FunctionId) {
     });
 }
 
-/// `sum(tree)`: what the leaves of a tree `made` builds add to.
+/// `sum(tree)`: what the leaves of a tree `build_tree` builds add to.
 fn define_sum(source: &mut Program, sum: FunctionId) {
     source.define(sum, |b, args| {
         let tag = b.cell_tag(args[0]);
@@ -862,13 +862,13 @@ fn define_sum(source: &mut Program, sum: FunctionId) {
 #[test]
 fn a_region_constructor_holds_objects_laid_out_before_the_program_runs() {
     let (mut source, main) = Program::new("main");
-    let made = source.declare("made", &[Class::Word], &[Class::Cell]);
+    let build_tree = source.declare("made", &[Class::Word], &[Class::Cell]);
     let sum = source.declare("sum", &[Class::Cell], &[Class::Word]);
-    define_made(&mut source, made);
+    define_tree_builder(&mut source, build_tree);
     define_sum(&mut source, sum);
     source.define(main, |b, _| {
         let depth = b.constant(Class::Word, 6);
-        let tree = b.call_one(made, &[depth]);
+        let tree = b.call_one(build_tree, &[depth]);
         let total = b.call_one(sum, &[tree]);
         b.ret(&[total]);
     });

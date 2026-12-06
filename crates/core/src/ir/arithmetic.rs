@@ -9,7 +9,7 @@ pub(super) fn widest(a: Class, b: Class) -> Class {
         (Class::Word, _) | (_, Class::Word) => Class::Word,
         // What either can be, which is narrower than the wider of the two
         // wherever the two say more than a width does.
-        (Class::Held(a), Class::Held(b)) => Class::Held(a.or(b)),
+        (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(a.or(b)),
         _ => a,
     }
 }
@@ -30,7 +30,7 @@ fn room(a: Class, b: Class) -> Class {
     match (a, b) {
         (Class::Natural, _) | (_, Class::Natural) => Class::Natural,
         (Class::Word, _) | (_, Class::Word) => Class::Word,
-        (Class::Held(a), Class::Held(b)) => Class::Held(barb::Bounds {
+        (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(barb::Bounds {
             low: 0,
             high: a.high.zip(b.high).map(|(a, b)| a.max(b)),
         }),
@@ -80,8 +80,8 @@ pub(super) fn lower(
     // A bitwise or can set bits neither side's greatest has, but none
     // above the wider's top bit.
     let brought = match (op, brought) {
-        (Operation::Or | Operation::Xor, Class::Held(held)) => {
-            Class::Held(held.merged(barb::Bounds::at(0), false))
+        (Operation::Or | Operation::Xor, Class::Bounded(bounds)) => {
+            Class::Bounded(bounds.merged(barb::Bounds::at(0), false))
         }
         _ => brought,
     };
@@ -95,7 +95,7 @@ pub(super) fn lower(
     // An operand may be narrower than the width the answer is worked out
     // at, so the width is said rather than taken from whichever operand
     // happens to be on the left.
-    let answer = match op {
+    let computed = match op {
         Operation::Add => b.binary_at(class, Binary::Add, left, right),
         Operation::Mul => b.binary_at(class, Binary::Mul, left, right),
         Operation::Div => b.binary_at(class, Binary::Div, left, right),
@@ -108,7 +108,7 @@ pub(super) fn lower(
             unreachable!("comparison lowered separately")
         }
     };
-    at(b, answer, result)
+    at(b, computed, result)
 }
 
 /// A monus reads its operands as a comparison does, and answers at the
@@ -123,8 +123,8 @@ fn monus(b: &mut Builder, result: Class, left: ValueId, right: ValueId) -> Value
     if natural == (result == Class::Natural) {
         return b.binary_at(result, Binary::Monus, left, right);
     }
-    let answer = b.binary_at(class, Binary::Monus, left, right);
-    at(b, answer, result)
+    let computed = b.binary_at(class, Binary::Monus, left, right);
+    at(b, computed, result)
 }
 
 /// Two to the power of `exponent`, which is one moved up `exponent` places:
@@ -138,7 +138,7 @@ fn shifted_one(
     exponent: ValueId,
 ) -> Option<ValueId> {
     if b.known_number(base) != Some(2)
-        || !matches!(result, Class::Held(_) | Class::Word | Class::Natural)
+        || !matches!(result, Class::Bounded(_) | Class::Word | Class::Natural)
     {
         return None;
     }
@@ -182,7 +182,7 @@ fn power(
         let [built, base, exponent] = [state[0], state[1], state[2]];
         let zero = b.constant(counted, 0);
         let done = compare(b, Relation::Equal, exponent, zero);
-        b.leave_if(done, |b| b.break_(&[built]));
+        b.exit_if(done, |b| b.break_(&[built]));
         let two = b.constant(Class::fixed(2), 2);
         let low = lower(b, Operation::Mod, bit, exponent, two);
         let built = b.if_(
@@ -190,8 +190,8 @@ fn power(
             &[result],
             |b| {
                 let product = b.binary_at(result, Binary::Mul, built, base);
-                let kept = reduced(b, result, product, modulus);
-                b.yield_(&[kept]);
+                let remainder = reduced(b, result, product, modulus);
+                b.yield_(&[remainder]);
             },
             |b| b.yield_(&[built]),
         )[0];
@@ -240,8 +240,8 @@ pub(super) fn power_mod(
     // Reduce before narrowing the base: a wide input can have a small
     // remainder, but truncating it first would change that remainder.
     let base = lower(b, Operation::Mod, work, base, modulus);
-    let answer = power(b, work, base, exponent, Some(modulus));
-    at(b, answer, result)
+    let computed = power(b, work, base, exponent, Some(modulus));
+    at(b, computed, result)
 }
 
 fn reduced(b: &mut Builder, class: Class, value: ValueId, modulus: Option<ValueId>) -> ValueId {
