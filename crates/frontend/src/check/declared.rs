@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::failure;
 use crate::declarations as n;
-use crate::diagnostic::{Advised, Refusal};
+use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
@@ -15,10 +15,10 @@ pub(super) fn check(
     program: &n::Program,
     host: Option<ModuleId>,
     symbols: &Symbols,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     externals(program, host, symbols)?;
-    regular(&program.data, symbols)?;
-    inhabited(&program.data, symbols)
+    check_regular_recursion(&program.data, symbols)?;
+    check_inhabited(&program.data, symbols)
 }
 
 /// Refuse a definition left without clauses outside the host. A target
@@ -29,7 +29,7 @@ fn externals(
     program: &n::Program,
     host: Option<ModuleId>,
     symbols: &Symbols,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let bodyless = program
         .functions
         .iter()
@@ -56,8 +56,11 @@ fn externals(
 /// `Nest(a) : [Flat(a), Deeper(Nest((a, a)))]` does. Every size of it
 /// would be a type of its own, and a program holding one would ask for
 /// them without end.
-fn regular(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result<(), Refusal> {
-    let mut handed = Handed::default();
+fn check_regular_recursion(
+    data: &HashMap<Symbol, n::Data>,
+    symbols: &Symbols,
+) -> Result<(), PassError> {
+    let mut edges = ParameterEdges::default();
     for declared in data.values() {
         let fields = declared
             .constructors
@@ -65,7 +68,7 @@ fn regular(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result<(), Ref
             .flat_map(|constructor| &constructor.fields)
             .chain(declared.wrapper.iter().map(|wrapper| &wrapper.field));
         for field in fields {
-            hands_on(field, declared, data, &mut handed);
+            collect_parameter_edges(field, declared, data, &mut edges);
         }
     }
     let mut declarations: Vec<_> = data.values().collect();
@@ -73,11 +76,11 @@ fn regular(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result<(), Ref
     for declared in declarations {
         for parameter in 0..declared.parameters.len() {
             let from = (declared.name, parameter);
-            let grows = handed
+            let grows = edges
                 .get(&from)
                 .into_iter()
                 .flatten()
-                .any(|&(to, wrapped)| wrapped && reaches(&handed, to, from));
+                .any(|&(to, wrapped)| wrapped && reaches(&edges, to, from));
             if grows {
                 let name = symbols.spelling(declared.name);
                 return Err(failure(
@@ -98,20 +101,24 @@ fn regular(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result<(), Ref
 /// `Node : {file: File, next: Node}` does. Built up from the types some way
 /// of building needs nothing of that kind for. A declared type is taken to
 /// be buildable at any arguments where it is at its own.
-fn inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result<(), Refusal> {
+fn check_inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result<(), PassError> {
     let mut built: HashSet<Symbol> = HashSet::default();
     loop {
         let before = built.len();
         for declared in data.values() {
-            let mut ways = declared
+            let mut field_groups = declared
                 .constructors
                 .iter()
                 .map(|constructor| constructor.fields.iter().collect::<Vec<_>>())
                 .chain(declared.wrapper.iter().map(|wrapper| vec![&wrapper.field]))
                 .peekable();
-            let any_way = ways.peek().is_none();
-            if any_way
-                || ways.any(|fields| fields.iter().all(|field| buildable(field, data, &built)))
+            let has_no_fields = field_groups.peek().is_none();
+            if has_no_fields
+                || field_groups.any(|fields| {
+                    fields
+                        .iter()
+                        .all(|field| can_construct(field, data, &built))
+                })
             {
                 built.insert(declared.name);
             }
@@ -140,34 +147,38 @@ fn inhabited(data: &HashMap<Symbol, n::Data>, symbols: &Symbols) -> Result<(), R
 /// Whether a value of `ty` can be built, where the declared types in
 /// `built` can. A type variable, a function and the empty row are taken
 /// to be.
-fn buildable(ty: &h::Type, data: &HashMap<Symbol, n::Data>, built: &HashSet<Symbol>) -> bool {
+fn can_construct(ty: &h::Type, data: &HashMap<Symbol, n::Data>, built: &HashSet<Symbol>) -> bool {
     match ty {
         h::Type::Named(name, _) => !data.contains_key(name) || built.contains(name),
         h::Type::Variable(_) | h::Type::Hole | h::Type::Function(..) => true,
         h::Type::Variants(tags, _) => {
             tags.is_empty()
-                || tags
-                    .iter()
-                    .any(|tag| tag.fields.iter().all(|field| buildable(field, data, built)))
+                || tags.iter().any(|tag| {
+                    tag.fields
+                        .iter()
+                        .all(|field| can_construct(field, data, built))
+                })
         }
         h::Type::Record(fields, _) => fields
             .iter()
-            .all(|(_, field)| buildable(field, data, built)),
-        h::Type::Tuple(members) => members.iter().all(|member| buildable(member, data, built)),
+            .all(|(_, field)| can_construct(field, data, built)),
+        h::Type::Tuple(members) => members
+            .iter()
+            .all(|member| can_construct(member, data, built)),
     }
 }
 
 /// Each declared type's parameter, by position, and the parameters of the
 /// declared types it is handed to, with whether it is wrapped in another
 /// type there rather than handed on whole.
-type Handed = HashMap<(Symbol, usize), Vec<((Symbol, usize), bool)>>;
+type ParameterEdges = HashMap<(Symbol, usize), Vec<((Symbol, usize), bool)>>;
 
 /// Record what `declared` hands each of its parameters to within `ty`.
-fn hands_on(
+fn collect_parameter_edges(
     ty: &h::Type,
     declared: &n::Data,
     data: &HashMap<Symbol, n::Data>,
-    handed: &mut Handed,
+    edges: &mut ParameterEdges,
 ) {
     if let h::Type::Named(name, arguments) = ty
         && data.contains_key(name)
@@ -176,7 +187,7 @@ fn hands_on(
             for (index, parameter) in declared.parameters.iter().enumerate() {
                 if mentions(argument, *parameter) {
                     let wrapped = *argument != h::Type::Variable(*parameter);
-                    handed
+                    edges
                         .entry((declared.name, index))
                         .or_default()
                         .push(((*name, at), wrapped));
@@ -185,7 +196,7 @@ fn hands_on(
         }
     }
     for part in ty.children() {
-        hands_on(part, declared, data, handed);
+        collect_parameter_edges(part, declared, data, edges);
     }
 }
 
@@ -200,7 +211,7 @@ fn mentions(ty: &h::Type, variable: Symbol) -> bool {
 
 /// Whether a parameter handed on from `from` arrives, by any number of
 /// steps, at `to`.
-fn reaches(handed: &Handed, from: (Symbol, usize), to: (Symbol, usize)) -> bool {
+fn reaches(edges: &ParameterEdges, from: (Symbol, usize), to: (Symbol, usize)) -> bool {
     let mut seen = HashSet::default();
     let mut pending = vec![from];
     while let Some(at) = pending.pop() {
@@ -208,7 +219,7 @@ fn reaches(handed: &Handed, from: (Symbol, usize), to: (Symbol, usize)) -> bool 
             return true;
         }
         if seen.insert(at) {
-            pending.extend(handed.get(&at).into_iter().flatten().map(|&(next, _)| next));
+            pending.extend(edges.get(&at).into_iter().flatten().map(|&(next, _)| next));
         }
     }
     false

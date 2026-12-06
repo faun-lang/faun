@@ -210,7 +210,7 @@ impl Member {
     /// `(T, T) -> Order`, `T -> Str` or `(T, h) -> h`.
     fn fits(self, signature: &h::SignatureDecl, data: &n::Data, prelude: &PreludeIds) -> bool {
         let own = |ty: &h::Type| matches!(ty, h::Type::Named(name, _) if *name == data.name);
-        let named = |answer: Symbol| matches!(&signature.result, h::Type::Named(name, arguments) if *name == answer && arguments.is_empty());
+        let named = |expected_name: Symbol| matches!(&signature.result, h::Type::Named(name, arguments) if *name == expected_name && arguments.is_empty());
         match (self, signature.parameters.as_slice()) {
             (Self::Equals, [a, b]) => own(a) && own(b) && named(prelude.bool_),
             (Self::Cmp, [a, b]) => own(a) && own(b) && named(prelude.order),
@@ -324,7 +324,7 @@ impl Writer<'_> {
             let (left, right) = pair(constructor, count);
             let mut result = None;
             for index in 0..count {
-                let equal = self.ask(index, count);
+                let equal = self.compare_fields(index, count);
                 result = Some(match result {
                     None => equal,
                     Some(before) => self.expr(h::ExprKind::Binary(
@@ -353,7 +353,7 @@ impl Writer<'_> {
             let (left, right) = pair(constructor, count);
             let mut result = None;
             for index in 0..count {
-                let order = self.ask(index, count);
+                let order = self.compare_fields(index, count);
                 result = Some(match result {
                     None => order,
                     Some(before) => {
@@ -446,7 +446,7 @@ impl Writer<'_> {
     }
 
     /// The left's field `index` asked the member of the right's.
-    fn ask(&mut self, index: usize, count: usize) -> h::Expr {
+    fn compare_fields(&mut self, index: usize, count: usize) -> h::Expr {
         let left = self.local(index);
         let right = self.local(count + index);
         self.expr(h::ExprKind::Method(

@@ -6,22 +6,22 @@
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use super::joins::never;
-use super::unify::{Scheme, free_variables, replaced, show, show_apart, ty_embeds};
+use super::joins::is_never;
+use super::unify::{Scheme, format_type_pair, free_variables, replaced, show, ty_embeds};
 use super::{
-    Asked, Bound, Checker, Finish, Marks, MethodImpl, Misfit, PendingMethod, PendingNumeral,
-    PendingTag, Places, Reach, Reading, apply_signature, extra_arguments, failure,
+    Bound, CallMismatch, Checker, Finish, Marks, MethodImpl, NumeralOperation, PendingMethod,
+    PendingNumeral, PendingTag, Places, Reach, Reading, apply_signature, extra_arguments, failure,
     missing_arguments,
 };
 use super::{Ty, View};
 use crate::blessed::{self, NumeralType};
 use crate::declarations as n;
-use crate::diagnostic::{Advised, Refusal, counted, given};
+use crate::diagnostic::{Advised, PassError, counted, given};
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
 
 /// A record a declared type holds in a constructor's fields.
-struct Held {
+struct ConstructorRecord {
     constructor: Symbol,
     /// Whether it is the record the type wraps.
     wraps: bool,
@@ -74,17 +74,18 @@ impl Checker<'_> {
         pending: &PendingTag,
         at: usize,
         field: &Ty,
-        wanted: &Ty,
-    ) -> Result<(), Refusal> {
+        expected_type: &Ty,
+    ) -> Result<(), PassError> {
         let Some(&(site, span)) = pending.field_sites.get(at) else {
-            return self.unify_at(pending.module, pending.span, field, wanted);
+            return self.unify_at(pending.module, pending.span, field, expected_type);
         };
         let widened = self
             .infer
-            .subsume(field, wanted)
-            .map_err(|reason| self.mismatch(pending.module, span, field, wanted, &reason))?;
+            .subsume(field, expected_type)
+            .map_err(|reason| self.mismatch(pending.module, span, field, expected_type, &reason))?;
         if widened {
-            self.widenings.push((pending.module, span, site, *wanted));
+            self.widenings
+                .push((pending.module, span, site, *expected_type));
         }
         Ok(())
     }
@@ -104,7 +105,7 @@ impl Checker<'_> {
         (receiver, name, member): (&h::Expr, Symbol, Option<crate::ast::Span>),
         arguments: &[h::Expr],
         locals: &mut Vec<Option<Scheme>>,
-    ) -> Result<Ty, Refusal> {
+    ) -> Result<Ty, PassError> {
         let places = Places {
             receiver: receiver.span,
             member,
@@ -139,8 +140,8 @@ impl Checker<'_> {
             result,
             reach: if member { Reach::Bare } else { Reach::Called },
             resolved: false,
-            owed: None,
-            owing: None,
+            required_by: None,
+            parent_requirement: None,
             numeral: None,
             origin: None,
             defaulted: None,
@@ -161,7 +162,7 @@ impl Checker<'_> {
         span: crate::ast::Span,
         definition: Symbol,
         replacements: &HashMap<u32, Ty>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         let Some(bounds) = self.bounds.get(&definition).cloned() else {
             return Ok(());
         };
@@ -171,13 +172,18 @@ impl Checker<'_> {
                 continue;
             };
             let skipped = usize::from(!bound.associated);
-            let asked = self.infer.resolve(Ty::function(
+            let required_ty = self.infer.resolve(Ty::function(
                 std::iter::once(bound.owner)
                     .chain(parameters.iter().skip(skipped).copied())
                     .collect(),
                 result,
             ));
-            if self.owed_again(bound.member, definition, &asked, (module, span))? {
+            if self.is_recursive_requirement(
+                bound.member,
+                definition,
+                &required_ty,
+                (module, span),
+            )? {
                 continue;
             }
             self.pending_methods.push(PendingMethod {
@@ -196,14 +202,14 @@ impl Checker<'_> {
                     Reach::Called
                 },
                 resolved: false,
-                owed: Some((definition, bound.through)),
-                owing: self.obliging,
+                required_by: Some((definition, bound.through)),
+                parent_requirement: self.resolving_requirement,
                 numeral: bound.numeral,
                 origin: bound.origin,
                 defaulted: None,
                 places: None,
                 shown: self
-                    .obliging
+                    .resolving_requirement
                     .and_then(|index| self.pending_methods[index].shown),
             });
         }
@@ -215,17 +221,20 @@ impl Checker<'_> {
     /// owing that: then it is met where that one is, as a call of itself
     /// is. One asked again at a larger type would owe another larger still
     /// each time it is met, and is refused.
-    fn owed_again(
+    fn is_recursive_requirement(
         &self,
         member: Symbol,
         definition: Symbol,
-        asked: &Ty,
+        required_ty: &Ty,
         (module, span): (ModuleId, crate::ast::Span),
-    ) -> Result<bool, Refusal> {
-        let mut owing = self.obliging;
-        while let Some(index) = owing {
+    ) -> Result<bool, PassError> {
+        let mut parent_requirement = self.resolving_requirement;
+        while let Some(index) = parent_requirement {
             let pending = &self.pending_methods[index];
-            if pending.name == member && pending.owed.is_some_and(|(owner, _)| owner == definition)
+            if pending.name == member
+                && pending
+                    .required_by
+                    .is_some_and(|(owner, _)| owner == definition)
             {
                 let earlier = self.infer.resolve(Ty::function(
                     std::iter::once(pending.receiver)
@@ -233,10 +242,10 @@ impl Checker<'_> {
                         .collect(),
                     pending.result,
                 ));
-                if earlier == *asked {
+                if earlier == *required_ty {
                     return Ok(true);
                 }
-                if ty_embeds(earlier, asked) {
+                if ty_embeds(earlier, required_ty) {
                     let name = self.symbols.spelling(member);
                     return Err(failure(
                         module,
@@ -247,7 +256,7 @@ impl Checker<'_> {
                     .help("bound the method by types no larger than its own"));
                 }
             }
-            owing = pending.owing;
+            parent_requirement = pending.parent_requirement;
         }
         Ok(false)
     }
@@ -258,8 +267,8 @@ impl Checker<'_> {
             numerals: self.pending_numerals.len(),
             tags: self.pending_tags.len(),
             closings: self.pending_closings.len(),
-            handings: self.handings.len(),
-            ways: self.pending_ways.len(),
+            function_inputs: self.function_inputs.len(),
+            join_inputs: self.pending_join_inputs.len(),
         }
     }
 
@@ -271,39 +280,39 @@ impl Checker<'_> {
         &mut self,
         marks: Marks,
         finish: Finish<'_>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         let finished = self.settle_pending(marks, finish);
-        self.stored_function(marks.handings)?;
+        self.stored_function(marks.function_inputs)?;
         finished
     }
 
-    /// The first expression since `handings` handed a function that builds
+    /// The first expression since `function_inputs` handed a function that builds
     /// a value holding one: a record, tuple, list or tag written with it,
     /// or what a generic definition answers from it. A function answered
     /// is left to specialization, which also catches one whose type is
     /// known only there.
-    fn stored_function(&self, handings: usize) -> Result<(), Refusal> {
-        for handing in &self.handings[handings..] {
-            let resolved = self.infer.resolve(handing.ty);
-            if matches!(resolved.view(), View::Function(..)) || !holds_function(&resolved) {
+    fn stored_function(&self, function_inputs: usize) -> Result<(), PassError> {
+        for inputs in &self.function_inputs[function_inputs..] {
+            let resolved = self.infer.resolve(inputs.ty);
+            if matches!(resolved.view(), View::Function(..)) || !contains_function(&resolved) {
                 continue;
             }
-            let handed_function = handing
-                .handed
+            let has_function_input = inputs
+                .types
                 .iter()
                 .any(|ty| matches!(self.infer.resolve(ty).view(), View::Function(..)));
-            if !handed_function {
+            if !has_function_input {
                 continue;
             }
             let message = format!("`{}` holds a function", show(resolved, self.symbols));
-            return Err(Refusal::at(handing.module, handing.span, message)
+            return Err(PassError::at(inputs.module, inputs.span, message)
                 .note("data may not store functions; a function is passed into a call"));
         }
         Ok(())
     }
 
     /// [`Self::finish_pending`]'s settling, before what it built is looked at.
-    fn settle_pending(&mut self, marks: Marks, finish: Finish<'_>) -> Result<(), Refusal> {
+    fn settle_pending(&mut self, marks: Marks, finish: Finish<'_>) -> Result<(), PassError> {
         let (method_start, numeral_start) = (marks.methods, marks.numerals);
         // Once its definition is done, a receiver nothing typed is the one
         // type in scope whose method fits, before anything takes a default,
@@ -319,7 +328,7 @@ impl Checker<'_> {
         self.settle_by(marks, pass, &open)?;
         // A way into a join whose type nothing decided answers the join's
         // type, before anything takes a default.
-        if self.settle_ways(marks, true)? {
+        if self.resolve_join_inputs(marks, true)? {
             self.settle_by(marks, pass, &open)?;
         }
         // A word nothing decided takes its one declared reading, before a
@@ -380,12 +389,12 @@ impl Checker<'_> {
                         && !is_generic(self, &generic, &numeral.ty)
                 })
             };
-            let owed = |negative: bool| {
+            let conversion = |negative: bool| {
                 (method_start..self.pending_methods.len()).find(|&index| {
                     let pending = &self.pending_methods[index];
                     pending.numeral.is_some()
                         && !pending.resolved
-                        && (pending.numeral == Some(Asked::Negation)) == negative
+                        && (pending.numeral == Some(NumeralOperation::Negation)) == negative
                         && matches!(self.infer.resolve(pending.receiver).view(), View::Var(_))
                         && !is_generic(self, &generic, &pending.receiver)
                 })
@@ -400,9 +409,9 @@ impl Checker<'_> {
                     (numeral.module, numeral.span, numeral.ty, decimal, at)
                 });
                 let carried = || {
-                    let pending = &self.pending_methods[owed(negative)?];
+                    let pending = &self.pending_methods[conversion(negative)?];
                     let ty = pending.receiver;
-                    let decimal = self.owes_decimal(method_start, &ty);
+                    let decimal = self.requires_decimal(method_start, &ty);
                     let at = pending.origin.unwrap_or((pending.module, pending.span));
                     Some((pending.module, pending.span, ty, decimal, at))
                 };
@@ -506,10 +515,10 @@ impl Checker<'_> {
 
     /// Whether a numeral a definition used here carries in at `receiver`
     /// is a decimal, owing its `of_decimal`: its default is a float.
-    fn owes_decimal(&self, start: usize, receiver: &Ty) -> bool {
+    fn requires_decimal(&self, start: usize, receiver: &Ty) -> bool {
         let receiver = self.infer.resolve(receiver);
         self.pending_methods[start..].iter().any(|pending| {
-            pending.numeral == Some(Asked::Decimal)
+            pending.numeral == Some(NumeralOperation::Decimal)
                 && self.infer.resolve(pending.receiver) == receiver
         })
     }
@@ -517,7 +526,7 @@ impl Checker<'_> {
     /// A numeral at the type its position gave it: a natural, what an
     /// integer's or a word's `from_nat` answers for it, or for a decimal a
     /// call of its float's `of_decimal`.
-    fn elaborate(&mut self, numeral: &PendingNumeral) -> Result<(), Refusal> {
+    fn elaborate(&mut self, numeral: &PendingNumeral) -> Result<(), PassError> {
         let ty = self.infer.resolve(numeral.ty);
         let float = match ty.view() {
             View::Named(name, []) => self.prelude.floats.iter().find(|float| float.ty == name),
@@ -581,28 +590,29 @@ impl Checker<'_> {
             _ => {
                 let shown = show(ty, self.symbols);
                 let message = format!("a numeral cannot be a `{shown}`");
-                let refused = failure(numeral.module, numeral.span, message)
+                let error = failure(numeral.module, numeral.span, message)
                     .label(format!("expected `{shown}`, found a numeral"))
                     .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`");
                 let converts = matches!(ty.view(), View::Named(owner, _)
                     if self.symbols.find("of_nat").and_then(|of_nat| self.methods.get(&of_nat))
                         .is_some_and(|owned| owned.iter().any(|method| method.owner == owner)));
                 return Err(if converts {
-                    refused.help(format!("make one from a `Nat` with `{shown}.of_nat`"))
-                } else if never(&ty) {
-                    refused.note(
+                    error.help(format!("make one from a `Nat` with `{shown}.of_nat`"))
+                } else if is_never(&ty) {
+                    error.note(
                         "nothing is a `[]`: a body of that type ends with a call that never answers, as `host.exit!(0)`",
                     )
                 } else {
-                    refused
+                    error
                 });
             }
         };
-        let refuse = |error: blessed::LiteralElaborationError| {
+        let elaboration_error = |error: blessed::LiteralElaborationError| {
             error.advise(failure(numeral.module, numeral.span, error.to_string()))
         };
         if numeral.character {
-            blessed::character(&numeral.magnitude, kind, self.prelude).map_err(refuse)?;
+            blessed::character(&numeral.magnitude, kind, self.prelude)
+                .map_err(elaboration_error)?;
         }
         let value = blessed::numeral(
             numeral.magnitude.clone(),
@@ -611,10 +621,10 @@ impl Checker<'_> {
             kind,
             self.prelude,
         )
-        .map_err(refuse)?;
+        .map_err(elaboration_error)?;
         // Whether the type takes the number waits on its `from_nat`, which
         // may be checked with this numeral: asked once all are.
-        let asked = match &value {
+        let conversion = match &value {
             blessed::LiteralExpr::Call(_, negated) => negated.first(),
             written => Some(written),
         };
@@ -623,12 +633,14 @@ impl Checker<'_> {
             NumeralType::Int => Some(self.prelude.int),
             NumeralType::Word(word) => Some(word.ty),
         };
-        if let (Some(ty), Some(asked @ blessed::LiteralExpr::Narrowed { .. })) = (owner, asked) {
+        if let (Some(ty), Some(conversion @ blessed::LiteralExpr::Narrowed { .. })) =
+            (owner, conversion)
+        {
             self.checked.narrowed.push(crate::typed::Written {
                 module: numeral.module,
                 span: numeral.span,
                 ty,
-                numeral: asked.clone(),
+                numeral: conversion.clone(),
             });
         }
         if let Some(site) = numeral.site {
@@ -639,7 +651,7 @@ impl Checker<'_> {
 
     /// A binding settles what it can and leaves the rest to its definition,
     /// which may yet decide a numeral's type or a method's receiver.
-    fn finish_binding(&mut self, marks: Marks) -> Result<(), Refusal> {
+    fn finish_binding(&mut self, marks: Marks) -> Result<(), PassError> {
         for index in marks.numerals..self.pending_numerals.len() {
             let numeral = self.pending_numerals[index].clone();
             if numeral.resolved || matches!(self.infer.resolve(numeral.ty).view(), View::Var(_)) {
@@ -748,11 +760,11 @@ impl Checker<'_> {
     /// written so, at each specialization: the component owes both as
     /// bounds, and the numeral waits for its type. A decimal is built
     /// through its type's `of_decimal`.
-    fn defer_numeral(&mut self, numeral: &PendingNumeral) -> Result<(), Refusal> {
-        let (builder, asked) = if numeral.scale.is_some() {
-            ("of_decimal", Asked::Decimal)
+    fn defer_numeral(&mut self, numeral: &PendingNumeral) -> Result<(), PassError> {
+        let (builder, operation) = if numeral.scale.is_some() {
+            ("of_decimal", NumeralOperation::Decimal)
         } else {
-            ("from_nat", Asked::Natural)
+            ("from_nat", NumeralOperation::Natural)
         };
         let builder = self.method_symbol(numeral.module, numeral.span, builder)?;
         let nat = Ty::named(self.prelude.nat, Vec::new());
@@ -761,8 +773,8 @@ impl Checker<'_> {
         let (arguments, result) = if numeral.scale.is_some() {
             (vec![nat, nat], numeral.ty)
         } else {
-            let refused = self.infer.fresh();
-            let result = Ty::named(self.prelude.result, vec![numeral.ty, refused]);
+            let error_ty = self.infer.fresh();
+            let result = Ty::named(self.prelude.result, vec![numeral.ty, error_ty]);
             (vec![nat], result)
         };
         self.pending_methods.push(PendingMethod {
@@ -775,9 +787,9 @@ impl Checker<'_> {
             result,
             reach: Reach::Type,
             resolved: false,
-            owed: None,
-            owing: None,
-            numeral: Some(asked),
+            required_by: None,
+            parent_requirement: None,
+            numeral: Some(operation),
             origin: None,
             defaulted: None,
             places: None,
@@ -795,9 +807,9 @@ impl Checker<'_> {
                 result: numeral.ty,
                 reach: Reach::Called,
                 resolved: false,
-                owed: None,
-                owing: None,
-                numeral: Some(Asked::Negation),
+                required_by: None,
+                parent_requirement: None,
+                numeral: Some(NumeralOperation::Negation),
                 origin: None,
                 defaulted: None,
                 places: None,
@@ -822,7 +834,7 @@ impl Checker<'_> {
     /// checked: each becomes a bound its definitions carry, and a call
     /// written through one is recorded as a call through a bound. The same
     /// member on the same variable twice is one bound, at one type.
-    pub(super) fn inferred_bounds(&mut self, marks: Marks) -> Result<Vec<Bound>, Refusal> {
+    pub(super) fn inferred_bounds(&mut self, marks: Marks) -> Result<Vec<Bound>, PassError> {
         let mut bounds: Vec<Bound> = Vec::new();
         for index in marks.methods..self.pending_methods.len() {
             let pending = self.pending_methods[index].clone();
@@ -869,7 +881,7 @@ impl Checker<'_> {
     /// Settle methods, claimed words and the ways into joins together
     /// until none moves: a method's answer can decide a word's position or
     /// a way's type, and a word's reading a method's receiver.
-    pub(super) fn settle(&mut self, marks: Marks) -> Result<(), Refusal> {
+    pub(super) fn settle(&mut self, marks: Marks) -> Result<(), PassError> {
         self.settle_by(marks, Pass::Waiting, &HashSet::default())
     }
 
@@ -880,12 +892,12 @@ impl Checker<'_> {
         marks: Marks,
         pass: Pass,
         generic: &HashSet<u32>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         loop {
             self.settle_methods(marks.methods, pass, generic)?;
             let tags = self.settle_tags(marks.tags)?;
-            let ways = self.settle_ways(marks, false)?;
-            if !tags && !ways {
+            let joins_changed = self.resolve_join_inputs(marks, false)?;
+            if !tags && !joins_changed {
                 return Ok(());
             }
         }
@@ -894,7 +906,7 @@ impl Checker<'_> {
     /// Give every pending word whose position has a type its reading there:
     /// a tag row takes the tag, anything else a declared constructor.
     /// Answers whether any did.
-    fn settle_tags(&mut self, start: usize) -> Result<bool, Refusal> {
+    fn settle_tags(&mut self, start: usize) -> Result<bool, PassError> {
         let mut progress = self.settle_bare(false)?;
         for index in start..self.pending_tags.len() {
             if self.pending_tags[index].resolved {
@@ -911,13 +923,13 @@ impl Checker<'_> {
                         .iter()
                         .find(|(label, _)| *label == pending.dual.spelling)
                     {
-                        Some((_, wanted)) if wanted.len() == fields.len() => {
-                            for (at, (field, wanted)) in
-                                fields.iter().zip(wanted.iter()).enumerate()
+                        Some((_, expected_type)) if expected_type.len() == fields.len() => {
+                            for (at, (field, expected_type)) in
+                                fields.iter().zip(expected_type.iter()).enumerate()
                             {
-                                self.field_flows(&pending, at, field, wanted)?;
+                                self.field_flows(&pending, at, field, expected_type)?;
                             }
-                            wanted.to_vec()
+                            expected_type.to_vec()
                         }
                         _ => fields,
                     };
@@ -939,14 +951,14 @@ impl Checker<'_> {
     /// function's answer is the tag with the function's parameters as its
     /// fields, anything else the tag with none. Where nothing decided, and
     /// `default` says so, it is the tag with none.
-    fn settle_bare(&mut self, default: bool) -> Result<bool, Refusal> {
+    fn settle_bare(&mut self, default: bool) -> Result<bool, PassError> {
         let mut progress = false;
         for index in 0..self.pending_bare.len() {
             let pending = self.pending_bare[index].clone();
             if pending.resolved {
                 continue;
             }
-            let wanted = match self.infer.resolve(pending.ty).view() {
+            let expected_type = match self.infer.resolve(pending.ty).view() {
                 View::Var(_) if !default => continue,
                 View::Function(parameters, _) => {
                     let row = self.tag(pending.label, parameters.to_vec());
@@ -955,7 +967,7 @@ impl Checker<'_> {
                 _ => self.tag(pending.label, Vec::new()),
             };
             // The position wants its type; the tag is what is there.
-            self.unify_at(pending.module, pending.span, &wanted, &pending.ty)?;
+            self.unify_at(pending.module, pending.span, &expected_type, &pending.ty)?;
             self.pending_bare[index].resolved = true;
             progress = true;
         }
@@ -964,7 +976,7 @@ impl Checker<'_> {
 
     /// Read a pending word as the declared constructor its position
     /// demands: its only claimant, or the one whose type the position has.
-    fn settle_nominal(&mut self, pending: &PendingTag) -> Result<(), Refusal> {
+    fn settle_nominal(&mut self, pending: &PendingTag) -> Result<(), PassError> {
         let chosen = match pending.dual.candidates.as_slice() {
             [only] => *only,
             candidates => {
@@ -1023,12 +1035,12 @@ impl Checker<'_> {
         // Where the position already has a type, that the constructor
         // builds another is the whole of what is wrong.
         let builds = |checker: &mut Self, built: &Ty| {
-            let wanted = checker.infer.resolve(pending.result);
+            let expected_type = checker.infer.resolve(pending.result);
             checker.infer.unify(pending.result, built).map_err(|_| {
-                let (wanted, built) =
-                    show_apart(wanted, checker.infer.resolve(built), checker.symbols);
+                let (expected_type, built) =
+                    format_type_pair(expected_type, checker.infer.resolve(built), checker.symbols);
                 failure(pending.module, pending.span, "mismatched types")
-                    .expected_found(wanted, built.clone())
+                    .expected_found(expected_type, built.clone())
                     .note(format!(
                         "`{}` builds `{built}`",
                         checker.symbols.text(pending.dual.spelling)
@@ -1081,7 +1093,7 @@ impl Checker<'_> {
 
     /// The one honest ambiguity: several types claim the word, and nothing
     /// says which type its position has.
-    fn ambiguous(&self, pending: &PendingTag) -> Refusal {
+    fn ambiguous(&self, pending: &PendingTag) -> PassError {
         let word = self.symbols.text(pending.dual.spelling);
         let readings: Vec<_> = pending
             .dual
@@ -1106,7 +1118,7 @@ impl Checker<'_> {
         start: usize,
         pass: Pass,
         generic: &HashSet<u32>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         let final_pass = pass == Pass::Final;
         let mut generic = generic.clone();
         let mut unresolved: Vec<_> = (start..self.pending_methods.len())
@@ -1228,25 +1240,25 @@ impl Checker<'_> {
                     [] => {
                         let name = self.symbols.text(pending.name);
                         let receiver = self.infer.resolve(pending.receiver);
-                        let refused = match receiver.view() {
+                        let error = match receiver.view() {
                             View::Var(_) => {
                                 let message = format!("no field or method `{name}` is in scope");
                                 failure(pending.module, pending.span, message)
                             }
                             // A signature's variable has only what its bounds give.
                             View::Rigid(_) => self.unbounded(&pending),
-                            _ if let Some(refused) = self.unordered(&pending, &receiver) => refused,
+                            _ if let Some(error) = self.unordered(&pending, &receiver) => error,
                             _ => self.lacking(&pending, &receiver),
                         };
-                        return Err(refused);
+                        return Err(error);
                     }
                     [candidate] => {
-                        if let Some(refused) = self.no_numeral(&pending) {
-                            return Err(refused);
+                        if let Some(error) = self.no_numeral(&pending) {
+                            return Err(error);
                         }
-                        self.obliging = Some(index);
+                        self.resolving_requirement = Some(index);
                         let applied = self.apply_method(&pending, candidate);
-                        self.obliging = None;
+                        self.resolving_requirement = None;
                         applied?;
                         self.pending_methods[index].resolved = true;
                         progress = true;
@@ -1292,8 +1304,8 @@ impl Checker<'_> {
     /// where the type has one and still takes no numeral: only the
     /// prelude's integers do, whatever a type defines. Told where the type
     /// is handed, with the numeral it would have been.
-    fn no_numeral(&self, pending: &PendingMethod) -> Option<Refusal> {
-        if pending.numeral != Some(Asked::Natural) {
+    fn no_numeral(&self, pending: &PendingMethod) -> Option<PassError> {
+        if pending.numeral != Some(NumeralOperation::Natural) {
             return None;
         }
         let receiver = self.infer.resolve(pending.receiver);
@@ -1310,7 +1322,7 @@ impl Checker<'_> {
             return None;
         }
         let shown = show(receiver, self.symbols);
-        let refused = failure(
+        let error = failure(
             pending.module,
             pending.span,
             format!("a numeral cannot be a `{shown}`"),
@@ -1318,9 +1330,9 @@ impl Checker<'_> {
         .note("a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`");
         Some(match pending.origin {
             Some((module, span)) if (module, span) != (pending.module, pending.span) => {
-                refused.also(module, span, format!("this numeral would be a `{shown}`"))
+                error.also(module, span, format!("this numeral would be a `{shown}`"))
             }
-            _ => refused,
+            _ => error,
         })
     }
 
@@ -1328,11 +1340,11 @@ impl Checker<'_> {
     /// `pending` asks for. Where a numeral's default chose the type, it is
     /// told where the member is asked for, beside the numeral, rather than
     /// at the use that took the default, far from both.
-    fn lacking(&self, pending: &PendingMethod, receiver: &Ty) -> Refusal {
+    fn lacking(&self, pending: &PendingMethod, receiver: &Ty) -> PassError {
         let name = self.symbols.text(pending.name);
         let shown = show(receiver, self.symbols);
         let message = format!("`{shown}` has no field or method `{name}`");
-        let refused = match &pending.defaulted {
+        let error = match &pending.defaulted {
             Some(((module, span), default)) => {
                 let (at_module, at_span) = pending.origin.unwrap_or((pending.module, pending.span));
                 let default = show(default, self.symbols);
@@ -1345,10 +1357,10 @@ impl Checker<'_> {
             None => failure(pending.module, pending.span, message),
         };
         if let Some(help) = pending.site.and_then(|site| self.prefix_helps.get(&site)) {
-            return refused.help(*help);
+            return error.help(*help);
         }
         if let Some(help) = self.derivable(pending.name, receiver) {
-            return refused.help(help);
+            return error.help(help);
         }
         let int = self.prelude.int;
         let int_has = self
@@ -1361,9 +1373,9 @@ impl Checker<'_> {
             } else {
                 "`Nat` has no negative numbers: use `Int` here, for example by writing `Int.of_nat(…)`"
             };
-            return refused.help(help);
+            return error.help(help);
         }
-        refused
+        error
     }
 
     /// Leave the failed expectation's side `root` shows unshown, as
@@ -1400,7 +1412,7 @@ impl Checker<'_> {
         let is = |derived: Option<Symbol>| derived == Some(member);
         // A record has no order, so `cmp` is not derived from one: the
         // type writes its own.
-        if is(self.prelude.cmp) && self.held_record(data).is_some() {
+        if is(self.prelude.cmp) && self.find_constructor_record(data).is_some() {
             return Some(format!(
                 "`{name}` holds a record, which has no order: {}",
                 self.write_cmp(data)
@@ -1442,7 +1454,7 @@ impl Checker<'_> {
     /// `{name, age}` says which field comes first. Asked by a `cmp` a
     /// type derives, it is that type that cannot have one derived, and
     /// writes its own; asked elsewhere, the order is by a key.
-    fn unordered(&self, pending: &PendingMethod, receiver: &Ty) -> Option<Refusal> {
+    fn unordered(&self, pending: &PendingMethod, receiver: &Ty) -> Option<PassError> {
         let View::Record(fields, _) = receiver.view() else {
             return None;
         };
@@ -1501,7 +1513,7 @@ impl Checker<'_> {
     }
 
     /// A record `data` holds as one of a constructor's fields.
-    fn held_record(&self, data: &n::Data) -> Option<Held> {
+    fn find_constructor_record(&self, data: &n::Data) -> Option<ConstructorRecord> {
         let wrapper = data
             .wrapper
             .iter()
@@ -1518,7 +1530,7 @@ impl Checker<'_> {
                     return None;
                 };
                 fields.iter().find_map(|field| match field.view() {
-                    View::Record(fields, None) => Some(Held {
+                    View::Record(fields, None) => Some(ConstructorRecord {
                         constructor,
                         wraps,
                         first: self.named(fields).first().copied(),
@@ -1532,10 +1544,10 @@ impl Checker<'_> {
     /// by the fields its domain orders by, as a wrapper's example shows.
     fn write_cmp(&self, data: &n::Data) -> String {
         let name = self.symbols.spelling(data.name);
-        let example = self.held_record(data).and_then(|held| {
-            let field = self.symbols.spelling(held.first?);
-            let constructor = self.symbols.spelling(held.constructor);
-            held.wraps.then(|| {
+        let example = self.find_constructor_record(data).and_then(|record| {
+            let field = self.symbols.spelling(record.first?);
+            let constructor = self.symbols.spelling(record.constructor);
+            record.wraps.then(|| {
                 format!(
                     ", as `cmp({constructor}(a), {constructor}(b)) -> a.{field}.cmp(b.{field})`"
                 )
@@ -1567,18 +1579,18 @@ impl Checker<'_> {
     /// A member asked of a value whose type nothing decides, where more
     /// than one type has it. Where another member's bound asks it, the
     /// value whose member was called is quoted, with the part left open.
-    fn undecided(&self, pending: &PendingMethod) -> Refusal {
+    fn undecided(&self, pending: &PendingMethod) -> PassError {
         let member = self.symbols.text(pending.name);
         let message = format!("`{member}` is asked where nothing decides a type it needs");
-        let mut asked = pending;
-        while let Some(index) = asked.owing {
-            asked = &self.pending_methods[index];
+        let mut origin = pending;
+        while let Some(index) = origin.parent_requirement {
+            origin = &self.pending_methods[index];
         }
-        let note = if std::ptr::eq(asked, pending) {
+        let note = if std::ptr::eq(origin, pending) {
             format!("more than one type has `{member}`, and nothing here says which this value is")
         } else {
-            let receiver = show(self.infer.resolve(asked.receiver), self.symbols);
-            let owner = self.symbols.text(asked.name);
+            let receiver = show(self.infer.resolve(origin.receiver), self.symbols);
+            let owner = self.symbols.text(origin.name);
             format!(
                 "`{receiver}`'s `{owner}` asks the `{member}` of its `_`, and nothing here says what that is"
             )
@@ -1591,7 +1603,7 @@ impl Checker<'_> {
     /// Why a signed body's own variable has no `pending`: its signature
     /// gives it none. Where a definition used here asks it, that says so,
     /// and the alias it asks through is what to write.
-    fn unbounded(&self, pending: &PendingMethod) -> Refusal {
+    fn unbounded(&self, pending: &PendingMethod) -> PassError {
         let member = self.symbols.text(pending.name);
         let receiver = self.infer.resolve(pending.receiver);
         let variable = self
@@ -1605,20 +1617,20 @@ impl Checker<'_> {
         );
         // A numeral asks its member of the type without writing it, so the
         // refusal says the numeral is why, and the bound whole.
-        if let (Some(asked), None) = (pending.numeral, pending.owed) {
+        if let (Some(operation), None) = (pending.numeral, pending.required_by) {
             let named = variable.unwrap_or("a");
-            let (what, needs, bound) = match asked {
-                Asked::Natural => (
+            let (what, needs, bound) = match operation {
+                NumeralOperation::Natural => (
                     "a numeral",
                     "this numeral needs",
                     format!("{named}.from_nat : Nat -> Result({named}, e)"),
                 ),
-                Asked::Decimal => (
+                NumeralOperation::Decimal => (
                     "a decimal",
                     "this decimal needs",
                     format!("{named}.of_decimal : (Nat, Nat) -> {named}"),
                 ),
-                Asked::Negation => (
+                NumeralOperation::Negation => (
                     "a negative numeral",
                     "negating this numeral needs",
                     format!("{named}.neg : {named} -> {named}"),
@@ -1632,23 +1644,23 @@ impl Checker<'_> {
                 .label(format!("{needs} `{named}.{member}`"))
                 .help(format!("add `{bound}` to the signature's `where`"));
         }
-        let refused = failure(pending.module, pending.span, message);
+        let error = failure(pending.module, pending.span, message);
         let written = variable.and_then(|variable| self.written_bound(pending, variable));
         let help = written.map_or_else(
             || format!("give it `{member}` with a `where` bound in the signature"),
             |bound| format!("write `{bound}` in the signature's `where`"),
         );
-        let Some((definition, through)) = pending.owed else {
-            return refused.help(help);
+        let Some((definition, through)) = pending.required_by else {
+            return error.help(help);
         };
         let definition = self.symbols.spelling(definition);
-        let refused = refused.note(format!("`{definition}`, used here, asks for `{member}`"));
+        let error = error.note(format!("`{definition}`, used here, asks for `{member}`"));
         match (through, variable) {
-            (Some(alias), Some(variable)) => refused.help(format!(
+            (Some(alias), Some(variable)) => error.help(format!(
                 "write `{}({variable})` in the signature's `where`, as `{definition}` does",
                 self.symbols.spelling(alias)
             )),
-            _ => refused.help(help),
+            _ => error.help(help),
         }
     }
 
@@ -1807,7 +1819,7 @@ impl Checker<'_> {
         &mut self,
         pending: &PendingMethod,
         final_pass: bool,
-    ) -> Result<Option<bool>, Refusal> {
+    ) -> Result<Option<bool>, PassError> {
         let receiver = self.infer.resolve(pending.receiver);
         let components = match receiver.view() {
             View::Tuple(members) => members.to_vec(),
@@ -1827,7 +1839,7 @@ impl Checker<'_> {
         let hashing = is(self.prelude.hash_into)
             && matches!(receiver.view(), View::Tuple(_) | View::Record(..))
             && pending.arguments.len() == 1;
-        let answer = if is(self.prelude.equals) {
+        let return_ty = if is(self.prelude.equals) {
             Ty::named(self.prelude.bool_, Vec::new())
         } else if is(self.prelude.cmp) && matches!(receiver.view(), View::Tuple(_)) {
             Ty::named(self.prelude.order, Vec::new())
@@ -1877,12 +1889,12 @@ impl Checker<'_> {
             [other] if !unary => self.unify_at(pending.module, pending.span, other, &receiver)?,
             _ => return Ok(Some(false)),
         }
-        self.unify_at(pending.module, pending.span, &answer, &pending.result)?;
+        self.unify_at(pending.module, pending.span, &return_ty, &pending.result)?;
         for component in &components {
             let arguments = if unary {
                 Vec::new()
             } else if hashing {
-                vec![answer]
+                vec![return_ty]
             } else {
                 vec![*component]
             };
@@ -1893,11 +1905,11 @@ impl Checker<'_> {
                 name: pending.name,
                 receiver: *component,
                 arguments,
-                result: answer,
+                result: return_ty,
                 reach: Reach::Called,
                 resolved: false,
-                owed: None,
-                owing: None,
+                required_by: None,
+                parent_requirement: None,
                 numeral: None,
                 origin: pending.origin,
                 defaulted: pending.defaulted,
@@ -1968,7 +1980,7 @@ impl Checker<'_> {
             .probe(|trial| apply_signature(trial, pending, &implementation.scheme, symbols).is_ok())
     }
 
-    fn apply_field(&mut self, pending: &PendingMethod, scheme: &Scheme) -> Result<(), Refusal> {
+    fn apply_field(&mut self, pending: &PendingMethod, scheme: &Scheme) -> Result<(), PassError> {
         apply_signature(&mut self.infer, pending, scheme, self.symbols)
             .map_err(|misfit| self.misfit(pending, misfit, None))?;
         // A bound a use owes, met by a field, names nothing where it stands.
@@ -1982,26 +1994,31 @@ impl Checker<'_> {
     /// is a definition. An argument that does not fit is pointed at where it
     /// is written, as Rust does, with the method whose arguments are
     /// incorrect, or for an operator, the operand whose type it wanted.
-    fn misfit(&self, pending: &PendingMethod, misfit: Misfit, target: Option<Symbol>) -> Refusal {
+    fn misfit(
+        &self,
+        pending: &PendingMethod,
+        misfit: CallMismatch,
+        target: Option<Symbol>,
+    ) -> PassError {
         let module = pending.module;
-        let (at, wanted, given) = match misfit {
-            Misfit::Said(message) => return failure(module, pending.span, message),
-            Misfit::Argument {
+        let (at, expected_type, given) = match misfit {
+            CallMismatch::Message(message) => return failure(module, pending.span, message),
+            CallMismatch::Argument {
                 at,
-                wanted,
+                expected_type,
                 given,
                 callback,
             } => match callback.zip(argument_at(pending, at)) {
                 Some((counts, argument)) => {
                     return super::miscounted_callback(module, argument, counts);
                 }
-                None => (at, wanted, given),
+                None => (at, expected_type, given),
             },
-            Misfit::Count {
-                taken,
+            CallMismatch::Count {
+                parameter_count,
                 missing,
                 extra,
-            } => return self.miscounted_method(pending, taken, &missing, &extra),
+            } => return self.miscounted_method(pending, parameter_count, &missing, &extra),
         };
         let written = pending.places.as_ref().and_then(|places| {
             let argument = *places.arguments.get(at.checked_sub(1)?)?;
@@ -2017,27 +2034,27 @@ impl Checker<'_> {
             return failure(
                 module,
                 pending.span,
-                format!("{which} of `{name}` should be `{wanted}`, but is `{given}`"),
+                format!("{which} of `{name}` should be `{expected_type}`, but is `{given}`"),
             );
         };
-        let refused =
-            failure(module, argument, "mismatched types").expected_found(wanted.clone(), given);
+        let error = failure(module, argument, "mismatched types")
+            .expected_found(expected_type.clone(), given);
         let Some(member) = places.member else {
             let receiver = show(self.infer.resolve(pending.receiver), self.symbols);
-            return if receiver == wanted {
-                refused.also(
+            return if receiver == expected_type {
+                error.also(
                     module,
                     places.receiver,
-                    format!("expected because this is `{wanted}`"),
+                    format!("expected because this is `{expected_type}`"),
                 )
             } else {
-                refused
+                error
             };
         };
-        let refused = refused.also(module, member, "arguments to this method are incorrect");
+        let error = error.also(module, member, "arguments to this method are incorrect");
         match target.and_then(|target| self.defined.get(&target)) {
-            Some(&(at, span)) => refused.also(at, span, "method defined here"),
-            None => refused,
+            Some(&(at, span)) => error.also(at, span, "method defined here"),
+            None => error,
         }
     }
 
@@ -2047,15 +2064,15 @@ impl Checker<'_> {
     fn miscounted_method(
         &self,
         pending: &PendingMethod,
-        taken: usize,
+        parameter_count: usize,
         missing: &[String],
         extra: &[String],
-    ) -> Refusal {
+    ) -> PassError {
         let module = pending.module;
         let name = self.symbols.text(pending.name);
         let message = format!(
             "`{name}` takes {}, but {} given",
-            counted(taken, "argument"),
+            counted(parameter_count, "argument"),
             given(pending.arguments.len())
         );
         let written = pending
@@ -2063,39 +2080,39 @@ impl Checker<'_> {
             .as_ref()
             .and_then(|places| Some((places, places.member?)));
         let Some((places, member)) = written else {
-            let refused = failure(module, pending.span, message);
+            let error = failure(module, pending.span, message);
             if missing.is_empty() {
-                return refused.help(if extra.len() == 1 {
+                return error.help(if extra.len() == 1 {
                     "remove the extra argument"
                 } else {
                     "remove the extra arguments"
                 });
             }
-            let handed = (name, pending.arguments.len());
-            return missing_arguments(refused, module, None, handed, missing);
+            let supplied = (name, pending.arguments.len());
+            return missing_arguments(error, module, None, supplied, missing);
         };
-        let refused = failure(module, member, message);
+        let error = failure(module, member, message);
         if missing.is_empty() {
-            let extra: Vec<_> = places.arguments[taken..]
+            let extra: Vec<_> = places.arguments[parameter_count..]
                 .iter()
                 .copied()
                 .zip(extra.iter().cloned())
                 .collect();
-            return extra_arguments(refused, module, &extra);
+            return extra_arguments(error, module, &extra);
         }
         let parenthesized = crate::ast::Span {
             start: member.end,
             end: pending.span.end,
         };
-        let handed = (name, pending.arguments.len());
-        missing_arguments(refused, module, Some(parenthesized), handed, missing)
+        let supplied = (name, pending.arguments.len());
+        missing_arguments(error, module, Some(parenthesized), supplied, missing)
     }
 
     fn apply_method(
         &mut self,
         pending: &PendingMethod,
         implementation: &MethodImpl,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         let replacements = apply_signature(
             &mut self.infer,
             pending,
@@ -2132,8 +2149,8 @@ impl Checker<'_> {
 }
 
 /// Whether an inferred type holds a function anywhere, itself included.
-fn holds_function(ty: &Ty) -> bool {
-    matches!(ty.view(), View::Function(..)) || ty.parts().iter().any(holds_function)
+fn contains_function(ty: &Ty) -> bool {
+    matches!(ty.view(), View::Function(..)) || ty.parts().iter().any(contains_function)
 }
 
 /// Where the argument at `at`, the receiver first, is written.

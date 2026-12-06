@@ -207,7 +207,7 @@ pub fn load_program_using(
     host: &Path,
     packages: &Packages,
 ) -> Result<LoadedProgram, Diagnostic> {
-    Loader::standard(prelude)?.rest(entry, host, packages)
+    Loader::standard(prelude)?.load_package(entry, host, packages)
 }
 
 /// Where a package's modules resolve their imports from: its root module's
@@ -309,7 +309,7 @@ impl Loader {
 
     /// Whether the module at `path` is already loaded, as one of the
     /// standard package's is once it has.
-    pub(crate) fn holds(&self, path: &Path) -> bool {
+    pub(crate) fn contains(&self, path: &Path) -> bool {
         crate::standard::built_in(path).map_or_else(
             || {
                 path.canonicalize()
@@ -325,7 +325,7 @@ impl Loader {
     ///
     /// # Errors
     /// Reports what loading any module does.
-    pub(crate) fn rest(
+    pub(crate) fn load_package(
         mut self,
         entry: &Path,
         host: &Path,
@@ -435,13 +435,13 @@ impl Loader {
         let source = self.sources.add(name, text.clone());
         let syntax = parse_in(&text, source).map_err(|error| {
             let text = self.sources.get(source).expect("the source just added");
-            let told = |error: &ParseError| {
+            let to_diagnostic = |error: &ParseError| {
                 Diagnostic::new(error.message.clone())
                     .at(text, Span::new(error.offset, error.end))
                     .advised((*error.advice).clone())
             };
-            let mut diagnostic = told(&error);
-            diagnostic.also = error.also.iter().map(told).collect();
+            let mut diagnostic = to_diagnostic(&error);
+            diagnostic.also = error.also.iter().map(to_diagnostic).collect();
             diagnostic
         })?;
         let file = self
@@ -750,7 +750,7 @@ pub(crate) fn header_fields<'a>(
             ("faun", HeaderValue::Text(written)) => {
                 let written = decoded(&tree[*written], file)
                     .map_err(|message| Diagnostic::new(message).at(file, field.span))?;
-                let wanted = written
+                let required_version = written
                     .split_once('.')
                     .and_then(|(major, minor)| {
                         let number = |part: &str| {
@@ -766,7 +766,7 @@ pub(crate) fn header_fields<'a>(
                             .help("write a version as `MAJOR.MINOR`, as `faun: \"0.1\"`")
                     })?;
                 let (major, minor) = language_version();
-                if wanted > (major, minor) {
+                if required_version > (major, minor) {
                     return Err(Diagnostic::new(format!(
                         "the package is written for Faun {written}, newer than this compiler's {major}.{minor}"
                     ))
@@ -1221,7 +1221,7 @@ fn renamed_alike(exposure: &super::ast::Exposure, file: &Source) -> Result<(), D
     let mut characters = local.chars();
     let first = characters.next().unwrap_or_default();
     let rest = characters.as_str();
-    let (wanted, label, first) = if capitalised(exported) {
+    let (expected_case, label, first) = if capitalised(exported) {
         let label = "a type or constructor is named in capitals";
         ("capitalised", label, first.to_ascii_uppercase())
     } else {
@@ -1237,7 +1237,7 @@ fn renamed_alike(exposure: &super::ast::Exposure, file: &Source) -> Result<(), D
     } else {
         format!("rename it as `{{{exported}{constructors}: {suggested}}}`")
     };
-    let message = format!("`{exported}` is imported as `{local}`, which is not {wanted}");
+    let message = format!("`{exported}` is imported as `{local}`, which is not {expected_case}");
     Err(Diagnostic::new(message)
         .at(file, exposure.local.0)
         .label(label)

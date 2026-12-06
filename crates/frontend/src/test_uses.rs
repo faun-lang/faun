@@ -131,7 +131,13 @@ pub(crate) fn check(program: &h::Program, cx: &Context, facts: &Facts) -> Result
             .iter()
             .find(|named| named.written && facts.test.contains(&named.name))
         {
-            return Err(refused(cx, &real, *name, definition.module, named));
+            return Err(test_dependency_error(
+                cx,
+                &real,
+                *name,
+                definition.module,
+                named,
+            ));
         }
     }
     Ok(())
@@ -220,7 +226,7 @@ impl Package {
 
 /// The refusal of `name`, which real code reaches by `parents`, for naming
 /// `used`, a test dependency's, in `module`.
-fn refused(
+fn test_dependency_error(
     cx: &Context,
     parents: &HashMap<Symbol, Option<Symbol>>,
     name: Symbol,

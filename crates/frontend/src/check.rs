@@ -48,7 +48,7 @@ use serde::{Deserialize, Serialize};
 
 use super::blessed::{self, LiteralExpr, PreludeIds};
 use super::context::Context;
-use super::diagnostic::{Advised, Diagnostic, Refusal, counted, given};
+use super::diagnostic::{Advised, Diagnostic, PassError, counted, given};
 use super::hir as h;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
@@ -80,7 +80,7 @@ pub struct InferredBound {
 }
 
 /// Noted where a value of type `{}` stands where another is wanted.
-const ANSWERS_NOTHING: &str = "a block whose last line is a binding or a leaving line answers `{}`";
+const UNIT_BLOCK_NOTE: &str = "a block whose last line is a binding or a leaving line answers `{}`";
 
 /// Which reading a word some declaration claims took, by its site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,8 +183,10 @@ mod ty;
 mod unify;
 
 use components::{binary_member, components, unary_member};
-use joins::{Join, Meeting, PendingWay, Ways};
-use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, show, show_apart, substitute};
+use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
+use unify::{
+    Infer, Mismatch, Scheme, format_type_pair, free_scheme, free_variables, show, substitute,
+};
 
 /// Infer every definition, check declared signatures, resolve methods, and
 /// elaborate literals: `program` as typed HIR.
@@ -298,7 +300,8 @@ pub(crate) fn type_check_after(
     environment: &mut Environment,
     earlier: &HashMap<Symbol, n::Data>,
 ) -> Result<crate::typed::Program, Diagnostic> {
-    let facts = infer(&program, cx, environment, earlier).map_err(|refusal| cx.told(refusal))?;
+    let facts =
+        infer(&program, cx, environment, earlier).map_err(|error| cx.to_diagnostic(error))?;
     Ok(elaborate::finish(
         program,
         facts,
@@ -314,7 +317,7 @@ fn infer(
     cx: &Context,
     environment: &mut Environment,
     earlier: &HashMap<Symbol, n::Data>,
-) -> Result<Facts, Refusal> {
+) -> Result<Facts, PassError> {
     declared::check(program, cx.host_module, &cx.symbols)?;
     effects::check(program, &cx.symbols, cx.host_module)?;
     let mut checker = Checker::new(
@@ -326,7 +329,7 @@ fn infer(
     )?;
     let facts = checker
         .check(program)
-        .map_err(|refused| precedence::hinted(refused, program, cx))?;
+        .map_err(|error| precedence::add_hint(error, program, cx))?;
     *environment = checker.into_environment();
     Ok(facts)
 }
@@ -366,7 +369,7 @@ struct Bound {
     through: Option<Symbol>,
     /// What a numeral of the type asks of it, where one does: where a use
     /// leaves the type undecided, the numeral takes its default there.
-    numeral: Option<Asked>,
+    numeral: Option<NumeralOperation>,
     /// Where the member is written, in this definition's body or in that
     /// of a definition it uses, so a use that cannot meet it can say where
     /// it is asked for. None for a bound a signature writes.
@@ -378,7 +381,7 @@ struct Bound {
 /// those methods, so what a call is for is recorded where it is made,
 /// never read back off its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Asked {
+enum NumeralOperation {
     Natural,
     Decimal,
     Negation,
@@ -431,11 +434,11 @@ struct PendingMethod {
     resolved: bool,
     /// The definition whose bound this is, and the alias that wrote it,
     /// where it is owed by a use rather than written.
-    owed: Option<(Symbol, Option<Symbol>)>,
+    required_by: Option<(Symbol, Option<Symbol>)>,
     /// The pending method whose implementation owes this, where one does.
-    owing: Option<usize>,
+    parent_requirement: Option<usize>,
     /// What a numeral of the receiver asks of it; see [`Bound::numeral`].
-    numeral: Option<Asked>,
+    numeral: Option<NumeralOperation>,
     /// Where the definition whose bound this is asks for it; see
     /// [`Bound::origin`].
     origin: Option<(ModuleId, super::ast::Span)>,
@@ -463,10 +466,12 @@ struct Places {
 /// How many parameters a function is handed and how many it takes, where a
 /// function of one number stands for a function of another: a callback
 /// written with too few or too many.
-fn callback_counts(wanted: &Ty, given: &Ty) -> Option<(usize, usize)> {
-    match (wanted.view(), given.view()) {
-        (View::Function(handed, _), View::Function(takes, _)) if handed.len() != takes.len() => {
-            Some((handed.len(), takes.len()))
+fn callback_counts(expected_type: &Ty, given: &Ty) -> Option<(usize, usize)> {
+    match (expected_type.view(), given.view()) {
+        (View::Function(expected_parameters, _), View::Function(actual_parameters, _))
+            if expected_parameters.len() != actual_parameters.len() =>
+        {
+            Some((expected_parameters.len(), actual_parameters.len()))
         }
         _ => None,
     }
@@ -477,47 +482,47 @@ fn callback_counts(wanted: &Ty, given: &Ty) -> Option<(usize, usize)> {
 fn miscounted_callback(
     module: ModuleId,
     span: super::ast::Span,
-    (handed, takes): (usize, usize),
-) -> Refusal {
+    (argument_count, parameter_count): (usize, usize),
+) -> PassError {
     let names = ["a", "b", "c", "d", "e", "f"];
     let shape = names
         .iter()
-        .take(handed)
+        .take(argument_count)
         .copied()
         .collect::<Vec<_>>()
         .join(", ");
-    let refused = failure(
+    let error = failure(
         module,
         span,
         format!(
             "this callback takes {}, but is handed {}",
-            counted(takes, "parameter"),
-            counted(handed, "argument")
+            counted(parameter_count, "parameter"),
+            counted(argument_count, "argument")
         ),
     );
-    if handed == 0 || handed > names.len() {
-        return refused;
+    if argument_count == 0 || argument_count > names.len() {
+        return error;
     }
-    let section = if takes == 1 {
+    let section = if parameter_count == 1 {
         "; a section, `.member`, takes one"
     } else {
         ""
     };
-    refused.help(format!(
+    error.help(format!(
         "write a lambda of {}, `|{shape}| …`{section}",
-        counted(handed, "parameter")
+        counted(argument_count, "parameter")
     ))
 }
 
 /// Why a call does not fit the member it reaches.
-enum Misfit {
+enum CallMismatch {
     /// Said in a sentence, at the call.
-    Said(String),
-    /// What it hands at `at`, the receiver first, is `given` where `wanted`
+    Message(String),
+    /// What it hands at `at`, the receiver first, is `given` where `expected_type`
     /// is.
     Argument {
         at: usize,
-        wanted: String,
+        expected_type: String,
         given: String,
         /// Where a function is handed for one of another number of
         /// parameters: how many it is handed, and how many it takes.
@@ -526,7 +531,7 @@ enum Misfit {
     /// It hands more or fewer arguments than the `taken`: the types of
     /// those `missing`, or of those handed beyond them, `extra`.
     Count {
-        taken: usize,
+        parameter_count: usize,
         missing: Vec<String>,
         extra: Vec<String>,
     },
@@ -589,20 +594,20 @@ struct Marks {
     numerals: usize,
     tags: usize,
     closings: usize,
-    handings: usize,
-    ways: usize,
+    function_inputs: usize,
+    join_inputs: usize,
 }
 
 /// An expression handed a name or a lambda, which may be a function: a
 /// record, tuple or list written with it, or a call handed it, which may
 /// answer what it builds from it.
 #[derive(Clone, Debug)]
-struct Handing {
+struct FunctionInputs {
     module: ModuleId,
     span: super::ast::Span,
     ty: Ty,
     /// The type of each function value it is handed.
-    handed: Vec<Ty>,
+    types: Vec<Ty>,
 }
 
 #[derive(Clone, Debug)]
@@ -681,14 +686,14 @@ struct Checker<'a> {
     pending_methods: Vec<PendingMethod>,
     /// The pending method whose implementation is being applied, which
     /// owes the bounds that implementation has.
-    obliging: Option<usize>,
+    resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
     pending_tags: Vec<PendingTag>,
     pending_bare: Vec<PendingBare>,
     pending_closings: Vec<PendingClosing>,
     /// Every join checked, and the ways into them whose types wait.
     joins: Vec<Join>,
-    pending_ways: Vec<PendingWay>,
+    pending_join_inputs: Vec<PendingJoinInput>,
     /// Each definition's bounds, over its scheme's variables.
     bounds: HashMap<Symbol, Vec<Bound>>,
     /// Each signed definition's type variables, by the names it writes them.
@@ -705,7 +710,7 @@ struct Checker<'a> {
     /// The join of what the clause or lambda being checked answers,
     /// innermost last, which a `return` or a `?` in it answers early. A
     /// guard answers nothing.
-    answers: Vec<Option<usize>>,
+    return_joins: Vec<Option<usize>>,
     /// Where the signature of the definition being checked writes its
     /// result's type, which a clause's answer is held to.
     written_result: Option<super::ast::Span>,
@@ -722,14 +727,14 @@ struct Checker<'a> {
     expression_types: Vec<(ModuleId, super::ast::Span, h::SiteId, Ty)>,
     /// Each expression handed a name or a lambda, in the order checked,
     /// for [`Self::stored_function`] to look at once types are known.
-    handings: Vec<Handing>,
+    function_inputs: Vec<FunctionInputs>,
     clause_types: Vec<(ModuleId, super::ast::Span, h::SiteId, Ty, Vec<Bound>)>,
     widenings: Vec<(ModuleId, super::ast::Span, h::SiteId, Ty)>,
     checked: Facts,
 }
 
 impl Checker<'_> {
-    fn check(&mut self, program: &n::Program) -> Result<Facts, Refusal> {
+    fn check(&mut self, program: &n::Program) -> Result<Facts, PassError> {
         let definitions: HashMap<_, _> = program
             .functions
             .iter()
@@ -798,8 +803,8 @@ impl Checker<'_> {
                 let View::Function(_, result) = self.infer.resolve(monotypes[name]).view() else {
                     unreachable!("a definition's type is a function")
                 };
-                let ways = Ways::Answers(None);
-                let join = self.join(function.module, function.clauses[0].span, ways, result);
+                let join_kind = JoinKind::Returns(None);
+                let join = self.join(function.module, function.clauses[0].span, join_kind, result);
                 for clause in &function.clauses {
                     self.check_clause(function.module, clause, &monotypes[name], Some(join))?;
                 }
@@ -1026,7 +1031,7 @@ impl Checker<'_> {
         clause: &h::Clause,
         function: &Ty,
         join: Option<usize>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         let marks = self.marks();
         let outer = self.clause_marks.replace(marks);
         let checked = self.check_clause_within(module, clause, (function, join), marks);
@@ -1040,7 +1045,7 @@ impl Checker<'_> {
         clause: &h::Clause,
         (function, join): (&Ty, Option<usize>),
         marks: Marks,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         self.clause_types.push((
             module,
             clause.span,
@@ -1067,18 +1072,18 @@ impl Checker<'_> {
             self.pattern(module, pattern, parameter, &mut locals, clause.span)?;
         }
         if let Some(guard) = &clause.guard {
-            self.answers.push(None);
+            self.return_joins.push(None);
             let actual = self.expr(module, guard, &mut locals);
-            self.answers.pop();
+            self.return_joins.pop();
             let actual = actual?;
             self.unify_at(module, guard.span, &actual, &self.bool_type())?;
         }
         let own = join.is_none();
-        let ways = Ways::Answers(self.written_result);
-        let join = join.unwrap_or_else(|| self.join(module, clause.span, ways, result));
-        self.answers.push(Some(join));
+        let join_kind = JoinKind::Returns(self.written_result);
+        let join = join.unwrap_or_else(|| self.join(module, clause.span, join_kind, result));
+        self.return_joins.push(Some(join));
         let checked = self.clause_body(module, clause, &mut locals, (join, marks));
-        self.answers.pop();
+        self.return_joins.pop();
         checked?;
         if own {
             self.close_join(join)?;
@@ -1093,7 +1098,7 @@ impl Checker<'_> {
         module: ModuleId,
         bindings: &[h::Binding],
         locals: &mut Vec<Option<Scheme>>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         for binding in bindings {
             let marks = self.marks();
             let value = self.expr(module, &binding.value, locals)?;
@@ -1108,7 +1113,7 @@ impl Checker<'_> {
                     if !alone {
                         return error;
                     }
-                    error.advice().notes.retain(|note| note != ANSWERS_NOTHING);
+                    error.advice().notes.retain(|note| note != UNIT_BLOCK_NOTE);
                     error.note("arms on a line of their own go on with nothing: each arm that does not leave answers `{}`")
                 })?;
             self.pending_closings.push(PendingClosing {
@@ -1142,14 +1147,14 @@ impl Checker<'_> {
     }
 
     /// A clause's bindings and answer, a way into `join`, which is on top
-    /// of [`Self::answers`], and the marks of what the clause left pending.
+    /// of [`Self::return_joins`], and the marks of what the clause left pending.
     fn clause_body(
         &mut self,
         module: ModuleId,
         clause: &h::Clause,
         locals: &mut Vec<Option<Scheme>>,
         (join, marks): (usize, Marks),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         self.bindings(module, &clause.body.bindings, locals)?;
         let actual = self.expr(module, &clause.body.result, locals)?;
         // What the answer's type waits on -- a method's receiver, a
@@ -1157,13 +1162,13 @@ impl Checker<'_> {
         // closed row it holds meets the signature's as that row, and is
         // widened, rather than the signature's row being taken for it.
         self.settle(marks)?;
-        let answered = &clause.body.result;
-        self.way(
+        let body_result = &clause.body.result;
+        self.add_join_input(
             join,
             module,
-            answered,
+            body_result,
             &actual,
-            Meeting::Subsumed(answered.site),
+            JoinConstraint::Subsumed(body_result.site),
         )
     }
 
@@ -1176,7 +1181,7 @@ impl Checker<'_> {
         tested: &Ty,
         locals: &mut [Option<Scheme>],
         span: super::ast::Span,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         self.pattern(module, pattern, tested, locals, span)?;
         let mut bound = Vec::new();
         collect_pattern_locals(pattern, &mut bound);
@@ -1201,7 +1206,7 @@ impl Checker<'_> {
         expected: &Ty,
         locals: &mut [Option<Scheme>],
         span: super::ast::Span,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         match pattern {
             h::Pattern::Wild => Ok(()),
             h::Pattern::String(_) => {
@@ -1377,20 +1382,26 @@ impl Checker<'_> {
         module: ModuleId,
         expression: &h::Expr,
         locals: &mut Vec<Option<Scheme>>,
-    ) -> Result<Ty, Refusal> {
+    ) -> Result<Ty, PassError> {
         let children = self.expression_types.len();
         let ty = self.infer_expr(module, expression, locals)?;
-        self.note_handing(module, expression, &ty, children);
+        self.record_function_inputs(module, expression, &ty, children);
         self.expression_types
             .push((module, expression.span, expression.site, ty));
         Ok(ty)
     }
 
-    /// Note `expression` as a [`Handing`] where it is handed a name or a
+    /// Note `expression` as a [`FunctionInputs`] where it is handed a name or a
     /// lambda, whose types are among those its children noted since
     /// `children`.
-    fn note_handing(&mut self, module: ModuleId, expression: &h::Expr, ty: &Ty, children: usize) {
-        let handed: Vec<&h::Expr> = match &expression.kind {
+    fn record_function_inputs(
+        &mut self,
+        module: ModuleId,
+        expression: &h::Expr,
+        ty: &Ty,
+        child_count: usize,
+    ) {
+        let children: Vec<&h::Expr> = match &expression.kind {
             h::ExprKind::List(elements, rest) => elements.iter().chain(rest.as_deref()).collect(),
             h::ExprKind::Record(fields) | h::ExprKind::Update(_, fields) => {
                 fields.iter().map(|(_, value)| value).collect()
@@ -1402,9 +1413,9 @@ impl Checker<'_> {
                 .collect(),
             _ => return,
         };
-        let noted = &self.expression_types[children..];
-        let mut handed_types = Vec::new();
-        for child in handed {
+        let noted = &self.expression_types[child_count..];
+        let mut function_types = Vec::new();
+        for child in children {
             if !names_a_function(&child.kind) {
                 continue;
             }
@@ -1413,17 +1424,17 @@ impl Checker<'_> {
                 .rev()
                 .find(|(_, _, site, _)| *site == child.site);
             if let Some((_, _, _, ty)) = found {
-                handed_types.push(*ty);
+                function_types.push(*ty);
             }
         }
-        if handed_types.is_empty() {
+        if function_types.is_empty() {
             return;
         }
-        self.handings.push(Handing {
+        self.function_inputs.push(FunctionInputs {
             module,
             span: expression.span,
             ty: *ty,
-            handed: handed_types,
+            types: function_types,
         });
     }
 
@@ -1432,7 +1443,7 @@ impl Checker<'_> {
         module: ModuleId,
         expression: &h::Expr,
         locals: &mut Vec<Option<Scheme>>,
-    ) -> Result<Ty, Refusal> {
+    ) -> Result<Ty, PassError> {
         match &expression.kind {
             h::ExprKind::Block(body) => {
                 self.bindings(module, &body.bindings, locals)?;
@@ -1495,20 +1506,20 @@ impl Checker<'_> {
             // answers is rebuilt in the signature's row; the `return`
             // itself is worth whatever its place asks.
             h::ExprKind::Return(value) => {
-                let answered = self.expr(module, value, locals)?;
-                let Some(Some(join)) = self.answers.last().copied() else {
+                let branch_ty = self.expr(module, value, locals)?;
+                let Some(Some(join)) = self.return_joins.last().copied() else {
                     return Err(failure(
                         module,
                         expression.span,
                         "`return` answers its clause or lambda, and a guard answers nothing",
                     ));
                 };
-                self.way(
+                self.add_join_input(
                     join,
                     module,
                     value,
-                    &answered,
-                    Meeting::Subsumed(value.site),
+                    &branch_ty,
+                    JoinConstraint::Subsumed(value.site),
                 )?;
                 Ok(self.infer.fresh())
             }
@@ -1529,17 +1540,23 @@ impl Checker<'_> {
             // body answers the one type the `is` does, unless it never answers.
             h::ExprKind::Match(value, arms) => {
                 let tested = self.expr(module, value, locals)?;
-                let answer = self.infer.fresh();
-                let join = self.join(module, expression.span, Ways::Arms(value.span), answer);
+                let join_ty = self.infer.fresh();
+                let join = self.join(module, expression.span, JoinKind::Arms(value.span), join_ty);
                 for arm in arms {
                     self.tested_pattern(module, &arm.pattern, &tested, locals, value.span)?;
                     if let Some(guard) = &arm.guard {
-                        let asked = self.expr(module, guard, locals)?;
+                        let condition_ty = self.expr(module, guard, locals)?;
                         let bool_ = self.bool_type();
-                        self.unify_at(module, guard.span, &asked, &bool_)?;
+                        self.unify_at(module, guard.span, &condition_ty, &bool_)?;
                     }
-                    let answered = self.expr(module, &arm.body, locals)?;
-                    self.way(join, module, &arm.body, &answered, Meeting::Unified)?;
+                    let branch_ty = self.expr(module, &arm.body, locals)?;
+                    self.add_join_input(
+                        join,
+                        module,
+                        &arm.body,
+                        &branch_ty,
+                        JoinConstraint::Unified,
+                    )?;
                 }
                 self.close_join(join)?;
                 // Arms close the row they take apart as clauses do; a test
@@ -1554,22 +1571,22 @@ impl Checker<'_> {
                     ty: tested,
                     rows,
                 });
-                Ok(answer)
+                Ok(join_ty)
             }
             // Its branches answer one type, the one the `if` answers, unless
             // one never answers.
             h::ExprKind::If(condition, yes, no) => {
-                let asked = self.expr(module, condition, locals)?;
+                let condition_ty = self.expr(module, condition, locals)?;
                 let bool_ = self.bool_type();
-                self.unify_at(module, condition.span, &asked, &bool_)?;
-                let answer = self.infer.fresh();
-                let join = self.join(module, expression.span, Ways::Branches, answer);
+                self.unify_at(module, condition.span, &condition_ty, &bool_)?;
+                let join_ty = self.infer.fresh();
+                let join = self.join(module, expression.span, JoinKind::Branches, join_ty);
                 for branch in [yes, no] {
-                    let answered = self.expr(module, branch, locals)?;
-                    self.way(join, module, branch, &answered, Meeting::Unified)?;
+                    let branch_ty = self.expr(module, branch, locals)?;
+                    self.add_join_input(join, module, branch, &branch_ty, JoinConstraint::Unified)?;
                 }
                 self.close_join(join)?;
-                Ok(answer)
+                Ok(join_ty)
             }
             // A tag alone is a value of a row holding it with no fields, or
             // where a function is wanted, the function building it from its
@@ -1709,13 +1726,13 @@ impl Checker<'_> {
                     collect_pattern_locals(pattern, &mut bound);
                     self.pattern(module, pattern, parameter, locals, expression.span)?;
                 }
-                let answer = self.infer.fresh();
-                let join = self.join(module, body.span, Ways::Answers(None), answer);
-                self.answers.push(Some(join));
+                let join_ty = self.infer.fresh();
+                let join = self.join(module, body.span, JoinKind::Returns(None), join_ty);
+                self.return_joins.push(Some(join));
                 let result = self.expr(module, body, locals);
-                self.answers.pop();
+                self.return_joins.pop();
                 let result = result?;
-                self.way(join, module, body, &result, Meeting::Unified)?;
+                self.add_join_input(join, module, body, &result, JoinConstraint::Unified)?;
                 self.close_join(join)?;
                 for (pattern, parameter) in patterns.iter().zip(&parameters) {
                     self.pending_closings.push(PendingClosing {
@@ -1728,7 +1745,7 @@ impl Checker<'_> {
                 for local in bound {
                     locals[local.index()] = None;
                 }
-                Ok(Ty::function(parameters, answer))
+                Ok(Ty::function(parameters, join_ty))
             }
             h::ExprKind::Call(head, arguments) if matches!(head.kind, h::ExprKind::Dual(_)) => {
                 let h::ExprKind::Dual(dual) = &head.kind else {
@@ -1775,7 +1792,7 @@ impl Checker<'_> {
                     let given = arguments.iter().zip(&argument_types);
                     for ((argument, ty), parameter) in given.zip(parameters.iter()) {
                         self.unify_at(module, argument.span, ty, parameter)
-                            .map_err(|refused| self.misfit_argument(refused, module, head))?;
+                            .map_err(|error| self.annotate_argument_error(error, module, head))?;
                     }
                     return Ok(result);
                 }
@@ -1943,7 +1960,7 @@ impl Checker<'_> {
                     _ => {}
                 }
                 for (label, fields) in tags {
-                    let taken: Vec<_> = rows
+                    let constructor_rows: Vec<_> = rows
                         .iter()
                         .filter_map(|(pattern, guarded)| match pattern {
                             h::Pattern::Tag(found, subs) if found == label => {
@@ -1952,7 +1969,7 @@ impl Checker<'_> {
                             _ => None,
                         })
                         .collect();
-                    self.close_fields(fields, &taken)?;
+                    self.close_fields(fields, &constructor_rows)?;
                 }
             }
             View::Named(..) => {
@@ -1976,7 +1993,7 @@ impl Checker<'_> {
                     self.infer
                         .unify(ty, result)
                         .map_err(|reason| reason.describe(self.symbols))?;
-                    let taken: Vec<_> = rows
+                    let constructor_rows: Vec<_> = rows
                         .iter()
                         .filter_map(|(pattern, guarded)| match pattern {
                             h::Pattern::Constructor(found, subs) if *found == constructor => {
@@ -1985,7 +2002,7 @@ impl Checker<'_> {
                             _ => None,
                         })
                         .collect();
-                    self.close_fields(fields, &taken)?;
+                    self.close_fields(fields, &constructor_rows)?;
                 }
             }
             View::Record(fields, _) => {
@@ -1994,8 +2011,9 @@ impl Checker<'_> {
                     let column = rows
                         .iter()
                         .filter_map(|(pattern, guarded)| match pattern {
-                            h::Pattern::Record(held, _) => Some((
-                                held.iter()
+                            h::Pattern::Record(patterns, _) => Some((
+                                patterns
+                                    .iter()
                                     .find(|(found, _)| found == name)
                                     .map_or(h::Pattern::Wild, |(_, pattern)| pattern.clone()),
                                 *guarded,
@@ -2011,8 +2029,8 @@ impl Checker<'_> {
                     let column = rows
                         .iter()
                         .filter_map(|(pattern, guarded)| match pattern {
-                            h::Pattern::Tuple(held) => {
-                                held.get(at).map(|pattern| (pattern.clone(), *guarded))
+                            h::Pattern::Tuple(patterns) => {
+                                patterns.get(at).map(|pattern| (pattern.clone(), *guarded))
                             }
                             _ => None,
                         })
@@ -2030,10 +2048,10 @@ impl Checker<'_> {
     fn close_fields(
         &mut self,
         fields: &[Ty],
-        taken: &[(Vec<h::Pattern>, bool)],
+        constructor_rows: &[(Vec<h::Pattern>, bool)],
     ) -> Result<(), String> {
         for (at, field) in fields.iter().enumerate() {
-            let column = taken
+            let column = constructor_rows
                 .iter()
                 .filter_map(|(subs, guarded)| subs.get(at).map(|sub| (sub.clone(), *guarded)))
                 .collect();
@@ -2081,7 +2099,7 @@ impl Checker<'_> {
         head: &h::Expr,
         arguments: Option<&[h::Expr]>,
         locals: &mut Vec<Option<Scheme>>,
-    ) -> Result<Ty, Refusal> {
+    ) -> Result<Ty, PassError> {
         let h::ExprKind::Associated(variable, member) = head.kind else {
             unreachable!("guarded")
         };
@@ -2164,8 +2182,13 @@ impl Checker<'_> {
 
     /// An argument that does not fit `head`'s parameter, pointing as Rust
     /// does at the function called and where it is defined.
-    fn misfit_argument(&self, refused: Refusal, module: ModuleId, head: &h::Expr) -> Refusal {
-        let refused = refused.also(
+    fn annotate_argument_error(
+        &self,
+        error: PassError,
+        module: ModuleId,
+        head: &h::Expr,
+    ) -> PassError {
+        let error = error.also(
             module,
             head.span,
             "arguments to this function are incorrect",
@@ -2175,8 +2198,8 @@ impl Checker<'_> {
             _ => None,
         };
         match defined {
-            Some(&(at, span)) => refused.also(at, span, "function defined here"),
-            None => refused,
+            Some(&(at, span)) => error.also(at, span, "function defined here"),
+            None => error,
         }
     }
 
@@ -2185,8 +2208,8 @@ impl Checker<'_> {
         module: ModuleId,
         (span, head, arguments, argument_types): (super::ast::Span, &h::Expr, &[h::Expr], &[Ty]),
         parameters: &[Ty],
-    ) -> Refusal {
-        let (taken, handed) = (parameters.len(), arguments.len());
+    ) -> PassError {
+        let (parameter_count, argument_count) = (parameters.len(), arguments.len());
         let name = match head.kind {
             h::ExprKind::Global(global) => Some(self.symbols.spelling(global)),
             _ => None,
@@ -2197,25 +2220,25 @@ impl Checker<'_> {
         );
         let message = format!(
             "{called} takes {}, but {} given",
-            counted(taken, "argument"),
-            given(handed)
+            counted(parameter_count, "argument"),
+            given(argument_count)
         );
-        let refusal = failure(module, head.span, message);
+        let error = failure(module, head.span, message);
         let name = name.unwrap_or("f");
-        if handed > taken {
-            let extra: Vec<_> = arguments[taken..]
+        if argument_count > parameter_count {
+            let extra: Vec<_> = arguments[parameter_count..]
                 .iter()
-                .zip(&argument_types[taken..])
+                .zip(&argument_types[parameter_count..])
                 .map(|(argument, ty)| (argument.span, show(self.infer.resolve(ty), self.symbols)))
                 .collect();
-            return extra_arguments(refusal, module, &extra);
+            return extra_arguments(error, module, &extra);
         }
         let symbols = self.symbols;
         let missing: Vec<String> = self.infer.probe(|trial| {
             for (argument, parameter) in argument_types.iter().zip(parameters) {
                 let _ = trial.unify(*argument, parameter);
             }
-            parameters[handed..]
+            parameters[argument_count..]
                 .iter()
                 .map(|parameter| show(trial.resolve(parameter), symbols))
                 .collect()
@@ -2224,15 +2247,15 @@ impl Checker<'_> {
             start: head.span.end,
             end: span.end,
         };
-        let refusal = missing_arguments(
-            refusal,
+        let error = missing_arguments(
+            error,
             module,
             Some(parenthesized),
-            (name, handed),
+            (name, argument_count),
             &missing,
         );
-        if handed == 0 {
-            return refusal;
+        if argument_count == 0 {
+            return error;
         }
         // The arguments left out, `x` alone or `x1, x2, …`. One handed
         // fewer is not a function of the rest, as there is no partial
@@ -2244,7 +2267,7 @@ impl Checker<'_> {
         };
         let rest = rest.join(", ");
         let lambda = format!("|{rest}| {name}(…, {rest})");
-        refusal.help(format!(
+        error.help(format!(
             "there is no partial application: to take the rest later, write a lambda, as `{lambda}`"
         ))
     }
@@ -2259,16 +2282,16 @@ impl Checker<'_> {
         span: super::ast::Span,
         value: &h::Expr,
         locals: &mut Vec<Option<Scheme>>,
-    ) -> Result<Ty, Refusal> {
+    ) -> Result<Ty, PassError> {
         let marks = self.clause_marks.unwrap_or_else(|| self.marks());
-        let taken = self.expr(module, value, locals)?;
+        let operand_ty = self.expr(module, value, locals)?;
         let (ok, error) = (self.infer.fresh(), self.infer.fresh());
         let result = Ty::named(self.prelude.result, vec![ok, error]);
-        self.unify_at(module, value.span, &taken, &result)?;
+        self.unify_at(module, value.span, &operand_ty, &result)?;
         // As for a clause's answer: the producer's own row, once what it
         // waits on is settled, is what joins the answer's.
         self.settle(marks)?;
-        let Some(Some(join)) = self.answers.last().copied() else {
+        let Some(Some(join)) = self.return_joins.last().copied() else {
             return Err(failure(
                 module,
                 span,
@@ -2276,20 +2299,20 @@ impl Checker<'_> {
             ));
         };
         // An `Err` answered early is a way of its own into the answer.
-        self.join_met(join);
-        let answer = self.join_answer(join);
+        self.record_return_input(join);
+        let join_ty = self.join_type(join);
         let answered_error = self.infer.fresh();
-        let answered = Ty::named(
+        let early_return_ty = Ty::named(
             self.prelude.result,
             vec![self.infer.fresh(), answered_error],
         );
-        self.infer.unify(answer, answered).map_err(|_| {
+        self.infer.unify(join_ty, early_return_ty).map_err(|_| {
             failure(
                 module,
                 span,
                 format!(
                     "`?` answers an `Err` early, but this answers `{}`",
-                    show(self.infer.resolve(answer), self.symbols)
+                    show(self.infer.resolve(join_ty), self.symbols)
                 ),
             )
             .help("answer a `Result` here, or take the value apart with `is` rather than `?`")
@@ -2305,7 +2328,7 @@ impl Checker<'_> {
         module: ModuleId,
         span: super::ast::Span,
         name: &str,
-    ) -> Result<Symbol, Refusal> {
+    ) -> Result<Symbol, PassError> {
         self.symbols
             .find(name)
             .ok_or_else(|| failure(module, span, format!("no method `{name}` is in scope")))
@@ -2317,7 +2340,7 @@ impl Checker<'_> {
         span: super::ast::Span,
         actual: &Ty,
         expected: &Ty,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         self.infer
             .unify(actual, expected)
             .map_err(|reason| self.mismatch(module, span, actual, expected, &reason))
@@ -2331,7 +2354,7 @@ impl Checker<'_> {
         span: super::ast::Span,
         matched: &Ty,
         pattern: &Ty,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         self.unify_at(module, span, pattern, matched)
     }
 
@@ -2343,28 +2366,29 @@ impl Checker<'_> {
         actual: &Ty,
         expected: &Ty,
         reason: &Mismatch,
-    ) -> Refusal {
+    ) -> PassError {
         // Which tag or field does not fit is the whole of it.
         if let Mismatch::NotAmong { tags, .. } = reason {
-            let refused = failure(module, span, reason.describe(self.symbols));
+            let error = failure(module, span, reason.describe(self.symbols));
             if reason.written_rest() {
                 let them = if tags.len() == 1 { "it" } else { "them" };
-                return refused.help(format!(
+                return error.help(format!(
                     "a body names only the tags its row writes: write {them} there, before the `*`"
                 ));
             }
-            return refused;
+            return error;
         }
         let actual = self.infer.resolve(actual);
         if let Some(counts) = callback_counts(&self.infer.resolve(expected), &actual) {
             return miscounted_callback(module, span, counts);
         }
         let nothing = matches!(actual.view(), View::Record(fields, None) if fields.is_empty());
-        let (expected, actual) = show_apart(self.infer.resolve(expected), actual, self.symbols);
+        let (expected, actual) =
+            format_type_pair(self.infer.resolve(expected), actual, self.symbols);
         let error = failure(module, span, "mismatched types");
         let error = error.expected_found(expected, actual);
         let error = if nothing {
-            error.note(ANSWERS_NOTHING)
+            error.note(UNIT_BLOCK_NOTE)
         } else {
             error
         };
@@ -2419,10 +2443,10 @@ fn apply_signature(
     pending: &PendingMethod,
     scheme: &Scheme,
     symbols: &Symbols,
-) -> Result<HashMap<u32, Ty>, Misfit> {
+) -> Result<HashMap<u32, Ty>, CallMismatch> {
     let (instantiated, replacements) = infer.instantiated(scheme);
     let View::Function(parameters, result) = instantiated.view() else {
-        return Err(Misfit::Said(
+        return Err(CallMismatch::Message(
             "a method declaration is not a function".to_string(),
         ));
     };
@@ -2433,27 +2457,27 @@ fn apply_signature(
     if parameters.len() != pending.arguments.len() + receiver {
         // What it takes beyond what it is handed is shown as far as what it
         // is handed says, as its receiver says what `a` is.
-        let handed: Vec<&Ty> = std::iter::once(&pending.receiver)
+        let argument_types: Vec<&Ty> = std::iter::once(&pending.receiver)
             .skip(usize::from(through_type))
             .chain(&pending.arguments)
             .collect();
         let missing = infer.probe(|trial| {
-            for (argument, parameter) in handed.iter().zip(parameters.iter()) {
+            for (argument, parameter) in argument_types.iter().zip(parameters.iter()) {
                 let _ = trial.unify(**argument, parameter);
             }
             parameters
                 .iter()
-                .skip(handed.len())
+                .skip(argument_types.len())
                 .map(|parameter| show(trial.resolve(parameter), symbols))
                 .collect()
         });
-        let extra = handed
+        let extra = argument_types
             .iter()
             .skip(parameters.len())
             .map(|argument| show(infer.resolve(*argument), symbols))
             .collect();
-        return Err(Misfit::Count {
-            taken: parameters.len() - receiver,
+        return Err(CallMismatch::Count {
+            parameter_count: parameters.len() - receiver,
             missing,
             extra,
         });
@@ -2470,23 +2494,24 @@ fn apply_signature(
         infer.unify(argument, parameter).map_err(|_| {
             let (parameter, argument) = (infer.resolve(parameter), infer.resolve(argument));
             let callback = callback_counts(&parameter, &argument);
-            let (wanted, given) = show_apart(parameter, argument, symbols);
-            Misfit::Argument {
+            let (expected_type, given) = format_type_pair(parameter, argument, symbols);
+            CallMismatch::Argument {
                 at,
-                wanted,
+                expected_type,
                 given,
                 callback,
             }
         })?;
     }
-    let wanted = infer.resolve(pending.result);
+    let expected_type = infer.resolve(pending.result);
     infer.unify(pending.result, result).map_err(|reason| {
         if let Mismatch::NotAmong { .. } = reason {
-            return Misfit::Said(reason.describe(symbols));
+            return CallMismatch::Message(reason.describe(symbols));
         }
-        let (wanted, answered) = show_apart(wanted, infer.resolve(result), symbols);
-        Misfit::Said(format!(
-            "`{}` answers `{answered}`, where `{wanted}` is wanted",
+        let (expected_type, actual_type) =
+            format_type_pair(expected_type, infer.resolve(result), symbols);
+        CallMismatch::Message(format!(
+            "`{}` answers `{actual_type}`, where `{expected_type}` is wanted",
             symbols.text(pending.name),
         ))
     })?;
@@ -2529,12 +2554,12 @@ fn component_name_set(monotypes: &HashMap<Symbol, Ty>) -> HashSet<Symbol> {
 /// of these types, are wanted too: its argument list, where it is written,
 /// says which, and the help writes the call with them, as rustc does.
 pub(crate) fn missing_arguments(
-    refused: Refusal,
+    error: PassError,
     module: ModuleId,
     parenthesized: Option<super::ast::Span>,
-    (name, handed): (&str, usize),
+    (name, argument_count): (&str, usize),
     missing: &[String],
-) -> Refusal {
+) -> PassError {
     let types: Vec<String> = missing.iter().map(|ty| format!("`{ty}`")).collect();
     let label = match &types[..] {
         [one] => format!("an argument of type {one} is missing"),
@@ -2545,11 +2570,11 @@ pub(crate) fn missing_arguments(
         ),
         [] => unreachable!("an argument is missing"),
     };
-    let refused = match parenthesized {
-        Some(span) => refused.also(module, span, label),
-        None => refused.label(label),
+    let error = match parenthesized {
+        Some(span) => error.also(module, span, label),
+        None => error.label(label),
     };
-    let written: Vec<String> = (handed > 0)
+    let written: Vec<String> = (argument_count > 0)
         .then(|| "…".to_owned())
         .into_iter()
         .chain(missing.iter().map(|ty| format!("/* {ty} */")))
@@ -2559,26 +2584,26 @@ pub(crate) fn missing_arguments(
     } else {
         "the arguments"
     };
-    refused.help(format!("provide {them}: `{name}({})`", written.join(", ")))
+    error.help(format!("provide {them}: `{name}({})`", written.join(", ")))
 }
 
 /// A call handed arguments beyond those it takes, these at their places
 /// and of their types: each is pointed at.
 pub(crate) fn extra_arguments(
-    refused: Refusal,
+    error: PassError,
     module: ModuleId,
     extra: &[(super::ast::Span, String)],
-) -> Refusal {
-    let refused = extra.iter().fold(refused, |refused, (span, ty)| {
+) -> PassError {
+    let error = extra.iter().fold(error, |error, (span, ty)| {
         // A type not yet known, as a numeral's, says nothing.
         let label = if ty == "_" {
             "unexpected argument".to_owned()
         } else {
             format!("unexpected argument of type `{ty}`")
         };
-        refused.also(module, *span, label)
+        error.also(module, *span, label)
     });
-    refused.help(if extra.len() == 1 {
+    error.help(if extra.len() == 1 {
         "remove the extra argument"
     } else {
         "remove the extra arguments"
@@ -2589,8 +2614,8 @@ pub(crate) fn failure(
     module: ModuleId,
     span: super::ast::Span,
     message: impl Into<String>,
-) -> Refusal {
-    Refusal::at(module, span, message)
+) -> PassError {
+    PassError::at(module, span, message)
 }
 
 #[cfg(test)]
@@ -2857,7 +2882,7 @@ mod tests {
         for builder in builders {
             let fixture = Fixture::new("check");
             let source = format!(
-                "increment : Nat -> Nat\nincrement(n) -> n + 1\n{builder}\nkept : Bool\nkept = (\n  held = keep(increment)\n  True\n)\n"
+                "increment : Nat -> Nat\nincrement(n) -> n + 1\n{builder}\nkept : Bool\nkept = (\n  patterns = keep(increment)\n  True\n)\n"
             );
             let (program, mut cx) = fixture.load(&source);
             let failure = crate::checked(program, &mut cx).unwrap_err();

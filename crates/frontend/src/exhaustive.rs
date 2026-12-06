@@ -36,7 +36,7 @@ use crate::blessed::PreludeIds;
 use crate::check::{Ty, View, failure};
 use crate::context::Context;
 use crate::diagnostic::Advised;
-use crate::diagnostic::{Diagnostic, Refusal};
+use crate::diagnostic::{Diagnostic, PassError};
 use crate::hir as h;
 use crate::typed as t;
 use crate::{Symbol, Symbols};
@@ -57,10 +57,10 @@ const NAMED: usize = 3;
 /// Only the functions from `from` on are looked at: those before are
 /// already checked.
 pub(crate) fn check(program: &t::Program, from: usize, cx: &Context) -> Result<(), Diagnostic> {
-    covered(program, from, cx).map_err(|refusal| cx.told(refusal))
+    covered(program, from, cx).map_err(|error| cx.to_diagnostic(error))
 }
 
-fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), Refusal> {
+fn covered(program: &t::Program, from: usize, cx: &Context) -> Result<(), PassError> {
     let symbols = &cx.symbols;
     let checker = Coverage::new(program, &cx.prelude, symbols);
     for function in &program.functions[from..] {
@@ -233,7 +233,7 @@ fn from_the_end(rows: &[Vec<t::Pattern>], columns: usize) -> Vec<bool> {
             let column = || rows.iter().filter_map(|row| row.get(at));
             column().any(|pattern| {
                 ending(unwrapped(pattern))
-                    .is_some_and(|(_, _, last)| !last.iter().all(takes_anything))
+                    .is_some_and(|(_, _, last)| !last.iter().all(is_irrefutable))
             }) && column().all(|pattern| reversible(unwrapped(pattern)))
         })
         .collect()
@@ -266,24 +266,24 @@ fn ending(pattern: &t::Pattern) -> Option<(&[t::Pattern], &t::Pattern, &[t::Patt
 /// an end after a middle that cannot fail.
 fn reversible(pattern: &t::Pattern) -> bool {
     if let Some((first, front, _)) = ending(pattern) {
-        return first.iter().all(takes_anything) && takes_anything(front);
+        return first.iter().all(is_irrefutable) && is_irrefutable(front);
     }
     match pattern {
         t::Pattern::Wild | t::Pattern::Bind(_) | t::Pattern::List(_, None) => true,
         t::Pattern::List(elements, Some(rest)) => {
-            elements.iter().all(takes_anything) && takes_anything(rest)
+            elements.iter().all(is_irrefutable) && is_irrefutable(rest)
         }
         _ => false,
     }
 }
 
 /// Whether `pattern` matches every value of its type.
-fn takes_anything(pattern: &t::Pattern) -> bool {
+fn is_irrefutable(pattern: &t::Pattern) -> bool {
     match pattern {
         t::Pattern::Wild | t::Pattern::Bind(_) => true,
-        t::Pattern::As(_, pattern) => takes_anything(pattern),
-        t::Pattern::Tuple(members) => members.iter().all(takes_anything),
-        t::Pattern::Record(fields, _) => fields.iter().all(|(_, field)| takes_anything(field)),
+        t::Pattern::As(_, pattern) => is_irrefutable(pattern),
+        t::Pattern::Tuple(members) => members.iter().all(is_irrefutable),
+        t::Pattern::Record(fields, _) => fields.iter().all(|(_, field)| is_irrefutable(field)),
         _ => false,
     }
 }
@@ -328,18 +328,18 @@ impl<'a> Coverage<'a> {
         let mut declared = HashMap::default();
         let declarations = program.data.values();
         for data in declarations {
-            let mut held: Vec<_> = data
+            let mut variants: Vec<_> = data
                 .constructors
                 .iter()
                 .map(|constructor| (constructor.name, constructor.fields.len()))
                 .collect();
             if let Some(wrapper) = &data.wrapper {
-                held.push((wrapper.constructor, 1));
+                variants.push((wrapper.constructor, 1));
             }
-            for (name, _) in &held {
+            for (name, _) in &variants {
                 owners.insert(*name, data.name);
             }
-            constructors.insert(data.name, held);
+            constructors.insert(data.name, variants);
             let mut fields: HashMap<_, _> = data
                 .constructors
                 .iter()
@@ -414,7 +414,7 @@ impl<'a> Coverage<'a> {
             // Where nothing in it can fail, a list ending in `m` elements is
             // any list of `m` or more; otherwise it covers nothing whole.
             t::Pattern::Ending(front, last) => {
-                if !takes_anything(front) || !last.iter().all(takes_anything) {
+                if !is_irrefutable(front) || !last.iter().all(is_irrefutable) {
                     return Pattern::Range;
                 }
                 let mut tail = Pattern::Wild;
@@ -888,7 +888,7 @@ impl Coverage<'_> {
         missing: &[Vec<Pattern>],
         ends: &[bool],
         text: &str,
-    ) -> Refusal {
+    ) -> PassError {
         let first = &clauses[0];
         let spelled = self.symbols.spelling(function.name);
         let parameters = first.patterns.len();
@@ -910,22 +910,22 @@ impl Coverage<'_> {
                 .unwrap_or(first.span);
             (name, cases.label("clause"), true)
         };
-        let mut refusal = failure(function.module, span, message).label(label);
+        let mut error = failure(function.module, span, message).label(label);
         if (!named || matches!(cases, Missing::Several(..)))
             && let Some(note) = cases.note()
         {
-            refusal = refusal.note(note);
+            error = error.note(note);
         }
         if clauses.len() > 1
             && let Some(guarded) = clauses.iter().find(|clause| clause.guard.is_some())
         {
-            refusal = refusal.note(if compares_in_head(guarded) {
+            error = error.note(if compares_in_head(guarded) {
                 "a clause whose head compares values covers nothing here, since they may differ"
             } else {
                 "a clause with a guard covers nothing here, since the guard may fail"
             });
         }
-        refusal.help(cases.help("clause", &catch))
+        error.help(cases.help("clause", &catch))
     }
 
     /// The refusal of an `is` testing `value`, whose `arms` leave `missing`
@@ -937,20 +937,19 @@ impl Coverage<'_> {
         arms: &[t::Arm],
         missing: &[Vec<Pattern>],
         ends: &[bool],
-    ) -> Refusal {
+    ) -> PassError {
         let message = format!("this `is` does not handle {}", self.every(value.ty));
         let cases = self.cases(missing, ends, 1);
-        let mut refusal = failure(module, value.span, message).label(cases.label("arm"));
+        let mut error = failure(module, value.span, message).label(cases.label("arm"));
         if matches!(cases, Missing::Several(..))
             && let Some(note) = cases.note()
         {
-            refusal = refusal.note(note);
+            error = error.note(note);
         }
         if arms.iter().any(|arm| arm.guard.is_some()) {
-            refusal =
-                refusal.note("an arm with a guard covers nothing here, since the guard may fail");
+            error = error.note("an arm with a guard covers nothing here, since the guard may fail");
         }
-        refusal.help(cases.help("arm", "`_ then …`"))
+        error.help(cases.help("arm", "`_ then …`"))
     }
 
     /// What a headline says the patterns do not handle every one of, by the
@@ -967,7 +966,7 @@ impl Coverage<'_> {
                     && self
                         .constructors
                         .get(&name)
-                        .is_some_and(|held| held.len() > 1) =>
+                        .is_some_and(|variants| variants.len() > 1) =>
             {
                 format!("every tag of `{}`", self.symbols.spelling(name))
             }
@@ -1024,7 +1023,7 @@ impl Coverage<'_> {
             .patterns
             .iter()
             .zip(spans)
-            .filter(|(pattern, _)| !takes_anything(pattern))
+            .filter(|(pattern, _)| !is_irrefutable(pattern))
             .collect();
         match narrow.as_slice() {
             [(pattern, span)] => (Some(**span), Self::matched(pattern)),
@@ -1043,7 +1042,7 @@ impl Coverage<'_> {
     fn matched(pattern: &t::Pattern) -> String {
         let pattern = unwrapped(pattern);
         if let Some((first, front, last)) = ending(pattern) {
-            if first.iter().chain(last).all(takes_anything) && takes_anything(front) {
+            if first.iter().chain(last).all(is_irrefutable) && is_irrefutable(front) {
                 return format!(
                     "only lists of {} or more match",
                     words(first.len() + last.len())
@@ -1052,10 +1051,10 @@ impl Coverage<'_> {
             return "only some lists match".to_owned();
         }
         match pattern {
-            t::Pattern::List(elements, rest) if elements.iter().all(takes_anything) => match rest {
+            t::Pattern::List(elements, rest) if elements.iter().all(is_irrefutable) => match rest {
                 None if elements.is_empty() => "only the empty list matches".to_owned(),
                 None => format!("only lists of exactly {} match", words(elements.len())),
-                Some(rest) if takes_anything(rest) => {
+                Some(rest) if is_irrefutable(rest) => {
                     format!("only lists of {} or more match", words(elements.len()))
                 }
                 Some(_) => "only some lists match".to_owned(),

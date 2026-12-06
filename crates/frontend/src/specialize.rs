@@ -25,7 +25,7 @@ use crate::blessed::NumeralType;
 use crate::blessed::{LiteralExpr, PreludeIds};
 use crate::check::{InferredBound, InferredScheme, Ty, TypeVariable, View};
 use crate::context::Context;
-use crate::diagnostic::{Advised, Diagnostic, Refusal};
+use crate::diagnostic::{Advised, Diagnostic, PassError};
 use crate::hir as h;
 use crate::narrow::{Narrowed, Narrowings};
 use crate::typed as t;
@@ -55,7 +55,7 @@ impl Type {
     }
 
     /// Take the signature at a checked function boundary.
-    fn into_signature(self) -> Result<Signature, Refusal> {
+    fn into_signature(self) -> Result<Signature, PassError> {
         match self.kind() {
             TypeKind::Function(signature) => Ok(signature.clone()),
             _ => Err(error("a checked function has a non-function type")),
@@ -67,7 +67,7 @@ impl Type {
         self,
         data: &HashMap<Symbol, crate::declarations::Data>,
         symbols: &Symbols,
-    ) -> Result<Vec<(Symbol, Vec<Self>)>, Refusal> {
+    ) -> Result<Vec<(Symbol, Vec<Self>)>, PassError> {
         if let TypeKind::Variants(tags) = self.kind() {
             return Ok(tags.clone());
         }
@@ -94,7 +94,7 @@ impl Type {
                     .fields
                     .iter()
                     .map(|field| surface_type(field, &variables, symbols))
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ));
         }
         if let Some(wrapper) = &data.wrapper {
@@ -494,7 +494,7 @@ pub(crate) fn monomorphize_from_entry(
     program: &t::Program,
     cx: &Context,
     entry: Symbol,
-) -> Result<Program, Refusal> {
+) -> Result<Program, PassError> {
     let specializer = Specializer::new(program, cx);
     let entry = specializer.entry_key(entry, None)?;
     specializer.run(Some(entry), Vec::new())
@@ -508,7 +508,7 @@ pub(crate) fn monomorphize_definition<'a>(
     cx: &'a Context,
     key: FunctionKey,
     narrowings: Rc<Narrowings<'a>>,
-) -> Result<Program, Refusal> {
+) -> Result<Program, PassError> {
     Specializer::within(program, cx, narrowings).run(Some(key), Vec::new())
 }
 
@@ -542,12 +542,12 @@ pub(crate) fn monomorphize_package(
             .transpose()?;
         specializer.run(entry, package_roots(program, cx)?)
     };
-    specialized().map_err(|refusal| cx.told(refusal))
+    specialized().map_err(|error| cx.to_diagnostic(error))
 }
 
 /// The package's definitions that stand on their own, in the order written,
 /// each generic one at the empty type.
-fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>, Refusal> {
+fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>, PassError> {
     let mut roots = Vec::new();
     for function in &program.functions {
         if !cx.package.contains(&function.module)
@@ -573,7 +573,7 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
             .map(|variable| (*variable, Type::empty()))
             .collect();
         let signature = substitute_type(&scheme.ty, &placeholder, &cx.symbols)?.into_signature()?;
-        if signature.parameters.iter().copied().any(holds_function) {
+        if signature.parameters.iter().copied().any(has_function) {
             continue;
         }
         roots.push(FunctionKey {
@@ -586,17 +586,17 @@ fn package_roots(program: &t::Program, cx: &Context) -> Result<Vec<FunctionKey>,
 }
 
 /// Whether a value of `ty` may hold a function, as far as its type says.
-fn holds_function(ty: Type) -> bool {
+fn has_function(ty: Type) -> bool {
     match ty.kind() {
         TypeKind::Function(_) => true,
-        TypeKind::Named(_, arguments) => arguments.iter().copied().any(holds_function),
-        TypeKind::Record(fields) => fields.iter().any(|(_, field)| holds_function(*field)),
-        TypeKind::Tuple(members) => members.iter().copied().any(holds_function),
+        TypeKind::Named(_, arguments) => arguments.iter().copied().any(has_function),
+        TypeKind::Record(fields) => fields.iter().any(|(_, field)| has_function(*field)),
+        TypeKind::Tuple(members) => members.iter().copied().any(has_function),
         TypeKind::Variants(tags) => tags
             .iter()
             .flat_map(|(_, fields)| fields)
             .copied()
-            .any(holds_function),
+            .any(has_function),
     }
 }
 
@@ -604,7 +604,7 @@ fn holds_function(ty: Type) -> bool {
 /// called it, and the call, where it was one.
 struct Origin {
     key: FunctionKey,
-    asker: Option<usize>,
+    caller: Option<usize>,
     /// How many askers it has above it.
     depth: usize,
 }
@@ -626,7 +626,7 @@ struct Specializer<'a> {
     /// What asked for each requested definition, by its index.
     origins: Vec<Origin>,
     /// The definitions each call made first, by what it calls and where.
-    made_at: HashMap<(Symbol, (ModuleId, crate::ast::Span)), Vec<usize>>,
+    instances_by_call_site: HashMap<(Symbol, (ModuleId, crate::ast::Span)), Vec<usize>>,
     /// The definition being specialized, which asks for what its body calls.
     current: Option<usize>,
     /// The next local a test's literal is held in, numbered apart from
@@ -640,7 +640,7 @@ impl<'a> Specializer<'a> {
     fn new(program: &'a t::Program, cx: &'a Context) -> Self {
         // A concrete row's tags are in the order of their names, which are
         // this compilation's: what an earlier one worked out is not.
-        CONCRETE.with(|made| made.borrow_mut().clear());
+        CONCRETE.with(|cache| cache.borrow_mut().clear());
         Self::within(program, cx, Rc::new(Narrowings::new(program, cx)))
     }
 
@@ -679,7 +679,7 @@ impl<'a> Specializer<'a> {
             queue: VecDeque::new(),
             functions: Vec::new(),
             origins: Vec::new(),
-            made_at: HashMap::default(),
+            instances_by_call_site: HashMap::default(),
             current: None,
             test_locals: 1 << 30,
             narrowings,
@@ -692,7 +692,7 @@ impl<'a> Specializer<'a> {
         &self,
         entry: Symbol,
         application_host: Option<Symbol>,
-    ) -> Result<FunctionKey, Refusal> {
+    ) -> Result<FunctionKey, PassError> {
         let scheme = self
             .definitions
             .get(&entry)
@@ -725,7 +725,7 @@ impl<'a> Specializer<'a> {
         mut self,
         entry: Option<FunctionKey>,
         roots: Vec<FunctionKey>,
-    ) -> Result<Program, Refusal> {
+    ) -> Result<Program, PassError> {
         for key in entry.iter().cloned().chain(roots) {
             // A root is asked for by nothing the last root reached.
             self.current = None;
@@ -750,11 +750,11 @@ impl<'a> Specializer<'a> {
     }
 
     fn request(&mut self, key: FunctionKey) {
-        self.ask(key);
+        self.enqueue(key);
     }
 
     /// Ask for `key`, answering where it is held among those asked for.
-    fn ask(&mut self, key: FunctionKey) -> usize {
+    fn enqueue(&mut self, key: FunctionKey) -> usize {
         if let Some(&index) = self.requested.get(&key) {
             return index;
         }
@@ -763,10 +763,10 @@ impl<'a> Specializer<'a> {
         self.functions.push(None);
         let depth = self
             .current
-            .map_or(0, |asker| self.origins[asker].depth + 1);
+            .map_or(0, |caller| self.origins[caller].depth + 1);
         self.origins.push(Origin {
             key: key.clone(),
-            asker: self.current,
+            caller: self.current,
             depth,
         });
         self.queue.push_back(key);
@@ -778,7 +778,7 @@ impl<'a> Specializer<'a> {
         &mut self,
         key: FunctionKey,
         at: (ModuleId, crate::ast::Span),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         if self.is_structural(key.name, &key.signature.parameters) {
             self.structural.entry(key.clone()).or_insert(at);
         }
@@ -794,7 +794,7 @@ impl<'a> Specializer<'a> {
         &mut self,
         key: FunctionKey,
         at: (ModuleId, crate::ast::Span),
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PassError> {
         if self.requested.contains_key(&key) {
             return Ok(());
         }
@@ -802,7 +802,7 @@ impl<'a> Specializer<'a> {
         // larger, and only where this one is reached through it.
         let site = (key.name, at);
         let grows = self
-            .made_at
+            .instances_by_call_site
             .get(&site)
             .into_iter()
             .flatten()
@@ -817,8 +817,11 @@ impl<'a> Specializer<'a> {
                 .note("each round would ask for another definition, without end")
                 .help("recurse at the types the definition was given"));
         }
-        let index = self.ask(key);
-        self.made_at.entry(site).or_default().push(index);
+        let index = self.enqueue(key);
+        self.instances_by_call_site
+            .entry(site)
+            .or_default()
+            .push(index);
         Ok(())
     }
 
@@ -832,12 +835,12 @@ impl<'a> Specializer<'a> {
             if index == earlier || origin.depth <= depth {
                 return index == earlier;
             }
-            at = origin.asker;
+            at = origin.caller;
         }
         false
     }
 
-    fn specialize_function(&mut self, key: &FunctionKey) -> Result<Function, Refusal> {
+    fn specialize_function(&mut self, key: &FunctionKey) -> Result<Function, PassError> {
         if let Some(&at) = self.structural.get(key) {
             return self.structural_function(key, at);
         }
@@ -887,7 +890,7 @@ impl<'a> Specializer<'a> {
         clause: &t::Clause,
         substitution: &HashMap<TypeVariable, Type>,
         parameters: &[Type],
-    ) -> Result<Vec<Clause>, Refusal> {
+    ) -> Result<Vec<Clause>, PassError> {
         let guard = clause
             .guard
             .as_ref()
@@ -918,7 +921,7 @@ impl<'a> Specializer<'a> {
         row: &[t::Pattern],
         parameters: &[Type],
         (guard, body): (Option<Expr>, Body),
-    ) -> Result<Clause, Refusal> {
+    ) -> Result<Clause, PassError> {
         let mut next = clause.locals;
         let mut tests = Vec::new();
         let patterns = row
@@ -949,13 +952,13 @@ impl<'a> Specializer<'a> {
         pattern: &t::Pattern,
         ty: Type,
         (next, tests): (&mut u32, &mut Vec<Expr>),
-    ) -> Result<Pattern, Refusal> {
+    ) -> Result<Pattern, PassError> {
         // A range binds nothing it shows: a fresh name, and each end it has
         // asked of that name, through the type's `cmp`.
         if let t::Pattern::Range(start, end) = pattern {
             let local = h::LocalId(*next);
             *next = next.checked_add(1).expect("fewer than 2^32 locals");
-            let held = Expr {
+            let subject = Expr {
                 module,
                 span,
                 ty,
@@ -968,7 +971,7 @@ impl<'a> Specializer<'a> {
                     (start.magnitude.clone(), start.negative, start.character),
                     ty,
                 )?;
-                tests.push(self.at_most((module, span), low, held.clone(), ty)?);
+                tests.push(self.at_most((module, span), low, subject.clone(), ty)?);
             }
             if let Some(end) = end {
                 let high = self.natural_numeral(
@@ -977,7 +980,7 @@ impl<'a> Specializer<'a> {
                     (end.magnitude.clone(), end.negative, end.character),
                     ty,
                 )?;
-                tests.push(self.at_most((module, span), held, high, ty)?);
+                tests.push(self.at_most((module, span), subject, high, ty)?);
             }
             return Ok(Pattern::Bind(local));
         }
@@ -1024,7 +1027,7 @@ impl<'a> Specializer<'a> {
             let local = h::LocalId(*next);
             *next = next.checked_add(1).expect("fewer than 2^32 locals");
             let value = self.literal(module, span, &literal, ty)?;
-            let held = Expr {
+            let subject = Expr {
                 module,
                 span,
                 ty,
@@ -1037,7 +1040,7 @@ impl<'a> Specializer<'a> {
                 module,
                 span,
                 ty: bool_ty,
-                kind: ExprKind::DirectCall(key, vec![held, value]),
+                kind: ExprKind::DirectCall(key, vec![subject, value]),
             });
             return Ok(Pattern::Bind(local));
         }
@@ -1121,7 +1124,7 @@ impl<'a> Specializer<'a> {
                             self.tested((module, span), field, field_ty, (next, tests))?,
                         ))
                     })
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ),
             (t::Pattern::Tuple(members), TypeKind::Tuple(types)) => Pattern::Product(
                 members
@@ -1167,7 +1170,7 @@ impl<'a> Specializer<'a> {
         module: ModuleId,
         body: &t::Body,
         substitution: &HashMap<TypeVariable, Type>,
-    ) -> Result<Body, Refusal> {
+    ) -> Result<Body, PassError> {
         Ok(Body {
             bindings: body
                 .bindings
@@ -1178,7 +1181,7 @@ impl<'a> Specializer<'a> {
                         value: self.expr(module, &binding.value, substitution)?,
                     })
                 })
-                .collect::<Result<_, Refusal>>()?,
+                .collect::<Result<_, PassError>>()?,
             result: self.expr(module, &body.result, substitution)?,
         })
     }
@@ -1188,7 +1191,7 @@ impl<'a> Specializer<'a> {
         module: ModuleId,
         expression: &t::Expr,
         substitution: &HashMap<TypeVariable, Type>,
-    ) -> Result<Expr, Refusal> {
+    ) -> Result<Expr, PassError> {
         let ty = self.site_type(&expression.ty, substitution)?;
         let span = expression.span;
         let kind = match &expression.kind {
@@ -1225,14 +1228,14 @@ impl<'a> Specializer<'a> {
                 fields
                     .iter()
                     .map(|(name, value)| Ok((*name, self.expr(module, value, substitution)?)))
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ),
             t::ExprKind::Update(base, fields) => ExprKind::Update(
                 Box::new(self.expr(module, base, substitution)?),
                 fields
                     .iter()
                     .map(|(name, value)| Ok((*name, self.expr(module, value, substitution)?)))
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ),
             t::ExprKind::Tuple(members) => ExprKind::Tuple(
                 members
@@ -1399,7 +1402,7 @@ impl<'a> Specializer<'a> {
         &self,
         template: &Ty,
         substitution: &HashMap<TypeVariable, Type>,
-    ) -> Result<Type, Refusal> {
+    ) -> Result<Type, PassError> {
         let mut free = Vec::new();
         ordinary_variables(template, &mut free);
         free.retain(|variable| !substitution.contains_key(variable));
@@ -1415,7 +1418,7 @@ impl<'a> Specializer<'a> {
 
     /// The type of `owner`'s field `name`, where it is a record having it
     /// or a declared type whose record does.
-    fn field_type(&self, owner: Type, name: Symbol) -> Result<Option<Type>, Refusal> {
+    fn field_type(&self, owner: Type, name: Symbol) -> Result<Option<Type>, PassError> {
         let fields = match owner.kind() {
             TypeKind::Record(fields) => fields.clone(),
             TypeKind::Named(owner, arguments) => {
@@ -1451,7 +1454,7 @@ impl<'a> Specializer<'a> {
         &self,
         target: &t::Target,
         substitution: &HashMap<TypeVariable, Type>,
-    ) -> Result<Symbol, Refusal> {
+    ) -> Result<Symbol, PassError> {
         match target {
             t::Target::Direct(name) => Ok(*name),
             t::Target::Bound { owner, member, .. } => {
@@ -1470,7 +1473,7 @@ impl<'a> Specializer<'a> {
         ty: Type,
         name: Symbol,
         arguments: Vec<Expr>,
-    ) -> Result<ExprKind, Refusal> {
+    ) -> Result<ExprKind, PassError> {
         let key = if let Some((receiver, rest)) = arguments.split_first() {
             let types: Vec<_> = rest.iter().map(|arg| arg.ty).collect();
             self.method_key(name, receiver.ty, &types, ty)?
@@ -1489,7 +1492,7 @@ impl<'a> Specializer<'a> {
     }
 
     /// Which method of `owner` is its `member`.
-    fn implementation(&self, owner: Type, member: Symbol) -> Result<Symbol, Refusal> {
+    fn implementation(&self, owner: Type, member: Symbol) -> Result<Symbol, PassError> {
         if self.is_structural(member, std::slice::from_ref(&owner)) {
             return Ok(member);
         }
@@ -1604,7 +1607,7 @@ impl<'a> Specializer<'a> {
         span: crate::ast::Span,
         numeral: &t::Numeral,
         ty: Type,
-    ) -> Result<Expr, Refusal> {
+    ) -> Result<Expr, PassError> {
         if let Some(scale) = numeral.scale {
             let float = match ty.kind() {
                 TypeKind::Named(name, arguments) if arguments.is_empty() => {
@@ -1638,7 +1641,7 @@ impl<'a> Specializer<'a> {
         span: crate::ast::Span,
         (magnitude, negative, character): (BigUint, bool, bool),
         ty: Type,
-    ) -> Result<Expr, Refusal> {
+    ) -> Result<Expr, PassError> {
         let kind = match ty.kind() {
             TypeKind::Named(name, arguments)
                 if arguments.is_empty() && *name == self.prelude.nat =>
@@ -1684,7 +1687,7 @@ impl<'a> Specializer<'a> {
         low: Expr,
         high: Expr,
         ty: Type,
-    ) -> Result<Expr, Refusal> {
+    ) -> Result<Expr, PassError> {
         let cmp = self
             .prelude
             .cmp
@@ -1718,7 +1721,7 @@ impl<'a> Specializer<'a> {
         receiver: Type,
         arguments: &[Type],
         result: Type,
-    ) -> Result<FunctionKey, Refusal> {
+    ) -> Result<FunctionKey, PassError> {
         let mut parameters = Vec::with_capacity(arguments.len() + 1);
         parameters.push(receiver);
         parameters.extend_from_slice(arguments);
@@ -1750,7 +1753,7 @@ impl<'a> Specializer<'a> {
         span: crate::ast::Span,
         literal: &LiteralExpr,
         expected: Type,
-    ) -> Result<Expr, Refusal> {
+    ) -> Result<Expr, PassError> {
         let kind = match literal {
             LiteralExpr::Narrowed {
                 from_nat,
@@ -1819,7 +1822,7 @@ impl<'a> Specializer<'a> {
         span: crate::ast::Span,
         (from_nat, written, character): (Symbol, &BigUint, bool),
         expected: Type,
-    ) -> Result<LiteralExpr, Refusal> {
+    ) -> Result<LiteralExpr, PassError> {
         let name = match expected.kind() {
             TypeKind::Named(name, _) => self.symbols.spelling(*name).to_string(),
             _ => "its type".to_owned(),
@@ -1830,7 +1833,7 @@ impl<'a> Specializer<'a> {
             .map(|function| &function.scheme)
             .ok_or_else(|| error("`from_nat` has no inferred scheme"))?;
         let ok = match scheme.ty.view() {
-            View::Function([_], answer) => match answer.view() {
+            View::Function([_], result) => match result.view() {
                 View::Named(result, [ok, _]) if result == self.prelude.result => Some(*ok),
                 _ => None,
             },
@@ -1851,28 +1854,32 @@ impl<'a> Specializer<'a> {
                 .into_signature()?,
             instance: Instance::Written,
         };
-        let asked = format!("{name}.from_nat");
+        let member_name = format!("{name}.from_nat");
         match self
             .narrowings
-            .narrowed(&key, &asked, written)
-            .map_err(|refusal| match refusal.at {
-                Some(_) => refusal,
-                None => refusal.placed(module, span),
+            .evaluate(&key, &member_name, written)
+            .map_err(|error| match error.at {
+                Some(_) => error,
+                None => error.placed(module, span),
             })? {
             Narrowed::Value(value) => Ok(value),
-            Narrowed::Refused(answered) => {
+            Narrowed::Rejected(rejected_value) => {
                 let failure = crate::blessed::LiteralElaborationError::TooLarge {
                     written: written.clone(),
                     character,
                     name,
-                    answered,
+                    result: rejected_value,
                 };
                 Err(failure.advise(located(module, span, &failure.to_string())))
             }
         }
     }
 
-    fn constructor_fields(&self, constructor: Symbol, result: Type) -> Result<Vec<Type>, Refusal> {
+    fn constructor_fields(
+        &self,
+        constructor: Symbol,
+        result: Type,
+    ) -> Result<Vec<Type>, PassError> {
         let (declared_owner, fields) = self
             .constructors
             .get(&constructor)
@@ -1968,7 +1975,7 @@ fn ordinary_variables(ty: &Ty, output: &mut Vec<TypeVariable>) {
     }
 }
 
-fn concrete_scheme(scheme: &InferredScheme, symbols: &Symbols) -> Result<Type, Refusal> {
+fn concrete_scheme(scheme: &InferredScheme, symbols: &Symbols) -> Result<Type, PassError> {
     if !scheme.variables.is_empty() {
         return Err(error("entry has an ambiguous polymorphic type"));
     }
@@ -2060,15 +2067,15 @@ fn substitute_type(
     ty: &Ty,
     substitution: &HashMap<TypeVariable, Type>,
     symbols: &Symbols,
-) -> Result<Type, Refusal> {
+) -> Result<Type, PassError> {
     if ty.has_variables() {
         return substituted(*ty, substitution, symbols);
     }
-    if let Some(found) = CONCRETE.with(|made| made.borrow().get(ty).copied()) {
+    if let Some(found) = CONCRETE.with(|cache| cache.borrow().get(ty).copied()) {
         return Ok(found);
     }
     let concrete = substituted(*ty, substitution, symbols)?;
-    CONCRETE.with(|made| made.borrow_mut().insert(*ty, concrete));
+    CONCRETE.with(|cache| cache.borrow_mut().insert(*ty, concrete));
     Ok(concrete)
 }
 
@@ -2076,8 +2083,8 @@ fn substituted(
     ty: Ty,
     substitution: &HashMap<TypeVariable, Type>,
     symbols: &Symbols,
-) -> Result<Type, Refusal> {
-    let all = |types: &[Ty]| -> Result<Vec<Type>, Refusal> {
+) -> Result<Type, PassError> {
+    let all = |types: &[Ty]| -> Result<Vec<Type>, PassError> {
         types
             .iter()
             .map(|ty| substitute_type(ty, substitution, symbols))
@@ -2099,7 +2106,7 @@ fn substituted(
             let mut row = tags
                 .iter()
                 .map(|(label, fields)| Ok((*label, all(fields)?)))
-                .collect::<Result<Vec<_>, Refusal>>()?;
+                .collect::<Result<Vec<_>, PassError>>()?;
             let rest = match tail {
                 None => Type::empty(),
                 Some(tail) => match tail.as_variable() {
@@ -2121,7 +2128,7 @@ fn substituted(
             let mut record = fields
                 .iter()
                 .map(|(name, ty)| Ok((*name, substitute_type(ty, substitution, symbols)?)))
-                .collect::<Result<Vec<_>, Refusal>>()?;
+                .collect::<Result<Vec<_>, PassError>>()?;
             let empty = || Type::new(TypeKind::Record(Vec::new()));
             let rest = match tail {
                 None => empty(),
@@ -2145,7 +2152,7 @@ fn match_signature(
     template: &Ty,
     concrete: &Signature,
     substitution: &mut HashMap<TypeVariable, Type>,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let View::Function(parameters, result) = template.view() else {
         return Err(error("a checked function has a non-function type"));
     };
@@ -2157,7 +2164,7 @@ fn match_parameters(
     result: &Ty,
     concrete: &Signature,
     substitution: &mut HashMap<TypeVariable, Type>,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     if parameters.len() != concrete.parameters.len() {
         return Err(error("a concrete use does not match its inferred scheme"));
     }
@@ -2171,7 +2178,7 @@ fn match_type(
     template: &Ty,
     concrete: Type,
     substitution: &mut HashMap<TypeVariable, Type>,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     match (template.view(), concrete.kind()) {
         (View::Var(_) | View::Rigid(_), _) => {
             let variable = template.as_variable().expect("a variable");
@@ -2197,14 +2204,15 @@ fn match_type(
         }
         (View::Variants(tags, tail), TypeKind::Variants(concrete)) => {
             for (label, fields) in tags {
-                let Some((_, held)) = concrete.iter().find(|(found, _)| found == label) else {
+                let Some((_, concrete_fields)) = concrete.iter().find(|(found, _)| found == label)
+                else {
                     return Err(error("a concrete tag row lacks a tag its use holds"));
                 };
-                if fields.len() != held.len() {
+                if fields.len() != concrete_fields.len() {
                     return Err(error("a tag's fields differ between a use and its row"));
                 }
-                for (field, held) in fields.iter().zip(held) {
-                    match_type(field, *held, substitution)?;
+                for (field, concrete_fields) in fields.iter().zip(concrete_fields) {
+                    match_type(field, *concrete_fields, substitution)?;
                 }
             }
             let rest: Vec<_> = concrete
@@ -2220,10 +2228,11 @@ fn match_type(
         }
         (View::Record(fields, tail), TypeKind::Record(concrete)) => {
             for (name, field) in fields {
-                let Some((_, held)) = concrete.iter().find(|(found, _)| found == name) else {
+                let Some((_, concrete_field)) = concrete.iter().find(|(found, _)| found == name)
+                else {
                     return Err(error("a concrete record lacks a field its use has"));
                 };
-                match_type(field, *held, substitution)?;
+                match_type(field, *concrete_field, substitution)?;
             }
             let rest: Vec<_> = concrete
                 .iter()
@@ -2250,7 +2259,7 @@ fn scheme_result(
     scheme: &InferredScheme,
     result: Type,
     symbols: &Symbols,
-) -> Result<Signature, Refusal> {
+) -> Result<Signature, PassError> {
     let View::Function(_, template_result) = scheme.ty.view() else {
         return Err(error("literal helper is not a function"));
     };
@@ -2263,7 +2272,7 @@ pub(crate) fn surface_type(
     ty: &h::Type,
     variables: &HashMap<Symbol, Type>,
     symbols: &Symbols,
-) -> Result<Type, Refusal> {
+) -> Result<Type, PassError> {
     match ty {
         h::Type::Named(name, arguments) => Ok(Type::named(
             *name,
@@ -2297,14 +2306,14 @@ pub(crate) fn surface_type(
                         .collect::<Result<_, _>>()?;
                     Ok((constructor.name, fields))
                 })
-                .collect::<Result<_, Refusal>>()?,
+                .collect::<Result<_, PassError>>()?,
             symbols,
         )),
         h::Type::Record(fields, _) => Ok(Type::record(
             fields
                 .iter()
                 .map(|(name, ty)| Ok((*name, surface_type(ty, variables, symbols)?)))
-                .collect::<Result<_, Refusal>>()?,
+                .collect::<Result<_, PassError>>()?,
             symbols,
         )),
         h::Type::Tuple(members) => Ok(Type::tuple(
@@ -2395,10 +2404,10 @@ impl Embedding {
     }
 }
 
-fn located(module: ModuleId, span: crate::ast::Span, message: &str) -> Refusal {
-    Refusal::at(module, span, message)
+fn located(module: ModuleId, span: crate::ast::Span, message: &str) -> PassError {
+    PassError::at(module, span, message)
 }
 
-fn error(message: impl Into<String>) -> Refusal {
-    Refusal::from(message.into())
+fn error(message: impl Into<String>) -> PassError {
+    PassError::from(message.into())
 }

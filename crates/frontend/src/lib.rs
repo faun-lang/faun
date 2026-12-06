@@ -201,7 +201,7 @@ pub fn lower_to_barb_using(
 pub struct Tests {
     /// An application whose `main!` prints a record of each expectation
     /// it asks, as its [`Reporting`] says, and exits with status nought:
-    /// [`Self::answered`] reads what it prints.
+    /// [`Self::parse_output`] reads what it prints.
     pub barb: barb::Program,
     /// Each expectation, the first numbered one.
     pub expectations: Vec<Expectation>,
@@ -219,10 +219,10 @@ pub struct Expectation {
 /// What the expectations' records say: how many were asked, and each that
 /// does not hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Answered<'a> {
+pub struct TestResults<'a> {
     /// How many records were whole: under [`Reporting::Each`], how many
     /// expectations were asked to the end, in order.
-    pub asked: usize,
+    pub completed: usize,
     pub failed: Vec<Failure<'a>>,
 }
 
@@ -251,9 +251,9 @@ impl Tests {
     /// # Errors
     /// A record that does not number an expectation, or does not say
     /// whether it held.
-    pub fn answered(&self, printed: &[u8]) -> Result<Answered<'_>, String> {
-        let mut answered = Answered {
-            asked: 0,
+    pub fn parse_output(&self, printed: &[u8]) -> Result<TestResults<'_>, String> {
+        let mut results = TestResults {
+            completed: 0,
             failed: Vec::new(),
         };
         let mut records: Vec<&[u8]> = printed
@@ -265,19 +265,19 @@ impl Tests {
             let text = String::from_utf8_lossy(record);
             let mut units = text.split(char::from(expectations::UNIT));
             let opening = units.next().unwrap_or_default();
-            let refused = || format!("the expectations answered `{}`", text.escape_debug());
-            let (number, held) = match opening.strip_suffix('+') {
+            let invalid_record = || format!("the expectations answered `{}`", text.escape_debug());
+            let (number, passed) = match opening.strip_suffix('+') {
                 Some(number) => (number, true),
-                None => (opening.strip_suffix('-').ok_or_else(refused)?, false),
+                None => (opening.strip_suffix('-').ok_or_else(invalid_record)?, false),
             };
             let expectation = number
                 .parse::<usize>()
                 .ok()
                 .and_then(|number| number.checked_sub(1))
                 .and_then(|index| self.expectations.get(index))
-                .ok_or_else(refused)?;
-            answered.asked += 1;
-            if held {
+                .ok_or_else(invalid_record)?;
+            results.completed += 1;
+            if passed {
                 continue;
             }
             let side = |unit: &str| {
@@ -290,9 +290,9 @@ impl Tests {
                 (Some(left), Some(right)) => Some((side(left), side(right))),
                 _ => None,
             };
-            answered.failed.push(Failure { expectation, sides });
+            results.failed.push(Failure { expectation, sides });
         }
-        Ok(answered)
+        Ok(results)
     }
 }
 
@@ -372,15 +372,18 @@ fn load_after_library_from(
     if let Some(snapshot) = snapshot {
         let library = Library::read(snapshot)?;
         // A package within the library is checked with it, from its text.
-        if !library.holds(source) {
-            return library.rest(source, &host, packages);
+        if !library.contains(source) {
+            return library.load_package(source, &host, packages);
         }
     }
     let loader = Loader::standard(standard_path())?;
-    if loader.holds(source) {
-        return Ok((loader.rest(source, &host, packages)?, Earlier::default()));
+    if loader.contains(source) {
+        return Ok((
+            loader.load_package(source, &host, packages)?,
+            Earlier::default(),
+        ));
     }
-    Library::check(loader)?.rest(source, &host, packages)
+    Library::check(loader)?.load_package(source, &host, packages)
 }
 
 /// The modules of the package at `source`, its root first, each with its

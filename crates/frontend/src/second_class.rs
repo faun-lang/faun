@@ -18,15 +18,15 @@ use std::collections::VecDeque;
 
 use crate::ModuleId;
 use crate::context::Context;
-use crate::diagnostic::{Advised, Diagnostic, Refusal};
+use crate::diagnostic::{Advised, Diagnostic, PassError};
 use crate::specialize::{Clause, Definition, Expr, ExprKind, FunctionKey, Program, TypeKind};
 
 /// Refuse the first function value held anywhere but a call's argument,
 /// and the first effectful one handed to a parameter that is no callback.
 pub(crate) fn check(program: &Program, cx: &Context) -> Result<(), Diagnostic> {
-    first_held(program, &cx.package)
+    check_function_values(program, &cx.package)
         .and_then(|()| first_effect_misplaced(program, &cx.package, &cx.symbols))
-        .map_err(|refusal| cx.told(refusal))
+        .map_err(|error| cx.to_diagnostic(error))
 }
 
 /// Refuse the first effectful function handed to a parameter its callee
@@ -35,7 +35,7 @@ fn first_effect_misplaced(
     program: &Program,
     package: &[ModuleId],
     symbols: &crate::Symbols,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let callbacks = callback_parameters(program);
     for function in &program.functions {
         let Definition::Body(clauses) = &function.definition else {
@@ -75,7 +75,7 @@ fn misplaced_in(
     clause: &Clause,
     callbacks: &HashMap<&FunctionKey, HashSet<usize>>,
     symbols: &crate::Symbols,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let mut found = Ok(());
     for expression in clause.exprs() {
         expression.for_each_within(&mut |call| {
@@ -114,7 +114,7 @@ fn spelled(symbols: &crate::Symbols, name: crate::Symbol) -> &str {
         .map_or(spelled, |(_, member)| member)
 }
 
-fn first_held(program: &Program, package: &[ModuleId]) -> Result<(), Refusal> {
+fn check_function_values(program: &Program, package: &[ModuleId]) -> Result<(), PassError> {
     for function in &program.functions {
         let Definition::Body(clauses) = &function.definition else {
             continue;
@@ -131,31 +131,31 @@ fn first_held(program: &Program, package: &[ModuleId]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// A refusal in `refused`, placed at the first call written in `package`
+/// A refusal in `callee`, placed at the first call written in `package`
 /// on the way to it where it is outside the package, since that call
 /// handed on the function; where it would be held is shown beside it.
 fn blamed(
     program: &Program,
     package: &[ModuleId],
-    refused: &FunctionKey,
-    error: Refusal,
-) -> Refusal {
-    let Some(held) = error.at else {
+    callee: &FunctionKey,
+    error: PassError,
+) -> PassError {
+    let Some(site) = error.at else {
         return error;
     };
-    if package.contains(&held.0) {
+    if package.contains(&site.0) {
         return error;
     }
     let callers = callers(program);
-    let mut seen: HashSet<_> = std::iter::once(refused).collect();
-    let mut waiting = VecDeque::from([refused]);
+    let mut seen: HashSet<_> = std::iter::once(callee).collect();
+    let mut waiting = VecDeque::from([callee]);
     while let Some(callee) = waiting.pop_front() {
         for &(caller, call) in callers.get(callee).into_iter().flatten() {
             if package.contains(&call.module) {
                 let mut blamed = located(call, &error.message)
                     .label("this call hands on a function that would be held");
                 blamed.advice.notes = error.advice.notes;
-                blamed.secondary.push((held, "held here".to_owned()));
+                blamed.secondary.push((site, "held here".to_owned()));
                 return blamed;
             }
             if seen.insert(caller) {
@@ -190,7 +190,7 @@ fn callers(program: &Program) -> HashMap<&FunctionKey, Vec<(&FunctionKey, &Expr)
 
 /// Check `expression`, which is a call's argument or head when `passed`.
 /// A block answers a value: a function stands in none of its lines.
-fn value(expression: &Expr, passed: bool) -> Result<(), Refusal> {
+fn value(expression: &Expr, passed: bool) -> Result<(), PassError> {
     placed(expression, passed)?;
     match &expression.kind {
         ExprKind::DirectCall(..) | ExprKind::Invoke(..) => {
@@ -203,7 +203,7 @@ fn value(expression: &Expr, passed: bool) -> Result<(), Refusal> {
 
 /// A function, which may only go straight into a call, and never one with
 /// no parameters, which is a value.
-fn placed(expression: &Expr, passed: bool) -> Result<(), Refusal> {
+fn placed(expression: &Expr, passed: bool) -> Result<(), PassError> {
     let TypeKind::Function(signature) = expression.ty.kind() else {
         return Ok(());
     };
@@ -223,6 +223,6 @@ fn placed(expression: &Expr, passed: bool) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn located(expression: &Expr, message: &str) -> Refusal {
-    Refusal::at(expression.module, expression.span, message)
+fn located(expression: &Expr, message: &str) -> PassError {
+    PassError::at(expression.module, expression.span, message)
 }

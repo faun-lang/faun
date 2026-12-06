@@ -364,22 +364,22 @@ fn what_is_not_a_pattern_or_only_a_pattern_says_so() {
 fn every_line_that_cannot_be_read_is_told_at_once() {
     let error =
         parse("f(x) -> x .y\ng(y) -> y\nh(z) -> [z w]\nk(w) -> w)\nm(v) -> v\n").unwrap_err();
-    let told: Vec<_> = std::iter::once(&error)
+    let messages: Vec<_> = std::iter::once(&error)
         .chain(&error.also)
         .map(|error| (error.line, error.message.as_str()))
         .collect();
-    assert_eq!(told.len(), 3, "{told:?}");
-    assert_eq!(told[0].0, 1);
-    assert!(told[0].1.contains("no space around it"), "{told:?}");
-    assert_eq!(told[1].0, 3);
-    assert!(told[1].1.contains("`,`"), "{told:?}");
-    assert_eq!(told[2].0, 4);
-    assert!(told[2].1.contains("found `)`"), "{told:?}");
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert_eq!(messages[0].0, 1);
+    assert!(messages[0].1.contains("no space around it"), "{messages:?}");
+    assert_eq!(messages[1].0, 3);
+    assert!(messages[1].1.contains("`,`"), "{messages:?}");
+    assert_eq!(messages[2].0, 4);
+    assert!(messages[2].1.contains("found `)`"), "{messages:?}");
 }
 
 /// Each source is refused with the message and help given: a row's `*`
 /// misplaced is told with the row written as it should be.
-fn told(cases: &[(&str, &str, &str)]) {
+fn assert_errors(cases: &[(&str, &str, &str)]) {
     for &(source, message, help) in cases {
         let error = parse(source).unwrap_err();
         assert_eq!(error.message, message, "{source}");
@@ -393,7 +393,7 @@ fn told(cases: &[(&str, &str, &str)]) {
 #[test]
 fn a_tag_row_s_star_is_one_rest_after_a_comma() {
     let any = "for these tags or any others, write";
-    told(&[
+    assert_errors(&[
         (
             "f : [A, B(Nat), *, *] -> Nat\n",
             "a tag row holds one `*`, written last",
@@ -432,7 +432,7 @@ fn a_tag_row_s_star_is_one_rest_after_a_comma() {
 #[test]
 fn a_signature_names_the_function_without_its_parameters() {
     let help = "write `parse : ...` with the parameters' types, and the parameters where it is defined, `parse(...) -> ...`";
-    told(&[
+    assert_errors(&[
         (
             "parse([a, b]) : Result(Nat, [Bad])\n",
             "a signature names the function without its parameters",
@@ -450,7 +450,7 @@ fn a_signature_names_the_function_without_its_parameters() {
 #[test]
 fn a_record_type_s_star_is_one_rest_after_a_comma() {
     let any = "for these fields or any others, write";
-    told(&[
+    assert_errors(&[
         (
             "f : {x: Nat, *, *} -> Nat\n",
             "a record type holds one `*`, written last",
@@ -513,13 +513,13 @@ fn an_error_inside_a_block_passes_over_its_line_whole() {
         "f(x) -> (\n  y = x is (\n    0 then (\n      z = 1 1\n    )\n    _ then 2\n  )\n  y\n)\ng(y) -> y +\n",
     )
     .unwrap_err();
-    let told: Vec<_> = std::iter::once(&error)
+    let messages: Vec<_> = std::iter::once(&error)
         .chain(&error.also)
         .map(|error| (error.line, error.message.as_str()))
         .collect();
-    assert_eq!(told.len(), 2, "{told:?}");
-    assert_eq!(told[0].0, 4, "{told:?}");
-    assert_eq!(told[1].0, 11);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages[0].0, 4, "{messages:?}");
+    assert_eq!(messages[1].0, 11);
 }
 
 /// The clauses of `source`, in order, and the tree they are in.

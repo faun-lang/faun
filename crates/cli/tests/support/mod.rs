@@ -400,7 +400,7 @@ fn evaluate_expectations(
     let mut barb = std::mem::take(&mut tests.barb);
     let mut streams = Streams::default();
     let outcome = try_run_on(&mut barb, &mut streams, fuel);
-    let result = tests.answered(&streams.output)?;
+    let result = tests.parse_output(&streams.output)?;
     match outcome {
         Ok(status) => assert_eq!(status, 0),
         Err(Error::FuelExhausted) => {

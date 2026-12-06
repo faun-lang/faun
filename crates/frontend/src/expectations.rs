@@ -27,7 +27,7 @@
 //!
 //! A side is written by its `to_str`, and where its type has none, by a
 //! nought byte and that type's name, rather than the build being refused:
-//! see [`crate::hir::Sites::show`]. [`crate::Tests::answered`] reads the
+//! see [`crate::hir::Sites::show`]. [`crate::Tests::parse_output`] reads the
 //! records back.
 //!
 //! [`Reporting::Each`] prints a record for every expectation, a held one's
@@ -78,9 +78,9 @@ pub(crate) fn enter(
     main: &Main,
     reporting: Reporting,
 ) -> (h::Program, Vec<Expectation>) {
-    let (asked, expectations) = asked(&program, cx);
-    let mut records = Vec::with_capacity(asked.len());
-    for (at, &expectation) in asked.iter().enumerate() {
+    let (symbols, expectations) = collect_expectations(&program, cx);
+    let mut records = Vec::with_capacity(symbols.len());
+    for (at, &expectation) in symbols.iter().enumerate() {
         let record = Record {
             number: at + 1,
             reporting,
@@ -105,8 +105,8 @@ pub(crate) fn enter(
 
 /// Every expectation in the package, in the order the test entry numbers
 /// them, and where each was written and what it is an example of.
-fn asked(program: &h::Program, cx: &Context) -> (Vec<Symbol>, Vec<Expectation>) {
-    let mut asked = Vec::new();
+fn collect_expectations(program: &h::Program, cx: &Context) -> (Vec<Symbol>, Vec<Expectation>) {
+    let mut symbols = Vec::new();
     let mut expectations = Vec::new();
     for module in &program.modules {
         if !cx.package.contains(&module.source) {
@@ -130,10 +130,10 @@ fn asked(program: &h::Program, cx: &Context) -> (Vec<Symbol>, Vec<Expectation>) 
                 location: cx.location(module.source, span),
                 example_of,
             });
-            asked.push(expectation);
+            symbols.push(expectation);
         }
     }
-    (asked, expectations)
+    (symbols, expectations)
 }
 
 /// What one expectation's record says.
@@ -144,7 +144,7 @@ struct Record {
 
 impl Record {
     /// What it prints where it holds.
-    fn held(&self) -> Vec<u8> {
+    fn passed(&self) -> Vec<u8> {
         match self.reporting {
             Reporting::Failures => Vec::new(),
             Reporting::Each => self.ended("+"),
@@ -182,7 +182,7 @@ fn shows_sides(
         if let h::Item::Clause(clause) = item
             && clause.name == expectation
         {
-            shown |= answer_record(clause, cx, record);
+            shown |= record_comparison(clause, cx, record);
         }
     }
     if shown {
@@ -214,7 +214,7 @@ const fn compares(operator: BinaryOp) -> bool {
 /// comparison: `a == b` becomes
 /// `(a, b) is ((x, y) -> if x == y then held else failed)`, its two
 /// locals the clause's next. Whether it was one.
-fn answer_record(clause: &mut h::Clause, cx: &mut Context, record: &Record) -> bool {
+fn record_comparison(clause: &mut h::Clause, cx: &mut Context, record: &Record) -> bool {
     let to_str = cx.symbols.intern("to_str");
     let locals = clause.locals;
     let last = last_line(&mut clause.body.result);
@@ -256,11 +256,11 @@ fn arm(
         span,
         h::ExprKind::Binary(operator, Box::new(x), Box::new(y)),
     );
-    let held = sites.expr(span, text(record.held()));
+    let passed = sites.expr(span, text(record.passed()));
     let failed = failed(sites, span, both, record);
-    let answer = sites.expr(
+    let result = sites.expr(
         span,
-        h::ExprKind::If(Box::new(compared), Box::new(held), Box::new(failed)),
+        h::ExprKind::If(Box::new(compared), Box::new(passed), Box::new(failed)),
     );
     let pattern = h::Pattern::Tuple(vec![
         h::Pattern::Bind(both.locals.0),
@@ -269,7 +269,7 @@ fn arm(
     h::Arm {
         pattern,
         guard: None,
-        body: answer,
+        body: result,
     }
 }
 
@@ -353,8 +353,9 @@ fn entry(
     let parts = records
         .iter()
         .map(|(expectation, record, shows)| {
-            let said = said(sites, span, *expectation, record, *shows, select);
-            h::StringPart::Splice(said)
+            let build_record_expression =
+                build_record_expression(sites, span, *expectation, record, *shows, select);
+            h::StringPart::Splice(build_record_expression)
         })
         .collect::<Vec<_>>();
     let lines: Vec<Vec<h::StringPart>> = match reporting {
@@ -410,7 +411,7 @@ fn grouped(sites: &mut h::Sites, span: Span, mut parts: Vec<h::StringPart>) -> V
 
 /// What `expectation` prints: its own answer where it `shows` its sides,
 /// and otherwise its `Bool` read as `record` says.
-fn said(
+fn build_record_expression(
     sites: &mut h::Sites,
     span: Span,
     expectation: Symbol,
@@ -419,15 +420,15 @@ fn said(
     select: Symbol,
 ) -> h::Expr {
     let called = sites.expr(span, h::ExprKind::Global(expectation));
-    let answered = sites.expr(span, h::ExprKind::Call(Box::new(called), Vec::new()));
+    let result = sites.expr(span, h::ExprKind::Call(Box::new(called), Vec::new()));
     if shows {
-        return answered;
+        return result;
     }
-    let held = sites.expr(span, text(record.held()));
+    let passed = sites.expr(span, text(record.passed()));
     let failed = sites.expr(span, text(record.ended("-")));
     sites.expr(
         span,
-        h::ExprKind::Method(Box::new(answered), select, span, vec![held, failed]),
+        h::ExprKind::Method(Box::new(result), select, span, vec![passed, failed]),
     )
 }
 

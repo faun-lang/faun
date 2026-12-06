@@ -16,7 +16,7 @@ use num_traits::ToPrimitive;
 use crate::blessed::PreludeIds;
 use crate::context::Context;
 use crate::declarations::Data;
-use crate::diagnostic::{Diagnostic, Refusal};
+use crate::diagnostic::{Diagnostic, PassError};
 use crate::first_order::{self as d, Expr, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{
@@ -86,20 +86,20 @@ pub(crate) enum Unpack {
 
 /// Compile every function, including ones an entry does not reach.
 pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, Diagnostic> {
-    compiled(program, &cx.prelude, &cx.symbols).map_err(|refusal| cx.told(refusal))
+    compiled(program, &cx.prelude, &cx.symbols).map_err(|error| cx.to_diagnostic(error))
 }
 
 fn compiled(
     program: d::Program,
     prelude: &PreludeIds,
     symbols: &Symbols,
-) -> Result<Program, Refusal> {
+) -> Result<Program, PassError> {
     let joins = Joins::default();
     let compiler = Compiler {
         data: &program.data,
         prelude,
         symbols,
-        run_out: RunOut::Refused,
+        run_out: RunOut::NonExhaustive,
         joins: &joins,
         clauses: None,
     };
@@ -126,12 +126,12 @@ fn compiled(
                         .map(|clause| {
                             Ok(Row {
                                 patterns: clause.patterns,
-                                guard: clause.guard.map(asked).unwrap_or_default(),
+                                guard: clause.guard.map(guard_tests).unwrap_or_default(),
                                 body: compiler.tail_body(clause.body, &function.key)?,
                                 locals: HashMap::default(),
                             })
                         })
-                        .collect::<Result<Vec<_>, Refusal>>()?;
+                        .collect::<Result<Vec<_>, PassError>>()?;
                     let mut next = u32::try_from(subjects.len()).expect("a sane arity");
                     let planning = Compiler {
                         clauses: Some(Rc::new(Clauses::of(&function.key))),
@@ -145,7 +145,7 @@ fn compiled(
                 definition,
             })
         })
-        .collect::<Result<_, Refusal>>()?;
+        .collect::<Result<_, PassError>>()?;
     functions.extend(joins.functions.into_inner());
     Ok(Program {
         entry: program.entry,
@@ -166,7 +166,7 @@ struct Subject {
 #[derive(Clone, Debug)]
 struct Row {
     patterns: Vec<Pattern>,
-    /// What the row's guard asks, in turn; see [`asked`].
+    /// What the row's guard asks, in turn; see [`guard_tests`].
     guard: Vec<Expr>,
     body: Body,
     locals: HashMap<LocalId, Value>,
@@ -205,7 +205,7 @@ pub(crate) enum Decision {
         false_constructor: Symbol,
         true_constructor: Symbol,
         otherwise: Box<Self>,
-        answer: Box<Self>,
+        matched: Box<Self>,
     },
     /// Whether a natural is a numeral: one test, where taking the numeral's
     /// successors off one at a time would be as many matches as it counts.
@@ -251,10 +251,10 @@ impl Decision {
             Self::Guard {
                 condition,
                 otherwise,
-                answer,
+                matched,
                 ..
             } => {
-                condition.tests_numerals() || otherwise.tests_numerals() || answer.tests_numerals()
+                condition.tests_numerals() || otherwise.tests_numerals() || matched.tests_numerals()
             }
         }
     }
@@ -321,7 +321,7 @@ impl Clauses {
 #[derive(Default)]
 struct Joins {
     functions: RefCell<Vec<Function>>,
-    made: Cell<u32>,
+    next_join: Cell<u32>,
     hoisted: Cell<u32>,
     minted: Cell<u32>,
 }
@@ -330,7 +330,7 @@ struct Joins {
 #[derive(Clone)]
 enum RunOut {
     /// Some value matches no clause, which is refused.
-    Refused,
+    NonExhaustive,
     /// No value goes this way. Below a split of this list, the list and its
     /// end are both taken apart, and what one decides the other may test
     /// again: a list matched as `Cons` has an end that is not `Nil`. The
@@ -342,7 +342,7 @@ enum RunOut {
 impl Compiler<'_> {
     /// A body the function answers, made so that each branch that may
     /// leave answers it too; see [`Self::joined`].
-    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, Refusal> {
+    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, PassError> {
         let body = d::Body {
             bindings: body
                 .bindings
@@ -369,22 +369,22 @@ impl Compiler<'_> {
 
     /// A local no clause has, for what a join point is handed.
     fn minted_local(&self) -> LocalId {
-        let made = self.joins.minted.get();
-        self.joins.minted.set(made + 1);
-        LocalId((1 << 31) + made)
+        let index = self.joins.minted.get();
+        self.joins.minted.set(index + 1);
+        LocalId((1 << 31) + index)
     }
 
     /// A function key for what lowering makes of `key`'s body.
-    fn made_key(&self, key: &FunctionKey, parameters: Vec<Type>) -> FunctionKey {
-        let made = self.joins.made.get();
-        self.joins.made.set(made + 1);
+    fn create_join_key(&self, key: &FunctionKey, parameters: Vec<Type>) -> FunctionKey {
+        let index = self.joins.next_join.get();
+        self.joins.next_join.set(index + 1);
         FunctionKey {
             name: key.name,
             signature: Signature {
                 parameters,
                 result: key.signature.result,
             },
-            instance: Instance::Join(made),
+            instance: Instance::Join(index),
         }
     }
 
@@ -394,7 +394,7 @@ impl Compiler<'_> {
     /// of the branch's value and what they read, which each branch going
     /// on calls; a branch leaving answers the function itself. The same is
     /// made of each branch, and of the join point, in turn.
-    fn joined(&self, mut body: d::Body, key: &FunctionKey) -> Result<d::Body, Refusal> {
+    fn joined(&self, mut body: d::Body, key: &FunctionKey) -> Result<d::Body, PassError> {
         let Some(at) = body
             .bindings
             .iter()
@@ -402,7 +402,7 @@ impl Compiler<'_> {
         else {
             return Ok(body);
         };
-        let answer = key.signature.result;
+        let result_type = key.signature.result;
         let rest = d::Body {
             bindings: body.bindings.split_off(at + 1),
             result: body.result,
@@ -412,22 +412,22 @@ impl Compiler<'_> {
             unreachable!("hoisting binds each `if` and arms to a local of its own")
         };
         let last = rest.bindings.is_empty()
-            && matches!(rest.result.kind, ExprKind::Local(answered) if answered == local);
+            && matches!(rest.result.kind, ExprKind::Local(result_local) if result_local == local);
         let join = if last {
             None
         } else {
             let live = live_in(&rest, local);
             let mut parameters = vec![construct.value.ty];
             parameters.extend(live.iter().map(|(_, ty)| *ty));
-            let made = self.joins.made.get();
-            self.joins.made.set(made + 1);
+            let index = self.joins.next_join.get();
+            self.joins.next_join.set(index + 1);
             let join = FunctionKey {
                 name: key.name,
                 signature: Signature {
                     parameters,
-                    result: answer,
+                    result: result_type,
                 },
-                instance: Instance::Join(made),
+                instance: Instance::Join(index),
             };
             let rest = self.joined(rest, key)?;
             let locals = std::iter::once(local)
@@ -443,7 +443,8 @@ impl Compiler<'_> {
             Some((join, live))
         };
         let (module, span) = (construct.value.module, construct.value.span);
-        let value = self.answering(construct.value, answer, join.as_ref(), key)?;
+        let value =
+            self.lower_returning_branches(construct.value, result_type, join.as_ref(), key)?;
         body.bindings.push(d::Binding {
             pattern: Pattern::Bind(local),
             value,
@@ -451,7 +452,7 @@ impl Compiler<'_> {
         body.result = Expr {
             module,
             span,
-            ty: answer,
+            ty: result_type,
             kind: ExprKind::Local(local),
         };
         Ok(body)
@@ -460,14 +461,14 @@ impl Compiler<'_> {
     /// An `if` or arms made to answer the function: each branch's body
     /// [`Self::joined`], its answer handed to `join` where there is one, and
     /// a `return` answering where it stands.
-    fn answering(
+    fn lower_returning_branches(
         &self,
         construct: Expr,
-        answer: Type,
+        result_type: Type,
         join: Option<&(FunctionKey, Vec<(LocalId, Type)>)>,
         key: &FunctionKey,
-    ) -> Result<Expr, Refusal> {
-        let branch = |branch: Expr| -> Result<Expr, Refusal> {
+    ) -> Result<Expr, PassError> {
+        let branch = |branch: Expr| -> Result<Expr, PassError> {
             let ExprKind::Block(body) = branch.kind else {
                 unreachable!("hoisting makes each branch a block")
             };
@@ -491,7 +492,7 @@ impl Compiler<'_> {
                             Expr {
                                 module: branch.module,
                                 span: branch.span,
-                                ty: answer,
+                                ty: result_type,
                                 kind: ExprKind::DirectCall(join.clone(), arguments),
                             }
                         }
@@ -502,7 +503,7 @@ impl Compiler<'_> {
             Ok(Expr {
                 module: branch.module,
                 span: branch.span,
-                ty: answer,
+                ty: result_type,
                 kind: ExprKind::Block(Box::new(self.joined(body, key)?)),
             })
         };
@@ -519,19 +520,19 @@ impl Compiler<'_> {
                             body: branch(arm.body)?,
                         })
                     })
-                    .collect::<Result<_, Refusal>>()?,
+                    .collect::<Result<_, PassError>>()?,
             ),
             _ => unreachable!("only an `if` or arms has branches that leave"),
         };
         Ok(Expr {
             module: construct.module,
             span: construct.span,
-            ty: answer,
+            ty: result_type,
             kind,
         })
     }
 
-    fn body(&self, body: d::Body) -> Result<Body, Refusal> {
+    fn body(&self, body: d::Body) -> Result<Body, PassError> {
         let body = d::Body {
             bindings: body
                 .bindings
@@ -555,7 +556,7 @@ impl Compiler<'_> {
         alternatives: Vec<(Pattern, Option<Expr>)>,
         yes: d::Body,
         no: d::Body,
-    ) -> Result<Bound, Refusal> {
+    ) -> Result<Bound, PassError> {
         let subjects = [Subject {
             value: Value(0),
             ty: subject.ty,
@@ -586,7 +587,7 @@ impl Compiler<'_> {
     /// `subject is ( arms )`, as a decision on the subject: a row for each
     /// alternative of each arm, in order, each answering its arm's body.
     /// Checking found the arms cover every value.
-    fn arms(&self, subject: Expr, arms: Vec<d::Arm>) -> Result<Bound, Refusal> {
+    fn arms(&self, subject: Expr, arms: Vec<d::Arm>) -> Result<Bound, PassError> {
         let subjects = [Subject {
             value: Value(0),
             ty: subject.ty,
@@ -600,7 +601,7 @@ impl Compiler<'_> {
             for (pattern, guard) in arm.rows {
                 rows.push(Row {
                     patterns: vec![pattern],
-                    guard: guard.map(asked).unwrap_or_default(),
+                    guard: guard.map(guard_tests).unwrap_or_default(),
                     body: body.clone(),
                     locals: HashMap::default(),
                 });
@@ -615,7 +616,7 @@ impl Compiler<'_> {
 
     /// A body [`hoisted`] already, whose `if`s each stand alone on a line,
     /// their branches hoisted too.
-    fn compiled(&self, body: d::Body) -> Result<Body, Refusal> {
+    fn compiled(&self, body: d::Body) -> Result<Body, PassError> {
         let bindings = body
             .bindings
             .into_iter()
@@ -648,14 +649,14 @@ impl Compiler<'_> {
                 };
                 Ok(Binding { unpack, value })
             })
-            .collect::<Result<_, Refusal>>()?;
+            .collect::<Result<_, PassError>>()?;
         Ok(Body {
             bindings,
             result: body.result,
         })
     }
 
-    fn unpack(&self, pattern: Pattern, ty: Type) -> Result<Unpack, Refusal> {
+    fn unpack(&self, pattern: Pattern, ty: Type) -> Result<Unpack, PassError> {
         let fields = match (pattern, ty.kind()) {
             (Pattern::Wild, _) => return Ok(Unpack::Ignore),
             (Pattern::Bind(local), _) => return Ok(Unpack::Bind(local)),
@@ -704,7 +705,7 @@ impl Compiler<'_> {
         rows: &[Row],
         subjects: &[Subject],
         next: &mut u32,
-    ) -> Result<Decision, Refusal> {
+    ) -> Result<Decision, PassError> {
         if let Some(clauses) = &self.clauses {
             let mut types = clauses.types.borrow_mut();
             for subject in subjects {
@@ -732,7 +733,7 @@ impl Compiler<'_> {
                 });
             }
             return match &self.run_out {
-                RunOut::Refused => Err(error("function clauses are not exhaustive")),
+                RunOut::NonExhaustive => Err(error("function clauses are not exhaustive")),
                 RunOut::Unreachable(subject) => Ok(Decision::Unreachable {
                     subject: subject.value,
                     ty: subject.ty,
@@ -767,7 +768,7 @@ impl Compiler<'_> {
                 let mut either = Vec::with_capacity(rows.len() + 1);
                 for side in [*left, *right] {
                     let mut row = first.clone();
-                    row.guard = asked(side)
+                    row.guard = guard_tests(side)
                         .into_iter()
                         .chain(first.guard.iter().cloned())
                         .collect();
@@ -779,9 +780,9 @@ impl Compiler<'_> {
             let rest = self.rest(&rows[1..], subjects)?;
             let otherwise = self.plan(&rest, subjects, next)?;
             let locals = first.locals.clone();
-            let mut going_on = vec![first];
-            going_on.extend(rest);
-            let answer = self.plan(&going_on, subjects, next)?;
+            let mut matching_rows = vec![first];
+            matching_rows.extend(rest);
+            let matched = self.plan(&matching_rows, subjects, next)?;
             let booleans = Type::named(self.prelude.bool_, Vec::new())
                 .constructors(self.data, self.symbols)?;
             if booleans.len() != 2
@@ -807,7 +808,7 @@ impl Compiler<'_> {
                 false_constructor: self.prelude.bool_false,
                 true_constructor: self.prelude.bool_true,
                 otherwise: Box::new(otherwise),
-                answer: Box::new(answer),
+                matched: Box::new(matched),
             });
         }
         let column = rows
@@ -885,10 +886,10 @@ impl Compiler<'_> {
             // not known to them: a way taking `0` apart, past a test that
             // it is not `0`, is one no value goes, as the clauses were found
             // to cover every value.
-            let taken_apart = rows
+            let destructured = rows
                 .iter()
                 .any(|row| matches!(row.patterns[column], Pattern::Constructor(..)));
-            let below = if taken_apart {
+            let below = if destructured {
                 Self {
                     run_out: RunOut::Unreachable(subject.clone()),
                     ..self.clone()
@@ -968,7 +969,7 @@ impl Compiler<'_> {
         alternatives: Vec<(Pattern, Option<Expr>)>,
         (rows, subjects): (&[Row], &[Subject]),
         next: &mut u32,
-    ) -> Result<Decision, Refusal> {
+    ) -> Result<Decision, PassError> {
         let value = Value(*next);
         *next = next.checked_add(1).expect("fewer than 2^32 plan values");
         let mut tested = subjects.to_vec();
@@ -1009,7 +1010,7 @@ impl Compiler<'_> {
     /// failing has every row below it planned again on each way it fails,
     /// and each of those again, which a join point plans once. Rows no
     /// more than a catch-all are kept, as copying one copies nothing more.
-    fn rest(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Row>, Refusal> {
+    fn rest(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Row>, PassError> {
         let Some(clauses) = &self.clauses else {
             return Ok(rest.to_vec());
         };
@@ -1017,14 +1018,14 @@ impl Compiler<'_> {
         if rest.is_empty() || matches!(rest, [only] if plain(only)) {
             return Ok(rest.to_vec());
         }
-        let mut handed: Vec<(Value, Type)> = subjects
+        let mut inputs: Vec<(Value, Type)> = subjects
             .iter()
             .map(|subject| (subject.value, subject.ty))
             .collect();
         let mut bound: Vec<Value> = rest
             .iter()
             .flat_map(|row| row.locals.values().copied())
-            .filter(|value| !handed.iter().any(|(handed, _)| handed == value))
+            .filter(|value| !inputs.iter().any(|(inputs, _)| inputs == value))
             .collect();
         bound.sort_unstable_by_key(|value| value.0);
         bound.dedup();
@@ -1035,10 +1036,10 @@ impl Compiler<'_> {
                     .get(&value)
                     .copied()
                     .ok_or_else(|| error("a value a row bound has a type"))?;
-                handed.push((value, ty));
+                inputs.push((value, ty));
             }
         }
-        let renumbered: HashMap<Value, Value> = handed
+        let renumbered: HashMap<Value, Value> = inputs
             .iter()
             .enumerate()
             .map(|(at, (value, _))| (*value, Value(u32::try_from(at).expect("a sane arity"))))
@@ -1061,9 +1062,9 @@ impl Compiler<'_> {
                 ..row.clone()
             })
             .collect();
-        let key = self.made_key(
+        let key = self.create_join_key(
             &clauses.function,
-            handed.iter().map(|(_, ty)| *ty).collect(),
+            inputs.iter().map(|(_, ty)| *ty).collect(),
         );
         // The rows are tried only where the rows above failed, which this
         // plan does not know: a way it leaves for no row is one the rows
@@ -1076,13 +1077,13 @@ impl Compiler<'_> {
         joined
             .types
             .borrow_mut()
-            .extend(handed.iter().map(|(value, ty)| (renumbered[value], *ty)));
+            .extend(inputs.iter().map(|(value, ty)| (renumbered[value], *ty)));
         let planning = Self {
             clauses: Some(Rc::new(joined)),
             run_out,
             ..self.clone()
         };
-        let mut next = u32::try_from(handed.len()).expect("a sane arity");
+        let mut next = u32::try_from(inputs.len()).expect("a sane arity");
         let decision = planning.plan(&join_rows, &join_subjects, &mut next)?;
         self.joins.functions.borrow_mut().push(Function {
             key: key.clone(),
@@ -1090,7 +1091,7 @@ impl Compiler<'_> {
         });
         let (module, span) = (rest[0].body.result.module, rest[0].body.result.span);
         let mut locals = HashMap::default();
-        let arguments = handed
+        let arguments = inputs
             .iter()
             .map(|(value, ty)| {
                 let local = self.minted_local();
@@ -1131,7 +1132,7 @@ impl Compiler<'_> {
         column: usize,
         split: Split,
         next: &mut u32,
-    ) -> Result<Decision, Refusal> {
+    ) -> Result<Decision, PassError> {
         let subject = &subjects[column];
         let count = split.last.len();
         let mut fresh = || {
@@ -1226,7 +1227,7 @@ impl Compiler<'_> {
         first.filter(|_| largest > num_bigint::BigUint::from(peeled))
     }
 
-    fn normalize_pattern(&self, pattern: Pattern, expected: Type) -> Result<Pattern, Refusal> {
+    fn normalize_pattern(&self, pattern: Pattern, expected: Type) -> Result<Pattern, PassError> {
         match pattern {
             Pattern::Number {
                 magnitude,
@@ -1254,19 +1255,20 @@ impl Compiler<'_> {
                 let TypeKind::Record(expected) = expected.kind() else {
                     return Err(error("record pattern does not have a record type"));
                 };
-                if fields
-                    .iter()
-                    .any(|(found, _)| !expected.iter().any(|(wanted, _)| wanted == found))
-                {
+                if fields.iter().any(|(found, _)| {
+                    !expected
+                        .iter()
+                        .any(|(expected_name, _)| expected_name == found)
+                }) {
                     return Err(error("record pattern names a field its type lacks"));
                 }
                 Ok(Pattern::Product(
                     expected
                         .iter()
-                        .map(|(wanted, _)| {
+                        .map(|(expected_name, _)| {
                             fields
                                 .iter()
-                                .position(|(found, _)| found == wanted)
+                                .position(|(found, _)| found == expected_name)
                                 .map_or(Pattern::Wild, |at| fields.swap_remove(at).1)
                         })
                         .collect(),
@@ -1282,7 +1284,7 @@ impl Compiler<'_> {
         magnitude: num_bigint::BigUint,
         negative: bool,
         expected: Type,
-    ) -> Result<Pattern, Refusal> {
+    ) -> Result<Pattern, PassError> {
         let TypeKind::Named(name, arguments) = expected.kind() else {
             return Err(error("numeric pattern does not have a named type"));
         };
@@ -1323,7 +1325,7 @@ impl Compiler<'_> {
         Err(error("a numeric pattern must infer as Nat or Int"))
     }
 
-    fn natural_pattern(&self, magnitude: &num_bigint::BigUint) -> Result<Pattern, Refusal> {
+    fn natural_pattern(&self, magnitude: &num_bigint::BigUint) -> Result<Pattern, PassError> {
         const MAX_PATTERN_MAGNITUDE: usize = 1_024;
         let count = magnitude
             .to_usize()
@@ -1396,13 +1398,13 @@ fn exported(mut body: d::Body) -> d::Body {
         .bindings
         .into_iter()
         .zip(after)
-        .map(|(binding, after)| handed_out(binding, &after))
+        .map(|(binding, after)| export_binding(binding, &after))
         .collect();
     body
 }
 
 /// One binding of [`exported`], its value's branches made first.
-fn handed_out(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
+fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
     let inner = |branch: Expr| match branch.kind {
         ExprKind::Block(body) => Expr {
             kind: ExprKind::Block(Box::new(exported(*body))),
@@ -1458,30 +1460,30 @@ fn handed_out(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
             })
             .collect()
     };
-    let mut handed: BTreeMap<LocalId, Type> = branches
+    let mut exports: BTreeMap<LocalId, Type> = branches
         .first()
         .map(|branch| bound_last(branch))
         .unwrap_or_default();
     for branch in &branches[1..] {
         let bound = bound_last(branch);
-        handed.retain(|local, _| bound.contains_key(local));
+        exports.retain(|local, _| bound.contains_key(local));
     }
-    handed.retain(|local, _| after.contains(local));
-    if handed.is_empty() {
+    exports.retain(|local, _| after.contains(local));
+    if exports.is_empty() {
         return d::Binding {
             pattern: binding.pattern,
             value,
         };
     }
     let mut members = vec![value.ty];
-    members.extend(handed.values().copied());
+    members.extend(exports.values().copied());
     let tuple = Type::tuple(members);
-    let answering = |branch: Expr| {
+    let export_branch = |branch: Expr| {
         let ExprKind::Block(mut body) = branch.kind else {
             unreachable!("hoisting makes each branch a block")
         };
         let mut members = vec![body.result];
-        members.extend(handed.iter().map(|(local, ty)| Expr {
+        members.extend(exports.iter().map(|(local, ty)| Expr {
             module: branch.module,
             span: branch.span,
             ty: *ty,
@@ -1502,22 +1504,22 @@ fn handed_out(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
     let kind = match value.kind {
         ExprKind::If(condition, yes, no) => ExprKind::If(
             condition,
-            Box::new(answering(*yes)),
-            Box::new(answering(*no)),
+            Box::new(export_branch(*yes)),
+            Box::new(export_branch(*no)),
         ),
         ExprKind::Match(subject, arms) => ExprKind::Match(
             subject,
             arms.into_iter()
                 .map(|arm| d::Arm {
                     rows: arm.rows,
-                    body: answering(arm.body),
+                    body: export_branch(arm.body),
                 })
                 .collect(),
         ),
         _ => unreachable!("matched above"),
     };
     let mut parts = vec![binding.pattern];
-    parts.extend(handed.keys().map(|local| Pattern::Bind(*local)));
+    parts.extend(exports.keys().map(|local| Pattern::Bind(*local)));
     d::Binding {
         pattern: Pattern::Product(parts),
         value: Expr {
@@ -1547,10 +1549,10 @@ fn leaves(expression: &Expr) -> bool {
     found
 }
 
-/// What `rest` reads that it does not bind, but `answered`, each at its
+/// What `rest` reads that it does not bind, but `result_local`, each at its
 /// type, in order: a join point's parameters after the branch's value.
-fn live_in(rest: &d::Body, answered: LocalId) -> Vec<(LocalId, Type)> {
-    free_in(rest, &std::iter::once(answered).collect())
+fn live_in(rest: &d::Body, result_local: LocalId) -> Vec<(LocalId, Type)> {
+    free_in(rest, &std::iter::once(result_local).collect())
 }
 
 /// What `body` reads that neither it binds nor `own` holds, each at its
@@ -1724,8 +1726,8 @@ fn branched(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols:
             header(ExprKind::If(Box::new(part), Box::new(yes), Box::new(no)))
         }
         ExprKind::Connective(Connective::And, left, right) => {
-            let answer = branched(*right, yes, no.clone(), prelude, symbols);
-            branched(*left, answer, no, prelude, symbols)
+            let on_true = branched(*right, yes, no.clone(), prelude, symbols);
+            branched(*left, on_true, no, prelude, symbols)
         }
         ExprKind::Connective(Connective::Or, left, right) => {
             let otherwise = branched(*right, yes.clone(), no, prelude, symbols);
@@ -1752,10 +1754,10 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
             read.push((local, expression.ty));
         }
     });
-    let (held, failed) = (prelude.bool_true, prelude.bool_false);
+    let (true_constructor, failed) = (prelude.bool_true, prelude.bool_false);
     let ty = Type::row(
         vec![
-            (held, read.iter().map(|(_, ty)| *ty).collect()),
+            (true_constructor, read.iter().map(|(_, ty)| *ty).collect()),
             (failed, Vec::new()),
         ],
         symbols,
@@ -1777,12 +1779,12 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
         .collect();
     let chosen = branched(
         condition,
-        tag(held, reads),
+        tag(true_constructor, reads),
         tag(failed, Vec::new()),
         prelude,
         symbols,
     );
-    let holding = read
+    let bindings = read
         .iter()
         .map(|(local, _)| Pattern::Bind(*local))
         .collect();
@@ -1794,7 +1796,7 @@ fn outcome(condition: Expr, yes: Expr, no: Expr, prelude: &PreludeIds, symbols: 
             Box::new(chosen),
             vec![
                 d::Arm {
-                    rows: vec![(Pattern::Constructor(held, holding), None)],
+                    rows: vec![(Pattern::Constructor(true_constructor, bindings), None)],
                     body: yes,
                 },
                 d::Arm {
@@ -1855,7 +1857,7 @@ fn intersection(sets: impl Iterator<Item = HashSet<LocalId>>) -> HashSet<LocalId
 
 /// What a guard asks, in turn: the parts of a chain of `&` holding a test,
 /// each asked where those before it held; anything else, asked whole.
-fn asked(guard: Expr) -> Vec<Expr> {
+fn guard_tests(guard: Expr) -> Vec<Expr> {
     let mut parts = Vec::new();
     if binds(&guard) {
         conjuncts(guard, &mut parts);
@@ -1920,55 +1922,59 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
         }
         return lifted(block.result, bindings, fresh);
     }
-    let mut lift = |inner: Expr| lifted(inner, bindings, fresh);
+    let mut extract = |inner: Expr| lifted(inner, bindings, fresh);
     let kind = match expression.kind {
         ExprKind::Block(_) => unreachable!("taken out above"),
         ExprKind::Local(_) | ExprKind::Natural(_) | ExprKind::Bytes(_) => {
             return expression;
         }
         ExprKind::Construct(constructor, fields) => {
-            ExprKind::Construct(constructor, fields.into_iter().map(&mut lift).collect())
+            ExprKind::Construct(constructor, fields.into_iter().map(&mut extract).collect())
         }
         ExprKind::Record(fields) => ExprKind::Record(
             fields
                 .into_iter()
-                .map(|(name, field)| (name, lift(field)))
+                .map(|(name, field)| (name, extract(field)))
                 .collect(),
         ),
-        ExprKind::Tuple(members) => ExprKind::Tuple(members.into_iter().map(&mut lift).collect()),
+        ExprKind::Tuple(members) => {
+            ExprKind::Tuple(members.into_iter().map(&mut extract).collect())
+        }
         ExprKind::Update(base, fields) => {
-            let base = lift(*base);
+            let base = extract(*base);
             ExprKind::Update(
                 Box::new(base),
                 fields
                     .into_iter()
-                    .map(|(name, field)| (name, lift(field)))
+                    .map(|(name, field)| (name, extract(field)))
                     .collect(),
             )
         }
-        ExprKind::Project(receiver, field) => ExprKind::Project(Box::new(lift(*receiver)), field),
+        ExprKind::Project(receiver, field) => {
+            ExprKind::Project(Box::new(extract(*receiver)), field)
+        }
         ExprKind::DirectCall(key, arguments) => {
-            ExprKind::DirectCall(key, arguments.into_iter().map(&mut lift).collect())
+            ExprKind::DirectCall(key, arguments.into_iter().map(&mut extract).collect())
         }
         // The right is worked out only where the left has not decided, so
         // what it would bind on lines of its own goes into a branch: an
         // `if` on the left, answering the left where it decides.
-        ExprKind::Connective(connective, asked, rest) => {
-            let asked = lift(*asked);
+        ExprKind::Connective(connective, left, rest) => {
+            let left = extract(*left);
             let mut within = Vec::new();
             let rest = lifted(*rest, &mut within, fresh);
             if within.is_empty() {
-                ExprKind::Connective(connective, Box::new(asked), Box::new(rest))
+                ExprKind::Connective(connective, Box::new(left), Box::new(rest))
             } else {
                 let decided = LocalId(u32::MAX - *fresh);
                 *fresh += 1;
                 let read = Expr {
                     kind: ExprKind::Local(decided),
-                    ..asked
+                    ..left
                 };
                 bindings.push(d::Binding {
                     pattern: Pattern::Bind(decided),
-                    value: asked,
+                    value: left,
                 });
                 let block = |bindings, result: Expr| Expr {
                     module: result.module,
@@ -1996,9 +2002,9 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
                 ExprKind::Local(local)
             }
         }
-        ExprKind::Widen(value) => ExprKind::Widen(Box::new(lift(*value))),
+        ExprKind::Widen(value) => ExprKind::Widen(Box::new(extract(*value))),
         // A branch's answer, which stays where it stands.
-        ExprKind::Return(value) => ExprKind::Return(Box::new(lift(*value))),
+        ExprKind::Return(value) => ExprKind::Return(Box::new(extract(*value))),
         ExprKind::Is(..) => unreachable!("each test is an `if`'s condition by now"),
         ExprKind::If(condition, yes, no) => {
             // A test's value is worked out ahead; its pattern is asked by
@@ -2013,9 +2019,9 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
                     module,
                     span,
                     ty,
-                    kind: ExprKind::Is(Box::new(lift(*value)), pattern),
+                    kind: ExprKind::Is(Box::new(extract(*value)), pattern),
                 },
-                condition => lift(condition),
+                condition => extract(condition),
             };
             let branch = |branch: Expr, fresh: &mut u32| {
                 let body = d::Body {
@@ -2047,7 +2053,7 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
         // As an `if`: the value worked out ahead, each arm's body a block
         // of its own, worked out only where it is chosen.
         ExprKind::Match(value, arms) => {
-            let value = lift(*value);
+            let value = extract(*value);
             let arms = arms
                 .into_iter()
                 .map(|arm| {
@@ -2080,7 +2086,7 @@ fn lifted(expression: Expr, bindings: &mut Vec<d::Binding>, fresh: &mut u32) -> 
             ExprKind::Local(local)
         }
         ExprKind::Try(value) => {
-            let value = lift(*value);
+            let value = extract(*value);
             // Past any local a clause can have: they are numbered from nought.
             let local = LocalId(u32::MAX - *fresh);
             *fresh += 1;
@@ -2131,8 +2137,8 @@ const fn irrefutable(pattern: &Pattern) -> bool {
     matches!(pattern, Pattern::Wild | Pattern::Bind(_))
 }
 
-fn error(message: impl Into<String>) -> Refusal {
-    Refusal::from(message.into())
+fn error(message: impl Into<String>) -> PassError {
+    PassError::from(message.into())
 }
 
 #[cfg(test)]
@@ -2171,7 +2177,7 @@ mod tests {
             data: &checked.program.data,
             prelude,
             symbols: &checked.cx.symbols,
-            run_out: RunOut::Refused,
+            run_out: RunOut::NonExhaustive,
             joins: &Joins::default(),
             clauses: None,
         };
@@ -2204,12 +2210,12 @@ mod tests {
             .plan(&[guarded, row(Pattern::Wild, &checked)], &subjects, &mut 1)
             .unwrap();
         let Decision::Guard {
-            answer, otherwise, ..
+            matched, otherwise, ..
         } = plan
         else {
             panic!("a guard must retain both continuations")
         };
-        assert!(matches!(*answer, Decision::Body { .. }));
+        assert!(matches!(*matched, Decision::Body { .. }));
         assert!(matches!(*otherwise, Decision::Body { .. }));
     }
 
@@ -2223,7 +2229,7 @@ mod tests {
             data: &checked.program.data,
             prelude,
             symbols: &checked.cx.symbols,
-            run_out: RunOut::Refused,
+            run_out: RunOut::NonExhaustive,
             joins: &Joins::default(),
             clauses: None,
         };

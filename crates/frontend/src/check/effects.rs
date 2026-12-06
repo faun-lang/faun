@@ -10,7 +10,7 @@
 
 use super::failure;
 use crate::declarations as n;
-use crate::diagnostic::{Advised, Refusal};
+use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
@@ -22,7 +22,7 @@ pub(super) fn check(
     program: &n::Program,
     symbols: &Symbols,
     host: Option<ModuleId>,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     for function in &program.functions {
         if Some(function.module) == host && source_name(symbols, function.name) == "dbg_shown" {
             continue;
@@ -38,7 +38,7 @@ pub(super) fn check(
 /// A parameter one clause names as a callback, with a `!`, every clause
 /// does, or leaves unnamed: what a function is handed there is an effect or
 /// is not, whichever clause takes it.
-fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), Refusal> {
+fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
     let effectful: Vec<usize> = function
         .clauses
         .iter()
@@ -77,7 +77,7 @@ enum Standing {
     InBlockInside,
 }
 
-fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<(), Refusal> {
+fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<(), PassError> {
     let owner = Some(clause);
     let scope = Scope {
         module,
@@ -119,13 +119,13 @@ fn argument(
     scope: Scope<'_>,
     argument: &h::Expr,
     owner: Option<&h::Clause>,
-) -> Result<(), Refusal> {
-    let handed = match argument.kind {
+) -> Result<(), PassError> {
+    let effect = match argument.kind {
         h::ExprKind::Global(name) if scope.symbols.text(name).ends_with('!') => Some(name),
         h::ExprKind::Local(local) => scope.callback(local),
         _ => None,
     };
-    let Some(effect) = handed else {
+    let Some(effect) = effect else {
         return expr(scope, argument, owner, Standing::Inside);
     };
     let effect_name = source_name(scope.symbols, effect);
@@ -156,14 +156,14 @@ fn expr(
     expression: &h::Expr,
     owner: Option<&h::Clause>,
     standing: Standing,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let Scope {
         module, symbols, ..
     } = scope;
     let effect = |name: Symbol| symbols.text(name).ends_with('!');
     let within = |inner: &h::Expr, standing| expr(scope, inner, owner, standing);
     let called = |name| call(module, expression.span, name, owner, standing, symbols);
-    let handed = |arguments: &[h::Expr]| {
+    let check_arguments = |arguments: &[h::Expr]| {
         arguments
             .iter()
             .try_for_each(|inner| argument(scope, inner, owner))
@@ -206,14 +206,14 @@ fn expr(
                 }
                 _ => within(head, Standing::Inside)?,
             }
-            handed(arguments)
+            check_arguments(arguments)
         }
         h::ExprKind::Method(receiver, name, _, arguments) => {
             if effect(*name) {
                 called(*name)?;
             }
             within(receiver, Standing::Inside)?;
-            handed(arguments)
+            check_arguments(arguments)
         }
         h::ExprKind::Member(_, name) => {
             if effect(*name) {
@@ -246,7 +246,7 @@ fn call(
     owner: Option<&h::Clause>,
     standing: Standing,
     symbols: &Symbols,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let effect_name = source_name(symbols, effect);
     let named = owner.map(|clause| {
         (
@@ -288,7 +288,7 @@ fn call(
     }
     // An effect inside an expression would happen in an order the line's
     // reader must work out; standing alone, it happens where its line is.
-    let refused = || {
+    let error = || {
         failure(
             module,
             span,
@@ -300,10 +300,10 @@ fn call(
     };
     match standing {
         Standing::Alone => Ok(()),
-        Standing::Inside => Err(refused().label("inside an expression").help(
+        Standing::Inside => Err(error().label("inside an expression").help(
             "bind what it answers to a name on a line of its own, and use the name here",
         )),
-        Standing::InBlockInside => Err(refused()
+        Standing::InBlockInside => Err(error()
             .label("on a line of a block inside an expression")
             .note("a block inside an expression is worked out where the expression works it out, and on the right of `&` or `|` perhaps not at all")
             .help("move the line out of the block, before the line the block is in")),

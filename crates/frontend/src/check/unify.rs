@@ -41,7 +41,7 @@ impl Former {
             Self::Fields => Ty::record(
                 entries
                     .iter()
-                    .map(|&(name, held)| (name, held[0]))
+                    .map(|&(name, fields)| (name, fields[0]))
                     .collect(),
                 tail,
             ),
@@ -161,13 +161,13 @@ impl Infer {
         let variables = self.links.get_mut().len();
         let (bound, outer) = (self.trail.len(), self.probing);
         self.probing = true;
-        let answer = trial(self);
+        let result = trial(self);
         for id in self.trail.drain(bound..) {
             self.links.get_mut()[index(id)] = None;
         }
         self.links.get_mut().truncate(variables);
         self.probing = outer;
-        answer
+        result
     }
 
     fn bind(&mut self, id: u32, ty: Ty) {
@@ -214,11 +214,12 @@ impl Infer {
                 Ty::named(name, resolved)
             }
             View::Function(parameters, result) => {
-                let (resolved, answer) = (self.resolve_all(parameters), self.resolve(result));
-                if resolved == parameters && answer == result {
+                let (resolved, resolved_result) =
+                    (self.resolve_all(parameters), self.resolve(result));
+                if resolved == parameters && resolved_result == result {
                     return ty;
                 }
-                Ty::function(resolved, answer)
+                Ty::function(resolved, resolved_result)
             }
             // A row is resolved flat: a tail bound to a row gives up its
             // tags, so what comes back ends in an unbound tail or none.
@@ -756,7 +757,7 @@ pub(super) fn show(ty: impl Into<Ty>, symbols: &Symbols) -> String {
 /// show alike, they differ only in a rest a caller chooses, which [`show`]
 /// leaves out: then each such rest shows as `*`, numbered where there are
 /// several, so that which differs is seen.
-pub(super) fn show_apart(
+pub(super) fn format_type_pair(
     expected: impl Into<Ty>,
     found: impl Into<Ty>,
     symbols: &Symbols,

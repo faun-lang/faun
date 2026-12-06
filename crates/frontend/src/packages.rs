@@ -407,9 +407,9 @@ impl Walk<'_> {
             // as written and chooses nothing.
             let chooses = is_root || !for_tests;
             let (module, chosen) = if PackageUrl::is_url(&written) {
-                let mut wanted_by = chain.clone();
-                wanted_by.push(format!("`{name}`"));
-                self.url(&written, wanted_by, is_root, chooses)
+                let mut dependency_chain = chain.clone();
+                dependency_chain.push(format!("`{name}`"));
+                self.url(&written, dependency_chain, is_root, chooses)
                     .map_err(|diagnostic| match diagnostic.location() {
                         Some(_) => diagnostic,
                         None => diagnostic.at_location(at),
@@ -716,7 +716,7 @@ mod tests {
     #[test]
     fn a_url_that_names_no_bundle_is_refused() {
         let hash = base58(&[7; 32]);
-        for (written, said) in [
+        for (written, expected) in [
             (
                 format!("http://example.com/{hash}.tar.zst"),
                 "only `localhost`",
@@ -737,7 +737,7 @@ mod tests {
             (format!("https://example.com/{hash}.tar.zst?x=1"), "query"),
         ] {
             let error = url(&written).unwrap_err();
-            assert!(error.contains(said), "{written}: {error}");
+            assert!(error.contains(expected), "{written}: {error}");
         }
         assert!(versions("1.2.3.4").is_empty());
     }

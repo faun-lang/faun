@@ -144,8 +144,8 @@ impl Library {
     }
 
     /// Whether the module at `path` is one of the library's.
-    pub(crate) fn holds(&self, path: &Path) -> bool {
-        self.loader.holds(path)
+    pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.loader.contains(path)
     }
 
     /// Load the target's `host` and the package at `entry` after the
@@ -154,13 +154,16 @@ impl Library {
     ///
     /// # Errors
     /// Reports what loading any module does.
-    pub(crate) fn rest(
+    pub(crate) fn load_package(
         self,
         entry: &Path,
         host: &Path,
         packages: &Packages,
     ) -> Result<(LoadedProgram, Earlier), Diagnostic> {
-        Ok((self.loader.rest(entry, host, packages)?, self.earlier))
+        Ok((
+            self.loader.load_package(entry, host, packages)?,
+            self.earlier,
+        ))
     }
 }
 
@@ -177,7 +180,7 @@ mod tests {
         let entry =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/benchmarks-game/n-body/main.fn");
         let (loaded, mut earlier) = library
-            .rest(&entry, &crate::test_host(), &Packages::default())
+            .load_package(&entry, &crate::test_host(), &Packages::default())
             .unwrap();
         let (program, mut cx) = crate::resolve_after(loaded, &mut earlier, false).unwrap();
         crate::checked_after(program, &mut cx, &mut earlier).unwrap();
@@ -244,7 +247,7 @@ mod tests {
         ) {
             Ok(crate::Package::Application(barb)) => Ok(Some(barb)),
             Ok(crate::Package::Library) => Ok(None),
-            Err(refused) => Err(refused.to_string()),
+            Err(error) => Err(error.to_string()),
         };
         let mut built = 0;
         for entry in &entries {

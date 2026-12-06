@@ -128,7 +128,7 @@ pub(crate) fn check_application_abi(
         .iter()
         .find(|function| function.name == main.symbol)
         .map_or_else(Span::default, |function| function.span);
-    let refused = |message: String| cx.diagnostic(main.module, span, message);
+    let diagnostic = |message: String| cx.diagnostic(main.module, span, message);
     // `Host` wraps the record of startup values its target produces.
     let wrapper = program
         .data
@@ -136,7 +136,7 @@ pub(crate) fn check_application_abi(
         .and_then(|data| data.wrapper.as_ref());
     if !wrapper.is_some_and(|wrapper| matches!(wrapper.field, h::Type::Record(..))) {
         let message = "the application ABI requires `Host` to wrap a record of startup values";
-        return Err(refused(message.to_owned()));
+        return Err(diagnostic(message.to_owned()));
     }
     let named = |name| Ty::named(name, Vec::new());
     let required = [
@@ -158,7 +158,8 @@ pub(crate) fn check_application_abi(
                 && function.scheme.ty == expected
         });
         if !meets {
-            return Err(refused(format!("the application ABI requires `{written}`")));
+            let message = format!("the application ABI requires `{written}`");
+            return Err(diagnostic(message));
         }
     }
     Ok(())
