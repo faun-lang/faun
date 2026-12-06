@@ -11,7 +11,7 @@ fn opens_files_relative_to_working_directory() {
     let program = read(include_str!("../files.fn")).expect("a program that opens files");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let input: Directory = [("input.txt".to_owned(), b"from the file\n".to_vec())].into();
     let (code, left) = execute_among(&program, &input);
     assert_eq!(code, 0);
@@ -208,7 +208,7 @@ fn lowers_small_pairs_without_allocation() {
     let program = read(NUMBER_PAIR).expect("a program holding a pair of numbers");
     let prepared = TARGET
         .prepare(&program)
-        .expect("a program any target holds");
+        .expect("every target must support this test program");
     assert!(
         !prepared.render().contains("allocate"),
         "{}",
@@ -308,10 +308,10 @@ fn matches_rust_bit_counts_at_each_width() {
         let text = bit_counts_program(bits);
         let optimized = TARGET
             .prepare(&read(&text).expect("a program counting bits"))
-            .expect("a program any target holds");
+            .expect("every target must support this test program");
         let walked = TARGET
             .prepare(&faun::walking_counts(&text, &TARGET).expect("a program counting bits"))
-            .expect("a program any target holds");
+            .expect("every target must support this test program");
         assert_eq!(
             counts_bits(&optimized),
             TARGET.counts() != barb::Counts::NONE
@@ -372,7 +372,7 @@ fn reserves_buffers_for_runtime_lists() {
     let program = read(LIST).expect("a program building a list");
     let prepared = TARGET
         .prepare(&program)
-        .expect("a program any target holds");
+        .expect("every target must support this test program");
     assert!(
         prepared.render().contains("seq.reserve"),
         "{}",
@@ -401,7 +401,7 @@ fn reads_list_length_without_traversal() {
     let program = read(LENGTH).expect("a program counting a list");
     let prepared = TARGET
         .prepare(&program)
-        .expect("a program any target holds");
+        .expect("every target must support this test program");
     assert!(
         !prepared.render().contains("List.len"),
         "{}",
@@ -422,7 +422,7 @@ fn packs_values_across_wide_boundaries() {
     for program in programs {
         let prepared = TARGET
             .prepare(&program)
-            .expect("a program any target holds");
+            .expect("every target must support this test program");
         assert_eq!(status(&prepared), 0);
     }
 }

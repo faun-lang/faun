@@ -148,7 +148,7 @@ fn wraps_u64_arithmetic() {
     );
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let results = execute_counts(&program, &[1, 3]);
     let statuses: Vec<_> = results.iter().map(|(status, _)| *status).collect();
     assert_eq!(statuses, [31, 18]);
@@ -189,7 +189,7 @@ fn truncates_nat_conversions_to_low_bits() {
     assert_eq!(remainders, 0, "keeping the low bits should not divide");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     let results = execute_counts(&program, &[1, 3]);
     let statuses: Vec<_> = results.iter().map(|(status, _)| *status).collect();
     let expected: Vec<_> = [1u128, 3]
@@ -243,7 +243,7 @@ fn prints_factorial_beyond_machine_width() {
     .expect("a program with an unbounded number");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     assert_eq!(
         execute(&program),
         (0, "265252859812191058636308480000000\n".to_owned())
@@ -280,7 +280,7 @@ fn preserves_large_frames_across_calls() {
     });
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     // One argument: one, and one to two hundred, is 20101.
     let expected = (1 + ELEMENT_COUNT * (ELEMENT_COUNT + 1) / 2) % 97;
     assert_eq!(execute(&program).0, i32::try_from(expected).unwrap());
@@ -311,7 +311,7 @@ fn computes_wide_numbers_using_multiple_words() {
     .expect("a program with numbers wider than a small word");
     let program = TARGET
         .prepare(&program)
-        .expect("a program this machine holds");
+        .expect("this target must support the test program");
     // One argument: 70001, twice 140002, thrice 210003, less once 140002,
     // over seven 30000.
     assert_eq!(execute(&program).0, 7);
@@ -340,7 +340,7 @@ fn stores_long_string_once() {
         let program = read(&source).expect("a program holding a long string");
         TARGET
             .prepare(&program)
-            .expect("a program this machine holds")
+            .expect("this target must support the test program")
     };
     let (short, long) = (program(1000), program(4000));
     let grown = bytes(&long).len() - bytes(&short).len();
@@ -407,7 +407,7 @@ fn passes_zero_width_scalars_through_calls_and_joins() {
         // Unoptimized, the host is handed on whole, arguments and all.
         let program = TARGET
             .prepare(&program)
-            .expect("a program this machine holds");
+            .expect("this target must support the test program");
         let counts = [1, 2, 3, 33];
         for (argc, (status, stdout)) in counts.into_iter().zip(execute_counts(&program, &counts)) {
             assert_eq!(
@@ -485,7 +485,7 @@ fn shifts_by_runtime_distances() {
             let program = programs::arithmetic::cases(bits, op, &pairs);
             let prepared = TARGET
                 .prepare(&program)
-                .expect("a program this machine holds");
+                .expect("this target must support the test program");
             assert_eq!(status(&prepared), 0, "{bits} {op:?}");
         }
     }

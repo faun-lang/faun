@@ -481,7 +481,7 @@ impl Compiler<'_> {
     ) -> Result<Expr, PassError> {
         let branch = |branch: Expr| -> Result<Expr, PassError> {
             let ExprKind::Block(body) = branch.kind else {
-                unreachable!("hoisting makes each branch a block")
+                unreachable!("a hoisted branch must have a block body")
             };
             let mut body = *body;
             body.result = match body.result.kind {
@@ -606,7 +606,7 @@ impl Compiler<'_> {
         let mut rows = Vec::new();
         for arm in arms {
             let ExprKind::Block(body) = arm.body.kind else {
-                unreachable!("hoisting makes each arm a block")
+                unreachable!("a hoisted arm must have a block body")
             };
             let body = self.compiled(*body)?;
             for d::GuardedPattern { pattern, guard } in arm.rows {
@@ -639,7 +639,7 @@ impl Compiler<'_> {
                     ExprKind::If(condition, yes, no) => {
                         let (ExprKind::Block(yes), ExprKind::Block(no)) = (yes.kind, no.kind)
                         else {
-                            unreachable!("hoisting makes each branch a block")
+                            unreachable!("a hoisted branch must have a block body")
                         };
                         match condition.kind {
                             ExprKind::Is(subject, alternatives) => {
@@ -688,7 +688,7 @@ impl Compiler<'_> {
                 let constructors = ty.constructors(self.data, self.symbols)?;
                 let [(only, fields)] = constructors.as_slice() else {
                     return Err(error(format!(
-                        "a binding takes apart only what always matches, and `{}` is one of several constructors",
+                        "this binding needs a pattern that always matches, but `{}` is one of several constructors",
                         self.symbols.spelling(constructor)
                     )));
                 };
@@ -1250,7 +1250,7 @@ impl Compiler<'_> {
             Pattern::String => Err(error(
                 "a string pattern is a test, which only a clause's guard makes",
             )),
-            Pattern::Ending => Err(error("a list's end is taken apart only by a clause")),
+            Pattern::Ending => Err(error("this list suffix pattern requires a clause")),
             Pattern::List(elements, rest) => {
                 let mut tail = rest.map_or(
                     Pattern::Constructor(self.prelude.list_nil, Vec::new()),

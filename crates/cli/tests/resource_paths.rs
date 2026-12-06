@@ -225,7 +225,7 @@ impl BodyBuilder<'_> {
                     ..
                 }) = open.iter().find(|held| held.name == tuple)
                 else {
-                    unreachable!("a tuple is held as one")
+                    unreachable!("the selected resource must be an open tuple")
                 };
                 let (first, second) = (*first.clone(), *second.clone());
                 Step::Split(tuple, self.create_name(&first), self.create_name(&second))
@@ -317,7 +317,7 @@ fn apply_step(step: &Step, open: &mut Vec<Owned>) {
         open.iter()
             .find(|held| held.name == name)
             .map(|held| held.kind.clone())
-            .expect("a name held")
+            .expect("the resource must have an open binding")
     };
     let held = |name: &String, kind| Owned {
         name: name.clone(),
@@ -436,7 +436,7 @@ fn break_at(
                 .iter()
                 .find(|held| held.name == *name)
                 .map(|held| held.kind.clone())
-                .expect("what a step takes is held");
+                .expect("a consumed resource must have an open binding");
             block
                 .steps
                 .insert(at + 1, consume_again(name, &kind, name_count));

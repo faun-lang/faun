@@ -314,7 +314,7 @@ fn resolve_module(
                     return Err(error(
                         module.id,
                         clause.span,
-                        "an `expect` answers a `Bool`, and none is in scope",
+                        "`expect` needs `Bool`, but the type is not in scope",
                     ));
                 };
                 items.push(h::Item::Signature(h::SignatureDecl {
@@ -472,8 +472,7 @@ fn alias_parameters(
         let unused = symbols.text(*unused);
         let message = format!("alias `{name}` never uses its parameter `{unused}`");
         return Err(error(module, alias.span, message).help(
-            "an alias is the type it names, so it cannot tell types apart by a parameter it \
-             leaves out: declare a type with `:` to keep them apart",
+            "this alias omits a type parameter, so it cannot distinguish its instantiations: declare a type with `:`",
         ));
     }
     Ok(parameters)
@@ -929,7 +928,7 @@ fn expand(
                 let message = match alias.parameters.len() {
                     0 => format!("`{}` is an alias and takes no arguments", spelled(*name)),
                     expected => format!(
-                        "alias `{}` takes {wanted} type{}, and is given {}",
+                        "alias `{}` expects {wanted} type{}, but this use supplies {}",
                         spelled(*name),
                         if expected == 1 { "" } else { "s" },
                         arguments.len(),
@@ -1044,8 +1043,7 @@ fn resolve_clauses(
             module,
             span,
             format!(
-                "`{constructor}` carries {carried} field{}, so `{shown}` binding {bound} cannot \
-                 stand for it",
+                "`{constructor}` has {carried} field{}, but `{shown}` binds {bound}",
                 if carried == 1 { "" } else { "s" }
             ),
         )

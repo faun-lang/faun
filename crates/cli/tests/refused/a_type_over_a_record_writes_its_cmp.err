@@ -4,4 +4,4 @@ error: `Item` has no field or method `cmp`
 8 | ranked(items) -> items.sort()
   |                  ^^^^^^^^^^^^
   |
-  = help: `Item` holds a record, which has no order: write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`
+  = help: `Item` contains a record, which has no ordering: write `cmp`'s clauses in `Item`'s block, as `cmp(Item(a), Item(b)) -> a.id.cmp(b.id)`

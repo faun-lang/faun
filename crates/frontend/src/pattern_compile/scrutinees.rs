@@ -136,7 +136,7 @@ fn export_binding(binding: d::Binding, after: &HashSet<LocalId>) -> d::Binding {
     let tuple = Type::tuple(members);
     let export_branch = |branch: Expr| {
         let ExprKind::Block(mut body) = branch.kind else {
-            unreachable!("hoisting makes each branch a block")
+            unreachable!("a hoisted branch must have a block body")
         };
         let mut members = vec![body.result];
         members.extend(exports.iter().map(|(local, ty)| Expr {

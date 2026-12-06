@@ -485,7 +485,7 @@ fn preserves_unknown_nonreturning_bindings() {
     let test = program.declare("test", &[], ty);
     program.define(test, |b, _| b.call(helper, &[]));
     program.set_entry(test);
-    validate(&program).expect("stopping is not asked");
+    validate(&program).expect("validation must accept nonterminating definitions");
     fold(&mut program);
     assert!(matches!(
         program.expr(program.function(test).body().unwrap().tail),

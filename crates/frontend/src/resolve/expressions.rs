@@ -282,8 +282,12 @@ impl ClauseResolver<'_> {
                     .collect::<Result<_, _>>()?;
                 h::ExprKind::Match(Box::new(value), resolved)
             }
-            s::ExprKind::Arms(_) => unreachable!("the parser refuses arms no `is` takes"),
-            s::ExprKind::Is(..) => unreachable!("a test is read by where it is held"),
+            s::ExprKind::Arms(_) => {
+                unreachable!("match arms must be attached to an `is` expression")
+            }
+            s::ExprKind::Is(..) => {
+                unreachable!("pattern tests must be resolved through condition handling")
+            }
             // What the left binds is seen by the right, and no further.
             s::ExprKind::Binary {
                 op: s::BinaryOp::And,
@@ -303,7 +307,7 @@ impl ClauseResolver<'_> {
             | s::ExprKind::Equal(_)
             | s::ExprKind::Range { .. }
             | s::ExprKind::Ending(..) => {
-                unreachable!("the parser refuses a pattern's form outside a pattern")
+                unreachable!("pattern syntax must appear only in a pattern")
             }
             s::ExprKind::Tuple(members) => h::ExprKind::Tuple(
                 tree[members]
@@ -398,11 +402,11 @@ impl ClauseResolver<'_> {
                 self.module,
                 name.0,
                 format!(
-                    "`{}` is bound by a test, and seen only where that test is known to have held",
+                    "`{}` is in scope only where its pattern test succeeds",
                     name.text(self.source)
                 ),
             )
-            .label("not known to hold here");
+            .label("this test might not succeed here");
             let error = if self.hidden_in_arguments.contains(&spelling) {
                 error.help(
                     "a test's names go along `&`, not into a call's arguments: `r is Ok(v) & v < 100`",

@@ -5,4 +5,4 @@ error: a lambda cannot call the effect `visit!`
   |                       ^^^^^^^^^
   |
   = note: a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`
-  = help: write the walk as a recursive definition named with `!`, whose lines may call effects, or hand it an effect
+  = help: write a recursive effect with a name ending in `!`, or pass an effect as its callback

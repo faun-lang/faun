@@ -67,7 +67,7 @@ pub(crate) fn unoptimized(program: Program, target: &Target) -> Optimized {
 
 fn checked(program: &Program) {
     if let Err(error) = super::validate(program) {
-        panic!("Barb refuses the program it was handed: {error}");
+        panic!("Barb program failed validation: {error}");
     }
 }
 

@@ -142,7 +142,7 @@ mod tests {
         let largest = &limit - 1_u8;
         let result = evaluator
             .evaluate(narrow, &[largest.clone(), limit.clone()])
-            .expect("an answer");
+            .expect("evaluation must return a result");
         let result = evaluator.view(&result);
         assert_eq!(result.constructor(), fits);
         let ConstantView::Constructor(view) = result.view() else {
@@ -158,7 +158,7 @@ mod tests {
 
         let result = evaluator
             .evaluate(narrow, &[limit.clone(), limit])
-            .expect("an answer");
+            .expect("evaluation must return a result");
         assert_eq!(evaluator.view(&result).constructor(), too_big);
     }
 }

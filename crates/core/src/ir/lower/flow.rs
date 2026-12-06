@@ -128,7 +128,7 @@ impl Lowering<'_> {
         let tails = self.tail_calls(id, body);
         let onward = tail_calls(self.barb, outer, body);
         let Callee::Inline { params: own, .. } = &self.callees[id.index()] else {
-            unreachable!("a held loop is written where it is called");
+            unreachable!("a nested loop must be emitted at its call site");
         };
         // It may hold loops of its own, which go on to its next round.
         self.round.borrow_mut().push(Round {

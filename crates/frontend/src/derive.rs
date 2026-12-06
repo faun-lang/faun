@@ -384,7 +384,7 @@ impl Writer<'_> {
         let write_u64 = self
             .prelude
             .write_u64
-            .expect("a derived `hash_into` is asked only where `write_u64` is spelled");
+            .expect("deriving `hash_into` requires `write_u64`");
         let mut clauses = Vec::with_capacity(constructors.len());
         for (at, &(constructor, count)) in constructors.iter().enumerate() {
             let mut fed = self.local(count);

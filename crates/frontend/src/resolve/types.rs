@@ -216,7 +216,7 @@ pub(super) fn written_type(
 ) -> Result<h::Type, PassError> {
     if let Some(span) = hole(tree, ty) {
         return Err(
-            error(module, span, "`_` cannot stand for a type here").note(
+            error(module, span, "`_` is not allowed as a type here").note(
                 "`_` is allowed only in a function's signature, where the clauses decide the type",
             ),
         );

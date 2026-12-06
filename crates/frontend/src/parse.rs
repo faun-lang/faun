@@ -67,7 +67,9 @@ pub fn parse(source: &str) -> Result<Module, ParseError> {
 pub fn parse_in(source: &str, source_id: SourceId) -> Result<Module, ParseError> {
     let module = faun_syntax::parse(source).map_err(|errors| {
         let mut errors = errors.into_iter().map(|error| syntax(source, error));
-        let mut first = errors.next().expect("a refused parse says why");
+        let mut first = errors
+            .next()
+            .expect("a parse failure must include a diagnostic");
         first.also = errors.collect();
         first
     })?;

@@ -459,7 +459,9 @@ impl<'a> Lowerer<'a> {
                     self.record_constructor_ids
                         .insert(ty, self.output.ctor_at(id, 0));
                 }
-                TypeKind::Function(..) => unreachable!("collection refuses a function type"),
+                TypeKind::Function(..) => {
+                    unreachable!("type collection must exclude function types")
+                }
             }
         }
         let nat = Type::named(self.prelude.nat, Vec::new());

@@ -399,7 +399,7 @@ impl Lowering<'_> {
             .expect("an appended sequence is carried")
             .values()
         else {
-            unreachable!("a sequence is held as its buffer, start and length");
+            unreachable!("sequence representation must be a buffer, start offset and length");
         };
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, (push, element), value, locals);
@@ -432,7 +432,7 @@ impl Lowering<'_> {
             .expect("a replaced sequence is carried")
             .values()
         else {
-            unreachable!("a sequence is held as its buffer, start and length");
+            unreachable!("sequence representation must be a buffer, start offset and length");
         };
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, (push, element), value, locals);

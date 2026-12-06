@@ -224,7 +224,7 @@ impl Checker<'_> {
             return Err(failure(
                 module,
                 span,
-                "`?` answers early from its clause or lambda, and a guard answers nothing",
+                "a guard cannot use `?` to return early from a clause or lambda",
             ));
         };
         // An `Err` answered early is a way of its own into the answer.
@@ -240,11 +240,11 @@ impl Checker<'_> {
                 module,
                 span,
                 format!(
-                    "`?` answers an `Err` early, but this answers `{}`",
+                    "`?` can return an `Err` early, but this body returns `{}`",
                     show(self.infer.resolve(join_ty), self.symbols)
                 ),
             )
-            .help("answer a `Result` here, or take the value apart with `is` rather than `?`")
+            .help("return a `Result` from this body or match the value with `is`")
         })?;
         self.infer
             .subsume(error, answered_error)

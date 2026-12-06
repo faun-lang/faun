@@ -331,7 +331,7 @@ impl Hoist<'_> {
             return expr;
         };
         if let Some(place) = self.hoisted.iter().position(|&id| id == callee) {
-            return Expr::Atom(values[place].expect("a constant read where it is held"));
+            return Expr::Atom(values[place].expect("a hoisted constant must be bound at its use"));
         }
         // The entry works its constants out itself, whoever calls it.
         let needed = &self.needs[callee.index()];

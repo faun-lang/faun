@@ -969,7 +969,7 @@ fn match_type(
             for (label, fields) in tags {
                 let Some((_, concrete_fields)) = concrete.iter().find(|(found, _)| found == label)
                 else {
-                    return Err(error("a concrete tag row lacks a tag its use holds"));
+                    return Err(error("this concrete tag row is missing a tag used here"));
                 };
                 if fields.len() != concrete_fields.len() {
                     return Err(error("a tag's fields differ between a use and its row"));
@@ -1049,7 +1049,7 @@ pub(crate) fn surface_type(
             .copied()
             .ok_or_else(|| error("data field contains an unbound type variable")),
         h::Type::Hole => Err(error(
-            "`_` cannot stand for a type here: it is allowed only in a function's signature",
+            "`_` is allowed as a type only in a function signature",
         )),
         h::Type::Function(parameters, result) => Ok(Type::function(Signature {
             parameters: parameters

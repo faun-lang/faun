@@ -1,4 +1,4 @@
-error: this value is worked out and then thrown away
+error: this expression's result is discarded
  --> a_line_of_its_own_is_not_a_way_to_throw_a_value_away.fn:5:3
   |
 5 |   host.args.len() + 1

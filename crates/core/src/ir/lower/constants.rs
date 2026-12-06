@@ -924,7 +924,7 @@ impl Lowering<'_> {
         // Laid out before the program runs, however long: nothing is built,
         // and its size is its bytes.
         let known = self.lower_known_sequence(b, value);
-        known.expect("bytes held as no number are a count, laid out")
+        known.expect("a nonempty constant byte sequence must have a static layout")
     }
 
     /// A known sequence laid out in the image whole, where every part of it

@@ -4,4 +4,4 @@ error: `a` is written twice in a pattern that cannot fail
 5 |   (a, a) = (n, n)
   |       ^ written again here
   |
-  = help: a name written twice asks its parts equal, which only a clause's head or a test may ask: give each part a name of its own
+  = help: give each part a separate name: only clause parameters and tests can compare repeated names

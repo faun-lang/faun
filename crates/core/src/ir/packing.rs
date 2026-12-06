@@ -119,7 +119,7 @@ impl Unit {
             }
             whole = Some(whole.map_or(value, |whole| b.binary(Binary::Or, whole, value)));
         }
-        whole.expect("a unit holds a leaf")
+        whole.expect("a packed unit must contain a leaf")
     }
 }
 

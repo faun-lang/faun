@@ -773,7 +773,7 @@ impl<'p> Reads<'p, '_> {
                     self.require(start, self.needs[param.index()]);
                 }
             }
-            _ => unreachable!("only a branch or a loop holds regions"),
+            _ => unreachable!("only a branch or a loop can contain regions"),
         }
     }
 
@@ -937,7 +937,7 @@ fn check_stack_depth(planned: &Lowering, heap: u16) -> Result<(), String> {
         let deep = pushed / super::calls::RETURN_ADDRESS;
         let most = machine.usable_stack() / super::calls::RETURN_ADDRESS;
         return Err(format!(
-            "{target} calls go {deep} deep, from `{}` down to `{}`, and the hardware stack holds {most} return addresses",
+            "{target} supports {most} hardware return addresses, but calls from `{}` to `{}` require {deep}",
             name(entry),
             name(depth.pushed.last_function)
         ));
@@ -1895,7 +1895,7 @@ impl Lowering<'_> {
         self.home_spans = homes;
         if slots.len() > MOST_SLOTS {
             return Err(format!(
-                "frame exceeds {} bytes: {} values are held at once past the zero page, and {MOST_SLOTS} fit",
+                "frame exceeds {} bytes: {} values need slots beyond the zero page at once, but only {MOST_SLOTS} fit",
                 2 * MOST_SLOTS,
                 slots.len()
             ));
@@ -2836,7 +2836,7 @@ impl Lowering<'_> {
         }
         match self.source[value.index()] {
             Source::Const(word) => {
-                let word = u16::try_from(word).expect("a word this target can hold");
+                let word = u16::try_from(word).expect("the value must fit in a target word");
                 self.set_pair(pair, word);
             }
             Source::Addr(id) => {
@@ -2927,7 +2927,7 @@ impl Lowering<'_> {
         }
         match self.source[value.index()] {
             Source::Const(word) => {
-                Operand::Imm(u16::try_from(word).expect("a word this target can hold"))
+                Operand::Imm(u16::try_from(word).expect("the value must fit in a target word"))
             }
             Source::Addr(id) => Operand::Imm(self.address(id)),
             // A count read as a byte has zero in its pair's high byte, set
@@ -3949,7 +3949,7 @@ impl Lowering<'_> {
                 self.grow(args[0]);
                 self.commit(results[0], T1);
             }
-            other => panic!("`{other}` is not one this answers for, which `accepts` says first"),
+            other => panic!("`accepts` must filter unsupported routine `{other}`"),
         }
     }
 

@@ -524,7 +524,7 @@ fn rejects_implicit_host_argument_truncation() {
         "{error}"
     );
     assert!(
-        error.contains("no bound was found for what `main!` hands it"),
+        error.contains("no bound was found for what `main!` passes it"),
         "{error}"
     );
 

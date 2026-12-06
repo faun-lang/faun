@@ -201,7 +201,7 @@ impl Merge {
             let terminator = source
                 .region(region)
                 .terminator
-                .expect("an arm that answers");
+                .expect("each merged arm must have a terminator");
             let values = rebuild.args(terminator.values);
             // What a later arm reads of this branch is what this arm answered.
             for (&result, &value) in results.iter().zip(&values) {

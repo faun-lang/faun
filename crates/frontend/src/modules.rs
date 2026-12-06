@@ -801,11 +801,13 @@ pub(crate) fn header_fields<'a>(
                 );
             }
             ("uses" | "test_uses", HeaderValue::Text(_)) => {
-                return Err(Diagnostic::new(format!("`{name}` holds packages, not a string"))
-                    .at(file, field.span)
-                    .help(format!(
-                        "name each package and its path, as `{name}: {{md5: \"../md5/src/md5\"}}`"
-                    )));
+                return Err(Diagnostic::new(format!(
+                    "`{name}` requires a set of package dependencies"
+                ))
+                .at(file, field.span)
+                .help(format!(
+                    "name each package and its path, as `{name}: {{md5: \"../md5/src/md5\"}}`"
+                )));
             }
             _ => {
                 return Err(Diagnostic::new(format!("a header has no field `{name}`"))

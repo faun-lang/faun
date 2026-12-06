@@ -4,4 +4,4 @@ error: alias `Tagged` never uses its parameter `unit`
 3 | Tagged(unit) = Nat
   | ^^^^^^^^^^^^^^^^^^
   |
-  = help: an alias is the type it names, so it cannot tell types apart by a parameter it leaves out: declare a type with `:` to keep them apart
+  = help: this alias omits a type parameter, so it cannot distinguish its instantiations: declare a type with `:`

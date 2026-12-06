@@ -41,7 +41,7 @@ pub struct InferredBound {
     pub bare: bool,
 }
 
-const UNIT_BLOCK_NOTE: &str = "a block whose last line is a binding or a leaving line answers `{}`";
+const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return line returns `{}`";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reading {
@@ -481,7 +481,7 @@ fn miscounted_callback(
         module,
         span,
         format!(
-            "this callback takes {}, but is handed {}",
+            "this callback takes {}, but the call passes {}",
             counted(parameter_count, "parameter"),
             counted(argument_count, "argument")
         ),
@@ -738,7 +738,7 @@ fn apply_signature(
         let (expected_type, actual_type) =
             format_type_pair(expected_type, infer.resolve(result), symbols);
         CallMismatch::Message(format!(
-            "`{}` answers `{actual_type}`, where `{expected_type}` is wanted",
+            "`{}` returns `{actual_type}`, but this call needs `{expected_type}`",
             symbols.text(pending.name),
         ))
     })?;

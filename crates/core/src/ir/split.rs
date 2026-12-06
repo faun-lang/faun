@@ -792,13 +792,13 @@ impl Split {
                 self.constant(b, value, n)
             }
             Op::Convert { value } if wide_result || self.wide(rebuild, value) => {
-                let class = result_class.expect("a conversion answers");
+                let class = result_class.expect("a conversion must have a result class");
                 self.convert(rebuild, b, value, class)
             }
             Op::Binary { op, left, right }
                 if wide_result || self.wide(rebuild, left) || self.wide(rebuild, right) =>
             {
-                let class = result_class.expect("arithmetic answers");
+                let class = result_class.expect("arithmetic must have a result class");
                 self.binary(rebuild, b, (op, left, right), class)
             }
             Op::Compare {
@@ -813,7 +813,7 @@ impl Split {
                 value,
                 by,
             } if wide_result || self.wide(rebuild, value) => {
-                let class = result_class.expect("a shift answers");
+                let class = result_class.expect("a shift must have a result class");
                 self.shift(rebuild, b, (direction, value, by), class)
             }
             _ => return None,

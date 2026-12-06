@@ -324,8 +324,7 @@ impl Program {
     /// Panics if no entry was set.
     #[must_use]
     pub const fn entry(&self) -> FnId {
-        self.entry
-            .expect("a program has an entry; validation refuses one without")
+        self.entry.expect("a validated program must have an entry")
     }
 
     #[must_use]

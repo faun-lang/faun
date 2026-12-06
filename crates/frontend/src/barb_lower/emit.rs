@@ -457,7 +457,7 @@ fn emit_bindings(
     let (TypeKind::Named(_, taken_types), TypeKind::Named(_, result_types)) =
         (taken.ty.kind(), context.result_type.kind())
     else {
-        unreachable!("`?` takes and answers results")
+        unreachable!("`?` requires a result operand and a result return type")
     };
     let ok = context.constructor_ids[&(context.prelude.result_ok, taken.ty)];
     builder.match_(

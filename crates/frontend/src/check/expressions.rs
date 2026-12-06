@@ -145,7 +145,7 @@ impl Checker<'_> {
                     return Err(failure(
                         module,
                         expression.span,
-                        "`return` answers its clause or lambda, and a guard answers nothing",
+                        "a guard cannot return from its enclosing clause or lambda",
                     ));
                 };
                 self.add_join_input(

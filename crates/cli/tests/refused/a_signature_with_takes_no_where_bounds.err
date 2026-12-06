@@ -4,4 +4,4 @@ error: a signature that writes `_` takes no `where` bounds
 3 | shown : a -> _ where a.to_str : a -> Str
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: `shown` writes `_`, so its type is worked out from its clauses
+  = note: `shown` contains `_`, so its clauses determine the inferred type

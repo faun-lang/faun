@@ -333,12 +333,10 @@ impl Parser<'_> {
             return Some(
                 SyntaxError::new(
                     token.span().through(next.span()),
-                    format!(
-                        "a section, `.{member}`, begins a call's argument and stands nowhere else"
-                    ),
+                    format!("the section `.{member}` must start a call argument"),
                 )
                 .help(format!(
-                    "where the value stands alone or is used again, write a lambda: `|x| x.{read}`"
+                    "write a lambda to name or reuse this value: `|x| x.{read}`"
                 )),
             );
         }
@@ -360,10 +358,11 @@ impl Parser<'_> {
                     "a lambda takes one parameter or more: `|_| 3`".to_owned()
                 }
                 (_, Some(Kind::Bar)) => format!("expected {expectation}, found `{text}`"),
-                _ => "a lambda stands only as a call's argument, as functions are passed and not kept: `xs.map(|x| x + 1)`".to_owned(),
+                _ => "a lambda is only allowed as a call argument, as in `xs.map(|x| x + 1)`"
+                    .to_owned(),
             },
             Kind::Star if self.is_second_rest() => {
-                "a list holds one rest; to join lists, `front.concat(back)`".to_owned()
+                "a list can have only one rest: use `front.concat(back)` to join lists".to_owned()
             }
             Kind::Eof => format!("expected {expectation} before the end of the file"),
             Kind::Newline => format!("expected {expectation} before the end of the line"),
@@ -690,11 +689,10 @@ impl Parser<'_> {
         if self.peek() != Kind::KwExpect {
             return Ok(());
         }
-        Err(SyntaxError::new(
-            self.current.span(),
-            "`expect` stands only at the top level, as a test",
+        Err(
+            SyntaxError::new(self.current.span(), "move this `expect` to the top level")
+                .help("to leave where a condition fails, write `condition else return value`"),
         )
-        .help("to leave where a condition fails, write `condition else return value`"))
     }
 
     /// A ternary that begins a line takes no `=`, since nothing is bound to
@@ -1168,7 +1166,10 @@ impl Parser<'_> {
                 star,
                 format!("a {what}'s `*` comes after all its {contents}"),
             ),
-            Some(_) if at_star => (here, format!("a {what} holds one `*`, written last")),
+            Some(_) if at_star => (
+                here,
+                format!("a {what} can have only one `*`, which must come last"),
+            ),
             None if at_star => (
                 here,
                 format!("a {what}'s `*` follows its {contents} after a comma"),
@@ -1208,8 +1209,7 @@ impl Parser<'_> {
         SyntaxError::new(
             self.current.span(),
             format!(
-                "a body leaves only by a leaving line, `if c {return_text}` or `c else {return_text}`, \
-                 or by an arm, `P {return_text}`"
+                "early return requires `if c {return_text}`, `c else {return_text}`, or an arm `P {return_text}`"
             ),
         )
     }
@@ -1316,7 +1316,7 @@ impl Parser<'_> {
         if infix(next.kind).is_some_and(|(level, _)| level > IS) {
             return Err(SyntaxError::new(
                 next.span(),
-                "a test answers a `Bool`: to compare it, put it in parentheses, `(x is P) == y`",
+                "parenthesize this pattern test to compare its result: `(x is P) == y`",
             ));
         }
         Ok(self.add(span, ExprKind::Is(value, pattern)))
@@ -1426,8 +1426,7 @@ impl Parser<'_> {
         if matches!(self.tokens[self.at + 1].kind, Kind::Number | Kind::Decimal) {
             return Err(SyntaxError::new(
                 dot.span().through(self.tokens[self.at + 1].span()),
-                "a section names a field or a method: a tuple is taken apart by a \
-                 pattern, `|(first, _)| first`",
+                "use a pattern to destructure a tuple: `|(first, _)| first`",
             ));
         }
         let parameter = Name(dot.span());
@@ -2017,12 +2016,12 @@ fn value_of(tree: &Tree, line: Written, what: &str) -> Parsed<ExprId> {
         Written::Binding { pattern, value } => {
             (tree[pattern].span.through(tree[value].span), "a binding")
         }
-        Written::Else { span, .. } | Written::If { span, .. } => (span, "a leaving line"),
+        Written::Else { span, .. } | Written::If { span, .. } => (span, "an early-return line"),
     };
     Err(
         SyntaxError::new(span, format!("{what} is a value, and this is {kind}"))
             .label("a block's line")
-            .help("a binding and a leaving line each stand on a block's line of their own"),
+            .help("put the binding or early return on its own line inside a block"),
     )
 }
 
@@ -2170,13 +2169,9 @@ fn method_of(op: BinaryOp, right: &str) -> Option<String> {
 
 fn apart(text: &str) -> &'static str {
     match text {
-        "!" => "`!` touches what it negates: `!ready`",
-        "==" => {
-            "`==` touches the name a pattern compares with, `[x, ==limit]`, and stands apart between two values, `a == b`"
-        }
-        "*" => {
-            "`*` touches the rest it takes, `[x, *rest]`, and stands apart between two values, `a * b`"
-        }
-        _ => "`-` touches what it negates, `-3`, and stands apart between two values, `x - 3`",
+        "!" => "write `!ready` to negate a value",
+        "==" => "write `[x, ==limit]` to match by equality or `a == b` to compare values",
+        "*" => "write `[x, *rest]` for a list rest or `a * b` to multiply values",
+        _ => "write `-3` to negate a value or `x - 3` to subtract",
     }
 }

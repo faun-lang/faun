@@ -20,7 +20,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 self.tree[pattern].span(),
-                "a binding's pattern cannot choose: an `|` stands among a clause's parameters or in a test",
+                "a binding cannot contain alternatives: use `|` in a clause parameter or a test",
             )
             .help("test the value: `value is (A(x) | B(x)) else return …`"));
         }
@@ -103,7 +103,7 @@ impl ClauseResolver<'_> {
                         format!("`{shown}` is written twice in a pattern that cannot fail"),
                     )
                     .label("written again here")
-                    .help("a name written twice asks its parts equal, which only a clause's head or a test may ask: give each part a name of its own"));
+                    .help("give each part a separate name: only clause parameters and tests can compare repeated names"));
                 }
                 if again_here {
                     let shown = name.text(self.source);
@@ -113,7 +113,7 @@ impl ClauseResolver<'_> {
                         format!("`{shown}` is written twice in an alternative of an `|`"),
                     )
                     .label("written again here")
-                    .help("a name written twice asks its parts equal, which an alternative cannot ask of the whole clause: compare in a guard"));
+                    .help("compare the parts in a guard instead of repeating a name within an alternative"));
                 }
                 let again = self
                     .alternative
@@ -158,8 +158,7 @@ impl ClauseResolver<'_> {
                         self.module,
                         *span,
                         format!(
-                            "`{shown}(…)` stands for each of `{shown}`'s constructors only \
-                             among a clause's parameters"
+                            "`{shown}(…)` can match every constructor of `{shown}` only in clause parameters"
                         ),
                     )
                     .help("take the value apart in a clause of its own"));
@@ -256,7 +255,7 @@ impl ClauseResolver<'_> {
                     return Err(error(
                         self.module,
                         *span,
-                        format!("`{shown}` compares outside any `|`, which an alternative not holding it could not answer"),
+                        format!("`{shown}` compares across alternatives, but another alternative may not bind it"),
                     )
                     .help("test each alternative on its own, joined by `|`: `r is Ok(==n) | r is Err(_)`"));
                 }
@@ -282,7 +281,7 @@ impl ClauseResolver<'_> {
                         *span,
                         format!("`{shown}` compares with a name from outside its pattern, and this pattern binds `{written}`"),
                     )
-                    .help(format!("to ask two of its parts equal, write `{written}` again in place of `{shown}`")));
+                    .help(format!("write `{written}` again in place of `{shown}` to compare the two parts for equality")));
                 }
                 let value = self.written(&s::Expr {
                     span: name.0,

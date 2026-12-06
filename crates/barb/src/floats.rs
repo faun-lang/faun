@@ -122,7 +122,7 @@ pub(super) fn evaluate(
             Err(super::constant::ConstructionError::Limit(limit)) => {
                 return Some(Err(CannotFold::from(limit)));
             }
-            Err(error) => panic!("ill-typed float answer: {error}"),
+            Err(error) => panic!("invalid float result type: {error}"),
         };
     }
     Some(Ok(output))

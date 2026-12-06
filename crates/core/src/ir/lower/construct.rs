@@ -183,7 +183,7 @@ impl Lowering<'_> {
             .as_ref()
             .expect("a sequence's rest is carried");
         let &[buffer, first, len] = rest.values() else {
-            unreachable!("a sequence is held as its buffer, start and length");
+            unreachable!("sequence representation must be a buffer, start offset and length");
         };
         let element = usize::from(recursive == 0);
         let fields = self.element_leaves(b, (ctor, element), atoms[element], locals);

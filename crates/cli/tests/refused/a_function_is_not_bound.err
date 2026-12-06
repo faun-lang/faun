@@ -4,4 +4,4 @@ error: a function may only be passed straight into a call
 7 |   f = twice
   |       ^^^^^ bound here
   |
-  = note: a function cannot be bound, answered, or stored
+  = note: a function cannot be bound, returned, or stored

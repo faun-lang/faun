@@ -241,7 +241,7 @@ fn accepts_nonterminating_definitions() {
     program.define(swap, |b, args| b.call(swap, &[args[1], args[0]]));
     program.set_entry(swap);
 
-    validate(&program).expect("stopping is not asked");
+    validate(&program).expect("validation must accept nonterminating definitions");
 }
 
 /// Names that go round together are one round, however many of them there

@@ -31,7 +31,7 @@ pub(crate) fn bundle(
     for DependencySpec { name, written, .. } in packages::dependencies(&modules[0].path)? {
         if !PackageUrl::is_url(&written) {
             return Err(Diagnostic::new(format!(
-                "the package depends on `{name}` by a path, `{written}`, which a bundle cannot hold"
+                "the bundle cannot include the path dependency `{name}` at `{written}`"
             ))
             .help("bundle that package too, and name it by its URL"));
         }

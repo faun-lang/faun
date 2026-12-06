@@ -140,7 +140,7 @@ impl ClauseResolver<'_> {
             return Err(error(
                 self.module,
                 name.0,
-                format!("`{shown}` is assigned where it may not be worked out"),
+                format!("this assignment to `{shown}` might not execute"),
             )
             .label("in a condition, or the right of `&` or `|`")
             .help("assign it on a line of its own, before or after"));
@@ -195,9 +195,7 @@ impl ClauseResolver<'_> {
         let shown = self.symbols.text(name);
         let help = if nested {
             format!(
-                "a name bound again is seen to the end of its block, so this binding is gone after \
-                 the branch, arm or lambda it stands in; to keep what a branch decides, bind the \
-                 branch: `{shown} = if … then … else {shown}`"
+                "bind the branch result to keep the updated value: `{shown} = if … then … else {shown}`"
             )
         } else {
             "read what it binds, or leave the binding out".to_owned()

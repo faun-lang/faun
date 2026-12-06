@@ -166,7 +166,7 @@ impl PackageUrl {
             })?;
         let versions = versions(before);
         if versions.len() > 1 {
-            return Err("holds more than one version".to_owned());
+            return Err("contains more than one version".to_owned());
         }
         let scheme = &written[..written.len() - rest.len()];
         let (version, package) = match versions.first() {
@@ -386,12 +386,14 @@ fn choose(
             && own.url.version < highest.url.version
         {
             return Err(Diagnostic::new(format!(
-                "{} wants `{}`, newer than the `{}` this package depends on",
+                "{} requires `{}`, newer than the declared dependency `{}`",
                 highest.chain.join(" → "),
                 highest.url.written,
                 own.url.written,
             ))
-            .help("depend on the newer version, or on an older version of what wants it"));
+            .help(
+                "update the dependency or use an older version of the package that requires it",
+            ));
         }
         chosen.insert(group, own.unwrap_or(highest).url.clone());
     }
@@ -748,7 +750,7 @@ mod tests {
         let entry = world.package("app", &format!("lib: \"{old}\", wants: \"{wanting}\""));
         let error = resolve(&entry, &mut world).unwrap_err();
         assert!(
-            error.message.contains("`wants` → `lib` wants"),
+            error.message.contains("`wants` → `lib` requires"),
             "{}",
             error.message
         );

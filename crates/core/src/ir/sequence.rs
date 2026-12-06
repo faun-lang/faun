@@ -1068,6 +1068,6 @@ fn define_growth(
             define_own(program, id, layout, runtime);
             id
         }
-        Growth::Join => unreachable!("a join routine is made from the routines it calls"),
+        Growth::Join => unreachable!("the join routine must be built from its callees"),
     }
 }
