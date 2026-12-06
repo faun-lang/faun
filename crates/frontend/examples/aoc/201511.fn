@@ -58,8 +58,8 @@ valid(letters) -> letters.windows(3).any(straight)
 
 search : (List(U8), Nat) -> Result(List(U8), [Exhausted])
 search(candidate, _) if valid(candidate) -> Ok(candidate)
-search(candidate, Succ(remaining)) -> search(increment(candidate), remaining)
 search(_, 0) -> Err(Exhausted)
+search(candidate, remaining) -> search(increment(candidate), remaining - 1)
 
 next_password : Str -> Result(Str, [Exhausted, NotAscii])
 next_password(password) -> (

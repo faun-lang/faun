@@ -120,17 +120,17 @@ crc_table = (
 
 crc_slices : (List(U32), List(U32), Nat) -> List(U32)
 crc_slices(_, tables, 0) -> tables
-crc_slices(first, tables, Succ(left)) -> (
+crc_slices(first, tables, left) -> (
   last = tables.drop(tables.len() - 256)
   next = last.map(|entry| first.get(entry.to_nat() & 0xff).ok_or(0) ^ (entry >> 8))
-  crc_slices(first, tables.concat(next), left)
+  crc_slices(first, tables.concat(next), left - 1)
 )
 
 crc_entry : (U32, Nat) -> U32
 crc_entry(register, 0) -> register
-crc_entry(register, Succ(bits)) if (register & 1) == 1 ->
-  crc_entry(0xedb88320 ^ (register >> 1), bits)
-crc_entry(register, Succ(bits)) -> crc_entry(register >> 1, bits)
+crc_entry(register, bits) if (register & 1) == 1 ->
+  crc_entry(0xedb88320 ^ (register >> 1), bits - 1)
+crc_entry(register, bits) -> crc_entry(register >> 1, bits - 1)
 
 # How many bytes the sums take before they are reduced. zlib reduces its
 # 32-bit sums every 5552 bytes; in 64 bits, from below the modulus, the
@@ -142,9 +142,9 @@ adler_run = 4194304
 adler_bytes : (U64, U64, Nat, List(U8)) -> (U64, U64)
 adler_bytes(low, high, _, []) -> (low % 65521, high % 65521)
 adler_bytes(low, high, 0, bytes) -> adler_bytes(low % 65521, high % 65521, adler_run, bytes)
-adler_bytes(low, high, Succ(left), [byte, *rest]) -> (
+adler_bytes(low, high, left, [byte, *rest]) -> (
   sum = low + U64.of_u8(byte)
-  adler_bytes(sum, high + sum, left, rest)
+  adler_bytes(sum, high + sum, left - 1, rest)
 )
 
 expect crc32("The quick brown fox jumps over the lazy dog".to_utf8()) == 0x414fa339

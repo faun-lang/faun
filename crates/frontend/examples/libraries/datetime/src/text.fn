@@ -59,8 +59,8 @@ expect digits("20".to_utf8(), 4) == Err(Malformed)
 
 digits_into : (List(U8), Nat, Nat) -> Result((Nat, List(U8)), [Malformed])
 digits_into(bytes, 0, value) -> Ok((value, bytes))
-digits_into([b, *rest], Succ(count), value) if b.is_digit() ->
-  digits_into(rest, count, value * 10 + (b - '0').to_nat())
+digits_into([b, *rest], count, value) if b.is_digit() ->
+  digits_into(rest, count - 1, value * 10 + (b - '0').to_nat())
 digits_into(_, _, _) -> Err(Malformed)
 
 # One decimal digit or more, as many as there are, as a number.

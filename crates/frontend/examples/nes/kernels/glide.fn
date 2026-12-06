@@ -1,6 +1,6 @@
 # Eight things gliding, each sixteen bits of place stepped by sixteen of speed, for many frames.
 frames(things, 0) -> things
-frames(things, Succ(left)) -> frames(things.map(|thing| {at: thing.at + thing.by, *thing}), left)
+frames(things, left) -> frames(things.map(|thing| {at: thing.at + thing.by, *thing}), left - 1)
 
 made : (Nat, List({at: U16, by: U16})) -> List({at: U16, by: U16})
 made(8, things) -> things

@@ -483,7 +483,8 @@ lightest(weights, m, made, leaf, joined, joined_weights) -> (
 # children, so it is numbered above them.
 depths_of : (List(Nat), Nat, List(Nat)) -> List(Nat)
 depths_of(_, 0, depths) -> depths
-depths_of(parents, Succ(node), depths) -> (
+depths_of(parents, count, depths) -> (
+  node = count - 1
   parent = parents.get(node).ok_or(0)
   depths_of(parents, node, depths.put(node, depths.get(parent).ok_or(0) + 1))
 )

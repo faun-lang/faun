@@ -33,11 +33,11 @@ adjacency_of(edges, nodes) -> (
 
 grouped : (List((Nat, Nat, e)), Nat, Nat) -> List(List(Edge(e)))
 grouped(_, _, 0) -> []
-grouped(sorted, node, Succ(left)) -> (
+grouped(sorted, node, left) -> (
   own = sorted.take_while(|(source, _, _)| source == node)
   rest = sorted.drop_while(|(source, _, _)| source == node)
   edges = own.map(|(_, target, weight)| {target, weight})
-  [edges, *grouped(rest, node + 1, left)]
+  [edges, *grouped(rest, node + 1, left - 1)]
 )
 
 # Every listed edge as `(source, target, weight)`.

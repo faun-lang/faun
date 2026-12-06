@@ -397,7 +397,7 @@ copy(out, from, length) -> repeat(out, from, length)
 # `left` bytes from `from` on appended, one at a time.
 repeat : (List(U8), Nat, Nat) -> List(U8)
 repeat(out, _, 0) -> out
-repeat(out, from, Succ(left)) -> repeat(out.append(out.get(from).ok_or(0)), from + 1, left)
+repeat(out, from, left) -> repeat(out.append(out.get(from).ok_or(0)), from + 1, left - 1)
 
 # A stored block of "hi", final.
 expect inflate([1, 2, 0, 0xfd, 0xff, 'h', 'i']) == Ok("hi".to_utf8())

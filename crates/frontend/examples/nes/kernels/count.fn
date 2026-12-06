@@ -5,7 +5,7 @@ below(at, limit, sum) -> below(at + 1, limit, sum + U16.wrap(at))
 
 rounds : (Nat, U8, U16) -> U16
 rounds(0, _, sum) -> sum
-rounds(Succ(left), limit, sum) -> rounds(left, limit, below(0, limit, sum))
+rounds(left, limit, sum) -> rounds(left - 1, limit, below(0, limit, sum))
 
 seed(True) -> 1
 seed(False) -> 0
