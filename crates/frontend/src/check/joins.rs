@@ -238,7 +238,8 @@ impl Checker<'_> {
             ..
         } = self.joins[join];
         let is_missing_tag = matches!(reason, Mismatch::NotAmong { .. })
-            || self.missing_constructor(&ty, result_ty).is_some();
+            || !error.advice.help.is_empty()
+            || self.missing_constructor(module, &ty, result_ty).is_some();
         let title = match kind {
             JoinKind::Branches => Some("these `if` branches have incompatible types"),
             JoinKind::Arms => Some("these `is` arms have incompatible types"),

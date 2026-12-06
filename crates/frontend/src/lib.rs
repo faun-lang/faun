@@ -52,6 +52,7 @@ mod standard;
 pub mod symbol;
 mod test_uses;
 pub mod typed;
+mod unimported;
 
 pub use diagnostic::Diagnostic;
 pub use expectations::Reporting;

@@ -1,0 +1,3 @@
+export {Failure}
+
+Failure : [NotFound, Denied]

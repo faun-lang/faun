@@ -1,0 +1,8 @@
+error: this numeral cannot be a `[Succ(Nat), Zero]`
+ --> a_constructor_not_imported_where_the_definition_is_called.fn:4:13
+  |
+4 | expect pred(3) == 2
+  |             ^ expected `[Succ(Nat), Zero]`, found a numeral
+  |
+  = note: constructor `Zero` is not imported
+  = help: write `0`, or import it: `import std {Zero}`

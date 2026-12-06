@@ -129,12 +129,18 @@ impl Checker<'_> {
                 let shown = show(ty, &self.names);
                 let message = format!("this numeral cannot be a `{shown}`");
                 let error = failure(numeral.module, numeral.span, message)
-                    .label(format!("expected `{shown}`, found a numeral"))
-                    .note(if is_never(&ty) {
-                        "no value has type `[]`"
-                    } else {
-                        NUMERAL_NOTE
-                    });
+                    .label(format!("expected `{shown}`, found a numeral"));
+                let unimported = [self.prelude.nat, self.prelude.int]
+                    .into_iter()
+                    .find_map(|owner| self.unimported_in_row(&error, at.module, owner, ty));
+                if let Some(error) = unimported {
+                    return Err(error);
+                }
+                let error = error.note(if is_never(&ty) {
+                    "no value has type `[]`"
+                } else {
+                    NUMERAL_NOTE
+                });
                 let error = self.explain_recorded(error, at, Some(ty));
                 let converts = matches!(ty.view(), View::Named(owner, _)
                     if self.symbols.find("of_nat").and_then(|of_nat| self.methods.get(&of_nat))

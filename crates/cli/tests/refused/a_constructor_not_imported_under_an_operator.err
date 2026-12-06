@@ -1,0 +1,7 @@
+error: constructor `Succ` is not imported
+ --> a_constructor_not_imported_under_an_operator.fn:1:12
+  |
+1 | next(n) -> Succ(n) + 1
+  |            ^^^^^^^
+  |
+  = help: import it: `import std {Succ}`

@@ -1,0 +1,7 @@
+error: constructor `Cons` is not imported
+ --> a_constructor_not_imported_in_a_recursive_clause.fn:2:8
+  |
+2 | length(Cons(_, rest)) -> length(rest) + 1
+  |        ^^^^^^^^^^^^^
+  |
+  = help: write `[first, *rest]`, or import it: `import std {Cons}`

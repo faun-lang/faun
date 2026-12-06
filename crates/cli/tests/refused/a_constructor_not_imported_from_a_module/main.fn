@@ -1,0 +1,4 @@
+import shapes {Shape}
+
+area : Shape -> Nat
+area(Square(side)) -> side * side

@@ -51,6 +51,20 @@ standard library is imported from `std`, a package like any other:
 `import std.combinatorics {permutations}`. `std.host` is the one special
 path, the target's host module.
 
+A capitalised word that is not a constructor in scope is a tag
+([tags](../values/tags.md)). Where the type expected has a constructor of
+that name, and `std` or a module already imported from exports it, the error
+gives the import:
+
+```text
+error: constructor `Succ` is not imported
+  |
+2 | pred(Succ(n)) -> n
+  |      ^^^^^^^
+  |
+  = help: import it: `import std {Succ}`
+```
+
 Imports form no cycle. A module importing one that imports it back, directly
 or through others, is rejected: "this import creates a cycle".
 

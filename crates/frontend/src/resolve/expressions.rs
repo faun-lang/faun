@@ -1,6 +1,6 @@
 use super::{
-    ClauseResolver, HashMap, HashSet, HiddenPlace, MemberKind, NameKind, PassError, ResolveError,
-    Symbol, capitalised, error, h, literal, repeated, s, similar,
+    ClauseResolver, HashMap, HashSet, HiddenPlace, MemberKind, NameKind, PassError, QualifiedWord,
+    ResolveError, Symbol, UnimportedMember, capitalised, error, h, literal, repeated, s, similar,
 };
 
 struct PathUpdate<'a> {
@@ -694,20 +694,37 @@ impl ClauseResolver<'_> {
             .get(&member_spelling)
             .copied()
             .ok_or_else(|| {
-                error(
-                    self.module,
-                    member.0,
-                    ResolveError::MissingMember {
-                        owner: owner.text(self.source).to_owned(),
-                        member: member.text(self.source).to_owned(),
-                        kind: MemberKind::Constructor,
-                        similar: similar(
-                            member.text(self.source),
-                            binding.constructors.keys(),
-                            self.symbols,
-                        ),
+                let unimported = UnimportedMember::find(
+                    QualifiedWord {
+                        ty: binding.canonical,
+                        owner: owner_spelling,
+                        member: member_spelling,
                     },
-                )
+                    &self.modules[self.module.index()],
+                    self.modules,
+                    self.symbols,
+                );
+                let similar = similar(
+                    member.text(self.source),
+                    binding.constructors.keys(),
+                    self.symbols,
+                );
+                let owner = owner.text(self.source).to_owned();
+                let written = member.text(self.source).to_owned();
+                let problem = match unimported {
+                    Some(unimported) => ResolveError::UnimportedMember {
+                        owner,
+                        member: written,
+                        unimported,
+                    },
+                    None => ResolveError::MissingMember {
+                        owner,
+                        member: written,
+                        kind: MemberKind::Constructor,
+                        similar,
+                    },
+                };
+                error(self.module, member.0, problem)
             })
     }
 }

@@ -1,0 +1,5 @@
+first : Nat
+first = Zero
+
+none : List(Nat)
+none = Nil

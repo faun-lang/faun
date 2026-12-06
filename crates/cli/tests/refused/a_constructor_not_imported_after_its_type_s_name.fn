@@ -1,0 +1,3 @@
+pred : Nat -> Nat
+pred(Nat.Succ(n)) -> n
+pred(Nat.Zero) -> Nat.Zero
