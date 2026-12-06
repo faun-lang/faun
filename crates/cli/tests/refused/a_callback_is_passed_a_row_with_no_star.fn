@@ -1,0 +1,2 @@
+apply : ([A, *] -> Nat) -> Nat
+apply(f) -> f(A)

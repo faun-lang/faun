@@ -2,13 +2,13 @@
 
 # The input's numbers, least common first. Numbers seen equally often keep
 # the order they first appeared in.
-by_count : Str -> Result(List(Nat), [Malformed, *])
+by_count : Str -> Result(List(Nat), [Malformed])
 by_count(text) -> Ok(Map.counted(text.lines().try_map(Nat.from_str)?)
   .to_list()
   .sort_on(|(_, count)| count)
   .map(|(number, _)| number))
 
-product_of_three : List(Nat) -> Result(Nat, [NotEnough, *])
+product_of_three : List(Nat) -> Result(Nat, [NotEnough])
 product_of_three([a, b, c, *]) -> Ok(a * b * c)
 product_of_three(_) -> Err(NotEnough)
 
