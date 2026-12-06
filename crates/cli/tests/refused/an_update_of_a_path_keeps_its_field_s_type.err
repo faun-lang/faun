@@ -1,0 +1,7 @@
+error: mismatched types
+ --> an_update_of_a_path_keeps_its_field_s_type.fn:2:22
+  |
+2 | f(outer, s) -> {a.b: s, *outer}
+  |                      ^   ----- expected because this is `{a: {b: Nat}}`
+  |                      |
+  |                      expected `Nat`, found `Str`

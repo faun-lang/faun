@@ -156,7 +156,7 @@ impl Checker<'_> {
                 for (at, argument) in arguments.iter().enumerate() {
                     let (ty, parameter) = (argument_types[at], parameters[at]);
                     self.infer.unify(ty, parameter).map_err(|reason| {
-                        let error = self.mismatch(module, argument.span, &ty, &parameter, &reason);
+                        let error = self.mismatch_in(module, argument, &ty, &parameter, &reason);
                         let spans: Vec<_> =
                             arguments.iter().map(|argument| argument.span).collect();
                         let passed = PassedArguments {
