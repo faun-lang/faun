@@ -4,8 +4,9 @@
 //! adds it to the error. A type that is still unknown can only fail later, so
 //! its cause is kept by the expression's place until then.
 
-use super::render::{is_small, show};
-use super::{Advised, Checker, ModuleId, ModuleSite, PassError, Symbol, Ty, h};
+use super::render::{differ, is_small, show};
+use super::unify::INCOMPATIBLE;
+use super::{Advised, Checker, Mismatch, ModuleId, ModuleSite, PassError, Symbol, Ty, View, h};
 use crate::ast::Span;
 
 #[derive(Clone, Copy, Debug)]
@@ -122,7 +123,7 @@ impl Checker<'_> {
     ) -> Result<(), PassError> {
         self.record_cause(module, expression, actual, cause);
         self.infer.unify(actual, expected).map_err(|reason| {
-            let error = self.mismatch(module, expression.span, actual, expected, &reason);
+            let error = self.mismatch_in(module, expression, actual, expected, &reason);
             self.explain(error, module, cause, None)
         })
     }
@@ -262,6 +263,99 @@ impl Checker<'_> {
             }
             None => error,
         }
+    }
+
+    /// Report the smallest part of `expression` that has the wrong type.
+    pub(super) fn mismatch_in(
+        &self,
+        module: ModuleId,
+        expression: &h::Expr,
+        actual: &Ty,
+        expected: &Ty,
+        reason: &Mismatch,
+    ) -> PassError {
+        let mut wrong = Part {
+            expression,
+            actual: self.infer.resolve(actual),
+            expected: self.infer.resolve(expected),
+        };
+        if matches!(reason, Mismatch::Reason(INCOMPATIBLE)) {
+            while let Some(part) = wrong.only_differing() {
+                wrong = part;
+            }
+        }
+        let span = wrong.expression.span;
+        self.mismatch(module, span, &wrong.actual, &wrong.expected, reason)
+    }
+}
+
+struct Part<'e> {
+    expression: &'e h::Expr,
+    actual: Ty,
+    expected: Ty,
+}
+
+impl Part<'_> {
+    fn only_differing(&self) -> Option<Self> {
+        let mut differing = self
+            .parts()
+            .into_iter()
+            .filter(|part| differ(part.actual, part.expected));
+        let first = differing.next()?;
+        differing.next().is_none().then_some(first)
+    }
+
+    fn parts(&self) -> Vec<Self> {
+        match (
+            &self.expression.kind,
+            self.actual.view(),
+            self.expected.view(),
+        ) {
+            (
+                h::ExprKind::Record(written) | h::ExprKind::Update(_, written),
+                View::Record(actual, _),
+                View::Record(expected, _),
+            ) => written
+                .iter()
+                .filter_map(|(name, expression)| {
+                    Some(Part {
+                        expression,
+                        actual: *entry(actual, *name)?,
+                        expected: *entry(expected, *name)?,
+                    })
+                })
+                .collect(),
+            (h::ExprKind::Tuple(written), View::Tuple(actual), View::Tuple(expected)) => {
+                Self::positional(written, actual, expected)
+            }
+            (
+                h::ExprKind::Call(head, written),
+                View::Variants(actual, _),
+                View::Variants(expected, _),
+            ) => {
+                let h::ExprKind::Tag(label) = head.kind else {
+                    return Vec::new();
+                };
+                match (entry(actual, label), entry(expected, label)) {
+                    (Some(actual), Some(expected)) => Self::positional(written, actual, expected),
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn positional<'e>(written: &'e [h::Expr], actual: &[Ty], expected: &[Ty]) -> Vec<Part<'e>> {
+        written
+            .iter()
+            .zip(actual)
+            .zip(expected)
+            .map(|((expression, actual), expected)| Part {
+                expression,
+                actual: *actual,
+                expected: *expected,
+            })
+            .collect()
     }
 }
 

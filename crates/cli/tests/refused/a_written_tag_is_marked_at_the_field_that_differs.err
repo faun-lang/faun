@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_written_tag_is_marked_at_the_field_that_differs.fn:2:13
+  |
+1 | f : Nat -> [Bad(Str), Worse]
+  |            ----------------- expected because of this return type
+2 | f(n) -> Bad(n)
+  |             ^ expected `Str`, found `Nat`

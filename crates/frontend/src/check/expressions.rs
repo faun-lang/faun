@@ -82,7 +82,7 @@ impl Checker<'_> {
             .filter_map(|(name, value)| {
                 let (actual, expected) = (entry(written, *name)?, entry(had, *name)?);
                 differ(*actual, *expected)
-                    .then(|| self.mismatch(module, value.span, actual, expected, reason))
+                    .then(|| self.mismatch_in(module, value, actual, expected, reason))
             })
             // The update inside a path has the span of the whole one.
             .find(|error| error.at != Some(ModuleSite { module, span }));

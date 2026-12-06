@@ -177,7 +177,7 @@ impl Checker<'_> {
             constraint,
         };
         self.constrain_input(input, |checker, result_ty, reason| {
-            checker.mismatch(module, expression.span, ty, result_ty, reason)
+            checker.mismatch_in(module, expression, ty, result_ty, reason)
         })
     }
 

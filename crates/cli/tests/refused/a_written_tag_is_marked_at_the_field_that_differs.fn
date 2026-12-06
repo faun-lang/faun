@@ -1,0 +1,2 @@
+f : Nat -> [Bad(Str), Worse]
+f(n) -> Bad(n)

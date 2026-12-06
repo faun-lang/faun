@@ -1,0 +1,2 @@
+f : ({a: {b: Nat}}, Str) -> {a: {b: Nat}}
+f(outer, s) -> {a.b: s, *outer}

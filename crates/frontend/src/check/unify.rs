@@ -815,7 +815,7 @@ impl TyEmbedding {
     }
 }
 
-const INCOMPATIBLE: &str = "incompatible types";
+pub(super) const INCOMPATIBLE: &str = "incompatible types";
 
 /// Explain why independently quantified rigid tails cannot unify.
 pub(super) const OTHER_REST: &str = "each `*` a signature writes is a rest of its own, which its caller chooses, so a row with one `*` is not a row with another";
