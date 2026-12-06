@@ -76,16 +76,10 @@ impl<'f, 'a> Walk<'f, 'a> {
             }
             // The whole and its parts would each hold what it holds.
             Pattern::As(_, pattern) => {
-                let resource = self.facts.called(self.facts.resource_in(ty), "resource");
-                self.errors.push(ResourceError {
-                    at: self.return_site,
-                    message: format!(
-                        "this pattern names a value containing a {resource} and destructures it at once"
-                    ),
-                    label: "in this clause".to_owned(),
-                    also: None,
-                    help: Some("name the whole value, or name its parts".to_owned()),
-                });
+                let error = ResourceError::NamedWhole {
+                    resource: self.facts.called(self.facts.resource_in(ty)),
+                };
+                self.errors.push(error.at(self.return_site));
                 self.bind(pattern, ty, origins);
             }
             Pattern::Constructor(_, _) if self.facts.is_resource(ty) => {

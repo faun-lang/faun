@@ -1,7 +1,7 @@
 use super::{
-    Consumption, Contract, Created, Creation, DroppedResource, ExprKind, FunctionKey, Leaving,
-    Origin, Path, PathEnd, Place, ResourceError, ResourceSlot, SiteLabel, State, Walk, WalkContext,
-    creation_label, d, is_local, place,
+    Consumption, Contract, Created, Creation, DroppedResource, ExprKind, FunctionKey, GoneBy,
+    Origin, PassError, Path, PathEnd, Place, ResourceError, ResourceSlot, State, Walk, WalkContext,
+    d, is_local, place,
 };
 
 impl Walk<'_, '_> {
@@ -117,13 +117,7 @@ impl Walk<'_, '_> {
             return;
         }
         if self.context == WalkContext::Guard {
-            self.errors.push(ResourceError {
-                at,
-                message: "a guard cannot consume a resource".to_owned(),
-                label: "consumed here".to_owned(),
-                also: None,
-                help: Some("consume it in the clause's body".to_owned()),
-            });
+            self.errors.push(ResourceError::ConsumedInGuard.at(at));
         }
         self.slots.push(ResourceSlot {
             origins: origins.to_vec(),
@@ -201,39 +195,24 @@ impl Walk<'_, '_> {
     }
 
     /// A resource used again at `expr`, which was consumed at `gone`.
-    pub(super) fn used_twice(&self, expr: &d::Expr, gone: Place) -> ResourceError {
-        let resource = self
-            .facts
-            .called(self.facts.resource_in(expr.ty), "resource");
-        let partly = self
+    pub(super) fn used_twice(&self, expr: &d::Expr, gone: Place) -> PassError {
+        let is_partly_consumed = self
             .local(expr)
             .is_some_and(|slot| self.fields.contains_key(&slot));
-        let message = if self.destructured.contains(&gone) {
-            format!("this {resource} is used whole after a pattern destructured it")
-        } else if partly {
-            format!("this value is used whole after a {resource} inside it was consumed")
-        } else {
-            format!("this {resource} is used after it was consumed")
+        let error = ResourceError::UsedAgain {
+            resource: self.facts.called(self.facts.resource_in(expr.ty)),
+            gone,
+            by: self.gone_by(gone),
+            is_partly_consumed,
         };
-        ResourceError {
-            at: place(expr),
-            message,
-            label: "used again here".to_owned(),
-            also: Some(SiteLabel {
-                site: gone,
-                text: self.gone_label(gone),
-            }),
-            help: None,
-        }
+        error.at(place(expr))
     }
 
-    /// What happened where something held went: consumed, or destructured
-    /// by a test, its parts held by the names it bound.
-    pub(super) fn gone_label(&self, gone: Place) -> String {
+    pub(super) fn gone_by(&self, gone: Place) -> GoneBy {
         if self.destructured.contains(&gone) {
-            "destructured here".to_owned()
+            GoneBy::Pattern
         } else {
-            "consumed here".to_owned()
+            GoneBy::Consumption
         }
     }
 
@@ -328,49 +307,21 @@ impl Walk<'_, '_> {
         &self,
         DroppedResource {
             site: at,
-            resource: created,
+            resource: Created { resource, by },
         }: DroppedResource,
-        PathEnd {
-            site: end,
-            kind: leaving,
-        }: PathEnd,
-    ) -> ResourceError {
-        let name = self.facts.name(self.function);
-        let resource = self.facts.called(created.resource, "resource");
-        let what = self.described(created);
-        let (still, help) = match leaving {
-            Leaving::PropagateError => (
-                "not consumed before this `?` returns early".to_owned(),
-                "consume it before using `?`: bind the step's result, consume the resource, \
-                 then apply `?` to the result",
-            ),
-            Leaving::Return => (
-                format!("not consumed before `{name}` returns"),
-                "consume it, as `close!` does, or return it",
-            ),
-            Leaving::Ending => (
-                "not consumed before this call, which never returns".to_owned(),
-                "consume it first, as `close!` does",
-            ),
+        end: PathEnd,
+    ) -> PassError {
+        let creator = match by {
+            Creation::Built => None,
+            Creation::Call(callee) => Some(self.facts.spelled(callee).to_owned()),
         };
-        ResourceError {
-            at,
-            message: format!("`{name}` does not consume or return {what} on every path"),
-            label: creation_label(created, &resource),
-            also: (end != at).then_some(SiteLabel {
-                site: end,
-                text: still,
-            }),
-            help: Some(help.to_owned()),
-        }
-    }
-
-    /// Which resource `created` is, in words.
-    pub(super) fn described(&self, created: Created) -> String {
-        let resource = self.facts.called(created.resource, "resource");
-        match created.by {
-            Creation::Built => format!("the {resource} built here"),
-            Creation::Call(by) => format!("the {resource} from `{}`", self.facts.spelled(by)),
-        }
+        let error = ResourceError::Dropped {
+            function: self.facts.name(self.function).to_owned(),
+            resource: self.facts.called(resource),
+            creator,
+            end: (end.site != at).then_some(end),
+            leaving: end.kind,
+        };
+        error.at(at)
     }
 }

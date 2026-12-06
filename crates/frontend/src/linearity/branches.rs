@@ -1,7 +1,7 @@
 use super::{
-    Apart, BranchFlow, BranchState, Connective, ExprKind, Leaving, Origin, Outcome, PartBinding,
-    PathEnd, Pattern, Place, ResourceError, ScrutineeState, SiteLabel, State, Type, TypeKind, Walk,
-    d, is_local, place, result_expr,
+    Apart, BranchFlow, BranchState, Connective, ExprKind, JoinKind, Leaving, Origin, Outcome,
+    PartBinding, PassError, PathEnd, Pattern, Place, ResourceError, ScrutineeState, State, Type,
+    TypeKind, Walk, d, is_local, place, result_expr,
 };
 
 impl Walk<'_, '_> {
@@ -382,33 +382,18 @@ impl Walk<'_, '_> {
 
     /// A resource held at `slot` consumed at `gone`, in one branch of the
     /// `if` at `expr` and not the other, or one arm and not another.
-    pub(super) fn one_branch(&self, expr: &d::Expr, slot: usize, gone: Place) -> ResourceError {
-        let resource = self.facts.called(self.resource_of(slot), "resource");
-        if matches!(expr.kind, ExprKind::Match(..)) {
-            return ResourceError {
-                at: gone,
-                message: format!(
-                    "this {resource} is consumed in one arm of an `is` and not another"
-                ),
-                label: self.gone_label(gone),
-                also: Some(SiteLabel {
-                    site: place(expr),
-                    text: "another arm does not consume it".to_owned(),
-                }),
-                help: Some("consume it in every arm, or in none".to_owned()),
-            };
-        }
-        ResourceError {
-            at: gone,
-            message: format!(
-                "this {resource} is consumed in one branch of an `if` and not the other"
-            ),
-            label: self.gone_label(gone),
-            also: Some(SiteLabel {
-                site: place(expr),
-                text: "the other branch does not consume it".to_owned(),
-            }),
-            help: Some("consume it in both branches, or in neither".to_owned()),
-        }
+    pub(super) fn one_branch(&self, expr: &d::Expr, slot: usize, gone: Place) -> PassError {
+        let kind = if matches!(expr.kind, ExprKind::Match(..)) {
+            JoinKind::Arms
+        } else {
+            JoinKind::Branches
+        };
+        let error = ResourceError::UnevenBranches {
+            resource: self.facts.called(self.resource_of(slot)),
+            join: place(expr),
+            kind,
+            by: self.gone_by(gone),
+        };
+        error.at(gone)
     }
 }
