@@ -852,6 +852,29 @@ fn check_mandelbrot_rows(image: &Path) {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
+fn benchmarks_game_expectations_hold() {
+    for name in [
+        "binary-trees",
+        "fannkuch-redux",
+        "fasta",
+        "k-nucleotide",
+        "mandelbrot",
+        "n-body",
+        "pidigits",
+        "spectral-norm",
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
+            .arg("test")
+            .arg(example("benchmarks-game").join(name).join("main.fn"))
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{name}: {report}");
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
 fn benchmarks_game_output_matches() {
     let game = example("benchmarks-game");
     let built = std::env::temp_dir().join(format!("faun-game-{}", std::process::id()));

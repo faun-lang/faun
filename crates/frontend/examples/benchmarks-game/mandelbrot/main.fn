@@ -51,7 +51,7 @@ row(y, n) -> (
   ))
 )
 
-expect row(0, 8) == [U8.of_nat(0)]
+expect row(0, 8) == [2]
 expect pixel(-0.5, 0.0) & !pixel(1.0, 1.0)
 
 # Rows `y` to `n - 1`, written a row at a time.
