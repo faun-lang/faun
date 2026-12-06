@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_list_is_marked_at_the_element_that_differs.fn:2:13
+  |
+1 | xs : List(Nat)
+  |      --------- expected because of this type
+2 | xs = [1, 2, "three"]
+  |             ^^^^^^^ expected `Nat`, found `Str`
