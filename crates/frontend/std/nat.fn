@@ -33,6 +33,15 @@ Nat : [Zero, Succ(Nat)].(
   expect 5 - 3 == 2
   expect 3 - 5 == 0
 
+  # `a - b`, or `Err(Negative)` where `b` is the larger and `a - b` would
+  # stop at zero.
+  checked_sub : (Nat, Nat) -> Result(Nat, [Negative])
+  checked_sub(a, b) if a < b -> Err(Negative)
+  checked_sub(a, b) -> Ok(a - b)
+  expect 5.checked_sub(3) == Ok(2)
+  expect 5.checked_sub(5) == Ok(0)
+  expect 3.checked_sub(5) == Err(Negative)
+
   mul : (Nat, Nat) -> Nat
   mul(0, _) -> 0
   mul(Succ(m), y) -> y + m * y
