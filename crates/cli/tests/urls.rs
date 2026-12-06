@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
 
-/// A directory of its own, removed when dropped.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -28,7 +27,6 @@ impl Scratch {
         path
     }
 
-    /// `faun` with these arguments, fetching into this directory's cache.
     fn faun(&self, arguments: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_faun"))
             .args(arguments)
@@ -44,8 +42,6 @@ impl Drop for Scratch {
     }
 }
 
-/// Serve the files under `root` at `/files/…`, and redirect `/moved/…` to
-/// them, on this computer, until the test ends. Answers the address.
 fn serve(root: &Path) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
@@ -99,8 +95,6 @@ const LIBRARY: &str = "package {}\n\nimport area {square}\n\nexport {double_squa
 
 const AREA: &str = "export {square}\n\nsquare : Nat -> Nat\nsquare(n) -> n * n\n";
 
-/// Bundle the library into `served/shapes/1.0.0/`, and answer the bundle's
-/// file name.
 fn bundle_library(scratch: &Scratch) -> String {
     scratch.write("LICENSE", "Permission is hereby granted.\n");
     let root = scratch.write("library/shapes.fn", LIBRARY);
@@ -165,7 +159,7 @@ fn a_package_is_bundled_served_fetched_and_built_against() {
     let used = scratch.faun(&["uses", entry]);
     let used = String::from_utf8_lossy(&used.stdout);
     assert!(used.contains(&format!("shapes: {url}")), "{used}");
-    // Cached, it is read again with no server to ask.
+    // Once cached, the package needs no server.
     fs::remove_dir_all(scratch.0.join("served")).unwrap();
     let offline = scratch.faun(&["check", entry]);
     assert!(

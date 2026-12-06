@@ -1,9 +1,10 @@
-//! A list of small tags, or of tuples of small numbers, holds each element's
-//! numbers packed by their bits in the list's own buffer: a block's
-//! symbols, a literal byte or a match's length and distance, take four
-//! bytes each, as the same numbers packed into a `U32` by hand do. Every
-//! target reads back what was written, through matching, equality, joins,
-//! replacing, reversing and sorting.
+//! Checks that a list of small tags or tuples of small numbers packs each
+//! element's numbers by their bits in the list's own buffer.
+//!
+//! A block's symbols, a literal byte or a match's length and distance, take
+//! four bytes each, as the same numbers packed manually into a `U32` do.
+//! Every target reads back what was written, through matching, equality,
+//! joins, replacing, reversing and sorting.
 mod support;
 
 use std::io::{BufRead, BufReader, Write};
@@ -11,9 +12,6 @@ use std::process::{Command, Stdio};
 
 use support::{Exited, Package, Ran, faun, run_file};
 
-/// Symbols gathered by appending and pushing, then read every way a
-/// program reads a list: matched in a fold, compared, joined, replaced,
-/// reversed, printed, and pairs of small numbers sorted.
 const SYMBOLS: &str = r#"
     Symbol = [Literal(U8), Match(Nat, Nat)]
 
@@ -59,10 +57,8 @@ fn a_list_of_small_tags_reads_back_what_was_written_on_every_target() {
     }
 }
 
-/// A million symbols gathered, `every_third` where the walk's number is a
-/// multiple of three and `otherwise` elsewhere, then counted, the program
-/// waiting on its input before it ends, so its peak memory can be read
-/// while it lives.
+/// The program waits on its input before it ends, so its peak memory can
+/// be read while it runs.
 fn write_gathering_program(
     symbol: &str,
     every_third: &str,
@@ -86,14 +82,11 @@ fn write_gathering_program(
     )
 }
 
-/// The most memory a program held, and what it printed.
 struct Peak {
     kilobytes: u64,
     printed: String,
 }
 
-/// The most memory the program at `entry`, built for x86-64, held, and
-/// what it printed.
 fn measure_peak(entry: &std::path::Path) -> Peak {
     let image = entry.with_file_name("image");
     let built = Command::new(env!("CARGO_BIN_EXE_faun"))
@@ -167,7 +160,7 @@ fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
         printed: packed_output,
     } = measure_peak(&packed.entry());
     assert_eq!(said, packed_output);
-    // Six bytes a symbol, each number in bytes of its own, would hold half
+    // Six bytes a symbol, each number in bytes of its own, would need half
     // as much again.
     assert!(
         tags * 10 < words * 11,
@@ -175,8 +168,6 @@ fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
     );
 }
 
-/// Two lists of numbers that never meet: one of remainders by sixteen, and
-/// one holding a number past any word, each walked by the same fold.
 const APART: &str = r#"
     small : Nat -> List(Nat)
     small(n) -> List.range(n).map(|i| i % 16)
@@ -211,10 +202,8 @@ const PAIRS_APART: &str = r#"
     )
 "#;
 
-/// Each pair is held as its own numbers say: the fold of remainders hands
-/// on two numbers below sixteen, however large the other fold's pair of
-/// naturals grows, and each prints what it worked out on every target.
-/// Pairs are followed where lists are, so two lists apart are made too.
+/// Pairs are followed where lists are, so the program builds two separate
+/// lists too.
 #[test]
 fn pairs_that_never_meet_are_held_as_their_own_numbers_say() {
     let package = Package::new("pair-layout-apart", PAIRS_APART);
@@ -278,9 +267,8 @@ const PAIR_AFTER_NEVER: &str = r#"
     )
 "#;
 
-/// Matching a list's last element is written with an arm that never comes
-/// back first, which answers no pair: the pair the other arm builds is
-/// still the one the match answers, and is held as the one it is read as.
+/// Matching a list's last element is written with an arm that never
+/// returns first, which returns no pair.
 #[test]
 fn a_pair_answered_beside_an_arm_that_never_comes_back_is_the_match_s() {
     let package = Package::new("pair-after-never", PAIR_AFTER_NEVER);
@@ -301,9 +289,6 @@ fn a_pair_answered_beside_an_arm_that_never_comes_back_is_the_match_s() {
     }
 }
 
-/// Each list is held as its own elements say: the remainders as numbers
-/// below sixteen, however large the other list's numbers are, and each
-/// reads back what was written on every target.
 #[test]
 fn lists_that_never_meet_are_held_as_their_own_elements_say() {
     let package = Package::new("element-layout-apart", APART);

@@ -1,22 +1,21 @@
-//! Structural tags and nominal constructors, as Ori has them. A tag exists
-//! by being written and belongs to no module; rows of tags join where they
-//! meet; a signature's row is closed for its body and open to its callers;
-//! a word a declaration also claims is read as its position's type decides.
-//! Each case is a Faun package, lowered for x86-64 and run on the reference
-//! interpreter; those refused are in `refused/`.
+//! Structural tags and nominal constructors, as Ori has them.
+//!
+//! A tag exists by being written and belongs to no module. Rows of tags join
+//! where they meet. A signature's row is closed for its body and open to its
+//! callers. A word a declaration also claims is read as its position's type
+//! decides. Each case is a Faun package, lowered for x86-64 and run on the
+//! reference interpreter; the rejected cases are in `refused/`.
 
 mod support;
 
 use support::Package;
 
-/// A program, and the status it exits with.
 struct Program {
     name: &'static str,
     source: &'static str,
     expected: u32,
 }
 
-/// Programs and the status each exits with.
 const RUNNING: &[Program] = &[
     Program {
         name: "failures from two producers join in one row",

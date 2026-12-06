@@ -1,24 +1,13 @@
-//! Clauses written at random, held to a model of what they mean.
+//! Checks pattern matching against a model, on functions drawn at random.
 //!
-//! Each function takes one or two of `Bool`, `Nat`, `List(Bool)` and a
-//! declared `Opt`, in clauses whose patterns are drawn from what each type
-//! is taken apart by: numerals and successors, a list's front, end and
-//! length, alternatives, and guards on what a clause bound, an `is` test
-//! among them. Each clause answers its place. A function is written as
-//! clauses, as one `is ( arms )` over its parameters, or, where it ends
-//! taking anything, as a chain of `if`s each testing them, `else` the last:
-//! each is planned by its own way through pattern compilation. A list's end
-//! is matched only by a clause.
-//!
-//! The model says, for every value of a sample wide enough that each way
-//! the patterns part the values holds one, which clause answers it. Where
-//! some value is matched by no clause without a guard, checking must refuse
-//! the function as not covering every case; where every value is, the
-//! function must be accepted and answer each value as the model does. So
-//! the coverage check and the decisions pattern compilation makes are each
-//! held to the model rather than to each other: planning trusts that a way
-//! checking found covered is one no value takes, and a disagreement would
-//! be a program that compiles and never answers.
+//! Each function takes one or two of `Bool`, `Nat`, `List(Bool)` and `Opt`,
+//! written as clauses, as one `is ( arms )`, or as a chain of `if`s. Where
+//! some sampled value is matched by no clause without a guard, checking must
+//! refuse the function; otherwise each value must return the clause the model
+//! picks. The coverage check and pattern compilation are each held to the
+//! model rather than to each other: planning trusts that a way checking found
+//! covered is one no value takes, and a disagreement would be a program that
+//! compiles and never returns.
 
 mod support;
 
@@ -28,10 +17,9 @@ use std::fmt::Write as _;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Exited, Package, run_file};
 
-/// How many functions are written, unless `FAUN_PATTERN_CASES` says.
+/// `FAUN_PATTERN_CASES` overrides this.
 const CASES: usize = 120;
 
-/// How many functions one program holds, to be compiled and run at once.
 const BATCH: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,29 +46,21 @@ enum Pattern {
     Num(u32),
     Succ(Box<Self>),
     Nil,
-    /// `[p, *rest]`, the rest bound where it is named.
     Head(Box<Self>, Option<String>),
-    /// `[*_, p]`.
     Last(Box<Self>),
-    /// `[p]`.
     One(Box<Self>),
-    /// `[p, q]`.
     Two(Box<Self>, Box<Self>),
-    /// `[*_, p, q]`.
     LastTwo(Box<Self>, Box<Self>),
     Some(Box<Self>),
     None,
-    /// `(p | q)`, the alternatives binding nothing.
+    /// The alternatives bind nothing.
     Or(Vec<Self>),
 }
 
 #[derive(Clone, Debug)]
 enum Guard {
-    /// `if x`, of a bound `Bool`.
     IsTrue(String),
-    /// `if n > k`, of a bound `Nat`.
     Above(String, u32),
-    /// `if o is Some(m) & m > k`, of a bound `Opt`.
     IsSomeAbove {
         name: String,
         inner: String,
@@ -100,17 +80,14 @@ struct Function {
     form: Form,
 }
 
-/// How a function's clauses are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Form {
     Clauses,
-    /// `name(a0, a1) -> (a0, a1) is ( arms )`.
     Arms,
-    /// `name(a0, a1) -> if (a0, a1) is (p, q) & guard then 0 else if ... else n`.
     Chain,
 }
 
-/// A generator of numbers that says the same each run.
+/// Draws the same numbers each run.
 struct Draw(u64);
 
 impl Draw {
@@ -126,7 +103,6 @@ impl Draw {
             .expect("below a usize")
     }
 
-    /// One of `choices`, each as likely as its weight says.
     fn weighted(&mut self, choices: &[usize]) -> usize {
         let total = choices.iter().sum();
         let mut at = self.below(total);
@@ -140,13 +116,11 @@ impl Draw {
     }
 }
 
-/// What a clause's patterns bind, by name and type, as they are drawn.
 struct Binding<'a> {
     draw: &'a mut Draw,
     bound: Vec<Bound>,
 }
 
-/// A name a pattern binds, and its type.
 #[derive(Clone)]
 struct Bound {
     name: String,
@@ -207,8 +181,7 @@ impl Binding<'_> {
         }
     }
 
-    /// Two or three patterns of `ty`, each binding nothing, as each
-    /// alternative must bind what the others do.
+    /// The alternatives bind nothing, as each must bind what the others do.
     fn alternatives(&mut self, ty: Ty, depth: usize) -> Pattern {
         let bound = std::mem::take(&mut self.bound);
         let count = 2 + self.draw.below(2);
@@ -219,8 +192,6 @@ impl Binding<'_> {
         Pattern::Or(each)
     }
 
-    /// A guard on something the clause bound, where it bound something a
-    /// guard can ask of.
     fn guard(&mut self) -> Option<Guard> {
         let guardable: Vec<Bound> = self
             .bound
@@ -246,7 +217,6 @@ impl Binding<'_> {
     }
 }
 
-/// `pattern` binding nothing: each name it binds taken anything instead.
 fn unbind(pattern: Pattern) -> Pattern {
     let inner = |inner: Box<Pattern>| Box::new(unbind(*inner));
     match pattern {
@@ -348,7 +318,6 @@ fn join_parts(parts: impl Iterator<Item = String>, between: &str) -> String {
     parts.collect::<Vec<_>>().join(between)
 }
 
-/// Several parts as one: one alone, or a tuple of them.
 fn join_as_tuple(parts: impl Iterator<Item = String>) -> String {
     let parts: Vec<_> = parts.collect();
     match parts.as_slice() {
@@ -367,7 +336,6 @@ fn spell_guard(guard: &Guard) -> String {
     }
 }
 
-/// A clause's guard, written after `lead`, or nothing.
 fn spell_guard_after(clause: &Clause, lead: &str) -> String {
     clause
         .guard
@@ -400,7 +368,6 @@ fn spell_function(function: &Function) -> String {
     written
 }
 
-/// What a clause tests: its one pattern, or a tuple of them.
 fn spell_tested(clause: &Clause) -> String {
     join_as_tuple(clause.patterns.iter().map(spell_pattern))
 }
@@ -448,9 +415,9 @@ fn spell_value(value: &Value) -> String {
     }
 }
 
-/// Values of `ty`, one at least in each part the drawn patterns tell apart:
-/// the numerals they name and those beside them, two successors deep, and
-/// every list as long as a pattern reads into from either end, and one more.
+/// Holds at least one value in each part the drawn patterns tell apart: the
+/// numerals they name and those beside them, two successors deep, and every
+/// list as long as a pattern reads into from either end, and one more.
 fn sample(ty: Ty) -> Vec<Value> {
     const NATURALS: [u32; 9] = [0, 1, 2, 3, 4, 69, 70, 71, 200];
     match ty {
@@ -484,7 +451,6 @@ fn sample_arguments(parameters: &[Ty]) -> Vec<Vec<Value>> {
     })
 }
 
-/// Whether `pattern` matches `value`, binding what it names into `bound`.
 fn matches(pattern: &Pattern, value: &Value, bound: &mut HashMap<String, Value>) -> bool {
     match (pattern, value) {
         (Pattern::Wild, _) | (Pattern::None, Value::Opt(None)) => true,
@@ -548,9 +514,8 @@ fn is_guard_satisfied(guard: &Guard, bound: &HashMap<String, Value>) -> bool {
     }
 }
 
-/// Whether `pattern` is counted as covering what it matches. A list's end
-/// that tests its elements covers nothing whole, as checking reads one:
-/// that it is a test is all it says.
+/// Counts a list's end that tests its elements as covering nothing whole, as
+/// checking reads it only as a test.
 fn is_covering(pattern: &Pattern) -> bool {
     let anything = |inner: &Pattern| matches!(inner, Pattern::Wild | Pattern::Bind(_));
     match pattern {
@@ -566,16 +531,11 @@ fn is_covering(pattern: &Pattern) -> bool {
     }
 }
 
-/// What a function's clauses make of some values.
 struct Modelled {
-    /// The clause answering them.
     answering: Option<usize>,
-    /// Whether one with no guard matches them, counted as covering them,
-    /// which is what covering them is.
     covered: bool,
 }
 
-/// How the clauses of `function` answer `values`.
 fn evaluate_model(function: &Function, values: &[Value]) -> Modelled {
     let mut result = None;
     let mut covered = false;
@@ -631,8 +591,6 @@ fn spell_calls(function: &Function) -> String {
     join_parts(each, ", ")
 }
 
-/// What checking says of the program at `entry`: a refusal's message, or
-/// what the compiler said where it broke rather than refusing.
 fn check_program(entry: &std::path::Path) -> Result<(), CheckFailure> {
     match std::panic::catch_unwind(|| {
         faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
@@ -665,7 +623,6 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_default()
 }
 
-/// The numbers a line `[0, 3, 1]` holds.
 fn parse_clause_numbers(line: &str) -> Vec<usize> {
     line.trim_matches(|c| c == '[' || c == ']')
         .split(", ")
@@ -674,7 +631,6 @@ fn parse_clause_numbers(line: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Whether `pattern`, or a pattern inside it, is one `expected` says.
 fn contains_pattern(pattern: &Pattern, expected: &dyn Fn(&Pattern) -> bool) -> bool {
     expected(pattern)
         || match pattern {
@@ -691,9 +647,8 @@ fn contains_pattern(pattern: &Pattern, expected: &dyn Fn(&Pattern) -> bool) -> b
         }
 }
 
-/// Numerals in a row out of order, one asked twice, one beside them and
-/// anything else: a run planning searches rather than asks in turn, which
-/// drawn functions, holding few clauses, seldom hold.
+/// Drawn functions hold few clauses, so they seldom hold a run of numerals
+/// that planning searches rather than asks in turn.
 fn build_numeral_run(name: String, form: Form) -> Function {
     let numbered = [2, 0, 3, 1, 2, 70].map(|number| Clause {
         patterns: vec![Pattern::Num(number)],
@@ -711,9 +666,8 @@ fn build_numeral_run(name: String, form: Form) -> Function {
     }
 }
 
-/// Refuse a draw missing any form, alternatives, list ends, the largest
-/// numeral, a run of numerals or an `is` guard, so a change to the weights
-/// cannot quietly stop asking about one.
+/// Refuses a draw missing a case, so a change to the weights cannot quietly
+/// stop asking about one.
 fn assert_draw_is_complete(functions: &[Function]) {
     let clauses = || functions.iter().flat_map(|function| &function.clauses);
     let is_drawn = |expected: &dyn Fn(&Pattern) -> bool| {
@@ -749,8 +703,6 @@ fn assert_draw_is_complete(functions: &[Function]) {
     assert!(has_is_guard, "no `is` guard drawn");
 }
 
-/// What is wrong of a function the model says covers not every case: it
-/// must be refused as not covering them.
 fn check_rejected_as_uncovering(function: &Function, values: &[Value]) -> Option<String> {
     let package = Package::new(
         &format!("patterns-{}", function.name),
@@ -769,13 +721,10 @@ fn check_rejected_as_uncovering(function: &Function, values: &[Value]) -> Option
     ))
 }
 
-/// What is wrong of functions the model says each cover every case: each
-/// must be accepted and answer every sampled value as the model does.
 fn check_results_as_modelled(batch: usize, functions: &[&Function]) -> Vec<String> {
     let source = write_program(functions, spell_calls);
     let package = Package::new(&format!("patterns-batch-{batch}"), &source);
     if let Err(error) = check_program(&package.entry()) {
-        // Said of the first refused, each on its own.
         let first = functions.iter().find(|function| {
             let alone = Package::new(
                 &format!("patterns-alone-{}", function.name),
@@ -802,8 +751,6 @@ fn check_results_as_modelled(batch: usize, functions: &[&Function]) -> Vec<Strin
         .collect()
 }
 
-/// What is wrong of what `function` answered, as `line` says, for each of
-/// its sampled values in turn.
 fn compare_results(function: &Function, line: &str) -> Option<String> {
     let values = sample_arguments(&function.parameters);
     let found = parse_clause_numbers(line);

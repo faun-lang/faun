@@ -1,12 +1,12 @@
-//! Check the built-in standard library once, as the compiler is built, and
-//! write what checking it leaves to `OUT_DIR` as a snapshot, which the
-//! command builds in and reads in place of checking the library in every
-//! compile.
+//! Checks the built-in standard library once, as the compiler is built, and
+//! writes the result to `OUT_DIR` as a snapshot, so the command need not
+//! check the library in every compile.
 
 use std::path::PathBuf;
 use std::{env, fs};
 
-/// As the command's own thread: checking walks the library as written.
+/// The same as the command's own thread: checking walks the library as
+/// written.
 const STACK: usize = 512 << 20;
 
 fn main() {

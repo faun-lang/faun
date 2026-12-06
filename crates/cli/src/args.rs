@@ -1,5 +1,4 @@
-//! The `faun` command line: what each subcommand takes, parsed into a
-//! [`Command`].
+//! The `faun` command line, parsed into a [`Command`].
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -29,7 +28,7 @@ pub(crate) enum Command {
         target: &'static dyn Target,
         source: PathBuf,
         debug: bool,
-        /// What the program is run with, after its own name.
+        /// The program's arguments, after its own name.
         args: Vec<String>,
     },
     Test {
@@ -55,36 +54,32 @@ pub(crate) enum Command {
     },
 }
 
-/// A command, and how its diagnostics are coloured.
 #[derive(Clone, Debug)]
 pub(crate) struct Invocation {
     pub(crate) command: Command,
     pub(crate) color: Color,
 }
 
-/// Whether diagnostics are coloured, as `--color` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Color {
-    /// Where standard error is a terminal, unless the environment says.
+    /// Colours where standard error is a terminal, unless the environment says.
     Auto,
     Always,
     Never,
 }
 
-/// An intermediate stage `emit` prints.
+/// A stage that `emit` prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
     Barb,
     Machine,
-    /// Machine IR with every claim to a managed value written where it is
-    /// taken and given up, as legalization reads it.
+    /// Machine IR with its claims to managed values, as legalization reads it.
     Claims,
     /// The target's own rendering of what it encodes.
     Target,
 }
 
-/// Parse this process's arguments, printing help, the version or an error
-/// and exiting where they ask for no command.
+/// Parses this process's arguments, exiting on help, the version or an error.
 pub(crate) fn parse() -> Invocation {
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
     match parse_arguments(&given) {
@@ -100,21 +95,16 @@ pub(crate) fn parse() -> Invocation {
     }
 }
 
-/// How `faun` exits when its arguments ask for nothing it can do, as
-/// cargo, go and clap's tools do, apart from a program that fails to
-/// compile, which exits 1.
+/// The exit status for misuse, as cargo, go and clap's tools use; a program
+/// that fails to compile exits 1.
 const MISUSED: i32 = 2;
 
-/// What arguments ask for.
 enum ParseOutcome {
     Command(Invocation),
-    /// Help or the version, asked for: written to standard output.
     Out(String),
-    /// No command, or one missing what it needs: written to standard error.
     Misused(String),
 }
 
-/// What `given`, the arguments after the program's name, ask for.
 fn parse_arguments(given: &[OsString]) -> ParseOutcome {
     let parser = parser();
     if given.is_empty() {
@@ -143,7 +133,6 @@ fn parse_arguments(given: &[OsString]) -> ParseOutcome {
     }
 }
 
-/// Every command, parsed into a [`Command`] and its `--color`.
 fn parser() -> OptionParser<Invocation> {
     choice([
         check().boxed(),
@@ -161,7 +150,6 @@ fn parser() -> OptionParser<Invocation> {
     .footer(examples())
 }
 
-/// The examples closing the help, each a real invocation and what it does.
 const EXAMPLES: [Example; 5] = [
     Example {
         invocation: "faun run hello.fn",
@@ -185,14 +173,11 @@ const EXAMPLES: [Example; 5] = [
     },
 ];
 
-/// An invocation shown in the help, and what it does.
 struct Example {
     invocation: &'static str,
     what: &'static str,
 }
 
-/// [`EXAMPLES`] as a section of help, a column each, indented as bpaf
-/// indents its own sections.
 fn examples() -> Doc {
     let width = EXAMPLES
         .iter()
@@ -211,7 +196,6 @@ fn examples() -> Doc {
     doc
 }
 
-/// The help `args` ask `parser` for, as it would print it.
 fn help(parser: &OptionParser<Invocation>, args: &[&str]) -> String {
     match parser.run_inner(Args::from(args).set_name("faun")) {
         Err(ParseFailure::Stdout(doc, full)) => doc.monochrome(full).trim_end().to_owned(),
@@ -219,8 +203,6 @@ fn help(parser: &OptionParser<Invocation>, args: &[&str]) -> String {
     }
 }
 
-/// Where `message` says `command`, the first argument, was given without an argument it needs,
-/// that said in words, with the command's usage.
 fn describe_missing_argument(
     parser: &OptionParser<Invocation>,
     command: &str,
@@ -239,7 +221,6 @@ fn describe_missing_argument(
     ))
 }
 
-/// What each command's positional argument is, in words.
 fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     match (command, metavar) {
         ("check" | "build" | "run" | "test" | "emit", "PATH") => Some("a source file"),
@@ -249,8 +230,6 @@ fn describe_positional(command: &str, metavar: &str) -> Option<&'static str> {
     }
 }
 
-/// Where `first`, the first argument, names a source file rather than a
-/// command, how to run it.
 fn file_hint(first: &OsStr) -> String {
     let path = Path::new(first);
     let file = path.extension().is_some_and(|extension| extension == "fn") || path.is_file();
@@ -396,15 +375,12 @@ fn uses() -> impl Parser<Invocation> {
         .command("uses")
 }
 
-/// `--debug`: whether each `dbg` writes what it is handed on standard
-/// error.
 fn debug() -> impl Parser<bool> {
     long("debug")
         .help("Write what each `dbg` is handed on standard error")
         .switch()
 }
 
-/// A subcommand's own arguments, with `--color`.
 fn with_color(command: impl Parser<Command>) -> impl Parser<Invocation> {
     let color = long("color")
         .help("When to colour diagnostics: auto, always or never")
@@ -420,7 +396,6 @@ fn with_color(command: impl Parser<Command>) -> impl Parser<Invocation> {
     construct!(color, command).map(|(color, command)| Invocation { command, color })
 }
 
-/// `--target`, defaulting to [`NATIVE`] and required where there is none.
 fn target() -> impl Parser<&'static dyn Target> {
     long("target")
         .help("Machine to compile for")

@@ -1,8 +1,7 @@
-//! The png library's encoder, built for this machine as its two examples
-//! and run on `PngSuite`: every image the decoder reads, encoded at several
-//! levels and both ways of filtering, reads back to the same pixels
-//! through the library's own decoder and through a reader written apart
-//! from it, in Python on its standard zlib.
+//! Tests the png library's encoder, built as its two examples, on
+//! `PngSuite`: every image the decoder reads, encoded at several levels and
+//! both ways of filtering, reads back to the same pixels through the
+//! library's own decoder and through a Python reader written apart from it.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
@@ -13,13 +12,11 @@ use std::process::{Command, Stdio};
 
 use support::{BuiltExamples, exit_code, file_name as name, library, pipe};
 
-/// The status an example exited with, and what it wrote.
 struct Finished {
     status: i32,
     output: Vec<u8>,
 }
 
-/// The example `name` run on `input`.
 fn run(examples: &BuiltExamples, name: &str, args: &[&str], input: &[u8]) -> Finished {
     let output = pipe(
         examples.command(name).args(args).stderr(Stdio::null()),
@@ -31,10 +28,8 @@ fn run(examples: &BuiltExamples, name: &str, args: &[&str], input: &[u8]) -> Fin
     }
 }
 
-/// A PNG reader for what the encoder writes, 8-bit samples without
-/// interlacing, on Python's own zlib: each file named on the command line
-/// read, every chunk's CRC-32 checked, and its pixels written as red,
-/// green, blue and alpha, one file's after another's.
+/// Reads only 8-bit samples without interlacing, which is what the encoder
+/// writes.
 const PYTHON_READ: &str = r"import struct, sys, zlib
 for path in sys.argv[1:]:
     data = open(path, 'rb').read()
@@ -77,7 +72,7 @@ for path in sys.argv[1:]:
         prev = row
     sys.stdout.buffer.write(out)";
 
-/// Every image `PngSuite` holds that is not corrupt.
+/// `PngSuite` names its corrupt images with a leading `x`.
 fn collect_suite() -> Vec<PathBuf> {
     let mut paths: Vec<_> = std::fs::read_dir(library("png").join("fixtures/pngsuite"))
         .unwrap()
@@ -88,7 +83,6 @@ fn collect_suite() -> Vec<PathBuf> {
     paths
 }
 
-/// The pixels after a PAM file's header.
 fn pixels(pam: &[u8]) -> &[u8] {
     let end = b"ENDHDR\n";
     let at = pam.windows(end.len()).position(|w| w == end).unwrap();

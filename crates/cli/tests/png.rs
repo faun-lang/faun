@@ -1,7 +1,7 @@
-//! The png library's example, built for this machine and run on `PngSuite`:
-//! every image decodes to the pixels pypng gives, by the CRC-32 the
-//! fixtures' `expected.txt` holds, and every file `PngSuite` marks corrupt,
-//! or a valid one cut short or with a bit flipped, is refused, never a
+//! Runs the png library's example, built for this machine, on `PngSuite`.
+//! Every image must decode to the pixels pypng gives, checked by the CRC-32
+//! in the fixtures' `expected.txt`. Every file `PngSuite` marks corrupt, and
+//! every valid one cut short or with a bit flipped, must be rejected, never
 //! crash.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -13,14 +13,11 @@ use std::process::Stdio;
 
 use support::{BuiltExamples, crc32, exit_code, file_name as name, library, pipe};
 
-/// The status the example exited with, and the pixels it wrote after the
-/// PAM header.
 struct Decoded {
     status: i32,
     pixels: Vec<u8>,
 }
 
-/// The example run on `input`.
 fn decode(decoder: &BuiltExamples, input: &[u8]) -> Decoded {
     let output = pipe(decoder.command("topam").stderr(Stdio::null()), input);
     let end = b"ENDHDR\n";
@@ -35,15 +32,12 @@ fn decode(decoder: &BuiltExamples, input: &[u8]) -> Decoded {
     }
 }
 
-/// The pixels a file should decode to.
 struct Pixels {
-    /// How many bytes of them.
     len: usize,
     crc: u32,
 }
 
-/// An image of the suite, and what it should decode to, or nothing where
-/// it should be refused.
+/// `expected` is `None` for an image the decoder should reject.
 struct Image {
     path: PathBuf,
     expected: Option<Pixels>,
@@ -102,10 +96,10 @@ fn every_image_decodes_to_the_reference_and_every_corrupt_one_is_refused() {
     }
 }
 
-/// Every file cut short is refused, since a cut loses IEND. A bit flipped
-/// anywhere is refused too: in the signature it is no PNG, and anywhere
-/// after, every chunk's length, type, data and CRC-32 are checked by that
-/// CRC-32, ancillary chunks' as well.
+/// A cut always loses IEND.
+///
+/// A flipped bit either breaks the signature or fails a chunk's CRC-32,
+/// which covers its length, type and data, in ancillary chunks too.
 #[test]
 fn a_file_cut_short_or_flipped_is_refused() {
     let decoder = BuiltExamples::new("png", &["topam"]);

@@ -1,6 +1,6 @@
-//! `dbg(value)`: `value`, written on standard error behind where the `dbg`
-//! is written in a build with `--debug`, and nothing more in one without,
-//! on every target that runs here.
+//! `dbg(value)` returns `value`. In a build with `--debug` it also writes
+//! the value to standard error after where the `dbg` is written, on every
+//! target that runs here; in a build without, it writes nothing.
 mod support;
 
 use support::{Package, Ran, faun};

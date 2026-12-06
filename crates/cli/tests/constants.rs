@@ -1,5 +1,5 @@
-//! A constant is worked out once, however often it is named: one that does
-//! work and is named in a walk is worked out by the entry and handed down,
+//! A constant is evaluated once, however often it is named: one that does
+//! work and is named in a walk is evaluated by the entry and passed down,
 //! one that folds is a known value, and one read once is left where it is
 //! read, to be fused with what reads it.
 mod support;
@@ -7,8 +7,9 @@ mod support;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Counted, Package, crc32, run_counting_fuel};
 
-/// CRC-32 a byte at a time, through a table named inside the walk: too
-/// large to fold, so worked out as the program runs.
+/// CRC-32 a byte at a time, through a table named inside the walk.
+///
+/// The table is too large to fold, so it is computed as the program runs.
 const CRC: &str = r"
     table : List(U32)
     table = List.range(256).map(|n| entry(U32.of_nat(n), 8))
@@ -39,16 +40,12 @@ fn optimize_package(package: &Package) -> barb::Program {
         .clone()
 }
 
-/// Where a name is found in a program.
 #[derive(Debug, PartialEq, Eq)]
 struct Found {
-    /// Whether a definition is named so.
     defined: bool,
-    /// Whether a definition takes a parameter named so.
     taken: bool,
 }
 
-/// Whether any definition is named `name`, or takes a parameter named so.
 fn find_name(program: &barb::Program, name: &str) -> Found {
     let defined = program
         .function_ids()
@@ -147,9 +144,9 @@ fn a_constant_that_folds_is_a_known_value() {
     );
 }
 
-/// A walk summing a range it counts, handed a known count, is worked out
-/// before the program runs: the range fused into its sum hands its count on
-/// as a list's length, which is the count, known as it is.
+/// The range fused into its sum passes its count on as the list's length,
+/// which is known when the count is, so the walk is evaluated before the
+/// program runs.
 #[test]
 fn a_walk_over_a_fused_range_handed_a_known_count_folds() {
     let package = Package::new(
@@ -178,9 +175,8 @@ fn a_walk_over_a_fused_range_handed_a_known_count_folds() {
     );
 }
 
-/// A map of codes, built by a call whose argument is written where it is:
-/// closed, though named inside the definition the walk calls for each
-/// byte, as a pattern compiled where it is matched is.
+/// A map built by a call whose argument is written in place, so it is
+/// closed though named inside the definition the walk calls for each byte.
 const CLOSED: &str = r"
     keys : Nat -> Map(Nat, Nat)
     keys(count) -> Map.of_list(List.range(count).map(|code| ((code * 2654435761) % 4096, code)))
@@ -198,7 +194,6 @@ const CLOSED: &str = r"
     main!(host) -> host.run_stdin!(app)
 ";
 
-/// What `CLOSED` answers for `bytes`, worked out here.
 fn closed_sum(bytes: &[u8]) -> u64 {
     let keys: std::collections::HashMap<u64, u64> = (0..256u64)
         .map(|code| (code * 2_654_435_761 % 4096, code))

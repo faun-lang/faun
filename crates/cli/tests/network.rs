@@ -1,7 +1,4 @@
-//! Sockets and the poller, as programs run on this machine: a blocking echo
-//! server, a poller serving many connections at once and giving up on an
-//! idle one, and the http library's servers answering real requests, kept
-//! alive, refused when malformed and counted.
+//! Sockets and the poller, as programs run on this machine.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
@@ -15,7 +12,6 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A blocking echo server: one connection taken, what came sent back.
 const ECHO_ONCE: &str =
     "import std.host {TcpListener, TcpStream, Ip, BindError, AcceptError, ReceiveError}
 
@@ -52,7 +48,6 @@ const ECHO_ONCE: &str =
          )
          reply!(_, _) -> 4";
 
-/// An echo server on a poller, giving up on a connection idle for a second.
 const ECHO_MANY: &str =
     "import std.host {TcpListener, Poller, Source.*, Event.*, Ip, BindError, PollError}
 
@@ -129,8 +124,6 @@ const ECHO_MANY: &str =
          step!(Fired(poller, Timer(_))) -> Running(poller)
          step!(Fired(poller, Interrupted(_, _))) -> Running(poller)";
 
-/// A timer of 30 ms on a poller, timed by the monotonic clock, then the
-/// poller asked again, which has nothing left.
 const TIMER: &str = "import std.host {Monotonic, Poller, Source.*, Event.*, Instant, PollError, TcpStream, TcpListener}
 
          main! : Host -> []
@@ -198,7 +191,6 @@ const TIMER: &str = "import std.host {Monotonic, Poller, Source.*, Event.*, Inst
          dropped!(Timer(_)) -> {}
          dropped!(Interrupted(_, _)) -> {}";
 
-/// A port nothing listens on now.
 fn find_free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -207,12 +199,9 @@ fn find_free_port() -> u16 {
         .port()
 }
 
-/// A server, stopped when the test is done with it.
 struct Server(Child);
 
 impl Server {
-    /// `program` run with `args`, in `directory`, once it takes connections
-    /// on `port`.
     fn start(program: &Path, args: &[String], directory: &Path, port: u16) -> Self {
         let child = Command::new(program)
             .args(args)
@@ -239,7 +228,6 @@ impl Drop for Server {
     }
 }
 
-/// The package built as a program for this machine.
 fn build_program(package: &support::Package) -> std::path::PathBuf {
     let output = package.entry().with_extension("");
     let Ran {
@@ -264,8 +252,6 @@ fn connect(port: u16) -> TcpStream {
     stream
 }
 
-/// A blocking server takes one connection, sends back what came, closes
-/// it and finishes.
 #[test]
 fn a_blocking_server_echoes_one_connection() {
     let package = support::Package::new("echo-once", ECHO_ONCE);
@@ -293,9 +279,7 @@ fn a_blocking_server_echoes_one_connection() {
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
-/// A poller serves many connections at once: twenty clients each have two
-/// messages echoed while another sits connected saying nothing, and that
-/// one is closed once its receive's second runs out.
+/// The idle client is closed once its receive's one-second timeout runs out.
 #[test]
 fn a_poller_serves_many_connections_and_gives_up_on_an_idle_one() {
     let package = support::Package::new("echo-many", ECHO_MANY);
@@ -327,13 +311,11 @@ fn a_poller_serves_many_connections_and_gives_up_on_an_idle_one() {
     assert!(started.elapsed() < Duration::from_secs(3));
 }
 
-/// A response's status line and body.
 struct Response {
     status: String,
     body: Vec<u8>,
 }
 
-/// A response, read off `stream` to the length its `Content-Length` says.
 fn read_response(stream: &mut TcpStream) -> Response {
     let mut head = Vec::new();
     let mut byte = [0];
@@ -354,8 +336,6 @@ fn read_response(stream: &mut TcpStream) -> Response {
     }
 }
 
-/// The hello server answers every request, several on one connection kept
-/// alive, and refuses a malformed one.
 #[test]
 fn the_hello_server_keeps_connections_alive() {
     let build_program = support::BuiltExamples::new("http", &["hello"]);
@@ -381,10 +361,7 @@ fn the_hello_server_keeps_connections_alive() {
     assert_eq!(read_response(&mut bad).status, "HTTP/1.1 400 Bad Request");
 }
 
-/// The site reads the files it is asked for as they are asked for, greets
-/// a name a path names, percent-decoded, answers a path it has no file for,
-/// or one reaching above where it runs, with 404, and says what it has
-/// counted, by path, a query apart.
+/// The site counts requests by path, without the query.
 #[test]
 fn the_site_serves_its_files_and_counts_requests() {
     let build_program = support::BuiltExamples::new("http", &["site"]);
@@ -423,8 +400,6 @@ fn the_site_serves_its_files_and_counts_requests() {
     );
 }
 
-/// A poller's timer fires no sooner than it was asked to, and a poller with
-/// nothing left to wait on says it is empty.
 #[test]
 fn a_timer_fires_on_time_and_then_the_poller_is_empty() {
     let package = support::Package::new("timer", TIMER);
@@ -433,9 +408,6 @@ fn a_timer_fires_on_time_and_then_the_poller_is_empty() {
     assert_eq!(status.code(), Some(0));
 }
 
-/// Ctrl-C stops the site cleanly: a connection it holds open is closed,
-/// and it says what it served and finishes with status nought, rather than
-/// being stopped there and then.
 #[test]
 fn ctrl_c_stops_the_site_cleanly() {
     let build_program = support::BuiltExamples::new("http", &["site"]);

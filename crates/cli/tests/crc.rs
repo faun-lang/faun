@@ -1,6 +1,6 @@
 //! The crc library's example, built for this machine, on inputs too long
 //! for its expectations: CRC-32 eight bytes a step and Adler-32 reduced
-//! every few megabytes agree with checksums worked out here, a byte at a
+//! every few megabytes agree with checksums computed here, a byte at a
 //! time, at lengths that leave every tail.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
@@ -31,7 +31,6 @@ fn generate_noise(len: usize) -> Vec<u8> {
         .collect()
 }
 
-/// What the example prints for `input`.
 fn run_example(built: &BuiltExamples, input: &[u8]) -> String {
     let output = pipe(&mut built.command("basic"), input);
     assert!(output.status.success());

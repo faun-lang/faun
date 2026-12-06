@@ -1,13 +1,10 @@
 //! `faun bundle`: a package as one file, named by its hash, for a URL
 //! dependency to name.
 //!
-//! The bundle is a tar archive compressed with zstd, holding the package's
-//! root module as `main.fn` at its top and every module the root imports at
-//! its path from the root. Each entry is written alike wherever it is made,
-//! in order, owned by no one and dated to the epoch, so a package bundled
+//! Each entry is written alike wherever it is made, so a package bundled
 //! twice is the same bytes. The root's header gets the compiler's language
-//! version where it names none, since a bundle never changes. Beside the
-//! modules go the package's license files, so its license travels with it.
+//! version where it names none, since a bundle never changes. The package's
+//! license files go in too, so its license travels with it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,10 +16,9 @@ use faun_frontend::packages::{self, PackageUrl};
 
 use crate::fetch::Fetcher;
 
-/// How hard zstd works: the most it offers short of its slowest levels.
+/// The highest zstd level short of its slowest ones.
 const COMPRESSION_LEVEL: i32 = 19;
 
-/// Bundle the package at `source` into `directory`, and say where.
 pub(crate) fn bundle(
     source: &Path,
     directory: &Path,
@@ -56,15 +52,12 @@ pub(crate) fn bundle(
     Ok(written)
 }
 
-/// A file of a bundle.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct File {
-    /// Its path in the bundle.
     path: String,
     text: String,
 }
 
-/// Each file of the bundle of `modules`, the root first.
 fn collect_files(modules: &[(PathBuf, String)]) -> Result<Vec<File>, Diagnostic> {
     let (root, root_text) = &modules[0];
     let base = root.parent().unwrap_or_else(|| Path::new("."));
@@ -98,8 +91,7 @@ fn collect_files(modules: &[(PathBuf, String)]) -> Result<Vec<File>, Diagnostic>
     Ok(files)
 }
 
-/// The license files of the package whose root module is in `base`: those
-/// of the nearest directory holding any, from `base` up to its repository's
+/// The nearest directory with license files wins, up to the repository's
 /// root, so a library in a repository of its own carries the repository's.
 fn find_licenses(base: &Path) -> Vec<File> {
     for directory in base.ancestors() {
@@ -128,8 +120,6 @@ fn find_licenses(base: &Path) -> Vec<File> {
     Vec::new()
 }
 
-/// `text`, a root module, with the compiler's language version in its
-/// header where it names none.
 fn add_language_version(text: &str) -> Result<String, Diagnostic> {
     let module = faun_frontend::parse(text).map_err(|error| Diagnostic::new(error.message))?;
     let header = module.items.iter().find_map(|item| match item {
@@ -165,8 +155,6 @@ fn add_language_version(text: &str) -> Result<String, Diagnostic> {
     Ok(format!("{}{inserted}{after}", &text[..=open]))
 }
 
-/// `files` as a tar archive compressed with zstd, each entry written alike
-/// wherever it is made.
 fn build_archive(files: &[File]) -> Result<Vec<u8>, Diagnostic> {
     let failed =
         |error: std::io::Error| Diagnostic::new(format!("cannot write the bundle: {error}"));

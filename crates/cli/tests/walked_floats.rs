@@ -1,18 +1,11 @@
-//! Every program the ratchet measures, and the examples that compute with
-//! floats, built with no float operation recognized, write what they write
-//! when Barb recognizes the standard's float routines.
+//! Every program the ratchet measures, and each example that computes with
+//! floats, writes the same with its float routines walked as recognized.
 //!
-//! Recognizing a routine only lets a target answer it with an instruction:
-//! a table of fingerprints gone stale must leave every program as it was,
-//! only slower. So these are built twice for each target, once as `faun
-//! build` builds them and once with every float routine walked, its body
-//! compiled as any other definition is. Where the two images are the same,
-//! as for a program with no floats, there is nothing to run; where they
-//! differ, both run at a small size and must write the same and leave with
-//! status zero. A walked routine is ordinary natural-number code that the
-//! recognized build never runs on x86-64, so this is also where the
-//! targets meet the guard-heavy code the routines are, which once found a
-//! comparison read at its narrower operand's width.
+//! Recognizing a routine only lets a target replace it with an instruction:
+//! a stale table of fingerprints must leave every program as it was, only
+//! slower. A walked routine is natural-number code the recognized build never
+//! runs on x86-64, so this is also where the targets meet the guard-heavy code
+//! the routines are.
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
 use std::path::{Path, PathBuf};
@@ -26,25 +19,21 @@ fn crates_directory() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// What a program is handed: an argument, or bytes on standard input.
 #[derive(Clone, Copy)]
 enum Input {
     Argument(&'static str),
-    /// What the fasta example writes at 1000, as k-nucleotide reads.
     Fasta,
-    /// So many bytes, the same each run.
     Bytes(usize),
     Nothing,
 }
 
-/// A program to build, and what it is handed.
 struct Program {
     source: PathBuf,
     input: Input,
 }
 
-/// The suite's programs at sizes a walked float routine keeps to a fraction
-/// of a second, the probes, and the examples that print floats.
+/// Each size keeps a program to a fraction of a second with its float
+/// routines walked.
 #[expect(clippy::too_many_lines, reason = "one list of every program")]
 fn collect_programs() -> Vec<Program> {
     let game = crates_directory().join("frontend/examples/benchmarks-game");
@@ -118,16 +107,13 @@ enum Backend {
     Wasm,
 }
 
-/// How an image computes with floats.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Floats {
-    /// As `faun build` makes it, each operation recognized.
+    /// What `faun build` builds.
     Recognized,
-    /// With every float operation walked.
     Walked,
 }
 
-/// The image `source` makes favouring speed, its floats as `floats` says.
 fn build_image(source: &Path, backend: Backend, floats: Floats) -> Vec<u8> {
     let target: &dyn Target = match backend {
         Backend::X86 => &X86_64Linux,
@@ -144,14 +130,12 @@ fn build_image(source: &Path, backend: Backend, floats: Floats) -> Vec<u8> {
     built.unwrap_or_else(|error| panic!("{} on {backend:?}: {error}", source.display()))
 }
 
-/// The status an image left with, and what it wrote.
 #[derive(PartialEq, Eq)]
 struct Finished {
     status: i32,
     output: Vec<u8>,
 }
 
-/// An image run on `input`.
 fn run(image: &[u8], backend: Backend, input: Input, path: &Path) -> Finished {
     // An image is written and started one at a time: a child another
     // thread starts while this one's image is open to write would hold it
@@ -196,7 +180,6 @@ fn run(image: &[u8], backend: Backend, input: Input, path: &Path) -> Finished {
     }
 }
 
-/// What a program reads on standard input.
 fn input_bytes(input: Input) -> Vec<u8> {
     match input {
         Input::Argument(_) | Input::Nothing => Vec::new(),
@@ -204,7 +187,7 @@ fn input_bytes(input: Input) -> Vec<u8> {
             crates_directory().join("frontend/examples/benchmarks-game/fasta/1000.out"),
         )
         .unwrap(),
-        // A fixed walk of bytes, every value among them.
+        // The walk is fixed and reaches every byte value.
         Input::Bytes(count) => (0..count)
             .map(|at| u8::try_from((at * 167 + 13) % 256).unwrap())
             .collect(),
@@ -242,9 +225,6 @@ fn check(backend: Backend) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// What is wrong with `source` built for `backend` with its float routines
-/// walked, its images written beside `scratch`; nothing where it writes what
-/// it writes recognized.
 fn check_program(source: &Path, input: Input, backend: Backend, scratch: &Path) -> Option<String> {
     let recognized = build_image(source, backend, Floats::Recognized);
     let walked = build_image(source, backend, Floats::Walked);

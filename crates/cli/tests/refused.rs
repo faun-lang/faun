@@ -1,18 +1,13 @@
-//! Programs the compiler must refuse, and exactly what it says about each.
+//! Tests programs `faun check` must reject, against its exact standard error.
 //!
-//! Every case under `tests/refused/` is a program `faun check` refuses: a
-//! file `<case>.fn`, or a directory `<case>/` whose entry is `main.fn` for a
-//! case needing more than one module. Beside it, `<case>.err` holds what
-//! `faun check` writes to standard error, verbatim. Comparing all of it, not
-//! a phrase from it, means a diagnostic that loses its place, its caret or
-//! its help is a diff rather than a test still passing.
+//! Each case under `tests/refused/` is a file `<case>.fn`, or a directory
+//! `<case>/` with entry `main.fn` for a case that needs more than one module.
+//! `<case>.err` contains its whole standard error, verbatim, so a diagnostic
+//! that loses its place, its caret or its help fails.
 //!
-//! When a message is meant to change, run `just bless` to write every
-//! `.err` again from what the compiler says now, and read the diff: that
-//! review is why they are kept.
-//!
-//! Each case is its own test, named for its file, so one can be run alone
-//! and one failing does not hide another.
+//! `just bless` rewrites every `.err` from the current output; review the
+//! diff, since that review is why they are kept. Each case is its own test,
+//! so one can run alone and one failure does not hide another.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,21 +34,17 @@ fn main() {
     libtest_mimic::run(&arguments, trials).exit();
 }
 
-/// Where the cases are.
 fn refused_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/refused")
 }
 
-/// A program to refuse.
 struct Case {
     name: String,
-    /// The entry `faun check` is given, from the cases' directory.
+    /// Relative to the cases' directory.
     entry: PathBuf,
-    /// Where what it says is kept.
     golden: PathBuf,
 }
 
-/// Every case under `directory`, by name.
 fn collect_cases(directory: &Path) -> Vec<Case> {
     let mut cases = Vec::new();
     for entry in fs::read_dir(directory).expect("tests/refused is readable") {
@@ -78,15 +69,13 @@ fn collect_cases(directory: &Path) -> Vec<Case> {
     cases
 }
 
-/// Check the case as someone would from the cases' directory, and hold
-/// what it says to its `.err`.
 fn check(case: &Case) -> Result<(), Failed> {
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(["check", "--target", "x86_64-linux"])
         .arg(&case.entry)
         .current_dir(refused_directory())
-        // Not on a terminal, it is uncoloured unless the environment
-        // forces colour, which these must not inherit.
+        // Output off a terminal is uncoloured unless the environment forces
+        // colour, which these tests must not inherit.
         .env_remove("CLICOLOR_FORCE")
         .env_remove("FORCE_COLOR")
         .output()
@@ -120,9 +109,6 @@ fn check(case: &Case) -> Result<(), Failed> {
     Ok(())
 }
 
-/// `--color=always` paints a diagnostic in rustc's colours, even where
-/// standard error is not a terminal, and says what its `.err` says beneath
-/// them.
 fn check_colors() -> Result<(), Failed> {
     let case = "a_method_given_fewer_arguments_than_it_takes";
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
@@ -132,16 +118,14 @@ fn check_colors() -> Result<(), Failed> {
         .output()
         .map_err(|error| format!("cannot run faun: {error}"))?;
     let reported = String::from_utf8(output.stderr).map_err(|_| "faun wrote non-UTF-8")?;
+    // The colours follow rustc: `error` bold red, the message bold, the
+    // gutter bold blue, where it happened bold red, the other place and its
+    // label bold blue, `help` bright cyan.
     let painted = [
-        // `error` bold red, the message bold.
         "\x1b[1;31merror\x1b[0m\x1b[1m: `blocks` takes 1 argument, but 0 were given\x1b[0m\n",
-        // The gutter bold blue.
         " \x1b[1;34m-->\x1b[0m a_method",
         "\x1b[1;34m4 |\x1b[0m halves",
-        // Where it happened bold red, the other place and what it says
-        // bold blue.
         "\x1b[1;31m^^^^^^\x1b[0m\x1b[1;34m--\x1b[0m \x1b[1;34man argument of type `Nat` is missing\x1b[0m",
-        // `help` bright cyan.
         "\x1b[1;34m =\x1b[0m \x1b[1;96mhelp\x1b[0m: provide the argument",
     ];
     if let Some(missing) = painted.iter().find(|part| !reported.contains(*part)) {
@@ -156,7 +140,6 @@ fn check_colors() -> Result<(), Failed> {
     Ok(())
 }
 
-/// `text` without its colours.
 fn strip_colors(text: &str) -> String {
     let mut plain = String::new();
     let mut rest = text;
@@ -169,8 +152,8 @@ fn strip_colors(text: &str) -> String {
     plain
 }
 
-/// Every `.err` belongs to a case: one left behind when its case moved or
-/// was removed is a failure, not a file nobody reads.
+/// An `.err` left behind when its case moved or was removed fails, rather
+/// than staying as a file nobody reads.
 fn check_orphans(directory: &Path) -> Result<(), Failed> {
     let cases = collect_cases(directory);
     let mut check_orphans = Vec::new();
@@ -189,7 +172,6 @@ fn check_orphans(directory: &Path) -> Result<(), Failed> {
     Err(format!("no case for {}", check_orphans.join(", ")).into())
 }
 
-/// Whether to write each `.err` from what the compiler says now.
 fn is_blessing() -> bool {
     std::env::var_os("FAUN_BLESS").is_some_and(|value| value != "0")
 }

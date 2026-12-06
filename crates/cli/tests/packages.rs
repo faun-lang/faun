@@ -1,5 +1,5 @@
-//! A package is checked whole: every definition it writes that can stand on
-//! its own is checked, whether or not anything calls it. An entry defining
+//! A package is checked whole: every definition it writes that can be checked
+//! on its own is checked, whether or not anything calls it. An entry defining
 //! `main!` makes it an application, whose Barb starts there; without one it
 //! is a library, which the frontend checks and which never reaches Barb.
 
@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_x86_64_linux::X86_64Linux;
 
-/// A package written to its own directory, removed when dropped.
 struct Package(PathBuf);
 
 impl Package {
@@ -69,10 +68,9 @@ fn an_application_builds_only_what_main_reaches() {
     faun_driver::compile_barb(barb, &X86_64Linux, Favour::Speed, SymbolTable::Omitted).unwrap();
 }
 
-/// A checked constructor's guard bounds its field, though the guard is a
-/// `Bool` worked out before the match that builds the value: a number read
-/// back out of the wrapper is held as a word below the guard's bound, not as
-/// a natural of any size.
+/// The guard is a `Bool` evaluated before the match that builds the value,
+/// yet it bounds the field: a number read back out of the wrapper is a word
+/// below the guard's bound, not a natural of any size.
 #[test]
 fn a_guard_worked_out_into_a_bool_bounds_what_its_match_builds() {
     let package = Package::new(
@@ -104,8 +102,6 @@ fn a_guard_worked_out_into_a_bool_bounds_what_its_match_builds() {
     assert!(rendered.contains("count(v0: 0..3999)"), "{rendered}");
 }
 
-/// A loop every caller hands the same string holds the string itself, and
-/// what it asks of the string is then answered before the program runs.
 #[test]
 fn what_a_loop_asks_of_a_value_every_caller_hands_it_is_folded() {
     let package = Package::new(
@@ -126,9 +122,6 @@ fn what_a_loop_asks_of_a_value_every_caller_hands_it_is_folded() {
     assert!(!rendered.contains("List.any"), "{rendered}");
 }
 
-/// Where callers hand a loop different strings, each gets a copy of the
-/// loop holding its own, and what it asks of it is answered there: but only
-/// where that decides which way the loop goes.
 #[test]
 fn a_loop_handed_different_strings_is_copied_for_each_where_that_decides_something() {
     let seek = "seek : (List(U8), Nat) -> Nat\n\
@@ -175,8 +168,7 @@ fn a_definition_taking_a_function_is_compiled_where_it_is_called() {
     assert!(!barb.render().contains("twice"));
 }
 
-/// Clauses that cover every case between them are accepted, however they
-/// split them; those leaving one unmatched are in `refused/`.
+/// Clauses that leave a case unmatched are in `refused/`.
 #[test]
 fn clauses_that_cover_every_case_are_accepted() {
     let covered = Package::new(
@@ -197,7 +189,6 @@ fn a_generic_definition_nothing_calls_is_judged_at_the_empty_type() {
     assert!(barb.render().contains("length(v0: List<[]>) -> Nat ="));
 }
 
-/// A package with a library it depends on beside it, under `vendor/`.
 fn create_with_dependency(name: &str, entry: &str) -> Package {
     let package = Package::new(name, entry);
     let vendor = package.0.join("vendor/shapes");
@@ -215,9 +206,8 @@ fn create_with_dependency(name: &str, entry: &str) -> Package {
     package
 }
 
-/// A dependency's root is imported by the name the header gives it, and
-/// its own modules resolve from its own root. Its expectations are its
-/// package's, not the one depending on it.
+/// A dependency's expectations are its package's, not the one depending on
+/// it.
 #[test]
 fn a_package_imports_the_root_of_one_it_depends_on() {
     let package = create_with_dependency(
@@ -231,8 +221,6 @@ fn a_package_imports_the_root_of_one_it_depends_on() {
     assert_eq!(tests.expectations.len(), 1);
 }
 
-/// A package in `test_uses` may be reached by expectations, and by a helper
-/// only they reach, while the package's real code goes without it.
 #[test]
 fn a_test_dependency_is_reached_by_expectations_and_their_helpers() {
     let package = create_with_dependency(
@@ -250,10 +238,9 @@ fn a_test_dependency_is_reached_by_expectations_and_their_helpers() {
     assert_eq!(tests.expectations.len(), 1);
 }
 
-/// `a & b` and `a | b` on `Bool` are a match on the left, the right side in
-/// the arm where the left has not decided, even where the right has lines
-/// of its own. `a.or(b)` and `Bool.and(a, b)` are calls like any other,
-/// both sides worked out first.
+/// `a & b` and `a | b` on `Bool` match on the left, with the right side in
+/// the arm where the left has not decided, even where the right has lines of
+/// its own; `a.or(b)` and `Bool.and(a, b)` evaluate both sides first.
 #[test]
 fn only_the_operators_on_bool_leave_their_right_side_unworked() {
     let package = Package::new(

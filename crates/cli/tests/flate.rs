@@ -1,6 +1,6 @@
-//! The flate library's gzip example, built for this machine and run on the
-//! fixtures Python's zlib wrote: every stream gives back its input byte for
-//! byte, and a stream cut short or corrupted is refused, never a crash.
+//! Tests the flate library's gzip example on fixtures Python's zlib wrote:
+//! every stream inflates to its input byte for byte, and a stream cut short
+//! or corrupted is rejected, never a crash.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
@@ -11,13 +11,11 @@ use std::process::Stdio;
 
 use support::{BuiltExamples, exit_code, file_name as name, library, pipe};
 
-/// The status a program exited with, and what it wrote to standard output.
 struct Finished {
     status: i32,
     written: Vec<u8>,
 }
 
-/// `gzip -d` run on `input`, read as `format`.
 fn decompress(gzip: &BuiltExamples, format: Option<&str>, input: &[u8]) -> Finished {
     let output = pipe(
         gzip.command("gzip")
@@ -32,15 +30,12 @@ fn decompress(gzip: &BuiltExamples, format: Option<&str>, input: &[u8]) -> Finis
     }
 }
 
-/// A compressed stream, the format flag it is read with and the input it
-/// was made from.
 struct Fixture {
     path: PathBuf,
     format: Option<&'static str>,
     expected: Vec<u8>,
 }
 
-/// The fixtures.
 fn collect_fixtures() -> Vec<Fixture> {
     let dir = library("flate").join("fixtures");
     let mut found: Vec<_> = std::fs::read_dir(dir.join("deflate"))
@@ -86,8 +81,6 @@ fn every_fixture_inflates_to_its_input() {
     }
 }
 
-/// Every stream cut short, at points through it and at each of its last
-/// bytes, is refused with status one.
 #[test]
 fn a_stream_cut_short_is_refused() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
@@ -103,10 +96,9 @@ fn a_stream_cut_short_is_refused() {
     }
 }
 
-/// A bit flipped anywhere a container's checksum covers is refused, or
-/// read as the same input, as a match a byte further back can be in a run
-/// of one byte; one flipped in raw DEFLATE, or bytes that were never a
-/// stream, end with an answer or a refusal, never a crash.
+/// A flipped bit under a checksum may still read as the same input, because
+/// in a run of one byte a match can reach a byte further back. Raw DEFLATE
+/// and bytes that were never a stream only need to end without a crash.
 #[test]
 fn a_corrupted_stream_is_refused_or_read_never_a_crash() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
@@ -129,8 +121,8 @@ fn a_corrupted_stream_is_refused_or_read_never_a_crash() {
         }
         for _ in 0..6 {
             let mut flipped = stream.clone();
-            // gzip's time, flags for the compressor and system are read by
-            // nobody; zlib's header is checked, and its data by Adler-32.
+            // Nobody reads gzip's time, compressor flags and system. zlib
+            // checks its header, and its data by Adler-32.
             let from = if format.is_none() { 10 } else { 0 };
             let at = from + usize::try_from(next()).unwrap() % (stream.len() - from);
             flipped[at] ^= 1 << (next() % 8);

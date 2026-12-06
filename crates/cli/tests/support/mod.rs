@@ -1,8 +1,7 @@
-//! A Faun package in its own directory, lowered for x86-64 and run on the
-//! reference interpreter, which checks the tiers above a target whatever
-//! any one backend can yet hold.
+//! Faun packages lowered for x86-64 and run on the reference interpreter,
+//! which checks the tiers above a target whatever any one backend supports.
 
-// Each test crate that includes this uses the part it needs.
+// Each test crate that includes this module uses only part of it.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -18,7 +17,6 @@ use faun_core::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use num_bigint::BigUint;
 
-/// A module every package may import, whose constructors it keeps.
 pub(crate) const SEALED: &str = "export {Failure, accept, Sized}
 
 Failure : [NotFound, SomethingElse]
@@ -31,15 +29,14 @@ accept(NotFound) -> 1
 accept(SomethingElse) -> 2
 ";
 
-/// A package whose entry imports the host and holds `source`, written
-/// indented as a Rust string continues; removed when dropped.
+/// `source` is written indented as a Rust string continues.
 pub(crate) struct Package(PathBuf);
 
 impl Package {
     pub(crate) fn new(name: &str, source: &str) -> Self {
-        // Numbered, since tests run side by side in one process, as
-        // `cargo test` runs them, may each write a package of one name, and
-        // the first done would remove the other's.
+        // Numbered because `cargo test` runs tests in parallel in one process.
+        // Two may write a package of one name, and the first done would
+        // remove the other's.
         static CREATED: AtomicUsize = AtomicUsize::new(0);
         let directory = std::env::temp_dir().join(format!(
             "faun-{}-{}-{}",
@@ -48,8 +45,8 @@ impl Package {
             CREATED.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&directory).unwrap();
-        // The first line starts after the quote; the rest are indented as
-        // the Rust source around them, by as much as the least of them.
+        // The first line starts after the quote, so only the rest are
+        // indented.
         let indent = source
             .lines()
             .skip(1)
@@ -82,27 +79,22 @@ impl Package {
         self.0.join("main.fn")
     }
 
-    /// The status the program exits with, handed an `argc` of one.
     pub(crate) fn run(&self) -> u32 {
         run_file(&self.entry(), &[]).status
     }
 }
 
-/// A library under the examples, by its directory's name.
 pub(crate) fn library(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../frontend/examples/libraries")
         .join(name)
 }
 
-/// Examples of a library built for this machine into a directory of their
-/// own, removed when dropped.
 pub(crate) struct BuiltExamples(pub(crate) PathBuf);
 
 impl BuiltExamples {
-    /// Each of `names`, the library's `examples/<name>.fn`, built as `name`.
     pub(crate) fn new(name: &str, names: &[&str]) -> Self {
-        // Numbered, since `cargo test` runs a file's tests side by side in
+        // Numbered because `cargo test` runs a file's tests in parallel in
         // one process, and each builds into, and then removes, its own.
         static CREATED: AtomicUsize = AtomicUsize::new(0);
         let directory = std::env::temp_dir().join(format!(
@@ -123,7 +115,6 @@ impl BuiltExamples {
         Self(directory)
     }
 
-    /// A command running the example built as `name`.
     pub(crate) fn command(&self, name: &str) -> Command {
         Command::new(self.0.join(name))
     }
@@ -135,7 +126,6 @@ impl Drop for BuiltExamples {
     }
 }
 
-/// What `command` writes with `input` on its standard input.
 pub(crate) fn pipe(command: &mut Command, input: &[u8]) -> Output {
     let mut child = command
         .stdin(Stdio::piped())
@@ -145,7 +135,7 @@ pub(crate) fn pipe(command: &mut Command, input: &[u8]) -> Output {
     let mut stdin = child.stdin.take().unwrap();
     let input = input.to_vec();
     let writer = std::thread::spawn(move || {
-        // A program that refuses early may close its input first.
+        // A program that errors early may close its input first.
         let _ = stdin.write_all(&input);
     });
     let output = child.wait_with_output().unwrap();
@@ -156,17 +146,13 @@ pub(crate) fn pipe(command: &mut Command, input: &[u8]) -> Output {
 /// Every target `faun run` builds for.
 pub(crate) const MACHINES: [&str; 3] = ["x86_64-linux", "wasm32-wasi", "mos6502-sim65"];
 
-/// What a run of `faun` or of a program it built did.
 pub(crate) struct Ran {
-    /// The status it exited with, where no signal ended it.
+    /// `None` where a signal ended the run.
     pub(crate) status: Option<i32>,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
 }
 
-/// `faun` given `command`, such as `["run", "--target", target]`, then
-/// `entry`, then `args` for the program, with `input` on its standard
-/// input.
 pub(crate) fn faun(command: &[&str], entry: &std::path::Path, args: &[&str], input: &[u8]) -> Ran {
     let output = pipe(
         Command::new(env!("CARGO_BIN_EXE_faun"))
@@ -184,7 +170,6 @@ pub(crate) fn faun(command: &[&str], entry: &std::path::Path, args: &[&str], inp
     }
 }
 
-/// The status a program exited with, where no signal ended it.
 pub(crate) fn exit_code(output: &Output) -> i32 {
     output
         .status
@@ -192,12 +177,11 @@ pub(crate) fn exit_code(output: &Output) -> i32 {
         .unwrap_or_else(|| panic!("ended by a signal: {:?}", output.status))
 }
 
-/// The last part of `path`.
 pub(crate) fn file_name(path: &std::path::Path) -> &str {
     path.file_name().unwrap().to_str().unwrap()
 }
 
-/// CRC-32 as zlib computes it, a bit at a time: slow, and plainly right.
+/// CRC-32 as zlib computes it, a bit at a time: slow, but plainly correct.
 pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     let mut register = u32::MAX;
     for &byte in bytes {
@@ -210,23 +194,19 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     !register
 }
 
-/// What a program run on the reference interpreter did.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Exited {
-    /// The status it exited with.
     pub(crate) status: u32,
-    /// What it wrote to standard output.
     pub(crate) written: String,
 }
 
-/// Run the program at `entry` on the reference interpreter, handed an
-/// `argc` of one and `input` on standard input.
+/// The program at `entry` receives an `argc` of one.
 pub(crate) fn run_file(entry: &std::path::Path, input: &[u8]) -> Exited {
     run_with_failing_writes(entry, input, None)
 }
 
-/// The same, where every write to standard output fails with `errno`, as
-/// a kernel says so: that far short of the top of a word.
+/// Every write to standard output fails with `errno`, returned as a kernel
+/// returns it: that far short of the top of a word.
 pub(crate) fn run_with_failing_writes(
     entry: &std::path::Path,
     input: &[u8],
@@ -237,15 +217,14 @@ pub(crate) fn run_with_failing_writes(
     run_barb(barb, input, errno)
 }
 
-/// What a program did, and the fuel the interpreter spent on it: a count
-/// of the work the program did, the same from run to run.
+/// The fuel is a count of the work the program did, the same from run to
+/// run.
 pub(crate) struct Counted {
     pub(crate) status: u32,
     pub(crate) written: String,
     pub(crate) fuel: u64,
 }
 
-/// As [`run_file`], answering also the fuel the interpreter spent.
 pub(crate) fn run_counting_fuel(entry: &std::path::Path, input: &[u8]) -> Counted {
     let mut barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
         .unwrap_or_else(|error| panic!("{}", error.message));
@@ -262,17 +241,14 @@ pub(crate) fn run_counting_fuel(entry: &std::path::Path, input: &[u8]) -> Counte
     }
 }
 
-/// Files by name, beneath where a program runs.
 pub(crate) type Directory = BTreeMap<String, Vec<u8>>;
 
-/// What a program run among files did, and the files as it left them.
 pub(crate) struct ExitedAmongFiles {
     pub(crate) status: u32,
     pub(crate) written: String,
     pub(crate) files: Directory,
 }
 
-/// The same, run where `files` lie.
 pub(crate) fn run_with_files(entry: &std::path::Path, files: Directory) -> ExitedAmongFiles {
     let mut barb = faun_frontend::lower_to_barb(entry, &faun_driver::platform(&X86_64Linux))
         .unwrap_or_else(|error| panic!("{}", error.message));
@@ -288,22 +264,17 @@ pub(crate) fn run_with_files(entry: &std::path::Path, files: Directory) -> Exite
     }
 }
 
-/// What a program did with the files it opened.
 pub(crate) struct FileUsage {
-    /// How many it left open when it ended.
     pub(crate) left_open: usize,
-    /// How many times it read, wrote or closed one it had closed.
+    /// How many times it read, wrote or closed a file it had closed.
     pub(crate) misused: usize,
 }
 
-/// What a program did with the files it opened, and the status it exited
-/// with.
 pub(crate) struct Tracked {
     pub(crate) status: u32,
     pub(crate) usage: FileUsage,
 }
 
-/// Run an already-lowered program as [`run_with_files`] does, among no files.
 pub(crate) fn run_tracking_files(barb: &mut barb::Program) -> Tracked {
     let mut streams = Streams::default();
     let status = run_on(barb, &mut streams, 100_000_000);
@@ -314,7 +285,6 @@ pub(crate) fn run_tracking_files(barb: &mut barb::Program) -> Tracked {
     Tracked { status, usage }
 }
 
-/// The expectations of a file that do not hold, and how many it has.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Checked<T> {
     pub(crate) failed: Vec<T>,
@@ -322,7 +292,6 @@ pub(crate) struct Checked<T> {
 }
 
 impl Checked<String> {
-    /// Every one of `count` expectations holding.
     pub(crate) const fn all_passed(count: usize) -> Self {
         Self {
             failed: Vec::new(),
@@ -331,51 +300,39 @@ impl Checked<String> {
     }
 }
 
-/// An expectation that does not hold.
 struct FailedExpectation {
-    /// `path:line` of where it was written.
+    /// Formatted as `path:line`.
     at: String,
-    /// That, and what a comparison saw.
     said: String,
 }
 
-/// How float operations answer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Floats {
-    /// By the host's instruction.
     Native,
-    /// By the operation's body: the standard's own arithmetic.
+    /// By the operation's body: the standard library's own arithmetic.
     ByDefinitions,
 }
 
-/// The steps of the reference interpreter a file's expectations share.
+/// A file's expectations share these steps of the reference interpreter.
 const EXPECTATION_FUEL: u64 = 100_000_000;
 
-/// Build the package at `entry` as `faun test` does and run it: the lines,
-/// `path:line`, of the expectations that do not hold, and how many there are.
-/// What each comparison among them saw is written to standard error, which
-/// a failing test shows.
+/// What each comparison saw goes to standard error, which a failing test
+/// shows.
 pub(crate) fn test_file(entry: &std::path::Path) -> Checked<String> {
     run_expectations(entry, Floats::Native, EXPECTATION_FUEL)
 }
 
-/// As [`test_file`], with every float operation answering by its body
-/// rather than by the host's instruction: the standard's own arithmetic,
-/// asked the same questions.
 pub(crate) fn test_file_by_definitions(entry: &std::path::Path) -> Checked<String> {
     // Software arithmetic takes the interpreter many steps an operation.
     run_expectations(entry, Floats::ByDefinitions, 20_000_000_000)
 }
 
-/// Each expectation that does not hold, as [`test_file`] tells it: where
-/// it was written, and what a comparison saw.
 fn run_expectations(entry: &std::path::Path, floats: Floats, fuel: u64) -> Checked<String> {
     run_expectations_reporting(entry, floats, fuel, faun_frontend::Reporting::Each)
 }
 
-/// As [`test_file`], the entry printing only the expectations that do not
-/// hold, all at once when every one is asked, as the backends' tests ask
-/// the standard library's.
+/// The entry prints only the expectations that do not hold, all at once, as
+/// the backends' tests do for the standard library's.
 pub(crate) fn test_file_reporting_failures(entry: &std::path::Path) -> Checked<String> {
     run_expectations_reporting(
         entry,
@@ -385,7 +342,6 @@ pub(crate) fn test_file_reporting_failures(entry: &std::path::Path) -> Checked<S
     )
 }
 
-/// As [`run_expectations`], printing what `reporting` says.
 fn run_expectations_reporting(
     entry: &std::path::Path,
     floats: Floats,
@@ -403,10 +359,7 @@ fn run_expectations_reporting(
     }
 }
 
-/// As [`test_file`], given `fuel` steps of the reference interpreter for
-/// all of them: what each expectation that does not hold says, where it
-/// was written and what a comparison saw, and how many there are; or, where
-/// they run out of steps, which one did.
+/// All the expectations share `fuel` steps of the reference interpreter.
 pub(crate) fn test_file_within(
     entry: &std::path::Path,
     fuel: u64,
@@ -419,7 +372,6 @@ pub(crate) fn test_file_within(
     })
 }
 
-/// `path:line` of where an expectation was written.
 fn format_location(location: &faun_frontend::diagnostic::Location) -> String {
     format!(
         "{}:{}",
@@ -428,12 +380,6 @@ fn format_location(location: &faun_frontend::diagnostic::Location) -> String {
     )
 }
 
-/// Ask the expectations of the package at `entry` on the reference
-/// interpreter, given `fuel` steps among them, each float operation
-/// answering as `floats` says. Each that does not hold, where it
-/// was written and what it says, and how many there are; or, where they do
-/// not finish within `fuel`, which expectation ran out and what those
-/// before it took.
 fn evaluate_expectations(
     entry: &std::path::Path,
     floats: Floats,
@@ -470,8 +416,6 @@ fn evaluate_expectations(
     Ok(Checked { failed, count })
 }
 
-/// Where `failure` was written, and what it says: that, and what a
-/// comparison saw.
 fn describe_failure(failure: &faun_frontend::Failure<'_>) -> FailedExpectation {
     let at = format_location(&failure.expectation.location);
     let saw = match &failure.sides {
@@ -487,8 +431,8 @@ fn describe_failure(failure: &faun_frontend::Failure<'_>) -> FailedExpectation {
     FailedExpectation { at, said }
 }
 
-/// Which expectation ran out of `fuel`, the steps they share, and what
-/// each before it took: `spent` holds the latter, in order.
+/// `spent` contains what each expectation before the exhausted one took, in
+/// order.
 fn describe_fuel_exhaustion(
     expectations: &[faun_frontend::Expectation],
     spent: &[u64],
@@ -537,26 +481,21 @@ fn run_barb_with_fuel(
     }
 }
 
-/// Run `barb` against `streams`: the status it exits with.
 fn run_on(barb: &mut barb::Program, streams: &mut Streams, fuel: u64) -> u32 {
     try_run_spending(barb, streams, fuel)
         .unwrap_or_else(|error| panic!("{error:?}"))
         .status
 }
 
-/// The status, or why the interpreter stopped short.
 fn try_run_on(barb: &mut barb::Program, streams: &mut Streams, fuel: u64) -> Result<u32, Error> {
     try_run_spending(barb, streams, fuel).map(|spent| spent.status)
 }
 
-/// The status a program exited with, and the fuel it spent.
 struct Spent {
     status: u32,
     fuel: u64,
 }
 
-/// The status and how much of `fuel` it spent, or why the interpreter
-/// stopped short.
 fn try_run_spending(
     barb: &mut barb::Program,
     streams: &mut Streams,
@@ -569,7 +508,7 @@ fn try_run_spending(
         .prepare(&machine)
         .unwrap_or_else(|error| panic!("{error}"));
     let main = prepared.entry();
-    // `argc` is handed only where the program reads it.
+    // The entry takes an `argc` only where the program reads it.
     let arguments = vec![BigUint::from(1u8); prepared.parameter_names(main).count()];
     let evaluation = evaluate::evaluate(
         &prepared,
@@ -594,21 +533,15 @@ impl Drop for Package {
     }
 }
 
-/// A host with standard input to hand out, standard output to keep,
-/// standard error to drop, and a directory of files to open, as Linux
-/// answers each: a count or a descriptor, or `-errno`.
+/// A host that returns as Linux does: a count or a descriptor, or `-errno`.
 #[derive(Default)]
 struct Streams {
     input: std::collections::VecDeque<u8>,
     output: Vec<u8>,
-    /// What every write to standard output fails with, if it fails.
     errno: Option<u64>,
     files: Directory,
-    /// Each descriptor past the standard three: the name it opened, where
-    /// it reads or writes next, and whether it writes after the end.
+    /// Each descriptor past the standard three, in order.
     open: Vec<Option<OpenFile>>,
-    /// How many times a descriptor past the standard three was read,
-    /// written or closed when it was not open.
     misused: usize,
     /// The fuel left as each record separator, `0x1e`, was written to
     /// standard output: as each expectation finished, in a test build.
@@ -621,15 +554,13 @@ struct OpenFile {
     append: bool,
 }
 
-/// Linux's `open` flags, as far as the host module asks for them.
+/// Linux's `open` flags, as far as the host module needs them.
 const O_CREAT: u64 = 0o100;
 const O_EXCL: u64 = 0o200;
 const O_TRUNC: u64 = 0o1000;
 const O_APPEND: u64 = 0o2000;
 
 impl Streams {
-    /// What each expectation took of `fuel`, from the fuel left as each
-    /// record ended.
     fn fuel_per_record(&self, fuel: u64) -> Vec<u64> {
         let mut left = fuel;
         self.records
@@ -651,10 +582,9 @@ impl Streams {
         found
     }
 
-    /// A name opened as `flags` say: its descriptor, or the error.
     fn open(&mut self, name: &[u8], flags: u64) -> Result<u64, u64> {
         let name = String::from_utf8(name.to_vec()).map_err(|_| 22u64)?;
-        // Beneath where the program runs, as `RESOLVE_BENEATH` answers.
+        // Rejects a path outside the directory, as `RESOLVE_BENEATH` does.
         if name.starts_with('/') || name.split('/').any(|part| part == "..") {
             return Err(18);
         }
@@ -675,7 +605,6 @@ impl Streams {
         Ok(u64::try_from(self.open.len()).expect("a descriptor") + 2)
     }
 
-    /// Up to `requested` bytes from what `fd` names.
     fn read_from(&mut self, fd: u64, requested: usize) -> Result<Vec<u8>, u64> {
         if fd == 0 {
             return Ok((0..requested)
@@ -691,7 +620,6 @@ impl Streams {
         Ok(taken)
     }
 
-    /// `bytes` to what `fd` names, all of them.
     fn write_to(&mut self, fd: u64, bytes: &[u8]) -> Result<usize, u64> {
         match fd {
             1 if self.errno.is_some() => return Err(self.errno.expect("a failing write")),
@@ -711,7 +639,6 @@ impl Streams {
         Ok(bytes.len())
     }
 
-    /// `fd` given up.
     fn close(&mut self, fd: u64) -> Result<u64, u64> {
         let at = usize::try_from(fd.checked_sub(3).ok_or(9u64)?).map_err(|_| 9u64)?;
         if let Some(opened @ Some(_)) = self.open.get_mut(at) {
@@ -734,14 +661,13 @@ impl Host for Streams {
         let count = |value: &BigUint| usize::try_from(word(value)).expect("a count");
         let result = match name {
             "exit!" => return Ok(HostResult::Halt(args.to_vec())),
-            // Up to as many as asked, where they are to lie: how many.
             "read_fd!" => self
                 .read_from(word(&args[0]), count(&args[2]))
                 .and_then(|taken| {
                     memory.write(word(&args[1]), &taken).map_err(|_| 14u64)?;
                     Ok(u64::try_from(taken.len()).expect("a count"))
                 }),
-            // All of it, every time: how many.
+            // Never a short write.
             "write_fd!" => {
                 let bytes = memory.read(word(&args[1]), count(&args[2]))?.to_vec();
                 if word(&args[0]) == 1 {
@@ -753,7 +679,7 @@ impl Host for Streams {
                     .map(|written| u64::try_from(written).expect("a count"))
             }
             "open_at!" => {
-                // A name is handed ended by a nought byte, as Linux reads it.
+                // A name arrives ended by a nul byte, as Linux reads it.
                 let name = memory.read(word(&args[0]), count(&args[1]))?;
                 let name = name.strip_suffix(&[0]).unwrap_or(name).to_vec();
                 self.open(&name, word(&args[2]))

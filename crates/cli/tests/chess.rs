@@ -1,8 +1,6 @@
-//! The chess library's perft example, built for this machine, at depths
-//! too deep for its expectations on the reference interpreter: every
-//! position of the Chess Programming Wiki's perft results gives the
-//! counts the wiki gives, and the start position's divide is the one
-//! engines print.
+//! The chess library's perft example, built for this machine, because these
+//! depths are too deep for the reference interpreter.
+//! The expected counts are the Chess Programming Wiki's perft results.
 
 #![cfg(all(target_arch = "x86_64", target_os = "linux"))]
 
@@ -10,7 +8,6 @@ mod support;
 
 use support::BuiltExamples;
 
-/// The last line the example prints for a depth and a FEN.
 fn count_nodes(built: &BuiltExamples, depth: u32, fen: &str) -> String {
     let output = built
         .command("perft")
@@ -23,15 +20,13 @@ fn count_nodes(built: &BuiltExamples, depth: u32, fen: &str) -> String {
     text.lines().last().unwrap().to_owned()
 }
 
-/// A position, a depth to search it to, and the count of nodes there.
 struct Position {
     fen: &'static str,
     depth: u32,
     count: u64,
 }
 
-/// The wiki's six positions, Kiwipete second and the fourth both ways
-/// round, each with a depth and its count.
+/// The wiki's six positions, Kiwipete second and the fourth both ways round.
 const POSITIONS: [Position; 7] = [
     Position {
         fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",

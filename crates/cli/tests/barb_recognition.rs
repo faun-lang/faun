@@ -1,4 +1,4 @@
-//! Verify recognition through the frontend and the public Barb facts API.
+//! Tests recognition through the frontend and the public Barb facts API.
 mod support;
 
 use std::collections::BTreeMap;
@@ -8,9 +8,6 @@ use faun_core::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use support::Package;
 
-/// `package` optimized for x86-64, whose facts name the float operations
-/// Barb recognized, as they would whether or not the target had
-/// instructions for them.
 fn optimize_package(package: &Package) -> barb::Optimized {
     optimize_for(package, &X86_64Linux)
 }
@@ -48,8 +45,6 @@ fn rotations_are_recognized_by_equations_with_a_checked_input_range() {
     }
 }
 
-/// What each definition `program` keeps is recognized as counting, by name,
-/// built for `target` and optimized.
 fn bit_counts(package: &Package, target: &dyn Target) -> BTreeMap<String, barb::BitCount> {
     let optimized = optimize_for(package, target);
     let (program, facts) = (optimized.program(), optimized.facts());
@@ -66,8 +61,6 @@ const fn bit_count(count: barb::Count, bits: u16) -> barb::BitCount {
     barb::BitCount { count, bits }
 }
 
-/// A program calling each of the words' counts of their bits on a word of
-/// every width.
 fn every_bit_count() -> Package {
     let mut calls = String::new();
     for word in ["U8", "U16", "U32", "U64"] {
@@ -102,15 +95,14 @@ fn the_words_counts_of_their_bits_are_recognized_at_their_widths() {
             expected.insert(format!("U{bits}.{method}"), bit_count(count, bits));
         }
     }
-    // The complements' counts are each a count of the complement, and so a
-    // call of what is recognized rather than a count of their own.
+    // Each complement count counts the complement, so it is a call of a
+    // recognized count and not a count of its own.
     assert_eq!(found, expected);
 }
 
-/// Every count is recognized by its shape whatever the target: x86-64's
-/// baseline has `bsf` and `bsr` but no `popcnt`, and the 6502 none, and
-/// both are told of the same counts. Which a machine writes as an
-/// instruction is the machine tier's to say.
+/// Recognition is by shape, so x86-64, whose baseline has `bsf` and `bsr` but
+/// no `popcnt`, and the 6502, which has none, get the same counts. The
+/// machine tier decides which counts become instructions.
 #[test]
 fn every_target_is_told_of_the_same_counts() {
     let package = every_bit_count();
@@ -123,8 +115,6 @@ fn every_target_is_told_of_the_same_counts() {
     );
 }
 
-/// Recognition is by shape: a program's own definitions written with the
-/// standard's arithmetic are recognized, under any names.
 #[test]
 fn bit_counts_written_in_a_program_are_recognized_by_shape() {
     use barb::Count::{LeadingZeros, Ones, TrailingZeros};
@@ -166,10 +156,6 @@ fn bit_counts_written_in_a_program_are_recognized_by_shape() {
     assert_eq!(found.get("clear_above"), Some(&bit_count(LeadingZeros, 16)));
 }
 
-/// A definition one step from a count is not one, and runs its body: a
-/// mask a bit short, a sum read from the wrong byte, the bits above the
-/// lowest set one, a smear a step short, the width taken wrongly, and a
-/// count written as a loop clearing the lowest set bit until none is left.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -240,7 +226,7 @@ fn near_misses_and_loops_are_not_recognized_and_run_their_bodies() {
     for name in names {
         assert!(!found.contains_key(name), "{name}: {found:?}");
     }
-    // Each runs its body: with an argc of one, w is 0x58000.
+    // With an argc of one, `w` is 0x58000.
     let w: u32 = 0x5_8000;
     let swar = |mask: u32, by: u32| {
         let a = w.wrapping_sub((w >> 1) & mask);
@@ -348,7 +334,6 @@ fn collect_expressions(program: &barb::Program, body: barb::Body) -> Vec<barb::E
     result
 }
 
-/// A name as Faun spells it, and as Barb's table does.
 #[derive(Clone, Copy)]
 struct Spelling {
     faun: &'static str,
@@ -359,7 +344,7 @@ const fn spelled(faun: &'static str, barb: &'static str) -> Spelling {
     Spelling { faun, barb }
 }
 
-/// Every float operation the standard has, at both formats.
+/// These cover every float operation the standard has, at both formats.
 const FLOATS: [Spelling; 2] = [spelled("F64", "Binary64"), spelled("F32", "Binary32")];
 const OPERATIONS: [Spelling; 5] = [
     spelled("add", "Add"),
@@ -369,13 +354,11 @@ const OPERATIONS: [Spelling; 5] = [
     spelled("sqrt", "Sqrt"),
 ];
 
-/// A float operation as Barb's table names it.
 struct Recognized {
     operation: &'static str,
     format: &'static str,
 }
 
-/// A program asking every float operation of both formats.
 fn every_float_operation() -> Package {
     Package::new(
         "every-float-operation",
@@ -392,8 +375,6 @@ fn every_float_operation() -> Package {
     )
 }
 
-/// Each standard float operation's fingerprint, as its code comes to after
-/// canonicalizing, on every target, with the operation and format it is.
 fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
     let package = every_float_operation();
     let targets: [&dyn Target; 4] = [
@@ -431,7 +412,6 @@ fn reference_fingerprints() -> BTreeMap<u128, Recognized> {
     known
 }
 
-/// The table Barb recognizes float operations by, as Rust.
 fn reference_table() -> String {
     let mut table = String::from(
         "//! Written by `FAUN_BLESS=1 cargo nextest run -p faun --test barb_recognition`\n\
@@ -472,14 +452,11 @@ fn the_reference_float_table_is_the_standards_code() {
     );
 }
 
-/// What a failing recognition says: the table no longer matches the
-/// standard's code, and how to write it again.
 const STALE: &str = "Barb's table of the standard's float code (crates/barb/src/floats/known.rs) \
      is stale, so this operation would run as the software routine on x86-64: \
      run `just bless` (FAUN_BLESS=1 cargo nextest run -p faun --test barb_recognition \
      the_reference_float_table) and read the diff";
 
-/// A program asking `float`'s `method` and no other float operation.
 fn program_calling(float: &str, method: &str) -> Package {
     let expression = if method == "sqrt" {
         "x.sqrt()".to_owned()
@@ -506,11 +483,9 @@ fn program_calling(float: &str, method: &str) -> Package {
     )
 }
 
-/// Each operation the table covers, at each format, asked alone by a
-/// program built for x86-64, whose float instructions answer it, is
-/// recognized as itself: a library edit that changes a routine's code
-/// without blessing the table would otherwise leave float code silently on
-/// the software routines.
+/// Without this test, a library edit that changes a routine's code without
+/// blessing the table would silently leave float code on the software
+/// routines.
 #[test]
 fn every_float_operation_is_recognized_by_its_code() {
     for Spelling {
@@ -527,7 +502,7 @@ fn every_float_operation_is_recognized_by_its_code() {
             let optimized = optimize_package(&program_calling(float, method));
             let (program, facts) = (optimized.program(), optimized.facts());
             // A recognized definition is never inlined, so one swept from a
-            // program asking it was not recognized either.
+            // program that calls it was not recognized either.
             let recognized = program
                 .function_ids()
                 .find(|&id| program.name(program.function(id).name) == name)

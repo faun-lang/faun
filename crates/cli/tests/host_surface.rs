@@ -1,14 +1,13 @@
-//! What each host answers for, held alike across the hosts that share it.
+//! Checks that every host in a tier gives the tier's methods the same types.
 //!
-//! A program reaching only what several hosts share builds for each of them,
-//! so what they share must have one type everywhere. Each file under
-//! `host-surface/` spells out a tier of it, every method's type written
-//! out: the streams every host has, what a host with an operating system
-//! adds, and sockets. Each target in a tier checks its file, and each
-//! target outside it refuses it, so a method that drifts on one host, or a
-//! host gaining or losing a tier, fails here rather than in a program that
-//! ran elsewhere. What only one host has, such as its own plumbing, is that
-//! host's alone and is not held here.
+//! A program that uses only what several hosts share builds for each of
+//! them, so each shared method needs one type everywhere. Each file under
+//! `host-surface/` writes out a tier with every method's type: the streams
+//! every host has, what a host with an operating system adds, and sockets.
+//! Each target in a tier checks its file and each target outside it rejects
+//! it, so a method that drifts on one host, or a host that gains or loses a
+//! tier, fails here rather than in a program that ran elsewhere. What only
+//! one host has, such as its own plumbing, is not checked here.
 mod support;
 
 use std::path::Path;
@@ -24,7 +23,6 @@ const TARGETS: [&str; 5] = [
     "mos6502-nes",
 ];
 
-/// Each tier, and the targets that answer for it.
 const TIERS: [(&str, &[&str]); 3] = [
     (
         "streams",
@@ -60,9 +58,8 @@ fn every_host_in_a_tier_answers_for_it_alike() {
     }
 }
 
-/// What every host module shares is checked by its own expectations, which
-/// the standard package's tests do not reach: the shared poller's
-/// bookkeeping among them, which no host's kernel is needed to run.
+/// The standard package's tests do not reach the shared host module's
+/// expectations, such as the shared poller's bookkeeping.
 #[test]
 fn the_shared_host_module_holds_its_expectations() {
     let standard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/standard");
