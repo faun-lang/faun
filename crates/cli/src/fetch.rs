@@ -14,31 +14,25 @@ use std::time::{Duration, SystemTime};
 use faun_frontend::diagnostic::Diagnostic;
 use faun_frontend::packages::{self, Fetch, PackageUrl, Packages};
 
-/// The most a bundle may unpack to.
 const BUNDLE_LIMIT: u64 = 10 << 20;
 
-/// The most every bundle one command fetches may unpack to together.
+/// Applies to all the bundles one command fetches, together.
 const TOTAL_LIMIT: u64 = 100 << 20;
 
-/// How many redirects a download follows.
 const REDIRECTS: usize = 3;
 
-/// How old a staging directory is before it is taken for one a killed
-/// process left.
+/// A staging directory older than this is taken for one a killed process
+/// left.
 const STALE: Duration = Duration::from_hours(24);
 
-/// Fetches bundles into the cache at `root`, and counts what it unpacks.
 pub(crate) struct Fetcher {
     root: PathBuf,
     agent: ureq::Agent,
     unpacked: u64,
-    /// How many bundles it downloaded, rather than found cached.
     pub(crate) downloaded: usize,
 }
 
 impl Fetcher {
-    /// A fetcher using the user's cache: `$FAUN_CACHE`, or `faun` under
-    /// `$XDG_CACHE_HOME`, or under `~/.cache` where that is unset.
     pub(crate) fn new() -> Result<Self, Diagnostic> {
         let root = std::env::var_os("FAUN_CACHE")
             .map(PathBuf::from)
@@ -68,13 +62,10 @@ impl Fetcher {
         })
     }
 
-    /// Fetch what the package at `source` reaches, and choose its versions.
     pub(crate) fn resolve(&mut self, source: &Path) -> Result<Packages, Diagnostic> {
         packages::resolve(source, self)
     }
 
-    /// The bytes at `url`, following at most [`REDIRECTS`] redirects, each to
-    /// a place a dependency's URL may name.
     fn download(&self, url: &str) -> Result<Vec<u8>, Diagnostic> {
         let mut at = url.to_owned();
         for _ in 0..=REDIRECTS {
@@ -118,7 +109,6 @@ impl Fetcher {
         )))
     }
 
-    /// Unpack `bundle` into `into`, by way of a staging directory.
     fn unpack(&mut self, bundle: &[u8], into: &Path, url: &str) -> Result<(), Diagnostic> {
         let staging_root = self.root.join("staging");
         clear_stale(&staging_root);
@@ -159,9 +149,6 @@ impl Fetcher {
     }
 }
 
-/// Unpack `bundle` into `staging`: only files and directories, each inside
-/// it, at most [`BUNDLE_LIMIT`] in all, with a root module. Answers how
-/// much it unpacked, or why the bundle is refused.
 fn extract(bundle: &[u8], staging: &Path) -> Result<u64, String> {
     let failed = |error: io::Error| format!("cannot be unpacked: {error}");
     let decoder = zstd::Decoder::new(bundle).map_err(failed)?;
@@ -230,8 +217,7 @@ impl Fetch for Fetcher {
     }
 }
 
-/// Whether a redirect may lead to `url`: by the rule a dependency's URL
-/// keeps, `https`, or plain `http` only to this computer.
+/// A redirect keeps the rule a dependency's URL keeps.
 fn is_allowed_redirect(url: &str) -> bool {
     url.strip_prefix("http://").map_or_else(
         || url.starts_with("https://"),
@@ -242,7 +228,6 @@ fn is_allowed_redirect(url: &str) -> bool {
     )
 }
 
-/// Where `location`, a redirect from `from`, leads.
 fn resolve_redirect(from: &str, location: &str) -> String {
     if location.contains("://") {
         return location.to_owned();
@@ -262,7 +247,6 @@ fn resolve_redirect(from: &str, location: &str) -> String {
     }
 }
 
-/// Make the files under `directory` read-only, as a cached package is.
 fn set_read_only(directory: &Path) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;
@@ -279,7 +263,6 @@ fn set_read_only(directory: &Path) {
     }
 }
 
-/// Remove staging directories a killed process left: those a day old.
 fn clear_stale(staging: &Path) {
     let Ok(entries) = fs::read_dir(staging) else {
         return;

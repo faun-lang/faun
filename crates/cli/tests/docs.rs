@@ -1,16 +1,13 @@
-//! Every Faun example the repository's Markdown writes is a program that
-//! holds.
+//! Checks that every Faun example in the repository's Markdown passes.
 //!
 //! A ```` ```ruby ```` block in a note or a README is written to a file of
 //! its own and run with `faun test`, so a definition that no longer checks,
-//! or an `expect` that no longer holds, fails here rather than misleading a
-//! reader. A block that is not a whole program, an excerpt, a fragment
-//! leaning on names around it, refused or historical syntax shown on
-//! purpose, says so in its fence, ```` ```ruby ignore ````, as Rust's
-//! documentation tests do.
-//!
-//! Each block is its own test, named by its file and line, so one can be run
-//! alone and one failing does not hide another.
+//! or an `expect` that no longer passes, fails here rather than misleading
+//! a reader. A block that is not a whole program (an excerpt, a fragment
+//! that needs names around it, rejected or historical syntax shown on
+//! purpose) says so in its fence, ```` ```ruby ignore ````, as Rust's
+//! documentation tests do. Each block is its own test, named by its file
+//! and line, so one can run alone and one failure does not hide another.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,13 +34,10 @@ fn main() {
     libtest_mimic::run(&arguments, trials).exit();
 }
 
-/// The repository's root.
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Every Markdown file under `directory`, but in build output, version
-/// control and other hidden directories.
 fn find_markdown(directory: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let Ok(entries) = fs::read_dir(directory) else {
@@ -66,13 +60,11 @@ fn find_markdown(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// A ```` ```ruby ```` block, unmarked, and the line its fence is on.
 struct Block {
     line: usize,
     code: String,
 }
 
-/// Each ```` ```ruby ```` block `text` holds.
 fn extract_blocks(text: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut open: Option<Block> = None;
@@ -95,7 +87,6 @@ fn extract_blocks(text: &str) -> Vec<Block> {
     blocks
 }
 
-/// Run `code` with `faun test`, in a directory of its own.
 fn run_block(name: &str, code: &str) -> Result<(), Failed> {
     let slug: String = name
         .chars()

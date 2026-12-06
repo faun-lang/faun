@@ -29,9 +29,6 @@ fn advent_of_code_2015_day_one_answers_the_puzzle_examples() {
     }
 }
 
-/// Word squares read their words a line each from standard input, and say
-/// each square found as a line: a sorted set's `from`, byte cuts,
-/// `lines!` and `print_lines!` at work.
 #[test]
 fn word_squares_are_read_and_said_a_line_each() {
     let words = "ghijklmno\nabcdefghi\ndefxyzjkl\ndefxyzzzz\n";
@@ -63,8 +60,6 @@ fn word_break_uses_utf8_suffixes() {
     assert!(count >= 5, "all word-break cases should run");
 }
 
-/// Hello, world, written once from where it lies; how small that is, is
-/// held by the ladder's greeting.
 #[test]
 fn minimal_hello_says_hello() {
     assert_eq!(
@@ -76,8 +71,6 @@ fn minimal_hello_says_hello() {
     );
 }
 
-/// Standard input to its end, then to standard output: what went, or the
-/// error each step met, as its own status.
 #[test]
 fn streams_answer_what_they_moved_or_what_they_met() {
     let package = support::Package::new(
@@ -106,7 +99,7 @@ fn streams_answer_what_they_moved_or_what_they_met() {
             written: long.clone()
         }
     );
-    // Not UTF-8, so not read as text.
+    // These bytes are not UTF-8, so the program cannot read them as text.
     assert_eq!(
         support::run_file(&package.entry(), &[0x66, 0xC0, 0x80]),
         Exited {
@@ -114,7 +107,7 @@ fn streams_answer_what_they_moved_or_what_they_met() {
             written: "unreadable".to_owned()
         }
     );
-    // Linux's EPIPE and ENOSPC, as the host module reads them.
+    // 32 and 28 are Linux's EPIPE and ENOSPC, as the host module reads them.
     for (errno, status) in [(32, 101), (28, 102), (5, 103)] {
         assert_eq!(
             support::run_with_failing_writes(&package.entry(), b"x", Some(errno)).status,
@@ -123,10 +116,7 @@ fn streams_answer_what_they_moved_or_what_they_met() {
     }
 }
 
-/// A helper is handed a host stream or a scripted fake having the same
-/// method, unsigned or bounded by `where`, in one program: `Stdout` is not
-/// in scope, and the fake's is the only `write_all!` that is. The fake's
-/// writes come where its calls are, among the stream's.
+/// The fake's writes come where its calls are, among the stream's writes.
 #[test]
 fn a_helper_takes_a_host_stream_or_a_fake_with_its_method() {
     let package = support::Package::new(
@@ -165,9 +155,7 @@ fn a_helper_takes_a_host_stream_or_a_fake_with_its_method() {
     );
 }
 
-/// A pure program run by the host: what it answers printed and a line's
-/// end, a `Result` saying which it was, and status nought either way. An
-/// app reads the fields it declares, and the rest are handed all the same.
+/// The status is 0 whichever variant of the `Result` the program returns.
 #[test]
 fn runners_print_what_a_program_answers() {
     let constant_app = support::Package::new(
@@ -215,8 +203,6 @@ fn runners_print_what_a_program_answers() {
     );
 }
 
-/// An effect on a line of its own is asked for what it does, and its answer
-/// is not kept; the line after it goes on, and the next clause is its own.
 #[test]
 fn an_effect_on_its_own_line_goes_on_to_the_next() {
     let package = support::Package::new(
@@ -245,8 +231,6 @@ fn an_effect_on_its_own_line_goes_on_to_the_next() {
     );
 }
 
-/// An effect on a line of its own may pass its failure on with `?`, and
-/// the line after it goes on where it succeeded.
 #[test]
 fn an_effect_passing_its_failure_on_goes_on_to_the_next() {
     let package = support::Package::new(
@@ -275,9 +259,8 @@ fn an_effect_passing_its_failure_on_goes_on_to_the_next() {
     );
 }
 
-/// A runner handed the arguments: what the program answers of them printed.
-/// The reference interpreter holds no arguments to read, so this runs the
-/// program on the machine.
+/// The reference interpreter has no arguments to read, so this test runs
+/// the program on the machine.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn argument_runners_hand_the_program_its_arguments() {
@@ -320,14 +303,12 @@ fn argument_runners_hand_the_program_its_arguments() {
     );
 }
 
-/// How a program run on the machine exits, and what it writes.
 #[derive(Debug, PartialEq, Eq)]
 struct Answered {
     status: Option<i32>,
     written: String,
 }
 
-/// `package` run with `args`, `input` on its standard input.
 fn run(package: &support::Package, args: &[&str], input: &str) -> Answered {
     let Ran {
         status,
@@ -337,8 +318,7 @@ fn run(package: &support::Package, args: &[&str], input: &str) -> Answered {
     Answered { status, written }
 }
 
-/// A call whose answer is needed and never comes back hangs the program
-/// there, after what was written before it. Nothing refuses the loop.
+/// Nothing rejects the loop, so the build succeeds.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn a_needed_call_that_never_comes_back_hangs_the_program() {
@@ -376,11 +356,8 @@ fn a_needed_call_that_never_comes_back_hangs_the_program() {
     assert!(running, "the program exited rather than hanging");
 }
 
-/// A function that never comes back, taking more arguments than the 6502
-/// passes as they are, builds and runs on every target. The
-/// 6502 hands those past its fourth over in a cell its caller makes, and
-/// the call is the end of the caller: nothing may be released after it, as
-/// md5's loop over its input once was.
+/// The 6502 passes arguments past the fourth in a cell its caller creates,
+/// and the call ends the caller, so nothing may be released after it.
 #[test]
 fn a_call_that_never_comes_back_with_five_arguments_runs_everywhere() {
     let package = support::Package::new(
@@ -413,11 +390,8 @@ fn a_call_that_never_comes_back_with_five_arguments_runs_everywhere() {
     }
 }
 
-/// A byte an arm leaves with, where the `if`'s answer is read whole, prints
-/// as itself on every target. The 6502 worked the arm's answer
-/// out in the place the `if`'s lives, one byte of it, and left the byte
-/// above as it found it, so `223` printed as `65503`: the writer probe's
-/// twin printed a wrong checksum with both backends this way.
+/// The 6502 once computed the arm's result into one byte of the `if`'s
+/// place and left the byte above unchanged, so `223` printed as `65503`.
 #[test]
 fn a_byte_an_arm_leaves_with_prints_as_itself_everywhere() {
     let package = support::Package::new(
@@ -445,10 +419,9 @@ fn a_byte_an_arm_leaves_with_prints_as_itself_everywhere() {
     }
 }
 
-/// `<<` and `>>` are `shift_left` and `shift_right` on `Nat` and every
-/// unsigned word, on every target: at each count from 0 to 70, past every
-/// word's width, where a word shifts to nought. Each type is a program of
-/// its own, so the 6502's image holds one type's shifts.
+/// Counts run from 0 to 70, past every word's width, where a word shifts
+/// to 0. Each type is its own program, so the 6502's image contains one
+/// type's shifts.
 #[test]
 fn shift_operators_are_the_shift_methods_everywhere() {
     for (name, width, expected) in [
@@ -475,9 +448,6 @@ fn shift_operators_are_the_shift_methods_everywhere() {
     }
 }
 
-/// A program that counts the counts from 0 to 70 at which `<<` and `>>`
-/// differ from `shift_left` and `shift_right` on `name`, and says what one
-/// shifted to its top bit and past it is.
 fn write_shift_program(name: &str, width: u32) -> String {
     let of = |nat: &str| match name {
         "Nat" => nat.to_owned(),
@@ -516,9 +486,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
     )
 }
 
-/// A record has no `cmp`, and the refusal's help names the two ways to
-/// order records: by a key, or in a type over the record that writes its
-/// `cmp`. Both sort alike on every target, ties left in the order given.
+/// Both sorts leave ties in the order given, so they agree.
 #[test]
 fn records_sort_by_a_key_or_a_written_cmp_everywhere() {
     let package = support::Package::new(
@@ -554,16 +522,12 @@ fn records_sort_by_a_key_or_a_written_cmp_everywhere() {
     }
 }
 
-/// Build `entry` for `target` and run it with `input` on
-/// standard input.
 fn run_on(target: &str, entry: &Path, input: &[u8]) -> Ran {
     support::faun(&["run", "--target", target], entry, &[], input)
 }
 
-/// A call going deeper than the stack has room for ends the program saying
-/// so on standard error, with a status of its own, rather than with a fault
-/// and nothing said. The stack is held to eight megabytes, as a shell
-/// usually starts it, so the call runs out of room wherever this runs.
+/// The stack is limited to eight megabytes, as a shell usually starts it,
+/// so the call runs out of room wherever this runs.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn a_call_too_deep_for_the_stack_says_so() {
@@ -593,18 +557,15 @@ fn a_call_too_deep_for_the_stack_says_so() {
     assert_eq!(output.status.code(), Some(3));
 }
 
-/// A program reading its standard input to the end: one held open, it
-/// waits on for good.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const WAITS: &str = "waits : {args: List(Str), stdin: List(U8)} -> Nat
     waits(input) -> input.stdin.len()
 
     main!(host) -> host.run_stdin!(waits)";
 
-/// A program a signal stops is said to have been, and `faun run` answers
-/// as a shell does, 128 and the signal's number. No Faun program can raise
-/// one, so this one waits on standard input, which is held open, until
-/// the test kills it. Whatever goes wrong, a minute ends the wait.
+/// `faun run` exits with 128 plus the signal's number, as a shell does. No
+/// Faun program can raise a signal, so this one waits on standard input,
+/// which is held open, until the test kills it.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn a_program_a_signal_stops_is_said_to_be() {
@@ -620,7 +581,6 @@ fn a_program_a_signal_stops_is_said_to_be() {
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_mins(1);
-    // Until the program runs, or `faun` ends without running it.
     let started = poll_until(deadline, || {
         find_running_program(faun.id()).map_or_else(
             || faun.try_wait().unwrap().map(Err),
@@ -648,8 +608,6 @@ fn a_program_a_signal_stops_is_said_to_be() {
     assert_eq!(status.code(), Some(128 + 9));
 }
 
-/// What `poll` first answers, asked every ten milliseconds until
-/// `deadline`, past which it is `None`.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn poll_until<T>(deadline: std::time::Instant, mut poll: impl FnMut() -> Option<T>) -> Option<T> {
     while std::time::Instant::now() < deadline {
@@ -661,9 +619,8 @@ fn poll_until<T>(deadline: std::time::Instant, mut poll: impl FnMut() -> Option<
     None
 }
 
-/// The process `faun run`, `faun`, runs its program as, once it is that
-/// program rather than `faun` about to become it: a child whose first
-/// argument is the image `faun` wrote.
+/// A child counts only once its first argument is the image `faun` wrote,
+/// so `faun` about to become the program is not taken for it.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn find_running_program(faun: u32) -> Option<u32> {
     let image = format!("faun-run-{faun}/program");
@@ -678,12 +635,12 @@ fn find_running_program(faun: u32) -> Option<u32> {
         else {
             continue;
         };
-        // A process may end while it is read; it is then no candidate.
+        // A process may end while it is read; it is then skipped.
         let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
             continue;
         };
-        // The parent is the second field after the name, which closes with
-        // the last `)`, since a name may hold one.
+        // The parent is the second field after the name. The name ends at
+        // the last `)`, since a name may contain one.
         let after_name = stat.rsplit_once(')').map_or("", |(_, rest)| rest);
         let parent = after_name.split_whitespace().nth(1);
         if parent != Some(faun.to_string().as_str()) {
@@ -700,8 +657,6 @@ fn find_running_program(faun: u32) -> Option<u32> {
     None
 }
 
-/// The standard-input runner reads the input to its end and hands it to the
-/// program beside the arguments.
 #[test]
 fn the_stdin_runner_hands_the_program_arguments_and_input() {
     let both = support::Package::new(
@@ -748,11 +703,6 @@ fn the_stdin_runner_hands_the_program_arguments_and_input() {
     );
 }
 
-/// Ori's Advent of Code programs and example libraries, ported, and the
-/// ratchet's probes: every expectation each file's package holds. A library
-/// is asked through its root, `src/<library>.fn`, which asks every module of
-/// it: an inner module resolves its imports from that root, so it is no
-/// package by itself.
 #[test]
 fn the_ported_programs_and_libraries_hold() {
     let mut files = Vec::new();
@@ -788,8 +738,8 @@ fn the_ported_programs_and_libraries_hold() {
     });
 }
 
-/// Whether `path` is a module of a library's `src` other than its root,
-/// the one named for the library.
+/// An inner module resolves its imports from its library's root,
+/// `src/<library>.fn`, so it is no package by itself.
 fn is_inner_module(path: &Path) -> bool {
     let Some(src) = path.parent() else {
         return false;
@@ -801,8 +751,6 @@ fn is_inner_module(path: &Path) -> bool {
     library != path.file_stem()
 }
 
-/// The grammar, construct by construct: every expectation of the syntax
-/// examples holds.
 #[test]
 fn the_syntax_examples_hold() {
     let Checked { failed, count } = support::test_file(&example("syntax/main.fn"));
@@ -810,10 +758,9 @@ fn the_syntax_examples_hold() {
     assert_eq!(count, 178);
 }
 
-/// The n-body benchmark's energies, after nought, one and ten steps, are
-/// the ones the benchmarks game gives: built and run on this machine as
-/// `faun test` does, since its floats are the machine's own. The unsigned
-/// copy infers every type the signed one writes, and gives the same.
+/// These run as `faun test` does, since their floats are the machine's own.
+///
+/// The unsigned copy infers every type the signed one writes.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn the_nbody_examples_hold() {
@@ -829,9 +776,6 @@ fn the_nbody_examples_hold() {
     }
 }
 
-/// The spectral-norm benchmark's norms, at sizes one, ten and a hundred,
-/// are the ones its C reference gives, the last the benchmarks game's own:
-/// built and run on this machine as `faun test` does.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn the_spectralnorm_example_holds() {
@@ -872,8 +816,8 @@ fn check_fasta_line_breaks(image: &Path) {
     }
 }
 
-// Compare the packed image with a direct 50-step orbit, including the
-// first escaping iterate and every possible width of the trailing byte.
+// The widths cover the first escaping iterate and every possible width of
+// the trailing byte.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn check_mandelbrot_rows(image: &Path) {
     for n in [0_u16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 57, 101] {
@@ -907,8 +851,7 @@ fn check_mandelbrot_rows(image: &Path) {
     }
 }
 
-/// Each benchmarks-game program, built and run at the size the game checks
-/// it at, writes the game's own output; k-nucleotide reads what fasta writes.
+/// Each size is the one the benchmarks game checks the program at.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn the_benchmarks_game_programs_write_the_games_output() {
@@ -952,8 +895,6 @@ fn the_benchmarks_game_programs_write_the_games_output() {
     std::fs::remove_dir_all(&built).unwrap();
 }
 
-/// Ori's Newton's method, ported: its expectations hold, and running it
-/// prints the square root of two.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn newton_finds_the_square_root_of_two() {
@@ -973,7 +914,6 @@ fn newton_finds_the_square_root_of_two() {
     );
 }
 
-/// Quicksort, as the README shows it: its expectations hold.
 #[test]
 fn quicksort_sorts_numbers_and_strings() {
     let Checked { failed, count } = support::test_file(&example("quicksort.fn"));
@@ -981,8 +921,6 @@ fn quicksort_sorts_numbers_and_strings() {
     assert_eq!(count, 2);
 }
 
-/// A DPLL SAT solver: its expectations hold, refuting what has no model, and
-/// running it colours the map of Australia in three colours.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn the_sat_solver_colours_australia_and_refutes_the_impossible() {
@@ -1002,8 +940,7 @@ fn the_sat_solver_colours_australia_and_refutes_the_impossible() {
     );
 }
 
-/// The benchmark programs' own expectations hold, so a timing measures a
-/// program that answers rightly.
+/// A timing measures only a program whose expectations hold.
 #[test]
 fn the_benchmark_programs_hold() {
     for name in ["bench/grep.fn", "bench/sat.fn"] {
@@ -1013,8 +950,6 @@ fn the_benchmark_programs_hold() {
     }
 }
 
-/// Regular expressions by Brzozowski derivatives: its expectations hold,
-/// `(a*)*b` among them, and running it says which texts a pattern matches.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn regular_expressions_match_by_derivatives() {
@@ -1040,8 +975,6 @@ fn regular_expressions_match_by_derivatives() {
     );
 }
 
-/// Connected components after the Python cookbook's, without the graph
-/// library: its expectations hold.
 #[test]
 fn connected_components_group_what_each_walk_reaches() {
     let Checked { failed, count } = support::test_file(&example("components.fn"));
@@ -1049,9 +982,8 @@ fn connected_components_group_what_each_walk_reaches() {
     assert_eq!(count, 3);
 }
 
-/// Ori's rock-paper-scissors round robin, ported: its expectations hold,
-/// and seed 42 over a hundred rounds gives the standings Ori's README
-/// shows.
+/// The standings are the ones Ori's README shows for seed 42 over a hundred
+/// rounds.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn the_rps_arena_plays_ori_s_tournament() {
@@ -1078,9 +1010,6 @@ fn the_rps_arena_plays_ori_s_tournament() {
     );
 }
 
-/// What opening a file meets, as Linux says it: nothing there, something
-/// there already, and a name reaching above where the program runs. A
-/// write goes where the file was opened to write it.
 #[test]
 fn files_answer_what_opening_one_met() {
     let package = support::Package::new(
@@ -1129,10 +1058,9 @@ fn files_answer_what_opening_one_met() {
     assert_eq!(ran.files["here.txt"], b"there!");
 }
 
-/// The generator answers exactly what was asked: none without asking,
-/// 32, and 100000, which Linux hands over in more than one draw. Two
-/// draws differ, and so do two runs, on every target with a generator;
-/// the 6502 has none, so a program asking for one is refused there.
+/// Linux returns 100000 bytes in more than one draw.
+///
+/// The 6502 has no generator, so a program asking for one is refused there.
 #[test]
 fn entropy_draws_exactly_what_was_asked() {
     let package = support::Package::new(
@@ -1175,7 +1103,6 @@ fn entropy_draws_exactly_what_was_asked() {
     assert!(error.contains("`EntropyError` is not exported"), "{error}");
 }
 
-/// `package` built for the 6502, which has no host for what it asks.
 fn build_for_6502(package: &support::Package) -> Ran {
     support::faun(
         &["build", "--target", "mos6502-sim65"],
@@ -1185,9 +1112,6 @@ fn build_for_6502(package: &support::Package) -> Ran {
     )
 }
 
-/// A generator seeded from the host's entropy deals the whole deck, each
-/// card once, and two runs deal it differently, on every target with a
-/// generator.
 #[test]
 fn a_generator_seeded_from_entropy_deals_differently() {
     let deal = example("libraries/random/examples/deal.fn");
@@ -1215,10 +1139,7 @@ fn a_generator_seeded_from_entropy_deals_differently() {
     }
 }
 
-/// The monotonic clock never goes back: a moment read after another is
-/// no earlier, how long passed between them is no less than nothing, and
-/// the other way round no more, on every target with a clock; the 6502 has
-/// none, so a program reading one is refused there.
+/// The 6502 has no clock, so a program reading one is refused there.
 #[test]
 fn the_monotonic_clock_never_goes_back() {
     let package = support::Package::new(
@@ -1256,10 +1177,7 @@ fn the_monotonic_clock_never_goes_back() {
     assert!(error.contains("`Monotonic` is not exported"), "{error}");
 }
 
-/// The wall clock says the time this test runs at, as the system does: its
-/// whole seconds after the epoch lie between those the test read either
-/// side, and it prints as RFC 3339 in UTC, on every target with a clock;
-/// the 6502 has none, so a program reading one is refused there.
+/// The 6502 has no clock, so a program reading one is refused there.
 #[test]
 fn the_wall_clock_says_the_time_of_day() {
     let package = support::Package::new(
@@ -1302,11 +1220,7 @@ fn the_wall_clock_says_the_time_of_day() {
     assert!(error.contains("`WallClock` is not exported"), "{error}");
 }
 
-/// A sleep never wakes before it was asked to: `sleep!` for 20 ms leaves
-/// at least that long between the moments read either side, `sleep_until!`
-/// a deadline wakes no earlier than it, and a deadline already past, or a
-/// length less than none, returns, on every target with a clock. Nothing
-/// says how late a sleep may wake, so nothing here asks.
+/// Nothing says how late a sleep may wake, so nothing here asks.
 #[test]
 fn a_sleep_never_wakes_early() {
     let package = support::Package::new(
@@ -1339,10 +1253,6 @@ fn a_sleep_never_wakes_early() {
     }
 }
 
-/// An effect hands an effectful callback on, and calls it as an effect, in
-/// order: `List.each!` hands each word, with standard output, to `shout!`,
-/// and a walk of its own hands `shout!` on a callback it was itself handed;
-/// on every target.
 #[test]
 fn an_effect_calls_the_effectful_callback_it_is_handed_in_order() {
     let package = support::Package::new(
@@ -1380,12 +1290,8 @@ fn an_effect_calls_the_effectful_callback_it_is_handed_in_order() {
     }
 }
 
-/// A read the kernel refuses answers its error, never the end of the
-/// stream: reading a directory is an error, `IsADirectory` on Linux and
-/// whatever a WASI runner says. What a read answers
-/// beside its bytes is a count or `-errno`, and was once taken to be no
-/// larger than a list can be long, which cut an error's high bits off and
-/// left it a count of nought, the end.
+/// A read returns a count or `-errno` beside its bytes; cutting an error's
+/// high bits off would leave it a count of zero, the end.
 #[test]
 fn a_refused_read_answers_its_error_rather_than_the_end() {
     let package = support::Package::new(
@@ -1422,9 +1328,7 @@ fn a_refused_read_answers_its_error_rather_than_the_end() {
     }
 }
 
-/// Appending writes after a list's end where nothing else holds its
-/// buffer, and otherwise grows it with room after: twenty thousand appends
-/// are linear work, which a copy per append would not finish.
+/// A copy per append would not finish twenty thousand appends.
 #[test]
 fn appends_are_linear_work() {
     let package = support::Package::new(
@@ -1442,11 +1346,10 @@ fn appends_are_linear_work() {
     assert_eq!(package.run(), 20000 % 256);
 }
 
-/// A search answering every leaf of a tree, asked only for the first, stops
-/// at the first: the joins of its two halves try the second only where the
-/// first is empty. Sixty levels are 2^60 leaves, which building them all
-/// would never finish. Leaving the rest out is allowed rather than
-/// promised, so this tests the compiler, not the language.
+/// Sixty levels are 2^60 leaves, which building them all would never finish.
+///
+/// Leaving the rest out is allowed rather than promised, so this tests the
+/// compiler, not the language.
 #[test]
 fn a_search_asked_for_its_first_answer_stops_there() {
     let package = support::Package::new(
@@ -1461,11 +1364,9 @@ fn a_search_asked_for_its_first_answer_stops_there() {
     assert_eq!(package.run(), 0);
 }
 
-/// The same search walked, by a filter or a map before its first element,
-/// a test of whether it is empty, or a `find` or an `any`, stops at what
-/// the walk settles on. Each walk of 2^60 leaves answers at once; on a tree
-/// of sixteen they agree with the leaves worked out by hand, a search that
-/// finds nothing included. This tests the compiler, not the language.
+/// On a tree of sixteen, the expected leaves were computed manually.
+///
+/// This tests the compiler, not the language.
 #[test]
 fn a_search_walked_for_its_first_answer_stops_there() {
     let package = support::Package::new(
@@ -1497,10 +1398,8 @@ fn a_search_walked_for_its_first_answer_stops_there() {
     assert_eq!(package.run(), 56);
 }
 
-/// Joining a short list before a long one nothing else holds writes it in
-/// the room before the long one, and otherwise grows that with room
-/// before: two hundred thousand joins are linear work, which a copy of the
-/// long list per join would not finish.
+/// A copy of the long list per join would not finish two hundred thousand
+/// joins.
 #[test]
 fn joins_before_a_list_are_linear_work() {
     let package = support::Package::new(

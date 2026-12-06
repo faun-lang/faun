@@ -1,20 +1,17 @@
-//! A list made only to be walked once, or only to be compared, is never
+//! A list built only to be walked once, or only to be compared, is never
 //! built: `List.range(n).fold(...)`, `List.repeat(x, n).sum()` and a walk
-//! through `List.range(n).map(...)` cost what the loop written by hand
-//! costs, and so does `key == [grey]`, which the comparison takes apart
-//! where the caller made it.
+//! through `List.range(n).map(...)` cost what the explicit loop costs, and
+//! so does `key == [grey]`, which the comparison destructures where the
+//! caller built it.
 mod support;
 
 use support::{Counted, Package, run_counting_fuel};
 
-/// What a program printed, and the fuel it spent.
 struct Measured {
     printed: String,
     fuel: u64,
 }
 
-/// The fuel a program spends on `steps` bytes of input, which it takes as
-/// how many steps to make, and what it prints.
 fn measure_fuel(package: &Package, steps: usize) -> Measured {
     let Counted {
         status,
@@ -28,7 +25,6 @@ fn measure_fuel(package: &Package, steps: usize) -> Measured {
     }
 }
 
-/// What 100 steps more cost, a step.
 fn measure_step_cost(package: &Package) -> Measured {
     let Measured { fuel: first, .. } = measure_fuel(package, 100);
     let Measured {
@@ -41,8 +37,6 @@ fn measure_step_cost(package: &Package) -> Measured {
     }
 }
 
-/// A program making `steps` steps, each of them `step(at, total)`, which
-/// the definitions in `source` define, printing the total.
 fn build_stepping_program(name: &str, source: &str) -> Package {
     Package::new(
         name,
@@ -63,8 +57,8 @@ fn build_stepping_program(name: &str, source: &str) -> Package {
     )
 }
 
-/// That the natural spelling of a step prints what the loop written by
-/// hand prints, and costs no more than `slack` percent more a step.
+/// `slack` is the percentage a natural step may cost above the explicit
+/// loop.
 fn assert_as_cheap(name: &str, slack: u64, natural: &str, by_hand: &str) {
     let natural = build_stepping_program(name, natural);
     let by_hand = build_stepping_program(&format!("{name}-by-hand"), by_hand);
@@ -103,9 +97,8 @@ fn a_range_folded_is_never_built() {
     );
 }
 
-/// A fold over a range whose step ignores the element counts its steps and
-/// nothing else: the index the range would have handed it is never worked
-/// out, so it costs what stepping `n.times` costs.
+/// The step ignores the element, so the index the range would pass it is
+/// never computed, and the fold costs what stepping `n.times` costs.
 #[test]
 fn a_range_folded_without_its_elements_costs_what_times_costs() {
     assert_as_cheap(
@@ -122,9 +115,8 @@ fn a_range_folded_without_its_elements_costs_what_times_costs() {
     );
 }
 
-/// A program printing `fib` of a number it reads from its input, its bytes
-/// as the digits of a number base 256 and their count added, so nothing
-/// bounds it: as many zero bytes, that many.
+/// The input's byte count is added to the number its bytes spell in base
+/// 256, so nothing bounds it: as many zero bytes, that many.
 fn build_reading_program(name: &str, source: &str) -> Package {
     Package::new(
         name,
@@ -144,7 +136,7 @@ fn build_reading_program(name: &str, source: &str) -> Package {
     )
 }
 
-/// A count taken one from where a pattern has already found it a step
+/// Taking one from a count that a pattern has already found to be a step
 /// costs what the step's own predecessor does, as `n.times` reads it.
 #[test]
 fn a_count_taken_one_from_costs_what_times_costs() {
@@ -206,8 +198,7 @@ fn a_repeat_summed_is_never_built() {
 
 #[test]
 fn a_range_filtered_and_mapped_through_recursion_is_never_built() {
-    // Queens: each column a queen can stand in, the ways to fill the rows
-    // after it summed, which walks a range again for every queen placed.
+    // Queens, which walks a range again for every queen placed.
     assert_as_cheap(
         "unbuilt-queens",
         20,
@@ -252,7 +243,7 @@ fn a_range_filtered_and_mapped_through_recursion_is_never_built() {
 
 #[test]
 fn a_list_literal_compared_is_never_built() {
-    // PNG's tRNS: a grey sample hidden where it is the key's one element.
+    // PNG's tRNS: a grey sample is hidden where it is the key's one element.
     assert_as_cheap(
         "unbuilt-literal",
         5,
@@ -278,7 +269,7 @@ fn a_list_literal_compared_is_never_built() {
 
 #[test]
 fn a_longer_literal_compared_is_taken_apart_an_element_at_a_time() {
-    // And an RGB sample, three elements against three.
+    // PNG's tRNS for an RGB sample, three elements against three.
     assert_as_cheap(
         "unbuilt-literal-rgb",
         2,
@@ -304,9 +295,8 @@ fn a_longer_literal_compared_is_taken_apart_an_element_at_a_time() {
 
 #[test]
 fn a_range_mapped_and_read_by_position_is_never_built() {
-    // Each element read once, by `get` at a position counted up, and two
-    // positions past the end, which find nothing there as they would in
-    // the list built.
+    // `get` also reads two positions past the end, which find nothing there
+    // as they would in the list built.
     assert_as_cheap(
         "unbuilt-positions",
         5,

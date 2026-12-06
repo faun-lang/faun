@@ -12,18 +12,15 @@ use std::process::{Command, Stdio};
 
 use support::{BuiltExamples, exit_code, library, pipe};
 
-/// The examples, built once for each test.
 fn build_gzip() -> BuiltExamples {
     BuiltExamples::new("gzip", &["gzip", "gunzip"])
 }
 
-/// The status a command left with, and what it wrote.
 struct Finished {
     status: i32,
     output: Vec<u8>,
 }
 
-/// `command` run on `input`.
 fn run(command: &mut Command, input: &[u8]) -> Finished {
     let output = pipe(command.stderr(Stdio::null()), input);
     Finished {
@@ -32,13 +29,11 @@ fn run(command: &mut Command, input: &[u8]) -> Finished {
     }
 }
 
-/// An input to compress, and its name.
 struct Input {
     name: String,
     bytes: Vec<u8>,
 }
 
-/// The flate fixtures' inputs, a run, and bytes from a fixed xorshift.
 fn collect_inputs() -> Vec<Input> {
     let dir = library("flate").join("fixtures/input");
     let mut found: Vec<_> = std::fs::read_dir(&dir)
@@ -110,7 +105,6 @@ fn gzip_reads_what_the_library_writes() {
     }
 }
 
-/// `gzip -lN` finds the name the library put in the header.
 #[test]
 fn gzip_finds_the_name_the_library_wrote() {
     let built = build_gzip();
@@ -143,8 +137,8 @@ fn the_library_reads_what_gzip_writes() {
             assert!(back == *input, "{name} at {level} reads back");
         }
     }
-    // Every input as a member of its own, one after another, as `cat`
-    // joins them, and padded with zeros as a tape pads them.
+    // `cat` joins members one after another, and a tape pads them with
+    // zeros.
     let mut joined = Vec::new();
     let mut file = Vec::new();
     for Input { bytes: input, .. } in &all {
@@ -216,8 +210,6 @@ fn the_library_reads_the_header_gzip_wrote() {
     );
 }
 
-/// Every file cut short is refused with status one, and a bit flipped
-/// anywhere is refused or read as the same input, never a crash.
 #[test]
 fn a_damaged_file_is_refused() {
     let built = build_gzip();

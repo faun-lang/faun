@@ -1,19 +1,14 @@
-//! Files handled at random, held to what each way through does with them.
+//! Generates random programs that pass files around, and checks that every
+//! path through each one consumes each file exactly once.
 //!
-//! Each program opens one to three files and hands them to `run!`, whose
-//! body reads them, closes them, hands them to helpers that close them or
-//! only read them, closes two at once through a tuple or a list, puts them
-//! in a tuple taken apart again, a chain of a declared recursive type or a
-//! `Result`, and goes one way or another on a `Bool` it was handed. Each body
-//! is made so that every way through uses up each file exactly once; some
-//! are then broken on one way, by leaving something holding a file unused,
-//! using it up again, or reading a file after it was used up or moved.
-//!
-//! Checking must refuse each broken program and accept each whole one, and
-//! a whole one, run, must leave no file open and ask nothing of one it
-//! closed. That a refused program is broken is known from how it was made;
-//! that an accepted one is whole is also seen where it runs, so a checker
-//! accepting what it should not is caught even where the making is wrong.
+//! Each program opens one to three files and passes them to `run!`, whose
+//! body reads them, closes them, passes them to helpers, groups them in
+//! tuples, lists, a `Chain`, a `Result` or a `Bundle`, and branches on a
+//! `Bool`. Some bodies are then broken on one path: a file is left open,
+//! consumed twice, or read after it was consumed or moved. The checker must
+//! reject each broken program and accept each whole one. A whole one, run,
+//! must leave no file open and use none it closed, which catches a wrong
+//! acceptance even where the generator is wrong.
 
 mod support;
 
@@ -22,65 +17,43 @@ use std::fmt::Write as _;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Package, Tracked, run_tracking_files};
 
-/// How many programs are written, unless `FAUN_RESOURCE_CASES` says.
+/// `FAUN_RESOURCE_CASES` overrides this count.
 const CASES: usize = 80;
 
-/// What a name holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
     File,
     Tuple(Box<Self>, Box<Self>),
-    /// A `Chain`, `[Link(File, Chain), End]`.
     Chain,
-    /// A `Result(File, IoError)`.
     Result,
-    /// A `Bundle`, `[Bound(Wrapper, File)]`, which a `Wrapper` may hold in
-    /// turn: two types reaching each other, as one holding a file through
-    /// the other does.
+    /// `Bundle` and `Wrapper` refer to each other, as two types do when one
+    /// contains a file through the other.
     Bundle,
-    /// A `Wrapper`, `[Wrap(Bundle), Empty]`.
     Wrapper,
 }
 
-/// One line of a body, on what it names.
 #[derive(Clone, Debug)]
 enum Step {
-    /// `f.read!(1)`, which lends the file.
     Read(String),
-    /// `peek!(f)`, a helper that only reads it.
     Peek(String),
-    /// `f.close!()`.
     Close(String),
-    /// `close_it!(f)`, a helper that closes it.
     CloseVia(String),
-    /// `close_both!((f, g))`.
     ClosePair(String, String),
-    /// `close_all!([f, g, ...])`.
     CloseList(Vec<String>),
-    /// `t = (a, b)`.
     Tuple(String, String, String),
-    /// `(a, b) = t`.
     Split(String, String, String),
-    /// `c = Link(f, End)`, or `Link(f, chain)` onto one held already.
     Link(String, String, Option<String>),
-    /// `close_chain!(c)`.
     CloseChain(String),
-    /// `r = Ok(f)`.
     Wrap(String, String),
-    /// `release!(r)`.
     Release(String),
-    /// `u = Bound(Empty, f)`.
     Bind(String, String),
-    /// `w = Wrap(u)`.
     Wrap2(String, String),
-    /// `close_bundle!(u)`.
     CloseBundle(String),
-    /// `close_wrapper!(w)`.
     CloseWrapper(String),
 }
 
 impl Step {
-    /// The names this uses up or moves into another.
+    /// Includes the names moved into another value.
     fn consumed_names(&self) -> Vec<String> {
         match self {
             Self::Read(_) | Self::Peek(_) => Vec::new(),
@@ -104,7 +77,7 @@ impl Step {
         }
     }
 
-    /// Whether this uses what it takes up, rather than moving it on.
+    /// Whether this step closes what it consumes rather than moving it.
     const fn is_consuming(&self) -> bool {
         matches!(
             self,
@@ -120,15 +93,12 @@ impl Step {
     }
 }
 
-/// Lines, then an answer or a way on for each of a `Bool`'s values.
 #[derive(Clone, Debug)]
 struct Block {
     steps: Vec<Step>,
     branch: Option<Branch>,
 }
 
-/// A way on for each of a `Bool`'s values: which condition is asked, and
-/// the block for each answer.
 #[derive(Clone, Debug)]
 struct Branch {
     condition: usize,
@@ -136,14 +106,12 @@ struct Branch {
     no: Box<Block>,
 }
 
-/// A name held, and what it holds.
 #[derive(Clone, Debug)]
 struct Owned {
     name: String,
     kind: Kind,
 }
 
-/// How a whole body was broken.
 #[derive(Clone, Copy, Debug)]
 enum Broken {
     LeftOpen,
@@ -151,7 +119,7 @@ enum Broken {
     ReadMoved,
 }
 
-/// A generator of numbers that says the same each run.
+/// Draws the same numbers every run.
 struct Draw(u64);
 
 impl Draw {
@@ -168,8 +136,7 @@ impl Draw {
     }
 }
 
-/// The names a body holds, each with what it holds, and how many it has
-/// named so far, so that each it makes is new.
+/// `name_count` counts every name created so far, so each new name is unique.
 struct BodyBuilder<'a> {
     draw: &'a mut Draw,
     name_count: &'a mut usize,
@@ -189,11 +156,10 @@ impl BodyBuilder<'_> {
         format!("{prefix}{}", self.name_count)
     }
 
-    /// One step on what `open` holds, which it updates.
     fn draw_step(&mut self, open: &mut Vec<Owned>) -> Step {
         loop {
-            // Types reaching each other are drawn twice as often: how one
-            // holds a file through the other is the subtlest thing asked.
+            // Types that refer to each other are drawn twice as often:
+            // containing a file through the other is the subtlest case.
             let choice = self.draw.below(20);
             let drawn = match choice {
                 0..=5 => self.draw_file_step(choice, open),
@@ -207,7 +173,6 @@ impl BodyBuilder<'_> {
         }
     }
 
-    /// One of the names `open` holds that `predicate` says of what they hold.
     fn pick_name(&mut self, open: &[Owned], predicate: fn(&Kind) -> bool) -> Option<String> {
         let names: Vec<&String> = open
             .iter()
@@ -297,7 +262,6 @@ impl BodyBuilder<'_> {
         })
     }
 
-    /// Steps using up everything `open` holds.
     fn finish(&mut self, open: &mut Vec<Owned>) -> Vec<Step> {
         let mut steps = Vec::new();
         while let Some(Owned { name, kind }) = open.first().cloned() {
@@ -318,7 +282,7 @@ impl BodyBuilder<'_> {
         steps
     }
 
-    /// A block using up each of `open` exactly once on every way through.
+    /// Every path through the block consumes each of `open` exactly once.
     fn draw_block(&mut self, mut open: Vec<Owned>, depth: usize) -> Block {
         let mut steps = Vec::new();
         for _ in 0..self.draw.below(5) {
@@ -348,7 +312,6 @@ impl BodyBuilder<'_> {
     }
 }
 
-/// What `open` holds once `step` has been taken.
 fn apply_step(step: &Step, open: &mut Vec<Owned>) {
     let kind_of = |open: &[Owned], name: &str| {
         open.iter()
@@ -385,7 +348,6 @@ fn apply_step(step: &Step, open: &mut Vec<Owned>) {
     open.extend(created);
 }
 
-/// What uses up a name holding `kind` again, where a step after it would.
 fn consume_again(name: &str, kind: &Kind, name_count: &mut usize) -> Step {
     *name_count += 1;
     match kind {
@@ -402,8 +364,8 @@ fn consume_again(name: &str, kind: &Kind, name_count: &mut usize) -> Step {
     }
 }
 
-/// `block` broken on one way through, as `broken` says, where it can be.
-/// `open` is what is held where the block begins.
+/// Returns false where `block` cannot be broken as `broken` says. `open`
+/// contains the names live where `block` begins.
 fn break_one(
     draw: &mut Draw,
     block: &mut Block,
@@ -411,7 +373,6 @@ fn break_one(
     broken: Broken,
     name_count: &mut usize,
 ) -> bool {
-    // What is held before each step, so that what a step takes is known.
     let mut before = Vec::with_capacity(block.steps.len());
     for step in &block.steps {
         before.push(open.clone());
@@ -451,7 +412,6 @@ fn break_one(
     true
 }
 
-/// `block` broken at its step `at`, which `held` is what is held before.
 fn break_at(
     draw: &mut Draw,
     block: &mut Block,
@@ -517,8 +477,8 @@ fn spell_step(step: &Step, at: usize) -> String {
     }
 }
 
-/// `block` as the lines of a body indented by `indent`, its last line its
-/// answer; `next` numbers what each line binds.
+/// The last line is the block's result. `next` numbers what each line
+/// binds.
 fn spell_block(block: &Block, indent: usize, next: &mut usize) -> String {
     let pad = " ".repeat(indent);
     let mut written = String::new();
@@ -541,8 +501,6 @@ fn spell_block(block: &Block, indent: usize, next: &mut usize) -> String {
     written
 }
 
-/// The helpers every program may call, and the types holding files they
-/// close.
 const HELPERS: &str = "Chain : [Link(File, Chain), End]
 Bundle : [Bound(Wrapper, File)]
 Wrapper : [Wrap(Bundle), Empty]
@@ -604,7 +562,6 @@ release!(Ok(file)) -> (
 release!(Err(_)) -> 0
 ";
 
-/// Several as one: one alone, or a tuple of them.
 fn join_as_tuple(parts: &[String]) -> String {
     match parts {
         [one] => one.clone(),
@@ -627,8 +584,6 @@ fn write_program(files: usize, conditions: [bool; 2], body: &Block) -> String {
     written
 }
 
-/// `start!`, handing what `main!` opened to `run!` where all of it opened,
-/// and `main!`.
 fn write_start(files: usize, conditions: [bool; 2]) -> String {
     let names =
         |prefix: &str| -> Vec<String> { (0..files).map(|at| format!("{prefix}{at}")).collect() };
@@ -662,7 +617,6 @@ fn write_start(files: usize, conditions: [bool; 2]) -> String {
     written
 }
 
-/// `main!`, opening `files` files and handing them to `start!`.
 fn write_main(files: usize) -> String {
     let mut written = "main! : Host -> []\nmain!(host) -> (\n".to_owned();
     for at in 0..files {
@@ -682,9 +636,6 @@ fn write_main(files: usize) -> String {
     written
 }
 
-/// What is wrong of one program: refused where it is whole, accepted where
-/// it is broken, or, accepted and run, a file left open or asked of after
-/// it was closed.
 fn judge(at: usize, source: &str, broken: Option<Broken>) -> Option<String> {
     let package = Package::new(&format!("resources-{at}"), source);
     let lowered = std::panic::catch_unwind(|| {
@@ -739,13 +690,11 @@ fn every_way_through_uses_up_each_file_once() {
     );
 }
 
-/// A program drawn, and how it was broken, if it was.
 struct Drawn {
     broken: Option<Broken>,
     source: String,
 }
 
-/// A program drawn whole, and broken where `broken` says how.
 fn draw_program(draw: &mut Draw) -> Drawn {
     let files = 1 + draw.below(3);
     let open: Vec<Owned> = (0..files)

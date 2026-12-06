@@ -1,21 +1,20 @@
 //! A natural a loop carries is a machine word wherever its range is proven
-//! to fit one, and exact everywhere else: a position stepped under a guard
-//! comparing it with a list's length, and a count below a constant joined
-//! to another test by `&`, cost what the same loop over `U64` costs, while
-//! a natural whose guard is no length crosses every word width and stays
-//! the number it is, on every target.
+//! to fit one, and exact everywhere else.
+//!
+//! A position stepped under a guard comparing it with a list's length, and a
+//! count below a constant joined to another test by `&`, cost what the same
+//! loop over `U64` costs. A natural whose guard is no length crosses every
+//! word width and stays the number it is, on every target.
 mod support;
 
 use std::process::Command;
 use support::{Counted, MACHINES, Package, Ran, faun, run_counting_fuel};
 
-/// What a program printed, and the fuel it spent.
 struct Measured {
     printed: String,
     fuel: u64,
 }
 
-/// The fuel a program spends on `steps` bytes of input, and what it prints.
 fn measure_fuel(package: &Package, steps: usize) -> Measured {
     let input: Vec<u8> = (0..steps)
         .map(|at| u8::try_from(at * 7 % 13).unwrap())
@@ -32,7 +31,6 @@ fn measure_fuel(package: &Package, steps: usize) -> Measured {
     }
 }
 
-/// What 100 bytes of input more cost, a byte.
 fn measure_byte_cost(package: &Package) -> Measured {
     let Measured { fuel: first, .. } = measure_fuel(package, 200);
     let Measured {
@@ -45,7 +43,6 @@ fn measure_byte_cost(package: &Package) -> Measured {
     }
 }
 
-/// A program printing `walk(input.stdin)`, which `source` defines.
 fn build_walking_program(name: &str, source: &str) -> Package {
     Package::new(
         name,
@@ -62,8 +59,6 @@ fn build_walking_program(name: &str, source: &str) -> Package {
     )
 }
 
-/// That the natural spelling prints what the workaround over `U64` prints,
-/// and costs no more than `slack` percent more a byte.
 fn assert_as_cheap(name: &str, slack: u64, natural: &str, workaround: &str) {
     let Measured {
         printed: natural_printed,
@@ -82,7 +77,7 @@ fn assert_as_cheap(name: &str, slack: u64, natural: &str, workaround: &str) {
 
 #[test]
 fn a_position_below_a_length_is_a_word() {
-    // `at + 2 < input.len()` bounds `at` itself, and the walk hands `at + 1`
+    // `at + 2 < input.len()` bounds `at` itself, and the walk passes `at + 1`
     // on only there, so every position is below the length.
     assert_as_cheap(
         "guarded-position",
@@ -112,10 +107,9 @@ fn a_position_below_a_length_is_a_word() {
 
 #[test]
 fn a_count_up_to_the_number_that_stops_it_is_a_word() {
-    // `spread(48, sum)` stops the count by a clause for the number it
-    // reaches. Being 48 or less and found not to be 48, it is 47 or less,
-    // so one more is 48 or less again: stepping by one from nought, it
-    // never passes. Only a bound that stops at 48 on its way up shows it.
+    // `spread(48, sum)` stops the count at 48, so a count past that clause is
+    // 47 or less and one more is 48 or less again. Only a bound that stops at
+    // 48 on its way up shows this.
     assert_as_cheap(
         "counted-up-to",
         3,
@@ -152,10 +146,9 @@ fn a_count_up_to_the_number_that_stops_it_is_a_word() {
 
 #[test]
 fn a_symbol_found_in_a_table_is_a_word() {
-    // `bases.get(symbol + 1).ok_or(value + 1) <= value` holds only where
-    // the get found an element: had it found none, the default would be
-    // more than `value`. So the symbol handed on is below the table's
-    // length.
+    // `bases.get(symbol + 1).ok_or(value + 1) <= value` holds only where the
+    // get found an element, because the default is more than `value`. So the
+    // symbol passed on is below the table's length.
     assert_as_cheap(
         "table-symbol",
         3,
@@ -198,9 +191,9 @@ fn a_symbol_found_in_a_table_is_a_word() {
 
 #[test]
 fn two_lookups_compared_build_nothing_to_compare() {
-    // `input.get(a) == input.get(b)` answers two `Result`s and compares
-    // them; worked out where each is taken apart, nothing is built, and it
-    // costs what comparing the two bytes found costs.
+    // `input.get(a) == input.get(b)` compares two `Result`s. Evaluated where
+    // each is destructured, it builds nothing and costs what comparing the
+    // two bytes found costs.
     assert_as_cheap(
         "lookups-compared",
         3,
@@ -240,8 +233,8 @@ fn two_lookups_compared_build_nothing_to_compare() {
 #[test]
 fn a_record_answered_whole_past_a_guard_keeps_what_the_guard_said() {
     // `flush(writer) -> writer` is reached only where `count >= 8` failed,
-    // so the writer it answers has a count below 8, as one rebuilt from
-    // its fields does, and what is shifted by it is a word.
+    // so the writer it returns has a count below 8, as one rebuilt from its
+    // fields does, and what is shifted by it is a word.
     assert_as_cheap(
         "record-past-a-guard",
         3,
@@ -288,8 +281,8 @@ fn a_record_answered_whole_past_a_guard_keeps_what_the_guard_said() {
 
 #[test]
 fn a_count_below_a_constant_joined_by_and_is_a_word() {
-    // `count < 16 & ...` is a `Bool` worked out by a match: its `True` says
-    // the first comparison held, so the count handed on is below 17.
+    // `count < 16 & ...` is a `Bool` evaluated by a match: its `True` says
+    // the first comparison held, so the count passed on is below 17.
     assert_as_cheap(
         "guarded-count",
         3,
@@ -359,7 +352,6 @@ fn a_words_difference_from_nought_is_worked_out_in_the_word() {
     );
 }
 
-/// That `package` prints `expected` built for every target.
 fn assert_prints_everywhere(package: &Package, expected: &str) {
     for target in MACHINES {
         let Ran {
@@ -375,8 +367,6 @@ fn assert_prints_everywhere(package: &Package, expected: &str) {
     }
 }
 
-/// The sum `walk` prints from `start` stepping by `step` while below
-/// `limit`, and its last position, worked out as the program should.
 fn compute_stepped_sum(start: u128, step: u128, limit: u128) -> String {
     let (mut at, mut sum, mut last) = (start, 0u128, start);
     while at + step <= limit {
@@ -391,7 +381,7 @@ fn compute_stepped_sum(start: u128, step: u128, limit: u128) -> String {
 fn a_natural_guarded_by_no_length_crosses_every_word_exactly() {
     // The limit is no list's length, so nothing bounds the position but the
     // natural it is: each walk starts a few steps below a word's top and
-    // goes past it, which a position held in a word would wrap.
+    // goes past it, which a position stored in a word would wrap.
     let package = Package::new(
         "crossing-words",
         r#"
@@ -418,10 +408,9 @@ fn a_natural_guarded_by_no_length_crosses_every_word_exactly() {
 
 #[test]
 fn a_natural_a_branch_bounds_is_narrowed_where_it_is_operated_on() {
-    // Below ten the branch proves `n` a digit, and the operation writing it
-    // out reads it as one, on every backend, rather than as the widest
-    // number a word pair holds, which a 32-bit target splits in two and the
-    // 6502 in four.
+    // Below ten the branch proves `n` a digit, so the operation writing it out
+    // reads it as one on every backend, not as the widest number a word pair
+    // contains, which a 32-bit target splits in two and the 6502 in four.
     let package = Package::new(
         "branch-narrowed",
         r#"
@@ -455,10 +444,9 @@ fn a_natural_a_branch_bounds_is_narrowed_where_it_is_operated_on() {
 
 #[test]
 fn a_quotient_or_remainder_by_a_power_of_two_is_a_shift_or_a_mask() {
-    // `x` holds sixteen bits, and `k` is read while the program runs: below
-    // the width, at it, past it, and as a natural no word holds, whose power
-    // would never finish being built. Each answer is `x` moved down `k`
-    // places, or its low `k` bits, on every target.
+    // `k` is read while the program runs: below the 16 bits of `x`, at them,
+    // past them, and as a natural no word contains, whose power would never
+    // finish being built.
     let package = Package::new(
         "power-of-two-divisor",
         r#"
@@ -489,10 +477,9 @@ fn a_quotient_or_remainder_by_a_power_of_two_is_a_shift_or_a_mask() {
 
 #[test]
 fn a_power_of_two_divided_by_is_never_built() {
-    // `k` is known only while the program runs, so `2.pow(k)` is no
-    // constant, and nothing else in the program multiplies: built, the
-    // power would be squared and multiplied in, a step for each bit of `k`.
-    // Read as a shift and a mask, it is never built, on any target.
+    // `k` is known only while the program runs, so `2.pow(k)` is no constant,
+    // and nothing else in the program multiplies. Built, the power would be
+    // squared and multiplied in, a step for each bit of `k`.
     let package = Package::new(
         "power-of-two-unbuilt",
         r#"
@@ -522,10 +509,8 @@ fn a_power_of_two_divided_by_is_never_built() {
 
 #[test]
 fn a_natural_moves_by_whole_digits_and_the_bits_between() {
-    // Numbers of one digit and of several, on every word size, moved by
-    // distances below a digit, at one, between two and past every digit
-    // they have, each distance read while the program runs. Moved up and
-    // back down, a number is itself; moved down, it is its quotient.
+    // Each distance is read while the program runs. Moved up and back down,
+    // a number is itself; moved down, it is its quotient.
     let package = Package::new(
         "natural-shifts",
         r#"
@@ -543,8 +528,7 @@ fn a_natural_moves_by_whole_digits_and_the_bits_between() {
     assert_prints_everywhere(&package, &expected.join(" | "));
 }
 
-/// The distances `a_natural_moves_by_whole_digits_and_the_bits_between`
-/// moves by, the last standing for one no immediate holds.
+/// The last distance replaces one that no immediate contains.
 const DISTANCES: [u32; 16] = [
     0,
     1,
@@ -564,9 +548,6 @@ const DISTANCES: [u32; 16] = [
     u32::MAX,
 ];
 
-/// What `a_natural_moves_by_whole_digits_and_the_bits_between` prints: each
-/// number moved down each distance, and that each moved up and back is
-/// itself, a line a number.
 fn compute_moved_lines() -> Vec<String> {
     use num_bigint::BigUint;
     let xs = [

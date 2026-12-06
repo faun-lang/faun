@@ -1,6 +1,6 @@
-//! What `faun` says when it is asked for help or its version, or handed
-//! arguments that ask for no command it can do: help and the version on
-//! standard output, exiting 0; every misuse on standard error, exiting 2.
+//! Tests what `faun` prints for help, its version and misuse: help and the
+//! version go to standard output with exit 0, every misuse to standard error
+//! with exit 2.
 mod support;
 
 use std::path::Path;
@@ -8,8 +8,6 @@ use std::process::Command;
 
 use support::{Package, Ran};
 
-/// What `faun` with `args`, run in `directory`, exits with and writes to
-/// standard output and to standard error.
 fn faun_in(directory: &Path, args: &[&str]) -> Ran {
     let output = Command::new(env!("CARGO_BIN_EXE_faun"))
         .args(args)
@@ -48,8 +46,6 @@ fn bare_faun_prints_the_help_as_a_misuse() {
     assert!(said.contains("\n    check  "), "{said}");
 }
 
-/// Each example the help closes with does what it says, in a package
-/// holding a `hello.fn` and a `main.fn` with expectations.
 #[test]
 fn every_example_in_the_help_works() {
     let package = Package::new(

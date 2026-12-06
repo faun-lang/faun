@@ -1,15 +1,14 @@
-//! The standard containers and the hashing that keys them answer what
-//! Ori's do. Each package is lowered for x86-64 and run on the reference
-//! interpreter. Their larger cases outrun what folding may spend, and what
-//! is left unfolded outgrows the 6502's 64 KiB, so the standard library's
-//! own expectations, which every target runs, leave them here.
+//! Checks that the standard containers, and the hashing that keys them,
+//! return what Ori's do. Each package is lowered for x86-64 and run on the
+//! reference interpreter. These cases live here, not in the standard
+//! library's own expectations that every target runs, because the larger
+//! ones exceed what folding may spend and the unfolded code outgrows the
+//! 6502's 64 KiB.
 
 mod support;
 
 use support::{Checked, Package};
 
-/// Each value feeds a hasher its parts, a record's and a tuple's members
-/// in order, as the words and byte strings a tracing hasher records.
 #[test]
 fn each_value_feeds_a_hasher_its_parts() {
     let package = Package::new(
@@ -41,8 +40,6 @@ fn each_value_feeds_a_hasher_its_parts() {
     assert_eq!(support::test_file(&package.entry()), Checked::all_passed(8));
 }
 
-/// A sorted map and set answer in key order, whatever order they were
-/// built in.
 #[test]
 fn sorted_containers_keep_their_keys_in_order() {
     let package = Package::new(
@@ -72,8 +69,6 @@ fn sorted_containers_keep_their_keys_in_order() {
     );
 }
 
-/// A map and a set keyed by hash answer in insertion order, a key of any
-/// shape that feeds a hasher, and `Map.grouped` gathers into one.
 #[test]
 fn hashed_containers_keep_insertion_order() {
     let package = Package::new(

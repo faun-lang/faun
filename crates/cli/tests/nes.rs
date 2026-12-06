@@ -1,14 +1,11 @@
-//! The Nintendo Entertainment System target, through the real CLI: what a
-//! cartridge is, and what one does when a console runs it.
+//! The Nintendo Entertainment System target, through the real CLI.
 //!
-//! The console is Mesen, run without a window by a script that holds the
-//! controller and reads the console's memory. It is not one of the tools
-//! every test may ask for, being a gigabyte to fetch, so the tests that
-//! play a cartridge are ignored unless asked for, in the flake's `nes`
-//! shell, which has it:
+//! The tests that play a cartridge run it in Mesen, which is a gigabyte to
+//! fetch, so they are ignored unless asked for in the flake's `nes` shell:
 //!
 //! ```sh
-//! nix develop .#nes --command cargo nextest run -p faun --test nes --run-ignored all
+//! nix develop .#nes --command \
+//!   cargo nextest run -p faun --test nes --run-ignored all
 //! ```
 mod support;
 
@@ -22,7 +19,6 @@ fn example(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The cartridge `faun build` makes of `source`, written beside `package`.
 fn build_cartridge(package: &Package, source: &Path) -> PathBuf {
     let output = package.entry().with_file_name("cartridge");
     let built = Command::new(env!("CARGO_BIN_EXE_faun"))
@@ -39,19 +35,13 @@ fn build_cartridge(package: &Package, source: &Path) -> PathBuf {
     output.with_extension("nes")
 }
 
-/// What a script playing a cartridge in Mesen did.
 struct Played {
-    /// The status the script ended with.
     status: Option<i32>,
-    /// What it printed.
     said: String,
 }
 
-/// Run `cartridge` in Mesen under the script `name`, with a controller in
-/// the first port.
-///
-/// Mesen opens a window to be set up in the first time it runs, wherever
-/// it finds no settings, so it is given a home of its own that has some.
+/// Mesen opens a setup window wherever it finds no settings, so it gets a
+/// home of its own that has some.
 fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> Played {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/nes")
@@ -82,10 +72,9 @@ fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> Played {
     }
 }
 
-/// A cartridge is a sixteen-byte header and the 32 KiB the console reads,
-/// whose last six bytes say where the console starts and where it goes at
-/// each picture's end: both inside the cartridge's own routines, which
-/// open it.
+/// A cartridge is a sixteen-byte header and the 32 KiB the console reads.
+/// Its last six bytes are the vectors, which point into the cartridge's own
+/// routines at its start.
 #[test]
 fn a_cartridge_is_a_header_and_what_the_console_reads() {
     let package = Package::new("nes-cartridge", "main!(host) -> host.exit!(0)");
@@ -97,15 +86,13 @@ fn a_cartridge_is_a_header_and_what_the_console_reads() {
         let to = vector(at);
         assert!((0x8006..0x8200).contains(&to), "{at:#X} names {to:#X}");
     }
-    // A wait for a frame is a call of the first of them.
+    // A wait for a frame calls the first of those routines.
     assert!(
         image.windows(3).any(|bytes| bytes == [0x20, 0x00, 0x80]),
         "the program waits for a frame"
     );
 }
 
-/// A console has no streams, files or arguments, and a program asking for
-/// one is refused where it is written.
 #[test]
 fn a_console_has_no_streams() {
     let package = Package::new(
@@ -129,9 +116,8 @@ fn a_console_has_no_streams() {
     assert!(said.contains("println!"), "{said}");
 }
 
-/// Brick breaker's rules name nothing of the console, so they are checked
-/// on the reference interpreter like any other program's, and the game
-/// built on them fits a cartridge.
+/// Brick breaker's rules name nothing of the console, so the reference
+/// interpreter checks them.
 #[test]
 fn brick_breaker_holds_its_rules_and_fits_a_cartridge() {
     let Checked { failed, count } = support::test_file(&example("bricks/game.fn"));
@@ -150,9 +136,8 @@ fn the_ball_follows_the_controller() {
     assert_eq!(status, Some(0), "{said}");
 }
 
-/// What a program works out on the console's two kilobytes, a heap and
-/// lists among it, is what it works out anywhere: a status only the
-/// controller decides, so nothing is known of it before the program runs.
+/// The controller decides the status, so nothing is known of it before the
+/// program runs.
 #[test]
 #[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
 fn a_program_ends_with_the_status_it_worked_out() {
@@ -182,11 +167,10 @@ fn brick_breaker_breaks_bricks_at_full_speed() {
     assert_eq!(status, Some(0), "{said}");
 }
 
-/// What each kernel beside `NESFab` answers, and the cycles it takes to,
-/// less those of a cartridge that only starts: see the kernels' README.
+/// The cycles exclude those of a cartridge that only starts; the kernels'
+/// README sets them beside `NESFab`.
 ///
-/// The cycles are what the code generator writes for a loop, counted, so
-/// a change to it shows here as the kernels it sped and the ones it
+/// A change to the code generator shows here as the kernels it sped and
 /// slowed, and is recorded by writing the new counts down.
 const KERNELS: [Kernel; 8] = [
     kernel("array", 128, 876_266),
@@ -199,7 +183,6 @@ const KERNELS: [Kernel; 8] = [
     kernel("touch", 16, 411_067),
 ];
 
-/// A kernel, what it answers, and the cycles it takes to.
 #[derive(Debug, PartialEq, Eq)]
 struct Kernel {
     name: &'static str,

@@ -1,9 +1,9 @@
 //! The `faun` command: check, build, run, test, or print a stage of a Faun
-//! program for one of the targets this binary holds.
+//! program for one of the targets this binary contains.
 //!
 //! This crate only parses arguments, knows which targets exist, and writes
-//! what the compiler makes. The compiler itself is the `faun-frontend`
-//! library and the backends it hands Barb to.
+//! the compiler's output. The compiler itself is the `faun-frontend` library
+//! and the backends it passes Barb to.
 
 mod args;
 mod bundle;
@@ -25,15 +25,12 @@ use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
 use fetch::Fetcher;
 
-/// The compiler allocates and frees many small nodes, symbols and tables, a
-/// tree at a time, and mimalloc does it in fewer instructions than the
-/// system's allocator: a seventh fewer for the whole compile. Its
-/// transparent huge pages are off, since on a busy machine the kernel spends
-/// longer compacting memory for them than the compile takes.
+/// mimalloc takes a seventh fewer instructions than the system's allocator
+/// for the whole compile. Its transparent huge pages are off: on a busy
+/// machine the kernel spends longer compacting memory than the compile takes.
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// Every target this binary compiles for.
 const TARGETS: [&dyn Target; 5] = [
     &X86_64Linux,
     &Wasm32Wasi,
@@ -42,7 +39,6 @@ const TARGETS: [&dyn Target; 5] = [
     &Aarch64Macos,
 ];
 
-/// The target running on this machine, which `--target` defaults to.
 const NATIVE: Option<&dyn Target> = if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
     Some(&X86_64Linux)
 } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
@@ -51,13 +47,11 @@ const NATIVE: Option<&dyn Target> = if cfg!(all(target_arch = "x86_64", target_o
     None
 };
 
-/// How deep the compiler may recurse. Its passes walk a program as written,
-/// so a program nested thousands deep is walked as deep; the main thread's
-/// few megabytes would end that in a crash. The space is only reserved:
-/// what recursion never reaches is never used.
+/// The passes recurse as deep as a program nests, and the main thread's few
+/// megabytes would crash on a program nested thousands deep. The space is
+/// only reserved: what recursion never reaches is never used.
 const STACK: usize = 512 << 20;
 
-/// The built-in standard library, checked when this binary was built.
 static STANDARD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/standard.snapshot"));
 
 fn main() -> ExitCode {
@@ -74,7 +68,6 @@ fn main() -> ExitCode {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-/// Do what `command` says, and say what went wrong where anything did.
 fn run_command(command: Command, color: Color) -> ExitCode {
     let outcome = match command {
         Command::Check { target, source } => check(&source, target).map(|()| ExitCode::SUCCESS),
@@ -116,15 +109,12 @@ fn run_command(command: Command, color: Color) -> ExitCode {
     })
 }
 
-/// Write the package at `source` as a bundle into `output`, and say where.
 fn write_bundle(source: &Path, output: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
     let written = bundle::bundle(source, output, target)?;
     println!("wrote {}", written.display());
     Ok(())
 }
 
-/// Write a diagnostic to standard error, its paths shown from where this
-/// runs, as they were given, and coloured where `color` says.
 fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
     let here = std::env::current_dir().and_then(fs::canonicalize);
     let diagnostic = match here {
@@ -144,12 +134,9 @@ fn report_diagnostic(diagnostic: Diagnostic, color: Color) {
     }
 }
 
-/// Whether diagnostics are coloured: as `--color` says, or for `auto`, as
-/// the environment does, read through `variable`, which answers only those
-/// set to something, and otherwise where `stderr` is a terminal.
-/// `CLICOLOR_FORCE` or `FORCE_COLOR` forces it, other than `0`, over
-/// `NO_COLOR`, which turns it off, as the `anstream` crate cargo uses
-/// decides.
+/// `variable` returns only variables set to something. The precedence of
+/// `CLICOLOR_FORCE` and `FORCE_COLOR` over `NO_COLOR` follows the `anstream`
+/// crate, which cargo uses.
 fn is_colored(
     color: Color,
     variable: impl Fn(&str) -> Option<std::ffi::OsString>,
@@ -167,15 +154,12 @@ fn is_colored(
     }
 }
 
-/// Where standard error goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stderr {
     Terminal,
     Elsewhere,
 }
 
-/// Check a package against the target's host: a library by the frontend
-/// alone, an application by lowering it as far as Barb.
 fn check(source: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
     faun_frontend::check_package_using(
         source,
@@ -186,9 +170,6 @@ fn check(source: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// Compile an application and write its image to `output`, favouring speed
-/// or size, with symbols where `symbols` asks, and each `dbg` writing where
-/// `debug` does. A library has nothing to build, so building one checks it.
 fn build(
     source: &Path,
     target: &dyn Target,
@@ -215,9 +196,8 @@ fn build(
     Ok(())
 }
 
-/// Compile for the machine this runs on, each `dbg` writing where `debug`
-/// asks, run it, and answer how it exited. Where a signal stopped it, say
-/// which, and answer as a shell does, 128 and the signal's number.
+/// A program stopped by a signal exits as a shell reports it: 128 plus the
+/// signal's number.
 fn run(
     source: &Path,
     target: &dyn Target,
@@ -250,7 +230,6 @@ fn run(
     Ok(exit)
 }
 
-/// The signal that stopped a program, where one did.
 #[cfg(unix)]
 fn stopping_signal(status: std::process::ExitStatus) -> Option<i32> {
     use std::os::unix::process::ExitStatusExt;
@@ -262,10 +241,6 @@ fn stopping_signal(_status: std::process::ExitStatus) -> Option<i32> {
     None
 }
 
-/// Build a package's expectations for the machine this runs on, run them,
-/// and say where each one that does not hold was written, and what each
-/// comparison among them saw, after what each `dbg` wrote where `debug`
-/// asks.
 fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result<(), Diagnostic> {
     let runner = find_runner(target)?;
     let packages = resolve_packages(source)?;
@@ -283,14 +258,14 @@ fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result
     let barb = std::mem::take(&mut tests.barb);
     let image = faun_driver::compile_barb(barb, target, Favour::Speed, SymbolTable::Omitted)?;
     let output = execute(target, runner, &image, Process::output)?;
-    // Standard output carries the expectations' records; what the `dbg`s
-    // wrote is on standard error, passed on as it came.
+    // Standard output carries the expectations' records, so what the `dbg`s
+    // wrote is on standard error, passed on unchanged.
     io::stderr().write_all(&output.stderr).ok();
     let results = tests.answered(&output.stdout).map_err(Diagnostic::new)?;
     if !output.status.success() {
         report_failures(&results.failed, color);
         // Each record is printed as its expectation is asked, so the one
-        // after the last is the one that stopped.
+        // after the last record is the one that stopped.
         let message = format!("the expectations stopped with {}", output.status);
         let stopped = Diagnostic::new(message);
         return Err(match tests.expectations.get(results.asked) {
@@ -303,7 +278,6 @@ fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result
     report_summary(&results.failed, count, color)
 }
 
-/// Tell each expectation that failed, with what each comparison saw.
 fn report_failures(failed: &[Failure<'_>], color: Color) {
     for failure in failed {
         let diagnostic = Diagnostic::new("this expectation does not hold");
@@ -329,8 +303,6 @@ fn report_failures(failed: &[Failure<'_>], color: Color) {
     }
 }
 
-/// Tell each expectation that failed, and how many of `count` held: an
-/// error where any failed.
 fn report_summary(failed: &[Failure<'_>], count: usize, color: Color) -> Result<(), Diagnostic> {
     report_failures(failed, color);
     let counted = if count == 1 {
@@ -349,7 +321,7 @@ fn report_summary(failed: &[Failure<'_>], count: usize, color: Color) -> Result<
     Err(Diagnostic::new(message))
 }
 
-/// A runtime and its options, or an empty command for native execution.
+/// An empty runner means the image runs natively.
 fn find_runner(target: &dyn Target) -> Result<&'static [&'static str], Diagnostic> {
     if NATIVE.is_some_and(|native| native.name() == target.name()) {
         return Ok(&[]);
@@ -357,7 +329,6 @@ fn find_runner(target: &dyn Target) -> Result<&'static [&'static str], Diagnosti
     match target.name() {
         "wasm32-wasi" => Ok(&["wasmtime", "run", "--dir", "."]),
         "mos6502-sim65" => Ok(&["sim65"]),
-        // An emulator's window, which runs the cartridge until it is shut.
         "mos6502-nes" => Ok(&["Mesen"]),
         name => Err(
             Diagnostic::new(format!("{name} programs do not run on this machine"))
@@ -366,8 +337,6 @@ fn find_runner(target: &dyn Target) -> Result<&'static [&'static str], Diagnosti
     }
 }
 
-/// Write `image` to a directory of its own, `start` it there, and remove the
-/// directory whatever it did.
 fn execute<T>(
     target: &dyn Target,
     runner: &[&str],
@@ -388,8 +357,8 @@ fn execute<T>(
         }
         start(&mut process).map_err(|error| {
             let diagnostic = file_error("run", command, &error);
-            // A runner that is not there is the likeliest thing to be
-            // wrong, and its name alone does not say what it was for.
+            // A missing runner is the likeliest failure, and its name alone
+            // does not say what it was for.
             if runner.is_empty() || error.kind() != io::ErrorKind::NotFound {
                 return diagnostic;
             }
@@ -404,7 +373,6 @@ fn execute<T>(
     outcome
 }
 
-/// Print one stage of a program.
 fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnostic> {
     let barb = faun_frontend::lower_to_barb_using(
         source,
@@ -427,14 +395,10 @@ fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnost
     Ok(())
 }
 
-/// Every URL dependency of the package at `source`, fetched where it is not
-/// cached, with the version each is read at.
 fn resolve_packages(source: &Path) -> Result<Packages, Diagnostic> {
     Fetcher::new()?.resolve(source)
 }
 
-/// Fetch every URL dependency of the package at `source`, and say how many
-/// were downloaded.
 fn fetch(source: &Path) -> Result<(), Diagnostic> {
     let mut fetcher = Fetcher::new()?;
     let packages = fetcher.resolve(source)?;
@@ -447,9 +411,6 @@ fn fetch(source: &Path) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// Print the packages the package at `source` uses, as a tree: each by the
-/// URL or path its header wrote, with the version chosen in its place where
-/// one was, and marked where it was shown before.
 fn print_uses(source: &Path) -> Result<(), Diagnostic> {
     let packages = resolve_packages(source)?;
     println!("{}", source.display());
@@ -469,14 +430,12 @@ fn print_uses(source: &Path) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-/// Write an image through its target, answering the path written.
 fn write(target: &dyn Target, image: &[u8], output: &Path) -> Result<PathBuf, Diagnostic> {
     target
         .write(image, output)
         .map_err(|error| file_error("write", output, &error))
 }
 
-/// What the file system refused: to `action` on `path`.
 fn file_error(action: &str, path: &Path, error: &io::Error) -> Diagnostic {
     Diagnostic::new(format!("cannot {action} {}: {error}", path.display()))
 }
@@ -486,9 +445,6 @@ mod tests {
     use super::{Color, Stderr, is_colored};
     use std::ffi::OsString;
 
-    /// `auto` colours a terminal unless `NO_COLOR` is set, and anywhere a
-    /// forcing variable other than `0` is, over `NO_COLOR`; `always` and
-    /// `never` hold whatever the environment says.
     #[test]
     fn the_flag_and_the_environment_say_when_to_colour() {
         let set = |names: &'static [(&'static str, &'static str)]| {

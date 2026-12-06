@@ -1,7 +1,7 @@
-//! The standard list answers what Ori's does. Each case is a Faun program
-//! lowered for x86-64 and run on the reference interpreter, so what it
-//! checks is the library and the tiers above a target, whatever any one
-//! backend can yet hold: lists of lists, and counts with no bound.
+//! The standard list returns what Ori's does. Each case is a Faun program
+//! lowered for x86-64 and run on the reference interpreter, so it checks the
+//! library and the tiers above a target, whatever any one backend can yet
+//! store: lists of lists, and counts with no bound.
 
 mod support;
 
@@ -9,16 +9,13 @@ use faun_core::targets::Target;
 use faun_x86_64_linux::X86_64Linux;
 use support::{Exited, Package};
 
-/// A case: what it exercises, an expression of `xs` and `n`, and the
-/// status it leaves with.
 struct Case {
     name: &'static str,
     expression: &'static str,
     expected: u32,
 }
 
-/// Each case: what it exercises, the status it exits with, and what it
-/// leaves with from `xs`, `[0, 1, 2, 3, 4]`, and `n`, its length.
+/// Each status follows from `xs`, `[0, 1, 2, 3, 4]`, and `n`, its length.
 const CASES: &[Case] = &[
     Case {
         name: "len",
@@ -230,10 +227,9 @@ fn every_list_function_answers_what_ori_says() {
     }
 }
 
-/// A list's first elements are the same buffer holding fewer, so taking
+/// A list's first elements are the same buffer containing fewer, so taking
 /// them, splitting a list, and cutting one into blocks copy nothing: the
-/// standard library's walk for `take` is answered as a view, and no walk of
-/// it is left to run. What each answers is what the walk would have.
+/// standard library's walk for `take` becomes a view, and no walk is left.
 #[test]
 fn taking_a_lists_first_elements_is_a_view_of_it() {
     let package = Package::new(
@@ -277,9 +273,8 @@ fn taking_a_lists_first_elements_is_a_view_of_it() {
     assert!(!machine.render().contains("take_into"));
 }
 
-/// Pieces worked out only to be joined are joined as each is worked out:
 /// `join` is one walk over its list, which fusion reads, so no list of the
-/// pieces is built, and what it answers is what joining that list would.
+/// pieces is built.
 #[test]
 fn pieces_made_only_to_be_joined_are_never_held_as_a_list() {
     let package = Package::new(
@@ -306,10 +301,9 @@ fn pieces_made_only_to_be_joined_are_never_held_as_a_list() {
     assert!(!rendered.contains("-> List<Str>"), "{rendered}");
 }
 
-/// A list taken apart once, its first element taken and the rest folded
-/// onto it, as `max` and `min` take it, is read as it is made: the match
-/// on it is a walk of its own, which fusion reads as any walk, so no list
-/// of the values is built, and the first is the fold's start.
+/// A match on a list's first element and rest, as in `max` and `min`, is a
+/// walk of its own, which fusion reads as any walk, so no list of the values
+/// is built.
 #[test]
 fn the_first_element_and_a_fold_of_the_rest_build_no_list() {
     let package = Package::new(
