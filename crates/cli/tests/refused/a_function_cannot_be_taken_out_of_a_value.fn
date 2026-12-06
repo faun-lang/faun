@@ -1,0 +1,6 @@
+apply(step) -> step is (
+  Skip then 0
+  Run(f) then f(1)
+)
+
+expect apply(Skip) == 0
