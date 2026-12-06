@@ -341,9 +341,7 @@ impl Infer {
 
     fn bind_checked(&mut self, id: u32, ty: Ty) -> Result<(), Mismatch> {
         if contains(ty, id) {
-            Err(Mismatch::Reason(
-                "the unknown type `_` would contain itself",
-            ))
+            Err(Mismatch::Reason(CONTAINS_ITSELF))
         } else {
             self.bind(id, ty);
             Ok(())
@@ -811,6 +809,8 @@ impl TyEmbedding {
         }
     }
 }
+
+pub(super) const CONTAINS_ITSELF: &str = "the unknown type `_` would contain itself";
 
 pub(super) const INCOMPATIBLE: &str = "incompatible types";
 

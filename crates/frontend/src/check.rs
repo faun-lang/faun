@@ -20,6 +20,7 @@ use super::pass_errors::PassErrors;
 use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
+use crate::unimported::UnimportedConstructor;
 
 pub(crate) use equations::{Equations, Instance};
 pub use ty::{Ty, TypeVariable, View};
@@ -153,6 +154,7 @@ mod precedence;
 mod render;
 mod ty;
 mod unify;
+mod unimported;
 
 use cause::{Callee, Cause, Collection, TypedSpan};
 use circular::Untyped;
@@ -161,6 +163,7 @@ use components::{RequiredMembers, binary_member, components, names_used, unary_m
 use joins::{Join, JoinConstraint, JoinKind, PendingJoinInput};
 use render::{TypeNames, TypePair, show, show_pair};
 use unify::{Infer, Mismatch, Scheme, free_scheme, free_variables, substitute};
+use unimported::SuspectTag;
 
 /// Checks a program and elaborates it into typed HIR.
 ///
@@ -766,12 +769,14 @@ struct Checker<'a> {
     earlier: &'a HashMap<Symbol, n::Data>,
     visible_methods: &'a HashMap<ModuleId, HashSet<Symbol>>,
     visible_constructors: &'a HashMap<ModuleId, HashSet<Symbol>>,
+    unimported_constructors: &'a HashMap<ModuleId, Vec<UnimportedConstructor>>,
     sites: &'a h::Sites,
     pending_methods: Vec<PendingMethod>,
     resolving_requirement: Option<usize>,
     pending_numerals: Vec<PendingNumeral>,
     pending_tags: Vec<PendingTag>,
     pending_bare: Vec<PendingBare>,
+    suspect_tags: Vec<SuspectTag>,
     pending_closings: Vec<PendingClosing>,
     joins: Vec<Join>,
     pending_join_inputs: Vec<Option<PendingJoinInput>>,

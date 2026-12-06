@@ -138,6 +138,22 @@ pub struct LoadedModule {
     pub namespace: Symbol,
     pub scope: Interface,
     pub public: Interface,
+    pub import_sources: Vec<ImportSource>,
+}
+
+/// A module that another can certainly import from: one it already does, or
+/// `std`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImportSource {
+    /// As an import writes it: `std.combinatorics`.
+    pub path: String,
+    pub module: ModuleId,
+}
+
+impl ImportSource {
+    pub(crate) fn interface<'a>(&self, modules: &'a [LoadedModule]) -> &'a Interface {
+        &modules[self.module.index()].public
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -538,6 +554,7 @@ impl Loader {
             namespace,
             scope: Interface::default(),
             public: Interface::default(),
+            import_sources: Vec::new(),
         });
         self.packages_of.push(root.package);
         self.visiting.push(path.clone());
@@ -561,6 +578,11 @@ impl Loader {
             })
             .collect();
         let mut linked_imports = Vec::with_capacity(imports.len());
+        let standard = self.standard.as_ref().map(|standard| ImportSource {
+            path: "std".to_owned(),
+            module: standard.module,
+        });
+        let mut import_sources: Vec<_> = standard.into_iter().collect();
         for ImportPath {
             item_index,
             span,
@@ -597,6 +619,10 @@ impl Loader {
             linked_imports.push(LinkedImport {
                 item_index,
                 dependency,
+            });
+            import_sources.push(ImportSource {
+                path: path_parts.join("."),
+                module: dependency,
             });
         }
         self.visiting.pop();
@@ -644,6 +670,7 @@ impl Loader {
         let module = &mut self.pending[id.index()];
         module.scope = scope;
         module.public = public;
+        module.import_sources = import_sources;
         self.loaded.insert(path, id);
         Ok(id)
     }

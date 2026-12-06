@@ -265,6 +265,13 @@ impl Checker<'_> {
         if let Some(help) = self.derivable(pending.name, receiver) {
             return error.help(help);
         }
+        let owners = self.methods.get(&pending.name).into_iter().flatten();
+        let unimported = owners
+            .map(|method| method.owner)
+            .find_map(|owner| self.unimported_in_row(&error, pending.module, owner, *receiver));
+        if let Some(error) = unimported {
+            return error;
+        }
         let int = self.prelude.int;
         let int_has = self
             .methods

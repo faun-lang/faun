@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_sealed_constructor_is_not_offered_for_import/main.fn:4:6
+  |
+3 | code : Failure -> Nat
+  |        ------- expected because of this parameter type
+4 | code(NotFound) -> 1
+  |      ^^^^^^^^ expected `Failure`, found `[NotFound, *]`

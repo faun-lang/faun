@@ -11,6 +11,7 @@ use std::convert::Infallible;
 use num_bigint::BigUint;
 
 use super::ast::{BinaryOp, Span, UnaryOp};
+use super::unimported::UnimportedConstructor;
 use super::{ModuleId, Symbol};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub struct Module {
     pub source: ModuleId,
     pub visible_methods: Vec<Symbol>,
     pub visible_constructors: Vec<Symbol>,
+    pub unimported_constructors: Vec<UnimportedConstructor>,
     pub items: Vec<Item>,
     /// Generated expectations appear in source order and use names unavailable
     /// to source code.

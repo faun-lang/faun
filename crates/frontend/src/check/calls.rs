@@ -7,6 +7,7 @@ use super::{
 };
 use crate::ast::Span;
 use crate::spelling::closest;
+use crate::unimported::UnimportedConstructor;
 
 #[derive(Clone, Copy)]
 pub(super) struct PassedArguments<'a> {
@@ -21,9 +22,10 @@ struct WrongArgument {
     label: String,
 }
 
-pub(super) struct MissingConstructor {
-    owner: Symbol,
-    tag: Symbol,
+/// Why a tag is not a constructor of the declared type expected of it.
+pub(super) enum MissingConstructor<'a> {
+    Undeclared { owner: Symbol, tag: Symbol },
+    Unimported(&'a UnimportedConstructor),
 }
 
 impl Checker<'_> {
@@ -469,17 +471,23 @@ impl Checker<'_> {
             }
             return error;
         }
-        if let Some(MissingConstructor { owner, tag }) = self.missing_constructor(actual, expected)
-        {
-            let message = format!(
-                "type `{}` has no constructor `{}`",
-                self.symbols.spelling(owner),
-                self.symbols.text(tag)
-            );
-            return failure(module, span, message)
-                .did_you_mean(self.similar_constructor(module, owner, tag));
+        match self.missing_constructor(module, actual, expected) {
+            Some(MissingConstructor::Unimported(unimported)) => {
+                return self.not_imported(ModuleSite { module, span }, unimported);
+            }
+            Some(MissingConstructor::Undeclared { owner, tag }) => {
+                let message = format!(
+                    "type `{}` has no constructor `{}`",
+                    self.symbols.spelling(owner),
+                    self.symbols.text(tag)
+                );
+                return failure(module, span, message)
+                    .did_you_mean(self.similar_constructor(module, owner, tag));
+            }
+            None => {}
         }
         let actual = self.infer.resolve(actual);
+        let types = [actual, self.infer.resolve(expected)];
         if let Some(counts) = callback_counts(&self.infer.resolve(expected), &actual) {
             return miscounted_callback(module, span, counts);
         }
@@ -487,6 +495,9 @@ impl Checker<'_> {
         let TypePair { expected, found } =
             show_pair(self.infer.resolve(expected), actual, &self.names);
         let error = failure(module, span, "mismatched types").expected_found(expected, found);
+        if let Some(error) = self.unimported_in_mismatch(&error, module, types, reason) {
+            return error;
+        }
         let error = if nothing {
             error.note(UNIT_BLOCK_NOTE)
         } else {
@@ -510,26 +521,32 @@ impl Checker<'_> {
         closest(self.symbols.spelling(name), entries)
     }
 
-    /// An undeclared capitalized name is a structural tag, so a misspelled
-    /// constructor only fails to match the declared type expected of it.
+    /// A capitalized name that is not a constructor in scope is a structural
+    /// tag, so a misspelled or unimported constructor only fails to match the
+    /// declared type expected of it.
     pub(super) fn missing_constructor(
         &self,
+        module: ModuleId,
         actual: &Ty,
         expected: &Ty,
-    ) -> Option<MissingConstructor> {
+    ) -> Option<MissingConstructor<'_>> {
         let View::Variants([(tag, _)], _) = self.infer.resolve(actual).view() else {
             return None;
         };
         let View::Named(owner, _) = self.infer.resolve(expected).view() else {
             return None;
         };
+        let tag = *tag;
+        if let Some(unimported) = self.unimported_constructor(module, owner, tag) {
+            return Some(MissingConstructor::Unimported(unimported));
+        }
         let declared = &self.declaration(owner)?.constructors;
-        let spelled = self.symbols.text(*tag);
+        let spelled = self.symbols.text(tag);
         let missing = !declared.is_empty()
             && declared
                 .iter()
                 .all(|constructor| self.symbols.spelling(constructor.name) != spelled);
-        missing.then_some(MissingConstructor { owner, tag: *tag })
+        missing.then_some(MissingConstructor::Undeclared { owner, tag })
     }
 
     /// Suggest only what the module can name: a type may keep its constructors

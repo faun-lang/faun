@@ -178,17 +178,29 @@ impl Checker<'_> {
         &mut self,
         pending: &PendingTag,
     ) -> Result<(), PassError> {
+        let head = match self.infer.resolve(pending.result).view() {
+            View::Named(head, _) => Some(head),
+            View::Function(_, result) => match result.view() {
+                View::Named(head, _) => Some(head),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(head) = head
+            && let Some(unimported) =
+                self.unimported_constructor(pending.module, head, pending.dual.spelling)
+        {
+            // The word alone is another type's constructor here.
+            let message = format!(
+                "constructor `{}.{}` is not imported",
+                self.symbols.spelling(head),
+                self.symbols.text(pending.dual.spelling)
+            );
+            return Err(unimported.advise(failure(pending.module, pending.span, message)));
+        }
         let chosen = match pending.dual.candidates.as_slice() {
             [only] => *only,
             candidates => {
-                let head = match self.infer.resolve(pending.result).view() {
-                    View::Named(head, _) => Some(head),
-                    View::Function(_, result) => match result.view() {
-                        View::Named(head, _) => Some(head),
-                        _ => None,
-                    },
-                    _ => None,
-                };
                 let Some(head) = head else {
                     return Err(self.ambiguous(pending));
                 };

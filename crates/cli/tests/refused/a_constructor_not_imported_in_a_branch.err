@@ -1,0 +1,7 @@
+error: constructor `Zero` is not imported
+ --> a_constructor_not_imported_in_a_branch.fn:2:26
+  |
+2 | next(n) -> if n > 3 then Zero else Succ(n)
+  |                          ^^^^
+  |
+  = help: write `0`, or import it: `import std {Zero}`

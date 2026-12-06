@@ -1,0 +1,4 @@
+import sealed {Failure}
+
+code : Failure -> Nat
+code(NotFound) -> 1

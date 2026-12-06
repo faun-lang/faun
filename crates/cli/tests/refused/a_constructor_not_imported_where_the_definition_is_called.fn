@@ -1,0 +1,4 @@
+pred(Zero) -> 0
+pred(Succ(n)) -> n
+
+expect pred(3) == 2

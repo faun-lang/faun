@@ -1,0 +1,10 @@
+error: mismatched types
+ --> a_constructor_not_imported_passed_as_a_function.fn:2:20
+  |
+2 | raised(numbers) -> numbers.map(Succ)
+  |                    ^^^^^^^^^^^^^^^^^ expected one type, found another
+  |
+  = note: expected `List(Nat)`
+             found `List([Succ(Nat), *])`
+  = note: constructor `Succ` is not imported
+  = help: import it: `import std {Succ}`

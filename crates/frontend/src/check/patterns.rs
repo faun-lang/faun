@@ -300,6 +300,7 @@ impl Checker<'_> {
                     vec![(*label, field_types.clone())],
                     Some(self.infer.fresh()),
                 );
+                self.record_tag(ModuleSite { module, span }, *label, row);
                 self.unify_pattern_at(module, span, expected, &row)?;
                 for (field, ty) in fields.iter().zip(&field_types) {
                     self.pattern(module, field, ty, locals, span)?;

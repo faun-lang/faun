@@ -1,0 +1,2 @@
+raised : List(Nat) -> List(Nat)
+raised(numbers) -> numbers.map(Succ)

@@ -13,6 +13,7 @@ use super::literal;
 use super::modules::{Interface, LoadedModule, ModuleId, TypeBinding, name_clash};
 use super::pass_errors::PassErrors;
 use super::spelling::closest;
+use super::unimported::{QualifiedWord, UnimportedConstructor, UnimportedMember};
 use super::{Sources, Symbol, Symbols};
 
 /// Incremental resolution reuses globals and aliases from earlier modules.
@@ -271,6 +272,7 @@ fn resolve_module(
         items,
         expectations,
         examples,
+        ids: ResolutionIds { symbols, .. },
         ..
     } = resolver;
     let mut visible_methods: Vec<_> = scope
@@ -283,10 +285,12 @@ fn resolve_module(
     let mut visible_constructors: Vec<_> = scope.constructors.values().flatten().copied().collect();
     visible_constructors.sort_unstable();
     visible_constructors.dedup();
+    let unimported_constructors = UnimportedConstructor::all(module, scope, names.modules, symbols);
     Ok(h::Module {
         source: module.id,
         visible_methods,
         visible_constructors,
+        unimported_constructors,
         items,
         expectations,
         examples,

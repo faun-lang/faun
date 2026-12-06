@@ -1,0 +1,7 @@
+error: constructor `Succ` is not imported
+ --> a_constructor_not_imported_in_a_signed_clause.fn:2:6
+  |
+2 | pred(Succ(n)) -> n
+  |      ^^^^^^^
+  |
+  = help: import it: `import std {Succ}`
