@@ -1,4 +1,7 @@
 //! A narrow subset of the SDL 3.2 GPU ABI for the compute-only binding probe.
+use crate::render_abi::{
+    ColorTarget, GraphicsInfo, ShaderInfo, TextureInfo, TextureRegion, TextureTransfer,
+};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr;
 
@@ -117,6 +120,20 @@ symbols! {
     release_buffer: (Handle, Handle) = "SDL_ReleaseGPUBuffer";
     create_transfer: (Handle, *const TransferInfo) -> Handle = "SDL_CreateGPUTransferBuffer";
     release_transfer: (Handle, Handle) = "SDL_ReleaseGPUTransferBuffer";
+    create_shader: (Handle, *const ShaderInfo) -> Handle = "SDL_CreateGPUShader";
+    release_shader: (Handle, Handle) = "SDL_ReleaseGPUShader";
+    create_texture: (Handle, *const TextureInfo) -> Handle = "SDL_CreateGPUTexture";
+    release_texture: (Handle, Handle) = "SDL_ReleaseGPUTexture";
+    create_graphics: (Handle, *const GraphicsInfo) -> Handle = "SDL_CreateGPUGraphicsPipeline";
+    release_graphics: (Handle, Handle) = "SDL_ReleaseGPUGraphicsPipeline";
+    begin_render: (Handle, *const ColorTarget, u32, *const c_void) -> Handle = "SDL_BeginGPURenderPass";
+    bind_graphics: (Handle, Handle) = "SDL_BindGPUGraphicsPipeline";
+    vertex_uniform: (Handle, u32, *const c_void, u32) = "SDL_PushGPUVertexUniformData";
+    bind_vertex_reads: (Handle, u32, *const Handle, u32) = "SDL_BindGPUVertexStorageBuffers";
+    draw: (Handle, u32, u32, u32, u32) = "SDL_DrawGPUPrimitives";
+    end_render: (Handle) = "SDL_EndGPURenderPass";
+    upload: (Handle, *const TransferLocation, *const Region, bool) = "SDL_UploadToGPUBuffer";
+    download_texture: (Handle, *const TextureRegion, *const TextureTransfer) = "SDL_DownloadFromGPUTexture";
     create_pipeline: (Handle, *const PipelineInfo) -> Handle = "SDL_CreateGPUComputePipeline";
     release_pipeline: (Handle, Handle) = "SDL_ReleaseGPUComputePipeline";
     commands: (Handle) -> Handle = "SDL_AcquireGPUCommandBuffer";
@@ -129,7 +146,6 @@ symbols! {
     begin_copy: (Handle) -> Handle = "SDL_BeginGPUCopyPass";
     download: (Handle, *const Region, *const TransferLocation) = "SDL_DownloadFromGPUBuffer";
     end_copy: (Handle) = "SDL_EndGPUCopyPass";
-    submit: (Handle) -> bool = "SDL_SubmitGPUCommandBuffer";
     submit_fenced: (Handle) -> Handle = "SDL_SubmitGPUCommandBufferAndAcquireFence";
     ready: (Handle, Handle) -> bool = "SDL_QueryGPUFence";
     release_fence: (Handle, Handle) = "SDL_ReleaseGPUFence";

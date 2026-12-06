@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+case "${1:-picking}" in
+  picking) modes=(picking);;
+  terrain) modes=(terrain);;
+  both) modes=(terrain picking);;
+  *) echo "Usage: $0 [picking|terrain|both]" >&2; exit 2;;
+esac
 rustc=$(command -v "${RUSTC:-rustc}")
 ld=$(command -v "${LD:-ld}")
 system=${SYSTEM_LIBDIR:-/usr/lib/x86_64-linux-gnu}
@@ -17,10 +23,17 @@ if [[ ! -f $system/Scrt1.o || ! -f $unwind/libgcc_s.so ]]; then
 fi
 build=$(mktemp -d)
 trap 'rm -rf -- "$build"' EXIT
-for shader in ../picking/build.comp ../picking/query.comp fill.comp mix.comp; do
-  "${GLSLANG:-glslangValidator}" -V "$shader" -o "$build/${shader##*/}.spv"
+for mode in "${modes[@]}"; do
+  if [[ $mode == terrain ]]; then
+    shaders=(../terrain/terrain.vert ../terrain/terrain.frag ../terrain/terrain.comp)
+  else
+    shaders=(../picking/build.comp ../picking/query.comp fill.comp mix.comp)
+  fi
+  for shader in "${shaders[@]}"; do
+    "${GLSLANG:-glslangValidator}" -V "$shader" -o "$build/${shader##*/}.spv"
+  done
+  "${FAUN:-faun}" build "../$mode/$mode.fn" -o "$build/$mode"
 done
-"${FAUN:-faun}" build ../picking/picking.fn -o "$build/controller"
 
 # Pass an absolute linker path and remove all compilers from the subprocess PATH.
 link=(
@@ -35,4 +48,6 @@ if readelf -d "$build/host" | grep NEEDED | grep -qi SDL; then
   echo "SDL is unexpectedly a link-time dependency." >&2
   exit 1
 fi
-PATH=/nonexistent "$build/host" "$build/" "$build/controller"
+for mode in "${modes[@]}"; do
+  PATH=/nonexistent "$build/host" "$mode" "$build/" "$build/$mode"
+done

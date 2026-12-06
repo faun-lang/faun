@@ -89,5 +89,7 @@ fixtures do not compare hardware performance or validate Metal runtime.
 
 The two workloads share a real resource on one host, but their passes
 still go through fixture-specific pipelines and separate submissions.
-This does not yet test a general executor combining arbitrary workloads
+The [Rust host](../rust-host/README.md#one-host-for-both-workloads) also runs
+this scene with the same signatures and work counts as the direct C path.
+Neither variant tests a general executor combining arbitrary workloads
 into one command buffer, compiler-emitted effects, or raw GPU addresses.
