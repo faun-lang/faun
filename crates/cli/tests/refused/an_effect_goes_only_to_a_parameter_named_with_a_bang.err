@@ -1,8 +1,8 @@
-error: `map` does not accept an effectful callback here
+error: `map` cannot take the effect `say!`
  --> an_effect_goes_only_to_a_parameter_named_with_a_bang.fn:8:17
   |
 8 |   each = xs.map(say!)
   |                 ^^^^
   |
-  = note: effectful callback parameters end in `!`, as in `each!(list, visit!)`
-  = help: pass this callback to an effect whose callback parameter ends in `!`
+  = note: only a parameter whose name ends in `!` takes an effect
+  = help: pass it to a definition with such a parameter, such as `List.each!`

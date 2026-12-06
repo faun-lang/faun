@@ -1,7 +1,8 @@
-error: a signature that writes `_` takes no `where` bounds
+error: this signature cannot have both `_` and `where`
  --> a_signature_with_takes_no_where_bounds.fn:3:1
   |
 3 | shown : a -> _ where a.to_str : a -> Str
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: `shown` contains `_`, so its clauses determine the inferred type
+  = note: the compiler infers the bounds of a signature with `_`
+  = help: write a type in place of `_`, or remove the `where`
