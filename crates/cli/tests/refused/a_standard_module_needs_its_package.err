@@ -1,0 +1,7 @@
+error: unknown module `combinatorics`
+ --> a_standard_module_needs_its_package.fn:1:8
+  |
+1 | import combinatorics {permutations}
+  |        ^^^^^^^^^^^^^
+  |
+  = help: did you mean `std.combinatorics`?

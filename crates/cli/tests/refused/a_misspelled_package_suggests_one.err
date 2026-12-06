@@ -1,0 +1,7 @@
+error: unknown module `stdd.combinatorics`
+ --> a_misspelled_package_suggests_one.fn:1:8
+  |
+1 | import stdd.combinatorics {permutations}
+  |        ^^^^^^^^^^^^^^^^^^
+  |
+  = help: did you mean `std.combinatorics`?
