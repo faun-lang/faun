@@ -1,7 +1,7 @@
 use super::{
     Defect, Equations, Expr, ExprKind, FunctionKey, HashMap, InferredBound, Instance, LocateDefect,
-    ModuleId, ModuleSite, PassError, Signature, Specializer, Symbol, Ty, Type, TypeKind,
-    TypeVariable, View, defect, ordinary_variables, substitute_type, surface_type, t,
+    ModuleId, ModuleSite, PassError, SchemeInstance, Signature, Specializer, Symbol, Ty, Type,
+    TypeKind, TypeVariable, View, defect, ordinary_variables, substitute_type, surface_type, t,
 };
 
 pub(super) enum Undischarged<'b> {
@@ -133,7 +133,8 @@ impl Specializer<'_> {
     ///
     /// Once an owner is known, its member's implementation gives the types of
     /// the member's other positions, which may be all that gives a variable
-    /// its type. A variable that nothing determines is rejected, not guessed.
+    /// its type. Where nothing determines a variable, only a numeral has a
+    /// default.
     pub(super) fn discharge<'b>(
         &self,
         bounds: &'b [InferredBound],
@@ -155,7 +156,9 @@ impl Specializer<'_> {
                 }
             }
             if waiting.len() == before {
-                return Err(Undischarged::Undetermined(waiting[0]));
+                equations =
+                    self.solve_numerals(bounds, waiting[0], Self::equations(substitution))?;
+                break;
             }
             open = waiting;
         }
@@ -179,7 +182,7 @@ impl Specializer<'_> {
         equations
     }
 
-    fn concrete(&self, ty: Ty) -> Option<Type> {
+    pub(super) fn concrete(&self, ty: Ty) -> Option<Type> {
         substitute_type(&ty, &HashMap::default(), self.symbols).ok()
     }
 
@@ -216,7 +219,7 @@ impl Specializer<'_> {
             .get(&target)
             .map(|function| &function.scheme)
             .ok_or_else(|| defect("a bound's implementation has no scheme"))?;
-        let implementation = equations.instantiate(scheme.ty);
+        let implementation = equations.instantiate(&mut SchemeInstance::default(), scheme.ty);
         let own = equations.own(bound.owner);
         let required = InferredBound {
             owner: own,
@@ -228,9 +231,13 @@ impl Specializer<'_> {
     }
 }
 
-fn equate_implementation(required: &InferredBound, implementation: Ty, equations: &mut Equations) {
+pub(super) fn equate_implementation(
+    required: &InferredBound,
+    implementation: Ty,
+    equations: &mut Equations,
+) -> bool {
     let View::Function(parameters, result) = implementation.view() else {
-        return;
+        return true;
     };
     // The receiver fixes a method. A member of the type is fixed by its
     // result where that is the type itself.
@@ -239,5 +246,5 @@ fn equate_implementation(required: &InferredBound, implementation: Ty, equations
     } else if let Some(receiver) = parameters.first() {
         equations.equate(*receiver, required.owner);
     }
-    equations.equate(required.ty, implementation);
+    equations.equate(required.ty, implementation)
 }

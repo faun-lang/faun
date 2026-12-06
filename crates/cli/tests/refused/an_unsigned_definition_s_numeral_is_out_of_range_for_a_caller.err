@@ -1,0 +1,7 @@
+error: `300` is out of range for `U8`
+ --> an_unsigned_definition_s_numeral_is_out_of_range_for_a_caller.fn:1:31
+  |
+1 | weigh(items) -> items.map(|_| 300).sum()
+  |                               ^^^
+  |
+  = note: `U8.from_nat(300)` is `Err(TooBig)`

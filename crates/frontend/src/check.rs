@@ -21,7 +21,7 @@ use super::{ModuleId, Symbol, Symbols};
 use crate::declarations as n;
 use crate::diagnostic::ModuleSite;
 
-pub(crate) use equations::Equations;
+pub(crate) use equations::{Equations, Instance};
 pub use ty::{Ty, TypeVariable, View};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +41,7 @@ pub struct InferredBound {
     pub associated: bool,
     /// A bare member uses a matching field before a parameterless method.
     pub bare: bool,
+    pub numeral: Option<NumeralOperation>,
 }
 
 pub(crate) const FUNCTION_USE_NOTE: &str = "a function can only be called or passed as an argument";
@@ -382,7 +383,7 @@ impl From<Bound> for BoundSnapshot {
 
 /// The numeral syntax determines the operation, independent of names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum NumeralOperation {
+pub enum NumeralOperation {
     Natural,
     Decimal,
     Negation,

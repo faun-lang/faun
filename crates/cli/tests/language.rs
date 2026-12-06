@@ -1501,6 +1501,150 @@ const RUNNING: &[Program] = &[
          )",
         expected: 2,
     },
+    Program {
+        name: "a numeral that only inferred bounds mention is a natural",
+        source: "f(x) -> x.map(|_| 1).sum()
+
+         mean(numbers) -> (
+           (total, count) = numbers.fold((0, 0), |(total, count), n| (total + n, count + 1))
+           total / count
+         )
+
+         main! : Host -> []
+         main!(host) -> host.exit!(U8.of_nat(f([1, 2]) * 10 + mean([2, 4])))",
+        expected: 23,
+    },
+    Program {
+        name: "numerals stay undecided through a chain and a helper's helper",
+        source: "ones(x) -> x.map(|_| 1).sum()
+         more(x) -> ones(x) + 3
+         chain(x) -> x.map(|_| 1).map(|n| n + 1).sum()
+
+         main! : Host -> []
+         main!(host) -> host.exit!(U8.of_nat(more([1, 2]) * 10 + chain([1, 2])))",
+        expected: 54,
+    },
+    Program {
+        name: "a caller's type is the type of a numeral no parameter mentions",
+        source: "ones(x) -> x.map(|_| 1).sum()
+         more(x) -> ones(x) + 3
+
+         mean(numbers) -> (
+           (total, count) = numbers.fold((0, 0), |(total, count), n| (total + n, count + 1))
+           total / count
+         )
+
+         byte : List(Nat) -> U8
+         byte(x) -> more(x) + 255
+
+         below : List(Nat) -> Int
+         below(x) -> more(x) - 9
+
+         bytes : List(U8)
+         bytes = [200, 100]
+
+         main! : Host -> []
+         main!(host) -> (
+           signed = below([1, 2]) == -4 & mean([-20, 10]) == -5
+           host.exit!(if signed then byte([1, 2]) * 10 + mean(bytes) else 0)
+         )",
+        expected: 62,
+    },
+    Program {
+        name: "an implementation's bounds decide a numeral before its default",
+        source: "Cell : [Cell(Nat)].(
+           digit : (Cell, Nat -> a) -> Bool where a.is_digit : a -> Bool
+           digit(Cell(n), f) -> f(n).is_digit()
+         )
+
+         Bytes : [Bytes(List(U8))].(
+           map : (Bytes, U8 -> U8) -> Bytes
+           map(Bytes(all), f) -> Bytes(all.map(f))
+
+           sum : Bytes -> U8
+           sum(Bytes(all)) -> all.sum()
+         )
+
+         digit(cell) -> cell.digit(|_| 49)
+         weigh(items) -> items.map(|_| 200).sum()
+
+         main! : Host -> []
+         main!(host) -> (
+           right = digit(Cell(1)) & weigh([1, 2]) == 400
+           host.exit!(if right then weigh(Bytes([1, 2])) else 0)
+         )",
+        expected: 144,
+    },
+    Program {
+        name: "a type of the program's own is never a numeral's",
+        source: r#"Money : [Money(Nat)].(
+           zero : Money
+           zero = Money(0)
+
+           from_nat : Nat -> Result(Money, [])
+           from_nat(n) -> Ok(Money(n))
+
+           add : (Money, Money) -> Money
+           add(Money(a), Money(b)) -> Money(a + b + 1)
+
+           to_str : Money -> Str
+           to_str(Money(n)) -> "money ${n}"
+         )
+
+         shown(x) -> x.map(|_| 1).sum().to_str()
+
+         main! : Host -> []
+         main!(host) -> host.exit!(if shown([1, 2]) == "2" then 1 else 0)"#,
+        expected: 1,
+    },
+    Program {
+        name: "negative and decimal numerals that only inferred bounds mention have their defaults",
+        source: "negative(x) -> x.map(|_| -1).sum()
+         decimal(x) -> x.map(|_| 1.5).fold(0.0, |a, b| a + b)
+         both(x) -> x.map(|_| -1.5).fold(0.0, |a, b| a + b)
+
+         single : List(Nat) -> F32
+         single(x) -> decimal(x)
+
+         main! : Host -> []
+         main!(host) -> (
+           integer = negative([1, 2]) == -2
+           double = decimal([1, 2]) == F64.of_decimal(30, 1) & both([1, 2]) == -3.0
+           host.exit!(if integer & double & single([1, 2]) == 3.0 then 1 else 0)
+         )",
+        expected: 1,
+    },
+    Program {
+        name: "numerals in tuples, records, tags and a declared record are decided alike",
+        source: r#"tuple(x) -> x.map(|_| (1, 2)).map(|(a, b)| a + b).sum()
+
+         record(x) -> (
+           all = x.fold({sum: 0, count: 0}, |all, n| {sum: all.sum + n, count: all.count + 1})
+           all.sum / all.count
+         )
+
+         tag(x) -> x.map(|n| if n == 0 then Missing else Found(7)).map(|found| found is (
+           Missing then 5
+           Found(n) then n
+         )).sum()
+
+         Named(a) : {item: a, name: Str}
+         named(x) -> x.map(|name| Named({item: 250, name})).map(|named| named.item + 1).sum()
+
+         bytes : List(U8)
+         bytes = [200, 100]
+
+         byte : List(Str) -> U8
+         byte(x) -> named(x)
+
+         main! : Host -> []
+         main!(host) -> (
+           naturals = tuple([1, 2]) == 6 & record([2, 4]) == 3 & tag([0, 2]) == 12
+           wrapped = record(bytes) == 22 & named(["a", "b"]) == 502
+           host.exit!(if naturals & wrapped then byte(["a", "b"]) else 0)
+         )"#,
+        expected: 246,
+    },
 ];
 
 #[test]
