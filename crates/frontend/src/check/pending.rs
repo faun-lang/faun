@@ -8,7 +8,8 @@ use crate::literal::{IntegerLiteral, Notation, Sign};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::joins::is_never;
-use super::unify::{Scheme, format_type_pair, free_variables, replaced, show, ty_embeds};
+use super::render::{format_type_pair, show};
+use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
     Bound, CallMismatch, Checker, Finish, Marks, MethodImpl, MethodSource, NumeralOperation,
     PendingMethod, PendingNumeral, PendingTag, Places, Reach, Reading, TagPosition,
