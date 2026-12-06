@@ -13,7 +13,7 @@ mod support;
 use std::path::Path;
 use support::{Ran, faun};
 
-const TARGETS: [&str; 5] = [
+const TARGETS: [&str; 6] = [
     "x86_64-linux",
     "aarch64-macos",
     "wasm32-wasi",
@@ -21,6 +21,8 @@ const TARGETS: [&str; 5] = [
     // A console has none of what the others share: a picture and
     // controllers are its own.
     "mos6502-nes",
+    // A board has a light and a timer.
+    "armv6m-mkr1010",
 ];
 
 const TIERS: [(&str, &[&str]); 3] = [
