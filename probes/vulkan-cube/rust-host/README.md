@@ -42,3 +42,23 @@ supply the appropriate prebuilt runtime, not absorb the engine's allocation
 or scheduling decisions. This probe removes the C build from one
 execution path. It does not replace the SDL ABI with direct per-platform
 bindings or demonstrate that Faun's own linker can link those effects.
+
+## Pipeline and binding selection
+
+The Faun plan names a registered compute pipeline and the ordered list of
+shader inputs in addition to its read/write masks. The masks describe
+dependencies, not binding positions. The Rust adapter decodes the plan,
+looks up the registered shader, checks binding count and initialized buffer
+sizes, and uses the specified order directly. Workgroup sizes and minimum
+buffer sizes are registered with the known shaders, not inferred or trusted
+from the packet. The terrain adapter consumes the same compute encoding.
+
+The test first fills two buffers with 3 and 7, then computes
+`left + 2 * right`. Reversing the two slots yields 17 and 13 with the same
+access mask. Negative tests reject uninitialized reads, unknown pipelines,
+undersized output buffers, and binding lists that disagree with the mask.
+The 256 picking checks still run against the original CPU reference.
+
+This probe has a small fixed shader registry. It does not yet specify
+shader reflection, typed uniform layouts, texture bindings, a fully
+general dispatch, or a common host executor for both graphics and compute.
