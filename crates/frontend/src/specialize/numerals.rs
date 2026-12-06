@@ -1,8 +1,8 @@
 use super::{
-    Advised, Conversion, Expr, ExprKind, FunctionKey, HashMap, Instance, IntegerLiteral,
-    LiteralExpr, ModuleId, ModuleSite, Narrowed, Notation, NumeralType, PassError, Signature,
-    Specializer, Symbol, Type, TypeKind, View, error, located, match_signature, match_type,
-    scheme_result, substitute_type, surface_type, t,
+    Advised, Conversion, Defect, Expr, ExprKind, FunctionKey, HashMap, Instance, IntegerLiteral,
+    LiteralExpr, LocateDefect, ModuleId, ModuleSite, Narrowed, Notation, NumeralType, PassError,
+    Signature, Specializer, Symbol, Type, TypeKind, View, defect, located, match_signature,
+    match_type, scheme_result, substitute_type, surface_type, t,
 };
 
 impl Specializer<'_> {
@@ -90,23 +90,29 @@ impl Specializer<'_> {
     /// `low <= high` at `ty`: the `le` view of what `ty`'s `cmp` answers.
     pub(super) fn at_most(
         &mut self,
-        ModuleSite { module, span }: ModuleSite,
+        site: ModuleSite,
         low: Expr,
         high: Expr,
         ty: Type,
     ) -> Result<Expr, PassError> {
+        let ModuleSite { module, span } = site;
         let cmp = self
             .prelude
             .cmp
-            .ok_or_else(|| error("a range is tested with `cmp`, which nothing declares"))?;
+            .ok_or_else(|| defect("nothing declares `cmp`, which tests a range"))
+            .or_defect_at(site)?;
         let order = Type::named(self.prelude.order, Vec::new());
         let bool_ty = Type::named(self.prelude.bool_, Vec::new());
         let target = self
             .implementation(ty, cmp)
             .map_err(|_| located(module, span, "a range is tested with its type's `cmp`"))?;
-        let compare = self.method_key(target, ty, std::slice::from_ref(&ty), order)?;
-        self.request_at(compare.clone(), ModuleSite { module, span })?;
-        let view = self.method_key(self.prelude.order_le, order, &[], bool_ty)?;
+        let compare = self
+            .method_key(target, ty, std::slice::from_ref(&ty), order)
+            .or_defect_at(site)?;
+        self.request_at(compare.clone(), site)?;
+        let view = self
+            .method_key(self.prelude.order_le, order, &[], bool_ty)
+            .or_defect_at(site)?;
         self.request(view.clone());
         let compared = Expr {
             module,
@@ -128,7 +134,7 @@ impl Specializer<'_> {
         receiver: Type,
         arguments: &[Type],
         result: Type,
-    ) -> Result<FunctionKey, PassError> {
+    ) -> Result<FunctionKey, Defect> {
         let mut parameters = Vec::with_capacity(arguments.len() + 1);
         parameters.push(receiver);
         parameters.extend_from_slice(arguments);
@@ -144,7 +150,7 @@ impl Specializer<'_> {
             .definitions
             .get(&name)
             .map(|function| &function.scheme)
-            .ok_or_else(|| error("method target has no inferred scheme"))?;
+            .ok_or_else(|| defect("a method has no inferred scheme"))?;
         let mut substitution = HashMap::default();
         match_signature(&scheme.ty, &signature, &mut substitution)?;
         Ok(FunctionKey {
@@ -161,6 +167,7 @@ impl Specializer<'_> {
         literal: &LiteralExpr,
         expected: Type,
     ) -> Result<Expr, PassError> {
+        let site = ModuleSite { module, span };
         let kind = match literal {
             LiteralExpr::Narrowed {
                 from_nat,
@@ -182,11 +189,14 @@ impl Specializer<'_> {
             LiteralExpr::Natural(magnitude) => ExprKind::Natural(magnitude.clone()),
             LiteralExpr::Bytes(bytes) => ExprKind::Bytes(bytes.clone()),
             LiteralExpr::Construct(constructor, fields) => {
-                let field_types = self.constructor_fields(*constructor, expected)?;
+                let field_types = self
+                    .constructor_fields(*constructor, expected)
+                    .or_defect_at(site)?;
                 if fields.len() != field_types.len() {
-                    return Err(error(
-                        "literal constructor arity does not match its declaration",
-                    ));
+                    return Err(defect(
+                        "a literal constructor's arity differs from its declaration",
+                    )
+                    .at(site));
                 }
                 ExprKind::Construct(
                     *constructor,
@@ -202,10 +212,13 @@ impl Specializer<'_> {
                     .definitions
                     .get(function)
                     .map(|function| &function.scheme)
-                    .ok_or_else(|| error("literal helper has no inferred scheme"))?;
-                let signature = scheme_result(scheme, expected, self.symbols)?;
+                    .ok_or_else(|| defect("a literal helper has no inferred scheme"))
+                    .or_defect_at(site)?;
+                let signature = scheme_result(scheme, expected, self.symbols).or_defect_at(site)?;
                 if arguments.len() != signature.parameters.len() {
-                    return Err(error("literal helper arity does not match its declaration"));
+                    return Err(
+                        defect("a literal helper's arity differs from its declaration").at(site),
+                    );
                 }
                 let key = FunctionKey {
                     name: *function,
@@ -242,6 +255,7 @@ impl Specializer<'_> {
         }: Conversion<'_>,
         expected: Type,
     ) -> Result<LiteralExpr, PassError> {
+        let site = ModuleSite { module, span };
         let name = match expected.kind() {
             TypeKind::Named(name, _) => self.symbols.spelling(*name).to_string(),
             _ => "its type".to_owned(),
@@ -250,7 +264,8 @@ impl Specializer<'_> {
             .definitions
             .get(&from_nat)
             .map(|function| &function.scheme)
-            .ok_or_else(|| error("`from_nat` has no inferred scheme"))?;
+            .ok_or_else(|| defect("`from_nat` has no inferred scheme"))
+            .or_defect_at(site)?;
         let ok = match scheme.ty.view() {
             View::Function([_], result) => match result.view() {
                 View::Named(result, [ok, _]) if result == self.prelude.result => Some(*ok),
@@ -266,21 +281,19 @@ impl Specializer<'_> {
             )
         })?;
         let mut substitution = HashMap::default();
-        match_type(&ok, expected, &mut substitution)?;
+        match_type(&ok, expected, &mut substitution).or_defect_at(site)?;
         let key = FunctionKey {
             name: from_nat,
-            signature: substitute_type(&scheme.ty, &substitution, self.symbols)?
-                .into_signature()?,
+            signature: substitute_type(&scheme.ty, &substitution, self.symbols)
+                .and_then(Type::into_signature)
+                .or_defect_at(site)?,
             instance: Instance::Written,
         };
         let member_name = format!("{name}.from_nat");
         match self
             .narrowings
-            .evaluate(&key, &member_name, written)
-            .map_err(|error| match error.at {
-                Some(_) => error,
-                None => error.placed(module, span),
-            })? {
+            .evaluate(&key, &member_name, written, site)?
+        {
             Narrowed::Value(value) => Ok(value),
             Narrowed::Rejected(rejected_value) => {
                 let failure = crate::blessed::LiteralElaborationError::TooLarge {
@@ -298,20 +311,20 @@ impl Specializer<'_> {
         &self,
         constructor: Symbol,
         result: Type,
-    ) -> Result<Vec<Type>, PassError> {
+    ) -> Result<Vec<Type>, Defect> {
         let (declared_owner, fields) = self
             .constructors
             .get(&constructor)
-            .ok_or_else(|| error("constructor declaration is missing"))?;
+            .ok_or_else(|| defect("a constructor has no declaration"))?;
         let TypeKind::Named(owner, arguments) = result.kind() else {
-            return Err(error("constructor result is not a named type"));
+            return Err(defect("a constructor's result is not a named type"));
         };
         if owner != declared_owner {
-            return Err(error("constructor result has the wrong owner"));
+            return Err(defect("a constructor's result has another owner"));
         }
         let data = &self.data[owner];
         if data.parameters.len() != arguments.len() {
-            return Err(error("type specialization has the wrong arity"));
+            return Err(defect("a type has the wrong number of arguments"));
         }
         let variables: HashMap<_, _> = data
             .parameters

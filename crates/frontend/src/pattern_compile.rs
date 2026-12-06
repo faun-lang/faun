@@ -16,7 +16,7 @@ use num_traits::ToPrimitive;
 use crate::blessed::PreludeIds;
 use crate::context::Context;
 use crate::declarations::Data;
-use crate::diagnostic::{Diagnostic, PassError};
+use crate::diagnostic::{Defect, LocateDefect, ModuleSite, PassError, StepError, defect};
 use crate::first_order::{self as d, Expr, ExprKind};
 use crate::hir::LocalId;
 use crate::specialize::{
@@ -34,6 +34,7 @@ pub(crate) struct Program {
 #[derive(Clone, Debug)]
 pub(crate) struct Function {
     pub(crate) key: FunctionKey,
+    pub(crate) site: ModuleSite,
     pub(crate) definition: Definition,
 }
 
@@ -78,67 +79,21 @@ pub(crate) enum Unpack {
 }
 
 /// Compile functions even when the entry does not reach them.
-pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, Diagnostic> {
-    compiled(program, &cx.prelude, &cx.symbols).map_err(|error| cx.to_diagnostic(error))
-}
-
-fn compiled(
-    program: d::Program,
-    prelude: &PreludeIds,
-    symbols: &Symbols,
-) -> Result<Program, PassError> {
+pub(crate) fn compile(program: d::Program, cx: &Context) -> Result<Program, PassError> {
     let joins = Joins::default();
     let compiler = Compiler {
         data: &program.data,
-        prelude,
-        symbols,
+        prelude: &cx.prelude,
+        symbols: &cx.symbols,
         run_out: RunOut::NonExhaustive,
         joins: &joins,
         clauses: None,
     };
-    let mut functions: Vec<Function> = program
-        .functions
-        .into_iter()
-        .map(|function| {
-            let definition = match function.definition {
-                d::Definition::External(provider) => Definition::External(provider),
-                d::Definition::Body(clauses) => {
-                    let subjects: Vec<_> = function
-                        .key
-                        .signature
-                        .parameters
-                        .iter()
-                        .enumerate()
-                        .map(|(index, ty)| Subject {
-                            value: Value(u32::try_from(index).expect("a sane arity")),
-                            ty: *ty,
-                        })
-                        .collect();
-                    let rows = clauses
-                        .into_iter()
-                        .map(|clause| {
-                            Ok(Row {
-                                patterns: clause.patterns,
-                                guard: clause.guard.map(guard_tests).unwrap_or_default(),
-                                body: compiler.tail_body(clause.body, &function.key)?,
-                                locals: HashMap::default(),
-                            })
-                        })
-                        .collect::<Result<Vec<_>, PassError>>()?;
-                    let mut next = u32::try_from(subjects.len()).expect("a sane arity");
-                    let planning = Compiler {
-                        clauses: Some(Rc::new(Clauses::of(&function.key))),
-                        ..compiler.clone()
-                    };
-                    Definition::Body(Box::new(planning.plan(&rows, &subjects, &mut next)?))
-                }
-            };
-            Ok(Function {
-                key: function.key,
-                definition,
-            })
-        })
-        .collect::<Result<_, PassError>>()?;
+    let mut functions = Vec::with_capacity(program.functions.len());
+    for function in program.functions {
+        let site = function.site;
+        functions.push(compiler.function(function).or_defect_at(site)?);
+    }
     functions.extend(joins.functions.into_inner());
     Ok(Program {
         entry: program.entry,
@@ -325,7 +280,48 @@ enum RunOut {
 }
 
 impl Compiler<'_> {
-    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, PassError> {
+    fn function(&self, function: d::Function) -> Result<Function, StepError> {
+        let definition = match function.definition {
+            d::Definition::External(provider) => Definition::External(provider),
+            d::Definition::Body(clauses) => {
+                let subjects: Vec<_> = function
+                    .key
+                    .signature
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .map(|(index, ty)| Subject {
+                        value: Value(u32::try_from(index).expect("a sane arity")),
+                        ty: *ty,
+                    })
+                    .collect();
+                let rows = clauses
+                    .into_iter()
+                    .map(|clause| {
+                        Ok(Row {
+                            patterns: clause.patterns,
+                            guard: clause.guard.map(guard_tests).unwrap_or_default(),
+                            body: self.tail_body(clause.body, &function.key)?,
+                            locals: HashMap::default(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, StepError>>()?;
+                let mut next = u32::try_from(subjects.len()).expect("a sane arity");
+                let planning = Compiler {
+                    clauses: Some(Rc::new(Clauses::of(&function.key))),
+                    ..self.clone()
+                };
+                Definition::Body(Box::new(planning.plan(&rows, &subjects, &mut next)?))
+            }
+        };
+        Ok(Function {
+            key: function.key,
+            site: function.site,
+            definition,
+        })
+    }
+
+    fn tail_body(&self, body: d::Body, key: &FunctionKey) -> Result<Body, StepError> {
         let body = d::Body {
             bindings: body
                 .bindings
@@ -370,7 +366,7 @@ impl Compiler<'_> {
 
     /// Share the lines after a branch through a join function. Early returns
     /// bypass the join.
-    fn joined(&self, mut body: d::Body, key: &FunctionKey) -> Result<d::Body, PassError> {
+    fn joined(&self, mut body: d::Body, key: &FunctionKey) -> Result<d::Body, StepError> {
         let Some(at) = body
             .bindings
             .iter()
@@ -414,6 +410,7 @@ impl Compiler<'_> {
             let body = self.compiled(rest)?;
             self.joins.functions.borrow_mut().push(Function {
                 key: join.clone(),
+                site: construct.value.site(),
                 definition: Definition::Body(Box::new(Decision::Body { body, locals })),
             });
             Some(JoinContinuation { key: join, live })
@@ -440,8 +437,8 @@ impl Compiler<'_> {
         result_type: Type,
         join: Option<&JoinContinuation>,
         key: &FunctionKey,
-    ) -> Result<Expr, PassError> {
-        let branch = |branch: Expr| -> Result<Expr, PassError> {
+    ) -> Result<Expr, StepError> {
+        let branch = |branch: Expr| -> Result<Expr, StepError> {
             let ExprKind::Block(body) = branch.kind else {
                 unreachable!("a hoisted branch must have a block body")
             };
@@ -493,7 +490,7 @@ impl Compiler<'_> {
                             body: branch(arm.body)?,
                         })
                     })
-                    .collect::<Result<_, PassError>>()?,
+                    .collect::<Result<_, StepError>>()?,
             ),
             _ => unreachable!("only an `if` or arms has branches that leave"),
         };
@@ -505,7 +502,7 @@ impl Compiler<'_> {
         })
     }
 
-    fn body(&self, body: d::Body) -> Result<Body, PassError> {
+    fn body(&self, body: d::Body) -> Result<Body, StepError> {
         let body = d::Body {
             bindings: body
                 .bindings
@@ -526,7 +523,7 @@ impl Compiler<'_> {
         alternatives: Vec<d::GuardedPattern>,
         yes: d::Body,
         no: d::Body,
-    ) -> Result<Bound, PassError> {
+    ) -> Result<Bound, StepError> {
         let subjects = [Subject {
             value: Value(0),
             ty: subject.ty,
@@ -555,7 +552,7 @@ impl Compiler<'_> {
     }
 
     /// Arms are already known to cover the scrutinee.
-    fn arms(&self, subject: Expr, arms: Vec<d::Arm>) -> Result<Bound, PassError> {
+    fn arms(&self, subject: Expr, arms: Vec<d::Arm>) -> Result<Bound, StepError> {
         let subjects = [Subject {
             value: Value(0),
             ty: subject.ty,
@@ -582,14 +579,15 @@ impl Compiler<'_> {
         })
     }
 
-    fn compiled(&self, body: d::Body) -> Result<Body, PassError> {
+    fn compiled(&self, body: d::Body) -> Result<Body, StepError> {
         let bindings = body
             .bindings
             .into_iter()
             .map(|binding| {
+                let site = binding.value.site();
                 let unpack = self
                     .unpack(binding.pattern, binding.value.ty)
-                    .map_err(|error| error.placed(binding.value.module, binding.value.span))?;
+                    .or_defect_at(site)?;
                 let value = match binding.value.kind {
                     ExprKind::If(condition, yes, no) => {
                         let (ExprKind::Block(yes), ExprKind::Block(no)) = (yes.kind, no.kind)
@@ -597,9 +595,9 @@ impl Compiler<'_> {
                             unreachable!("a hoisted branch must have a block body")
                         };
                         match condition.kind {
-                            ExprKind::Is(subject, alternatives) => {
-                                self.test(*subject, alternatives, *yes, *no)?
-                            }
+                            ExprKind::Is(subject, alternatives) => self
+                                .test(*subject, alternatives, *yes, *no)
+                                .or_defect_at(site)?,
                             _ => Bound::If {
                                 condition: *condition,
                                 yes: Box::new(self.compiled(*yes)?),
@@ -607,19 +605,21 @@ impl Compiler<'_> {
                             },
                         }
                     }
-                    ExprKind::Match(subject, arms) => self.arms(*subject, arms)?,
+                    ExprKind::Match(subject, arms) => {
+                        self.arms(*subject, arms).or_defect_at(site)?
+                    }
                     _ => Bound::Value(binding.value),
                 };
                 Ok(Binding { unpack, value })
             })
-            .collect::<Result<_, PassError>>()?;
+            .collect::<Result<_, StepError>>()?;
         Ok(Body {
             bindings,
             result: body.result,
         })
     }
 
-    fn unpack(&self, pattern: Pattern, ty: Type) -> Result<Unpack, PassError> {
+    fn unpack(&self, pattern: Pattern, ty: Type) -> Result<Unpack, Defect> {
         let fields = match (pattern, ty.kind()) {
             (Pattern::Wild, _) => return Ok(Unpack::Ignore),
             (Pattern::Bind(local), _) => return Ok(Unpack::Bind(local)),
@@ -630,7 +630,7 @@ impl Compiler<'_> {
                     .map(|(name, ty)| self.unpack(named.remove(name).unwrap_or(Pattern::Wild), *ty))
                     .collect::<Result<_, _>>()?;
                 if !named.is_empty() {
-                    return Err(error("a record pattern names a field its type lacks"));
+                    return Err(defect("a record pattern names a field its type lacks"));
                 }
                 fields
             }
@@ -642,10 +642,7 @@ impl Compiler<'_> {
             (Pattern::Constructor(constructor, patterns), TypeKind::Named(..)) => {
                 let constructors = ty.constructors(self.data, self.symbols)?;
                 let [(only, fields)] = constructors.as_slice() else {
-                    return Err(error(format!(
-                        "this binding needs a pattern that always matches, but `{}` is one of several constructors",
-                        self.symbols.spelling(constructor)
-                    )));
+                    return Err(defect("a binding's constructor is one of several"));
                 };
                 debug_assert_eq!(*only, constructor, "checking matched the constructor");
                 patterns
@@ -655,9 +652,7 @@ impl Compiler<'_> {
                     .collect::<Result<_, _>>()?
             }
             _ => {
-                return Err(error(
-                    "a binding takes a value apart only as names, records, tuples and a type's one constructor, which always match",
-                ));
+                return Err(defect("a binding's pattern cannot be unpacked"));
             }
         };
         Ok(Unpack::Fields { owner: ty, fields })
@@ -668,7 +663,7 @@ impl Compiler<'_> {
         rows: &[Row],
         subjects: &[Subject],
         next: &mut u32,
-    ) -> Result<Decision, PassError> {
+    ) -> Result<Decision, StepError> {
         if let Some(clauses) = &self.clauses {
             let mut types = clauses.types.borrow_mut();
             for subject in subjects {
@@ -696,7 +691,7 @@ impl Compiler<'_> {
                 });
             }
             return match &self.run_out {
-                RunOut::NonExhaustive => Err(error("function clauses are not exhaustive")),
+                RunOut::NonExhaustive => Err(defect("these clauses are not exhaustive").into()),
                 RunOut::Unreachable(subject) => Ok(Decision::Unreachable {
                     subject: subject.value,
                     ty: subject.ty,
@@ -761,9 +756,7 @@ impl Compiler<'_> {
                     .iter()
                     .any(|(name, _)| *name == self.prelude.bool_true)
             {
-                return Err(error(
-                    "Bool must have fieldless False and True constructors",
-                ));
+                return Err(defect("`Bool` is not `[False, True]`").into());
             }
             let condition = self.body(d::Body {
                 bindings: Vec::new(),
@@ -811,7 +804,7 @@ impl Compiler<'_> {
                     _ => unreachable!("record and tuple patterns normalize to a product"),
                 };
                 if replacement.len() != fields.len() {
-                    return Err(error("a product pattern has the wrong field count"));
+                    return Err(defect("a product pattern has the wrong field count").into());
                 }
                 row.patterns.splice(column..=column, replacement);
                 specialized.push(row);
@@ -895,7 +888,7 @@ impl Compiler<'_> {
                     _ => unreachable!("patterns normalize to wildcard, bind, or constructor"),
                 };
                 if replacement.len() != fields.len() {
-                    return Err(error("constructor pattern has the wrong field count"));
+                    return Err(defect("a constructor pattern has the wrong field count").into());
                 }
                 row.patterns.splice(column..=column, replacement);
                 specialized.push(row);
@@ -929,7 +922,7 @@ impl Compiler<'_> {
         alternatives: Vec<d::GuardedPattern>,
         PatternMatrix { rows, subjects }: PatternMatrix<'_>,
         next: &mut u32,
-    ) -> Result<Decision, PassError> {
+    ) -> Result<Decision, StepError> {
         let value = Value(*next);
         *next = next.checked_add(1).expect("fewer than 2^32 plan values");
         let mut tested = subjects.to_vec();
@@ -965,7 +958,7 @@ impl Compiler<'_> {
 
     /// Reuse one join for subsequent clauses instead of copying them after each
     /// failed guard or test.
-    fn rest(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Row>, PassError> {
+    fn rest(&self, rest: &[Row], subjects: &[Subject]) -> Result<Vec<Row>, StepError> {
         let Some(clauses) = &self.clauses else {
             return Ok(rest.to_vec());
         };
@@ -987,7 +980,7 @@ impl Compiler<'_> {
                 let ty = types
                     .get(&value)
                     .copied()
-                    .ok_or_else(|| error("a value a row bound has a type"))?;
+                    .ok_or_else(|| defect("a value a row binds has no type"))?;
                 inputs.push(Subject { value, ty });
             }
         }
@@ -1039,6 +1032,7 @@ impl Compiler<'_> {
         let decision = planning.plan(&join_rows, &join_subjects, &mut next)?;
         self.joins.functions.borrow_mut().push(Function {
             key: key.clone(),
+            site: rest[0].body.result.site(),
             definition: Definition::Body(Box::new(decision)),
         });
         let (module, span) = (rest[0].body.result.module, rest[0].body.result.span);
@@ -1080,7 +1074,7 @@ impl Compiler<'_> {
         column: usize,
         split: Split,
         next: &mut u32,
-    ) -> Result<Decision, PassError> {
+    ) -> Result<Decision, StepError> {
         let subject = &subjects[column];
         let count = split.last.len();
         let mut fresh = || {
@@ -1162,16 +1156,12 @@ impl Compiler<'_> {
         first.filter(|_| largest > num_bigint::BigUint::from(peeled))
     }
 
-    fn normalize_pattern(&self, pattern: Pattern, expected: Type) -> Result<Pattern, PassError> {
+    fn normalize_pattern(&self, pattern: Pattern, expected: Type) -> Result<Pattern, Defect> {
         match pattern {
             Pattern::Number { magnitude, sign } => self.number_pattern(magnitude, sign, expected),
-            Pattern::Range => Err(error(
-                "a range pattern is a test, which only a clause's guard makes",
-            )),
-            Pattern::String => Err(error(
-                "a string pattern is a test, which only a clause's guard makes",
-            )),
-            Pattern::Ending => Err(error("this list suffix pattern requires a clause")),
+            Pattern::Range => Err(defect("a range pattern is outside a guard")),
+            Pattern::String => Err(defect("a string pattern is outside a guard")),
+            Pattern::Ending => Err(defect("a list suffix pattern is outside a clause")),
             Pattern::List(elements, rest) => {
                 let mut tail = rest.map_or(
                     Pattern::Constructor(self.prelude.list_nil, Vec::new()),
@@ -1185,14 +1175,14 @@ impl Compiler<'_> {
             // An omitted field matches any value.
             Pattern::Record(mut fields) => {
                 let TypeKind::Record(expected) = expected.kind() else {
-                    return Err(error("record pattern does not have a record type"));
+                    return Err(defect("a record pattern does not have a record type"));
                 };
                 if fields.iter().any(|(found, _)| {
                     !expected
                         .iter()
                         .any(|(expected_name, _)| expected_name == found)
                 }) {
-                    return Err(error("record pattern names a field its type lacks"));
+                    return Err(defect("a record pattern names a field its type lacks"));
                 }
                 Ok(Pattern::Product(
                     expected
@@ -1216,23 +1206,23 @@ impl Compiler<'_> {
         magnitude: num_bigint::BigUint,
         sign: Sign,
         expected: Type,
-    ) -> Result<Pattern, PassError> {
+    ) -> Result<Pattern, Defect> {
         let TypeKind::Named(name, arguments) = expected.kind() else {
-            return Err(error("numeric pattern does not have a named type"));
+            return Err(defect("a numeric pattern does not have a named type"));
         };
         if !arguments.is_empty() {
-            return Err(error("numeric pattern type unexpectedly has arguments"));
+            return Err(defect("a numeric pattern's type has arguments"));
         }
         if *name == self.prelude.nat {
             if sign.is_negative() {
-                return Err(error("a negative pattern cannot match Nat"));
+                return Err(defect("a negative pattern matches a `Nat`"));
             }
             return self.natural_pattern(&magnitude);
         }
         if *name == self.prelude.int {
             let constructors = &self.data[name].constructors;
             if constructors.len() != 2 {
-                return Err(error("Int must have positive and negative constructors"));
+                return Err(defect("`Int` does not have two constructors"));
             }
             // Defer the magnitude test to the constructor field so this step
             // need not count down.
@@ -1254,21 +1244,21 @@ impl Compiler<'_> {
                 }],
             ));
         }
-        Err(error("a numeric pattern must infer as Nat or Int"))
+        Err(defect("a numeric pattern is not a `Nat` or an `Int`"))
     }
 
-    fn natural_pattern(&self, magnitude: &num_bigint::BigUint) -> Result<Pattern, PassError> {
+    fn natural_pattern(&self, magnitude: &num_bigint::BigUint) -> Result<Pattern, Defect> {
         const MAX_PATTERN_MAGNITUDE: usize = 1_024;
         let count = magnitude
             .to_usize()
             .filter(|count| *count <= MAX_PATTERN_MAGNITUDE)
-            .ok_or_else(|| error("numeric pattern is too large to lower structurally"))?;
+            .ok_or_else(|| defect("a numeric pattern is too large to lower structurally"))?;
         let constructors = &self.data[&self.prelude.nat].constructors;
         if constructors.len() != 2
             || !constructors[0].fields.is_empty()
             || constructors[1].fields.len() != 1
         {
-            return Err(error("Nat does not have the required zero/successor shape"));
+            return Err(defect("`Nat` is not zero or a successor"));
         }
         let mut pattern = Pattern::Constructor(constructors[0].name, Vec::new());
         for _ in 0..count {
@@ -1302,10 +1292,6 @@ fn ending(pattern: &Pattern) -> Option<&Split> {
 
 const fn irrefutable(pattern: &Pattern) -> bool {
     matches!(pattern, Pattern::Wild | Pattern::Bind(_))
-}
-
-fn error(message: impl Into<String>) -> PassError {
-    PassError::from(message.into())
 }
 
 #[cfg(test)]

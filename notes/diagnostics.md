@@ -97,6 +97,16 @@ cannot …".
 Faun's own terms keep their names: clause, tag, row, effect, section,
 guard, arm, numeral. A declared type has constructors, and a row has tags.
 
+## Bugs in the compiler
+
+A pass that runs after checking may find a rule of the compiler's own
+broken. The program is not at fault, so every such error is "this code
+triggers a compiler bug", with the broken rule as its note.
+
+`defect("a called definition is missing")` creates one. It has no place,
+and only an error with a place can leave a pass, so `or_defect_at` gives
+it the expression or the definition the pass was reading.
+
 ## Where the words live
 
 A stage reports an enum of facts, and one file beside it turns them into
