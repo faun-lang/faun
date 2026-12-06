@@ -477,6 +477,7 @@ fn checked_after(
 ) -> Result<(), Diagnostic> {
     let program = declarations::normalize(program);
     let program = derive::requested(program, cx)?;
+    let visible_constructors = program.visible_constructors.clone();
     let typed =
         check::type_check_after(program, cx, &mut earlier.environment, &earlier.typed.data)?;
     let whole = &mut earlier.typed;
@@ -485,7 +486,7 @@ fn checked_after(
     whole.data.extend(typed.data);
     whole.members.extend(typed.members);
     whole.narrowed.extend(typed.narrowed);
-    exhaustive::check(whole, from, cx)
+    exhaustive::check(whole, from, &visible_constructors, cx)
 }
 
 #[cfg(test)]
