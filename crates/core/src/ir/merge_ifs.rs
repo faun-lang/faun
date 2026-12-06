@@ -58,12 +58,12 @@ fn runs(source: &Program, transfers: usize) -> HashMap<ValueId, (ValueId, Run)> 
                 continue;
             };
             let mut end = at + 1;
-            let mut answered = ops[at].1.len();
+            let mut branch_values = ops[at].1.len();
             while end < ops.len()
                 && branch_on(source, ops[end].0) == Some(condition)
-                && answered + ops[end].1.len() <= transfers
+                && branch_values + ops[end].1.len() <= transfers
             {
-                answered += ops[end].1.len();
+                branch_values += ops[end].1.len();
                 end += 1;
             }
             if end - at > 1
@@ -97,13 +97,13 @@ fn arms(op: &Op, results: &[ValueId]) -> (RegionId, RegionId, Vec<ValueId>) {
 /// How many times each value is read, anywhere.
 fn reads(source: &Program) -> Vec<u32> {
     let mut reads = vec![0; source.values_count()];
-    for (region, held) in source.regions.iter_enumerated() {
+    for (region, known) in source.regions.iter_enumerated() {
         for (op, _) in source.walk(region) {
             for value in source.operands(op) {
                 reads[value.index()] += 1;
             }
         }
-        if let Some(terminator) = held.terminator {
+        if let Some(terminator) = known.terminator {
             for value in source.values(terminator.values) {
                 reads[value.index()] += 1;
             }
@@ -148,11 +148,11 @@ fn branch_on(source: &Program, op: &Op) -> Option<ValueId> {
     else {
         return None;
     };
-    let answers = |region: RegionId| {
+    let results = |region: RegionId| {
         let region = source.region(region);
         region.params.is_empty() && region.terminator.is_some_and(|t| t.exit == Exit::Yield)
     };
-    (answers(then_region) && answers(else_region)).then_some(condition)
+    (results(then_region) && results(else_region)).then_some(condition)
 }
 
 struct Merge {
@@ -190,12 +190,12 @@ impl Merge {
         first: bool,
     ) {
         let source = rebuild.source();
-        let mut answered = Vec::new();
+        let mut branch_values = Vec::new();
         for (then_region, else_region, results) in run {
             let region = if first { *then_region } else { *else_region };
-            for (op, held) in source.walk(region) {
-                if !self.op(rebuild, b, *op, held) {
-                    rebuild.copy(b, *op, held, self);
+            for (op, known) in source.walk(region) {
+                if !self.op(rebuild, b, *op, known) {
+                    rebuild.copy(b, *op, known, self);
                 }
             }
             let terminator = source
@@ -207,14 +207,14 @@ impl Merge {
             for (&result, &value) in results.iter().zip(&values) {
                 rebuild.stands_for(result, value);
             }
-            answered.extend(values);
+            branch_values.extend(values);
         }
-        let answered: Vec<ValueId> = answered
+        let branch_values: Vec<ValueId> = branch_values
             .into_iter()
             .zip(kept)
             .filter_map(|(value, &kept)| kept.then_some(value))
             .collect();
-        b.yield_(&answered);
+        b.yield_(&branch_values);
     }
 }
 
@@ -235,12 +235,12 @@ impl Pass for Merge {
             .flat_map(|(_, _, results)| results.iter().copied())
             .collect();
         let kept = self.kept(rebuild.source(), &run, &all);
-        let answered: Vec<ValueId> = all
+        let branch_values: Vec<ValueId> = all
             .iter()
             .zip(&kept)
             .filter_map(|(&value, &kept)| kept.then_some(value))
             .collect();
-        let classes = rebuild.classes(&answered);
+        let classes = rebuild.classes(&branch_values);
         let condition = rebuild.value(condition);
         let fresh = {
             let pass = std::cell::RefCell::new(&mut *self);
@@ -251,7 +251,7 @@ impl Pass for Merge {
                 |b| pass.borrow_mut().arm(rebuild, b, &run, &kept, false),
             )
         };
-        for (&was, now) in answered.iter().zip(fresh) {
+        for (&was, now) in branch_values.iter().zip(fresh) {
             rebuild.stands_for(was, now);
         }
         for was in all {

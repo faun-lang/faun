@@ -8,8 +8,8 @@ use num_bigint::BigUint;
     reason = "one case table comparing suffix joins against the old fold and counting body visits"
 )]
 fn tag_planning_visits_each_body_once_and_preserves_every_suffix_join() {
-    use Answer::{Never, Nothing, Value};
-    for answers in [
+    use ReturnValue::{Never, Nothing, Value};
+    for expected in [
         vec![],
         vec![Never],
         vec![Never, Never, Never],
@@ -29,7 +29,7 @@ fn tag_planning_visits_each_body_once_and_preserves_every_suffix_join() {
             })
             .collect(),
     ] {
-        let arms = (0..answers.len()).map(|at| barb::Arm {
+        let arms = (0..expected.len()).map(|at| barb::Arm {
             ctor: barb::CtorId::at(at),
             body: barb::Body {
                 bindings: barb::Range::EMPTY,
@@ -39,16 +39,16 @@ fn tag_planning_visits_each_body_once_and_preserves_every_suffix_join() {
         let mut visits = 0;
         let plan = tag_plan(arms, |body| {
             visits += 1;
-            answers[body.tail.index()]
+            expected[body.tail.index()]
         });
-        assert_eq!(visits, answers.len());
-        assert_eq!(plan.len(), answers.len());
+        assert_eq!(visits, expected.len());
+        assert_eq!(plan.len(), expected.len());
         for (at, planned) in plan.iter().enumerate() {
             assert_eq!(planned.arm.ctor, barb::CtorId::at(at));
             // The old emission recomputed this left fold at every suffix.
             assert_eq!(
                 planned.suffix,
-                answers[at..].iter().copied().fold(Never, widest)
+                expected[at..].iter().copied().fold(Never, widest)
             );
         }
     }
@@ -306,7 +306,7 @@ fn answer_analysis_restores_locals_after_nonreturning_bindings() {
         leaves: demand.leaves,
         takes: demand.takes,
         callees: vec![],
-        refused: std::cell::RefCell::default(),
+        error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
@@ -316,7 +316,10 @@ fn answer_analysis_restores_locals_after_nonreturning_bindings() {
     let body = source.function(entry).body().unwrap();
     let word = Some(Carried::One(Class::Word));
     let mut carried = vec![word, None];
-    assert_eq!(lowering.body_answer(body, &mut carried), Answer::Nothing);
+    assert_eq!(
+        lowering.body_result(body, &mut carried),
+        ReturnValue::Nothing
+    );
     assert_eq!(carried, [word, None]);
     let barb::Expr::Match(_, arms) = source.expr(body.tail) else {
         panic!("a match");
@@ -324,9 +327,9 @@ fn answer_analysis_restores_locals_after_nonreturning_bindings() {
     for (arm, expected) in source
         .arms(arms)
         .iter()
-        .zip([Answer::Never, Answer::Nothing])
+        .zip([ReturnValue::Never, ReturnValue::Nothing])
     {
-        assert_eq!(lowering.body_answer(arm.body, &mut carried), expected);
+        assert_eq!(lowering.body_result(arm.body, &mut carried), expected);
         assert_eq!(carried, [word, None]);
     }
 }
@@ -392,8 +395,8 @@ fn known_one_field_products_lower_as_their_field() {
     source.define_type(record, &[("Record", &[nat])]);
     let host = source.declare_type("Host");
     source.define_type(host, &[("Host", &[record])]);
-    let input = (0..42).fold(barb::Value(source.ctor_at(nat, 0), vec![]), |held, _| {
-        barb::Value(source.ctor_at(nat, 1), vec![held])
+    let input = (0..42).fold(barb::Value(source.ctor_at(nat, 0), vec![]), |tail, _| {
+        barb::Value(source.ctor_at(nat, 1), vec![tail])
     });
     let startup = barb::Value(source.ctor_at(record, 0), vec![input]);
     let known = source
@@ -488,7 +491,7 @@ fn parameters_read_only_after_a_nonreturning_call_are_unused() {
         name: "stop".to_owned(),
         offered: true,
         authority: false,
-        takes: vec![],
+        parameters: vec![],
         returns: Returns::Never,
         built: None,
         consumes: false,
@@ -523,7 +526,7 @@ fn external_parameter_names_survive_machine_lowering() {
         name: "stop".to_owned(),
         offered: true,
         authority: false,
-        takes: vec![Takes::Scalar(Class::fixed(0))],
+        parameters: vec![Parameter::Scalar(Class::fixed(0))],
         returns: Returns::Never,
         built: None,
         consumes: false,
@@ -632,15 +635,15 @@ fn products_are_held_flat_across_calls_and_nesting() {
         let (seven, five) = (b.known(seven), b.known(five));
         let on = b.con(on, &[]);
         let pair = b.con(pair_ctor, &[seven, on]);
-        let held = b.con(triple_ctor, &[pair, five]);
-        let turned = b.call(rotate, &[held]);
+        let value = b.con(triple_ctor, &[pair, five]);
+        let turned = b.call(rotate, &[value]);
         b.call(first, &[turned])
     });
-    let nought = source.intern_number(nat, 0).unwrap();
+    let zero_constant = source.intern_number(nat, 0).unwrap();
     let main = source.declare("main", &[], nat);
     source.define(main, |b, _| {
         b.call(run_it, &[]);
-        b.known(nought)
+        b.known(zero_constant)
     });
     source.set_entry(main);
 
@@ -655,11 +658,11 @@ fn products_are_held_flat_across_calls_and_nesting() {
     );
     let rotate = named(&machine, "rotate");
     // Both counts are only ever five or seven, and the flag is only `On`.
-    let count = Class::Held(barb::Bounds {
+    let count = Class::Bounded(barb::Bounds {
         low: 5,
         high: Some(7),
     });
-    let leaves = [count, Class::Held(barb::Bounds::at(1)), count];
+    let leaves = [count, Class::Bounded(barb::Bounds::at(1)), count];
     assert_eq!(machine.signature(machine.function(rotate).params), leaves);
     assert_eq!(
         machine.signature(machine.function(rotate).returns.classes()),
@@ -683,7 +686,7 @@ fn wide_and_self_holding_products_are_cells() {
     let knot = source.declare_type("Knot");
     source.define_type(knot, &[("Knot", &[knot, nat])]);
     let zero = source.ctor_at(nat, 0);
-    let nought = source.intern_number(nat, 0).unwrap();
+    let zero_constant = source.intern_number(nat, 0).unwrap();
     let main = source.declare_named(
         "main",
         &[("wide", wide), ("fits", fits), ("knot", knot)],
@@ -694,7 +697,7 @@ fn wide_and_self_holding_products_are_cells() {
         let c = b.match_(args[1], fits, |_, _, fields| fields[0]);
         let d = b.match_(args[2], knot, |_, _, fields| fields[1]);
         b.match_(a, nat, |_, ctor, _| if ctor == zero { c } else { d });
-        b.known(nought)
+        b.known(zero_constant)
     });
     source.set_entry(main);
     barb::test_support::validate(&source).unwrap();
@@ -732,8 +735,8 @@ fn a_constant_holding_a_product_widens_its_fields() {
     source.define_type(maybe, &[("None", &[]), ("Some", &[pair])]);
     let some = source.ctor_at(maybe, 1);
     let number = |n: u64| {
-        (0..n).fold(barb::Value(zero, vec![]), |held, _| {
-            barb::Value(succ, vec![held])
+        (0..n).fold(barb::Value(zero, vec![]), |tail, _| {
+            barb::Value(succ, vec![tail])
         })
     };
     let known = source
@@ -745,7 +748,7 @@ fn a_constant_holding_a_product_widens_its_fields() {
             ),
         )
         .unwrap();
-    let nought = source.intern_number(nat, 0).unwrap();
+    let zero_constant = source.intern_number(nat, 0).unwrap();
 
     let first = source.declare("first", &[maybe], nat);
     source.define(first, |b, args| {
@@ -753,23 +756,23 @@ fn a_constant_holding_a_product_widens_its_fields() {
             if ctor == some {
                 b.match_(fields[0], pair, |_, _, fields| fields[0])
             } else {
-                b.known(nought)
+                b.known(zero_constant)
             }
         })
     });
     let run_it = source.declare("run", &[], nat);
     source.define(run_it, |b, _| {
-        let zero = b.known(nought);
-        let made = b.con(pair_ctor, &[zero, zero]);
-        let made = b.con(some, &[made]);
-        b.call(first, &[made]);
+        let zero = b.known(zero_constant);
+        let optional_pair = b.con(pair_ctor, &[zero, zero]);
+        let optional_pair = b.con(some, &[optional_pair]);
+        b.call(first, &[optional_pair]);
         let known = b.known(known);
         b.call(first, &[known])
     });
     let main = source.declare("main", &[], nat);
     source.define(main, |b, _| {
         b.call(run_it, &[]);
-        b.known(nought)
+        b.known(zero_constant)
     });
     source.set_entry(main);
 
@@ -805,7 +808,7 @@ fn a_product_field_grown_by_recursion_is_held_whole() {
     source.define_type(state, &[("S", &[nat, nat])]);
     let s = source.ctor_at(state, 0);
     let steps = source.intern_number(nat, 20).unwrap();
-    let nought = source.intern_number(nat, 0).unwrap();
+    let zero_constant = source.intern_number(nat, 0).unwrap();
 
     let bump = source.declare("bump", &[state], state);
     source.define(bump, |b, args| {
@@ -828,14 +831,14 @@ fn a_product_field_grown_by_recursion_is_held_whole() {
     });
     let run_it = source.declare("run", &[], nat);
     source.define(run_it, |b, _| {
-        let (steps, zero) = (b.known(steps), b.known(nought));
+        let (steps, zero) = (b.known(steps), b.known(zero_constant));
         let start = b.con(s, &[zero, zero]);
         b.call(go, &[steps, start])
     });
     let main = source.declare("main", &[], nat);
     source.define(main, |b, _| {
         b.call(run_it, &[]);
-        b.known(nought)
+        b.known(zero_constant)
     });
     source.set_entry(main);
     barb::test_support::validate(&source).unwrap();
@@ -871,8 +874,8 @@ fn a_wrapped_byte_string_is_handed_over_as_its_bytes() {
     };
     let elements: Vec<_> = spine.to_bytes().unwrap();
     let number = |n: u8| {
-        (0..n).fold(barb::Value(source.ctor_at(nat, 0), vec![]), |held, _| {
-            barb::Value(source.ctor_at(nat, 1), vec![held])
+        (0..n).fold(barb::Value(source.ctor_at(nat, 0), vec![]), |tail, _| {
+            barb::Value(source.ctor_at(nat, 1), vec![tail])
         })
     };
     let listed = elements.iter().rev().fold(
@@ -883,12 +886,12 @@ fn a_wrapped_byte_string_is_handed_over_as_its_bytes() {
         .intern(text, &barb::Value(source.ctor_at(text, 0), vec![listed]))
         .unwrap();
     let write = source.declare("write!", &[host, text], unit);
-    let nought = source.intern_number(nat, 0).unwrap();
+    let zero_constant = source.intern_number(nat, 0).unwrap();
     let main = source.declare_named("main!", &[("host", host)], nat);
     source.define(main, |b, args| {
         let greeting = b.known(greeting);
         b.call(write, &[args[0], greeting]);
-        b.known(nought)
+        b.known(zero_constant)
     });
     source.set_entry(main);
     barb::test_support::validate(&source).unwrap();
@@ -935,5 +938,5 @@ fn a_startup_field_names_and_bounds_what_the_entry_is_handed() {
     assert_eq!(machine.parameter_names(entry).collect::<Vec<_>>(), ["argc"]);
     let body = machine.function(entry).body().unwrap();
     let argc = machine.values(machine.region(body).params)[0];
-    assert_eq!(machine.class(argc), Class::Held(word));
+    assert_eq!(machine.class(argc), Class::Bounded(word));
 }

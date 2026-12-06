@@ -222,6 +222,6 @@ fn scalar_arm(p: &Program, region: RegionId) -> bool {
                 | Op::Compare { .. }
         ) && results
             .iter()
-            .all(|&v| matches!(p.class(v), Class::Word | Class::Held(_)))
+            .all(|&v| matches!(p.class(v), Class::Word | Class::Bounded(_)))
     })
 }

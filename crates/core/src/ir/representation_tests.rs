@@ -108,11 +108,11 @@ impl Standard {
         let u8_from_nat = p.declare("u8_from_nat_wrapping", &[nat], u8_type);
         p.define(u8_from_nat, |b, args| {
             let two = b.known(two);
-            let mut held = args[0];
+            let mut remaining = args[0];
             let mut flags = Vec::with_capacity(8);
             for _ in 0..8 {
-                flags.push(b.call(low_bit, &[held]));
-                held = b.call(div, &[held, two]);
+                flags.push(b.call(low_bit, &[remaining]));
+                remaining = b.call(div, &[remaining, two]);
             }
             b.con(byte, &flags)
         });
@@ -191,11 +191,11 @@ impl Standard {
 
     /// A number known outright, built as the constructors that spell it.
     fn nat(&self, b: &mut barb::Builder<'_>, n: u64) -> barb::Atom {
-        let mut held = b.con(self.library.zero, &[]);
+        let mut value = b.con(self.library.zero, &[]);
         for _ in 0..n {
-            held = b.con(self.library.succ, &[held]);
+            value = b.con(self.library.succ, &[value]);
         }
-        held
+        value
     }
 }
 
@@ -306,9 +306,9 @@ fn tagged_union_slots_are_as_wide_as_what_is_built_there() {
     });
     let source = standard.main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
-        let nought = b.con(s.library.zero, &[]);
-        let held = b.con(mk_pair, &[n, nought]);
-        let n = b.call(first, &[held]);
+        let zero_value = b.con(s.library.zero, &[]);
+        let pair = b.con(mk_pair, &[n, zero_value]);
+        let n = b.call(first, &[pair]);
         let two = s.nat(b, 2);
         let rest = b.call(s.library.modulo, &[n, two]);
         s.exit(b, host, rest)
@@ -331,7 +331,7 @@ fn tagged_union_slots_are_as_wide_as_what_is_built_there() {
         machine.signature(first.params),
         [
             Class::fixed(1),
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(511)
             }),
@@ -347,8 +347,8 @@ fn runtime_product(byte: bool) -> barb::Program {
     Standard::new().main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
         if byte {
-            let held = b.call(s.u8_from_nat, &[n]);
-            b.call(s.u8_to_nat, &[held]);
+            let byte = b.call(s.u8_from_nat, &[n]);
+            b.call(s.u8_to_nat, &[byte]);
         } else {
             let signed = b.call(s.int_from_nat, &[n]);
             b.call(s.int_abs, &[signed]);
@@ -419,8 +419,8 @@ fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
     p.define(select, |b, args| {
         b.match_(args[1], owner, |b, ctor, _| {
             if ctor == tags[good] {
-                let nought = b.con(zero, &[]);
-                b.call(exit, &[args[0], nought])
+                let zero_value = b.con(zero, &[]);
+                b.call(exit, &[args[0], zero_value])
             } else {
                 let byte = b.call(u8_zero, &[]);
                 let value = b.call(u8_to_nat, &[byte]);
@@ -482,8 +482,8 @@ fn recognized_definition_bodies_do_not_demand_runtime_representations() {
     let main = source.declare_named("main!", &[("host", world.host)], world.never);
     source.define(main, |b, args| {
         let n = b.call(world.input, &[args[0]]);
-        let nought = b.con(zero, &[]);
-        let sum = b.call(add, &[n, nought]);
+        let zero_value = b.con(zero, &[]);
+        let sum = b.call(add, &[n, zero_value]);
         b.call(world.exit, &[args[0], sum])
     });
     source.set_entry(main);
@@ -516,14 +516,14 @@ fn unsupported_values_after_nonreturning_bindings_are_not_lowered() {
         );
         p.define(stop, |b, args| {
             b.match_(args[1], nat, |b, _, _| {
-                let nought = b.con(zero, &[]);
-                b.call(exit, &[args[0], nought])
+                let zero_value = b.con(zero, &[]);
+                b.call(exit, &[args[0], zero_value])
             })
         });
         let source = standard.main(|b, host, s| {
             let count = b.call(s.world.input, &[host]);
-            let nought = b.con(s.library.zero, &[]);
-            let n = b.call(s.library.add, &[count, nought]);
+            let zero_value = b.con(s.library.zero, &[]);
+            let n = b.call(s.library.add, &[count, zero_value]);
             if leaves_through_stop {
                 b.call(stop, &[host, n]);
             } else {
@@ -592,10 +592,10 @@ fn a_wrapper_around_a_product_stays_transparent_when_matched() {
     });
     let source = standard.main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
-        let nought = b.con(s.library.zero, &[]);
-        let inner = b.con(mk_pair, &[n, nought]);
-        let held = b.con(mk_boxed, &[inner]);
-        let inner = b.call(unbox, &[held]);
+        let zero_value = b.con(s.library.zero, &[]);
+        let inner = b.con(mk_pair, &[n, zero_value]);
+        let boxed = b.con(mk_boxed, &[inner]);
+        let inner = b.call(unbox, &[boxed]);
         let n = b.call(first, &[inner]);
         let two = s.nat(b, 2);
         let rest = b.call(s.library.modulo, &[n, two]);
@@ -652,10 +652,10 @@ fn cell_fields_are_held_at_the_class_their_projection_reads() {
     });
     let source = standard.main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
-        let nought = b.con(s.library.zero, &[]);
+        let zero_value = b.con(s.library.zero, &[]);
         let rest = b.con(no_pair, &[]);
-        let held = b.con(mk_pair, &[n, nought, rest]);
-        let n = b.call(first, &[held]);
+        let pair = b.con(mk_pair, &[n, zero_value, rest]);
+        let n = b.call(first, &[pair]);
         let two = s.nat(b, 2);
         let rest = b.call(s.library.modulo, &[n, two]);
         s.exit(b, host, rest)
@@ -688,7 +688,7 @@ fn cell_fields_are_held_at_the_class_their_projection_reads() {
     assert_eq!(
         built,
         [
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(511)
             }),

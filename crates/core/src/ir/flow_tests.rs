@@ -219,7 +219,7 @@ fn an_earlier_branch_break_survives_a_terminal_tail_and_legalization() {
             .unwrap();
             validate(&rebuilt).unwrap();
             for program in [&p, &rebuilt] {
-                let answer = evaluate::evaluate(
+                let result = evaluate::evaluate(
                     program,
                     main,
                     &[],
@@ -231,9 +231,9 @@ fn an_earlier_branch_break_survives_a_terminal_tail_and_legalization() {
                 )
                 .unwrap();
                 if condition == 0 {
-                    assert_eq!(answer.halted().unwrap(), &[BigUint::from(0u8)]);
+                    assert_eq!(result.halted().unwrap(), &[BigUint::from(0u8)]);
                 } else {
-                    assert_eq!(answer.returned().unwrap(), &[BigUint::from(1u8)]);
+                    assert_eq!(result.returned().unwrap(), &[BigUint::from(1u8)]);
                 }
             }
         }
@@ -314,7 +314,7 @@ fn immediate_operands_preserve_order_and_repeated_uses() {
     let (mut p, main) = Program::new("main");
     let a = p.mint_one(Class::Word).0;
     let b = p.mint_one(Class::Word).0;
-    let args = p.hold(&[b, a, b]);
+    let args = p.store_operands(&[b, a, b]);
     let cases: &[(Op, &[ValueId])] = &[
         (Op::Constant { value: 7 }, &[]),
         (Op::Convert { value: a }, &[a]),

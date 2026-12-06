@@ -147,7 +147,7 @@ fn written(
     let [after, rest] = [joined[4], joined[5]].map(|old| word(b, v(old)));
     let one = b.constant(Class::Word, 1);
     let lies = lies(b, (start, len), (after, built));
-    let answer = b.if_(
+    let result = b.if_(
         lies,
         &[Class::Buffer, Class::Word],
         |b| {
@@ -166,7 +166,7 @@ fn written(
             b.yield_(&joined);
         },
     );
-    [answer[0], answer[1]]
+    [result[0], result[1]]
 }
 
 /// Whether something stands before the rest of `len` from `start`, what

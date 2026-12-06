@@ -95,7 +95,7 @@ impl Program {
     }
 
     /// Keep a list of existing values, giving back the run it occupies.
-    pub(super) fn hold(&mut self, values: &[ValueId]) -> Range {
+    pub(super) fn store_operands(&mut self, values: &[ValueId]) -> Range {
         append_range(&mut self.operands, values)
     }
 
@@ -457,16 +457,16 @@ impl Program {
     /// A declaration with no body answers yes: what something outside does
     /// is said by its contract, not read off a body that is not here.
     #[must_use]
-    pub fn comes_back(&self, function: FunctionId) -> bool {
+    pub fn can_return(&self, function: FunctionId) -> bool {
         let Some(body) = self.functions[function].body() else {
             return true;
         };
-        let mut held = vec![body];
-        while let Some(region) = held.pop() {
+        let mut pending = vec![body];
+        while let Some(region) = pending.pop() {
             let region = self.regions[region];
             if region
                 .terminator
-                .is_some_and(|held| held.exit == Exit::Return)
+                .is_some_and(|terminator| terminator.exit == Exit::Return)
             {
                 return true;
             }
@@ -476,8 +476,8 @@ impl Program {
                         then_region,
                         else_region,
                         ..
-                    } => held.extend([then_region, else_region]),
-                    Op::Loop { body, .. } => held.push(body),
+                    } => pending.extend([then_region, else_region]),
+                    Op::Loop { body, .. } => pending.push(body),
                     _ => {}
                 }
             }
@@ -556,8 +556,8 @@ impl Program {
     ///
     /// If the program outgrew the names it may have.
     pub fn symbol(&mut self, name: &str) -> Symbol {
-        let held = |at: &Range| &self.names[at.range()] == name.as_bytes();
-        if let Some(id) = self.symbols.position(held) {
+        let matches_name = |at: &Range| &self.names[at.range()] == name.as_bytes();
+        if let Some(id) = self.symbols.position(matches_name) {
             return id;
         }
         let name = append_range(&mut self.names, name.as_bytes());

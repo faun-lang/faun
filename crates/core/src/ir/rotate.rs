@@ -38,7 +38,7 @@ use super::rewrite::{self, Pass, Rebuild};
 use super::{Builder, Exit, Op, Program, RegionId, Terminator, ValueId};
 
 /// The most instructions an answer written twice may hold.
-const ANSWER: usize = 4;
+const MAX_EXIT_OPS: usize = 4;
 /// The most instructions a header written twice may hold.
 const HEADER: usize = 8;
 
@@ -92,9 +92,9 @@ struct Shape {
     header: Vec<(Op, Vec<ValueId>)>,
     condition: ValueId,
     /// The arm answering, and the arm going round.
-    answer: RegionId,
+    exit: RegionId,
     step: RegionId,
-    answer_first: bool,
+    exits_on_true: bool,
     /// Whether the step may leave the loop itself, by answering.
     leaves: bool,
     /// The header's constants the step reads, written again where it
@@ -128,8 +128,8 @@ impl Pass for Rotate {
         };
         self.depth += 1;
         let found = shape(rebuild.source(), body).map(|shape| {
-            let certain =
-                self.asked(rebuild.source(), &shape, initial) == Some(!shape.answer_first);
+            let certain = self.test_initial_condition(rebuild.source(), &shape, initial)
+                == Some(!shape.exits_on_true);
             (shape, certain)
         });
         match found {
@@ -180,7 +180,12 @@ impl Rotate {
     /// A count from nought to a length that is never nought is below it
     /// the first time, whatever the length is; so the loop is a body and a
     /// question after it, as one written to run at least once is.
-    fn asked(&self, source: &Program, shape: &Shape, initial: super::Range) -> Option<bool> {
+    fn test_initial_condition(
+        &self,
+        source: &Program,
+        shape: &Shape,
+        initial: super::Range,
+    ) -> Option<bool> {
         let initial = source.values(initial);
         let (op, _) = shape
             .header
@@ -241,18 +246,18 @@ impl Rotate {
         }
         let condition = rebuild.value(shape.condition);
         let source = rebuild.source();
-        let answer = source.region(shape.answer);
+        let exit = source.region(shape.exit);
         let done = |b: &mut Builder| {
-            for (op, results) in source.walk(shape.answer) {
+            for (op, results) in source.walk(shape.exit) {
                 rebuild.copy(b, *op, results, &mut Self::default());
             }
-            let values = answer
+            let values = exit
                 .terminator
                 .map_or_else(Vec::new, |exit| rebuild.args(exit.values));
             b.break_(&values);
         };
         let round = |b: &mut Builder| b.continue_(next);
-        if shape.answer_first {
+        if shape.exits_on_true {
             b.if_(condition, &[], done, round);
         } else {
             b.if_(condition, &[], round, done);
@@ -297,22 +302,22 @@ impl Rotate {
             .map(|&old| (old, rebuild.standing(old)))
             .collect();
         let pass = std::cell::RefCell::new(self);
-        let answer = |b: &mut Builder| {
+        let exit = |b: &mut Builder| {
             let mut pass = pass.borrow_mut();
-            rebuild.region(b, shape.answer, &[], &mut **pass);
+            rebuild.region(b, shape.exit, &[], &mut **pass);
         };
         let round = |b: &mut Builder| {
             let mut pass = pass.borrow_mut();
-            let answered = pass.going_round(rebuild, b, shape, (&initial, &classes));
+            let returned = pass.going_round(rebuild, b, shape, (&initial, &classes));
             for &(old, standing) in &guard {
                 rebuild.restand(old, standing);
             }
-            b.yield_(&answered);
+            b.yield_(&returned);
         };
-        if shape.answer_first {
-            b.if_(condition, &classes, answer, round)
+        if shape.exits_on_true {
+            b.if_(condition, &classes, exit, round)
         } else {
-            b.if_(condition, &classes, round, answer)
+            b.if_(condition, &classes, round, exit)
         }
     }
 
@@ -373,7 +378,7 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
         .walk(body)
         .map(|(op, results)| (*op, results.to_vec()))
         .collect();
-    let ((last, answered), header) = ops.split_last()?;
+    let ((last, returned), header) = ops.split_last()?;
     let Op::If {
         condition,
         then_region,
@@ -384,21 +389,21 @@ fn shape(source: &Program, body: RegionId) -> Option<Shape> {
     };
     let leaves = region.terminator?;
     if leaves.exit != Exit::Break
-        || source.values(leaves.values) != answered.as_slice()
+        || source.values(leaves.values) != returned.as_slice()
         || header.len() > HEADER
-        || header.iter().any(|(op, _)| holds_region(*op))
+        || header.iter().any(|(op, _)| contains_region(*op))
     {
         return None;
     }
-    let (answer, step, answer_first) = arms(source, then_region, else_region)?;
+    let (exit, step, exits_on_true) = arms(source, then_region, else_region)?;
     let constants = constants(source, header, step)?;
     Some(Shape {
         params: source.values(region.params).to_vec(),
         header: header.to_vec(),
         condition,
-        answer,
+        exit,
         step,
-        answer_first,
+        exits_on_true,
         leaves: source
             .region(step)
             .terminator
@@ -416,24 +421,24 @@ fn arms(
     then_region: RegionId,
     else_region: RegionId,
 ) -> Option<(RegionId, RegionId, bool)> {
-    let answers = |arm: RegionId| {
+    let results = |arm: RegionId| {
         let region = source.region(arm);
         region
             .terminator
             .is_some_and(|exit| exit.exit == Exit::Yield)
-            && region.ops.len() <= ANSWER
-            && source.walk(arm).all(|(op, _)| !holds_region(*op))
+            && region.ops.len() <= MAX_EXIT_OPS
+            && source.walk(arm).all(|(op, _)| !contains_region(*op))
     };
     let goes_round = |arm: RegionId| {
         source
             .region(arm)
             .terminator
             .is_none_or(|exit| exit.exit != Exit::Yield)
-            || source.walk(arm).any(|(op, _)| holds_region(*op))
+            || source.walk(arm).any(|(op, _)| contains_region(*op))
     };
-    if answers(then_region) && goes_round(else_region) {
+    if results(then_region) && goes_round(else_region) {
         Some((then_region, else_region, true))
-    } else if answers(else_region) && goes_round(then_region) {
+    } else if results(else_region) && goes_round(then_region) {
         Some((else_region, then_region, false))
     } else {
         None
@@ -459,7 +464,7 @@ fn constants(
         if !matches!(op, Op::Constant { .. }) {
             return None;
         }
-        if !constants.iter().any(|(_, held)| held == results) {
+        if !constants.iter().any(|(_, known)| known == results) {
             constants.push((*op, results.clone()));
         }
     }
@@ -487,6 +492,6 @@ fn within_exits(source: &Program, region: RegionId) -> Vec<ValueId> {
     leaving
 }
 
-const fn holds_region(op: Op) -> bool {
+const fn contains_region(op: Op) -> bool {
     matches!(op, Op::If { .. } | Op::Loop { .. })
 }

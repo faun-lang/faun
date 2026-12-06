@@ -45,8 +45,8 @@ pub(super) fn bounded(library: &mut barb::fixture::Library, world: &World) -> ba
             if ctor == yes {
                 args[2]
             } else {
-                let nought = b.con(zero, &[]);
-                b.call(exit, &[args[0], nought])
+                let zero_value = b.con(zero, &[]);
+                b.call(exit, &[args[0], zero_value])
             }
         })
     });
@@ -72,11 +72,11 @@ pub(super) fn machine(
 fn a_value_wider_than_what_reads_it_is_rejected() {
     let narrow = |bits| {
         let (mut program, main) = Program::new("main");
-        let takes = program.declare("takes", &[Class::fixed(8)], &[]);
-        program.define(takes, |b, _| b.ret(&[]));
+        let accepts_value = program.declare("takes", &[Class::fixed(8)], &[]);
+        program.define(accepts_value, |b, _| b.ret(&[]));
         program.define(main, |b, _| {
-            let held = b.constant(Class::fixed(bits), 1);
-            b.call(takes, &[held]);
+            let value = b.constant(Class::fixed(bits), 1);
+            b.call(accepts_value, &[value]);
             let status = b.constant(Class::Word, 0);
             b.ret(&[status]);
         });
@@ -103,7 +103,7 @@ fn a_value_wider_than_what_reads_it_is_rejected() {
 /// the mistake: the bits above would be dropped without anything saying so.
 #[test]
 fn an_operand_wider_than_what_reads_it_is_rejected() {
-    let held = |left: Class, right: Class| {
+    let try_copy = |left: Class, right: Class| {
         let (mut program, main) = Program::new("main");
         program.define(main, |b, _| {
             let left = b.constant(left, 1);
@@ -118,9 +118,9 @@ fn an_operand_wider_than_what_reads_it_is_rejected() {
     };
 
     let byte = Class::fixed(8);
-    assert!(held(Class::Word, byte).is_ok(), "a byte read as a word");
-    assert!(held(byte, byte).is_ok());
-    let error = held(byte, Class::Word).unwrap_err();
+    assert!(try_copy(Class::Word, byte).is_ok(), "a byte read as a word");
+    assert!(try_copy(byte, byte).is_ok());
+    let error = try_copy(byte, Class::Word).unwrap_err();
     assert!(error.contains("read as"), "{error}");
 }
 
@@ -136,12 +136,12 @@ fn an_instruction_stays_small() {
 fn a_call_gives_a_name_what_it_takes() {
     let bad = |args: usize, class: Class| {
         let (mut program, main) = Program::new("main");
-        let takes_one = program.declare("takes_one", &[Class::Word], &[Class::Word]);
-        program.define(takes_one, |b, params| b.ret(&[params[0]]));
+        let identity = program.declare("takes_one", &[Class::Word], &[Class::Word]);
+        program.define(identity, |b, params| b.ret(&[params[0]]));
         program.define(main, |b, _| {
-            let held: Vec<_> = (0..args).map(|_| b.constant(class, 1)).collect();
-            let answer = b.call(takes_one, &held);
-            b.ret(&answer);
+            let arguments: Vec<_> = (0..args).map(|_| b.constant(class, 1)).collect();
+            let results = b.call(identity, &arguments);
+            b.ret(&results);
         });
         validate(&program)
     };
@@ -182,8 +182,8 @@ fn nothing_is_written_after_a_routine_that_does_not_come_back() {
     program.define(main, |b, _| {
         let status = b.constant(Class::Word, 0);
         b.call(exit, &[status]);
-        let held = b.constant(Class::Word, 1);
-        b.ret(&[held]);
+        let value = b.constant(Class::Word, 1);
+        b.ret(&[value]);
     });
 
     let error = validate(&program).unwrap_err();
@@ -214,22 +214,22 @@ fn two_names_may_give_the_same_routine() {
     let bool_ = program.declare_type("Bool");
     program.define_type(bool_, &[("False", &[]), ("True", &[])]);
 
-    let holds = |program: &mut barb::Program, name, type_| {
+    let declare_provider = |program: &mut barb::Program, name, type_| {
         let id = program.declare(name, &[type_], type_);
         program.set_external_symbol(id, "hold");
         id
     };
-    let held_nat = holds(&mut program, "held_nat", nat);
-    let held_bool = holds(&mut program, "held_bool", bool_);
+    let natural_provider = declare_provider(&mut program, "held_nat", nat);
+    let bool_provider = declare_provider(&mut program, "held_bool", bool_);
 
     let (yes, zero) = (program.ctor_at(bool_, 1), program.ctor_at(nat, 0));
     let main = program.declare("main", &[], nat);
     program.define(main, |b, _| {
         let true_ = b.con(yes, &[]);
-        let asked = b.call(held_bool, &[true_]);
-        let nought = b.con(zero, &[]);
-        let kept = b.call(held_nat, &[nought]);
-        b.match_(asked, bool_, |_, _, _| kept)
+        let condition = b.call(bool_provider, &[true_]);
+        let zero_value = b.con(zero, &[]);
+        let result = b.call(natural_provider, &[zero_value]);
+        b.match_(condition, bool_, |_, _, _| result)
     });
     program.set_entry(main);
 
@@ -238,14 +238,14 @@ fn two_names_may_give_the_same_routine() {
         name: "hold".to_owned(),
         offered: false,
         authority: false,
-        takes: vec![crate::platform::Takes::Scalar(Class::Word)],
+        parameters: vec![crate::platform::Parameter::Scalar(Class::Word)],
         returns: crate::platform::Returns::Value(Class::Word),
         built: None,
         consumes: false,
     });
 
     let machine = lower_built(&program, &routines).expect("a representable program");
-    let held: Vec<&str> = machine
+    let providers: Vec<&str> = machine
         .functions()
         .iter()
         .filter(|f| f.definition == Definition::External)
@@ -253,7 +253,7 @@ fn two_names_may_give_the_same_routine() {
         .collect();
     // Lowering resolves source aliases; machine declarations retain only the
     // provider name. Parameter names are shared diagnostic symbols.
-    assert_eq!(held, ["hold", "hold"], "both answered elsewhere");
+    assert_eq!(providers, ["hold", "hold"], "both answered elsewhere");
     assert_eq!(machine.symbols.len(), 3, "main, hold, and v0 only");
 }
 
@@ -271,13 +271,13 @@ fn a_value_too_wide_for_a_routine_is_refused() {
         name: "narrow".to_owned(),
         offered: false,
         authority: false,
-        takes: vec![crate::platform::Takes::Scalar(Class::fixed(4))],
+        parameters: vec![crate::platform::Parameter::Scalar(Class::fixed(4))],
         returns: crate::platform::Returns::Unit,
         built: None,
         consumes: false,
     });
 
-    let held = |value: u64| {
+    let try_lower = |value: u64| {
         let mut program = barb::Program::default();
         let nat = program.declare_type("Nat");
         program.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
@@ -290,19 +290,19 @@ fn a_value_too_wide_for_a_routine_is_refused() {
         let number = program.intern_number(nat, value).unwrap();
         let main = program.declare("main", &[], nat);
         program.define(main, |b, _| {
-            let held = b.known(number);
-            b.call(narrow, &[held]);
-            held
+            let value = b.known(number);
+            b.call(narrow, &[value]);
+            value
         });
         program.set_entry(main);
 
         lower_built(&program, &routines)
     };
 
-    held(9).expect("a value inside four bits");
+    try_lower(9).expect("a value inside four bits");
 
-    let refused = held(100).unwrap_err();
-    assert!(refused.contains("`narrow`"), "{refused}");
+    let error = try_lower(100).unwrap_err();
+    assert!(error.contains("`narrow`"), "{error}");
 }
 
 /// A payload-carrying constructor is its tag and its payload, not merely
@@ -335,8 +335,8 @@ fn a_constructor_that_carries_something_is_not_a_tag() {
     let main = source.declare_named("main!", &[("host", world.host)], world.never);
     source.define(main, |b, args| {
         let n = b.call(world.input, &[args[0]]);
-        let held = b.con(some, &[n]);
-        b.call(unwrap, &[held]);
+        let optional = b.con(some, &[n]);
+        b.call(unwrap, &[optional]);
         let status = b.con(zero, &[]);
         b.call(world.exit, &[args[0], status])
     });
@@ -351,7 +351,7 @@ fn a_constructor_that_carries_something_is_not_a_tag() {
         program.signature(unwrap.params),
         [
             Class::fixed(1),
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(511)
             })
@@ -380,10 +380,10 @@ fn an_effect_hands_over_what_the_routine_reads() {
         b.call(world.exit, &[args[0], status])
     });
     source.set_entry(main);
-    let refused = machine(source, &routines).unwrap_err();
+    let error = machine(source, &routines).unwrap_err();
     assert!(
-        refused.contains("`exit!` reads a word, and is handed nothing"),
-        "{refused}"
+        error.contains("`exit!` reads a word, and is handed nothing"),
+        "{error}"
     );
 }
 
@@ -408,15 +408,19 @@ fn how_wide_a_number_is_held_is_what_it_can_be() {
     });
     library.program.set_entry(main);
     let program = machine(library.program, &routines).expect("a program");
-    let held: Vec<_> = (0..program.values_count())
+    let classes: Vec<_> = (0..program.values_count())
         .map(|at| program.class(ValueId::at(at)))
         .collect();
 
     // Two and two is four, which three bits hold.
-    assert!(held.iter().any(|held| held.width() == Some(3)), "{held:?}");
     assert!(
-        held.iter()
-            .all(|held| held.width().is_some_and(|bits| bits <= 3) || *held == Class::Word),
-        "{held:?}"
+        classes.iter().any(|class| class.width() == Some(3)),
+        "{classes:?}"
+    );
+    assert!(
+        classes
+            .iter()
+            .all(|class| class.width().is_some_and(|bits| bits <= 3) || *class == Class::Word),
+        "{classes:?}"
     );
 }

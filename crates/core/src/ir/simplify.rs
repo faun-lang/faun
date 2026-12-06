@@ -156,21 +156,21 @@ impl rewrite::Pass for Simplify {
             // difference was: the two are the same number.
             let class = rebuild.source().class(results[0]);
             let (left, right) = (rebuild.value(left), rebuild.value(right));
-            let held = if b.class(left).fits(class) && b.class(right).fits(class) {
+            let bounded = if b.class(left).fits(class) && b.class(right).fits(class) {
                 b.binary_at(class, Binary::Sub, left, right)
             } else {
                 let wide = super::arithmetic::widest(b.class(left), b.class(right));
-                let held = b.binary_at(wide, Binary::Sub, left, right);
-                b.convert(class, held)
+                let bounded = b.binary_at(wide, Binary::Sub, left, right);
+                b.convert(class, bounded)
             };
-            rebuild.stands_for(results[0], held);
+            rebuild.stands_for(results[0], bounded);
             return true;
         }
         if let Op::Compare { .. } = op
-            && let Some(answer) = self.implied.answers[results[0].index()]
+            && let Some(result) = self.implied.branch_returns[results[0].index()]
         {
-            self.folded[results[0].index()] = Some(answer);
-            rebuild.stands_for(results[0], b.constant(Class::Word, answer));
+            self.folded[results[0].index()] = Some(result);
+            rebuild.stands_for(results[0], b.constant(Class::Word, result));
             return true;
         }
         match op {
@@ -204,7 +204,7 @@ impl rewrite::Pass for Simplify {
                 let Some((
                     Op::Cell {
                         fields,
-                        shape: made,
+                        shape: created,
                         ..
                     },
                     _,
@@ -213,27 +213,27 @@ impl rewrite::Pass for Simplify {
                 else {
                     return false;
                 };
-                if shape != made {
+                if shape != created {
                     return false;
                 }
                 let index = usize::try_from(index).expect("a validated field index");
                 let field = rebuild.source().values(fields)[index];
-                let held = rebuild.value(field);
-                if !b.class(held).fits(rebuild.source().class(results[0])) {
+                let bounded = rebuild.value(field);
+                if !b.class(bounded).fits(rebuild.source().class(results[0])) {
                     return false;
                 }
                 // The field is already evaluated, even if constructing the
                 // temporary cell was its only other use. Pruning the cell
                 // must not prune an effect that produced one of its fields.
-                rebuild.stands_for(results[0], held);
+                rebuild.stands_for(results[0], bounded);
                 true
             }
             Op::CellTag { cell } => {
                 let Some((Op::Cell { tag, .. }, _, _)) = self.wrote.0[cell.index()] else {
                     return false;
                 };
-                let held = b.constant(Class::Word, u64::from(tag));
-                rebuild.stands_for(results[0], held);
+                let bounded = b.constant(Class::Word, u64::from(tag));
+                rebuild.stands_for(results[0], bounded);
                 true
             }
             Op::Load {
@@ -349,13 +349,13 @@ impl rewrite::Pass for Simplify {
                 let (Some(x), Some(y)) = (self.number(left), self.number(right)) else {
                     return false;
                 };
-                let answer = u64::from(if relation == Relation::Equal {
+                let result = u64::from(if relation == Relation::Equal {
                     x == y
                 } else {
                     x < y
                 });
-                self.folded[results[0].index()] = Some(answer);
-                rebuild.stands_for(results[0], b.constant(Class::Word, answer));
+                self.folded[results[0].index()] = Some(result);
+                rebuild.stands_for(results[0], b.constant(Class::Word, result));
                 true
             }
             Op::Compare {
@@ -369,12 +369,12 @@ impl rewrite::Pass for Simplify {
                 else {
                     return false;
                 };
-                let held = b.compare(
+                let bounded = b.compare(
                     Relation::FloatNotAbove(format),
                     rebuild.value(c),
                     rebuild.value(a),
                 );
-                rebuild.stands_for(results[0], held);
+                rebuild.stands_for(results[0], bounded);
                 true
             }
             Op::Compare {
@@ -410,7 +410,7 @@ fn shifting(
     result: ValueId,
 ) -> bool {
     let class = rebuild.source().class(result);
-    if !matches!(class, Class::Held(_) | Class::Word) {
+    if !matches!(class, Class::Bounded(_) | Class::Word) {
         return false;
     }
     let Ok(by) = u16::try_from(by) else {
@@ -419,8 +419,8 @@ fn shifting(
     if by == 0 || by >= class.width().unwrap_or(WORD_FLOOR) {
         return false;
     }
-    let held = b.shift(class, direction, rebuild.value(value), by);
-    rebuild.stands_for(result, held);
+    let bounded = b.shift(class, direction, rebuild.value(value), by);
+    rebuild.stands_for(result, bounded);
     true
 }
 
@@ -451,7 +451,7 @@ impl Simplify {
             return false;
         }
         let kept = match class {
-            Class::Held(_) => wrap(class, number),
+            Class::Bounded(_) => wrap(class, number),
             Class::Word | Class::Address => match self.word_bits {
                 Some(bits) if bits < 64 => number & ((1 << bits) - 1),
                 Some(_) => number,
@@ -493,32 +493,32 @@ impl Simplify {
             Direction::Up => number.checked_shl(u32::from(by)).unwrap_or(0),
             Direction::Down => number.checked_shr(u32::from(by)).unwrap_or(0),
         };
-        let answer = match class {
+        let shifted = match class {
             Class::Word => match self.word_bits {
                 Some(bits) if bits < 64 => moved & ((1 << bits) - 1),
                 Some(_) => moved,
                 None => return false,
             },
-            Class::Held(_) if class.wraps() => moved,
-            Class::Held(_) => {
+            Class::Bounded(_) if class.wraps() => moved,
+            Class::Bounded(_) => {
                 let op = match direction {
                     Direction::Up => Binary::ShiftUp,
                     Direction::Down => Binary::ShiftDown,
                 };
-                let Some(answer) = self.calculated(op, number, u64::from(by), class) else {
+                let Some(result) = self.calculated(op, number, u64::from(by), class) else {
                     return false;
                 };
-                answer
+                result
             }
             _ => return false,
         };
         if let Some(facts) = class.facts()
-            && (answer < facts.low || facts.high.is_some_and(|high| answer > high))
+            && (shifted < facts.low || facts.high.is_some_and(|high| shifted > high))
         {
             return false;
         }
-        self.folded[result.index()] = Some(answer);
-        rebuild.stands_for(result, b.constant(class, answer));
+        self.folded[result.index()] = Some(shifted);
+        rebuild.stands_for(result, b.constant(class, shifted));
         true
     }
 
@@ -591,15 +591,15 @@ impl Simplify {
         let Some((from, moved)) = self.moved_up(rebuild.source(), value) else {
             return false;
         };
-        let held = rebuild.value(from);
+        let bounded = rebuild.value(from);
         let room = b
-            .class(held)
+            .class(bounded)
             .width()
             .is_some_and(|bits| bits + by <= word_bits);
-        if moved != by || !room || !b.class(held).fits(class) {
+        if moved != by || !room || !b.class(bounded).fits(class) {
             return false;
         }
-        rebuild.stands_for(result, held);
+        rebuild.stands_for(result, bounded);
         true
     }
 
@@ -666,15 +666,15 @@ impl Simplify {
         // be, the wider class admits, so nothing happens in between. What it
         // is held at is asked of the program being written, since a rule
         // before this one may have made it narrower than it was.
-        let held = rebuild.value(value);
-        if b.class(held).fits(class) {
-            rebuild.stands_for(result, held);
+        let bounded = rebuild.value(value);
+        if b.class(bounded).fits(class) {
+            rebuild.stands_for(result, bounded);
             return true;
         }
         let Some(number) = self.number(value) else {
             return false;
         };
-        if !matches!(class, Class::Held(_)) {
+        if !matches!(class, Class::Bounded(_)) {
             return false;
         }
         rebuild.stands_for(result, b.constant(class, wrap(class, number)));
@@ -730,7 +730,7 @@ impl Simplify {
         let Some(k) = self.number(added) else {
             return false;
         };
-        let Some((Op::Binary { op, left, right }, held, _)) = self.wrote.0[difference.index()]
+        let Some((Op::Binary { op, left, right }, bounded, _)) = self.wrote.0[difference.index()]
         else {
             return false;
         };
@@ -740,9 +740,9 @@ impl Simplify {
             _ => (left, right),
         };
         let never_borrows = match op {
-            Binary::Sub => in_word(held),
+            Binary::Sub => in_word(bounded),
             Binary::Monus => self.no_less(source, left, right),
-            Binary::Xor => in_word(held) && self.number(left) == Some(u64::MAX),
+            Binary::Xor => in_word(bounded) && self.number(left) == Some(u64::MAX),
             _ => false,
         };
         let Some(c) = self.number(left) else {
@@ -800,7 +800,7 @@ impl Simplify {
             return false;
         }
         let next = b.constant(
-            Class::Held(Bounds {
+            Class::Bounded(Bounds {
                 low: next,
                 high: Some(next),
             }),
@@ -870,8 +870,8 @@ impl Simplify {
             return false;
         }
         let below = b.compare(Relation::Less, rebuild.value(bound), rebuild.value(value));
-        let nought = b.constant(Class::Held(Bounds::at(0)), 0);
-        let no_more = b.compare(Relation::Equal, below, nought);
+        let zero = b.constant(Class::Bounded(Bounds::at(0)), 0);
+        let no_more = b.compare(Relation::Equal, below, zero);
         rebuild.stands_for(result, no_more);
         true
     }
@@ -900,7 +900,7 @@ impl Simplify {
                     .or_else(|| self.folded[from.index()])?;
                 let fits = match class {
                     Class::Word => true,
-                    Class::Held(facts) => {
+                    Class::Bounded(facts) => {
                         number >= facts.low && facts.high.is_none_or(|high| number <= high)
                     }
                     _ => false,
@@ -1047,15 +1047,15 @@ impl Simplify {
         result: ValueId,
     ) -> bool {
         let class = rebuild.source().class(result);
-        if !matches!(class, Class::Word | Class::Held(_)) {
+        if !matches!(class, Class::Word | Class::Bounded(_)) {
             return false;
         }
         let (x, y) = (self.number(left), self.number(right));
         if let (Some(x), Some(y)) = (x, y)
-            && let Some(answer) = self.calculated(op, x, y, class)
+            && let Some(value) = self.calculated(op, x, y, class)
         {
-            self.folded[result.index()] = Some(answer);
-            rebuild.stands_for(result, b.constant(class, answer));
+            self.folded[result.index()] = Some(value);
+            rebuild.stands_for(result, b.constant(class, value));
             return true;
         }
         // What was there already, where it fits where it is read.
@@ -1068,9 +1068,9 @@ impl Simplify {
             _ => None,
         };
         if let Some(same) = same {
-            let held = rebuild.value(same);
-            if b.class(held).fits(class) {
-                rebuild.stands_for(result, held);
+            let bounded = rebuild.value(same);
+            if b.class(bounded).fits(class) {
+                rebuild.stands_for(result, bounded);
                 return true;
             }
         }
@@ -1086,10 +1086,10 @@ impl Simplify {
     /// where the class is one and the program says how wide, and exactly
     /// where the class is a fit requirement the answer meets.
     fn calculated(&self, op: Binary, x: u64, y: u64, class: Class) -> Option<u64> {
-        let answer = match class {
+        let result = match class {
             Class::Word => {
                 let bits = self.word_bits?;
-                let answer = match op {
+                let result = match op {
                     Binary::Add => x.wrapping_add(y),
                     Binary::Sub => x.wrapping_sub(y),
                     Binary::Monus => x.saturating_sub(y),
@@ -1103,9 +1103,9 @@ impl Simplify {
                     Binary::ShiftUp | Binary::ShiftDown => return None,
                 };
                 return Some(if bits >= 64 {
-                    answer
+                    result
                 } else {
-                    answer & ((1 << bits) - 1)
+                    result & ((1 << bits) - 1)
                 });
             }
             _ => match op {
@@ -1125,7 +1125,7 @@ impl Simplify {
                 Binary::ShiftDown => x.checked_shr(u32::try_from(y).ok()?).unwrap_or(0),
             },
         };
-        (wrap(class, answer) == answer).then_some(answer)
+        (wrap(class, result) == result).then_some(result)
     }
 
     /// A product or quotient by one moved up some places, which is its
@@ -1204,22 +1204,22 @@ impl Simplify {
         if most >= 1 << 62 {
             return false;
         }
-        let held = Class::Held(Bounds {
+        let bounded = Class::Bounded(Bounds {
             low: 0,
             high: Some(most),
         });
         let (p, q) = (rebuild.value(p), rebuild.value(q));
-        let p = if b.class(p) == held {
+        let p = if b.class(p) == bounded {
             p
         } else {
-            b.convert(held, p)
+            b.convert(bounded, p)
         };
-        let q = if b.class(q) == held {
+        let q = if b.class(q) == bounded {
             q
         } else {
-            b.convert(held, q)
+            b.convert(bounded, q)
         };
-        let small = b.binary_at(held, Binary::Add, p, q);
+        let small = b.binary_at(bounded, Binary::Add, p, q);
         let small = b.convert(Class::Natural, small);
         let total = b.binary_at(Class::Natural, Binary::Add, rebuild.value(x), small);
         rebuild.stands_for(result, total);
@@ -1256,7 +1256,7 @@ impl Simplify {
         let (Op::Convert { value: from }, Class::Natural, _) = self.wrote.0[value.index()]? else {
             return None;
         };
-        matches!(source.class(from), Class::Held(_))
+        matches!(source.class(from), Class::Bounded(_))
             .then_some(from)
             .filter(|&from| {
                 source
@@ -1273,7 +1273,7 @@ impl Simplify {
         match self.wrote.0[value.index()] {
             Some((
                 Op::Convert { value: from },
-                Class::Natural | Class::Word | Class::Held(_),
+                Class::Natural | Class::Word | Class::Bounded(_),
                 _,
             )) => self.number(from) == Some(1),
             _ => self.number(value) == Some(1),
@@ -1291,7 +1291,8 @@ impl Simplify {
     ) -> (ValueId, Class) {
         let source = rebuild.source();
         let widened = |from: Class, to: Class| {
-            matches!(from, Class::Held(_) | Class::Word) && (to == Class::Natural || from.fits(to))
+            matches!(from, Class::Bounded(_) | Class::Word)
+                && (to == Class::Natural || from.fits(to))
         };
         while let Some((Op::Convert { value: from }, to, _)) = self.wrote.0[value.index()] {
             if !widened(source.class(from), to) {
@@ -1376,12 +1377,12 @@ impl Simplify {
         // taking a remainder does and what anything reading it allows.
         let class = Class::fixed(bits);
         let low = b.convert(class, rebuild.value(left));
-        let answer = if rebuild.source().class(result) == Class::Natural {
+        let narrowed = if rebuild.source().class(result) == Class::Natural {
             b.convert(Class::Natural, low)
         } else {
             low
         };
-        rebuild.stands_for(result, answer);
+        rebuild.stands_for(result, narrowed);
         true
     }
 
@@ -1411,7 +1412,7 @@ impl Simplify {
         value: ValueId,
         result: ValueId,
     ) -> bool {
-        if !matches!(class, Class::Held(_)) || !self.computed(rebuild.source(), value) {
+        if !matches!(class, Class::Bounded(_)) || !self.computed(rebuild.source(), value) {
             return false;
         }
         let Some(low) = self.low(rebuild, b, value, LOW_DEPTH) else {
@@ -1470,7 +1471,7 @@ impl Simplify {
         let class = source.class(value);
         let wide = Class::fixed(64);
         match class {
-            Class::Held(_) => return Some(rebuild.value(value)),
+            Class::Bounded(_) => return Some(rebuild.value(value)),
             Class::Word => return Some(b.convert(wide, rebuild.value(value))),
             Class::Natural => {}
             Class::Cell | Class::Buffer | Class::Address => return None,
@@ -1490,7 +1491,7 @@ impl Simplify {
             Op::NaturalConstant(_) | Op::Constant { .. } => {
                 let digits = self.known(source, value)?.to_u64_digits();
                 let number = digits.first().copied().unwrap_or(0);
-                Some(b.constant(Class::Held(Bounds::at(number)), number))
+                Some(b.constant(Class::Bounded(Bounds::at(number)), number))
             }
             Op::Binary { op, left, right } => {
                 if op == Binary::Mod
@@ -1564,11 +1565,11 @@ impl Simplify {
     /// The most a value can be, where its class or the machine number a
     /// natural widened says.
     fn most(&self, source: &Program, value: ValueId) -> Option<BigUint> {
-        let held = match self.wrote.0[value.index()] {
+        let bounded = match self.wrote.0[value.index()] {
             Some((Op::Convert { value: from }, Class::Natural, _)) => source.class(from),
             _ => source.class(value),
         };
-        held.facts()?.high.map(BigUint::from)
+        bounded.facts()?.high.map(BigUint::from)
     }
 
     /// The number a value is, natural or not, where it is known before the
@@ -1622,7 +1623,7 @@ impl Simplify {
         // keeps a constant from taking the range of whatever it stands
         // beside. Anything reading it has room, the run having been checked
         // to fit the width the step is taken at.
-        let by = b.constant(Class::Held(Bounds::at(step.by)), step.by);
+        let by = b.constant(Class::Bounded(Bounds::at(step.by)), step.by);
         let from = rebuild.value(step.from);
         rebuild.stands_for(result, b.binary_at(class, Binary::Add, from, by));
         true
@@ -1684,13 +1685,13 @@ impl Simplify {
         }
         let pass = std::cell::RefCell::new(&mut *self);
         let arm = |b: &mut Builder, side: usize| {
-            let held: Vec<_> = sides[side]
+            let bounded: Vec<_> = sides[side]
                 .iter()
-                .map(|&(was, answered)| {
+                .map(|&(was, returned)| {
                     let before = rebuild.standing(was);
-                    let now = match answered {
-                        Answered::Number(number, class) => b.constant(class, number),
-                        Answered::Before(value) => rebuild.value(value),
+                    let now = match returned {
+                        BranchValue::Number(number, class) => b.constant(class, number),
+                        BranchValue::Before(value) => rebuild.value(value),
                     };
                     rebuild.stands_for(was, now);
                     (was, before)
@@ -1698,7 +1699,7 @@ impl Simplify {
                 .collect();
             let mut pass = pass.borrow_mut();
             rebuild.region(b, arms[side], &[], &mut **pass);
-            for (was, before) in held {
+            for (was, before) in bounded {
                 rebuild.restand(was, before);
             }
         };
@@ -1718,15 +1719,15 @@ impl Simplify {
     /// continues. Nothing is answered for an addition of something worked
     /// out, or for one whose run would not fit the width it is taken at.
     fn stepped(&self, left: ValueId, right: ValueId, class: Class) -> Option<Step> {
-        if !matches!(class, Class::Word | Class::Held(_)) {
+        if !matches!(class, Class::Word | Class::Bounded(_)) {
             return None;
         }
         let by = self.number(right)?;
         let width = class.width();
-        let held = match self.steps[left.index()] {
-            Some(held) if held.width == width => Step {
-                from: held.from,
-                by: held.by.checked_add(by)?,
+        let bounded = match self.steps[left.index()] {
+            Some(bounded) if bounded.width == width => Step {
+                from: bounded.from,
+                by: bounded.by.checked_add(by)?,
                 width,
             },
             // The first step of a run, which is written as it stands and is
@@ -1738,14 +1739,14 @@ impl Simplify {
             },
         };
         // A run wider than the width it is taken at is not the same run.
-        (wrap(class, held.by) == held.by).then_some(held)
+        (wrap(class, bounded.by) == bounded.by).then_some(bounded)
     }
 }
 
 /// What an earlier branch's arm answered, as a later one on the same
 /// condition can name it: a number, or a value worked out before it.
 #[derive(Clone, Copy)]
-enum Answered {
+enum BranchValue {
     Number(u64, Class),
     Before(ValueId),
 }
@@ -1762,7 +1763,7 @@ struct Wrote(
 
 impl Wrote {
     fn of(source: &Program) -> Self {
-        let mut held = vec![None; source.values_count()];
+        let mut bounded = vec![None; source.values_count()];
         let mut branches = vec![Vec::new(); source.values_count()];
         for function in source.functions() {
             let Some(body) = function.body() else {
@@ -1779,15 +1780,15 @@ impl Wrote {
                     branches[condition.index()].push(([then_region, else_region], results.clone()));
                 }
                 for (at, value) in results.into_iter().enumerate() {
-                    held[value.index()] = Some((op, source.class(value), at));
+                    bounded[value.index()] = Some((op, source.class(value), at));
                 }
             }
         }
-        Self(held, branches)
+        Self(bounded, branches)
     }
 
     /// Every branch answering something on `condition`.
-    fn asked(&self, condition: ValueId) -> Vec<Branch<'_>> {
+    fn branches_for(&self, condition: ValueId) -> Vec<Branch<'_>> {
         self.1[condition.index()]
             .iter()
             .map(|(regions, results)| (*regions, results.as_slice()))
@@ -1800,16 +1801,16 @@ impl Wrote {
         &self,
         rebuild: &rewrite::Rebuild<'_>,
         condition: ValueId,
-    ) -> [Vec<(ValueId, Answered)>; 2] {
+    ) -> [Vec<(ValueId, BranchValue)>; 2] {
         let source = rebuild.source();
-        let mut sides: [Vec<(ValueId, Answered)>; 2] = [Vec::new(), Vec::new()];
-        for (regions, results) in self.asked(condition) {
+        let mut sides: [Vec<(ValueId, BranchValue)>; 2] = [Vec::new(), Vec::new()];
+        for (regions, results) in self.branches_for(condition) {
             // One not yet written is not before this one.
             if results.iter().all(|&was| rebuild.standing(was).is_none()) {
                 continue;
             }
             let inside = within(source, regions);
-            for (side, held) in sides.iter_mut().enumerate() {
+            for (side, bounded) in sides.iter_mut().enumerate() {
                 let yielded = source.outgoing(regions[side]);
                 for (&was, &value) in results.iter().zip(yielded) {
                     // What stands for the result must be something the
@@ -1819,12 +1820,12 @@ impl Wrote {
                     if !source.class(value).fits(class) {
                         continue;
                     }
-                    let answered = match self.number(value) {
-                        Some(number) => Answered::Number(number, class),
-                        None if !inside.contains(&value) => Answered::Before(value),
+                    let returned = match self.number(value) {
+                        Some(number) => BranchValue::Number(number, class),
+                        None if !inside.contains(&value) => BranchValue::Before(value),
                         None => continue,
                     };
-                    held.push((was, answered));
+                    bounded.push((was, returned));
                 }
             }
         }
@@ -1836,7 +1837,9 @@ impl Wrote {
     fn number(&self, value: ValueId) -> Option<u64> {
         let (op, class, _) = self.0[value.index()]?;
         match op {
-            Op::Constant { value } if matches!(class, Class::Word | Class::Held(_)) => Some(value),
+            Op::Constant { value } if matches!(class, Class::Word | Class::Bounded(_)) => {
+                Some(value)
+            }
             _ => None,
         }
     }
@@ -1854,7 +1857,7 @@ impl Wrote {
         else {
             return None;
         };
-        let wanted = self.number(right)?;
+        let expected = self.number(right)?;
         let (
             Op::If {
                 condition: test,
@@ -1867,8 +1870,8 @@ impl Wrote {
         else {
             return None;
         };
-        let taken = self.answers(source, then_region, at, wanted)?;
-        let otherwise = self.answers(source, else_region, at, wanted)?;
+        let taken = self.branch_returns(source, then_region, at, expected)?;
+        let otherwise = self.branch_returns(source, else_region, at, expected)?;
         // Nothing is decided where both arms answer alike.
         match (taken, otherwise) {
             (true, false) => Some((test, false)),
@@ -1877,19 +1880,25 @@ impl Wrote {
         }
     }
 
-    /// Whether an arm's result `at` is `wanted`, where that is known: a
+    /// Whether an arm's result `at` is `expected`, where that is known: a
     /// constant says, and so does a value that cannot be it.
-    fn answers(&self, source: &Program, region: RegionId, at: usize, wanted: u64) -> Option<bool> {
+    fn branch_returns(
+        &self,
+        source: &Program,
+        region: RegionId,
+        at: usize,
+        expected: u64,
+    ) -> Option<bool> {
         let terminator = source.region(region).terminator?;
         if terminator.exit != Exit::Yield {
             return None;
         }
         let &value = source.values(terminator.values).get(at)?;
         if let Some(number) = self.number(value) {
-            return Some(number == wanted);
+            return Some(number == expected);
         }
         let facts = source.class(value).facts()?;
-        let outside = wanted < facts.low || facts.high.is_some_and(|high| wanted > high);
+        let outside = expected < facts.low || facts.high.is_some_and(|high| expected > high);
         outside.then_some(false)
     }
 }
@@ -1910,7 +1919,7 @@ fn within(source: &Program, regions: [RegionId; 2]) -> Vec<ValueId> {
 
 /// Every instruction under a region, each with what it writes.
 fn every(source: &Program, region: RegionId) -> Vec<(Op, Vec<ValueId>)> {
-    let mut held = Vec::new();
+    let mut bounded = Vec::new();
     let mut stack = vec![region];
     while let Some(region) = stack.pop() {
         for (op, results) in source.walk(region) {
@@ -1923,10 +1932,10 @@ fn every(source: &Program, region: RegionId) -> Vec<(Op, Vec<ValueId>)> {
                 Op::Loop { body, .. } => stack.push(body),
                 _ => {}
             }
-            held.push((*op, results.to_vec()));
+            bounded.push((*op, results.to_vec()));
         }
     }
-    held
+    bounded
 }
 
 /// The high word of `x * y` on a word of `bits`.

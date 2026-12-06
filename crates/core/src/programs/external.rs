@@ -36,10 +36,10 @@ pub fn interleaved() -> Program {
     p.define(main, |b, _| {
         let before = b.call_one(read, &[]);
         let before = b.convert(Class::Word, before);
-        let held = b.call_one(wrapper, &[before]);
+        let result = b.call_one(wrapper, &[before]);
         let after = b.call_one(again, &[]);
         let after = b.convert(Class::Word, after);
-        let difference = b.binary(Binary::Sub, held, after);
+        let difference = b.binary(Binary::Sub, result, after);
         let expected = b.constant(Class::Word, 41);
         let status = b.binary(Binary::Add, expected, difference);
         b.call(exit, &[status]);
@@ -58,10 +58,10 @@ pub fn reads_bytes() -> Program {
     program.define(main, |b, _| {
         let expected = [1, 128, 256, 0, 0];
         let mut correct = b.constant(Class::fixed(1), 1);
-        for wanted in expected {
+        for expected_byte in expected {
             let got = b.call_one(read, &[]);
-            let wanted = b.constant(byte, wanted);
-            let same = b.compare(crate::ir::Relation::Equal, got, wanted);
+            let expected_byte = b.constant(byte, expected_byte);
+            let same = b.compare(crate::ir::Relation::Equal, got, expected_byte);
             let same = b.convert(Class::fixed(1), same);
             correct = b.binary(Binary::Mul, correct, same);
         }

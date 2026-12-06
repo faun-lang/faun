@@ -65,7 +65,7 @@ impl Widths {
     /// needs.
     fn words(self, class: Class) -> usize {
         match class {
-            Class::Held(_) => class
+            Class::Bounded(_) => class
                 .width()
                 .filter(|&bits| bits > self.word_bits)
                 .map_or(1, |bits| usize::from(bits.div_ceil(self.word_bits))),
@@ -361,8 +361,8 @@ impl Split {
             let y = self.words(rebuild, b, right, all);
             let x = self.natural(b, x);
             let y = self.natural(b, &y);
-            let answer = b.binary(op, x, y);
-            return self.natural_words(b, answer, own);
+            let result = b.binary(op, x, y);
+            return self.natural_words(b, result, own);
         }
         let d = rebuild.value(right);
         let d = if b.class(d) == W { d } else { b.convert(W, d) };
@@ -373,13 +373,13 @@ impl Split {
         // What is left fits a word, but by nought it is all of `x`, as a
         // remainder by nought is.
         let zero = b.constant(W, 0);
-        let by_nought = b.compare(Relation::Equal, d, zero);
+        let by_zero = b.compare(Relation::Equal, d, zero);
         let one = b.constant(W, 1);
-        let by_some = b.binary(Binary::Sub, one, by_nought);
+        let by_some = b.binary(Binary::Sub, one, by_zero);
         x.iter()
             .enumerate()
             .map(|(at, &word)| {
-                let whole = b.binary(Binary::Mul, word, by_nought);
+                let whole = b.binary(Binary::Mul, word, by_zero);
                 if at == 0 {
                     let kept = b.binary(Binary::Mul, left, by_some);
                     b.binary(Binary::Add, kept, whole)
@@ -446,23 +446,23 @@ impl Split {
             .max(self.widths.words(source.class(right)));
         let x = self.words(rebuild, b, left, n);
         let y = self.words(rebuild, b, right, n);
-        let mut answer = b.constant(W, u64::from(relation == Relation::Equal));
+        let mut result = b.constant(W, u64::from(relation == Relation::Equal));
         for (&x, &y) in x.iter().zip(&y) {
             let same = b.compare(Relation::Equal, x, y);
-            answer = match relation {
+            result = match relation {
                 Relation::FloatNotAbove(_) => unreachable!("float operands fit a native word"),
                 // Equal where every word is.
-                Relation::Equal => b.binary(Binary::Mul, answer, same),
+                Relation::Equal => b.binary(Binary::Mul, result, same),
                 // Less where this word is, or where it is the same and what
                 // is below it is: words taken from the least up.
                 Relation::Less => {
                     let less = b.compare(Relation::Less, x, y);
-                    let below = b.binary(Binary::Mul, same, answer);
+                    let below = b.binary(Binary::Mul, same, result);
                     b.binary(Binary::Add, less, below)
                 }
             };
         }
-        answer
+        result
     }
 
     fn shift(
@@ -655,8 +655,8 @@ impl Split {
                 let (split, starts) = split(b, shape)?;
                 let cell = v(cell);
                 let class = source.shaped(shape)[usize::try_from(index).expect("fits")];
-                self.field((class, index), (split, &starts), &mut |held, at| {
-                    b.cell_field(held, cell, at)
+                self.field((class, index), (split, &starts), &mut |bounded, at| {
+                    b.cell_field(bounded, cell, at)
                 })
             }
             Op::BufferField {
@@ -668,8 +668,8 @@ impl Split {
                 let (split, starts) = split(b, shape)?;
                 let at_buffer = (v(buffer), v(start));
                 let class = source.shaped(shape)[usize::try_from(index).expect("fits")];
-                self.field((class, index), (split, &starts), &mut |held, at| {
-                    b.buffer_field(held, at_buffer, at)
+                self.field((class, index), (split, &starts), &mut |bounded, at| {
+                    b.buffer_field(bounded, at_buffer, at)
                 })
             }
             Op::BufferPush { operands, shape } => {
@@ -732,12 +732,12 @@ impl Split {
                 let (split, _) = split(b, shape)?;
                 let o = rebuild.args(operands);
                 let (first, then) = ((o[0], o[1], o[2]), (o[3], o[4], o[5]));
-                let answered = if matches!(op, Op::BufferPrepend { .. }) {
+                let returned = if matches!(op, Op::BufferPrepend { .. }) {
                     b.buffer_prepend(first, then, split)
                 } else {
                     b.buffer_extend(first, then, split)
                 };
-                answered.to_vec()
+                returned.to_vec()
             }
             Op::BufferRoom { count, shape } => {
                 let (split, _) = split(b, shape)?;
@@ -840,10 +840,10 @@ impl Split {
         let declared = source.function(function);
         let params = source.signature(declared.params).to_vec();
         let args = self.crossing(rebuild, b, source.values(args), &params);
-        let answered = b.call(function, &args);
+        let returned = b.call(function, &args);
         let classes = declared.returns.classes();
         let classes = source.signature(classes).to_vec();
-        self.grouped(rebuild, results, &classes, &answered);
+        self.grouped(rebuild, results, &classes, &returned);
     }
 
     fn if_(
@@ -856,7 +856,7 @@ impl Split {
         let classes = rebuild.classes(results);
         self.yields.push(classes.clone());
         let expanded = self.widths.expanded(&classes);
-        let answered = {
+        let returned = {
             let pass = std::cell::RefCell::new(&mut *self);
             b.if_(
                 rebuild.value(condition),
@@ -866,7 +866,7 @@ impl Split {
             )
         };
         self.yields.pop();
-        self.grouped(rebuild, results, &classes, &answered);
+        self.grouped(rebuild, results, &classes, &returned);
     }
 
     fn loop_(
@@ -898,12 +898,12 @@ impl Split {
             .collect();
         let classes = rebuild.classes(results);
         self.loops.push((state.clone(), classes.clone()));
-        let answered = b.loop_(&initial, &self.widths.expanded(&classes), |b, params| {
+        let returned = b.loop_(&initial, &self.widths.expanded(&classes), |b, params| {
             let standing = self.opened(&olds, &state, params);
             rebuild.region(b, body, &standing, self);
         });
         self.loops.pop();
-        self.grouped(rebuild, results, &classes, &answered);
+        self.grouped(rebuild, results, &classes, &returned);
     }
 }
 

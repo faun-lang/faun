@@ -14,7 +14,7 @@ fn program() -> Program {
 
 struct Reply {
     calls: Vec<String>,
-    answer: fn(&[BigUint]) -> HostResult,
+    respond: fn(&[BigUint]) -> HostResult,
 }
 
 impl Host for Reply {
@@ -25,14 +25,14 @@ impl Host for Reply {
         _: &mut Memory<'_>,
     ) -> Result<HostResult, Error> {
         self.calls.push(name.to_owned());
-        Ok((self.answer)(args))
+        Ok((self.respond)(args))
     }
 }
 
-fn reply(answer: fn(&[BigUint]) -> HostResult) -> Reply {
+fn reply(respond: fn(&[BigUint]) -> HostResult) -> Reply {
     Reply {
         calls: Vec::new(),
-        answer,
+        respond,
     }
 }
 
@@ -46,9 +46,9 @@ fn run(
 }
 
 fn call_external(p: &mut Program, function: FunctionId) {
-    let held = p.function(function);
-    let classes = p.signature(held.params).to_vec();
-    let returns = held.returns;
+    let declaration = p.function(function);
+    let classes = p.signature(declaration.params).to_vec();
+    let returns = declaration.returns;
     p.define(p.entry(), |b, _| {
         let status = b.constant(Class::Word, 0);
         let args: Vec<_> = classes.iter().map(|&class| b.constant(class, 0)).collect();
@@ -81,7 +81,7 @@ impl Target for Provider {
             name: "count!".to_owned(),
             offered: true,
             authority: false,
-            takes: Vec::new(),
+            parameters: Vec::new(),
             returns: crate::platform::Returns::Value(Class::Word),
             built: None,
             consumes: false,
@@ -186,7 +186,7 @@ fn source_externals_check_unit_against_nonreturning_provider_contracts() {
             name: "foreign".into(),
             offered: false,
             authority: false,
-            takes: vec![],
+            parameters: vec![],
             returns,
             built: None,
             consumes: false,

@@ -89,12 +89,12 @@ pub(super) struct Runs {
 }
 
 impl Runs {
-    pub(super) fn append(p: &mut Program, wanted: &[Run], provided: bool, word: usize) -> Self {
+    pub(super) fn append(p: &mut Program, required: &[Run], provided: bool, word: usize) -> Self {
         let mut runs = Self {
             word,
             ..Self::default()
         };
-        for &run in wanted.iter().filter(|_| provided) {
+        for &run in required.iter().filter(|_| provided) {
             let slot = &mut runs.runs[run.index()];
             if slot.is_none() {
                 *slot = Some(p.external(run.name(), &run.params(), Returns::Values(&[W])));
@@ -132,7 +132,7 @@ fn written(b: &mut Builder<'_>, run: Run, args: [ValueId; 4], word: usize) -> Va
     b.loop_(&[zero, zero], &[W], |b, state| {
         let (i, carry) = (state[0], state[1]);
         let done = eq(b, i, n);
-        b.leave_if(done, |b| b.break_(&[carry]));
+        b.exit_if(done, |b| b.break_(&[carry]));
         let offset = b.binary(crate::ir::Binary::Mul, i, bytes);
         let from = address(b, a, offset);
         let x = b.load(Width::Word, from, Offset::Bytes(0));

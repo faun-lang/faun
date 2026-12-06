@@ -59,9 +59,9 @@ pub fn place(source: &Program, word_bits: u16, grows: bool) -> Program {
         placing
             .constructing
             .set(placing.plan.constructors.contains(&id));
-        let held = placing.owned_parameters(id, body);
+        let claim = placing.owned_parameters(id, body);
         output.define(id, |b, params| {
-            placing.region(b, body, &mut Vec::new(), ScopeKind::Ordinary, params, held);
+            placing.region(b, body, &mut Vec::new(), ScopeKind::Ordinary, params, claim);
         });
     }
     output
@@ -77,7 +77,7 @@ enum ScopeKind {
 /// The claims a region holds at one point of its walk, by source value.
 #[derive(Clone)]
 struct Scope {
-    held: Vec<ValueId>,
+    claim: Vec<ValueId>,
     kind: ScopeKind,
     /// A loop's parameters it borrows, by place, which go round holding no
     /// claim.
@@ -121,7 +121,7 @@ impl Placing<'_> {
     }
 
     /// Whether a result holds a claim of its own once written.
-    fn holds(&self, old: ValueId) -> bool {
+    fn contains(&self, old: ValueId) -> bool {
         managed(self.source().class(old))
             && !self.borrowed_cells[old.index()]
             && !self.immortal[old.index()]
@@ -142,7 +142,7 @@ impl Placing<'_> {
         b.release(self.rebuild.value(old));
     }
 
-    /// Walk one region holding `held` on entry: claims handed down by an
+    /// Walk one region holding `claim` on entry: claims handed down by an
     /// enclosing `if`, owned parameters, or a loop's carried state.
     fn region(
         &self,
@@ -151,7 +151,7 @@ impl Placing<'_> {
         scopes: &mut Vec<Scope>,
         kind: ScopeKind,
         params: &[ValueId],
-        held: Vec<ValueId>,
+        claim: Vec<ValueId>,
     ) {
         let source = self.source();
         let old = source.region(region);
@@ -171,7 +171,7 @@ impl Placing<'_> {
             ScopeKind::Ordinary => Vec::new(),
         };
         scopes.push(Scope {
-            held,
+            claim,
             kind,
             borrowed,
         });
@@ -180,8 +180,8 @@ impl Placing<'_> {
         for (at, (op, results)) in source.walk(region).enumerate() {
             self.op(b, *op, results, scopes, (&live, at));
             for &result in results {
-                if self.holds(result) {
-                    top(scopes).held.push(result);
+                if self.contains(result) {
+                    top(scopes).claim.push(result);
                 }
             }
             // A terminal loop, if or call has no continuation. Returns
@@ -207,8 +207,8 @@ impl Placing<'_> {
     ) {
         let scope = top(scopes);
         let (dead, kept): (Vec<_>, Vec<_>) =
-            scope.held.iter().partition(|&&value| live.dead(value, at));
-        scope.held = kept;
+            scope.claim.iter().partition(|&&value| live.dead(value, at));
+        scope.claim = kept;
         for &value in dead.iter().rev() {
             self.release(b, value);
         }
@@ -278,9 +278,9 @@ impl Placing<'_> {
         let scope = top(scopes);
         if managed(self.source().class(old))
             && live.last_times(old, at, times)
-            && let Some(held) = scope.held.iter().position(|&value| value == old)
+            && let Some(claim) = scope.claim.iter().position(|&value| value == old)
         {
-            scope.held.remove(held);
+            scope.claim.remove(claim);
             return;
         }
         self.claim(b, old);
@@ -305,19 +305,19 @@ impl Placing<'_> {
             // Everything the exited scopes hold dies here, so a claim one
             // of them holds moves out, unless it leaves twice.
             let once = leaving.iter().filter(|&&value| value == old).count() == 1;
-            let held = scopes[start..].iter_mut().find_map(|scope| {
-                let at = scope.held.iter().position(|&value| value == old)?;
+            let claim = scopes[start..].iter_mut().find_map(|scope| {
+                let at = scope.claim.iter().position(|&value| value == old)?;
                 Some((scope, at))
             });
-            match held {
+            match claim {
                 Some((scope, at)) if once => {
-                    scope.held.remove(at);
+                    scope.claim.remove(at);
                 }
                 _ => self.claim(b, old),
             }
         }
         for scope in scopes[start..].iter().rev() {
-            for &value in scope.held.iter().rev() {
+            for &value in scope.claim.iter().rev() {
                 self.release(b, value);
             }
         }
@@ -431,11 +431,11 @@ impl Placing<'_> {
         (live, at): (&Liveness, usize),
     ) -> Vec<ValueId> {
         let scope = top(scopes);
-        let (handed, kept): (Vec<_>, Vec<_>) = scope
-            .held
+        let (passed, kept): (Vec<_>, Vec<_>) = scope
+            .claim
             .iter()
             .partition(|&&value| live.dead(value, Some(at)));
-        scope.held = kept;
+        scope.claim = kept;
         let arms: &[Scope] = scopes;
         let arm = |b: &mut Builder, region| {
             let mut scopes = arms.to_vec();
@@ -445,7 +445,7 @@ impl Placing<'_> {
                 &mut scopes,
                 ScopeKind::Ordinary,
                 &[],
-                handed.clone(),
+                passed.clone(),
             );
         };
         b.if_(
@@ -606,7 +606,7 @@ fn region_bits(source: &Program, region: RegionId, bits: &mut Vec<Option<u32>>) 
                 class => class.width().map(u32::from),
             }
         };
-        let answer = match *op {
+        let width = match *op {
             Op::Constant { value } => Some(u64::BITS - value.leading_zeros()),
             Op::Convert { value } => of(bits, value),
             Op::Count { count, .. } => Some(u16::BITS - count.bits.leading_zeros()),
@@ -632,7 +632,7 @@ fn region_bits(source: &Program, region: RegionId, bits: &mut Vec<Option<u32>>) 
             _ => None,
         };
         if let [result] = results {
-            bits[result.index()] = answer;
+            bits[result.index()] = width;
         }
     }
 }

@@ -103,8 +103,8 @@ impl Found {
             }
             let start = self.canonical(start);
             let steady = rounds.iter().all(|values| {
-                let handed = self.canonical(values[at]);
-                handed == param || handed == start
+                let passed = self.canonical(values[at]);
+                passed == param || passed == start
             });
             if steady {
                 self.same[param.index()] = Some(start);

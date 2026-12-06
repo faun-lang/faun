@@ -94,8 +94,8 @@ fn runtime_arithmetic_survives_barb_lowering_as_operations() {
             let two = b.known(two);
             let small = b.call(less_than, &[count, two]);
             let n = b.call(bounded, &[args[0], small, count]);
-            let answer = b.call(operation, &[n, n]);
-            b.call(world.exit, &[args[0], answer])
+            let result = b.call(operation, &[n, n]);
+            b.call(world.exit, &[args[0], result])
         });
         program.set_entry(main);
         barb::test_support::validate(program).unwrap();
@@ -140,7 +140,7 @@ fn an_early_exit_refines_the_continuation() {
     let routines = crate::platform::Routines::builtin();
     let mut library = barb::fixture::Library::new();
     let two = library.number(2);
-    let nought = library.number(0);
+    let zero_value = library.number(0);
     let (nat, bool_, true_) = (library.nat, library.bool_, library.true_);
     let (add, less_than) = (library.add, library.less_than);
     let p = &mut library.program;
@@ -158,8 +158,8 @@ fn an_early_exit_refines_the_continuation() {
             if ctor == true_ {
                 args[2]
             } else {
-                let nought = b.known(nought);
-                b.call(exit, &[args[0], nought])
+                let zero_value = b.known(zero_value);
+                b.call(exit, &[args[0], zero_value])
             }
         })
     });

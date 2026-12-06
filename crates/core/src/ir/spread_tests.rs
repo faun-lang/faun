@@ -20,42 +20,42 @@ fn left_with_a_pair() -> Program {
         let pair = b.shape(&[Class::Word, Class::Word]);
         let bare = b.shape(&[]);
         let zero = b.constant(Class::Word, 0);
-        let answer = b.loop_(&[zero], &[Class::Cell], |b, state| {
+        let result = b.loop_(&[zero], &[Class::Cell], |b, state| {
             let three = b.constant(Class::Word, 3);
             let found = b.compare(Relation::Equal, state[0], three);
-            b.leave_if(found, |b| {
+            b.exit_if(found, |b| {
                 let double = b.binary(Binary::Add, state[0], state[0]);
-                let made = b.cell(0, pair, &[state[0], double]);
-                b.break_(&[made]);
+                let created = b.cell(0, pair, &[state[0], double]);
+                b.break_(&[created]);
             });
             let ten = b.constant(Class::Word, 10);
             let past = b.compare(Relation::Less, ten, state[0]);
-            b.leave_if(past, |b| {
-                let made = b.cell(1, bare, &[]);
-                b.break_(&[made]);
+            b.exit_if(past, |b| {
+                let created = b.cell(1, bare, &[]);
+                b.break_(&[created]);
             });
             let one = b.constant(Class::Word, 1);
             let next = b.binary(Binary::Add, state[0], one);
             b.continue_(&[next]);
         });
-        let sum = summed(b, answer[0], pair);
+        let sum = summed(b, result[0], pair);
         b.ret(&[sum]);
     });
     p
 }
 
-/// The sum of the two fields of `answer` where it is a pair, and 99 where
+/// The sum of the two fields of `result` where it is a pair, and 99 where
 /// it is not.
-fn summed(b: &mut Builder, answer: ValueId, pair: ShapeId) -> ValueId {
-    let tag = b.cell_tag(answer);
-    let nought = b.constant(Class::Word, 0);
-    let paired = b.compare(Relation::Equal, tag, nought);
+fn summed(b: &mut Builder, result: ValueId, pair: ShapeId) -> ValueId {
+    let tag = b.cell_tag(result);
+    let zero = b.constant(Class::Word, 0);
+    let paired = b.compare(Relation::Equal, tag, zero);
     let sum = b.if_(
         paired,
         &[Class::Word],
         |b| {
-            let first = b.cell_field((Class::Word, pair), answer, 0);
-            let second = b.cell_field((Class::Word, pair), answer, 1);
+            let first = b.cell_field((Class::Word, pair), result, 0);
+            let second = b.cell_field((Class::Word, pair), result, 1);
             let sum = b.binary(Binary::Add, first, second);
             b.yield_(&[sum]);
         },

@@ -16,14 +16,14 @@ fn a_comparison_bounds_what_it_compares_in_the_arm_it_holds() {
             below,
             &[two_bits],
             |b| {
-                let held = b.convert(two_bits, count);
-                under = Some(held);
-                b.yield_(&[held]);
+                let bounds = b.convert(two_bits, count);
+                under = Some(bounds);
+                b.yield_(&[bounds]);
             },
             |b| {
-                let held = b.convert(two_bits, count);
-                over = Some(held);
-                b.yield_(&[held]);
+                let bounds = b.convert(two_bits, count);
+                over = Some(bounds);
+                b.yield_(&[bounds]);
             },
         );
         let wide = b.convert(Class::Word, kept[0]);
@@ -49,14 +49,14 @@ fn a_comparison_the_other_way_bounds_the_arm_it_fails_in() {
             exceeds,
             &[two_bits],
             |b| {
-                let held = b.convert(two_bits, count);
-                above = Some(held);
-                b.yield_(&[held]);
+                let bounds = b.convert(two_bits, count);
+                above = Some(bounds);
+                b.yield_(&[bounds]);
             },
             |b| {
-                let held = b.convert(two_bits, count);
-                at_most = Some(held);
-                b.yield_(&[held]);
+                let bounds = b.convert(two_bits, count);
+                at_most = Some(bounds);
+                b.yield_(&[bounds]);
             },
         );
         let wide = b.convert(Class::Word, kept[0]);

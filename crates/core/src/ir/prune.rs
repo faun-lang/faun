@@ -41,7 +41,7 @@ use super::{
 #[must_use]
 pub(super) fn prune(source: &Program) -> Program {
     let read = Read::of(source);
-    let declared = declarations(source, &read.answered);
+    let declared = declarations(source, &read.returned);
     let mut pass = Prune {
         read,
         function: FunctionId::at(0),
@@ -107,10 +107,10 @@ fn pack(program: &mut Program) {
 /// The signature pool is written afresh, as `fit` writes it: a class only
 /// an old signature held would otherwise still be found there by anything
 /// asking what the program holds.
-fn declarations(source: &Program, answered: &[Vec<bool>]) -> Declarations {
+fn declarations(source: &Program, returned: &[Vec<bool>]) -> Declarations {
     let mut declared = Declarations::of(source);
     declared.signature.clear();
-    for (id, kept) in answered.iter().enumerate() {
+    for (id, kept) in returned.iter().enumerate() {
         let function = &mut declared.functions[FunctionId::at(id)];
         let params = source.signature(function.params);
         function.params = append_range(&mut declared.signature, params);
@@ -149,7 +149,7 @@ impl rewrite::Pass for Prune {
     ) -> bool {
         // Writing nothing and saying nothing about the old results is how
         // an instruction goes away: nothing left reads them.
-        if !self.read.wanted(rebuild.source(), &op, results) {
+        if !self.read.is_needed(rebuild.source(), &op, results) {
             return true;
         }
         match op {
@@ -179,7 +179,7 @@ impl rewrite::Pass for Prune {
         terminator: Terminator,
     ) -> bool {
         let kept = match terminator.exit {
-            Exit::Return => &self.read.answered[self.function.index()],
+            Exit::Return => &self.read.returned[self.function.index()],
             Exit::Yield => self.yields.last().expect("a yield within an if"),
             Exit::Break => self.breaks.last().expect("a break within a loop"),
             Exit::Continue => return false,
@@ -262,13 +262,13 @@ impl Prune {
         let Op::Call { function, args } = op else {
             return false;
         };
-        let kept = &self.read.answered[function.index()];
+        let kept = &self.read.returned[function.index()];
         if kept.iter().all(|&kept| kept) {
             return false;
         }
-        let answered = b.call(function, &rebuild.args(args));
+        let returned = b.call(function, &rebuild.args(args));
         let old = results.iter().zip(kept).filter(|&(_, &kept)| kept);
-        for ((&was, _), now) in old.zip(answered) {
+        for ((&was, _), now) in old.zip(returned) {
             rebuild.stands_for(was, now);
         }
         true
@@ -278,7 +278,7 @@ impl Prune {
 /// What a region's `yield` and `break` hand their values to: the results of
 /// the `if` and the loop around it.
 #[derive(Clone, Copy, Default)]
-struct Handing<'a> {
+struct RegionResults<'a> {
     yields: &'a [ValueId],
     breaks: &'a [ValueId],
 }
@@ -290,7 +290,7 @@ struct Read {
     unread: Unread,
     /// For each function, which of its results it answers: every one of the
     /// entry's and an external's, and of the rest, those some call reads.
-    answered: Vec<Vec<bool>>,
+    returned: Vec<Vec<bool>>,
 }
 
 impl Read {
@@ -308,56 +308,56 @@ impl Read {
         let mut read = Self::with(source, Unread::of(source, None), every);
         loop {
             let unread = Unread::of(source, Some(&read));
-            let answered = read.called(source);
-            if unread.read == read.unread.read && answered == read.answered {
+            let returned = read.called(source);
+            if unread.read == read.unread.read && returned == read.returned {
                 return read;
             }
-            read = Self::with(source, unread, answered);
+            read = Self::with(source, unread, returned);
         }
     }
 
-    fn with(source: &Program, unread: Unread, answered: Vec<Vec<bool>>) -> Self {
-        let mut held = Self {
+    fn with(source: &Program, unread: Unread, returned: Vec<Vec<bool>>) -> Self {
+        let mut live = Self {
             values: vec![false; source.values_count()],
             regions: vec![false; source.regions.len()],
             unread,
-            answered,
+            returned,
         };
         for (id, function) in source.functions().iter().enumerate() {
             if let Some(body) = function.body() {
-                held.region(source, FunctionId::at(id), body, Handing::default());
+                live.region(source, FunctionId::at(id), body, RegionResults::default());
             }
         }
-        held
+        live
     }
 
     /// Which results each function answers, given what this reading read:
     /// those a call kept reads, and all of the entry's and an external's.
     fn called(&self, source: &Program) -> Vec<Vec<bool>> {
-        let mut answered: Vec<Vec<bool>> = source
+        let mut returned: Vec<Vec<bool>> = source
             .functions()
             .iter()
             .enumerate()
             .map(|(id, function)| {
                 let kept = id == 0 || function.body().is_none();
-                vec![kept; self.answered[id].len()]
+                vec![kept; self.returned[id].len()]
             })
             .collect();
         for body in source.functions().iter().filter_map(super::Function::body) {
-            self.calls(source, body, &mut answered);
+            self.calls(source, body, &mut returned);
         }
-        answered
+        returned
     }
 
     /// Mark each result a kept call in `region` reads.
-    fn calls(&self, source: &Program, region: RegionId, answered: &mut [Vec<bool>]) {
+    fn calls(&self, source: &Program, region: RegionId, returned: &mut [Vec<bool>]) {
         for (op, results) in source.walk(region) {
-            if !self.wanted(source, op, results) {
+            if !self.is_needed(source, op, results) {
                 continue;
             }
             match *op {
                 Op::Call { function, .. } => {
-                    let kept = &mut answered[function.index()];
+                    let kept = &mut returned[function.index()];
                     for (at, value) in results.iter().enumerate() {
                         kept[at] |= self.values[value.index()];
                     }
@@ -367,17 +367,17 @@ impl Read {
                     else_region,
                     ..
                 } => {
-                    self.calls(source, then_region, answered);
-                    self.calls(source, else_region, answered);
+                    self.calls(source, then_region, returned);
+                    self.calls(source, else_region, returned);
                 }
-                Op::Loop { body, .. } => self.calls(source, body, answered),
+                Op::Loop { body, .. } => self.calls(source, body, returned),
                 _ => {}
             }
         }
     }
 
     /// Whether an instruction is one the rebuild writes again.
-    fn wanted(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
+    fn is_needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
         match *op {
             Op::Call { function, .. } if source.function(function).inert => {
                 results.iter().any(|value| self.values[value.index()])
@@ -398,11 +398,11 @@ impl Read {
         source: &Program,
         function: FunctionId,
         region: RegionId,
-        handing: Handing<'_>,
+        region_results: RegionResults<'_>,
     ) {
         self.regions[region.index()] = true;
         if let Some(terminator) = source.region(region).terminator {
-            self.leaves(source, function, terminator, handing);
+            self.leaves(source, function, terminator, region_results);
         }
         for (op, results) in source
             .walk(region)
@@ -419,20 +419,20 @@ impl Read {
                     else_region,
                 } => {
                     self.reads(&[condition]);
-                    let arms = Handing {
+                    let arms = RegionResults {
                         yields: results,
-                        breaks: handing.breaks,
+                        breaks: region_results.breaks,
                     };
                     self.region(source, function, then_region, arms);
                     self.region(source, function, else_region, arms);
                 }
                 Op::Loop { initial, body } => {
                     self.reads(source.values(initial));
-                    let body_handing = Handing {
+                    let loop_results = RegionResults {
                         yields: &[],
                         breaks: results,
                     };
-                    self.region(source, function, body, body_handing);
+                    self.region(source, function, body, loop_results);
                 }
                 _ => source.operands(&op).for_each(|value| self.reads(&[value])),
             }
@@ -445,13 +445,13 @@ impl Read {
         source: &Program,
         function: FunctionId,
         terminator: Terminator,
-        handing: Handing<'_>,
+        region_results: RegionResults<'_>,
     ) {
         let values = source.values(terminator.values);
         let kept: Vec<_> = match terminator.exit {
-            Exit::Return => self.answered[function.index()].clone(),
-            Exit::Yield => self.read_of(handing.yields),
-            Exit::Break => self.read_of(handing.breaks),
+            Exit::Return => self.returned[function.index()].clone(),
+            Exit::Yield => self.read_of(region_results.yields),
+            Exit::Break => self.read_of(region_results.breaks),
             Exit::Continue => vec![true; values.len()],
         };
         for (&value, kept) in values.iter().zip(kept) {
@@ -470,9 +470,9 @@ impl Read {
     /// as much as for what it answers: an arm that writes somewhere runs
     /// whether or not anybody wanted the answer.
     fn needed(&self, source: &Program, op: &Op, results: &[ValueId]) -> bool {
-        let answered = || results.iter().any(|value| self.values[value.index()]);
+        let returned = || results.iter().any(|value| self.values[value.index()]);
         match *op {
-            Op::Call { function, .. } if source.function(function).inert => answered(),
+            Op::Call { function, .. } if source.function(function).inert => returned(),
             Op::Store { address, .. } => !self.unread.written_through(address),
             Op::Call { .. } | Op::Keep { .. } | Op::Claim { .. } | Op::Release { .. } => true,
             Op::If {
@@ -480,7 +480,7 @@ impl Read {
                 else_region,
                 ..
             } => {
-                answered()
+                returned()
                     || self.acts(source, then_region)
                     || self.acts(source, else_region)
                     || leaves(source, then_region)
@@ -489,12 +489,12 @@ impl Read {
                     || stops_here(source, else_region)
             }
             Op::Loop { body, .. } => {
-                answered()
+                returned()
                     || self.acts(source, body)
                     || returns(source, body)
                     || !breaks(source, body)
             }
-            _ => answered(),
+            _ => returned(),
         }
     }
 
@@ -556,7 +556,7 @@ impl Unread {
     fn uses(&mut self, source: &Program, region: RegionId, kept: Option<&Read>) {
         self.reads(source.outgoing(region));
         for (op, results) in source.walk(region) {
-            if kept.is_some_and(|read| !read.wanted(source, op, results)) {
+            if kept.is_some_and(|read| !read.is_needed(source, op, results)) {
                 continue;
             }
             match *op {
@@ -596,8 +596,8 @@ impl Unread {
 /// Whether control can leave a region other than by its answer: by a
 /// `break` or `continue` of a loop around it, or by returning.
 fn leaves(source: &Program, region: RegionId) -> bool {
-    let held = source.region(region);
-    if held
+    let live = source.region(region);
+    if live
         .terminator
         .is_some_and(|terminator| terminator.exit != Exit::Yield)
     {
@@ -624,8 +624,8 @@ fn stops_here(source: &Program, region: RegionId) -> bool {
 /// Whether a loop's body, or an arm within it, breaks out of the loop. A
 /// loop within holds its own breaks.
 fn breaks(source: &Program, region: RegionId) -> bool {
-    let held = source.region(region);
-    if held
+    let live = source.region(region);
+    if live
         .terminator
         .is_some_and(|terminator| terminator.exit == Exit::Break)
     {
@@ -643,8 +643,8 @@ fn breaks(source: &Program, region: RegionId) -> bool {
 
 /// Whether a region, or one within it, returns from its function.
 fn returns(source: &Program, region: RegionId) -> bool {
-    let held = source.region(region);
-    if held
+    let live = source.region(region);
+    if live
         .terminator
         .is_some_and(|terminator| terminator.exit == Exit::Return)
     {

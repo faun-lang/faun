@@ -51,9 +51,9 @@ impl Claims {
                 let small = Self::small(b, value);
                 b.unless(small, |b| {
                     // A handle names its object one past it.
-                    let held = b.convert(W, value);
+                    let claim = b.convert(W, value);
                     let one = number(b, 1);
-                    let at = b.binary(Binary::Sub, held, one);
+                    let at = b.binary(Binary::Sub, claim, one);
                     let at = b.convert(A, at);
                     self.give(b, at, self.naturals);
                 });
@@ -92,20 +92,20 @@ impl Claims {
     }
 
     fn choose(self, b: &mut Builder<'_>, kind: ValueId, value: ValueId, kinds: &[u64]) {
-        let Some((&wanted, rest)) = kinds.split_first() else {
+        let Some((&expected, rest)) = kinds.split_first() else {
             return;
         };
         if rest.is_empty() {
-            self.release(b, wanted, value);
+            self.release(b, expected, value);
             return;
         }
-        let expected = number(b, wanted);
-        let this = b.compare(Relation::Equal, kind, expected);
+        let tag = number(b, expected);
+        let this = b.compare(Relation::Equal, kind, tag);
         b.if_(
             this,
             &[],
             |b| {
-                self.release(b, wanted, value);
+                self.release(b, expected, value);
                 b.yield_(&[]);
             },
             |b| {
@@ -124,8 +124,8 @@ impl Claims {
         b.unless(immediate, |b| {
             // A natural's handle names its object one past it; any
             // other claim is the object's address itself.
-            let held = b.convert(W, value);
-            let at = b.binary(Binary::Sub, held, is_natural);
+            let claim = b.convert(W, value);
+            let at = b.binary(Binary::Sub, claim, is_natural);
             let at = b.convert(A, at);
             match self.counting {
                 Some(counting) => counting.take(b, at, self.retain),
@@ -139,8 +139,8 @@ impl Claims {
     /// One where a word holds an immediate natural rather than a handle:
     /// where its lowest bit is clear, which a handle's is not.
     fn small(b: &mut Builder<'_>, value: ValueId) -> ValueId {
-        let held = b.convert(Class::Word, value);
-        let bit = b.convert(Class::fixed(1), held);
+        let claim = b.convert(Class::Word, value);
+        let bit = b.convert(Class::fixed(1), claim);
         let zero = number(b, 0);
         b.compare(Relation::Equal, bit, zero)
     }
@@ -160,7 +160,7 @@ impl Claims {
         b.loop_(&[zero], &[], |b, state| {
             let claim = state[0];
             let done = b.compare(Relation::Equal, claim, count);
-            b.leave_if(done, |b| b.break_(&[]));
+            b.exit_if(done, |b| b.break_(&[]));
             let two = number(b, 2);
             let pair = b.binary(Binary::Mul, claim, two);
             let entry = offset(b, descriptor, pair, bytes);

@@ -14,9 +14,9 @@ struct Observer {
 }
 
 fn read_word(bytes: &[u8]) -> u64 {
-    let mut held = [0; 8];
-    held[..bytes.len()].copy_from_slice(bytes);
-    u64::from_le_bytes(held)
+    let mut encoded = [0; 8];
+    encoded[..bytes.len()].copy_from_slice(bytes);
+    u64::from_le_bytes(encoded)
 }
 
 impl Host for Observer {
@@ -291,7 +291,7 @@ fn samples(bits: u16) -> Vec<(BigUint, BigUint)> {
     // product's rows are one number's digits, whichever it is.
     for (long, short) in [(5, 2), (4, 3), (3, 2), (6, 4), (7, 1)] {
         let mut wide =
-            |count: usize| (0..count).fold(n(0), |held, _| (held << 64usize) + n(next()));
+            |count: usize| (0..count).fold(n(0), |encoded, _| (encoded << 64usize) + n(next()));
         let (a, c) = (wide(long), wide(short));
         pairs.push((c.clone(), a.clone()));
         pairs.push((a, c));
@@ -527,7 +527,7 @@ fn comparison_and_explicit_low_word_conversion() {
         for (a, c) in samples(bits) {
             let da = natural::constant(&mut p, conf, &a).unwrap();
             let dc = natural::constant(&mut p, conf, &c).unwrap();
-            let (answer, _) = run(
+            let (result, _) = run(
                 &p,
                 lib.require(Helper::Compare),
                 &[data_address(&p, da), data_address(&p, dc)],
@@ -538,14 +538,14 @@ fn comparison_and_explicit_low_word_conversion() {
                 std::cmp::Ordering::Equal => 1,
                 std::cmp::Ordering::Greater => 2,
             };
-            assert_eq!(answer.returned().unwrap(), [BigUint::from(order)]);
-            let (answer, _) = run(
+            assert_eq!(result.returned().unwrap(), [BigUint::from(order)]);
+            let (result, _) = run(
                 &p,
                 lib.require(Helper::ToWord),
                 &[data_address(&p, da)],
                 bits,
             );
-            assert_eq!(answer.returned().unwrap(), [&a & &mask]);
+            assert_eq!(result.returned().unwrap(), [&a & &mask]);
         }
     }
 }
@@ -669,9 +669,9 @@ fn object(b: &mut Builder<'_>, lib: &Library, value: u64) -> ValueId {
 
 /// Where the object a natural's handle names lies: one before it.
 fn address(b: &mut Builder<'_>, handle: ValueId) -> ValueId {
-    let held = b.convert(WORD, handle);
+    let encoded = b.convert(WORD, handle);
     let one = b.constant(WORD, 1);
-    let at = b.binary(Binary::Sub, held, one);
+    let at = b.binary(Binary::Sub, encoded, one);
     b.convert(ADDRESS, at)
 }
 
@@ -898,31 +898,31 @@ fn joined_and_over(
     let rest = 4096 / word - 2 - 2 * big - 3 * small;
     // Too large for the two joined, and not for the second and the listed
     // three, which the search may join only once the lists are given back.
-    let (wanted, over) = (2 * big + 8, 2 * big - 6);
+    let (requested, over) = (2 * big + 8, 2 * big - 6);
     // A block of `words` words, header and all.
-    let ask = |b: &mut Builder<'_>, words: u64| {
+    let allocate_words = |b: &mut Builder<'_>, words: u64| {
         let bytes = b.constant(WORD, words * word - (4 * word - 1));
         b.call_one(allocate, &[bytes])
     };
-    let first = ask(b, big);
-    let second = ask(b, big);
-    let listed: Vec<_> = (0..3).map(|_| ask(b, small)).collect();
-    ask(b, rest);
+    let first = allocate_words(b, big);
+    let second = allocate_words(b, big);
+    let listed: Vec<_> = (0..3).map(|_| allocate_words(b, small)).collect();
+    allocate_words(b, rest);
     // The search now begins at the second.
     b.call(lib.release, &[first]);
-    let first = ask(b, big);
+    let first = allocate_words(b, big);
     for block in [first, second].into_iter().chain(listed) {
         b.call(lib.release, &[block]);
     }
-    let joined = ask(b, wanted);
+    let joined = allocate_words(b, requested);
     // What lies in it is not a header that says it is free.
     let one = b.constant(WORD, 1);
-    for at in 3..wanted {
+    for at in 3..requested {
         let at = i32::try_from(at).expect("a few words");
         b.store(super::Width::Word, joined, super::Offset::Words(at), one);
     }
-    let other = ask(b, over);
-    apart(b, (joined, wanted * word), (other, over * word))
+    let other = allocate_words(b, over);
+    apart(b, (joined, requested * word), (other, over * word))
 }
 
 /// A search that finds no room goes round every arena, joining free blocks

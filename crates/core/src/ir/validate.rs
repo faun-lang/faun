@@ -72,10 +72,10 @@ fn pools(p: &Program) -> Result<(), String> {
     for &results in &p.results {
         refs.values(results)?;
     }
-    for held in &p.regions {
-        refs.values(held.params)?;
-        slice(&p.ops, held.ops)?;
-        if let Some(terminator) = held.terminator {
+    for region in &p.regions {
+        refs.values(region.params)?;
+        slice(&p.ops, region.ops)?;
+        if let Some(terminator) = region.terminator {
             refs.values(terminator.values)?;
         }
     }
@@ -366,10 +366,10 @@ impl Checker<'_> {
         Ok(self.program.class(value))
     }
 
-    fn require(&self, value: ValueId, wanted: Class) -> Result<(), String> {
-        let held = self.read(value)?;
-        if !held.fits(wanted) {
-            return Err(format!("{held:?} read as {wanted:?}"));
+    fn require(&self, value: ValueId, expected: Class) -> Result<(), String> {
+        let actual = self.read(value)?;
+        if !actual.fits(expected) {
+            return Err(format!("{actual:?} read as {expected:?}"));
         }
         Ok(())
     }
@@ -378,15 +378,20 @@ impl Checker<'_> {
         values.iter().map(|&v| self.program.class(v)).collect()
     }
 
-    fn given(&self, values: &[ValueId], wanted: &[Class], what: &str) -> Result<(), String> {
-        if values.len() != wanted.len() {
+    fn check_arguments(
+        &self,
+        values: &[ValueId],
+        expected: &[Class],
+        what: &str,
+    ) -> Result<(), String> {
+        if values.len() != expected.len() {
             return Err(format!(
                 "{what}: expected {} values, found {}",
-                wanted.len(),
+                expected.len(),
                 values.len()
             ));
         }
-        for (&value, &class) in values.iter().zip(wanted) {
+        for (&value, &class) in values.iter().zip(expected) {
             self.require(value, class)
                 .map_err(|error| format!("{what}: {error}"))?;
         }
@@ -472,7 +477,7 @@ impl Checker<'_> {
             Exit::Break => context.loops.map(|l| l.1),
         }
         .ok_or_else(|| format!("{:?} has no enclosing receiver", terminator.exit))?;
-        self.given(
+        self.check_arguments(
             self.program.values(terminator.values),
             expected,
             &format!("{:?}", terminator.exit),
@@ -648,7 +653,7 @@ impl Checker<'_> {
                 // may say it holds no more than a narrower class does: what
                 // was written there was one.
                 let class = self.program.class(results[0]);
-                if matches!(class, Class::Held(_)) && class.fits(Class::Word) {
+                if matches!(class, Class::Bounded(_)) && class.fits(Class::Word) {
                     self.results(results, &[class])?;
                 } else {
                     self.results(results, &[Class::Word])?;
@@ -717,12 +722,12 @@ impl Checker<'_> {
             }
             Op::Loop { initial, body } => {
                 let carried = self.classes(p.values(p.region(body).params));
-                self.given(p.values(initial), &carried, "loop initial values")?;
-                let answers = self.classes(results);
+                self.check_arguments(p.values(initial), &carried, "loop initial values")?;
+                let result_classes = self.classes(results);
                 let inner = Context {
                     returns: context.returns,
                     yields: None,
-                    loops: Some((&carried, &answers)),
+                    loops: Some((&carried, &result_classes)),
                 };
                 let transfers = self.region(body, &inner)?;
                 // Only a break from this loop reaches its continuation.
@@ -746,7 +751,7 @@ impl Checker<'_> {
         }
         let callee = &p.functions[function];
         let what = format!("calls `{}`", p.name(callee.name));
-        self.given(p.values(args), p.signature(callee.params), &what)?;
+        self.check_arguments(p.values(args), p.signature(callee.params), &what)?;
         self.results(results, p.signature(callee.returns.classes()))
     }
 
@@ -779,24 +784,24 @@ impl Checker<'_> {
         let [result] = results else {
             return Err("a shift must have one result".into());
         };
-        let held = self.program.class(*result);
+        let result_class = self.program.class(*result);
         let numeric = |class| !matches!(class, Class::Address | Class::Cell | Class::Buffer);
-        if !numeric(held) || !numeric(self.read(by)?) {
+        if !numeric(result_class) || !numeric(self.read(by)?) {
             return Err("a shift is of a number, by a number".into());
         }
-        self.require(value, held)
+        self.require(value, result_class)
     }
 
     fn binary(&self, left: ValueId, right: ValueId, results: &[ValueId]) -> Result<(), String> {
         let [result] = results else {
             return Err("binary operation must have one result".into());
         };
-        let held = self.program.class(*result);
-        if matches!(held, Class::Address | Class::Cell | Class::Buffer) {
+        let result_class = self.program.class(*result);
+        if matches!(result_class, Class::Address | Class::Cell | Class::Buffer) {
             return Err("arithmetic result must be numeric".into());
         }
-        self.require(left, held)?;
-        self.require(right, held)
+        self.require(left, result_class)?;
+        self.require(right, result_class)
     }
 
     /// Saturating subtraction reads its operands as a comparison does and
@@ -811,17 +816,17 @@ impl Checker<'_> {
         if operands == Class::Address {
             return Err("a monus subtracts numbers, not addresses".into());
         }
-        let held = self.program.class(*result);
+        let result_class = self.program.class(*result);
         let natural = operands == Class::Natural;
-        match held {
+        match result_class {
             Class::Address | Class::Cell | Class::Buffer => {
                 Err("arithmetic result must be numeric".into())
             }
             Class::Natural if !natural => Err("a monus of machine values answers one".into()),
-            Class::Held(_) | Class::Word if natural => {
+            Class::Bounded(_) | Class::Word if natural => {
                 Err("a monus of naturals answers a natural".into())
             }
-            Class::Natural | Class::Held(_) | Class::Word => Ok(()),
+            Class::Natural | Class::Bounded(_) | Class::Word => Ok(()),
         }
     }
 
@@ -875,7 +880,7 @@ impl Checker<'_> {
         if !matches!(count.bits, 8 | 16 | 32 | 64) {
             return Err(format!("{count} counts at no word's width"));
         }
-        let most = Class::Held(barb::Bounds {
+        let most = Class::Bounded(barb::Bounds {
             low: 0,
             high: Some(u64::from(count.bits)),
         });
@@ -892,11 +897,11 @@ impl Checker<'_> {
         if by == 0 {
             return Err("shift must move at least one place".into());
         }
-        let held = self.program.class(*result);
-        if !matches!(held, Class::Held(_) | Class::Word) {
+        let result_class = self.program.class(*result);
+        if !matches!(result_class, Class::Bounded(_) | Class::Word) {
             return Err("shift must be over a value the machine holds".into());
         }
-        self.require(value, held)
+        self.require(value, result_class)
     }
 
     /// Two values may be compared where they are the same sort of thing.
@@ -909,8 +914,10 @@ impl Checker<'_> {
         let (left, right) = (self.read(left)?, self.read(right)?);
         let alike = matches!(
             (left, right),
-            (Class::Held(_) | Class::Word, Class::Held(_) | Class::Word)
-                | (Class::Natural, Class::Natural)
+            (
+                Class::Bounded(_) | Class::Word,
+                Class::Bounded(_) | Class::Word
+            ) | (Class::Natural, Class::Natural)
                 | (Class::Address, Class::Address)
         );
         if !alike {
@@ -931,9 +938,9 @@ impl Checker<'_> {
             ));
         }
         for (&field, &leaf) in fields.iter().zip(leaves) {
-            let held = self.read(field)?;
-            if !(held == leaf || held.fits(leaf)) {
-                return Err(format!("{held:?} stored as a leaf of {leaf:?}"));
+            let actual = self.read(field)?;
+            if !(actual == leaf || actual.fits(leaf)) {
+                return Err(format!("{actual:?} stored as a leaf of {leaf:?}"));
             }
         }
         Ok(())
@@ -974,11 +981,11 @@ impl Checker<'_> {
 
     fn store(&self, width: Width, address: ValueId, value: ValueId) -> Result<(), String> {
         self.require(address, Class::Address)?;
-        let held = self.read(value)?;
+        let actual = self.read(value)?;
         // Byte stores deliberately truncate a word; word stores can
         // also save a pointer. Neither stores a runtime Natural.
-        if !(held.fits(Class::Word) || width == Width::Word && held == Class::Address) {
-            return Err(format!("invalid stored class {held:?}"));
+        if !(actual.fits(Class::Word) || width == Width::Word && actual == Class::Address) {
+            return Err(format!("invalid stored class {actual:?}"));
         }
         Ok(())
     }

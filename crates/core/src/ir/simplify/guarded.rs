@@ -12,7 +12,7 @@
 //! `a == b` do not; `a < b` failing says it fails; `a == b` holding says
 //! both orders fail; and `a == b` failing says it fails. A branch whose
 //! condition is answered so is the arm it takes, and what that arm only
-//! hands on, worked out before the branch, is what the branch answers.
+//! hands on, worked out before the branch, is what the branch returns.
 //!
 //! The same for a difference that stops at nought: where a branch above
 //! it found what is taken off no more than what it is taken from -- `a <
@@ -34,7 +34,7 @@ struct Found {
 /// What the branches above each instruction answered of it.
 pub(super) struct Guarded {
     /// Each comparison's answer, by the value it writes.
-    pub answers: Vec<Option<u64>>,
+    pub branch_returns: Vec<Option<u64>>,
     /// Whether each difference stopping at nought never stops, by the value
     /// it writes.
     pub never_stops: Vec<bool>,
@@ -45,7 +45,7 @@ pub(super) struct Guarded {
 pub(super) fn implied(program: &Program) -> Guarded {
     let mut walk = Walk {
         program,
-        answers: vec![None; program.values_count()],
+        branch_returns: vec![None; program.values_count()],
         never_stops: vec![false; program.values_count()],
         constants: vec![None; program.values_count()],
         same: (0..program.values_count()).map(ValueId::at).collect(),
@@ -58,14 +58,14 @@ pub(super) fn implied(program: &Program) -> Guarded {
         }
     }
     Guarded {
-        answers: walk.answers,
+        branch_returns: walk.branch_returns,
         never_stops: walk.never_stops,
     }
 }
 
 struct Walk<'a> {
     program: &'a Program,
-    answers: Vec<Option<u64>>,
+    branch_returns: Vec<Option<u64>>,
     never_stops: Vec<bool>,
     /// The number each value is, where it is written as one.
     constants: Vec<Option<u64>>,
@@ -89,7 +89,7 @@ impl Walk<'_> {
                 } => {
                     let (left, right) = (self.same[left.index()], self.same[right.index()]);
                     self.comparisons[results[0].index()] = Some((relation, left, right));
-                    self.answers[results[0].index()] = self.answer(relation, left, right);
+                    self.branch_returns[results[0].index()] = self.answer(relation, left, right);
                 }
                 Op::Constant { value } => self.constants[results[0].index()] = Some(value),
                 // A conversion keeps the number it converts: its class is a
@@ -133,8 +133,8 @@ impl Walk<'_> {
             self.found.truncate(depth);
         }
         // A branch answered already is the arm it takes, and where that arm
-        // writes nothing and hands on what was there, so is what it answers.
-        let Some(answer) = self.answers[condition.index()] else {
+        // writes nothing and hands on what was there, so is what it branch_returns.
+        let Some(answer) = self.branch_returns[condition.index()] else {
             return;
         };
         let arm = arms[usize::from(answer == 0)];

@@ -927,7 +927,7 @@ fn check_stack_depth(planned: &Lowering, heap: u16) -> Result<(), String> {
     let name = |id: FunctionId| program.name(program.function(id).name);
     // The reset routine calls an entry that returns and falls into one that
     // does not.
-    let called = if program.comes_back(entry) {
+    let called = if program.can_return(entry) {
         super::calls::RETURN_ADDRESS
     } else {
         0
@@ -999,7 +999,7 @@ fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Code, 
     let (program, machine) = (state.program, state.machine);
     state.watch_the_stack(heap);
     state.reset(heap, stack);
-    state.functions(stack == StackPointer::Set && !program.comes_back(program.entry()));
+    state.functions(stack == StackPointer::Set && !program.can_return(program.entry()));
     state.emit_pool();
     state.emit_overflow_message();
 
@@ -1149,7 +1149,7 @@ impl Lowering<'_> {
 
         // An entry that leaves through the exit hook never returns here. It
         // is written next, so running off the end of this enters it.
-        if !self.program.comes_back(self.program.entry()) {
+        if !self.program.can_return(self.program.entry()) {
             return;
         }
         let entry = self.starts[self.program.entry().index()];

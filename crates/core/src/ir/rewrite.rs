@@ -279,7 +279,7 @@ impl<'a> Rebuild<'a> {
                     self.region(b, body, params, pass);
                 })
             }
-            held => self.plain(b, held, results),
+            bounded => self.plain(b, bounded, results),
         };
         for (&was, now) in results.iter().zip(fresh) {
             self.stands_for(was, now);
@@ -299,7 +299,7 @@ impl<'a> Rebuild<'a> {
     pub(super) fn plain(&self, b: &mut Builder, op: Op, results: &[ValueId]) -> Vec<ValueId> {
         match op {
             Op::Constant { value } => vec![b.constant(self.source.class(results[0]), value)],
-            Op::NaturalConstant(data) => vec![b.kept_natural(data)],
+            Op::NaturalConstant(data) => vec![b.natural_constant_at(data)],
             Op::AddressOf(data) => vec![b.address_of(data)],
             Op::Cell { tag, fields, shape } => vec![b.cell(tag, shape, &self.args(fields))],
             Op::CellTag { cell } => vec![b.cell_tag(self.value(cell))],

@@ -251,7 +251,7 @@ enum Task {
 
 /// What an external call answers, in the interpreter's own numbers when
 /// the program goes on to read them.
-enum Answer {
+enum ExternalOutcome {
     Halt(Vec<BigUint>),
     Return(Vec<Number>),
 }
@@ -425,7 +425,7 @@ impl<H: Host> Machine<'_, H> {
             Class::Cell | Class::Buffer | Class::Word | Class::Address => {
                 Ok(Some(self.config.word_bits))
             }
-            Class::Held(_) => match class.width() {
+            Class::Bounded(_) => match class.width() {
                 Some(bits) if bits <= self.config.word_bits => Ok(Some(bits)),
                 _ => Err(Error::DoesNotFit(class)),
             },
@@ -593,26 +593,26 @@ impl<H: Host> Machine<'_, H> {
                         .checked_sub(1)
                         .ok_or(Error::FuelExhausted)?;
                 }
-                let answer = self.external(function.name, function.returns, args)?;
-                self.answered(answer, results)
+                let outcome = self.external(function.name, function.returns, args)?;
+                self.apply_external_outcome(outcome, results)
             }
         }
     }
 
     /// Bind what an external call answered to `results`, or, where nothing
     /// called it, finish with it.
-    fn answered(
+    fn apply_external_outcome(
         &mut self,
-        answer: Answer,
+        outcome: ExternalOutcome,
         results: Option<Range>,
     ) -> Result<Option<Outcome>, Error> {
-        match (answer, results) {
-            (Answer::Halt(values), _) => Ok(Some(Outcome::Halted(values))),
-            (Answer::Return(values), Some(results)) => {
+        match (outcome, results) {
+            (ExternalOutcome::Halt(values), _) => Ok(Some(Outcome::Halted(values))),
+            (ExternalOutcome::Return(values), Some(results)) => {
                 self.bind(results, &values)?;
                 Ok(None)
             }
-            (Answer::Return(values), None) => Ok(Some(Outcome::Returned(
+            (ExternalOutcome::Return(values), None) => Ok(Some(Outcome::Returned(
                 values.iter().map(Number::to_big).collect(),
             ))),
         }
@@ -647,7 +647,7 @@ impl<H: Host> Machine<'_, H> {
                     .terminator
                     .ok_or_else(|| invalid("missing region terminator"))?;
                 let values = self.values(terminator.values)?;
-                if let Some(values) = self.leave(terminator.exit, values)? {
+                if let Some(values) = self.apply_exit(terminator.exit, values)? {
                     let values = values.iter().map(Number::to_big).collect();
                     return Ok(self.finish(Outcome::Returned(values)));
                 }
@@ -681,7 +681,11 @@ impl<H: Host> Machine<'_, H> {
         Ok((*op, *results))
     }
 
-    fn leave(&mut self, exit: Exit, values: Vec<Number>) -> Result<Option<Vec<Number>>, Error> {
+    fn apply_exit(
+        &mut self,
+        exit: Exit,
+        values: Vec<Number>,
+    ) -> Result<Option<Vec<Number>>, Error> {
         while let Some(task) = self.tasks.pop() {
             match (task, exit) {
                 (Task::If { results }, Exit::Yield) | (Task::Loop { results, .. }, Exit::Break) => {
@@ -805,15 +809,15 @@ impl<H: Host> Machine<'_, H> {
         by: u16,
     ) -> Result<Number, Error> {
         self.fit(class, value)?;
-        let held = match direction {
+        let shifted = match direction {
             Direction::Up => value.shl(by),
             Direction::Down => value.shr(by),
         };
         if class == Class::Word || class.wraps() {
-            self.convert(class, held)
+            self.convert(class, shifted)
         } else {
-            self.fit(class, &held)?;
-            Ok(held)
+            self.fit(class, &shifted)?;
+            Ok(shifted)
         }
     }
 
@@ -1250,7 +1254,7 @@ impl<H: Host> Machine<'_, H> {
         symbol: super::model::Symbol,
         returns: Returns<Range>,
         args: &[Number],
-    ) -> Result<Answer, Error> {
+    ) -> Result<ExternalOutcome, Error> {
         let symbol = self
             .program
             .symbols
@@ -1276,7 +1280,7 @@ impl<H: Host> Machine<'_, H> {
             let args: Vec<BigUint> = args.iter().map(Number::to_big).collect();
             self.memory.fuel = self.config.fuel;
             match self.host.call(name, &args, &mut self.memory)? {
-                HostResult::Halt(values) => return Ok(Answer::Halt(values)),
+                HostResult::Halt(values) => return Ok(ExternalOutcome::Halt(values)),
                 HostResult::Return(values) => values.iter().map(Number::from).collect(),
             }
         };
@@ -1284,7 +1288,7 @@ impl<H: Host> Machine<'_, H> {
             return Err(invalid("non-returning host returned"));
         };
         self.signature(classes, &result)?;
-        Ok(Answer::Return(result))
+        Ok(ExternalOutcome::Return(result))
     }
 }
 
@@ -1346,8 +1350,8 @@ fn digit_step(run: Run, bits: u16, (x, y, by): (u128, u128, u128), carry: u128) 
             (sum % base, sum / base)
         }
         Run::Sub => {
-            let taken = y + carry;
-            ((x + base - taken) % base, u128::from(x < taken))
+            let subtrahend = y + carry;
+            ((x + base - subtrahend) % base, u128::from(x < subtrahend))
         }
         Run::Mul => {
             let product = x * by + carry;
@@ -1358,9 +1362,12 @@ fn digit_step(run: Run, bits: u16, (x, y, by): (u128, u128, u128), carry: u128) 
             (sum % base, sum / base)
         }
         Run::MulSub => {
-            let taken = x * by + carry;
-            let low = taken % base;
-            ((y + base - low) % base, taken / base + u128::from(y < low))
+            let product = x * by + carry;
+            let low = product % base;
+            (
+                (y + base - low) % base,
+                product / base + u128::from(y < low),
+            )
         }
     }
 }

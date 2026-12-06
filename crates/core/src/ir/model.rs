@@ -146,7 +146,7 @@ pub struct Span {
     pub len: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Class {
     /// An immutable algebraic value. Ownership is tracked for this class;
     /// its object address and layout remain private to legalization.
@@ -177,8 +177,21 @@ pub enum Class {
     /// asking, rather than a machine deciding.
     ///
     /// Except at sixty-four bits: see [`Self::wraps`].
-    Held(Bounds),
+    Bounded(Bounds),
     Address,
+}
+
+impl std::fmt::Debug for Class {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cell => formatter.write_str("Cell"),
+            Self::Buffer => formatter.write_str("Buffer"),
+            Self::Natural => formatter.write_str("Natural"),
+            Self::Word => formatter.write_str("Word"),
+            Self::Bounded(bounds) => formatter.debug_tuple("Held").field(bounds).finish(),
+            Self::Address => formatter.write_str("Address"),
+        }
+    }
 }
 
 impl Class {
@@ -186,7 +199,7 @@ impl Class {
     /// when a width is all that is known.
     #[must_use]
     pub const fn fixed(bits: u16) -> Self {
-        Self::Held(Bounds {
+        Self::Bounded(Bounds {
             low: 0,
             high: Some(if bits >= 64 {
                 u64::MAX
@@ -200,7 +213,7 @@ impl Class {
     #[must_use]
     pub const fn facts(self) -> Option<Bounds> {
         match self {
-            Self::Held(facts) => Some(facts),
+            Self::Bounded(facts) => Some(facts),
             Self::Cell | Self::Buffer | Self::Natural | Self::Word | Self::Address => None,
         }
     }
@@ -657,7 +670,7 @@ impl Class {
     #[must_use]
     pub fn bits(self, word: u16) -> u16 {
         match self {
-            Self::Held(facts) => facts
+            Self::Bounded(facts) => facts
                 .width()
                 .expect("a number with no greatest has no fixed width"),
             Self::Cell | Self::Buffer | Self::Word | Self::Address => word,
@@ -670,7 +683,7 @@ impl Class {
     #[must_use]
     pub fn width(self) -> Option<u16> {
         match self {
-            Self::Held(facts) => facts.width(),
+            Self::Bounded(facts) => facts.width(),
             Self::Cell | Self::Buffer | Self::Natural | Self::Word | Self::Address => None,
         }
     }
@@ -696,17 +709,17 @@ impl Class {
     /// width.
     #[must_use]
     pub fn wraps(self) -> bool {
-        matches!(self, Self::Held(_)) && self.width() == Some(64)
+        matches!(self, Self::Bounded(_)) && self.width() == Some(64)
     }
 
-    /// Whether a value of this class can be read as one of `wanted` without
+    /// Whether a value of this class can be read as one of `expected` without
     /// anything happening in between. A width is what a value needs and
     /// what it holds above that is nought, so a narrower one is already a
     /// wider one; the other way needs taking modulo, which is an operation
     /// rather than an assumption.
     #[must_use]
-    pub fn fits(self, wanted: Self) -> bool {
-        match (self, wanted) {
+    pub fn fits(self, expected: Self) -> bool {
+        match (self, expected) {
             (Self::Address, Self::Address)
             | (Self::Cell, Self::Cell)
             | (Self::Buffer, Self::Buffer)
@@ -714,17 +727,19 @@ impl Class {
             | (Self::Natural, Self::Natural) => true,
             // Every number a machine word holds is one, and a number with
             // no greatest is not something a word is known to hold.
-            (Self::Held(facts), Self::Word) => matches!(facts.width(), Some(bits) if bits <= 64),
+            (Self::Bounded(facts), Self::Word) => matches!(facts.width(), Some(bits) if bits <= 64),
             // Room, not range: a value is already read as anything with
             // room for it, and two numbers needing the same bits need the
             // same bits whatever else is known about them. Whether a
             // narrowing takes anything off is a different question, asked
             // of the facts by whoever wants to know.
-            (Self::Held(held), Self::Held(wanted)) => match (held.width(), wanted.width()) {
-                (_, None) => true,
-                (None, Some(_)) => false,
-                (Some(held), Some(wanted)) => held <= wanted,
-            },
+            (Self::Bounded(actual), Self::Bounded(expected)) => {
+                match (actual.width(), expected.width()) {
+                    (_, None) => true,
+                    (None, Some(_)) => false,
+                    (Some(actual), Some(expected)) => actual <= expected,
+                }
+            }
             _ => false,
         }
     }

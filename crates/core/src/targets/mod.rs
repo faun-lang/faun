@@ -518,9 +518,9 @@ fn accepts_op<T: Target + ?Sized>(
 
 /// Whether `target` answers for the routine `held`: one it provides, or a
 /// digit run where it runs them itself.
-fn answers_for<T: Target + ?Sized>(target: &T, held: &str) -> bool {
-    target.provides().contains(&held)
-        || (target.runs_digits() && crate::ir::natural::DIGIT_RUNS.contains(&held))
+fn supports_external<T: Target + ?Sized>(target: &T, symbol_name: &str) -> bool {
+    target.provides().contains(&symbol_name)
+        || (target.runs_digits() && crate::ir::natural::DIGIT_RUNS.contains(&symbol_name))
 }
 
 fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Result<(), String> {
@@ -541,11 +541,11 @@ fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Resul
         let Some(symbol) = function.external() else {
             continue;
         };
-        let held = program.name(symbol);
+        let symbol_name = program.name(symbol);
         let routine = routines
-            .get(held)
-            .filter(|_| answers_for(target, held))
-            .ok_or_else(|| format!("{name} answers for nothing called `{held}`"))?;
+            .get(symbol_name)
+            .filter(|_| supports_external(target, symbol_name))
+            .ok_or_else(|| format!("{name} answers for nothing called `{symbol_name}`"))?;
         let classes_agree = |left: &[Class], right: &[Class]| {
             left.iter()
                 .map(|&c| abi_class(c, word))
@@ -553,14 +553,14 @@ fn accepts_externals<T: Target + ?Sized>(target: &T, program: &Program) -> Resul
         };
         if !classes_agree(
             program.signature(function.params),
-            &in_words(&routine.reads(), word),
+            &in_words(&routine.parameter_classes(), word),
         ) || !classes_agree(
             program.signature(function.returns.classes()),
-            &in_words(routine.answers().as_slice(), word),
-        ) || matches!(function.returns, Returns::Never) == routine.comes_back()
+            &in_words(routine.result_class().as_slice(), word),
+        ) || matches!(function.returns, Returns::Never) == routine.can_return()
         {
             return Err(format!(
-                "{name}: external `{held}` disagrees with its provider contract"
+                "{name}: external `{symbol_name}` disagrees with its provider contract"
             ));
         }
     }
@@ -598,7 +598,7 @@ fn in_words(classes: &[Class], word: u16) -> Vec<Class> {
 // Both describe the same scalar ABI here, but narrower claims must still agree.
 fn abi_class(class: Class, word: u16) -> Class {
     match class {
-        Class::Held(_) if matches!(class.width(), Some(bits) if bits == word) => Class::Word,
+        Class::Bounded(_) if matches!(class.width(), Some(bits) if bits == word) => Class::Word,
         class => class,
     }
 }
@@ -757,7 +757,7 @@ mod tests {
     /// part way through writing a file it cannot finish.
     #[test]
     fn a_target_refuses_a_routine_it_does_not_answer_for() {
-        let held = |routine: &str| {
+        let try_emit = |routine: &str| {
             let (mut program, main) = Program::new("main");
             let called = crate::platform::Routines::builtin().declare(&mut program, routine);
             program.define(main, |b: &mut Builder, _| {
@@ -768,12 +768,12 @@ mod tests {
             Spartan.accepts(&program)
         };
 
-        held("exit!").expect("a routine it answers for");
+        try_emit("exit!").expect("a routine it answers for");
 
-        let refused = held("write!").unwrap_err();
+        let error = try_emit("write!").unwrap_err();
         assert!(
-            refused.contains("spartan answers for nothing called `write!`"),
-            "{refused}"
+            error.contains("spartan answers for nothing called `write!`"),
+            "{error}"
         );
     }
 }

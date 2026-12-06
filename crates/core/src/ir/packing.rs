@@ -286,7 +286,7 @@ fn groups(classes: &[Class], word_bits: u16) -> Vec<(u16, Vec<(usize, u16)>)> {
         .iter()
         .enumerate()
         .filter_map(|(index, &class)| match class {
-            Class::Held(_) => class
+            Class::Bounded(_) => class
                 .width()
                 .filter(|&bits| bits > 0 && bits < word_bits)
                 .map(|bits| (index, bits)),
@@ -361,7 +361,7 @@ fn bytes_of(class: Class, word_bits: u16) -> u64 {
     let word = u64::from(word_bits / 8);
     match class {
         Class::Cell | Class::Buffer | Class::Natural | Class::Word | Class::Address => word,
-        Class::Held(_) => match class.width() {
+        Class::Bounded(_) => match class.width() {
             Some(0) => 0,
             Some(bits) => u64::from(bits.div_ceil(8)).next_power_of_two().min(word),
             None => word,
@@ -523,11 +523,11 @@ mod tests {
     fn a_small_tag_and_its_fields_share_a_word() {
         let symbol = [
             Class::fixed(1),
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(258),
             }),
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 1,
                 high: Some(32768),
             }),

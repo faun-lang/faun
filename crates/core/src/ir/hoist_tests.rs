@@ -1,8 +1,8 @@
 use super::test_support::returned;
 use super::{Class, Op, Program, Relation, hoist::hoist, validate};
 
-/// How many instructions `wanted` picks out inside the entry's loop.
-fn in_loop(p: &Program, wanted: impl Fn(&Op) -> bool) -> usize {
+/// How many instructions `expected` picks out inside the entry's loop.
+fn in_loop(p: &Program, expected: impl Fn(&Op) -> bool) -> usize {
     let entry = p.function(p.entry()).body().unwrap();
     let body = p
         .every(entry)
@@ -11,7 +11,7 @@ fn in_loop(p: &Program, wanted: impl Fn(&Op) -> bool) -> usize {
             _ => None,
         })
         .expect("a loop");
-    p.every(body).filter(|op| wanted(op)).count()
+    p.every(body).filter(|op| expected(op)).count()
 }
 
 /// Four rounds, each building `[10, 20, 30]` from constants and adding the
@@ -20,11 +20,11 @@ fn rounds() -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
-        let answer = b.loop_(&[zero, zero], &[Class::Word], |b, state| {
+        let result = b.loop_(&[zero, zero], &[Class::Word], |b, state| {
             let (round, sum) = (state[0], state[1]);
             let four = b.constant(Class::Word, 4);
             let done = b.compare(Relation::Equal, round, four);
-            b.leave_if(done, |b| b.break_(&[sum]));
+            b.exit_if(done, |b| b.break_(&[sum]));
             let word = b.shape(&[Class::Word]);
             let empty = b.buffer_empty(word);
             let mut list = (
@@ -48,7 +48,7 @@ fn rounds() -> Program {
             let next = b.binary(super::Binary::Add, round, one);
             b.continue_(&[next, sum]);
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     p
 }
@@ -59,12 +59,12 @@ fn a_list_built_from_constants_every_round_is_built_once_before_the_loop() {
     validate(&source).unwrap();
     let pushes = |op: &Op| matches!(op, Op::BufferPush { .. });
     assert_eq!(in_loop(&source, pushes), 3);
-    let held = hoist(&source);
-    validate(&held).unwrap();
-    assert_eq!(in_loop(&held, pushes), 0);
+    let value = hoist(&source);
+    validate(&value).unwrap();
+    assert_eq!(in_loop(&value, pushes), 0);
     assert_eq!(
-        returned(&held, held.entry()),
+        returned(&value, value.entry()),
         returned(&source, source.entry())
     );
-    assert_eq!(returned(&held, held.entry()), [70u8.into()]);
+    assert_eq!(returned(&value, value.entry()), [70u8.into()]);
 }

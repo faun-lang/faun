@@ -319,13 +319,13 @@ pub fn shifts_by_powers_of_two() -> Program {
         for &(by, up, down) in &checks {
             // Three, so that going up puts a bit in every byte it reaches.
             let args = [b.constant(wide, 3), b.constant(wide, 3 << by)];
-            let answer = b.call_one(up, &args);
-            passed = b.binary(Binary::Add, passed, answer);
+            let status = b.call_one(up, &args);
+            passed = b.binary(Binary::Add, passed, status);
             // Odd and high, so that going down drops bits off the bottom and
             // brings bits across the boundary.
             let args = [b.constant(wide, 0xBEEF), b.constant(wide, 0xBEEF >> by)];
-            let answer = b.call_one(down, &args);
-            passed = b.binary(Binary::Add, passed, answer);
+            let status = b.call_one(down, &args);
+            passed = b.binary(Binary::Add, passed, status);
         }
         let count = b.constant(
             Class::Word,

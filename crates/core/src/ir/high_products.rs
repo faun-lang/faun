@@ -18,7 +18,7 @@ use super::{Binary, Builder, Op, Program, ValueId};
 /// halves of words `word_bits` wide.
 #[must_use]
 pub fn expand_high_products(program: &Program, word_bits: u16) -> Program {
-    let asked = program.ops.iter().any(|op| {
+    let needed = program.ops.iter().any(|op| {
         matches!(
             op,
             Op::Binary {
@@ -27,7 +27,7 @@ pub fn expand_high_products(program: &Program, word_bits: u16) -> Program {
             }
         )
     });
-    if !asked {
+    if !needed {
         return program.clone();
     }
     rewrite::rebuild(

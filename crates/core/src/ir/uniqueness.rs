@@ -237,12 +237,12 @@ impl<'a> Walk<'a> {
             self.homes.insert(result, inside);
         }
         self.ops.push((op, results, site));
-        self.held(op, at, (inside, path));
+        self.track_operation(op, at, (inside, path));
     }
 
     /// Read the regions the instruction at `at` holds: an `if`'s arms, each
     /// a path of its own, and a loop's body, whose parameters it makes.
-    fn held(&mut self, op: Op, at: usize, (inside, path): (Option<RegionId>, usize)) {
+    fn track_operation(&mut self, op: Op, at: usize, (inside, path): (Option<RegionId>, usize)) {
         let source = self.source;
         match op {
             Op::If {
@@ -330,12 +330,12 @@ impl<'a> Walk<'a> {
         if let Some(&found) = known.get(&value) {
             return found;
         }
-        let found = self.made_fresh(value, carried, known);
+        let found = self.is_fresh(value, carried, known);
         known.insert(value, found);
         found
     }
 
-    fn made_fresh(&self, value: ValueId, carried: &Carried, known: &mut Fresh) -> bool {
+    fn is_fresh(&self, value: ValueId, carried: &Carried, known: &mut Fresh) -> bool {
         match self.defs.get(&value) {
             Some(&Def::Result(at, 0))
                 if matches!(
