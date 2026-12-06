@@ -30,6 +30,28 @@ the integer types above, not for every type with `mul`. A custom type does
 not gain literal syntax by defining a conversion from `Nat`. Call the
 conversion explicitly.
 
+In an unsigned definition a numeral's type may be mentioned by nothing but
+the members the definition calls. Each use of the definition then decides
+it. The numeral has the one type of the list above that those members allow,
+or the default if they allow several:
+
+```ruby
+weigh(items) -> items.map(|_| 200).sum()
+
+small : List(Str) -> U8
+small(items) -> weigh(items)
+
+expect weigh(["a", "b"]) == 400
+expect small(["a", "b"]) == 144
+```
+
+The default comes after everything that can decide the type: the arguments,
+the result, the called members and the bounds of those members. All
+undecided numerals take their defaults together, so the order of a
+definition's calls does not matter. If a member then does not fit, the
+definition needs a signature. So does one with any other type that nothing
+decides, such as the elements of an empty list.
+
 A numeral is a `Nat`, and at an `Int` or a word it is shorthand for the
 type's constructor from a natural: what its `from_nat` returns for the
 number written, evaluated where the numeral is compiled. `200` at a `U8`

@@ -1,0 +1,7 @@
+error: `lengths` needs a signature
+ --> a_numeral_s_default_leaves_another_type_unknown.fn:1:18
+  |
+1 | lengths(rows) -> rows.map(|_| ([], 1)).map(|(row, n)| row.len() + n).sum()
+  |                  ^^^^^^^^^^^^^^^^^^^^^ the compiler cannot infer a type here
+  |
+  = help: write one above the definition: `lengths : … -> …`

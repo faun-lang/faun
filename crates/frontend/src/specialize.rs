@@ -17,7 +17,10 @@ use num_bigint::BigUint;
 use crate::ast::Span;
 use crate::blessed::NumeralType;
 use crate::blessed::{LiteralExpr, PreludeIds};
-use crate::check::{Equations, InferredBound, InferredScheme, Ty, TypeVariable, View};
+use crate::check::{
+    Equations, InferredBound, InferredScheme, Instance as SchemeInstance, NumeralOperation, Ty,
+    TypeVariable, View,
+};
 use crate::context::Context;
 use crate::diagnostic::{Advised, Defect, LocateDefect, PassError, StepError, defect};
 use crate::hir as h;
@@ -598,6 +601,7 @@ struct Specializer<'a> {
 
 mod expressions;
 mod members;
+mod numeral_types;
 mod numerals;
 mod worklist;
 

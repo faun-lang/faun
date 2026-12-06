@@ -314,6 +314,7 @@ impl<'a> Checker<'a> {
             ty: self.infer.resolve(bound.ty),
             associated: bound.reach == Reach::Type,
             bare: bound.reach == Reach::Bare,
+            numeral: bound.numeral,
         }
     }
 

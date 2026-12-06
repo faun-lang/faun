@@ -1,0 +1,8 @@
+Pair : [Pair].(
+  fit : (Pair, a, b) -> Bool where a.to_bits : a -> b
+  fit(_, _, _) -> True
+)
+
+fits(pair) -> pair.fit(1.5, 2)
+
+expect fits(Pair)
