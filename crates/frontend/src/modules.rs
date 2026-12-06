@@ -432,11 +432,8 @@ impl Loader {
         if let Some(&id) = self.loaded.get(&path) {
             return Ok(id);
         }
-        if self.visiting.contains(&path) {
-            return Err(Diagnostic::new(format!(
-                "import cycle through `{}`",
-                path.display()
-            )));
+        if let Some(first) = self.visiting.iter().position(|visited| *visited == path) {
+            return Err(import_cycle(&self.visiting[first..]));
         }
         if matches!(loading, Loading::Standard(_)) {
             self.standard_root = path.parent().map(Path::to_path_buf);
@@ -523,20 +520,18 @@ impl Loader {
                     Diagnostic::new("the host module cannot import `std.host`, which is itself")
                         .at(&file, span)
                 })?
-            } else if let Some(package) = self.package_root(&root, &path_parts[0])? {
+            } else if let Some(package) = self
+                .package_root(&root, &path_parts[0])
+                .map_err(|diagnostic| diagnostic.or_at(&file, span))?
+            {
                 self.exported_module(package, &path_parts)
                     .map_err(|NotPublic(at)| {
                         self.not_public(package, &path_parts[..=at], &file, part_spans[at])
                     })?
             } else {
-                let module = module_path(&root.directory, &path_parts).map_err(|diagnostic| {
-                    if diagnostic.location().is_some() {
-                        diagnostic
-                    } else {
-                        diagnostic.at(&file, span)
-                    }
-                })?;
-                self.load_module(&module, Loading::Within(&root))?
+                module_path(&root.directory, &path_parts)
+                    .and_then(|module| self.load_module(&module, Loading::Within(&root)))
+                    .map_err(|diagnostic| diagnostic.or_at(&file, span))?
             };
             linked_imports.push(LinkedImport {
                 item_index,
@@ -575,9 +570,10 @@ impl Loader {
                 &mut self.symbols,
             )?;
         }
-        scope
-            .merge(&own)
-            .map_err(|clash| self.clash(clash, &file, &self.pending[id.index()].syntax))?;
+        scope.merge(&own).map_err(|clash| {
+            let syntax = &self.pending[id.index()].syntax;
+            name_clash(clash, &self.symbols, &file, syntax)
+        })?;
         let public = exports(
             &self.pending[id.index()].syntax,
             &file,
@@ -590,92 +586,6 @@ impl Loader {
         module.public = public;
         self.loaded.insert(path, id);
         Ok(id)
-    }
-
-    fn clash(&self, clash: Clash, file: &Source, syntax: &Module) -> Diagnostic {
-        let name = self.symbols.text(clash.name);
-        let kind = clash.kind;
-        let source = file.text();
-        // A module name shares the values' namespace.
-        let namespace = if kind == "module" { "value" } else { kind };
-        let declared = syntax.items.iter().find_map(|item| {
-            let declared = match (namespace, item) {
-                ("type", Item::Data(data)) => data.name,
-                (
-                    "type",
-                    Item::Alias(AliasDecl { name, .. })
-                    | Item::Constraints(ConstraintAliasDecl { name, .. }),
-                ) => *name,
-                ("value", Item::Signature(signature)) => signature.name,
-                ("value", Item::Clause(clause)) => clause.name,
-                _ => return None,
-            };
-            (declared.text(source) == name).then_some(declared.0)
-        });
-        let imported_module = syntax.items.iter().find_map(|item| match item {
-            Item::Import(super::ast::ImportDecl {
-                imported: Imported::Module,
-                path,
-                ..
-            }) => {
-                let last = syntax.tree[*path].last()?;
-                (last.text(source) == name).then_some(last.0)
-            }
-            _ => None,
-        });
-        if let Some(module) = imported_module {
-            let diagnostic = name_taken_by_module(name);
-            let Some(declared) = declared else {
-                return diagnostic.at(file, module);
-            };
-            return diagnostic
-                .at(file, declared)
-                .label("this declaration needs another name")
-                .secondary(file, module, format!("this import binds `{name}`"));
-        }
-        let imported = syntax.items.iter().find_map(|item| match item {
-            Item::Import(super::ast::ImportDecl {
-                imported: Imported::Names(exposures),
-                path,
-                ..
-            }) => {
-                let exposure = syntax.tree[*exposures]
-                    .iter()
-                    .find(|exposure| exposure.local.text(source) == name)?;
-                let module = syntax.tree[*path]
-                    .last()
-                    .map_or("other", |part| part.text(source));
-                Some((exposure.local.0, module, exposure.constructors))
-            }
-            _ => None,
-        });
-        let diagnostic = match imported {
-            Some(_) => Diagnostic::new(format!("{kind} `{name}` is both imported and declared")),
-            None => Diagnostic::new(format!("the prelude already has a {kind} `{name}`")),
-        };
-        let Some(declared) = declared else {
-            return diagnostic;
-        };
-        let diagnostic = diagnostic.at(file, declared).label("declared here");
-        match imported {
-            Some((imported, module, constructors)) => {
-                // A rename must preserve the first letter’s case.
-                let renamed = if kind == "value" {
-                    format!("{module}_{name}")
-                } else {
-                    format!("{}{name}", capitalised_words(module))
-                };
-                let constructors = if constructors { ".*" } else { "" };
-                diagnostic
-                    .secondary(file, imported, "imported here")
-                    .help(format!(
-                        "import it under another name, as `{{{name}{constructors}: {renamed}}}`"
-                    ))
-            }
-            None => diagnostic
-                .note("every module sees the prelude's types and values")
-                .help("name it something else"),
-        }
     }
 
     fn root(
@@ -1283,6 +1193,127 @@ fn exports(
     Ok(public)
 }
 
+pub(crate) fn name_clash(
+    clash: Clash,
+    symbols: &Symbols,
+    file: &Source,
+    syntax: &Module,
+) -> Diagnostic {
+    let name = symbols.text(clash.name);
+    let kind = clash.kind;
+    let source = file.text();
+    // A module name shares the values' namespace.
+    let namespace = if kind == "module" { "value" } else { kind };
+    let declared = syntax.items.iter().find_map(|item| {
+        let declared = match (namespace, item) {
+            ("type", Item::Data(data)) => data.name,
+            (
+                "type",
+                Item::Alias(AliasDecl { name, .. })
+                | Item::Constraints(ConstraintAliasDecl { name, .. }),
+            ) => *name,
+            ("value", Item::Signature(signature)) => signature.name,
+            ("value", Item::Clause(clause)) => clause.name,
+            _ => return None,
+        };
+        (declared.text(source) == name).then_some(declared.0)
+    });
+    let imported_module = syntax.items.iter().find_map(|item| match item {
+        Item::Import(super::ast::ImportDecl {
+            imported: Imported::Module,
+            path,
+            ..
+        }) => {
+            let last = syntax.tree[*path].last()?;
+            (last.text(source) == name).then_some(last.0)
+        }
+        _ => None,
+    });
+    if let Some(module) = imported_module {
+        let diagnostic = name_taken_by_module(name);
+        let Some(declared) = declared else {
+            return diagnostic.at(file, module);
+        };
+        return diagnostic
+            .at(file, declared)
+            .label("this declaration needs another name")
+            .secondary(file, module, format!("this import binds `{name}`"));
+    }
+    let imported = syntax.items.iter().find_map(|item| match item {
+        Item::Import(super::ast::ImportDecl {
+            imported: Imported::Names(exposures),
+            path,
+            ..
+        }) => {
+            let exposure = syntax.tree[*exposures]
+                .iter()
+                .find(|exposure| exposure.local.text(source) == name)?;
+            let module = syntax.tree[*path]
+                .last()
+                .map_or("other", |part| part.text(source));
+            Some((exposure.local.0, module, exposure.constructors))
+        }
+        _ => None,
+    });
+    let taken = || Diagnostic::new(format!("the prelude already has a {kind} `{name}`"));
+    let Some(declared) = declared else {
+        let (imported, ..) = imported.expect("a module declares or imports each of its names");
+        return taken()
+            .at(file, imported)
+            .label("imported here")
+            .note(PRELUDE_SCOPE)
+            .help("import it under another name");
+    };
+    match imported {
+        Some((imported, module, constructors)) => {
+            // A rename must preserve the first letter’s case.
+            let renamed = if kind == "value" {
+                format!("{module}_{name}")
+            } else {
+                format!("{}{name}", capitalised_words(module))
+            };
+            let constructors = if constructors { ".*" } else { "" };
+            Diagnostic::new(format!("{kind} `{name}` is both imported and declared"))
+                .at(file, declared)
+                .label("declared here")
+                .secondary(file, imported, "imported here")
+                .help(format!(
+                    "import it under another name, as `{{{name}{constructors}: {renamed}}}`"
+                ))
+        }
+        None => taken()
+            .at(file, declared)
+            .label("declared here")
+            .note(PRELUDE_SCOPE)
+            .help("name it something else"),
+    }
+}
+
+const PRELUDE_SCOPE: &str = "every module sees the prelude's types and values";
+
+fn import_cycle(modules: &[PathBuf]) -> Diagnostic {
+    let names: Vec<_> = modules
+        .iter()
+        .chain(modules.first())
+        .map(|path| {
+            format!(
+                "`{}`",
+                path.with_extension("")
+                    .file_name()
+                    .unwrap_or_default()
+                    .display()
+            )
+        })
+        .collect();
+    let (first, following) = names.split_first().expect("a cycle has a module");
+    Diagnostic::new("this import creates a cycle")
+        .note(format!(
+            "{first} imports {}",
+            following.join(", which imports ")
+        ))
+        .help("move what the modules share into another module")
+}
+
 fn name_taken_by_module(name: &str) -> Diagnostic {
     Diagnostic::new(format!(
         "`{name}` is already the name of an imported module"
@@ -1579,12 +1610,23 @@ mod tests {
     }
 
     #[test]
+    fn locates_import_of_unreadable_module() {
+        let fixture = Fixture::new("modules");
+        fs::write(fixture.write("binary.fn", ""), [0xff]).unwrap();
+        let entry = fixture.write("main.fn", "import binary {}\n");
+        let error = load_program(&entry, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
+        assert!(error.message.starts_with("cannot read"));
+        assert!(error.location().unwrap().path.ends_with("main.fn"));
+    }
+
+    #[test]
     fn rejects_import_cycles() {
         let fixture = Fixture::new("modules");
         let first = fixture.write("first.fn", "import second {}\n");
         fixture.write("second.fn", "import first {}\n");
         let error = load_program(&first, &fixture.empty_prelude(), &fixture.host()).unwrap_err();
-        assert!(error.message.contains("import cycle"));
+        assert!(error.notes[0].contains("`first` imports `second`, which imports `first`"));
+        assert!(error.location().unwrap().path.ends_with("second.fn"));
     }
 
     #[test]

@@ -1,0 +1,8 @@
+error: the prelude already has a value `dbg`
+ --> an_import_cannot_take_the_name_dbg/main.fn:1:21
+  |
+1 | import trace {show: dbg}
+  |                     ^^^ imported here
+  |
+  = note: every module sees the prelude's types and values
+  = help: import it under another name
