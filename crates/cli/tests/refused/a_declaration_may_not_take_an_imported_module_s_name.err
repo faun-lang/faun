@@ -1,10 +1,8 @@
-error: `combinatorics` is both an imported module and declared
+error: `combinatorics` is already the name of an imported module
  --> a_declaration_may_not_take_an_imported_module_s_name.fn:3:1
   |
 1 | import std.combinatorics
-  |            ------------- the module is imported here
+  |            ------------- this import binds `combinatorics`
 ...
 3 | combinatorics : Nat -> Nat
-  | ^^^^^^^^^^^^^ declared here
-  |
-  = help: name the declaration something else
+  | ^^^^^^^^^^^^^ this declaration needs another name

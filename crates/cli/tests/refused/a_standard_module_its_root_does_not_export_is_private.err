@@ -1,8 +1,5 @@
-error: `std` does not export the module `mixer`
- --> a_standard_module_its_root_does_not_export_is_private.fn:1:1
+error: the module `mixer` is private to `std`
+ --> a_standard_module_its_root_does_not_export_is_private.fn:1:12
   |
 1 | import std.mixer {mixer_seeded}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = note: only the modules a package's root exports are public
-  = help: its root makes it public with `import mixer` and `export {mixer}`
+  |            ^^^^^ this module is not exported by `std`

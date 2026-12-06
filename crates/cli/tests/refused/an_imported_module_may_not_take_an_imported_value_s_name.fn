@@ -1,0 +1,4 @@
+import std.combinatorics {permutations: combinatorics}
+import std.combinatorics
+
+value = 1

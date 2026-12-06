@@ -46,6 +46,8 @@ struct ModuleSyntax<'a> {
 struct ModuleScope<'a> {
     scope: &'a Interface,
     values: &'a Values,
+    /// Every loaded module, by ID.
+    modules: &'a [LoadedModule],
 }
 
 struct ResolutionIds<'a> {
@@ -125,6 +127,7 @@ impl Resolution {
                 ModuleScope {
                     scope,
                     values: &self.values,
+                    modules,
                 },
                 ResolutionIds { symbols, sites },
                 NewAliases {
@@ -237,7 +240,11 @@ fn in_order<'a>(items: &'a [s::Item], tree: &'a s::Tree) -> impl Iterator<Item =
 fn resolve_module(
     module: &LoadedModule,
     source: &str,
-    ModuleScope { scope, values }: ModuleScope<'_>,
+    ModuleScope {
+        scope,
+        values,
+        modules,
+    }: ModuleScope<'_>,
     ResolutionIds { symbols, sites }: ResolutionIds<'_>,
     NewAliases {
         aliases,
@@ -254,7 +261,11 @@ fn resolve_module(
                 module.id,
                 data,
                 ModuleSyntax { source, tree },
-                ModuleScope { scope, values },
+                ModuleScope {
+                    scope,
+                    values,
+                    modules,
+                },
                 symbols,
                 sites,
             )?)),
@@ -276,7 +287,11 @@ fn resolve_module(
                     clause,
                     name,
                     ModuleSyntax { source, tree },
-                    ModuleScope { scope, values },
+                    ModuleScope {
+                        scope,
+                        values,
+                        modules,
+                    },
                     None,
                     ResolutionIds { symbols, sites },
                 )?;
@@ -312,7 +327,11 @@ fn resolve_module(
                     clause,
                     name,
                     ModuleSyntax { source, tree },
-                    ModuleScope { scope, values },
+                    ModuleScope {
+                        scope,
+                        values,
+                        modules,
+                    },
                     ClauseScope {
                         methods: None,
                         standing: None,
@@ -950,7 +969,11 @@ fn resolve_clauses(
     clause: &s::Clause,
     name: Symbol,
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    ModuleScope { scope, values }: ModuleScope<'_>,
+    ModuleScope {
+        scope,
+        values,
+        modules,
+    }: ModuleScope<'_>,
     methods: Option<&TypeBinding>,
     ResolutionIds { symbols, sites }: ResolutionIds<'_>,
 ) -> Result<Vec<h::Clause>, PassError> {
@@ -975,7 +998,11 @@ fn resolve_clauses(
             clause,
             name,
             ModuleSyntax { source, tree },
-            ModuleScope { scope, values },
+            ModuleScope {
+                scope,
+                values,
+                modules,
+            },
             ClauseScope {
                 methods,
                 standing: None,
@@ -1020,7 +1047,11 @@ fn resolve_clauses(
                 clause,
                 name,
                 ModuleSyntax { source, tree },
-                ModuleScope { scope, values },
+                ModuleScope {
+                    scope,
+                    values,
+                    modules,
+                },
                 ClauseScope {
                     methods,
                     standing: Some(ConstructorSubstitution {
@@ -1121,7 +1152,11 @@ fn resolve_clause(
     clause: &s::Clause,
     name: Symbol,
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    ModuleScope { scope, values }: ModuleScope<'_>,
+    ModuleScope {
+        scope,
+        values,
+        modules,
+    }: ModuleScope<'_>,
     ClauseScope { methods, standing }: ClauseScope<'_>,
     ResolutionIds { symbols, sites }: ResolutionIds<'_>,
 ) -> Result<h::Clause, PassError> {
@@ -1131,6 +1166,7 @@ fn resolve_clause(
         tree,
         scope,
         values,
+        modules,
         methods,
         standing,
         symbols,
@@ -1281,6 +1317,7 @@ struct ClauseResolver<'a> {
     tree: &'a s::Tree,
     scope: &'a Interface,
     values: &'a Values,
+    modules: &'a [LoadedModule],
     methods: Option<&'a TypeBinding>,
     standing: Option<ConstructorSubstitution>,
     symbols: &'a mut Symbols,

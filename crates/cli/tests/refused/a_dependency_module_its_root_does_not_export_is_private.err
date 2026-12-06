@@ -1,8 +1,5 @@
-error: `shapes` does not export the module `area`
- --> a_dependency_module_its_root_does_not_export_is_private/main.fn:3:1
+error: the module `area` is private to `shapes`
+ --> a_dependency_module_its_root_does_not_export_is_private/main.fn:3:15
   |
 3 | import shapes.area {square}
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  |
-  = note: only the modules a package's root exports are public
-  = help: its root makes it public with `import area` and `export {area}`
+  |               ^^^^ this module is not exported by `shapes`

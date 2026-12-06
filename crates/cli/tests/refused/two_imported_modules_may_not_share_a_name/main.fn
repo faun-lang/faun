@@ -1,0 +1,4 @@
+import left.shape
+import right.shape
+
+value = 1
