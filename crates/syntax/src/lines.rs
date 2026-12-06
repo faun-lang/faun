@@ -665,7 +665,7 @@ fn reject_discarded_values(
                 "this expression's result is discarded",
             )
             .label("unused")
-            .help("remove the line, or bind the value to a name if you need it"));
+            .help("remove the line, or bind the value to a name"));
         }
     }
     Ok(())

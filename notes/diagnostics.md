@@ -1,127 +1,111 @@
 # Diagnostics
 
-A diagnostic identifies a problem in the reader's code and suggests an
-edit. Faun follows Rust and Elm by describing the marked code and using
-a verb for each part.
+An error says what is wrong with the reader's code and what to type
+instead. Every error is built from the same few sentences, so a reader who
+has seen one can predict the next.
+
+```
+error: this binding cannot contain alternatives
+ --> main.fn:4:3
+  |
+4 |   (A(x) | B(x)) = value
+  |   ^^^^^^^^^^^^^
+  |
+  = help: test the value: `value is (A(x) | B(x)) else return …`
+```
 
 ## The parts
 
-A diagnostic is rendered as rustc renders one, and each part has one job.
+| Part    | Says                         | Grammar                     |
+| ------- | ---------------------------- | --------------------------- |
+| message | what is wrong                | a sentence from the table   |
+| label   | what the marked code is      | `this …`, or a short phrase |
+| note    | the fact that makes it wrong | a statement                 |
+| help    | what to type                 | an instruction, verb first  |
 
-- **message**: what is wrong with this code, in one clause with no full
-  stop.
-- **label**: what the marked code is, or needs. It starts from the code:
-  "this …".
-- **note**: the fact or rule that makes it wrong, in one sentence.
-- **help**: what to type instead, as an instruction, with the code.
+Only the message is required. A fix goes in the help, never in the
+message.
 
-```
-error: the type variable `a` cannot take a numeral
- --> bumped.fn:2:18
-  |
-2 | bumped(x) -> x + 3
-  |                  ^ this numeral needs `a.from_nat`
-  |
-  = help: add `a.from_nat : Nat -> Result(a, e)` to the signature's `where`
-```
+## The message
 
-## Rules
+Write one of these. Add a row only when none fits.
 
-**Say what the code did, not what the language is.** A rule of the
-language stated as a maxim leaves the reader to work out how their code
-broke it. Name the code and say what is wrong with it. The rule, where it
-helps, goes in a note.
+| Problem           | Sentence                                    |
+| ----------------- | ------------------------------------------- |
+| nothing found     | unknown _kind_ `x`                          |
+| no such part      | _subject_ has no _kind_ `x`                 |
+| not allowed       | _subject_ cannot _verb_ …                   |
+| something missing | _subject_ needs …                           |
+| wrong kind        | _subject_ is a …, not a …                   |
+| wrong count       | _subject_ takes 2 _things_, but 1 was given |
+| written twice     | _subject_ names `x` twice                   |
+| cases left out    | _subject_ does not handle …                 |
+| types differ      | mismatched types                            |
+| any other fault   | _subject_ _verb_ …, in the present tense    |
 
-```
-before: a binding names the whole value or takes it apart, not both
-after:  this binding names the value and takes it apart at once
+The **subject** is the reader's code: a name in backticks, its kind and
+name (`` type `Color` ``), or `this` or `these` and a noun ("this
+binding"). It is never the language in general, so not "a binding
+cannot …".
 
-before: a list's rest stands last where the list is built
-after:  `*rest` must come last when building a list
+## Grammar
 
-before: arms stand after an `is`, which says what they match
-after:  these arms have no `is` before them
+1. **Present tense, third person.** Never "I", "we" or "you". The one
+   question is ``did you mean `x`?``, which only a similar spelling gets.
+2. **The code acts.** "`f` takes 2 arguments", not "2 arguments are
+   expected by `f`". Where the compiler acts, call it "the compiler".
+3. **One clause, at most one "but".** A second fact is a note.
+4. **Lowercase first letter, no full stop.** Join a help to its code with
+   a colon: "group the alternatives: `x is (A | B)`".
+5. **Code in backticks, as the reader wrote it.** `a`, never `'a672`.
+6. **Cannot, not "may not", "must not" or "is not allowed to".** Not
+   "illegal", "invalid" or "bad": say what is wrong.
 
-before: a declared type's tags are its own
-after:  a declared type cannot leave its tags open with `*`
-```
+## Choosing what to say
 
-**Give every sentence an actor and a verb.** "Is" joining two noun phrases
-defines a relationship and tells the reader nothing to do. The actor is
-the code, the type or the compiler.
-
-```
-before: a numeral is its type's `from_nat` of the number written
-after:  this numeral needs `a.from_nat`
-
-before: a definition of no parameters is a value
-after:  `zero()` takes no parameters: define it as a value, `zero = ...`
-```
-
-**One relation to a sentence.** A chain of possessives and "of" packs
-several facts into one noun phrase: "its type's `from_nat` of the number
-written" is three. Split them, or drop the ones the reader does not need.
-A trailing clause that explains the rule, "whose others are a caller's",
-becomes its own sentence saying who does what: "its `*` stands for tags
-the caller chooses".
-
-**Name things as the reader wrote them.** Quote the name, the type and the
-number in backticks. Where a variable has a name in the source, use it and
-never a number inference gave it: `a`, not `'a672`.
-
-**Help is an instruction.** Start with the verb, and show the code to
-type where it fits on the line: "add `a.neg : a -> a` to the signature's
-`where`". Where there is nothing to type, leave the help out.
-
-**Point at the place to change.** The primary span is where the reader
-would edit. A second label marks the other place that explains it, and
-says what that place is: "this numeral would be a `Money`".
-
-**Stop when the reader can act.** A message, a label and a help are
-usually enough. A second note needs a reason.
+- **Mark the least code that is wrong**, where the reader would edit. A
+  second label marks the code that explains it.
+- **Make the message enough on its own.** An editor may show only that.
+- **Say why a type was expected** where the code decides it: a condition,
+  an argument, an earlier branch, a signature.
+- **Suggest a spelling only when it is close and in scope.** A wrong guess
+  costs more than none. `spelling::closest` decides.
+- **Report one mistake once.** Leave out what follows from it.
+- **Stop when the reader can act.** A second note needs a reason.
 
 ## Words
 
-Use the words another language taught the reader. The notes have their own
-vocabulary for some of these, which reads as a private dialect in an error.
+| Write                 | Not                          |
+| --------------------- | ---------------------------- |
+| returns               | answers                      |
+| passes                | hands, hands on              |
+| on every path         | on every way it goes on      |
+| returns early         | leaves                       |
+| evaluates, infers     | works out, decides           |
+| consumes              | uses up                      |
+| destructures, matches | takes apart                  |
+| needs                 | asks, requires, wants        |
+| contains              | holds                        |
+| takes                 | expects, accepts (arguments) |
+| creates, builds       | makes                        |
+| catch-all             | one that catches the rest    |
+| group                 | bracket                      |
 
-| In an error, write        | Not                       |
-| ------------------------- | ------------------------- |
-| returns                   | answers                   |
-| is passed, passes         | is handed, hands on       |
-| on every path             | on every way it goes on   |
-| returns early             | leaves                    |
-| is evaluated, is inferred | is worked out             |
-| consumes                  | uses up                   |
-| destructures, matches     | takes apart               |
-| needs, requires           | asks, asks for            |
-| contains, stores          | holds                     |
-| is created                | is made                   |
-| means, is allowed in      | stands for, stands in     |
-| catch-all                 | one that catches the rest |
-| cannot infer, ambiguous   | nothing decides           |
+Faun's own terms keep their names: clause, tag, row, effect, section,
+guard, arm, numeral. A declared type has constructors, and a row has tags.
 
-Faun's own things keep Faun's names, since the reader will meet them
-again: a clause, a tag, a row and its `*`, an effect, a section, a guard,
-an arm. A number written in source is a numeral.
+## Where the words live
 
-## Checking a message
+A stage reports an enum of facts, and one file beside it turns them into
+sentences. `resolve/errors.rs` is the pattern to copy. Convert another
+stage when its messages are next reworded.
 
-Read it aloud as if to someone looking at the marked line.
-
-1. Does the message say what is wrong with _this_ code?
-2. Does the label make sense read straight after the marked text?
-3. Could the reader type the fix from the help alone?
-4. Is every "its" and "it" clear without rereading?
-
-Each rejected program in `crates/cli/tests/refused` has an `.err` file.
-Run `just bless` to refresh the fixtures, then review the diff for
-unintended wording or span changes.
+Each rejected program in `crates/cli/tests/refused` has an `.err` file
+with its whole output. Run `just bless` to rewrite them, then read the
+diff aloud. A test checks the rules a machine can: person, capitals and
+full stops.
 
 ## Open questions
 
-- **The messages not yet reworded.** The resource errors use the words
-  above. The rest still use the notes' vocabulary: about 170 message
-  strings, mostly about effects, patterns, tests and callbacks.
-- **Whether a numeral is a "number literal".** Rust and Elm say literal.
-  "Numeral" is shorter and is the notes' word everywhere.
+- **The messages not yet reworded.** The resolver's follow this guide. The
+  parser's, the checker's and the later passes' mostly predate it.

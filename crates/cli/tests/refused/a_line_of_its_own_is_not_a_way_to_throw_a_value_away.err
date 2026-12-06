@@ -4,4 +4,4 @@ error: this expression's result is discarded
 5 |   host.args.len() + 1
   |   ^^^^^^^^^^^^^^^^^^^ unused
   |
-  = help: remove the line, or bind the value to a name if you need it
+  = help: remove the line, or bind the value to a name

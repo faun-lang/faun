@@ -4,4 +4,4 @@ error: this expression's result is discarded
 8 |   if n > 3 then (x = 1) else x + 1
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unused
   |
-  = help: remove the line, or bind the value to a name if you need it
+  = help: remove the line, or bind the value to a name
