@@ -1,0 +1,7 @@
+error: type `Color` has no constructor `Gren`
+ --> a_misspelled_constructor_in_a_body.fn:4:10
+  |
+4 | go(_) -> Gren
+  |          ^^^^
+  |
+  = help: did you mean `Green`?

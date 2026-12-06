@@ -47,6 +47,7 @@ impl<'a> Checker<'a> {
             data: &program.data,
             earlier,
             visible_methods: &program.visible_methods,
+            visible_constructors: &program.visible_constructors,
             sites,
             pending_methods: Vec::new(),
             resolving_requirement: None,

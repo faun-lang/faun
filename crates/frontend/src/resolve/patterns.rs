@@ -1,7 +1,7 @@
 use super::{
     ClauseResolver, Compared, ConstructorSubstitution, NameKind, PassError, PatternAlternatives,
     PatternContext, ResolveError, capitalised, error, h, literal, named_whole, repeated, s,
-    standing_sum, twice,
+    similar, standing_sum, twice,
 };
 
 impl ClauseResolver<'_> {
@@ -164,6 +164,11 @@ impl ClauseResolver<'_> {
                             ResolveError::Unknown {
                                 kind: NameKind::Constructor,
                                 name: name.text(self.source).to_owned(),
+                                similar: similar(
+                                    name.text(self.source),
+                                    self.scope.constructors.keys(),
+                                    self.symbols,
+                                ),
                             },
                         ));
                     }

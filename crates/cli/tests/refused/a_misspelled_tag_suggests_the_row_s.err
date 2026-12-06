@@ -1,0 +1,7 @@
+error: `NotFuond` is not a tag of `[Denied, NotFound]`
+ --> a_misspelled_tag_suggests_the_row_s.fn:2:12
+  |
+2 | find(_) -> NotFuond
+  |            ^^^^^^^^
+  |
+  = help: did you mean `NotFound`?

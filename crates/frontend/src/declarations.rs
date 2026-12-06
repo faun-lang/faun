@@ -15,6 +15,7 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub data: HashMap<Symbol, Data>,
     pub visible_methods: HashMap<ModuleId, HashSet<Symbol>>,
+    pub visible_constructors: HashMap<ModuleId, HashSet<Symbol>>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,12 +44,17 @@ pub fn normalize(program: h::Program) -> Program {
         functions: Vec::new(),
         data: HashMap::default(),
         visible_methods: HashMap::default(),
+        visible_constructors: HashMap::default(),
     };
     let mut indices = HashMap::default();
     for module in program.modules {
         output
             .visible_methods
             .insert(module.source, module.visible_methods.into_iter().collect());
+        output.visible_constructors.insert(
+            module.source,
+            module.visible_constructors.into_iter().collect(),
+        );
         for item in module.items {
             match item {
                 h::Item::Data(data) => {

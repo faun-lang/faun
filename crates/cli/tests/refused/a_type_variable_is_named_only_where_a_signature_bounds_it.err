@@ -1,5 +1,7 @@
-error: `a` names a type only in a signature's `where` bounds
+error: unknown name `a`
  --> a_type_variable_is_named_only_where_a_signature_bounds_it.fn:3:14
   |
 3 | nought(_) -> a.zero
-  |              ^^^^^^
+  |              ^
+  |
+  = note: a type variable is in scope only where the signature's `where` bounds it

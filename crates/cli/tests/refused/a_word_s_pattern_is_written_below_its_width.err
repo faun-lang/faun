@@ -1,7 +1,7 @@
 error: `300` is out of range for `U8`
- --> a_word_s_pattern_is_written_below_its_width.fn:4:1
+ --> a_word_s_pattern_is_written_below_its_width.fn:4:6
   |
 4 | byte(300) -> 1
-  | ^^^^^^^^^^^^^^
+  |      ^^^
   |
   = note: `U8.from_nat(300)` is `Err(TooBig)`

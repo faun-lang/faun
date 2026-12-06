@@ -1,0 +1,7 @@
+error: unknown name `display_nam`
+ --> a_misspelled_name_suggests_one_in_scope.fn:4:8
+  |
+4 | expect display_nam("Ada") == "Ada"
+  |        ^^^^^^^^^^^
+  |
+  = help: did you mean `display_name`?

@@ -1,0 +1,7 @@
+error: type `Color` has no constructor `Gren`
+ --> a_misspelled_constructor_in_a_clause.fn:5:8
+  |
+5 | number(Gren) -> 2
+  |        ^^^^
+  |
+  = help: did you mean `Green`?

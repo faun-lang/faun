@@ -22,6 +22,7 @@ pub struct Program {
 pub struct Module {
     pub source: ModuleId,
     pub visible_methods: Vec<Symbol>,
+    pub visible_constructors: Vec<Symbol>,
     pub items: Vec<Item>,
     /// Generated expectations appear in source order and use names unavailable
     /// to source code.
@@ -409,6 +410,7 @@ fn product<D: Clone>(columns: Vec<Vec<Pattern<D>>>) -> Vec<Vec<Pattern<D>>> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Arm {
     pub pattern: Pattern,
+    pub pattern_span: Span,
     pub guard: Option<Expr>,
     pub body: Expr,
 }
@@ -589,13 +591,25 @@ impl Expr {
     }
 }
 
+/// A `where` member reached through its type variable, as `a.zero` is.
+///
+/// A misspelled value before a `.` reads the same way, and only the checker
+/// knows which names its signature bounds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssociatedMember {
+    pub variable: Symbol,
+    pub variable_span: Span,
+    pub member: Symbol,
+    pub similar: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExprKind {
     Local(LocalId),
     Global(Symbol),
     Constructor(Symbol),
     Tag(Symbol),
-    Associated(Symbol, Symbol),
+    Associated(Box<AssociatedMember>),
     Dual(Dual),
     Number(BigUint),
     Character(char),
