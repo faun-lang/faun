@@ -27,6 +27,9 @@ Host : {args: List(Str)}.(
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) -> []
 
+  # Experimental NoGFX probe. Returns all ones if the graphics runtime fails.
+  nogfx_probe! : (Host, Bytes) -> U64
+
   stdin : Host -> Stdin
   stdin(_) -> Stdin
 

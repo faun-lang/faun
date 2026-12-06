@@ -1,0 +1,25 @@
+package {uses: {gpu: "../gpu-plan"}}
+
+import gpu {Buffer, DownloadSlot, Pipeline, Plan}
+
+left = Buffer.at(3)
+right = Buffer.at(4)
+output = Buffer.at(2)
+
+mix(inputs) -> Plan.build([left,right], [],
+  [Compute(Pipeline.named(4, 2), inputs, output), Readback(output, DownloadSlot.at(7))])
+
+submit!(host, Ok(plan)) -> host.nogfx_probe!(plan.packet())
+submit!(_, Err(_)) -> 0xffffffffffffffff
+
+main!(host) -> (
+  swap = host.args.len() > 1
+  a = submit!(host, mix([left,right]))
+  b = submit!(host, mix(swap.select([right,left], [left,right])))
+  invalid = host.nogfx_probe!([])
+  printed = host.println!("${a} ${b}")
+  finish!(host, a == 17 & b == swap.select(13,17) & invalid == 0xffffffffffffffff, printed)
+)
+
+finish!(host, True, Ok(_)) -> host.exit!(0)
+finish!(host, _, _) -> host.exit!(1)

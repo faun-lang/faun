@@ -203,6 +203,8 @@ pub(crate) enum Opcode {
     Convert,
     Shift,
     Call,
+    /// A target-known System V symbol resolved into its loader slot.
+    CallImported,
     /// Read a stack argument from the caller's outgoing area.
     LoadIncoming,
     /// Write a stack result to the caller's outgoing area.
@@ -328,6 +330,7 @@ impl Opcode {
             Self::Divide
             | Self::Modulo
             | Self::Call
+            | Self::CallImported
             | Self::Digits
             | Self::WriteFd
             | Self::ReadFd
@@ -443,7 +446,7 @@ impl Opcode {
             },
             // A clock read may call the vDSO's `clock_gettime`, which follows
             // the C calling convention like any call.
-            Self::Call | Self::Clock => call,
+            Self::Call | Self::CallImported | Self::Clock => call,
             Self::Write
             | Self::WriteFd
             | Self::ReadFd
@@ -494,6 +497,7 @@ impl Opcode {
             | Self::EpollWait
             | Self::Sleep
             | Self::Clock
+            | Self::CallImported
             | Self::Exit
             | Self::Grow
             | Self::ReadByte
@@ -574,6 +578,10 @@ impl Inst {
         self.opcode == Opcode::Add && matches!(self.immediate, Immediate::Bits(bits) if bits > 32)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one operand contract for each selected instruction"
+    )]
     fn operand_spec(self, at: usize) -> Option<OperandSpec> {
         let def = usize::from(self.result.is_some());
         if at < def {
@@ -602,7 +610,9 @@ impl Inst {
                 Constraint::Tied(0)
             }
             op if let Some(reg) = op.arithmetic_operand(use_at) => Constraint::Fixed(reg),
-            Opcode::Call | Opcode::Digits => abi_register(use_at).map(Constraint::Fixed)?,
+            Opcode::Call | Opcode::CallImported | Opcode::Digits => {
+                abi_register(use_at).map(Constraint::Fixed)?
+            }
             Opcode::Grow if use_at == 0 => Constraint::Fixed(Reg::Rsi),
             op if let Some(reg) = op.syscall_operand(use_at) => Constraint::Fixed(reg),
             Opcode::Exit if use_at == 0 => Constraint::Fixed(Reg::Rdi),
@@ -1081,7 +1091,8 @@ impl Selected {
             | Opcode::FloatNotAbove
             | Opcode::Random
             | Opcode::Sleep
-            | Opcode::Write => 2,
+            | Opcode::Write
+            | Opcode::CallImported => 2,
             Opcode::WriteFd | Opcode::ReadFd => 3,
             Opcode::Syscall => uses.min(6),
             Opcode::OpenAt | Opcode::Digits | Opcode::EpollWait => 4,
@@ -1483,6 +1494,7 @@ fn verify_effects(opcode: Opcode, id: InstId) -> Result<(), String> {
                 effects.memory == Access::Write
             }
             Opcode::Call
+            | Opcode::CallImported
             | Opcode::Write
             | Opcode::WriteFd
             | Opcode::ReadFd
@@ -1549,7 +1561,10 @@ fn verify_immediate(inst: Inst, id: InstId) -> Result<(), String> {
     let valid = matches!(
         (inst.opcode, inst.immediate),
         (Opcode::Constant | Opcode::Syscall, Immediate::Integer(_))
-            | (Opcode::DataAddress, Immediate::Data(_))
+            | (
+                Opcode::DataAddress | Opcode::CallImported,
+                Immediate::Data(_)
+            )
             | (
                 Opcode::Add
                     | Opcode::Subtract
@@ -1848,6 +1863,7 @@ impl Indexed {
 
 struct Selector<'a> {
     source: &'a Program,
+    nogfx: Option<DataId>,
     indexed: Indexed,
     widths: Vec<u16>,
     rotates: rotates::Plan,
@@ -1877,7 +1893,7 @@ pub(crate) fn select_and_allocate_favouring(
     favour: faun_core::targets::Favour,
     frame_pointers: FramePointers,
 ) -> Result<crate::machine::Allocated, String> {
-    select_and_allocate_with(source, favour, frame_pointers, None)
+    select_and_allocate_with(source, favour, frame_pointers, None, None)
 }
 
 /// Whether each function except the entry keeps a frame pointer in `rbp`.
@@ -1888,14 +1904,15 @@ pub(crate) enum FramePointers {
 }
 
 /// A clock read finds the vDSO's `clock_gettime` in the given global, if the
-/// program has one; see [`crate::vdso_slot`].
+/// program has one. A `NoGFX` probe uses a separate loader-filled slot.
 pub(crate) fn select_and_allocate_with(
     source: &Program,
     favour: faun_core::targets::Favour,
     frame_pointers: FramePointers,
     vdso: Option<DataId>,
+    nogfx: Option<DataId>,
 ) -> Result<crate::machine::Allocated, String> {
-    let selected = select(source)?;
+    let selected = select_with_slot(source, nogfx)?;
     register_allocate::allocate(
         &selected,
         owner_of(source.entry()),
@@ -1905,11 +1922,16 @@ pub(crate) fn select_and_allocate_with(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn select(source: &Program) -> Result<Selected, String> {
+    select_with_slot(source, None)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "selection initializes value classes and each function entry"
 )]
-pub(crate) fn select(source: &Program) -> Result<Selected, String> {
+fn select_with_slot(source: &Program, nogfx: Option<DataId>) -> Result<Selected, String> {
     let mut widths = Vec::with_capacity(source.values_count());
     for at in 0..source.values_count() {
         let class = source.class(ValueId::at(at));
@@ -1921,6 +1943,7 @@ pub(crate) fn select(source: &Program) -> Result<Selected, String> {
     narrow_constants(source, &mut widths);
     let mut selector = Selector {
         source,
+        nogfx,
         indexed: Indexed::of(source),
         widths,
         whole: faun_core::ir::conversions_taking_nothing(source),
@@ -2401,6 +2424,7 @@ impl Selector<'_> {
                             "random!" => Opcode::Random,
                             "clock_sleep!" => Opcode::Sleep,
                             "clock_now!" => Opcode::Clock,
+                            "nogfx_submit_probe!" => Opcode::CallImported,
                             "exit!" => Opcode::Exit,
                             "grow" => Opcode::Grow,
                             "read_byte!" => Opcode::ReadByte,
@@ -2470,7 +2494,13 @@ impl Selector<'_> {
                             opcode,
                             results.first().copied(),
                             args,
-                            number.map_or(Immediate::None, Immediate::Integer),
+                            if opcode == Opcode::CallImported {
+                                Immediate::Data(
+                                    self.nogfx.ok_or("missing GPU runtime symbol slot")?,
+                                )
+                            } else {
+                                number.map_or(Immediate::None, Immediate::Integer)
+                            },
                         );
                     }
                 }

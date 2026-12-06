@@ -5,14 +5,16 @@
 //! so an object in them has the even address a natural's must have. Nothing
 //! else is padded. Section headers and a `.symtab` are written only for
 //! [`SymbolTable::Written`], so `perf` and `objdump -d` can name functions.
-//! Every address is a displacement within one mapping, so `ET_DYN` needs no
-//! `PT_DYNAMIC`, relocation processing or interpreter. An absolute immediate
-//! is two bytes shorter but needs a fixed load address.
+//! Ordinary binaries use displacements within the image and need no
+//! interpreter or dynamic relocations. A program using the graphics probe
+//! instead asks the ELF loader to fill its one imported function slot.
 
 use super::Code;
-use faun_core::ir::{Origin, Program};
+use faun_core::ir::{DataId, Origin, Program};
 use faun_core::targets::SymbolTable;
 use faun_core::targets::bytes::{Bytes, len32};
+
+mod dynamic;
 
 pub(crate) const EHDR_LEN: u16 = 64;
 pub(crate) const PHDR_LEN: u16 = 56;
@@ -28,6 +30,7 @@ const WRITE: u32 = 2;
 const EXECUTE: u32 = 1;
 
 struct Segment {
+    kind: u32,
     flags: u32,
     start: u32,
     file_len: u32,
@@ -36,9 +39,16 @@ struct Segment {
     vaddr: u32,
 }
 
-pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec<u8> {
-    let layout = Layout::new(code, program);
-    let end = layout.globals + layout.initialized;
+pub(crate) fn image(
+    code: &Code,
+    program: &Program,
+    symbols: SymbolTable,
+    nogfx: Option<DataId>,
+) -> Vec<u8> {
+    let mut layout = Layout::new(code, program, nogfx.is_some());
+    let end_globals = layout.globals + layout.initialized;
+    let tail = nogfx.map(|slot| dynamic::attach(&mut layout, program, slot, end_globals));
+    let end = tail.as_ref().map_or(end_globals, dynamic::Tail::end);
     let sections = match symbols {
         SymbolTable::Omitted => None,
         SymbolTable::Written => Some(Sections::new(code, program, layout.text, end)),
@@ -57,6 +67,9 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
         layout.globals - layout.data - program.data().len()
     ]);
     out.bytes(&program.globals()[..layout.initialized]);
+    if let Some(tail) = tail {
+        tail.write(&mut out, end_globals);
+    }
     if let Some(sections) = &sections {
         sections.write(&mut out, code.bytes.len());
     }
@@ -301,12 +314,17 @@ fn initialized_bytes(data: &[u8]) -> usize {
 }
 
 impl Layout {
-    fn new(code: &Code, program: &Program) -> Self {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one calculation places all of the file and memory ranges"
+    )]
+    fn new(code: &Code, program: &Program, dynamic: bool) -> Self {
         // What is only read shares one mapping with the code and the headers.
         // What is written needs its own, which exists only when something is.
         let writable = !program.globals().is_empty();
         let count = 1 + usize::from(writable);
-        let text = usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * count;
+        let headers = count + if dynamic { dynamic::HEADERS } else { 0 };
+        let text = usize::from(EHDR_LEN) + usize::from(PHDR_LEN) * headers;
         let aligned = |at: usize, len: usize| {
             if len == 0 || !program.has_runtime_naturals() {
                 at
@@ -316,6 +334,11 @@ impl Layout {
         };
         let data = aligned(text + code.bytes.len(), program.data().len());
         let globals = aligned(data + program.data().len(), program.globals().len());
+        let globals = if dynamic {
+            globals.next_multiple_of(ALIGN)
+        } else {
+            globals
+        };
 
         // The two mappings then land on different pages of memory while
         // sharing one page of the file, which the kernel allows when an
@@ -324,6 +347,7 @@ impl Layout {
 
         let initialized = initialized_bytes(program.globals());
         let mut segments = vec![Segment {
+            kind: 1, // PT_LOAD
             flags: READ | EXECUTE,
             start: 0,
             file_len: len32(globals),
@@ -332,6 +356,7 @@ impl Layout {
         }];
         if writable {
             segments.push(Segment {
+                kind: 1, // PT_LOAD
                 flags: READ | WRITE,
                 start: len32(globals),
                 file_len: len32(initialized),
@@ -408,7 +433,7 @@ fn header(out: &mut Bytes, layout: &Layout, sections: Option<&Sections>) {
 
 /// A segment's address must match its file offset modulo the page size.
 fn program_header(out: &mut Bytes, segment: &Segment) {
-    out.le32(1); // p_type: PT_LOAD
+    out.le32(segment.kind); // p_type
     out.le32(segment.flags);
     out.le64(u64::from(segment.start)); // p_offset
     out.le64(u64::from(segment.vaddr)); // p_vaddr
