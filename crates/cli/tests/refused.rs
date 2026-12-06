@@ -27,6 +27,10 @@ fn main() {
     trials.push(Trial::test("every_err_file_has_its_case", move || {
         check_orphans(&directory)
     }));
+    let goldens = refused_directory();
+    trials.push(Trial::test("messages_follow_the_guide", move || {
+        check_grammar(&goldens)
+    }));
     trials.push(Trial::test(
         "color_always_paints_what_it_says",
         check_colors,
@@ -36,6 +40,50 @@ fn main() {
 
 fn refused_directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/refused")
+}
+
+/// The rules of `notes/diagnostics.md` that need no judgement.
+fn check_grammar(directory: &Path) -> Result<(), Failed> {
+    // The cases are rewriting the files this reads.
+    if is_blessing() {
+        return Ok(());
+    }
+    let mut broken = Vec::new();
+    for case in collect_cases(directory) {
+        let output = fs::read_to_string(&case.golden)?;
+        for sentence in output.lines().filter_map(sentence) {
+            if let Some(rule) = broken_rule(sentence) {
+                broken.push(format!("{}: {rule}: {sentence}", case.name));
+            }
+        }
+    }
+    if broken.is_empty() {
+        Ok(())
+    } else {
+        Err(broken.join("\n").into())
+    }
+}
+
+fn sentence(line: &str) -> Option<&str> {
+    ["error: ", "= note: ", "= help: "]
+        .iter()
+        .find_map(|part| line.trim_start().strip_prefix(part))
+}
+
+fn broken_rule(sentence: &str) -> Option<&'static str> {
+    let prose: String = sentence.split('`').step_by(2).collect();
+    let mut words = prose.split(|character: char| !character.is_alphabetic());
+    if sentence.starts_with(char::is_uppercase) {
+        Some("starts with a capital")
+    } else if sentence.ends_with('.') {
+        Some("ends with a full stop")
+    } else if !sentence.starts_with("did you mean `")
+        && words.any(|word| ["I", "we", "us", "our", "you", "your"].contains(&word))
+    {
+        Some("is not in the third person")
+    } else {
+        None
+    }
 }
 
 struct Case {
