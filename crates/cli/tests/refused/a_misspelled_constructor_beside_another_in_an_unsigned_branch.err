@@ -1,0 +1,7 @@
+error: type `Color` has no constructor `Gren`
+ --> a_misspelled_constructor_beside_another_in_an_unsigned_branch.fn:3:36
+  |
+3 | pick(n) -> if n == 0 then Red else Gren
+  |                                    ^^^^
+  |
+  = help: did you mean `Green`?

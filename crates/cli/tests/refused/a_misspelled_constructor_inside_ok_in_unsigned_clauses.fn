@@ -1,0 +1,4 @@
+Color : [Red, Green]
+
+pick(0) -> Ok(Red)
+pick(_) -> Ok(Gren)

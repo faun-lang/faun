@@ -1,0 +1,7 @@
+error: type `Color` has no constructor `Gren`
+ --> a_misspelled_constructor_beside_another_in_unsigned_arms.fn:5:10
+  |
+5 |   _ then Gren
+  |          ^^^^
+  |
+  = help: did you mean `Green`?

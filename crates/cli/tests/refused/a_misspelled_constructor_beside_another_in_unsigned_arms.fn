@@ -1,0 +1,6 @@
+Color : [Red, Green]
+
+pick(n) -> n is (
+  0 then Red
+  _ then Gren
+)

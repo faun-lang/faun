@@ -1,0 +1,6 @@
+Color : [Red, Green]
+
+pick(0) -> Red
+pick(_) -> Gren
+
+expect pick(0) == Red
