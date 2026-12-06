@@ -7,6 +7,8 @@
 // Keeping the state transitions together makes loading easier to audit.
 #![allow(clippy::too_many_lines, clippy::useless_let_if_seq)]
 
+mod errors;
+
 use rustc_hash::FxHashMap as HashMap;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -19,6 +21,7 @@ use super::ast::{
 use super::diagnostic::Diagnostic;
 use super::packages::{DependencyScope, PackageUrl, Packages};
 use super::{ParseError, Source, SourceId, Sources, Symbol, Symbols, parse_in};
+use errors::{LoadError, ModuleFileError, OtherName};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ModuleId(u32);
@@ -60,12 +63,12 @@ pub struct Interface {
 
 impl Interface {
     pub(crate) fn merge(&mut self, other: &Self) -> Result<(), Clash> {
-        merge_map(&mut self.values, &other.values, "value")?;
+        merge_map(&mut self.values, &other.values)?;
         for (&name, &module) in &other.modules {
             let differs = self.modules.get(&name).is_some_and(|&had| had != module);
             if differs || self.values.contains_key(&name) {
                 return Err(Clash {
-                    kind: "module",
+                    namespace: Namespace::Module,
                     name,
                 });
             }
@@ -77,7 +80,7 @@ impl Interface {
             .find(|name| other.values.contains_key(name))
         {
             return Err(Clash {
-                kind: "value",
+                namespace: Namespace::Value,
                 name,
             });
         }
@@ -91,7 +94,7 @@ impl Interface {
                 && previous.canonical != binding.canonical
             {
                 return Err(Clash {
-                    kind: "type",
+                    namespace: Namespace::Type,
                     name: local,
                 });
             }
@@ -103,9 +106,25 @@ impl Interface {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Clash {
-    /// The namespace: `type`, `value` or `module`.
-    pub kind: &'static str,
+    pub namespace: Namespace,
     pub name: Symbol,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Namespace {
+    Type,
+    Value,
+    Module,
+}
+
+impl Namespace {
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Value => "value",
+            Self::Module => "module",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -428,9 +447,9 @@ impl Loader {
         let built_in = crate::standard::built_in(written);
         let path = match built_in {
             Some(_) => written.to_path_buf(),
-            None => written.canonicalize().map_err(|error| {
-                Diagnostic::new(format!("cannot read `{}`: {error}", written.display()))
-            })?,
+            None => written
+                .canonicalize()
+                .map_err(|error| unreadable(written, &error))?,
         };
         if let Some(&id) = self.loaded.get(&path) {
             return Ok(id);
@@ -445,14 +464,9 @@ impl Loader {
             Some(text) => text.to_owned(),
             // Reading a device or a pipe may block indefinitely.
             None if !path.is_file() => {
-                return Err(Diagnostic::new(format!(
-                    "cannot read `{}`: not a file",
-                    path.display()
-                )));
+                return Err(unreadable(&path, &"not a file"));
             }
-            None => fs::read_to_string(&path).map_err(|error| {
-                Diagnostic::new(format!("cannot read `{}`: {error}", path.display()))
-            })?,
+            None => fs::read_to_string(&path).map_err(|error| unreadable(&path, &error))?,
         };
         let name = self.shown(&path);
         let source = self.sources.add(name, text.clone());
@@ -519,10 +533,8 @@ impl Loader {
         } in imports
         {
             let dependency = if path_parts == ["std", "host"] {
-                self.host.ok_or_else(|| {
-                    Diagnostic::new("the host module cannot import `std.host`, which is itself")
-                        .at(&file, span)
-                })?
+                self.host
+                    .ok_or_else(|| LoadError::HostImportsItself.at(&file, span))?
             } else if let Some(package) = self
                 .package_root(&root, &path_parts[0])
                 .map_err(|diagnostic| diagnostic.or_at(&file, span))?
@@ -606,11 +618,9 @@ impl Loader {
         match (loading, header) {
             (Loading::Within(root), None) => Ok(root.clone()),
             (Loading::Package(root) | Loading::Standard(root), None) => Ok(root),
-            (Loading::Within(_), Some(header)) => Err(Diagnostic::new(
-                "only a package's root module has a `package` header",
-            )
-            .at(text, header.span)
-            .label("this module is inside its package")),
+            (Loading::Within(_), Some(header)) => {
+                Err(LoadError::HeaderInsidePackage.at(text, header.span))
+            }
             (Loading::Package(mut root) | Loading::Standard(mut root), Some(header)) => {
                 let directory = path.parent().unwrap_or_else(|| Path::new("."));
                 for HeaderDependency { dependency, scope } in
@@ -618,23 +628,26 @@ impl Loader {
                 {
                     let name = dependency.name.text(text.text()).to_owned();
                     let written = decoded(&syntax.tree[dependency.path], text);
+                    let reject = |error: LoadError| error.at(text, dependency.span);
                     let module = if url_scheme(&written).is_some() {
-                        PackageUrl::parse(&written).map_err(|message| {
-                            Diagnostic::new(format!("dependency `{name}` {message}"))
-                                .at(text, dependency.span)
+                        PackageUrl::parse(&written).map_err(|problem| {
+                            reject(LoadError::DependencyUrl {
+                                name: name.clone(),
+                                problem,
+                            })
                         })?;
                         self.fetched
                             .root(&written)
                             .ok_or_else(|| {
-                                Diagnostic::new(format!("dependency `{name}` is not fetched"))
-                                    .at(text, dependency.span)
-                                    .help("fetch it with `faun fetch`, or build with the `faun` command, which fetches")
+                                reject(LoadError::UnfetchedDependency { name: name.clone() })
                             })?
                             .to_path_buf()
                     } else {
                         module_base(directory, &directory.join(&written)).map_err(|error| {
-                            Diagnostic::new(format!("dependency `{name}` {}", error.message))
-                                .at(text, dependency.span)
+                            reject(LoadError::DependencyModule {
+                                name: name.clone(),
+                                error,
+                            })
                         })?
                     };
                     if root
@@ -648,10 +661,7 @@ impl Loader {
                         )
                         .is_some()
                     {
-                        return Err(Diagnostic::new(format!(
-                            "the package depends on `{name}` more than once"
-                        ))
-                        .at(text, dependency.span));
+                        return Err(reject(LoadError::RepeatedDependency { name }));
                     }
                 }
                 Ok(root)
@@ -704,18 +714,19 @@ impl Loader {
         // Past the root, a public path need not be a file's path.
         let exists = path.len() == 2
             && directory.is_some_and(|directory| module_path(directory, &path[1..]).is_ok());
-        let (message, label) = if exists {
-            (
-                format!("the module `{name}` is private to `{outer}`"),
-                format!("this module is not exported by `{outer}`"),
-            )
+        let module = name.clone();
+        let error = if exists {
+            LoadError::PrivateModule {
+                package: outer,
+                module,
+            }
         } else {
-            (
-                format!("`{outer}` has no module `{name}`"),
-                format!("this is not a module `{outer}` exports"),
-            )
+            LoadError::MissingModule {
+                package: outer,
+                module,
+            }
         };
-        Diagnostic::new(message).at(file, span).label(label)
+        error.at(file, span)
     }
 
     /// Standard paths use `std/` regardless of installation location.
@@ -779,11 +790,11 @@ pub(crate) fn header_fields<'a>(
     let mut dependencies = Vec::new();
     for field in &tree[header.fields] {
         let name = field.name.text(text);
+        let reject = |error: LoadError| error.at(file, field.span);
         if seen.contains(&name) {
-            return Err(
-                Diagnostic::new(format!("the header names `{name}` more than once"))
-                    .at(file, field.span),
-            );
+            return Err(reject(LoadError::RepeatedHeaderField {
+                field: name.to_owned(),
+            }));
         }
         seen.push(name);
         match (name, &field.value) {
@@ -803,18 +814,17 @@ pub(crate) fn header_fields<'a>(
                         })
                     })
                     .ok_or_else(|| {
-                        Diagnostic::new(format!("`{written}` is not a language version"))
-                            .at(file, field.span)
-                            .help("write a version as `MAJOR.MINOR`, as `faun: \"0.1\"`")
+                        reject(LoadError::NotVersion {
+                            written: written.clone(),
+                        })
                     })?;
                 let installed = language_version();
                 if required_version > installed {
                     let LanguageVersion { major, minor } = installed;
-                    return Err(Diagnostic::new(format!(
-                        "the package is written for Faun {written}, newer than this compiler's {major}.{minor}"
-                    ))
-                    .at(file, field.span)
-                    .help(format!("build it with a compiler for Faun {written} or later")));
+                    return Err(reject(LoadError::NewerVersion {
+                        written,
+                        installed: format!("{major}.{minor}"),
+                    }));
                 }
             }
             ("uses" | "test_uses", HeaderValue::Packages(packages)) => {
@@ -830,25 +840,17 @@ pub(crate) fn header_fields<'a>(
                 );
             }
             ("faun", HeaderValue::Packages(_)) => {
-                return Err(
-                    Diagnostic::new("`faun` is a language version, not packages")
-                        .at(file, field.span)
-                        .help("write it as a string, as `faun: \"0.1\"`"),
-                );
+                return Err(reject(LoadError::VersionAsPackages));
             }
             ("uses" | "test_uses", HeaderValue::Text(_)) => {
-                return Err(Diagnostic::new(format!(
-                    "`{name}` requires a set of package dependencies"
-                ))
-                .at(file, field.span)
-                .help(format!(
-                    "name each package and its path, as `{name}: {{md5: \"../md5/src/md5\"}}`"
-                )));
+                return Err(reject(LoadError::PackagesAsText {
+                    field: name.to_owned(),
+                }));
             }
             _ => {
-                return Err(Diagnostic::new(format!("a header has no field `{name}`"))
-                    .at(file, field.span)
-                    .note("a header's fields are `faun`, `uses` and `test_uses`"));
+                return Err(reject(LoadError::UnknownHeaderField {
+                    field: name.to_owned(),
+                }));
             }
         }
     }
@@ -866,15 +868,25 @@ pub(crate) fn decoded(parts: &[Span], file: &Source) -> String {
         .collect()
 }
 
-fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, Diagnostic> {
-    if parts.is_empty() {
-        return Err(Diagnostic::new("an import names no module"));
+fn unreadable(path: &Path, reason: &dyn std::fmt::Display) -> Diagnostic {
+    LoadError::Unreadable {
+        path: path.to_path_buf(),
+        reason: reason.to_string(),
     }
+    .unplaced()
+}
+
+fn module_path(root: &Path, parts: &[String]) -> Result<PathBuf, Diagnostic> {
     let joined = parts
         .iter()
         .fold(root.to_path_buf(), |path, part| path.join(part));
-    module_base(root, &joined)
-        .map_err(|error| Diagnostic::new(format!("import `{}` {}", parts.join("."), error.message)))
+    module_base(root, &joined).map_err(|error| {
+        LoadError::ImportedModule {
+            path: parts.join("."),
+            error,
+        }
+        .unplaced()
+    })
 }
 
 /// The scheme of `written` where it is a URL, as `https` of
@@ -892,14 +904,14 @@ pub(crate) fn url_scheme(written: &str) -> Option<&str> {
 /// directory `joined`, where `name` is its last part, and not both. Where
 /// neither or both are there, they are named from `from`, the directory
 /// the base was written relative to.
-pub(crate) fn module_base(from: &Path, joined: &Path) -> Result<PathBuf, Diagnostic> {
+pub(crate) fn module_base(from: &Path, joined: &Path) -> Result<PathBuf, ModuleFileError> {
     let flat = joined.with_extension("fn");
     let nested = joined
         .join(joined.file_name().unwrap_or_default())
         .with_extension("fn");
     let shown = |path: &Path| {
         let relative = path.strip_prefix(from).unwrap_or(path);
-        format!("`{}`", relative.display())
+        relative.display().to_string()
     };
     match (
         crate::standard::is_module(&flat),
@@ -907,16 +919,14 @@ pub(crate) fn module_base(from: &Path, joined: &Path) -> Result<PathBuf, Diagnos
     ) {
         (true, false) => Ok(flat),
         (false, true) => Ok(nested),
-        (true, true) => Err(Diagnostic::new(format!(
-            "is ambiguous between {} and {}",
-            shown(&flat),
-            shown(&nested)
-        ))),
-        (false, false) => Err(Diagnostic::new(format!(
-            "finds neither {} nor {}",
-            shown(&flat),
-            shown(&nested)
-        ))),
+        (true, true) => Err(ModuleFileError::Ambiguous {
+            flat: shown(&flat),
+            nested: shown(&nested),
+        }),
+        (false, false) => Err(ModuleFileError::Missing {
+            flat: shown(&flat),
+            nested: shown(&nested),
+        }),
     }
 }
 
@@ -949,11 +959,7 @@ fn declarations(
             | Item::Constraints(ConstraintAliasDecl { name, .. }) => {
                 let local = symbols.intern(name.text(source));
                 if own.types.contains_key(&local) {
-                    let message =
-                        format!("type `{}` is declared more than once", name.text(source));
-                    return Err(Diagnostic::new(message)
-                        .at(file, name.0)
-                        .label("declared again here"));
+                    return Err(repeated_type(*name, file));
                 }
                 let canonical = symbols.intern(&format!("{namespace}$${}", name.text(source)));
                 own.types.insert(
@@ -967,10 +973,10 @@ fn declarations(
                 );
             }
             Item::Signature(signature) => {
-                declare_value(&mut own, signature.name, file, &namespace, symbols)?;
+                declare_value(&mut own, signature.name, source, &namespace, symbols);
             }
             Item::Clause(clause) => {
-                declare_value(&mut own, clause.name, file, &namespace, symbols)?;
+                declare_value(&mut own, clause.name, source, &namespace, symbols);
             }
             // An expectation is named by nothing a program can write.
             Item::Header(_) | Item::Import(_) | Item::Exports(_) | Item::Expect(_) => {}
@@ -990,13 +996,7 @@ fn declare_data(
     let source = file.text();
     let local = symbols.intern(data.name.text(source));
     if own.types.contains_key(&local) {
-        let message = format!(
-            "type `{}` is declared more than once",
-            data.name.text(source)
-        );
-        return Err(Diagnostic::new(message)
-            .at(file, data.name.0)
-            .label("declared again here"));
+        return Err(repeated_type(data.name, file));
     }
     let canonical = symbols.intern(&format!("{namespace}$${}", data.name.text(source)));
     let mut binding = TypeBinding {
@@ -1015,14 +1015,11 @@ fn declare_data(
                     constructor.name.text(source)
                 ));
                 if binding.constructors.insert(spelling, canonical).is_some() {
-                    let message = format!(
-                        "type `{}` declares constructor `{}` more than once",
-                        data.name.text(source),
-                        constructor.name.text(source)
-                    );
-                    return Err(Diagnostic::new(message)
-                        .at(file, constructor.name.0)
-                        .label("declared again here"));
+                    return Err(LoadError::RepeatedConstructor {
+                        owner: data.name.text(source).to_owned(),
+                        constructor: constructor.name.text(source).to_owned(),
+                    }
+                    .at(file, constructor.name.0));
                 }
                 claim(&mut own.constructors, spelling, canonical);
             }
@@ -1052,15 +1049,6 @@ fn declare_data(
             data.name.text(source),
             method_name.text(source)
         ));
-        if let Some(previous) = binding.methods.get(&spelling)
-            && *previous != canonical
-        {
-            let message = format!(
-                "method `{}` is declared by conflicting definitions",
-                method_name.text(source)
-            );
-            return Err(Diagnostic::new(message).at(file, method_name.0));
-        }
         binding.methods.insert(spelling, canonical);
     }
     // An ordered type's `equals` is its `cmp`'s `Eq`, declared or not.
@@ -1104,26 +1092,23 @@ fn intern_record_fields(tree: &Tree, ty: TypeId, source: &str, symbols: &mut Sym
     }
 }
 
+fn repeated_type(name: Name, file: &Source) -> Diagnostic {
+    LoadError::RepeatedType {
+        name: name.text(file.text()).to_owned(),
+    }
+    .at(file, name.0)
+}
+
 fn declare_value(
     own: &mut Interface,
     name: Name,
-    file: &Source,
+    source: &str,
     namespace: &str,
     symbols: &mut Symbols,
-) -> Result<(), Diagnostic> {
-    let source = file.text();
+) {
     let local = symbols.intern(name.text(source));
     let canonical = symbols.intern(&format!("{namespace}$${}", name.text(source)));
-    if let Some(previous) = own.values.get(&local)
-        && *previous != canonical
-    {
-        let message = format!("value `{}` is declared more than once", name.text(source));
-        return Err(Diagnostic::new(message)
-            .at(file, name.0)
-            .label("declared again here"));
-    }
     own.values.insert(local, canonical);
-    Ok(())
 }
 
 fn exports(
@@ -1149,23 +1134,14 @@ fn exports(
     for export in declarations {
         let local = symbols.intern(export.name.text(source));
         if let Some(&canonical) = scope.values.get(&local) {
-            insert_unique(
-                &mut public.values,
-                local,
-                canonical,
-                symbols,
-                "exported value",
-            )
-            .map_err(|diagnostic| diagnostic.at(file, export.name.0))?;
+            public.values.insert(local, canonical);
         }
         if let Some(binding) = scope.types.get(&local) {
             if binding.alias && export.constructors {
-                let name = export.name.text(source);
-                let message = format!("`{name}` is an alias, which owns no constructors");
-                return Err(Diagnostic::new(message)
-                    .at(file, export.name.0)
-                    .label("`.*` exports a type's constructors")
-                    .help(format!("export `{name}` without `.*`")));
+                return Err(LoadError::ExportedAliasConstructors {
+                    name: export.name.text(source).to_owned(),
+                }
+                .at(file, export.name.0));
             }
             let mut visible = binding.clone();
             if !export.constructors {
@@ -1185,11 +1161,10 @@ fn exports(
             && !scope.types.contains_key(&local)
             && !scope.modules.contains_key(&local)
         {
-            let message = format!(
-                "`{}` is not visible and cannot be exported",
-                export.name.text(source)
-            );
-            return Err(Diagnostic::new(message).at(file, export.name.0));
+            return Err(LoadError::UnknownExport {
+                name: export.name.text(source).to_owned(),
+            }
+            .at(file, export.name.0));
         }
     }
     Ok(public)
@@ -1202,20 +1177,18 @@ pub(crate) fn name_clash(
     syntax: &Module,
 ) -> Diagnostic {
     let name = symbols.text(clash.name);
-    let kind = clash.kind;
+    let namespace = clash.namespace;
     let source = file.text();
-    // A module name shares the values' namespace.
-    let namespace = if kind == "module" { "value" } else { kind };
     let declared = syntax.items.iter().find_map(|item| {
         let declared = match (namespace, item) {
-            ("type", Item::Data(data)) => data.name,
+            (Namespace::Type, Item::Data(data)) => data.name,
             (
-                "type",
+                Namespace::Type,
                 Item::Alias(AliasDecl { name, .. })
                 | Item::Constraints(ConstraintAliasDecl { name, .. }),
             ) => *name,
-            ("value", Item::Signature(signature)) => signature.name,
-            ("value", Item::Clause(clause)) => clause.name,
+            (Namespace::Value | Namespace::Module, Item::Signature(signature)) => signature.name,
+            (Namespace::Value | Namespace::Module, Item::Clause(clause)) => clause.name,
             _ => return None,
         };
         (declared.text(source) == name).then_some(declared.0)
@@ -1232,14 +1205,18 @@ pub(crate) fn name_clash(
         _ => None,
     });
     if let Some(module) = imported_module {
-        let diagnostic = name_taken_by_module(name);
-        let Some(declared) = declared else {
-            return diagnostic.at(file, module);
+        let taken = |other| LoadError::NameOfModule {
+            name: name.to_owned(),
+            other,
         };
-        return diagnostic
-            .at(file, declared)
-            .label("this declaration needs another name")
-            .secondary(file, module, format!("this import binds `{name}`"));
+        let Some(declared) = declared else {
+            return taken(OtherName::Elsewhere).at(file, module);
+        };
+        return taken(OtherName::Declaration).at(file, declared).secondary(
+            file,
+            module,
+            format!("this import binds `{name}`"),
+        );
     }
     let imported = syntax.items.iter().find_map(|item| match item {
         Item::Import(super::ast::ImportDecl {
@@ -1257,69 +1234,43 @@ pub(crate) fn name_clash(
         }
         _ => None,
     });
-    let taken = || Diagnostic::new(format!("the prelude already has a {kind} `{name}`"));
+    let name = name.to_owned();
     let Some(declared) = declared else {
         let (imported, ..) = imported.expect("a module declares or imports each of its names");
-        return taken()
-            .at(file, imported)
-            .label("imported here")
-            .note(PRELUDE_SCOPE)
-            .help("import it under another name");
+        return LoadError::ImportedInPrelude { namespace, name }.at(file, imported);
     };
-    match imported {
-        Some((imported, module, constructors)) => {
-            // A rename must preserve the first letter’s case.
-            let renamed = if kind == "value" {
-                format!("{module}_{name}")
-            } else {
-                format!("{}{name}", capitalised_words(module))
-            };
-            let constructors = if constructors { ".*" } else { "" };
-            Diagnostic::new(format!("{kind} `{name}` is both imported and declared"))
-                .at(file, declared)
-                .label("declared here")
-                .secondary(file, imported, "imported here")
-                .help(format!(
-                    "import it under another name, as `{{{name}{constructors}: {renamed}}}`"
-                ))
-        }
-        None => taken()
-            .at(file, declared)
-            .label("declared here")
-            .note(PRELUDE_SCOPE)
-            .help("name it something else"),
+    let Some((imported, module, constructors)) = imported else {
+        return LoadError::DeclaredInPrelude { namespace, name }.at(file, declared);
+    };
+    // A rename must preserve the first letter’s case.
+    let local = if namespace == Namespace::Type {
+        format!("{}{name}", capitalised_words(module))
+    } else {
+        format!("{module}_{name}")
+    };
+    let constructors = if constructors { ".*" } else { "" };
+    let renamed = format!("{name}{constructors}: {local}");
+    LoadError::ImportedAndDeclared {
+        namespace,
+        name,
+        renamed,
     }
+    .at(file, declared)
+    .secondary(file, imported, "imported here")
 }
 
-const PRELUDE_SCOPE: &str = "every module sees the prelude's types and values";
-
 fn import_cycle(modules: &[PathBuf]) -> Diagnostic {
-    let names: Vec<_> = modules
+    let modules = modules
         .iter()
         .chain(modules.first())
         .map(|path| {
-            format!(
-                "`{}`",
-                path.with_extension("")
-                    .file_name()
-                    .unwrap_or_default()
-                    .display()
-            )
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
         })
         .collect();
-    let (first, following) = names.split_first().expect("a cycle has a module");
-    Diagnostic::new("this import creates a cycle")
-        .note(format!(
-            "{first} imports {}",
-            following.join(", which imports ")
-        ))
-        .help("move what the modules share into another module")
-}
-
-fn name_taken_by_module(name: &str) -> Diagnostic {
-    Diagnostic::new(format!(
-        "`{name}` is already the name of an imported module"
-    ))
+    LoadError::ImportCycle { modules }.unplaced()
 }
 
 /// Reports two imports that bind one name, where at least one binds a module.
@@ -1363,15 +1314,15 @@ fn module_name_clash(
             } else {
                 (earlier, &later)
             };
-            let diagnostic = name_taken_by_module(text).at(file, other.span);
-            let diagnostic = if other.module.is_some() {
-                diagnostic
-                    .label("this import binds the same name")
-                    .help("import names from one of them, in braces")
-            } else {
-                diagnostic.label("this import needs another name")
+            let error = LoadError::NameOfModule {
+                name: text.to_owned(),
+                other: if other.module.is_some() {
+                    OtherName::Module
+                } else {
+                    OtherName::ImportedName
+                },
             };
-            return Some(diagnostic.secondary(
+            return Some(error.at(file, other.span).secondary(
                 file,
                 module.span,
                 format!("this import binds `{text}`"),
@@ -1395,10 +1346,10 @@ fn expose_import(
             let last = *tree[import.path].last().expect("an import names a module");
             let name = symbols.intern(last.text(source));
             if scope.values.contains_key(&name) {
-                let message = format!("the prelude already has a value `{}`", last.text(source));
-                return Err(Diagnostic::new(message)
-                    .at(file, last.0)
-                    .label("this import binds the same name"));
+                return Err(LoadError::ModuleInPrelude {
+                    name: last.text(source).to_owned(),
+                }
+                .at(file, last.0));
             }
             scope.modules.insert(name, module);
             return Ok(());
@@ -1408,16 +1359,22 @@ fn expose_import(
         renamed_alike(exposure, file)?;
         let exported = symbols.intern(exposure.exported.text(source));
         let local = symbols.intern(exposure.local.text(source));
+        let imported_twice = |namespace| {
+            LoadError::ImportedTwice {
+                namespace,
+                name: exposure.local.text(source).to_owned(),
+            }
+            .at(file, exposure.local.0)
+        };
         let mut found = false;
         if let Some(&canonical) = face.values.get(&exported) {
-            insert_unique(
-                &mut scope.values,
-                local,
-                canonical,
-                symbols,
-                "imported value",
-            )
-            .map_err(|diagnostic| diagnostic.at(file, exposure.local.0))?;
+            if scope
+                .values
+                .insert(local, canonical)
+                .is_some_and(|previous| previous != canonical)
+            {
+                return Err(imported_twice(Namespace::Value));
+            }
             found = true;
         }
         if let Some(binding) = face.types.get(&exported) {
@@ -1427,11 +1384,7 @@ fn expose_import(
             if let Some(previous) = scope.types.get(&local)
                 && previous.canonical != imported.canonical
             {
-                let message = format!(
-                    "imported type `{}` conflicts with an existing type",
-                    symbols.text(local)
-                );
-                return Err(Diagnostic::new(message).at(file, exposure.local.0));
+                return Err(imported_twice(Namespace::Type));
             }
             if exposure.constructors {
                 for (&name, &canonical) in &imported.constructors {
@@ -1457,13 +1410,11 @@ fn expose_import(
                 .map(|part| part.text(source))
                 .collect::<Vec<_>>()
                 .join(".");
-            let message = format!(
-                "`{}` is not exported by `{module}`",
-                exposure.exported.text(source)
-            );
-            return Err(Diagnostic::new(message)
-                .at(file, exposure.exported.0)
-                .label(format!("`{module}` does not export this")));
+            return Err(LoadError::NotExported {
+                module,
+                name: exposure.exported.text(source).to_owned(),
+            }
+            .at(file, exposure.exported.0));
         }
     }
     Ok(())
@@ -1483,28 +1434,28 @@ fn renamed_alike(exposure: &super::ast::Exposure, file: &Source) -> Result<(), D
     let mut characters = local.chars();
     let first = characters.next().unwrap_or_default();
     let rest = characters.as_str();
-    let (expected_case, label, first) = if capitalised(exported) {
-        let label = "a type or constructor is named in capitals";
-        ("capitalised", label, first.to_ascii_uppercase())
+    let first = if capitalised(exported) {
+        first.to_ascii_uppercase()
     } else {
-        let label = "a value or function is named in lowercase";
-        ("lowercase", label, first.to_ascii_lowercase())
+        first.to_ascii_lowercase()
     };
     let suggested = format!("{first}{rest}");
     let constructors = if exposure.constructors { ".*" } else { "" };
-    // Where the new name in the right case is the old one, as `shape` for
-    // `Shape`, the rename asks for nothing the name does not already have.
-    let help = if suggested == exported {
-        format!("import it under its own name, as `{{{exported}{constructors}}}`")
+    // The new name in the right case may be the old one, as `shape` for
+    // `Shape` is.
+    let is_rename_needless = suggested == exported;
+    let fixed = if is_rename_needless {
+        format!("{exported}{constructors}")
     } else {
-        format!("rename it as `{{{exported}{constructors}: {suggested}}}`")
+        format!("{exported}{constructors}: {suggested}")
     };
-    let message = format!("`{exported}` is imported as `{local}`, which is not {expected_case}");
-    Err(Diagnostic::new(message)
-        .at(file, exposure.local.0)
-        .label(label)
-        .note("a capitalised word names a type or constructor, and a lowercase one a value or function")
-        .help(help))
+    Err(LoadError::RenamedToOtherCase {
+        exported: exported.to_owned(),
+        local: local.to_owned(),
+        fixed,
+        is_rename_needless,
+    }
+    .at(file, exposure.local.0))
 }
 
 /// `words` with each word between underscores capitalised and the
@@ -1526,13 +1477,15 @@ fn capitalised_words(words: &str) -> String {
 fn merge_map(
     into: &mut HashMap<Symbol, Symbol>,
     from: &HashMap<Symbol, Symbol>,
-    kind: &'static str,
 ) -> Result<(), Clash> {
     for (&local, &canonical) in from {
         if let Some(previous) = into.get(&local)
             && *previous != canonical
         {
-            return Err(Clash { kind, name: local });
+            return Err(Clash {
+                namespace: Namespace::Value,
+                name: local,
+            });
         }
         into.insert(local, canonical);
     }
@@ -1545,25 +1498,6 @@ fn claim(map: &mut HashMap<Symbol, Vec<Symbol>>, word: Symbol, canonical: Symbol
     if !claimants.contains(&canonical) {
         claimants.push(canonical);
     }
-}
-
-fn insert_unique(
-    map: &mut HashMap<Symbol, Symbol>,
-    local: Symbol,
-    canonical: Symbol,
-    symbols: &Symbols,
-    kind: &str,
-) -> Result<(), Diagnostic> {
-    if let Some(previous) = map.get(&local)
-        && *previous != canonical
-    {
-        return Err(Diagnostic::new(format!(
-            "{kind} `{}` conflicts with another declaration",
-            symbols.text(local)
-        )));
-    }
-    map.insert(local, canonical);
-    Ok(())
 }
 
 #[cfg(test)]
