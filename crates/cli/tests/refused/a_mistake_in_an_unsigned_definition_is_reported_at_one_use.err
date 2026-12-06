@@ -1,8 +1,8 @@
-error: `Nat` has no field or method `round_up`
+error: `Nat` has no method `round_up`
  --> a_mistake_in_an_unsigned_definition_is_reported_at_one_use.fn:1:15
   |
 1 | rounded(n) -> n.round_up()
   |               ^^^^^^^^^^^^
 ...
 5 | expect rounded(1) == 1
-  |                - the compiler defaults this numeral to `Nat` because it cannot infer its type
+  |                - this numeral defaults to `Nat`

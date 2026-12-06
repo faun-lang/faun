@@ -1,4 +1,4 @@
-error: a numeral cannot be a `Str`
+error: this numeral cannot be a `Str`
  --> a_numeral_is_not_what_a_method_takes.fn:2:23
   |
 2 | f(s) -> s.starts_with(1)

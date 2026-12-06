@@ -1,4 +1,4 @@
-error: `Mising` is not a tag of `[Denied, Missing]`
+error: `[Denied, Missing]` has no tag `Mising`
  --> a_test_names_a_failure_the_result_cannot_have.fn:4:27
   |
 4 | label(n) -> if load(n) is Err(Mising) then 1 else 2

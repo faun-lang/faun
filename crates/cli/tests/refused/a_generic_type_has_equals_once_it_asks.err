@@ -1,7 +1,8 @@
-error: `Slot(Nat)` has no field or method `equals`
+error: `Slot(Nat)` has no method `equals`
  --> a_generic_type_has_equals_once_it_asks.fn:4:8
   |
 4 | seen = Set.empty.insert(Slot(1))
   |        ^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = help: declare `equals : (Slot(k), Slot(k)) -> Bool where Equatable(k)` with no body in `Slot`'s block to derive it
+  = note: `Set.insert` needs `equals`
+  = help: derive it in the block of `Slot`: `equals : (Slot(k), Slot(k)) -> Bool where Equatable(k)`

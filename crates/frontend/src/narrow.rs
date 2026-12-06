@@ -71,14 +71,15 @@ impl<'a> Narrowings<'a> {
             .evaluate(narrowing.function, std::slice::from_ref(written))
             .map_err(|error| {
                 let message = match error {
-                    ConstEvalError::NeedsRuntime => format!(
-                        "cannot evaluate `{shown}({written})` at compile time because it needs a runtime value"
-                    ),
-                    ConstEvalError::Limit(_) => format!(
-                        "compile-time evaluation of `{shown}({written})` exceeded its budget"
-                    ),
+                    ConstEvalError::NeedsRuntime => {
+                        format!("`{shown}({written})` needs a value from run time")
+                    }
+                    ConstEvalError::Limit(_) => {
+                        format!("`{shown}({written})` takes too long to evaluate")
+                    }
                 };
                 PassError::at(at.module, at.span, message)
+                    .note("the compiler evaluates it to read the numeral")
             })?;
         let constant = narrowing.evaluator.view(&constant);
         let ok =

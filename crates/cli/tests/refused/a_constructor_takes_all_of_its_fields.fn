@@ -1,0 +1,9 @@
+Shape : [Square(Nat, Nat), Dot]
+g : Shape -> Nat
+g(Shape.Square(a)) -> 2
+g(Dot) -> 1
+h : Shape -> Nat
+h(Square(a)) -> 2
+h(Dot) -> 1
+k = Square(1)
+pair = Shape.Square(1)

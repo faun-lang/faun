@@ -22,7 +22,7 @@ use super::{
 };
 use crate::blessed::{self, NumeralType};
 use crate::declarations as n;
-use crate::diagnostic::{Advised, PassError, counted, given};
+use crate::diagnostic::{Advised, PassError, counted, defect, given};
 use crate::hir as h;
 use crate::{ModuleId, Symbol};
 
@@ -302,10 +302,10 @@ impl Checker<'_> {
                     return Err(failure(
                         module,
                         span,
-                        format!("this call requires the bound for `{name}` again at a larger type"),
+                        format!("this call needs `{name}` at larger and larger types"),
                     )
-                    .note("resolving this bound would require another bound at a larger type each time")
-                    .help("bound the method by types no larger than its own"));
+                    .note(format!("each `{name}` needs another, through its `where`"))
+                    .help("write the bound with types no larger than the method's own"));
                 }
                 if ty_embeds(without_names(earlier), without_names(*required_ty)) {
                     repeated = Some(pending);
@@ -500,11 +500,7 @@ impl Checker<'_> {
             let default = match (decimal, self.prelude.floats.first()) {
                 (true, Some(float)) => Ty::named(float.ty, Vec::new()),
                 (true, None) => {
-                    return Err(failure(
-                        module,
-                        span,
-                        "a decimal numeral is a float, and no float is in the prelude",
-                    ));
+                    return Err(defect("the prelude has no float").at(ModuleSite { module, span }));
                 }
                 (false, _) if negated => Ty::named(self.prelude.int, Vec::new()),
                 (false, _) => Ty::named(self.prelude.nat, Vec::new()),

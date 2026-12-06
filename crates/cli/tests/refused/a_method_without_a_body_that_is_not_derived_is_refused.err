@@ -1,8 +1,8 @@
-error: `Box.peek` has a signature and no clauses
+error: `Box.peek` needs a clause
  --> a_method_without_a_body_that_is_not_derived_is_refused.fn:4:3
   |
 4 |   peek : Box -> Nat
   |   ^^^^^^^^^^^^^^^^^
   |
-  = note: only the host may declare a routine that the target implements
-  = help: write the clauses of `Box.peek`
+  = note: only the host can declare a definition without one
+  = help: write a clause: `peek(_) -> …`

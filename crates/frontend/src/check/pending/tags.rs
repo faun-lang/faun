@@ -1,11 +1,12 @@
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, HashSet, Marks, ModuleSite, Pass, PassError,
-    PendingTag, Reach, Reading, Symbol, TagPosition, TagResolution, Ty, TypePair, View, counted,
+    PendingTag, Reach, Reading, Symbol, TagPosition, TagResolution, Ty, TypePair, View, defect,
     failure, show_pair,
 };
 
 use crate::check::cause::{Cause, Field};
 use crate::check::component_bounds::RequiredBound;
+use crate::check::{UNDECLARED_CONSTRUCTOR, miscounted_fields};
 
 impl Checker<'_> {
     /// Turn unresolved members on generic variables into bounds. Repeated uses
@@ -217,20 +218,18 @@ impl Checker<'_> {
                 .constructor_owner(chosen)
                 .map_or("", |owner| self.symbols.spelling(owner));
             let word = self.symbols.text(pending.dual.spelling);
-            let message = format!("the bare `{word}` reads as `{owner}.{word}` here");
+            let message = format!("`{word}` is `{owner}.{word}` here, not `{other}.{word}`");
             return Err(failure(pending.module, pending.span, message)
                 .note(format!(
-                    "inside `{owner}`'s block, a bare constructor is `{owner}`'s own"
+                    "inside the block of `{owner}`, its own constructors need no type name"
                 ))
-                .help(format!("write `{other}.{word}` for `{other}`'s")));
+                .help(format!("name the other type: `{other}.{word}`")));
         }
-        let scheme = self.constructors.get(&chosen).cloned().ok_or_else(|| {
-            failure(
-                pending.module,
-                pending.span,
-                "constructor has no declared type",
-            )
-        })?;
+        let scheme = self
+            .constructors
+            .get(&chosen)
+            .cloned()
+            .ok_or_else(|| defect(UNDECLARED_CONSTRUCTOR).at(pending.at()))?;
         let ty = self.infer.instantiate(&scheme);
         // Report the type the constructor builds when the expected type
         // differs.
@@ -256,16 +255,14 @@ impl Checker<'_> {
                     _ => (&[][..], ty),
                 };
                 if parameters.len() != fields.len() {
-                    return Err(failure(
-                        pending.module,
-                        pending.span,
-                        format!(
-                            "constructor `{}` takes {}, but is given {}",
-                            self.symbols.text(pending.dual.spelling),
-                            counted(parameters.len(), "field"),
-                            fields.len()
-                        ),
-                    ));
+                    let name = self.symbols.text(pending.dual.spelling);
+                    return Err(miscounted_fields(
+                        name,
+                        parameters.len(),
+                        fields.len(),
+                        pending.position,
+                    )
+                    .at(pending.module, pending.span));
                 }
                 builds(self, &result)?;
                 for (at, (field, parameter)) in fields.iter().zip(parameters.iter()).enumerate() {
@@ -318,10 +315,7 @@ impl Checker<'_> {
             .collect();
         let message = format!("constructor `{word}` is ambiguous here");
         failure(pending.module, pending.span, message)
-            .note(format!(
-                "this reference is ambiguous between {}",
-                readings.join(" and ")
-            ))
-            .help("qualify it, or let a signature decide")
+            .note("more than one type has it")
+            .help(format!("name the type: {}", readings.join(" or ")))
     }
 }

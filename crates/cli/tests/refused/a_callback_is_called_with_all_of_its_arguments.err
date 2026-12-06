@@ -1,0 +1,5 @@
+error: this function takes 2 arguments, but 1 was given
+ --> a_callback_is_called_with_all_of_its_arguments.fn:2:13
+  |
+2 | apply(f) -> f(1)
+  |             ^--- an argument of type `Nat` is missing

@@ -1,13 +1,15 @@
 use super::cause::entry;
+use super::precedence::Prefix;
 use super::render::differ;
 use super::{
     Advised, Cause, Checker, Collection, Coverage, CoverageRow, ExpressionSite, FunctionInputs,
     JoinConstraint, JoinKind, MethodCall, MethodName, Mismatch, ModuleId, ModuleSite, Notation,
     PassError, PendingBare, PendingClosing, PendingNumeral, Reach, Scheme, Sign, Symbol, Ty,
-    TypedSite, TypedSpan, View, binary_member, blessed, collect_pattern_locals, failure, h,
-    names_a_function, test_in, unary_member,
+    TypedSite, TypedSpan, UNDECLARED_CONSTRUCTOR, View, binary_member, blessed,
+    collect_pattern_locals, failure, h, names_a_function, test_in, unary_member,
 };
 use crate::ast::Span;
+use crate::diagnostic::defect;
 
 struct Update<'e> {
     copied: TypedSpan,
@@ -164,21 +166,19 @@ impl Checker<'_> {
             }
             h::ExprKind::Local(local) => {
                 let Some(scheme) = locals[local.index()].as_ref() else {
-                    return Err(failure(
+                    return Err(defect("a local has no inferred type").at(ModuleSite {
                         module,
-                        expression.span,
-                        "local has no inferred type",
-                    ));
+                        span: expression.span,
+                    }));
                 };
                 Ok(self.infer.instantiate(scheme))
             }
             h::ExprKind::Global(global) => {
                 let Some(scheme) = self.values.get(global).cloned() else {
-                    return Err(failure(
+                    return Err(defect("a global has no declared type").at(ModuleSite {
                         module,
-                        expression.span,
-                        "global has no declared type",
-                    ));
+                        span: expression.span,
+                    }));
                 };
                 // Instantiating a definition brings its bounds into scope.
                 let super::unify::Instantiation { ty, replacements } =
@@ -212,11 +212,10 @@ impl Checker<'_> {
             }
             h::ExprKind::Constructor(constructor) => {
                 let Some(scheme) = self.constructors.get(constructor).cloned() else {
-                    return Err(failure(
+                    return Err(defect(UNDECLARED_CONSTRUCTOR).at(ModuleSite {
                         module,
-                        expression.span,
-                        "constructor has no declared type",
-                    ));
+                        span: expression.span,
+                    }));
                 };
                 Ok(self.infer.instantiate(&scheme))
             }
@@ -226,11 +225,10 @@ impl Checker<'_> {
             h::ExprKind::Return(value) => {
                 let branch_ty = self.expr(module, value, locals)?;
                 let Some(Some(join)) = self.return_joins.last().copied() else {
-                    return Err(failure(
-                        module,
-                        expression.span,
-                        "a guard cannot return from its enclosing clause or lambda",
-                    ));
+                    return Err(
+                        failure(module, expression.span, "this guard cannot return early")
+                            .help("return in the clause's body"),
+                    );
                 };
                 self.add_join_input(
                     join,
@@ -248,10 +246,7 @@ impl Checker<'_> {
                     pattern_span,
                 } = &**test;
                 if let h::ExprKind::Unary(crate::ast::UnaryOp::Not, _) = value.kind {
-                    self.prefix_helps.insert(
-                        value.site,
-                        "`!` takes only the operand it touches, which `is` then tests: to negate the test, `!(x is P)`",
-                    );
+                    self.prefixes.insert(value.site, Prefix::Tested);
                 }
                 let tested = self.tested_value(module, value, locals)?;
                 self.tested_pattern(module, pattern, tested, locals, *pattern_span)?;
@@ -443,12 +438,10 @@ impl Checker<'_> {
             h::ExprKind::Lambda(patterns, body) => {
                 // A lambda has no alternate clause to handle a failed test.
                 if let Some(test) = patterns.iter().find_map(test_in) {
-                    let message = format!("a lambda's parameter cannot test a {test}");
+                    let message = format!("this lambda's parameter cannot test a {test}");
                     return Err(failure(module, expression.span, message)
-                        .note(format!(
-                            "a {test} pattern is a test, which only a clause makes"
-                        ))
-                        .help("test it in a clause of a named definition"));
+                        .note("a test can fail, and a lambda has no other clause")
+                        .help("name the argument and match it: `|value| value is (… then …)`"));
                 }
                 let parameters: Vec<_> = patterns.iter().map(|_| self.infer.fresh()).collect();
                 let mut bound = Vec::new();
@@ -591,9 +584,9 @@ impl Checker<'_> {
                         | h::ExprKind::Member(..)
                         | h::ExprKind::Try(..)
                 ) {
-                    self.prefix_helps.entry(expression.site).or_insert(
-                        "a prefix takes the whole call, field or `?` after it, which binds tighter: `(-x).abs()` applies it first",
-                    );
+                    self.prefixes
+                        .entry(expression.site)
+                        .or_insert(Prefix::BeforePostfix(*operator));
                 }
                 self.method(
                     module,

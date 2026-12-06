@@ -1,5 +1,7 @@
-error: cannot resolve `equals` on `[A, *]` because `*` permits caller-chosen tags
+error: `[A, *]` has no method `equals`
  --> a_row_with_a_caller_s_rest_has_no_equals.fn:3:15
   |
 3 | same(a, b) -> a == b
   |               ^^^^^^
+  |
+  = note: the caller chooses the tags that `*` stands for

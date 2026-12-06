@@ -1,4 +1,4 @@
-error: the `fold` bound of `count` has a type nothing determines
+error: `count` bounds `fold` with a type that no call determines
  --> a_variable_no_implementation_determines_is_refused_where_it_is_used.fn:5:1
   |
 5 | count(_) -> 0

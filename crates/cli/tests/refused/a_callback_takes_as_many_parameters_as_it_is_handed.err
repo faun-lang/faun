@@ -4,4 +4,4 @@ error: this callback takes 1 parameter, but the call passes 2 arguments
 4 | expect [1, 2].fold(0, .add) == 3
   |                       ^^^^
   |
-  = help: write a lambda of 2 parameters, `|a, b| …`; a section, `.member`, takes one
+  = help: write a lambda with 2 parameters: `|a, b| …`

@@ -1,5 +1,7 @@
-error: `Str` has no field or method `add`
+error: `Str` has no method `add`
  --> a_bound_on_a_broken_unsigned_method_is_not_checked.fn:2:16
   |
 2 |   cmp(_, _) -> "less" + 1
   |                ^^^^^^^^^^
+  |
+  = note: this operator calls `add`

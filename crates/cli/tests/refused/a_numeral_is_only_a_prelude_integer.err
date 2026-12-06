@@ -1,4 +1,4 @@
-error: a numeral cannot be a `Bool`
+error: this numeral cannot be a `Bool`
  --> a_numeral_is_only_a_prelude_integer.fn:7:42
   |
 3 | flag : Bool -> Nat

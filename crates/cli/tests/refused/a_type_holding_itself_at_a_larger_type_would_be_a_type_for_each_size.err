@@ -1,8 +1,8 @@
-error: `Nest` contains itself with larger type arguments
+error: type `Nest` contains itself at a larger type
  --> a_type_holding_itself_at_a_larger_type_would_be_a_type_for_each_size.fn:3:1
   |
 3 | Nest(a) : [Flat(a), Deeper(Nest((a, a)))]
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: every size of it would be a type of its own, without end
-  = help: use the type parameters from its declaration for the recursive reference
+  = note: each level would be a larger type, without end
+  = help: write the inner type as it is declared: `Nest(a)`

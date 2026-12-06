@@ -1,8 +1,8 @@
-error: this call requires the bound for `foo` again at a larger type
+error: this call needs `foo` at larger and larger types
   --> a_bound_asking_its_own_method_again_at_a_larger_type.fn:11:37
    |
 11 | main!(host) -> host.exit!(U8.of_nat(B(1).foo(B(2))))
    |                                     ^^^^^^^^^^^^^^
    |
-   = note: resolving this bound would require another bound at a larger type each time
-   = help: bound the method by types no larger than its own
+   = note: each `foo` needs another, through its `where`
+   = help: write the bound with types no larger than the method's own

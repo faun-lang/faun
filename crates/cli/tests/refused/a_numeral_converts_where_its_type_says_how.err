@@ -1,4 +1,4 @@
-error: a numeral cannot be a `Level`
+error: this numeral cannot be a `Level`
  --> a_numeral_converts_where_its_type_says_how.fn:7:11
   |
 6 | top : Nat -> Level
@@ -7,4 +7,4 @@ error: a numeral cannot be a `Level`
   |           ^ expected `Level`, found a numeral
   |
   = note: a numeral is a `Nat`, `Int`, `U8`, `U16`, `U32`, or `U64`
-  = help: make one from a `Nat` with `Level.of_nat`
+  = help: build one from a `Nat`: `Level.of_nat(9)`

@@ -1,7 +1,7 @@
-error: the type variable `a` cannot take a numeral
+error: type variable `a` cannot be a numeral
  --> a_numeral_at_a_signature_s_variable_asks_its_where_for_from_nat.fn:2:18
   |
 2 | bumped(x) -> x + 3
   |                  ^ this numeral needs `a.from_nat`
   |
-  = help: add `a.from_nat : Nat -> Result(a, e)` to the signature's `where`
+  = help: add a bound to the signature's `where`: `a.from_nat : Nat -> Result(a, e)`

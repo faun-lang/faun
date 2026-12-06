@@ -1,4 +1,4 @@
-//! What an error at a bitwise operator's operand says of precedence.
+//! What an error says of precedence.
 //!
 //! `&`, `|` and `^` bind looser than the comparisons, so a mask test
 //! written as C writes it unparenthesized, `flags & 4 == 0`, is
@@ -8,11 +8,43 @@
 //! comparison written without parentheses, this adds the reading the author
 //! likely meant.
 
-use crate::ast::{BinaryOp, Span};
+use crate::ast::{BinaryOp, Span, UnaryOp};
 use crate::context::Context;
 use crate::declarations as n;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
+
+/// What a prefix operator applies to, where a reader may expect another operand.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Prefix {
+    /// `!x is P` tests `!x`.
+    Tested,
+    /// `-x.abs()` negates the result of the call.
+    BeforePostfix(UnaryOp),
+}
+
+impl Prefix {
+    pub(super) fn explain(self, error: PassError) -> PassError {
+        match self {
+            Self::Tested => error
+                .note("`!` binds tighter than `is`")
+                .help("negate the whole test: `!(x is P)`"),
+            Self::BeforePostfix(operator) => {
+                let operator = match operator {
+                    UnaryOp::Negate => "-",
+                    UnaryOp::Not => "!",
+                };
+                error
+                    .note(format!(
+                        "a call, a field and `?` bind tighter than `{operator}`"
+                    ))
+                    .help(format!(
+                        "group the operand to apply `{operator}` first: `({operator}x).f()`"
+                    ))
+            }
+        }
+    }
+}
 
 /// `refused`, with what to write instead where it falls on the right of a
 /// bitwise operator whose other side, or whose right, is an unparenthesized
@@ -31,18 +63,25 @@ pub(super) fn add_hint(mut error: PassError, program: &n::Program, cx: &Context)
             }
         }
     }
-    if let Some(help) = found {
+    if let Some(Regrouped {
+        looser,
+        tighter,
+        fix,
+    }) = found
+    {
         // What an error of its own would advise, such as converting a
         // numeral, does not apply to an operand the author did not mean.
         error.advice.help.clear();
-        error = error.help(help);
+        error = error
+            .note(format!("`{looser}` binds looser than `{tighter}`"))
+            .help(format!("group the `{looser}`: `{fix}`"));
     }
     error
 }
 
 /// What to write for the bitwise operator in `expression` whose right
 /// operand is at `at`, where one side is a comparison.
-fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
+fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<Regrouped> {
     if let h::ExprKind::Binary(operator, left, right) = &expression.kind
         && let Some(bitwise) = bitwise(*operator)
         && right.span == at
@@ -70,7 +109,11 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
                 beside(low),
                 written(high.span)
             );
-            return Some(format_precedence_hint(bitwise, compared, &fix));
+            return Some(Regrouped {
+                looser: bitwise,
+                tighter: compared,
+                fix,
+            });
         }
         // `0 == flags & 4`, read `(0 == flags) & 4`.
         if let Some(Comparison {
@@ -85,7 +128,11 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
                 beside(high),
                 written(right.span)
             );
-            return Some(format_precedence_hint(bitwise, compared, &fix));
+            return Some(Regrouped {
+                looser: bitwise,
+                tighter: compared,
+                fix,
+            });
         }
     }
     let mut found = None;
@@ -97,8 +144,10 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
     found
 }
 
-fn format_precedence_hint(bitwise: &str, compared: &str, fix: &str) -> String {
-    format!("`{bitwise}` binds looser than `{compared}`: write `{fix}`")
+struct Regrouped {
+    looser: &'static str,
+    tighter: &'static str,
+    fix: String,
 }
 
 const fn bitwise(operator: BinaryOp) -> Option<&'static str> {
