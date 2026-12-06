@@ -13,6 +13,36 @@ struct Program {
 
 const RUNNING: &[Program] = &[
     Program {
+        name: "an unsigned definition needs a method through a bound that uses the definition",
+        source: "Tree : [Leaf(Nat), Node(List(Tree))].(
+           cmp(a, b) -> value(a).cmp(value(b))
+         )
+
+         value(Leaf(n)) -> n
+         value(Node(trees)) -> trees.max() is (
+           Ok(tree) then value(tree)
+           Err(_) then 0
+         )
+
+         Size : [Size(Nat)].(
+           cmp(Size(a), Size(b)) -> a.cmp(b)
+         )
+
+         Row : [Row(List(Size))].(
+           cmp(a, b) -> widest(a).cmp(widest(b))
+         )
+
+         widest(Row(sizes)) -> sizes.max().ok_or(Size(0))
+
+         main! : Host -> []
+         main!(host) -> (
+           tree = [Node([Leaf(1), Leaf(5)]), Node([Leaf(2), Node([])])].max()
+           rows = Row([Size(1), Size(9)]) > Row([Size(8), Size(2)])
+           host.exit!(U8.of_nat(tree.map_ok(value).ok_or(0) + (if rows then 10 else 0)))
+         )",
+        expected: 15,
+    },
+    Program {
         name: "an unsigned definition needs an unsigned method only through a bound",
         source: "Size : [Size(Nat)].(
            cmp(Size(a), Size(b)) -> a.cmp(b)

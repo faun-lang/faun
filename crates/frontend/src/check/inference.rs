@@ -1,10 +1,11 @@
+use super::circular::Postponed;
 use super::component_bounds::divide;
 use super::failures::Failures;
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
     FUNCTION_USE_NOTE, Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError,
-    Reach, RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, View,
-    component_name_set, components, failure, free_variables, n, parameter_counts,
+    Reach, RequiredBound, RequiredMembers, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod,
+    Untyped, View, component_name_set, components, failure, free_variables, n, parameter_counts,
 };
 use crate::pass_errors::PassErrors;
 
@@ -29,6 +30,8 @@ impl<'a> Checker<'a> {
         };
 
         let mut failures = Failures::new(&definitions, &methods, self.symbols);
+        let mut postponed = Vec::new();
+        self.untyped = Untyped::new(&methods);
         for component in components(&definitions, &unsigned, &methods, &required, self.symbols) {
             let functions: Vec<_> = component.iter().map(|name| definitions[name]).collect();
             if functions.iter().any(|it| failures.uses_broken(it)) {
@@ -37,8 +40,13 @@ impl<'a> Checker<'a> {
             }
             let start = self.pending_methods.len();
             let inferred = self.infer_component(&component, &definitions, &methods);
+            let requirements = self.untyped.take_requirements();
             if inferred.is_ok() && !failures.requires_broken(&self.pending_methods[start..]) {
                 failures.add_typed(&component);
+                postponed.extend(requirements.into_iter().map(|requirement| Postponed {
+                    component: component.clone(),
+                    requirement,
+                }));
                 continue;
             }
             if let Err(error) = inferred {
@@ -46,6 +54,23 @@ impl<'a> Checker<'a> {
             }
             failures.add_broken(&component);
             self.discard(program, &component.into_iter().collect());
+        }
+        self.untyped = Untyped::default();
+        for Postponed {
+            component,
+            requirement,
+        } in postponed
+        {
+            if failures.requires_broken(std::slice::from_ref(&requirement)) {
+                continue;
+            }
+            let start = self.pending_methods.len();
+            if let Err(error) = self.check_postponed(requirement) {
+                let functions: Vec<_> = component.iter().map(|name| definitions[name]).collect();
+                failures.add(error, &functions, &self.pending_methods[start..]);
+                failures.add_broken(&component);
+                self.discard(program, &component.into_iter().collect());
+            }
         }
         for function in &program.functions {
             if function.clauses.is_empty() || unsigned.contains(&function.name) {

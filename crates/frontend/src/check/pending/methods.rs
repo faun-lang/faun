@@ -110,6 +110,10 @@ impl Checker<'_> {
                     // Wait for the result type before suggesting a complete
                     // bound.
                     [] if !final_pass => next.push(index),
+                    [] if self.postpone(&pending) => {
+                        self.pending_methods[index].resolved = true;
+                        progress = true;
+                    }
                     // Report a type mismatch for an existing field rather than
                     // reporting a missing member.
                     [] if let Some(field) = self.declared_field(&pending) => {
