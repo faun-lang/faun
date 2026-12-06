@@ -12,10 +12,11 @@ faun test terrain.fn
 ```
 
 Requires Faun, SDL 3.2+ development files, a C compiler, `pkg-config`, and
-`glslangValidator`. The Metal path uses `spirv-cross`. Linux software Vulkan
+`glslangValidator`. The Metal path uses `spirv-cross` for the render shaders
+and an explicit compute shader with SDL's Metal buffer order.
+Linux software Vulkan
 was tested in a window and offscreen. The Apple Silicon and WASI controllers
-build, and the shaders translate to MSL. Metal and browser graphics were not
-run.
+build, and the shaders translate to MSL. Metal runtime was not run.
 
 ## Two lifetimes, one upload budget
 
