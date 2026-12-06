@@ -1,0 +1,3 @@
+doubled : List(Nat) -> Bool
+doubled([a, a, *_]) -> True
+doubled(_) -> False

@@ -174,9 +174,9 @@ merge(left is [_, *_], [y, *ys]) -> [y, *merge(left, ys)]
 
 expect merge([1, 4, 6], [2, 3, 7]) == [1, 2, 3, 4, 6, 7]
 
-# `==name` matches a value equal to a name from outside the pattern, by its
-# type's `equals`, and binds nothing. Within a pattern, a name written twice
-# asks its two parts equal.
+# `==name` matches a value equal to a name already bound, by its type's
+# `equals`, and binds nothing. The name comes from outside the pattern, or
+# from earlier in it.
 wanted : Str
 wanted = "b"
 
@@ -191,9 +191,15 @@ pair_of : (Nat, List(Nat)) -> Bool
 pair_of(n, xs) -> xs is [==n, ==n, *_]
 
 doubled_head : List(Nat) -> Bool
-doubled_head(xs) -> xs is [a, a, *_]
+doubled_head(xs) -> xs is [a, ==a, *_]
 
 expect pair_of(3, [3, 3, 1]) & !pair_of(3, [3, 1]) & doubled_head([2, 2]) & !doubled_head([2, 1])
+
+# A name bound in the pattern is nearer than one outside it.
+is_double : (Nat, (Nat, Nat)) -> Bool
+is_double(n, pair) -> pair is (n, ==n)
+
+expect is_double(9, (3, 3)) & !is_double(3, (4, 3))
 
 # A list destructured from its end is covered as one taken from its front:
 # a stack grows and shrinks at its end, so a walk pops it there.

@@ -605,16 +605,15 @@ host's resources say.
 
 `name is pattern`, where a pattern stands, binds the whole value to `name`
 and takes it apart with `pattern`. `==name` matches a value equal, by its
-type's `equals`, to a name from outside the pattern, and binds nothing:
-a constant, or in a test a name bound before it. It touches the name, so
-`a ==b` is refused, as `a -b` is. Within one pattern, across a clause's
-parameters too, two parts are asked equal by writing a name twice, `[a,
-a, *_]`, and `[a, ==a]` is refused.
+type's `equals`, to a name already bound, and binds nothing. The name may
+come from outside the pattern, or from earlier in it, across a clause's
+parameters too: `[a, ==a, *_]`. It touches the name, so `a ==b` is refused,
+as `a -b` is. A pattern binds each name once, so `[a, a, *_]` is refused.
 
 ```
 merge([x, *xs], right is [y, *_]) if x <= y -> [x, *merge(xs, right)]
 found(r, node) -> r is Some(==node)
-strip_prefix([byte, *rest], [byte, *prefix]) -> strip_prefix(rest, prefix)
+strip_prefix([byte, *rest], [==byte, *prefix]) -> strip_prefix(rest, prefix)
 ```
 
 `==name` asks its equality where the rest of the pattern has matched,
@@ -750,12 +749,9 @@ lambda's parameters are its own, shadowing names around it within the
 lambda, and so are a test's names there. `=` binds no name of the body in a
 condition, or on the right of `&` or `|`, where it may not be worked out.
 
-A clause's head, or a test's pattern, may bind a name twice, and then
-matches only where both are equal by their type's `equals`: `doubled([a, a]) -> True` is
-`doubled([a, b]) if a == b -> True`, the equality asked before any guard
-written. The clause covers only equal values, so another must cover the
-rest, and an alternative of `|` binds each name once, since the equality is
-asked of the whole clause.
+A clause that compares with `==name` covers only equal values, so another
+must cover the rest: `doubled([a, ==a]) -> True` is `doubled([a, b]) if a
+== b -> True`, the equality asked before any guard written.
 
 ```
 bucket : Nat -> Nat
