@@ -100,7 +100,9 @@ impl Checker<'_> {
             let mut bound = Vec::new();
             collect_pattern_locals(&binding.pattern, &mut bound);
             self.pattern(module, &binding.pattern, &value, locals, binding.value.span)
-                .map_err(|mut error| {
+                .map_err(|error| {
+                    // The value is marked here, not the pattern.
+                    let mut error = error.swapped();
                     if is_standalone {
                         error.advice().notes.retain(|note| note != UNIT_BLOCK_NOTE);
                     }

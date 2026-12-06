@@ -65,6 +65,15 @@ pub trait Advised: Sized {
         self
     }
 
+    /// Exchange the expected type and the one found.
+    #[must_use]
+    fn swapped(mut self) -> Self {
+        match self.advice().types.take() {
+            Some(types) => self.expected_found(types.found, types.expected),
+            None => self,
+        }
+    }
+
     #[must_use]
     fn note(mut self, note: impl Into<String>) -> Self {
         self.advice().notes.push(note.into());
