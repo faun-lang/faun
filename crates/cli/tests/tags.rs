@@ -410,6 +410,20 @@ const RUNNING: &[Program] = &[
         expected: 7,
     },
     Program {
+        name: "an unsigned definition calls a method on what a record's, tuple's or row's own method returns",
+        source: "shown(x) -> x.to_str().len()
+
+         differs(x, y) -> x.equals(y).not()
+
+         least(x, y) -> x.cmp(y).or(Lt) == Lt
+
+         one(b) -> if b then 1 else 0
+
+         main! : Host -> []
+         main!(host) -> host.exit!(U8.of_nat(shown({a: 1}) + shown((1, 2)) * 10 + shown(Red) + one(differs((1, 2), (1, 3))) + one(least((1, 2), (1, 3)))))",
+        expected: 71,
+    },
+    Program {
         name: "the rows a message prints of a failure and of a lone tag are written in signatures",
         source: "say! : Host -> Result({}, [BrokenPipe, NoSpace, Other(Nat)])
          say!(host) -> host.print!(\"\")
