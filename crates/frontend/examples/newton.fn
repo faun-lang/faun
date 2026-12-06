@@ -1,7 +1,7 @@
 # Newton's method: from a guess `x`, step to `x - f(x)/f'(x)` until `f(x)`
 # is within tolerance of zero, giving up after `n` steps. The two functions
 # are passed by name, as any function argument is. A root the method never
-# reaches, because the guess was poor or the derivative vanished, answers
+# reaches, because the guess was poor or the derivative vanished, returns
 # `NoConvergence` once the steps run out, rather than looping.
 
 package {}

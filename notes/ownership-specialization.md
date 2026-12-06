@@ -1,7 +1,7 @@
 # Specializing by ownership
 
 A Faun program never says whether an argument is borrowed, owned or copied,
-nor whether what a function answers is new. Those are facts about how a
+nor whether what a function returns is new. Those are facts about how a
 value is held, and the compiler works them out. This note, written on
 2026-11-19, is the design for working them out per call rather than per
 definition: making a definition into code for each way its arguments and
@@ -34,12 +34,12 @@ An argument that holds a count can reach a function in one of three ways:
 - **Owned and perhaps shared:** the caller hands over a claim, but
   something else may hold the value too, so a write must copy first.
 
-An answer is either **new**, held by nothing but the caller it is handed
-to, or **perhaps shared**, as an argument handed back unchanged may be.
+A result is either **new**, held by nothing but the caller it is passed
+to, or **perhaps shared**, as an argument passed back unchanged may be.
 Specializing by ownership makes a definition into a version for each of
-these its callers need: the version handed a value held once writes in
-place and asks nothing, the version handed a shared one copies or borrows
-and asks nothing either, and a caller handed an answer known to be new
+these its callers need: the version passed a value held once writes in
+place and asks nothing, the version passed a shared one copies or borrows
+and asks nothing either, and a caller passed a result known to be new
 writes it in place in turn.
 
 "Specialize" is the accurate word, not "generic". A generic definition has
@@ -69,17 +69,17 @@ The compiler decides ownership once per definition, not per call:
   for elements that do.
 - **Known before the program runs**, within one function, that a buffer is
   held once, a replacement asks nothing (`crates/core/src/ir/uniqueness.rs`).
-  That is known of a buffer answered by a replacement, a push or an append
-  and handed on since only by being moved, and of a buffer a loop carries
+  That is known of a buffer returned by a replacement, a push or an append
+  and forwarded since only by being moved, and of a buffer a loop carries
   and rewrites every time round, which is made one held once on entry,
   copied there if it is shared. It covers only buffers whose elements hold
   no counts, and only replacing an element: adding to either end and
   joining ask every time.
 
 So a parameter, owned or not, is never known to be held once, and neither
-is anything a call answers: the analysis stops at a function's edges. A
-function handed a buffer it rewrites asks the count at every write, however
-every caller holds it, and a caller handed back a buffer the function just
+is anything a call returns: the analysis stops at a function's edges. A
+function passed a buffer it rewrites asks the count at every write, however
+every caller holds it, and a caller passed back a buffer the function just
 built asks again before its own write.
 
 Two things already specialize by ownership in effect. Barb inlines a small
@@ -93,7 +93,7 @@ Ranges, the second axis, are also one fact per definition: a definition
 starts from what every call hands it, joined
 ([ranges](machine/ranges.md#what-a-term-says)). The precedent for copying
 per call is Barb's specialization by known values
-(`crates/barb/src/specialize.rs`): a recursive definition handed
+(`crates/barb/src/specialize.rs`): a recursive definition passed
 different constants by its callers gets a copy for each, at most four, of
 definitions no larger than a bound, and a copy is kept only where it
 decides a match its original could not. Ownership copies would need the
@@ -116,11 +116,11 @@ whose mode changes what the function does:
 - **Where nothing is known**, the version is the one compiled today, with
   its test. So a call site the analysis cannot read loses nothing.
 
-Answers come second. A function whose every path answers a buffer it built,
-or wrote in place, answers one held once, and its callers' writes of that
+Returns come second. A function whose every path returns a buffer it built,
+or wrote in place, returns one held once, and its callers' writes of that
 answer need no test. That needs no copies: it is one fact per definition,
 like borrowed or owned, and is the first thing to build. Copies are needed
-only where the answer's ownership follows an argument's, as when a path
+only where the result's ownership follows an argument's, as when a path
 hands the argument back unchanged:
 
 ```ruby ignore
@@ -128,13 +128,13 @@ bump(counts, at) -> counts.put(at, counts.get(at).ok_or(0) + 1)
 pad(xs, n) -> if xs.len() >= n then xs else pad(xs.append(0), n)
 ```
 
-`bump` answers a buffer held once whatever it is handed, since a
-replacement writes one or copies one. `pad` answers what it was handed
+`bump` returns a buffer held once whatever it is passed, since a
+replacement writes one or copies one. `pad` returns what it was passed
 where that is already long enough, so its answer is new only in the
-version handed one held once.
+version passed one held once.
 
-Recursion closes quickly. A version handed a buffer held once and writing
-it hands on one held once, so it calls itself. A version handed a shared
+Recursion closes quickly. A version passed a buffer held once and writing
+it forwards one held once, so it calls itself. A version passed a shared
 buffer copies at its first write and from then on holds its own, so it
 calls the version for buffers held once. Two versions of a self-recursive
 function cover it, which is the loop's entry copy above, made for recursion
@@ -191,7 +191,7 @@ suite and the probes, before any version is made:
    caller keeps the argument.
 4. **Where each sits:** in a loop, in a recursion, or in code run once, and
    what share of the program's instructions it is.
-5. **Which of them one fact per definition removes,** an answer known to be
+5. **Which of them one fact per definition removes,** a result known to be
    new or a parameter known held once by every caller, and which need
    versions.
 
@@ -214,7 +214,7 @@ together say so.
   programmer mark a parameter borrowed, `@&`. One convention per parameter
   per function, not per call.
 - **Koka.** Perceus (Reinking, Xie, de Moura and Leijen, PLDI 2021) places
-  counts precisely and reuses a cell a match takes apart for a constructor
+  counts precisely and reuses a cell a match destructures for a constructor
   of the same size, where its count is one when the program runs. "Functional
   but in-place" names the style this allows; Lorenzen, Leijen and
   Swierstra's FP² (ICFP 2023) adds a `fip` mark the compiler checks, so
@@ -247,7 +247,7 @@ together say so.
 
 What would be Faun's own is the combination: ownership treated as a
 parameter no program writes and no type shows, inferred and specialized on
-like a type parameter or a range, for answers as well as arguments. Lean,
+like a type parameter or a range, for results as well as arguments. Lean,
 Koka and Faun today infer one convention per function and test the rest as
 the program runs; Mojo, Linear Haskell and Clean write ownership in the
 source or the type; Swift specializes signatures under its optimizer, and
@@ -270,7 +270,7 @@ does not write, and `faun emit target` is how to see them.
 
 ### Why not one fact per definition, and stop there?
 
-One fact per definition is where to start: an answer known to be new, and
+One fact per definition is where to start: a result known to be new, and
 a parameter known held once by every caller, remove tests with no copies.
 It stops where callers differ. A function called both with a buffer held
 once and with one its caller keeps must test, and with one version per
@@ -294,7 +294,7 @@ and are joined over callers.
 - [Memory](machine/memory.md): counts, borrowed and owned parameters, and
   writing in place, as built
 - [Types](types.md#specialization): monomorphization, and the programs it
-  refuses
+  rejects
 - [Ranges](machine/ranges.md): what a number can be, one fact per
   definition
 - [Architecture](machine/architecture.md): the tiers, and why the whole

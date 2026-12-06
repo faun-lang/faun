@@ -82,7 +82,7 @@ TemplateNode : [
 )
 
 # The consumed text is wrapped as `Str`, leaving exactly one `List(U8)` field:
-# the rest of the input the parser goes on with.
+# the rest of the input the parser continues with.
 TemplateRead : [TemplateFound(Str, List(U8)), TemplateNotFound]
 TemplateListHeader : [TemplateListHeaderFound(List(U8), List(U8)), TemplateListHeaderInvalid]
 TemplateIfBody : [TemplateIfBody(List(U8), List(U8))]
@@ -143,13 +143,13 @@ template_validate_read(TemplateFound(_, after), context, _) -> template_validate
 
 # Blocks are deliberately one level deep in this version. Their bodies still
 # support escaped and raw interpolation. Keeping the block parser separate from
-# the inline parser keeps each a walk over the text it is handed, with no
+# the inline parser keeps each a walk over the text it is passed, with no
 # depth counter; nested block support needs a first-order parser stack rather
 # than recursion over a remainder hidden inside a parse result.
 #
 # The recursion rides a remainder pulled out of a computed `template_read_until`
 # and dispatched through head-matching helpers, each handing on less of the
-# text than it was handed.
+# text than it was passed.
 template_parse : List(U8) -> Result(List(TemplateNode), TemplateError)
 template_parse([]) -> Ok([])
 template_parse(['{', '{', '{', *rest]) ->

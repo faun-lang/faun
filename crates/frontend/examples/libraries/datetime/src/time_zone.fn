@@ -1,5 +1,5 @@
 # Time zones: UTC, a fixed offset, a POSIX TZ string, or a zone of the IANA
-# database read from TZif bytes (RFC 8536). A zone answers what offset its
+# database read from TZif bytes (RFC 8536). A zone returns what offset its
 # clocks have at each moment, and which moments a civil time on them could
 # be: one, two where the clocks went back, or none where they went forward.
 #
@@ -51,7 +51,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   # The system's database: the directories of `system_directories` that
   # hold a `UTC` zone, each tried in turn for a zone. Each is tried as
   # written and then beneath where the program runs, with its leading `/`
-  # left off, since `Files` today refuses a name from the root: so the
+  # left off, since `Files` today rejects a name from the root: so the
   # system's database is found where a program runs from `/` and the
   # database's files are reached without a link out of it.
   system! : Files -> Result(TimeZoneDatabase, [NotFound])
@@ -74,7 +74,7 @@ TimeZoneDatabase : [Database(Files, List(Str))].(
   directories(Database(_, dirs)) -> dirs
 
   # The zone named `name`, such as `America/Toronto`, read from the first
-  # of the database's directories that has it. A name is refused before
+  # of the database's directories that has it. A name is rejected before
   # any file is opened where it is empty, begins with `/`, or has an empty,
   # `.` or `..` part, or a byte that is not a letter, a digit or one of
   # `_-+/`.
@@ -137,7 +137,7 @@ TimeZone : [
 ].(
   equals : (TimeZone, TimeZone) -> Bool
 
-  # Coordinated Universal Time, whose offset is always nought.
+  # Coordinated Universal Time, whose offset is always zero.
   utc : TimeZone
   utc = Utc
 

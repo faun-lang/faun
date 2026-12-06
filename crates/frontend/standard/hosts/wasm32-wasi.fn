@@ -1,20 +1,8 @@
-# The host wasm32-wasi supplies, mounted at `std.host`. `Host` is the authority a
-# program is handed. Its fields are startup values the target produces
-# before `main!` runs; a field nothing reads is never produced. Its bodyless
-# methods are the effects the program may ask of the target.
-#
-# Standard input, output and error are Ori's streams, and so is a file: a
-# read moves some bytes or says the stream has ended, a write moves some
-# bytes and answers how many, and either may answer the error it met;
-# `read_to_end!` and `write_all!` go on until the stream is done, and on a
-# stream that never ends, `read_to_end!` never does either. Each stream is
-# what a descriptor names, and the three standard ones are the first three.
-#
-# What every target shares is in `common.fn`; what is here is WASI's: its
-# descriptors, its `path_open` flags and rights, and its error numbers.
-#
-# A `File` is a resource: what opens one is the program's to close, once,
-# on every way it goes on, and nothing is asked of it afterwards.
+# This module provides `std.host` on WASI.
+# The target initializes only the startup fields that the program reads.
+# The standard streams are descriptors 0, 1, and 2. Shared stream loops
+# live in `common.fn`. The flags, rights, and errors here follow WASI.
+# Close each opened `File` exactly once on every path that continues.
 
 import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, EntropyError, Instant.*, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
@@ -23,7 +11,7 @@ export {Host, Stdin, Stdout, Stderr, Files, File, Entropy, Monotonic, Instant, W
 
 # The arguments the program was run with, its own name first.
 Host : {args: List(Str)}.(
-  # Finish with `status`: nought is done, and anything else says what went
+  # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) -> []
 
@@ -70,10 +58,10 @@ Host : {args: List(Str)}.(
   print_lines!(host, lines) -> host.print!(lines.map(|line| "${line}\n").join(""))
 
   # Run `app` on the arguments the program was run with, its own name
-  # first, and print what it answers and a line's end, finishing with
-  # status nought. It
+  # first, and print what it returns and a line's end, finishing with
+  # status zero. It
   # declares the fields it reads, `{args: List(Str), *}` or none at all.
-  # This is the quick way to a whole program: an app answering a `Result`
+  # This is the quick way to a whole program: an app returning a `Result`
   # prints `Ok(...)` or `Err(...)`, which says which it was, and one that
   # must finish with another status writes its own `main!`.
   run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
@@ -82,7 +70,7 @@ Host : {args: List(Str)}.(
     host.exit!(status)
   )
 
-  # The same, having read standard input to its end first, handed to `app`
+  # The same, having read standard input to its end first, passed to `app`
   # as bytes beside the arguments: an app wanting text asks
   # `Str.from_utf8` itself. Input that cannot be read is reported on
   # standard error, and the app is not run.
@@ -96,7 +84,7 @@ Host : {args: List(Str)}.(
 
 Stdin : [Stdin].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it answers none and asks the target nothing.
+  # are left. Asked for none, it returns none and asks the target nothing.
   read! : (Stdin, Nat) -> Result(Chunk, ReadError)
   read!(_, count) -> read_from!(Fd(0), count)
 
@@ -136,16 +124,16 @@ Stderr : [Stderr].(
 # Where a program opens files: beneath where it runs, and nowhere else.
 Files : [Files].(
   # What `name` names, opened as `mode` says. A name reaching above where
-  # the program runs, by `..` or from the root or through a link, is refused
+  # the program runs, by `..` or from the root or through a link, is rejected
   # as `Escapes`.
   open! : (Files, Str, Mode) -> Result(File, OpenError)
   open!(files, name, mode) -> named!(files, name.to_utf8(), (flags(mode), made(mode)))
 )
 
-# An open file: what `Files.open!` answers, and the program's to close.
+# An open file: what `Files.open!` returns, and the program's to close.
 File : [File(Fd)].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it answers none and asks the target nothing.
+  # are left. Asked for none, it returns none and asks the target nothing.
   read! : (File, Nat) -> Result(Chunk, ReadError)
   read!(File(fd), count) -> read_from!(fd, count)
 
@@ -204,7 +192,7 @@ WallClock : [WallClock].(
 )
 
 # Where a program reads the monotonic clock, as moments to measure between.
-# Its number for the clock is 1, `CLOCK_MONOTONIC`, and the target answers
+# Its number for the clock is 1, `CLOCK_MONOTONIC`, and the target returns
 # its time in nanoseconds.
 Monotonic : [Monotonic].(
   # The moment it is now, never earlier than one read before it.
@@ -245,14 +233,14 @@ woke!(clock, deadline, Err(27)) -> sleeping!(clock, deadline)
 woke!(_, _, _) -> {}
 
 # What WASI names an open stream by. Only this module makes one, so no
-# number a program worked out can be handed to a routine as one.
+# number a program evaluated can be passed to a routine as one.
 Fd : [Fd(U32)]
 
-# What the target answers for: how many bytes moved, or the descriptor
-# opened, or the error met, as `outcome` reads it. Bytes are handed where
-# they lie, and a read fills a list of its own, answered beside what the
-# target said. A name is handed with its length, so one holding a nought
-# byte is not handed, since the target would read it as ending there.
+# The target reports how many bytes moved, or the descriptor
+# opened, or the error met, as `outcome` reads it. Bytes are passed where
+# they lie, and a read fills a list of its own, returned beside what the
+# target said. A name is passed with its length, so one holding a zero
+# byte is not passed, since the target would read it as ending there.
 fd_put! : (Fd, List(U8)) -> Nat
 fd_read! : (Fd, Nat) -> (List(U8), Nat)
 fd_open! : (Files, List(U8), Nat, Nat) -> Nat
@@ -262,7 +250,7 @@ clock_now! : (Monotonic, Nat) -> U64
 clock_sleep! : (Monotonic, Nat, U64) -> Nat
 
 # Exactly `count` more random bytes after `got`, drawing no more than 65536
-# at once and however few each draw answers. A draw that answers none where
+# at once and however few each draw returns. A draw that returns none where
 # some were asked is the generator having none to give, rather than a
 # reason to ask forever.
 drawing! : (Entropy, Nat, List(U8)) -> Result(List(U8), EntropyError)
@@ -297,7 +285,7 @@ made(CreateNew) -> 6291829
 made(_) -> 6291831
 
 # Open `name`, which WASI reads to its length, so none of it may be a
-# nought byte, which a host would read as ending it.
+# zero byte, which a host would read as ending it.
 named! : (Files, List(U8), (Nat, Nat)) -> Result(File, OpenError)
 named!(_, name, _) if name.contains(0) -> Err(Other(28))
 named!(files, name, how) -> opening!(files, name, how, 8)
@@ -331,9 +319,9 @@ put!(fd, bytes) -> (
   outcome(went).map_err(write_error)
 )
 
-# What the target answers: a number, or an error number that far short of
-# the top of a word, as a kernel answers `-errno`. No error is more than
-# 4095, so an answer that far from the top or nearer is one.
+# What the target returns: a number, or an error number that far short of
+# the top of a word, as a kernel returns `-errno`. No error is more than
+# 4095, so a result that far from the top or nearer is one.
 outcome : Nat -> Result(Nat, Nat)
 outcome(answer) -> answered(answer, answer - 4294963200)
 

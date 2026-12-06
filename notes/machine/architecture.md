@@ -85,7 +85,7 @@ dev-dependencies turn on.
 
 The frontend reads a target as a `faun_frontend::Platform`: the name that
 says which host module a program is checked against, and the routines the
-target answers for, with whether each uses up what it is handed. The
+target implements and which routines consume an argument. The
 routines themselves (`faun_core::platform`) are written in machine IR's
 classes and declared into machine programs, so they stay with the machine
 tier, and `faun_driver::platform` reads a frontend's `Platform` off a
@@ -116,7 +116,7 @@ range analysis see the whole call graph. With ANF, every intermediate value
 has a name to hang a fact on: its range, its length, whether it is the
 answer of a recognized operation.
 
-The cost is that the frontend must take apart everything higher-level
+The cost is that the frontend must destructure everything higher-level
 before Barb sees it: blocks, records, tags, callbacks and generic code.
 
 ### Why monomorphize and remove function values before Barb?
@@ -129,13 +129,13 @@ methods.
 
 Function values go the same way. A callback is passed straight into a call
 and never held, so the frontend makes a definition for each set of
-callbacks it is handed, and calling the parameter is a direct call. Barb
+callbacks it is passed, and calling the parameter is a direct call. Barb
 needs no closures, which would otherwise be allocated and called
 indirectly.
 
 The cost is code size and compile time, a copy for each type and each set
 of callbacks. Two kinds of program would need unboundedly many copies and
-are refused: a recursive call at a larger type, and a recursive call
+are rejected: a recursive call at a larger type, and a recursive call
 wrapping its callback in a new lambda each time round.
 
 ### Why no LLVM or libc?
@@ -188,7 +188,7 @@ struct with C, which FFI will have to answer.
 ### Why compile the whole program?
 
 Specialization needs every call site to know which copies to make, and
-callback lowering every callback a function is handed. A target supplies
+callback lowering every callback a function is passed. A target supplies
 only the routines the program reaches, and a host field nothing reads,
 such as `args`, is never produced. Each is a fact about the program as a
 whole that no separately compiled module could know.
@@ -202,7 +202,7 @@ no separate compilation.
 `Nat` is two constructors and a file of functions, `List` the same, and the
 standard library is ordinary Faun. Barb recognizes what a definition
 computes from its equations: addition over `Nat`'s constructors, a count of
-a list, a bitwise walk. So a program's own `count` above is answered from
+a list, a bitwise walk. So a program's own `count` above is returned from
 the length a list holds, as the library's `len` is, and a type of one's own
 with the same shape gets the same treatment. A recognition that misses
 costs speed, never meaning: the definition runs as written.

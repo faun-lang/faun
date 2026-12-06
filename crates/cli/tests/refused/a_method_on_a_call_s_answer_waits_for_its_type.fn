@@ -1,6 +1,6 @@
 import std.host {Host}
 
-# `Str` alone has `pad_start`. The inner call is the one refused, not the
+# `Str` alone has `pad_start`. The inner call is the one rejected, not the
 # outer one taken as `Str`'s and told its argument is no width.
 padded : List(Nat) -> Str
 padded(xs) -> xs.pad_start(3).pad_start("x")

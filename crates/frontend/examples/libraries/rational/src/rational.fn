@@ -1,10 +1,10 @@
 # Exact fractions of any size, after Python's `fractions`: a numerator and
-# a denominator in lowest terms, the denominator above nought, so every
+# a denominator in lowest terms, the denominator above zero, so every
 # fraction has one spelling and equal fractions are equal values. `Nat`
 # and `Int` grow as they must, so nothing overflows and nothing rounds.
 #
-# Division by nought answers nought, as `Nat`'s and `Int`'s do, so every
-# operation is total; `recip` of nought is nought.
+# Division by zero returns zero, as `Nat`'s and `Int`'s do, so every
+# operation is total; `recip` of zero is zero.
 
 package {}
 
@@ -57,7 +57,7 @@ Rational : {num: Int, den: Nat}.(
   div : (Rational, Rational) -> Rational
   div(a, b) -> a * b.recip()
 
-  # One over the fraction, and nought for nought.
+  # One over the fraction, and zero for zero.
   recip : Rational -> Rational
   recip(Rational({num, den})) -> of_parts(Int.of_nat(den), num)
 

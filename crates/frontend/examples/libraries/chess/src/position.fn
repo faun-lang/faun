@@ -9,7 +9,7 @@
 # dropped. Pins, checks, discovered checks and the en passant capture
 # that uncovers a king along its rank all fall out of that one test,
 # with none of them a case of its own. A `Move` is only two squares and a
-# promotion; `play` works out from the position which piece moves, what
+# promotion; `play` evaluates from the position which piece moves, what
 # it takes, and whether it castles or takes in passing, after checking
 # the move is legal, and `play_unchecked` trusts a move `legal_moves`
 # gave.
@@ -27,7 +27,7 @@ import bitboard {Bitboard}
 
 export {Position, FenError}
 
-# Why a FEN was refused: the field that is wrong, or what makes the
+# Why a FEN was rejected: the field that is wrong, or what makes the
 # position it writes one no game can reach.
 FenError = [
   WrongFieldCount,
@@ -68,7 +68,7 @@ Position : {
   # The position a FEN writes: the board, the side to move, the castling
   # rights, the en passant square, and the two clocks, parted by spaces.
   # The clocks may be left out, as EPD leaves them, and are then 0 and 1.
-  # A FEN is refused where a field is malformed, and where the position it
+  # A FEN is rejected where a field is malformed, and where the position it
   # writes is not one a game can reach: a side without exactly one king, a
   # pawn on the first or last rank, a castling right whose king or rook has
   # left its square, an en passant square no pawn just passed, or the side
@@ -199,7 +199,7 @@ Position : {
   # moves, and `IllegalMove` holding the move where it is not: no piece of
   # the side to move on its square, a move that piece cannot make, or one
   # that would leave the mover's king attacked. Castling, taking in
-  # passing and a pawn's double step are worked out from the position: a
+  # passing and a pawn's double step are evaluated from the position: a
   # castle is the king moving two files, `e1g1`.
   play : (Position, Move) -> Result(Position, [IllegalMove(Move)])
   play(position, move) ->
@@ -211,7 +211,7 @@ Position : {
   # The position after `move`, without asking whether it is legal: for a
   # move `legal_moves` just gave, which needs no asking again. The move
   # must be one of this position's `legal_moves`. Any other is still
-  # played, and answers a position, since nothing in Faun panics, but one
+  # played, and returns a position, since nothing in Faun panics, but one
   # no game reaches, a king taken or the side not to move in check, and
   # nothing asked of it then means anything.
   play_unchecked : (Position, Move) -> Position
@@ -360,7 +360,7 @@ leaves_king_safe(position is Position({turn, *}), move) -> (
 # on; and the other side to move. A castle is the king moving two files,
 # taking in passing a pawn moving across a file onto the en passant
 # square, and a double step a pawn moving two ranks. With no piece of the
-# side to move on `move`'s square, the position is answered as it was.
+# side to move on `move`'s square, the position is returned as it was.
 played : (Position, Move) -> Position
 played(position is Position(fields), move) -> (
   turn = fields.turn

@@ -28,7 +28,7 @@ register("a") -> Ok(A)
 register("b") -> Ok(B)
 register(_) -> Err(MalformedInstruction)
 
-# Offsets carry an explicit sign: "+2" or "-7". A bare number is refused,
+# Offsets carry an explicit sign: "+2" or "-7". A bare number is rejected,
 # as is a sign with nothing after it.
 offset : Str -> Result(Int, [MalformedInstruction])
 offset(text) if text.starts_with("+") & text.len() > 1 ->

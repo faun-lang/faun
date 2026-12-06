@@ -1,6 +1,6 @@
 # Selection and sorting as a benchmark: `count` scattered naturals, their
 # median by quickselect, the ten smallest, the list sorted by radix and by
-# the standard's merge sort, and its inversions counted, answering the
+# the standard's merge sort, and its inversions counted, returning the
 # median, the tenth smallest, whether both sorts agree and the inversions.
 
 package {

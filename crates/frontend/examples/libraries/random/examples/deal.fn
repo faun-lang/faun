@@ -2,7 +2,7 @@
 # once from the host's entropy, and every draw after that is pure.
 #
 # Only the seed is effectful. The shuffle is the same pure `shuffle` a fixed
-# seed drives, so a run that needs repeating is the same program handed the
+# seed drives, so a run that needs repeating is the same program passed the
 # seed it printed.
 
 package {

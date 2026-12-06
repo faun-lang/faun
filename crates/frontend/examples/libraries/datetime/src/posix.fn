@@ -29,7 +29,7 @@ Rule = {day: RuleDay, time: Int}
 PosixTz = {std: LocalType, dst: [NoDst, Dst(LocalType, Rule, Rule)]}
 
 # What the clock reads `at`, seconds after the Unix epoch, as `tz` says:
-# the year's rules are worked out for the year standard time reads.
+# the year's rules are evaluated for the year standard time reads.
 local_type_at : (PosixTz, Int) -> LocalType
 local_type_at({std, dst: NoDst}, _) -> std
 local_type_at({std, dst: Dst(summer, start, end)}, at) -> (
@@ -115,7 +115,7 @@ signed(['-', *rest]) -> (-1, rest)
 signed(['+', *rest]) -> (1, rest)
 signed(bytes) -> (1, bytes)
 
-# Two digits after a colon, or nought where there is no colon.
+# Two digits after a colon, or zero where there is no colon.
 colon_two : List(U8) -> Result((Nat, List(U8)), [Malformed])
 colon_two([':', *rest]) -> digits(rest, 2)
 colon_two(bytes) -> Ok((0, bytes))

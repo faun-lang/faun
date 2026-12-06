@@ -1,6 +1,6 @@
 # The IEEE 754 contract of the standard floats, as Ori states it in its
 # notes/values/floats.md, demonstrated for binary32: each block is one
-# of its rules, and the patterns are the host FPU's answers, taken from
+# of its rules, and the patterns are the host FPU's returns, taken from
 # Ori's oracle harness. `faun test` asks them, and so does
 # `cargo test --release -p faun --test expectations -- --ignored`.
 

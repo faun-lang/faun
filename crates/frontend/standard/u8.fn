@@ -1,9 +1,7 @@
-# 8-bit words: the ring of naturals modulo 256, wrapping by definition
-# rather than overflowing. The wrapper is private, so every `U8` is below
-# its modulus; a numeral is what `from_nat` answers for the number written,
-# worked out where it is compiled, and one `from_nat` refuses is refused
-# there rather than wrapped. String syntax, and
-# nothing else outside, may build the wrapper directly.
+# Arithmetic on `U8` wraps modulo 2^8. The private wrapper keeps
+# values below that modulus. Numerals use `from_nat` at compile time,
+# where out-of-range literals are errors.
+# String syntax can construct the private wrapper directly.
 
 import hasher {Hasher}
 
@@ -102,8 +100,8 @@ U8 : Nat.(
 
   # Bitwise, as `Nat`'s: `a & b`, `a | b` and `a ^ b`. Two words' bits
   # make a word, so the remainder changes nothing and costs nothing; it
-  # says the answer is one even where a word's range is still being
-  # worked out round a loop.
+  # says the result is one even where a word's range is still being
+  # evaluated round a loop.
   and : (U8, U8) -> U8
   and(U8(a), U8(b)) -> U8((a & b) % 256)
   expect (U8.of_nat(12) & 10) == 8
@@ -121,7 +119,7 @@ U8 : Nat.(
   not(U8(a)) -> U8(255 - a)
   expect !U8.of_nat(0b10100101) == 0b01011010
 
-  # The bits moved up by `amount`, those past the top lost: nought where
+  # The bits moved up by `amount`, those past the top lost: zero where
   # `amount` is the width or more.
   shift_left : (U8, Nat) -> U8
   shift_left(U8(a), amount) if amount < 8 -> of_nat(a * 2.pow(amount))
@@ -163,7 +161,7 @@ U8 : Nat.(
   expect U8.of_nat(0x58).count_ones() == 3
 
   # How many bits are clear below the lowest set one, which is its index.
-  # Nought has none set, so all 8 are clear: the width. Taking one borrows
+  # Zero has none set, so all 8 are clear: the width. Taking one borrows
   # from the lowest set bit, setting every bit below it, and those are the
   # ones `word` has clear.
   trailing_zeros : U8 -> Nat
@@ -174,7 +172,7 @@ U8 : Nat.(
   expect U8.of_nat(0xff).trailing_zeros() == 0
   expect U8.of_nat(0x58).trailing_zeros() == 3
 
-  # How many bits are clear above the highest set one. Nought has none set,
+  # How many bits are clear above the highest set one. Zero has none set,
   # so all 8 are clear: the width. The highest set bit is copied into
   # every place below it, and the ones then counted.
   leading_zeros : U8 -> Nat
@@ -215,9 +213,9 @@ U8 : Nat.(
   expect U8.of_nat(0xff).trailing_ones() == 8
   expect U8.of_nat(0x1f).trailing_ones() == 5
 
-  # `n` as a byte when it fits, and a refusal when it does not: the
-  # checked narrowing. A numeral is what this answers for the number
-  # written, worked out where it is compiled.
+  # `n` as a byte when it fits, and an error when it does not: the
+  # checked narrowing. A numeral is what this returns for the number
+  # written, evaluated where it is compiled.
   from_nat : Nat -> Result(U8, [TooBig])
   from_nat(n) if n <= 0xff -> Ok(U8(n))
   from_nat(_) -> Err(TooBig)
@@ -226,7 +224,7 @@ U8 : Nat.(
 
   # The number `text` writes in decimal, when it fits: the checked parse,
   # as `from_nat` is the checked narrowing, so a number too large is
-  # refused rather than wrapped.
+  # rejected rather than wrapped.
   from_str : Str -> Result(U8, [Malformed, TooBig])
   from_str(text) -> Nat.from_str(text).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
 

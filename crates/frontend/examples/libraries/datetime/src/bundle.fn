@@ -84,7 +84,7 @@ PosixTz = {std: LocalType, dst: [NoDst, Dst(LocalType, PosixRule, PosixRule)]}
 
 # Every zone in a list, each alias by the zone it names, and a zone by
 # its name. The list holds each zone's values once, read only there, where
-# held by its aliases too they were handed down from where the program
+# held by its aliases too they were passed down from where the program
 # starts, every zone's at once.
 lookup : (List(Str), List((Str, Str))) -> Str
 lookup(names, aliases) -> (

@@ -5,7 +5,7 @@
 # grandparent, so a run of operations costs next to nothing beyond its
 # length.
 #
-# A find changes the forest, so it answers the forest beside the root, and
+# A find changes the forest, so it returns the forest beside the root, and
 # a caller threads it on as it threads a heap. A forest nothing else holds
 # is written where it lies. `root` reads without halving, for a forest
 # only looked at.

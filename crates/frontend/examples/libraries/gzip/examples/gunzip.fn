@@ -1,7 +1,7 @@
 # Decompresses a gzip file on standard input to standard output, every
 # member of it, as `gunzip` does a pipe. With `--list` it writes instead
 # a line for each member: its length, its time, its system, its name and
-# its comment. A file refused says why on standard error, with status
+# its comment. A file rejected says why on standard error, with status
 # one; a command line not understood gives the usage, with status two.
 
 package {

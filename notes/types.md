@@ -23,7 +23,7 @@ expect name_of({name: "Ada", age: 36}) == "Ada"
 ```
 
 `double` serves every type with a `mul`, and `name_of` every value with a
-`name`. A use whose type lacks the member is refused there: `double(True)`
+`name`. A use whose type lacks the member is rejected there: `double(True)`
 says "`Bool` has no field or method `mul`".
 
 Records and tag unions are row-polymorphic: a row is a set of fields or
@@ -43,12 +43,12 @@ expect greet({name: "Bo"}) == "Hello, Bo"
 
 A signature is optional. Where one is written, the body is checked against
 it and may use only what it says: `flip : a -> a` with `flip(x) -> x.not()`
-is refused, with the help "write `a.not : a -> a` in the signature's
+is rejected, with the help "write `a.not : a -> a` in the signature's
 `where`".
 
 A signature can also choose a type that nothing else would. An unsigned
 value's numeral stays generic, and is a `Nat` wherever a use leaves its type
-open, so the signature here changes the answer:
+open, so the signature here changes the result:
 
 ```ruby
 t = 200
@@ -69,7 +69,7 @@ full.
 app : {stdin: List(U8), *} -> Result({part1: Nat, part2: Nat}, _)
 ```
 
-(`examples/aoc/201505.fn`: the input and the answer are written, and the
+(`examples/aoc/201505.fn`: the input and the result are written, and the
 failure row is whatever the body's `?`s join.)
 
 ## Bounds
@@ -89,7 +89,7 @@ sum_of(values) -> values.sum()
 A bound may name a variable the signature does not, when an implementation
 determines it: in `r.fold : (r, Nat, (Nat, x) -> Nat) -> Nat`, `x` is
 whatever `r`'s `fold` hands over. A bound on a variable nothing reaches is
-refused, and so is one whose types no implementation fixes at its use.
+rejected, and so is one whose types no implementation fixes at its use.
 
 ## Aliases
 
@@ -121,7 +121,7 @@ A type with an identity of its own is declared with `:`, as
 ## What never answers
 
 `[]`, the tag row with no tags, has no values, so it is the type of what
-never answers: `exit! : (Host, U8) -> []`, and `main!` answers it
+never returns: `exit! : (Host, U8) -> []`, and `main!` returns it
 ([effects](forms/effects.md)). Where paths join, a path whose type is `[]`
 takes the type the others answer, and where every path is `[]`, so is the
 join. The joins are the branches of an `if`, the arms of an `is`, and a
@@ -132,14 +132,14 @@ port! : Host -> Nat
 port!(host) -> if host.args.len() > 1 then 8080 else host.exit!(2)
 ```
 
-It is one way: nothing becomes `[]` by it. `bad : Nat -> []` answering `3`
-is refused, since its answer is a `Nat` where `[]` is wanted, and an `if`
+It is one way: nothing becomes `[]` by it. `bad : Nat -> []` returning `3`
+is rejected, since its answer is a `Nat` where `[]` is wanted, and an `if`
 whose branches both exit is a `[]` and cannot be used as a number. Only a
 path known to be `[]` when its definition is checked fits: in an unsigned
 helper whose `host` is still generic, `host.exit!(2)` is not yet `[]`, so a
-signature naming `Host` is needed. A branch that never answers ends the
-program, so it must use up what it holds: a `File` still held there is
-refused, "still held where this never answers"
+signature naming `Host` is needed. A branch that never returns ends the
+program, so it must consume what it holds: a `File` still held there is
+rejected, "still held where this never answers"
 ([effects](forms/effects.md#resources)).
 
 ## Specialization
@@ -162,8 +162,8 @@ swap(_, 0) -> 0
 swap(x, n) -> 1 + swap(True, n - 1)
 ```
 
-A call that grows the type each round is refused, since it would need a
-definition for every round. From the refused cases:
+A call that grows the type each round is rejected, since it would need a
+definition for every round. From the rejected cases:
 
 ```ruby ignore
 nest : (a, Nat) -> Nat
@@ -173,7 +173,7 @@ nest(x, n) -> 1 + nest([x], n - 1)
 
 "this call asks for `nest` again, at a larger type". A type that holds
 itself at a larger type, `Nest(a) : [Flat(a), Deeper(Nest((a, a)))]`, is
-refused at its declaration for the same reason.
+rejected at its declaration for the same reason.
 
 ## Rationale
 
@@ -198,7 +198,7 @@ signatures and `examples/nbody-untyped` with none. Both compile to
 identical x86-64 code.
 
 Most signatures restate what inference finds. Some do choose: `s : U8`
-above is part of the program, and deleting it changes the answer. That
+above is part of the program, and deleting it changes the result. That
 happens only where nothing else picks the type; it is the same defaulting
 Haskell has.
 
@@ -245,12 +245,12 @@ the second costs nothing it did not already pay.
 
 An alias is for naming a long type, such as a record of options or a row of
 failures, not for making a new one. Structural values are built anywhere,
-from literals, so an alias that minted an identity would refuse the very
+from literals, so an alias that minted an identity would reject the very
 records it names. Where identity is wanted, `:` declares a type, and its
 constructor can be kept private with `export {T}`.
 
 Because an alias is the type it names, `Tagged(unit) = Nat` cannot tell
-`Tagged(Meters)` from `Tagged(Feet)`, so it is refused rather than
+`Tagged(Meters)` from `Tagged(Feet)`, so it is rejected rather than
 promising a distinction it does not keep.
 
 ### Why no subtyping?
@@ -264,7 +264,7 @@ Rows cover most of what subtyping is used for: a function asks for
 `{name: Str, *}` and takes any record with a `name`, and tag rows widen by
 joining. The cost is no heterogeneous collections and no implicit widening
 of a declared type: a conversion is written. The one exception is `[]`, the
-type of what never answers: where paths meet, a path of type `[]` takes the
+type of what never returns: where paths meet, a path of type `[]` takes the
 others' type, one way only (below).
 
 ### Why does a path that never answers fit any join?
@@ -272,19 +272,19 @@ others' type, one way only (below).
 A program that cannot go on says so and exits, in a branch or an arm beside
 the paths that do go on. Unifying the paths of a join asks their types to
 be equal, and `[]` equals only itself, so a helper that reads an argument
-or exits, answering a `Nat`, had no way to write the exit. `main!` hid the
+or exits, returning a `Nat`, had no way to write the exit. `main!` hid the
 gap, since its own answer is `[]`.
 
-The rule is one-way, so no value is ever handed out as a `[]`, nor one of
+The rule is one-way, so no value is ever passed out as a `[]`, nor one of
 another type where a `[]` was wanted. It applies only at joins because an
 effect stands on a line of its own, never as an argument or an operand: a
 branch's, an arm's or a `return`'s value, or a whole body, is every place
-what never answers turns up. Barb already lowers a call that never comes
+what never returns turns up. Barb already lowers a call that never comes
 back at whatever type its position wants.
 
 The cost is one rule in the checker, applied where it already unifies
 paths, measured at 2–4% of checking time on the benchmark's cases. A reader
-meets it as code that builds, and as a refusal where a branch that exits
+meets it as code that builds, and as an error where a branch that exits
 leaves a file open.
 
 ### Why not make `[]` a free type variable or a coercion?
@@ -293,7 +293,7 @@ leaves a file open.
   flow into `[]` as freely as out of it: `bad` above would check, and its
   `3` could be read as a `Str`. Unsound.
 - **A free result, `exit! : (Host, U8) -> a`,** as OCaml's `exit`. HM needs
-  no new rule, but the signature stops saying the call never answers, and
+  no new rule, but the signature stops saying the call never returns, and
   every helper that exits would need the same idiom.
 - **A coercion wherever a type is wanted,** as Rust's `!`. More general,
   and a form of subtyping in inference, with nothing more for it to do in a
@@ -337,7 +337,7 @@ with scope checked by the program rather than the type.
 - **2026-11-04:** a path whose type is `[]` came to fit any join, proposed,
   approved and built the same day, while weighing a never type: `[]` was
   already the right type for `exit!`, and the branches beside it could not
-  be written. Before, `if ok then 3 else host.exit!(2)` was refused.
+  be written. Before, `if ok then 3 else host.exit!(2)` was rejected.
 
 ## Related
 
@@ -345,7 +345,7 @@ with scope checked by the program rather than the type.
 - [Tags](values/tags.md): tag rows, how they join and close
 - [Numbers](values/numbers.md): how a numeral takes its type
 - [Functions](values/functions.md): callbacks, specialized like bounds
-- [Effects](forms/effects.md): `exit!`, and what a path that never answers
-  must use up
+- [Effects](forms/effects.md): `exit!`, and what a path that never returns
+  must consume
 - [Methods](forms/methods.md): type blocks, and members a type derives
 - [Dependent types](dependent-types.md): why types stop here

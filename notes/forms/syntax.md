@@ -41,7 +41,7 @@ merge([x, *xt], [y, *yt]) -> [y, *merge([x, *xt], yt)]
 
 Space never chooses between two readings. A prefix `-` or `!` and a rest's
 `*` touch what they take, and an infix `-` or `*` is spaced or touching on
-both sides alike, so `[a -b]`, `x -3` and `a *b` are refused rather than
+both sides alike, so `[a -b]`, `x -3` and `a *b` are rejected rather than
 read one way. The [grammar](../../crates/frontend/src/grammar.ebnf) states the
 exact rules.
 
@@ -133,7 +133,7 @@ loss in the first kind.
 With whitespace as the separator, spacing had to settle what `-`, `*` and
 `|` were: `a - b` subtracted and `[a -b]` was an error, `[h *t]` spread and
 `h * t` multiplied, `f(a |x| x)` opened a lambda and `a | b` was an or, and
-`a- b` was refused as lopsided. Those rules existed for about one line in
+`a- b` was rejected as lopsided. Those rules existed for about one line in
 200 (Faun had 11 lambdas after another argument and 9 negated elements),
 yet a respacing formatter or generator could change what a program meant.
 
@@ -141,7 +141,7 @@ With commas the token before an operator says what it is: after an operand
 it is infix, after `,` or an opening bracket it is a prefix, a rest or a
 lambda. The lexer lost its spacing tests on `-`, `*` and `|`, and a
 tree-sitter grammar needs no spacing-sensitive tokens. Spacing is still
-checked where it would mislead, `x -3` or `a *b`, but only to refuse, never
+checked where it would mislead, `x -3` or `a *b`, but only to reject, never
 to choose a reading.
 
 ### Why may every sequence end with a comma?
@@ -176,7 +176,7 @@ parentheses for a tuple-typed parameter, `((Nat, Nat)) -> Nat`, as in Rust.
 
 In Python `(a,)` is a tuple and `(a)` is not, a well-known trap. Faun's
 tuples have two or more members, so a one-member tuple has no use, and
-`(a,)` is refused rather than read as either a tuple or a grouping.
+`(a,)` is rejected rather than read as either a tuple or a grouping.
 
 ### Why must a call's `(` touch what it calls?
 
@@ -232,7 +232,7 @@ commas throughout.
   after another, was recommended and not built.
 - **2026-10-09:** a prefix `-` or `!`, and then a rest's `*`, must touch
   what they take, and an infix operator is spaced alike on both sides, so
-  `x -3`, `[a, * rest]` and `a *b` are refused instead of read one way.
+  `x -3`, `[a, * rest]` and `a *b` are rejected instead of read one way.
   A pattern's `==` followed on 2026-10-11.
 
 ## Related

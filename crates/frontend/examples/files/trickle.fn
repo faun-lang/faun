@@ -1,8 +1,8 @@
 # A copy two bytes at a time, as Ori's `trickle` does, landing inside
 # characters written in more than one byte on purpose: bytes are bytes. The
-# functions copying only lend the files they are handed, and leave by `?`
+# functions copying only lend the files they are passed, and leave by `?`
 # while they hold them; the one that opened them closes both, on every way
-# it goes on, before it asks `?` of anything.
+# it continues, before it asks `?` of anything.
 
 import std.host {Host, Files, File, Stdout, IoError, Mode.*}
 

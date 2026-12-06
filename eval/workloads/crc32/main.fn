@@ -4,7 +4,7 @@
 
 import std.host {Host}
 
-# The register after each of the 256 bytes alone, from nought: eight
+# The register after each of the 256 bytes alone, from zero: eight
 # steps of the division, one a bit.
 table : List(U32)
 table = List.range(256).map(|n| entry(U32.of_nat(n), 8))

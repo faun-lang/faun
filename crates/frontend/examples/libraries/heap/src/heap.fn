@@ -8,7 +8,7 @@
 # Reading an index and taking the last element off copy nothing, and a
 # list nothing else holds is written where it lies, so a heap threaded
 # through its pushes and pops is never copied. One kept and pushed onto
-# again is copied first, and still answers as a heap.
+# again is copied first, and still returns as a heap.
 
 package {}
 
@@ -65,7 +65,7 @@ Heap(k, v) : List((k, v)).(
   )
 
   # `state` once `visit` has seen every entry, cheapest first. Each visit
-  # answers the state and the entries it adds, which it sees in their turn.
+  # returns the state and the entries it adds, which it sees in their turn.
   drain : (Heap(k, v), s, (s, k, v) -> (s, List((k, v)))) -> s where Ordered(k)
   drain(heap, state, visit) -> (
     heap.pop() is Ok({key, value, rest}) else return state

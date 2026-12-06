@@ -1,7 +1,7 @@
 # Files held in a list are split, merged, and closed by functions that each
 # take some of them and hand the rest on, as Ori's `resource-list` does:
 # every one closed once, however it travelled. `inspect_all!` only looks at
-# the files it is handed; `close_head!` closes one and answers the rest;
+# the files it is passed; `close_head!` closes one and returns the rest;
 # `close_all!` closes every one. Nothing says which: each is found from
 # what the function does.
 

@@ -1,6 +1,6 @@
 # The trie as a benchmark: `count` keys, each a number's decimal digits
 # spelled backwards, inserted one at a time, then every one looked up and
-# every key under a few prefixes listed, answering how many were found.
+# every key under a few prefixes listed, returning how many were found.
 
 package {
   uses: {

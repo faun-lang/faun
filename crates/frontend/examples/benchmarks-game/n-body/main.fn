@@ -9,7 +9,7 @@
 #
 # The first argument is the number of steps. The two lines printed are the
 # system's energy before and after stepping, to nine decimal places; the game
-# accepts an answer within 1.0e-8 of its reference.
+# accepts a result within 1.0e-8 of its reference.
 
 import std.host {Host}
 
@@ -123,7 +123,7 @@ energy([body, *rest]) -> (
 
 # How many steps to take, held in 32 bits as a C program would hold it in
 # a fixed word: the game's workload is 50,000,000. A count past that word
-# is refused rather than wrapped.
+# is rejected rather than wrapped.
 step_count : Nat -> Result(U32, [OutOfBounds])
 step_count(n) if n < 4294967296 -> Ok(U32.of_nat(n))
 step_count(_) -> Err(OutOfBounds)

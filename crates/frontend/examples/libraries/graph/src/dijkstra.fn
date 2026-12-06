@@ -1,4 +1,4 @@
-# Dijkstra's algorithm, lazily: every edge leaving a settled node goes on
+# Dijkstra's algorithm, lazily: every edge leaving a settled node continues
 # the heap, and entries come off it cheapest first, so a node's first entry
 # settles it and any later one finds it settled. Nothing compares costs but
 # the heap. Each node is settled once and pushes each of its edges once.
@@ -8,8 +8,8 @@ import heap {Heap}
 
 export {dijkstra, Paths, Weight}
 
-# What a weight must answer: nought, the cost of the path that goes
-# nowhere; adding, for going on; and comparing, for the heap.
+# What a weight must answer: zero, the cost of the path that goes
+# nowhere; adding, for continuing; and comparing, for the heap.
 Weight(e) = where
   e.zero : e,
   e.add : (e, e) -> e,

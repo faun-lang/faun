@@ -1,7 +1,7 @@
 # Bellman and Ford's cheapest paths, which allow negative weights: every
 # edge relaxed once a round, as many rounds as there are nodes less one,
 # after which no cheapest path can improve; a round more that still
-# improves one has found a cycle whose weights sum below nought, and no
+# improves one has found a cycle whose weights sum below zero, and no
 # path through it has a cheapest cost.
 
 import edge {Walkable}
@@ -12,7 +12,7 @@ export {bellman_ford}
 # The least cost of a path from `source` to each node, with
 # `Err(Unreachable)` for nodes that have no path from the source.
 # Returns `Err(InvalidSource)` if the source does not exist, or
-# `Err(NegativeCycle)` if a cycle the source reaches costs less than nought.
+# `Err(NegativeCycle)` if a cycle the source reaches costs less than zero.
 bellman_ford : (g, Nat) -> Result(List(Result(e, [Unreachable])), [InvalidSource, NegativeCycle]) where Walkable(g, e), Weight(e)
 bellman_ford(graph, source) -> (
   n = graph.node_count()

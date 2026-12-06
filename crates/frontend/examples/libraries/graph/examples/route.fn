@@ -1,7 +1,7 @@
 # The searches as a benchmark: a square grid `side` cells wide, a wall down
 # every fourth column with one gap in each, crossed from one corner to the
 # other by Dijkstra's algorithm and by A* guided by the steps left, and the
-# grid's components counted, answering both costs and the components.
+# grid's components counted, returning both costs and the components.
 
 package {
   uses: {

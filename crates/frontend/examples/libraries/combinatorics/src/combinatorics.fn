@@ -13,7 +13,7 @@
 # over the same engine — and can join as further choice modes when a
 # consumer arrives.
 #
-# Each variant goes round on `length` alone, so it stops however the
+# Each variant iterates on `length` alone, so it stops however the
 # continuation list a choice hands back was made.
 
 package {}

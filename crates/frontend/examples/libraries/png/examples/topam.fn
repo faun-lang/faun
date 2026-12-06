@@ -1,6 +1,6 @@
 # Decodes a PNG file on standard input and writes its pixels to standard
 # output as a PAM file (Netpbm's P7) of 8-bit red, green, blue and alpha,
-# which most image tools read, whatever colour the PNG file stores. A file refused says why on standard error,
+# which most image tools read, whatever colour the PNG file stores. A file rejected says why on standard error,
 # with status one.
 
 package {

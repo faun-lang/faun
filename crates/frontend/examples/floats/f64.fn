@@ -1,6 +1,6 @@
 # The IEEE 754 contract of the standard floats, as Ori states it in its
 # notes/values/floats.md, demonstrated for binary64: each block is one
-# of its rules, and the patterns are the host FPU's answers, taken from
+# of its rules, and the patterns are the host FPU's returns, taken from
 # Ori's oracle harness. `faun test` asks them, and so does
 # `cargo test --release -p faun --test expectations -- --ignored`.
 
@@ -43,7 +43,7 @@ expect 2.5.round_even() == 2.0
 expect [1.5, 2.5].sum() == 4.0
 expect F64.to_str(F64.from_str("3.4028235e38").ok_or(0.0)) == "3.4028235e38"   # every binary32 is a binary64
 
-# A conversion rounds; a reading refuses to.
+# A conversion rounds; a reading rejects to.
 expect F64.from_nat(2.pow(53)) == Ok(9007199254740992.0)
 expect F64.from_nat(2.pow(53) + 1) == Err(Inexact)
 expect F64.from_int(-3) == Ok(-3.0)

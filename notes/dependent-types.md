@@ -24,7 +24,7 @@ dependent types cover in other languages is covered by other means:
   ([pattern matching](forms/pattern-matching.md)).
 - **Operations defined for every input.** Where a dependent language would
   ask for a proof that an index is in range or a divisor is not zero, Faun
-  answers something for every input:
+  returns something for every input:
 
   ```ruby
   expect [10, 20].get(5) == Err(OutOfBounds)
@@ -38,15 +38,15 @@ dependent types cover in other languages is covered by other means:
   constructor, so only `Str`'s own module can build one, and
   `Str.from_utf8` checks the bytes once. The invariant is held by who may
   build the value, not by a proof carried with it.
-- **Linear resources.** A `File` must be used up exactly once on every path,
+- **Linear resources.** A `File` must be consumed exactly once on every path,
   checked with nothing written ([effects](forms/effects.md)).
 - **Failure rows in signatures.** A signature's row says exactly which
   failures a function can answer, and the checker holds the body to it
   ([tags](values/tags.md)).
 - **Facts found by shape.** The compiler derives what it needs from what a
   definition computes rather than from a declared type: a numeral is checked
-  against its type's range (`big : U8` with `big = 300` is refused), `len`
-  is answered from the length a list holds, and range analysis finds which
+  against its type's range (`big : U8` with `big = 300` is rejected), `len`
+  is returned from the length a list holds, and range analysis finds which
   values fit a machine word.
 
 ## Rationale
@@ -86,7 +86,7 @@ types as the one extension under study. Faun inherits that line.
 
 ### Why not let an LLM write the proofs?
 
-Cheap proofs remove only one of the costs above. The type a proof answers
+Cheap proofs remove only one of the costs above. The type a proof returns
 to is still written, read and reviewed by people, and it is the type that
 says what was proved. The proof still breaks when a requirement changes,
 and the checker still has to evaluate it. If demand appears, the question
@@ -156,7 +156,7 @@ Faun covers the common cases, the ones refinements are usually shown on, by
 defining the operation everywhere instead: division by zero is zero, a
 lookup out of range is an `Err`.
 
-The cost is that those cases give an answer rather than a compile error:
+The cost is that those cases give a result rather than a compile error:
 `7 / 0` is `0`, and a program that meant something else is wrong at run
 time. The recourse is an `expect` test, or a `Result` the caller must
 match.

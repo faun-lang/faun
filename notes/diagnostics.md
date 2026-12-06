@@ -1,10 +1,8 @@
 # Diagnostics
 
-This note owns how the compiler words what it refuses. A reader of an
-error has just been stopped, is looking at their own code, and wants to
-know what is wrong with it and what to type instead. Rust's and Elm's
-compilers are the model: each line is about the reader's code and has a
-verb.
+A diagnostic identifies a problem in the reader's code and suggests an
+edit. Faun follows Rust and Elm by describing the marked code and using
+a verb for each part.
 
 ## The parts
 
@@ -116,9 +114,9 @@ Read it aloud as if to someone looking at the marked line.
 3. Could the reader type the fix from the help alone?
 4. Is every "its" and "it" clear without rereading?
 
-Every refused program in `crates/cli/tests/refused` has its message beside
-it in an `.err` file, which `just bless` rewrites from what the compiler
-says now. Read that diff: it is the review of a wording change.
+Each rejected program in `crates/cli/tests/refused` has an `.err` file.
+Run `just bless` to refresh the fixtures, then review the diff for
+unintended wording or span changes.
 
 ## Open questions
 

@@ -1,20 +1,8 @@
-# The host mos6502-sim65 supplies, mounted at `std.host`. `Host` is the authority a
-# program is handed. Its fields are startup values the target produces
-# before `main!` runs; a field nothing reads is never produced. Its bodyless
-# methods are the effects the program may ask of the target.
-#
-# Standard input, output and error are Ori's streams, and so is a file: a
-# read moves some bytes or says the stream has ended, a write moves some
-# bytes and answers how many, and either may answer the error it met;
-# `read_to_end!` and `write_all!` go on until the stream is done, and on a
-# stream that never ends, `read_to_end!` never does either. Each stream is
-# what a descriptor names, and the three standard ones are the first three.
-#
-# What every target shares is in `common.fn`; what is here is sim65's: its
-# descriptors, cc65's `open` flags, and the names it must refuse itself.
-#
-# A `File` is a resource: what opens one is the program's to close, once,
-# on every way it goes on, and nothing is asked of it afterwards.
+# This module provides `std.host` on sim65.
+# The target initializes only the startup fields that the program reads.
+# Shared stream loops live in `common.fn`. Descriptors, open flags, and
+# error numbers follow the simulator's hooks.
+# Close each opened `File` exactly once on every path that continues.
 
 import hosts.common {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseError, filled, read_chunks!, read_text!, read_lines!, write_everything!, finish!, serve_stdin!}
 import bounds {Printable}
@@ -23,7 +11,7 @@ export {Host, Stdin, Stdout, Stderr, Files, File, Bytes, Chunk, Mode.*, IoError,
 
 # The arguments the program was run with, its own name first.
 Host : {args: List(Str)}.(
-  # Finish with `status`: nought is done, and anything else says what went
+  # Finish with `status`: zero is done, and anything else says what went
   # wrong. A status is a byte, which is all of one every target keeps.
   exit! : (Host, U8) -> []
 
@@ -57,10 +45,10 @@ Host : {args: List(Str)}.(
   print_lines!(host, lines) -> host.print!(lines.map(|line| "${line}\n").join(""))
 
   # Run `app` on the arguments the program was run with, its own name
-  # first, and print what it answers and a line's end, finishing with
-  # status nought. It
+  # first, and print what it returns and a line's end, finishing with
+  # status zero. It
   # declares the fields it reads, `{args: List(Str), *}` or none at all.
-  # This is the quick way to a whole program: an app answering a `Result`
+  # This is the quick way to a whole program: an app returning a `Result`
   # prints `Ok(...)` or `Err(...)`, which says which it was, and one that
   # must finish with another status writes its own `main!`.
   run! : (Host, {args: List(Str)} -> a) -> [] where Printable(a)
@@ -69,7 +57,7 @@ Host : {args: List(Str)}.(
     host.exit!(status)
   )
 
-  # The same, having read standard input to its end first, handed to `app`
+  # The same, having read standard input to its end first, passed to `app`
   # as bytes beside the arguments: an app wanting text asks
   # `Str.from_utf8` itself. Input that cannot be read is reported on
   # standard error, and the app is not run.
@@ -83,7 +71,7 @@ Host : {args: List(Str)}.(
 
 Stdin : [Stdin].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it answers none and asks the target nothing.
+  # are left. Asked for none, it returns none and asks the target nothing.
   read! : (Stdin, Nat) -> Result(Chunk, ReadError)
   read!(_, count) -> read_from!(Fd(0), count)
 
@@ -123,16 +111,16 @@ Stderr : [Stderr].(
 # Where a program opens files: beneath where it runs, and nowhere else.
 Files : [Files].(
   # What `name` names, opened as `mode` says. A name reaching above where
-  # the program runs, by `..` or from the root or through a link, is refused
+  # the program runs, by `..` or from the root or through a link, is rejected
   # as `Escapes`.
   open! : (Files, Str, Mode) -> Result(File, OpenError)
   open!(files, name, mode) -> named!(files, name.to_utf8(), (flags(mode), made(mode)))
 )
 
-# An open file: what `Files.open!` answers, and the program's to close.
+# An open file: what `Files.open!` returns, and the program's to close.
 File : [File(Fd)].(
   # Up to `count` bytes, fewer where fewer are ready, or `End` where none
-  # are left. Asked for none, it answers none and asks the target nothing.
+  # are left. Asked for none, it returns none and asks the target nothing.
   read! : (File, Nat) -> Result(Chunk, ReadError)
   read!(File(fd), count) -> read_from!(fd, count)
 
@@ -166,14 +154,12 @@ File : [File(Fd)].(
 )
 
 # What sim65 names an open stream by, in the word it has. Only this module makes one, so no
-# number a program worked out can be handed to a routine as one.
+# number a program evaluated can be passed to a routine as one.
 Fd : [Fd(U16)]
 
-# What the target answers for: how many bytes moved, or the descriptor
-# opened, or the error met, as `outcome` reads it. Bytes are handed where
-# they lie, and a read fills a list of its own, answered beside what the
-# target said. A name is handed ended by a nought byte, so one holding a
-# nought byte is not handed.
+# These routines return a byte count, a descriptor, or an error decoded
+# by `outcome`. A read returns its own buffer. Names containing zero bytes
+# cannot cross the ABI because it uses zero-terminated strings.
 fd_put! : (Fd, List(U8)) -> Nat
 fd_read! : (Fd, Nat) -> (List(U8), Nat)
 fd_open! : (Files, List(U8), Nat, Nat) -> Nat
@@ -193,10 +179,10 @@ flags(Load) -> 19
 made : Mode -> Nat
 made(_) -> 3
 
-# Open `name`, ended by a nought byte as cc65 reads one, so none may be in it,
+# Open `name`, ended by a zero byte as cc65 reads one, so none may be in it,
 # and none reaching above where the program runs. sim65 copies a name, and
-# the nought byte after it, into 1024 bytes of its own without counting, so
-# a longer one is refused here, as Linux refuses one too long: error 36.
+# the zero byte after it, into 1024 bytes of its own without counting, so
+# a longer one is rejected here, as Linux rejects one too long: error 36.
 named! : (Files, List(U8), (Nat, Nat)) -> Result(File, OpenError)
 named!(_, name, _) if name.contains(0) -> Err(Other(22))
 named!(_, name, _) if name.len() > 1023 -> Err(Other(36))
@@ -216,7 +202,7 @@ opened!(_, _, _, _, Ok(fd)) -> Ok(File(Fd(U16.of_nat(fd))))
 opened!(_, _, _, _, Err(code)) -> Err(open_error(code))
 
 # Whether a name reaches above where the program runs: from the root, or by
-# a `..` among the parts its slashes make. sim65 opens what it is handed, so
+# a `..` among the parts its slashes make. sim65 opens what it is passed, so
 # this is the only thing that says no; a link beneath that leads above is
 # not seen.
 escapes : List(U8) -> Bool
@@ -246,9 +232,9 @@ put!(fd, bytes) -> (
   outcome(went).map_err(write_error)
 )
 
-# What the target answers: a number, or an error number that far short of
-# the top of a word, as a kernel answers `-errno`. No error is more than
-# 4095, so an answer that far from the top or nearer is one.
+# What the target returns: a number, or an error number that far short of
+# the top of a word, as a kernel returns `-errno`. No error is more than
+# 4095, so a result that far from the top or nearer is one.
 outcome : Nat -> Result(Nat, Nat)
 outcome(answer) -> answered(answer, answer - 61440)
 

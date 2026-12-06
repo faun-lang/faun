@@ -81,7 +81,7 @@ This is the most portable graphics contract there is, and a good first one:
 - **sim65, a board:** copy to the LCD controller or framebuffer RAM.
 
 - **One copy per frame, into memory the compositor can read.** Faun's list is
-  handed where it lies, and the target copies it into shared memory. At
+  passed where it lies, and the target copies it into shared memory. At
   1920×1080 that's 8 MB, about a millisecond. That's fine for everything
   except a demanding game, which uses the GPU layer. A later optimization: if
   Barb can see that the frame's list is built fresh and never shared, the
@@ -187,7 +187,7 @@ play!(ppu, pad, game) -> (
 - **The loop is the program's, and blocks.** `wait_frame!` comes back once
   the frame has been shown, so a game is one effect calling itself last,
   as a poller's loop is. No reactor entry was needed: the vblank interrupt
-  is answered below Faun, by a routine the cartridge carries, and never
+  is returned below Faun, by a routine the cartridge carries, and never
   calls into the program.
 - **Effects write memory, not the picture.** The PPU may only be written in
   the two thousand cycles after a picture is drawn, and compiled Faun
@@ -195,13 +195,13 @@ play!(ppu, pad, game) -> (
   console's memory, and the interrupt routine copies them in a fixed time
   once the program says the frame is ready. A program that takes longer
   than a frame shows the last one it finished.
-- **Effects take scalars.** A frame described as a list and handed over
+- **Effects take scalars.** A frame described as a list and passed over
   whole would be the pure design, and on this machine building the list
   costs more than the frame has: three sprites moved by `map` take 44
   thousand cycles of a frame's 30 thousand. Bytes known before the program
-  runs, the pictures and the colours, are handed over as lists, since
+  runs, the pictures and the colours, are passed over as lists, since
   those lie in the cartridge and cost nothing to make.
-- **The target answers for three routines**, `poke!`, `peek!` and
+- **The target implements three routines**, `poke!`, `peek!` and
   `frame_shown!`, behind a token only the host module makes. Everything a
   program calls is Faun written over those, which is where the weak
   primitive and the strong guarantee divide here.

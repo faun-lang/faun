@@ -10,7 +10,7 @@ Nat : [Zero, Succ(Nat)].(
   zero = 0
   expect Nat.zero == 0
 
-  # A numeral of a generic type is what its type's `from_nat` answers for
+  # A numeral of a generic type is what its type's `from_nat` returns for
   # the number written, and a natural is already one, whichever it is.
   from_nat : Nat -> Result(Nat, [])
   from_nat(n) -> Ok(n)
@@ -59,7 +59,7 @@ Nat : [Zero, Succ(Nat)].(
   expect 7 % 0 == 7
 
   # `base` to the `exponent`, squaring the base as the exponent halves: as
-  # many steps as the exponent has bits, each going round again. The
+  # many steps as the exponent has bits, each iterating again. The
   # compiler recognizes the walk. With `base.pow(exponent) % modulus`, a
   # power used only by the remainder in the same block can be reduced
   # after every multiplication, without constructing the full power.
@@ -75,7 +75,7 @@ Nat : [Zero, Succ(Nat)].(
 
   # One comparison each way, which the compiler recognizes as instructions,
   # rather than a walk down both counts. `equals` is its `Eq`, which the
-  # compiler answers as the one comparison again.
+  # compiler returns as the one comparison again.
   cmp : (Nat, Nat) -> Order
   cmp(a, b) -> nat_order(nat_below(a, b), nat_same(a, b))
   expect 3.cmp(5) == Lt
@@ -88,9 +88,9 @@ Nat : [Zero, Succ(Nat)].(
   max(a, b) -> (a <= b).select(b, a)
   expect 3.max(5) == 5
 
-  # Bitwise, a bit of the answer for each place either has one: `a & b`,
-  # `a | b` and `a ^ b`. Each walk goes on only while both have bits left.
-  # The compiler recognizes these walks, and answers each as one
+  # Bitwise, a bit of the result for each place either has one: `a & b`,
+  # `a | b` and `a ^ b`. Each walk continues only while both have bits left.
+  # The compiler recognizes these walks, and returns each as one
   # instruction on a word, or a digit at a time past one.
   and : (Nat, Nat) -> Nat
   and(a, b) -> and_bits(a, b, 1, 0)
@@ -138,7 +138,7 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_int(-2) == Err(Negative)
 
   # The greatest common divisor: the largest natural dividing both, so
-  # `gcd(n, 0)` is `n`, and nought only for `gcd(0, 0)`. Euclid's, each step
+  # `gcd(n, 0)` is `n`, and zero only for `gcd(0, 0)`. Euclid's, each step
   # one remainder, which is one instruction where both fit a word and a
   # digit at a time past one.
   gcd : (Nat, Nat) -> Nat

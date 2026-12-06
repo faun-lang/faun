@@ -102,7 +102,7 @@ blocks(state, bytes) if bytes.len() >= 64 -> blocks(compress(state, bytes.take(6
 blocks(state, rest) -> (state, rest)
 
 # The message's last bytes padded to whole blocks: a one bit, as few
-# nought bits as leave room for the length, and the message's length in
+# zero bits as leave room for the length, and the message's length in
 # bits, as a 64-bit word most significant byte first.
 padded : (List(U8), Nat) -> List(U8)
 padded(rest, length) -> (

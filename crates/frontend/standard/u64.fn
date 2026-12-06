@@ -1,8 +1,6 @@
-# 64-bit words: the ring of naturals modulo 18446744073709551616, wrapping by definition
-# rather than overflowing. The wrapper is private, so every `U64` is below
-# its modulus; a numeral is what `from_nat` answers for the number written,
-# worked out where it is compiled, and one `from_nat` refuses is refused
-# there rather than wrapped.
+# Arithmetic on `U64` wraps modulo 2^64. The private wrapper keeps
+# values below that modulus. Numerals use `from_nat` at compile time,
+# where out-of-range literals are errors.
 
 import hasher {Hasher}
 
@@ -54,8 +52,8 @@ U64 : Nat.(
 
   # Bitwise, as `Nat`'s: `a & b`, `a | b` and `a ^ b`. Two words' bits
   # make a word, so the remainder changes nothing and costs nothing; it
-  # says the answer is one even where a word's range is still being
-  # worked out round a loop.
+  # says the result is one even where a word's range is still being
+  # evaluated round a loop.
   and : (U64, U64) -> U64
   and(U64(a), U64(b)) -> U64((a & b) % 18446744073709551616)
   expect (U64.of_nat(12) & 10) == 8
@@ -73,7 +71,7 @@ U64 : Nat.(
   not(U64(a)) -> U64(18446744073709551615 - a)
   expect !U64.of_nat(0) == 0xffffffffffffffff
 
-  # The bits moved up by `amount`, those past the top lost: nought where
+  # The bits moved up by `amount`, those past the top lost: zero where
   # `amount` is the width or more.
   shift_left : (U64, Nat) -> U64
   shift_left(U64(a), amount) if amount < 64 -> of_nat(a * 2.pow(amount))
@@ -116,7 +114,7 @@ U64 : Nat.(
   expect U64.of_nat(0x0000000580000000).count_ones() == 3
 
   # How many bits are clear below the lowest set one, which is its index.
-  # Nought has none set, so all 64 are clear: the width. Taking one borrows
+  # Zero has none set, so all 64 are clear: the width. Taking one borrows
   # from the lowest set bit, setting every bit below it, and those are the
   # ones `word` has clear.
   trailing_zeros : U64 -> Nat
@@ -127,7 +125,7 @@ U64 : Nat.(
   expect U64.of_nat(0xffffffffffffffff).trailing_zeros() == 0
   expect U64.of_nat(0x0000000580000000).trailing_zeros() == 31
 
-  # How many bits are clear above the highest set one. Nought has none set,
+  # How many bits are clear above the highest set one. Zero has none set,
   # so all 64 are clear: the width. The highest set bit is copied into
   # every place below it, and the ones then counted.
   leading_zeros : U64 -> Nat
@@ -171,9 +169,9 @@ U64 : Nat.(
   expect U64.of_nat(0xffffffffffffffff).trailing_ones() == 64
   expect U64.of_nat(0x1fffffffffffffff).trailing_ones() == 61
 
-  # `n` as a word when it fits, and a refusal when it does not: the
-  # checked narrowing. A numeral is what this answers for the number
-  # written, worked out where it is compiled.
+  # `n` as a word when it fits, and an error when it does not: the
+  # checked narrowing. A numeral is what this returns for the number
+  # written, evaluated where it is compiled.
   # The test is against the largest word, as every word's is: how many
   # bits a `U64` takes is read from the test, and one past the largest is
   # a number no machine word holds to compare with.
@@ -185,7 +183,7 @@ U64 : Nat.(
 
   # The number `text` writes in decimal, when it fits: the checked parse,
   # as `from_nat` is the checked narrowing, so a number too large is
-  # refused rather than wrapped.
+  # rejected rather than wrapped.
   from_str : Str -> Result(U64, [Malformed, TooBig])
   from_str(text) -> Nat.from_str(text).map_err(|_| Malformed).and_then(|n| from_nat(n).map_err(|_| TooBig))
 

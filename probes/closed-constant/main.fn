@@ -1,5 +1,5 @@
 # Each of `n` codes looked up in a table of 64 keys, the table a constant:
-# named by the definition the walk calls, and worked out once.
+# named by the definition the walk calls, and evaluated once.
 package {}
 
 import std.host {Host}

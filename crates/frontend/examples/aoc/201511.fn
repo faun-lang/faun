@@ -6,7 +6,7 @@
 # sanitising jump clears any the input arrived with, since every password
 # between is invalid anyway. The space is finite: there are 23^8
 # passwords of eight letters without i, l and o, so 26^8 tries are more
-# than enough, the search counts down from there, and reaching nought means
+# than enough, the search counts down from there, and reaching zero means
 # no valid password of this length exists.
 
 confusing : U8 -> Bool

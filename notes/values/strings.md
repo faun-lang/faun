@@ -21,7 +21,7 @@ Str : List(U8).(
 (Excerpt from `str.fn`.) No other module can name the wrapper, so every
 `Str` came from a literal or through a method that kept it valid. String
 syntax is the one thing outside `str.fn` that builds one directly. Bytes
-become text through `Str.from_utf8`, which answers `Err(InvalidUtf8)` for
+become text through `Str.from_utf8`, which returns `Err(InvalidUtf8)` for
 ill-formed input, or `Str.from_ascii`; text becomes bytes through
 `to_utf8`. Machine lowering holds a `Str` as its list is held, a buffer and
 a length.
@@ -87,7 +87,7 @@ A `Str`'s `to_str` writes it as a literal would: in double quotes, with
 among a list's elements, a tuple's members or a tag's fields reads as one,
 and `["a", "b, c"]` is not taken for three. Whether a splice's value is a
 `Str` is known once its type is, so a generic definition splicing a value
-it was handed shows a `Str` as its text too, and asking `x.to_str()`
+it was passed shows a `Str` as its text too, and asking `x.to_str()`
 instead gives the literal.
 
 A string in a pattern is a test of equality, asked before the clause's
@@ -104,7 +104,7 @@ verb(_) -> 0
 ## Text and bytes
 
 Where data may not be text, it stays `List(U8)`. The host's streams read
-and write bytes; `read_to_str!` is the one read that validates, answering
+and write bytes; `read_to_str!` is the one read that validates, returning
 `InvalidUtf8` among its errors. The `run_stdin!` runner hands a program its
 input as `List(U8)`, so a program hashing or decoding it pays for no check,
 and one that wants text asks `Str.from_utf8` itself.
@@ -112,7 +112,7 @@ and one that wants text asks `Str.from_utf8` itself.
 A character literal is a numeral, its scalar value, and may name it by
 number, `'\u{e9}'`. At a `U8` it must be ASCII, below 128, so `'a'` matches
 the byte `"a"` holds. Any other character is more than one byte in UTF-8,
-so it is refused there, with its bytes shown and the two ways out offered:
+so it is rejected there, with its bytes shown and the two ways out offered:
 
 ```
 error: `'é'` is not one byte in UTF-8, so it cannot be a `U8`
@@ -182,7 +182,7 @@ The cost is that `${x}` and `x.to_str()` differ for a `Str`, and only for a
 splice for a part shown as text, `"${degrees}°C"`, and `to_str` for one
 shown as a value. Where the type is generic, the splice is decided when
 the definition is specialized, as `&` on `Bool` is. A `Str`'s `to_str`
-also walks its bytes and builds a new string, where it once answered the
+also walks its bytes and builds a new string, where it once returned the
 string it had.
 
 ### Why not a second member for a value shown inside another?
@@ -198,9 +198,9 @@ ambiguous.
 ### Why is a splice of a `Str` decided at specialization?
 
 Because only then is its type always known. Decided where it is checked, a
-generic definition splicing a value it was handed would quote a `Str`, and
-the runners, which splice what a program answers, would print a program
-answering a `Str` in quotes. The splice is checked as a `to_str` call, so
+generic definition splicing a value it was passed would quote a `Str`, and
+the runners, which splice what a program returns, would print a program
+returning a `Str` in quotes. The splice is checked as a `to_str` call, so
 a generic one still asks `to_str` through its `where` bound.
 
 ### Why `${…}` rather than `{…}`?
@@ -215,7 +215,7 @@ occurs in text, and `\$` escapes it where it does.
 Because a `U8` in Faun is a byte of UTF-8 text, and a byte from 128 to 255
 is never a whole character there. `'é'` at a `U8` used to be 233, which is
 `é` only in Latin-1: `byte == 'é'` compiled and could never match a byte of
-a Faun string, since `"é"` holds `0xc3` then `0xa9`. Refusing it turns that
+a Faun string, since `"é"` holds `0xc3` then `0xa9`. Rejecting it turns that
 silent mismatch into an error naming the bytes. The cost is that a program
 that does mean the byte 233 writes `0xe9`, which says what it means. At the
 wider types a character is its scalar value, which is what a code point is.
@@ -238,7 +238,7 @@ names then had to work around the gap, so it gained this one.
 ## History
 
 - **2026-11-04:** a character at a `U8` must be ASCII. `'é'` there had been
-  233 and `'€'` out of range; both are refused now, naming their bytes. The
+  233 and `'€'` out of range; both are rejected now, naming their bytes. The
   lexer began reading `'\u{…}'`, which the standard library's README and
   the tree-sitter grammar already described. Found while writing this note,
   which had to set `'é'` at a `U8` as 233 beside `"é".to_utf8()` as

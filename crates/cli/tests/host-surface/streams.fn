@@ -1,4 +1,4 @@
-# The streams every host answers for, each method's type spelled out. Every
+# The streams every host supports, each method's type spelled out. Every
 # target checks this, so a host whose method drifts from the others' fails
 # here, rather than in a program that ran on the others.
 

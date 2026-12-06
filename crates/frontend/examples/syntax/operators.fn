@@ -15,8 +15,8 @@ expect True ^ True == False
 expect (True ^ True) == False
 expect 1 < 2 & 2 <= 2 & 3 > 2 & 3 >= 3 & 1 != 2
 
-# On `Bool`, `&` and `|` work out their right side only where the left has
-# not decided the answer, so a recursion may stop at either.
+# On `Bool`, `&` and `|` evaluate their right side only where the left has
+# not decided the result, so a recursion may stop at either.
 even : Nat -> Bool
 even(n) -> n == 0 | odd(n - 1)
 

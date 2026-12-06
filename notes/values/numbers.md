@@ -2,7 +2,7 @@
 
 This note owns Faun's integers: how a numeral gets its type, the
 arbitrary-precision `Nat` and `Int`, the fixed-width words `U8`, `U16`, `U32`
-and `U64`, and what arithmetic answers at its edges, such as subtraction
+and `U64`, and what arithmetic returns at its edges, such as subtraction
 below zero, division by zero and the sign of a remainder. Floats have their
 own note.
 
@@ -31,12 +31,12 @@ not gain literal syntax by defining a conversion from `Nat`. Call the
 conversion explicitly.
 
 A numeral is a `Nat`, and at an `Int` or a word it is shorthand for the
-type's constructor from a natural: what its `from_nat` answers for the
-number written, worked out where the numeral is compiled. `200` at a `U8`
-is the value `U8.from_nat(200)` answers `Ok` with, and `3` at an `Int` the
-one `Int.from_nat(3)` does, which refuses nothing. `from_nat` answers `Err` for
-`300`, so `300` written where a `U8` is wanted is refused, as pattern or
-expression, with the answer in the note:
+type's constructor from a natural: what its `from_nat` returns for the
+number written, evaluated where the numeral is compiled. `200` at a `U8`
+is the value `U8.from_nat(200)` returns `Ok` with, and `3` at an `Int` the
+one `Int.from_nat(3)` does, which rejects nothing. `from_nat` returns `Err` for
+`300`, so `300` written where a `U8` is wanted is rejected, as pattern or
+expression, with the result in the note:
 
 ```
 error: `300` is out of range for `U8`
@@ -45,7 +45,7 @@ error: `300` is out of range for `U8`
 
 Nothing else says which numbers a word takes: no bound is declared beside
 the type, and the compiler calls nothing a program could not. `-1` is
-refused too, a word having no negative numerals. The refusal is of what is
+rejected too, a word having no negative numerals. The error is of what is
 written, not of what is computed: `U8.wrap(300)` is `44`, since wrapping
 is what a `U8` means. `Nat` and `Int` take a numeral of any
 size, so `0x10000000000000000` is `18446744073709551616`.
@@ -71,9 +71,9 @@ Int : [Pos(Nat), NegSucc(Nat)]
 ```
 
 (Excerpts from `nat.fn` and `int.fn`.) `NegSucc(n)` is `-(n + 1)`, so zero
-is only `Pos(0)` and every integer has one spelling. `Int.abs` answers a
-`Nat`; `Nat.from_int` answers `Err(Negative)` for a negative one.
-`Nat.gcd` is the greatest common divisor, nought only for two noughts, and
+is only `Pos(0)` and every integer has one spelling. `Int.abs` returns a
+`Nat`; `Nat.from_int` returns `Err(Negative)` for a negative one.
+`Nat.gcd` is the greatest common divisor, zero only for two zeros, and
 there is no `Int.gcd`: two integers' is their magnitudes',
 `Nat.gcd(a.abs(), b.abs())`, a natural whatever the signs.
 
@@ -102,7 +102,7 @@ every `a` and `b` of every type, zero included.
 
 The clauses specify the operations; they are not how they run. Barb, the
 compiler's optimizing tier ([Barb](../machine/barb.md)), recognizes a definition by
-the shape of its equations, checked by induction, and answers a call of it
+the shape of its equations, checked by induction, and returns a call of it
 as the one operation it is: addition, monus, multiplication, division,
 remainder, comparison, power, and the bitwise walks. It never reads a name.
 A program's own counting type, spelled nothing like `Nat`, is recognized
@@ -178,7 +178,7 @@ have `&`, `|`, `^`, `!`, `shift_left` and `shift_right`, written `<<` and
 `>>`, `rotate_left` and `rotate_right`; a shift by the width or more is
 zero. They count their bits as Rust's integers do: `count_ones`,
 `trailing_zeros`, the index of the lowest set bit, and `leading_zeros`,
-each a `Nat`, and the last two the width for nought; `count_zeros`,
+each a `Nat`, and the last two the width for zero; `count_zeros`,
 `leading_ones` and `trailing_ones` count the complement's. `Int` has no bitwise
 operations. `wrap` keeps the destination's low bits, whether the input is a `Nat` or
 another word: `U8.wrap(256)` is 0 and `U8.wrap(300)` is 44.
@@ -188,7 +188,7 @@ On word types, `of_nat` is a compatibility spelling that wraps, not the
 constructor used for literals.
 
 Each word is held in machine words, and so is its arithmetic. A `U32`'s
-sums and products are worked out at 64 bits and narrowed after. A `U64`'s
+sums and products are evaluated at 64 bits and narrowed after. A `U64`'s
 exact sum or product can pass 64 bits, but its low 64 bits are the sum or
 product of its operands' low bits, so the compiler recognizes the
 remainder by 2^64 and works it out at 64 bits, wrapping: one `add` or
@@ -204,7 +204,7 @@ So that one spelling serves every integer type, with no suffixes like
 Rust's `3u8` and no casts. Generic code needs nothing more: `double` above
 works for naturals and bytes alike. The list of types is closed so that a
 numeral always means an exact integer: each type on it either holds the
-written value or refuses it at compile time. Haskell lets any `Num`
+written value or rejects it at compile time. Haskell lets any `Num`
 instance take a literal through `fromInteger`, so `300 :: Word8` is
 `44`, with at most a warning.
 
@@ -243,10 +243,10 @@ either runs out. The standard library leans on it.
 `Str.pad_end(text, width)` appends `" ".repeat(width - scalars(text))`
 spaces, and text already wider gets none, with no comparison written.
 
-The alternatives each cost more. Answering an `Int` would turn every
-countdown's type over, and answering a `Result` would put a `?` on every
+The alternatives each cost more. Returning an `Int` would turn every
+countdown's type over, and returning a `Result` would put a `?` on every
 subtraction. The cost of monus is that a mistaken `a - b` with `b > a`
-answers 0 quietly. When the sign matters, compare first or work in `Int`:
+returns 0 quietly. When the sign matters, compare first or work in `Int`:
 `Int.of_nat(3) - 5` is `-2`.
 
 ### Why are the words rings that wrap?
@@ -283,7 +283,7 @@ it. A division that could trap would be an effect, fixed in place
 The cost is that a zero divisor gives a plausible answer rather than an
 error, so test the divisor where zero means a mistake. Earlier designs
 tried the other options. One trapped and offered checked variants, which
-gave pure code a way to crash. Another answered `a % 0 = 0`, which breaks
+gave pure code a way to crash. Another returned `a % 0 = 0`, which breaks
 the identity.
 
 ### Why Euclidean signed division?
@@ -291,12 +291,12 @@ the identity.
 So the remainder is never negative: `0 <= a % b < |b|` for any nonzero `b`
 of either sign, and `%` is usable as an index or a position on a dial:
 `-5 % 100` is `95`, not `-5`. The identity still holds, and on non-negative
-operands the answers are `Nat`'s.
+operands the results have type `Nat`.
 
 The cost is surprise for anyone from C, Rust or Java, whose `/` truncates.
 `-7 / 2` is `-4` here and `-3` there. Python floors, which agrees for a
 positive divisor but not a negative one: `7 % -3` is `-2` in Python and `1`
-in Faun. Rust's `div_euclid` and `rem_euclid` give Faun's answers.
+in Faun. Rust's `div_euclid` and `rem_euclid` give Faun's returns.
 
 ## Related
 

@@ -93,42 +93,42 @@ masked(b) -> (b & U8.of_nat(8)) == U8.of_nat(8)
 ```
 
 Without the parentheses, `b & U8.of_nat(8) == U8.of_nat(8)` is
-`b & (… == …)`, a `U8` and a `Bool`, and is refused: "argument 1 of `and`
+`b & (… == …)`, a `U8` and a `Bool`, and is rejected: "argument 1 of `and`
 should be `U8`, but is `Bool`".
 
 `&` binds before `|`, so `b & c | !b & d` is `(b & c) | (!b & d)`. `^`
 has no order with either: beside `&` or `|` it takes parentheses, and
-`a ^ b & c` is refused as it is read, "`^` and `&` need parentheses
+`a ^ b & c` is rejected as it is read, "`^` and `&` need parentheses
 together: write `(a ^ b) & c` or `a ^ (b & c)`". It chains with itself,
 `a ^ b ^ c`, read left first.
 
 ### On `Bool`, the right side waits
 
-On `Bool`, `&` and `|` work out their right side only where the left has
-not decided the answer. This is promised:
+On `Bool`, `&` and `|` evaluate their right side only where the left has
+not decided the result. This is promised:
 
 ```ruby
 odd : Nat -> Bool
 odd(n) -> n != 0 & !odd(n - 1)
 ```
 
-stops at nought, and `1 == 1 | spin(0)` answers `True` even where `spin`
+stops at zero, and `1 == 1 | spin(0)` returns `True` even where `spin`
 never comes back. The compiler makes the operator a match on the left
 side, with the right side only in the arm that needs it. The method call
-`a.or(b)` is not the operator: it is an ordinary call, and works out both
+`a.or(b)` is not the operator: it is an ordinary call, and evaluates both
 arguments first, as every call does.
 
 Four rules follow from the right side perhaps not running. `?` on the
-right of `&` or `|` is refused, since it would leave from a side that may
-not be worked out; `=` binds no name of the body there; a `!` call there
-is refused, on a line of a block in parentheses as anywhere else in an
+right of `&` or `|` is rejected, since it would leave from a side that may
+not be evaluated; `=` binds no name of the body there; a `!` call there
+is rejected, on a line of a block in parentheses as anywhere else in an
 operand, since an effect stands at the top of a line
 ([effects](effects.md)) and a skipped one would be silent; and a name a
 test on the left binds is seen on the right, along an `&`, only because
 the right runs only where the test held: `r is Ok(v) & v < 100`. The
 linearity check reads the right side as a branch too: a `File` a test
-there takes apart is still held where the left decided, and is refused
-as used up on one way and kept on the other.
+there destructures is still held where the left decided, and is rejected
+as consumed on one way and kept on the other.
 
 For any other type an operator's right side is an argument like any other.
 Where the method reads it on some paths only, the optimizer may leave it
@@ -140,9 +140,9 @@ but that is not promised.
 `<<` and `>>` are `shift_left` and `shift_right`, on `Nat` and the unsigned
 words. The count is a `Nat` whatever the word, so a numeral count is typed
 from the method's parameter, `b << 3`, and a word count is converted,
-`b << n.to_nat()`. `>>` brings in noughts from the top: there are no signed
+`b << n.to_nat()`. `>>` brings in zeros from the top: there are no signed
 words, and `Int` has no shifts. A word shifted by its width or more is
-nought, `U8.of_nat(1) << 8 == 0`; a `Nat` has no width and grows,
+zero, `U8.of_nat(1) << 8 == 0`; a `Nat` has no width and grows,
 `1 << 100`.
 
 A shift binds tighter than a comparison, so `x << 3 == y` is
@@ -158,9 +158,9 @@ word : (U8, U8) -> U16
 word(hi, lo) -> (U16.of_u8(hi) << 8) | U16.of_u8(lo)
 ```
 
-Without them, `hi << 8 | lo` is refused at the second operator: "`<<` and
+Without them, `hi << 8 | lo` is rejected at the second operator: "`<<` and
 `|` need parentheses together: write `(hi << 8) | lo` or
-`hi << (8 | lo)`". A shift does not chain: `x << a << b` is refused with
+`hi << (8 | lo)`". A shift does not chain: `x << a << b` is rejected with
 "`<<` does not chain: write `(x << a) << b`". The names stay, and
 `x.shift_left(3)` is the same call as `x << 3`.
 
@@ -178,9 +178,9 @@ and a type's operators keep to it by convention:
   they are `later.since(earlier)` and `instant.minus(duration)`.
 - **Closed, by default.** `+`, `-`, `*`, `/`, `%`, `&`, `|` and `^` take
   two of a type and answer that type, as numbers do, `Order.or` does and
-  `Result.or` does. A fallback that answers a different type is a method,
+  `Result.or` does. A fallback that returns a different type is a method,
   `ok_or`, not `|`. A shift takes its type and a count of places,
-  `(U8, Nat) -> U8`, and answers its type.
+  `(U8, Nat) -> U8`, and returns its type.
 - **The most natural partner, where not closed.** A quantity is scaled by a
   plain number, `Money * Nat -> Money`, since `Money * Money` means nothing;
   an offset moves a point, `Instant + Duration -> Instant`. Pick the one
@@ -210,19 +210,19 @@ Loosest first; each level is left-associative, but for the shifts:
 So `True | False & False` is `True | (False & False)`, and `!!True` is
 `!(!True)`. `^` is at `|`'s level against everything but `&` and `|`:
 `x == 1 ^ y == 2` is `(x == 1) ^ (y == 2)`. Beside `&` or `|`, as
-`a ^ b & c`, `a & b ^ c`, `a ^ b | c` or `a | b ^ c`, it is refused at the
+`a ^ b & c`, `a & b ^ c`, `a ^ b | c` or `a | b ^ c`, it is rejected at the
 second operator, which offers both groupings, `(a ^ b) & c` and
 `a ^ (b & c)`. A shift is ordered only against comparisons and what binds
 tighter: `x << 3 == y` is `(x << 3) == y`, and `-x << 3` is `(-x) << 3`.
 Beside arithmetic, `&`, `|`, `^` or another shift, as `x << 3 + 1`,
-`x + 1 << 3` or `x << 3 | y`, it is refused at the second operator, which
-offers both groupings, and `x << a << b` is refused as a chain. A
+`x + 1 << 3` or `x << 3 | y`, it is rejected at the second operator, which
+offers both groupings, and `x << a << b` is rejected as a chain. A
 comparison between orders both: `a & x << 3 == y` is
 `a & ((x << 3) == y)`. A prefix takes the whole call after it:
 `-x.abs()` is `-(x.abs())`; where that fails to check, the compiler's help
 offers `(-x).abs()`. A test tested again or compared,
-`x is A is B` or `x is 3 == y`, is refused. A line beginning with an infix
-operator goes on with the line before, so a long condition may break before
+`x is A is B` or `x is 3 == y`, is rejected. A line beginning with an infix
+operator continues with the line before, so a long condition may break before
 its `&`.
 
 ## Rationale
@@ -243,7 +243,7 @@ operation the table lacks, such as a dot product. That is a named method.
 
 ### Why do the four orderings come from one `cmp`?
 
-An order is one fact. Four functions answering `Bool` are four views of it
+An order is one fact. Four functions returning `Bool` are four views of it
 that nothing stops from disagreeing, with `a < b` and `a > b` both true.
 Reading all four from one `Order` makes that unwritable: they read the same
 value, and exactly one of `Lt`, `Eq` and `Gt` holds because `Order` has
@@ -268,7 +268,7 @@ would change.
 ### Why this precedence?
 
 Faun wants as little syntax as it can have, and rules a reader can apply
-the same way every time, or work out in their head without a table. For
+the same way every time, or evaluate in their head without a table. For
 precedence that means two things: every grouping the language makes for
 you should be one most programmers already make, and where programmers
 genuinely disagree, the language should ask rather than guess. A third
@@ -280,7 +280,7 @@ combine, and "and" before "or" as in Boolean algebra. What is left to
 remember is that `^` and the shifts have no place among the combining
 operators and arithmetic, and the compiler says so when it matters. Every
 grouping the language makes for you is one the languages around it make
-too, and those they disagree on are the ones it refuses.
+too, and those they disagree on are the ones it rejects.
 
 It keeps lines quiet where they are most common. Conditions join
 comparisons far more often than code masks bits, and they need no
@@ -311,8 +311,8 @@ has a place in it.
 `a & (b == c)`; "tighter", `(a & b) == c`. "Under `+`" is looser than `+`
 and `-` and tighter than `&`, as C, C++, C#, Java, JavaScript, Rust and
 Python all have it. C and C++ compilers allow every mix and warn on some
-under `-Wall`; Carbon refuses a pair its partial order leaves unordered;
-Pony and Pyret refuse any two different operators side by side.
+under `-Wall`; Carbon rejects a pair its partial order leaves unordered;
+Pony and Pyret reject any two different operators side by side.
 
 Four things stand out. Languages agree that `&` binds before `|`, the
 order Boolean algebra gives "and" and "or". They agree that a shift binds
@@ -325,7 +325,7 @@ and that Carbon's
 [precedence proposal](https://docs.carbon-lang.dev/proposals/p000555-operator-precedence.html)
 names both as rules developers do not reliably remember. Carbon's answer is
 a partial order: a rule only where "most or all developers" would
-reliably remember it, and otherwise none, so the expression is refused;
+reliably remember it, and otherwise none, so the expression is rejected;
 when in doubt, leave the rule out, since one can be added later and not
 easily taken away.
 
@@ -360,7 +360,7 @@ either.
 - **Compare, then combine, with `&`, `|` and `^` unordered among
   themselves.** Carbon's design read onto Faun, whose `&` and `|` are its
   `and` and `or`. Built first, then relaxed: and-before-or is the one
-  ordering among the three that languages agree on, and refusing it buys
+  ordering among the three that languages agree on, and rejecting it buys
   little, while a line such as MD5's `b & c | !b & d` reads naturally to
   anyone who knows it.
 - **Compare, then combine; and before or; `^` unordered with both.** The
@@ -382,14 +382,14 @@ about:
 - **A shift inside a comparison beside `&`, `|` or `^`.** `a & x << 3 == y`
   is `a & ((x << 3) == y)`, each pair ordered, and so is
   `a == x << 3 & y`. A reader from Go, whose `&` and `<<` share a level
-  above `==`, reads both otherwise; on numbers the type of `and` refuses
+  above `==`, reads both otherwise; on numbers the type of `and` rejects
   them, with the parenthesized form as help, but on `Bool` the first
   checks.
 
-A [linter](../lints.md) could flag them without the language refusing
+A [linter](../lints.md) could flag them without the language rejecting
 them. The tree-sitter grammar keeps an order for `^` and the shifts, C's,
 and accepts them mixed, so an editor does not underline them; the compiler
-refuses them.
+rejects them.
 
 ### Why do `&`, `|` and `^` sit looser than comparisons?
 
@@ -397,7 +397,7 @@ Because combining comparisons is what conditions do: `x == 3 & y == 5` and
 `n == 0 | odd(n - 1)` need no parentheses. C puts its bitwise operators
 at the same place, and the cost is the one C has, that a mask test needs
 parentheses, `(b & mask) == mask`. In C the unparenthesized form compiles
-and does the wrong thing; in Faun it is a `U8` and a `Bool` handed to one
+and does the wrong thing; in Faun it is a `U8` and a `Bool` passed to one
 `and`, which is a type error. The error is a type's, at the operand, so it
 says what the precedence is and what to write:
 
@@ -436,7 +436,7 @@ before sums, so `a & b | c` is `(a & b) | c` in each and in Faun. Where `^`
 goes they do not agree: C, Rust and Python put it between `&` and `|`, Go
 at `|`'s level, beside `+`. So `a | b ^ c` is `a | (b ^ c)` to a reader
 from C and `(a | b) ^ c` to a reader from Go, and neither is wrong about
-their language. So Faun refuses it rather than guess, and the parentheses
+their language. So Faun rejects it rather than guess, and the parentheses
 say which is meant. This is Carbon's rule, "if in doubt, leave it out": an
 operator pair whose order a reader may doubt has none, and takes
 parentheses.
@@ -476,17 +476,17 @@ width. `x << 3` types its `3` from the method's parameter, as any numeral
 argument is typed, so a literal count costs nothing, and a count held as
 a `Nat` costs nothing at run time either, since range analysis keeps a
 bounded `Nat` a word. A count of a word type would ask which word, and
-would have to wrap or refuse.
+would have to wrap or reject.
 
 Only `Nat` and the unsigned words shift, so `>>` is always a logical
 shift and there is no `>>>`: a sign to carry would need a signed word,
 which Faun does not have, and `Int` has no bitwise operations, since a
 two's complement bit pattern is not its value. A shift by the width or
-more is nought, as the bits shifted out are gone, where C leaves it
+more is zero, as the bits shifted out are gone, where C leaves it
 undefined and x86 shifts by the count modulo the width.
 
 The cost is parentheses in `x << 3 | y`, which C reads without them, and
-in `1 << n - 1`, which Faun reads neither way; the refusal names both
+in `1 << n - 1`, which Faun reads neither way; the error names both
 groupings.
 
 ### Why do `&` and `|` on `Bool` skip their right side?
@@ -497,7 +497,7 @@ side reads, `xs.first() is Ok(x) & x > 10`, where the right side has no
 `x` to read unless the test held. Without the promise, every such line
 would be an `if` or a guard. The cost is that `&` and `|` on `Bool` are the
 one place an operator is not an ordinary call, which is why `?` and a `!`
-call on their right are refused.
+call on their right are rejected.
 
 ### Why may an operator's operands differ in type?
 
@@ -532,17 +532,17 @@ it does.
   right of `&` or `|` was accepted and skipped where the left decided, a
   `close!` there leaking its `File` unseen by the linearity check, which
   takes the right side to use nothing up. A block inside any expression
-  now keeps its lines from standing alone, so the effect is refused as in
+  now keeps its lines from standing alone, so the effect is rejected as in
   any operand. No program changed.
 - **2026-11-21:** `<<` and `>>` became operators, `shift_left` and
   `shift_right` as every operator is a method, on `Nat` and the unsigned
   words. A shift binds tighter than a comparison and has no order with
   arithmetic, `&`, `|`, `^` or another shift: beside any of them it is
-  refused without parentheses, and it does not chain. No program changed;
+  rejected without parentheses, and it does not chain. No program changed;
   the named calls stay. The operator precedence note, with what other
   languages do and the designs considered, was merged into this one.
 - **2026-11-20:** `^` lost its place between `|` and `&`: beside either
-  it is refused without parentheses, and against everything else it
+  it is rejected without parentheses, and against everything else it
   stands at `|`'s level, chaining with itself. `&` before `|` is kept. No
   program mixed them.
 - **2026-11-17:** a type error at the operand of `&`, `|` or `^` whose
