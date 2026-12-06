@@ -16,6 +16,7 @@ pub(crate) fn lower(text: &str, target: &dyn Target) -> Result<Program, String> 
     let barb = ::faun_frontend::lower_to_barb(&path, &faun_driver::platform(target));
     fs::remove_dir_all(dir).expect("the scratch source to go");
     faun_driver::lower_to_machine_ir(&faun_driver::optimize(barb?, target), target)
+        .map_err(String::from)
 }
 
 /// [`lower`], with every count of a word's bits answered by its body, as
@@ -56,6 +57,7 @@ pub(crate) fn expectations_at(
 ) -> Result<Program, String> {
     let barb = ::faun_frontend::lower_tests_to_barb(path, &faun_driver::platform(target))?.barb;
     faun_driver::lower_to_machine_ir(&faun_driver::optimize(barb, target), target)
+        .map_err(String::from)
 }
 
 /// The same, without optimizing Barb, for a test of shapes the optimizer
@@ -74,7 +76,7 @@ pub(crate) fn unoptimized(text: &str, target: &dyn Target) -> Result<Program, St
         barb.clone(),
         &faun_core::ir::barb_target(&barb, &routines),
     );
-    faun_driver::lower_to_machine_ir(&built, target)
+    faun_driver::lower_to_machine_ir(&built, target).map_err(String::from)
 }
 
 /// Write `text` as the entry module of a fresh scratch directory.
