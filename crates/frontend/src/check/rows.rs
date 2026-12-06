@@ -1,6 +1,51 @@
-use super::{Checker, Coverage, CoverageRow, Reading, Symbol, Ty, View, h, show};
+use super::unify::contains;
+use super::{Checker, Coverage, CoverageRow, Mismatch, Reading, Symbol, Ty, View, h, show};
 
 impl Checker<'_> {
+    /// Report a pattern's tag that no value of `ty` can have.
+    ///
+    /// A result's row is open only so that callers can join it with their own
+    /// tags, and a test must not join it. A row still being inferred may gain
+    /// the tag from a definition or a method not yet settled.
+    pub(super) fn impossible_tag(&self, label: Symbol, ty: Ty) -> Option<Mismatch> {
+        let View::Variants(tags, Some(tail)) = self.infer.resolve(ty).view() else {
+            return None;
+        };
+        let View::Var(rest) = tail.view() else {
+            return None;
+        };
+        if tags.iter().any(|(found, _)| *found == label)
+            || !self.infer.is_produced(rest)
+            || self.is_undecided(rest)
+        {
+            return None;
+        }
+        let tags = tags
+            .iter()
+            .map(|(name, fields)| (*name, fields.to_vec()))
+            .collect();
+        Some(Mismatch::NotAmong {
+            tags: vec![label],
+            row: Ty::variants(tags, None),
+        })
+    }
+
+    fn is_undecided(&self, rest: u32) -> bool {
+        let mentions = |ty: Ty| contains(self.infer.resolve(ty), rest);
+        self.open.iter().any(|name| mentions(self.values[name].ty))
+            || self.pending_methods.iter().any(|pending| {
+                !pending.resolved
+                    && (mentions(pending.receiver)
+                        || mentions(pending.result)
+                        || pending.arguments.iter().any(|argument| mentions(*argument)))
+            })
+            || self
+                .pending_join_inputs
+                .iter()
+                .flatten()
+                .any(|input| mentions(input.ty) || mentions(self.joins[input.join].result_ty))
+    }
+
     /// Close a tag row when its patterns enumerate all accepted tags.
     ///
     /// Without closure, clauses for only `A` and `B` would still let callers

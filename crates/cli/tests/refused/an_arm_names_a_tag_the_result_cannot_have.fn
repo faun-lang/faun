@@ -1,0 +1,6 @@
+status(n) -> if n == 0 then Done else Failed
+label(n) -> status(n) is (
+  Dnoe then "done"
+  _ then "not done"
+)
+expect label(0) == "not done"
