@@ -66,7 +66,7 @@ const POSITIONS: [Position; 7] = [
 ];
 
 #[test]
-fn every_wiki_position_gives_the_wikis_counts() {
+fn wiki_positions_match_perft() {
     let built = BuiltExamples::new("chess", &["perft"]);
     for Position { fen, depth, count } in POSITIONS {
         assert_eq!(
@@ -78,7 +78,7 @@ fn every_wiki_position_gives_the_wikis_counts() {
 }
 
 #[test]
-fn the_start_positions_divide_is_the_one_engines_print() {
+fn start_divide_matches_engines() {
     let built = BuiltExamples::new("chess", &["perft"]);
     let output = built.command("perft").arg("2").output().unwrap();
     assert!(output.status.success());
@@ -91,7 +91,7 @@ g2g3: 20\ng2g4: 20\nh2h3: 20\nh2h4: 20\n\nNodes searched: 400\n";
 }
 
 #[test]
-fn a_fen_it_cannot_read_is_refused_with_why() {
+fn rejects_bad_fen_with_reason() {
     let built = BuiltExamples::new("chess", &["perft"]);
     let output = built
         .command("perft")

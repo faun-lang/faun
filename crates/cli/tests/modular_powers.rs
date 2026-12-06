@@ -5,7 +5,7 @@ mod support;
 use support::{Counted, Package, run_counting_fuel};
 
 #[test]
-fn large_powers_are_reduced_before_they_grow() {
+fn reduces_large_powers_early() {
     let package = Package::new(
         "large-modular-power",
         r#"
@@ -38,7 +38,7 @@ fn large_powers_are_reduced_before_they_grow() {
 }
 
 #[test]
-fn zero_moduli_and_other_uses_preserve_the_original_arithmetic() {
+fn keeps_other_arithmetic() {
     let package = Package::new(
         "modular-power-edges",
         r#"

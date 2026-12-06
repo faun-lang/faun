@@ -285,7 +285,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_redirect_is_read_from_where_it_was_given() {
+    fn resolves_relative_redirect() {
         let from = "https://example.com/a/b/x.tar.zst";
         assert_eq!(
             resolve_redirect(from, "https://cdn.example.com/y"),

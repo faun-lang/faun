@@ -22,7 +22,7 @@ fn assert_prints_everywhere(package: &Package, expected: &str) {
 }
 
 #[test]
-fn a_list_of_strings_read_every_round_is_the_same_every_round() {
+fn hoists_string_list_from_loop() {
     // Built once, the list is shared by the rounds, so each append is to a
     // copy and the next round reads the list as it was.
     let package = Package::new(
@@ -54,7 +54,7 @@ fn a_list_of_strings_read_every_round_is_the_same_every_round() {
 }
 
 #[test]
-fn a_constant_list_of_small_naturals_is_laid_out_in_the_image() {
+fn lays_out_natural_list() {
     // Both lists are known before the program runs, so they are data in the
     // image, read where they are, not built a push at a time.
     let package = Package::new(
@@ -88,7 +88,7 @@ fn a_constant_list_of_small_naturals_is_laid_out_in_the_image() {
 }
 
 #[test]
-fn a_constant_table_of_records_is_laid_out_in_the_image() {
+fn lays_out_record_table() {
     // The table is far more than the tier above computes as one value, but
     // every part is known, so it is laid out in the image whole, and a
     // record grown from it grows a copy.

@@ -26,7 +26,7 @@ fn faun(args: &[&str]) -> Ran {
 }
 
 #[test]
-fn bare_faun_prints_the_help_as_a_misuse() {
+fn bare_faun_prints_help() {
     let Ran {
         status,
         stdout: out,
@@ -47,7 +47,7 @@ fn bare_faun_prints_the_help_as_a_misuse() {
 }
 
 #[test]
-fn every_example_in_the_help_works() {
+fn help_examples_work() {
     let package = Package::new(
         "usage-examples",
         r"
@@ -87,7 +87,7 @@ fn every_example_in_the_help_works() {
 }
 
 #[test]
-fn a_source_file_given_as_a_command_is_shown_how_to_run_it() {
+fn source_as_command_shows_run() {
     let Ran {
         status,
         stdout: out,
@@ -109,7 +109,7 @@ fn a_source_file_given_as_a_command_is_shown_how_to_run_it() {
 }
 
 #[test]
-fn a_misspelt_command_is_told_the_nearest_without_a_file_hint() {
+fn suggests_nearest_command() {
     let Ran {
         status,
         stderr: said,
@@ -123,7 +123,7 @@ fn a_misspelt_command_is_told_the_nearest_without_a_file_hint() {
 }
 
 #[test]
-fn a_command_missing_its_argument_says_what_and_its_usage() {
+fn missing_argument_shows_usage() {
     let Ran {
         status,
         stdout: out,
@@ -162,7 +162,7 @@ fn a_command_missing_its_argument_says_what_and_its_usage() {
 }
 
 #[test]
-fn the_version_is_one_line() {
+fn version_is_one_line() {
     let Ran {
         status,
         stdout: out,

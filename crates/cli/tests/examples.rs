@@ -14,7 +14,7 @@ fn example(name: &str) -> PathBuf {
 }
 
 #[test]
-fn advent_of_code_2015_day_one_answers_the_puzzle_examples() {
+fn advent_2015_day_one_examples() {
     let cases: &[(&str, &str)] = &[
         ("(())", "Ok({part1: 0, part2: 0})\n"),
         ("(()(()(", "Ok({part1: 3, part2: 0})\n"),
@@ -30,7 +30,7 @@ fn advent_of_code_2015_day_one_answers_the_puzzle_examples() {
 }
 
 #[test]
-fn word_squares_are_read_and_said_a_line_each() {
+fn word_squares_print_by_line() {
     let words = "ghijklmno\nabcdefghi\ndefxyzjkl\ndefxyzzzz\n";
     assert_eq!(
         support::run_file(&example("squares.fn"), words.as_bytes()),
@@ -61,7 +61,7 @@ fn word_break_uses_utf8_suffixes() {
 }
 
 #[test]
-fn minimal_hello_says_hello() {
+fn minimal_hello_prints_hello() {
     assert_eq!(
         support::run_file(&example("minimal-hello.fn"), b""),
         Exited {
@@ -72,7 +72,7 @@ fn minimal_hello_says_hello() {
 }
 
 #[test]
-fn streams_answer_what_they_moved_or_what_they_met() {
+fn streams_return_count_or_error() {
     let package = support::Package::new(
         "streams",
         "import std.host {Host, IoError}
@@ -118,7 +118,7 @@ fn streams_answer_what_they_moved_or_what_they_met() {
 
 /// The fake's writes come where its calls are, among the stream's writes.
 #[test]
-fn a_helper_takes_a_host_stream_or_a_fake_with_its_method() {
+fn helper_takes_stream_or_fake() {
     let package = support::Package::new(
         "fake-stream",
         "Marked : [Marked(Host, Nat)].(
@@ -157,7 +157,7 @@ fn a_helper_takes_a_host_stream_or_a_fake_with_its_method() {
 
 /// The status is 0 whichever variant of the `Result` the program returns.
 #[test]
-fn runners_print_what_a_program_answers() {
+fn runners_print_result() {
     let constant_app = support::Package::new(
         "run",
         "import std.host {Host}
@@ -204,7 +204,7 @@ fn runners_print_what_a_program_answers() {
 }
 
 #[test]
-fn an_effect_on_its_own_line_goes_on_to_the_next() {
+fn effect_line_continues() {
     let package = support::Package::new(
         "statements",
         "main! : Host -> []
@@ -232,7 +232,7 @@ fn an_effect_on_its_own_line_goes_on_to_the_next() {
 }
 
 #[test]
-fn an_effect_passing_its_failure_on_goes_on_to_the_next() {
+fn forwarded_failure_continues() {
     let package = support::Package::new(
         "passed-on",
         "import std.host {WriteError}
@@ -263,7 +263,7 @@ fn an_effect_passing_its_failure_on_goes_on_to_the_next() {
 /// the program on the machine.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn argument_runners_hand_the_program_its_arguments() {
+fn runners_pass_arguments() {
     let run = |package: &support::Package, args: &[&str]| run(package, args, "");
     let counting = support::Package::new(
         "run-args",
@@ -321,7 +321,7 @@ fn run(package: &support::Package, args: &[&str], input: &str) -> Answered {
 /// Nothing rejects the loop, so the build succeeds.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn a_needed_call_that_never_comes_back_hangs_the_program() {
+fn diverging_call_hangs() {
     let package = support::Package::new(
         "hang",
         "spin : Nat -> Nat
@@ -359,7 +359,7 @@ fn a_needed_call_that_never_comes_back_hangs_the_program() {
 /// The 6502 passes arguments past the fourth in a cell its caller creates,
 /// and the call ends the caller, so nothing may be released after it.
 #[test]
-fn a_call_that_never_comes_back_with_five_arguments_runs_everywhere() {
+fn diverging_five_argument_call() {
     let package = support::Package::new(
         "never-five",
         "count! : (Host, U16, U16, U16, U16, U16) -> []
@@ -393,7 +393,7 @@ fn a_call_that_never_comes_back_with_five_arguments_runs_everywhere() {
 /// The 6502 once computed the arm's result into one byte of the `if`'s
 /// place and left the byte above unchanged, so `223` printed as `65503`.
 #[test]
-fn a_byte_an_arm_leaves_with_prints_as_itself_everywhere() {
+fn arm_byte_prints_unchanged() {
     let package = support::Package::new(
         "arm-byte",
         "main! : Host -> []
@@ -423,7 +423,7 @@ fn a_byte_an_arm_leaves_with_prints_as_itself_everywhere() {
 /// to 0. Each type is its own program, so the 6502's image contains one
 /// type's shifts.
 #[test]
-fn shift_operators_are_the_shift_methods_everywhere() {
+fn shift_operators_match_methods() {
     for (name, width, expected) in [
         ("Nat", 64, "0 0 2 1 18446744073709551616 0\n"),
         ("U8", 8, "0 0 2 1 0 0\n"),
@@ -488,7 +488,7 @@ fn write_shift_program(name: &str, width: u32) -> String {
 
 /// Both sorts leave ties in the order given, so they agree.
 #[test]
-fn records_sort_by_a_key_or_a_written_cmp_everywhere() {
+fn records_sort_by_key_or_cmp() {
     let package = support::Package::new(
         "record-sort",
         "Item : {id: Nat, score: Nat}.(
@@ -530,7 +530,7 @@ fn run_on(target: &str, entry: &Path, input: &[u8]) -> Ran {
 /// so the call runs out of room wherever this runs.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn a_call_too_deep_for_the_stack_says_so() {
+fn reports_stack_overflow() {
     let package = support::Package::new(
         "deep",
         "again : Nat -> Nat
@@ -568,7 +568,7 @@ const WAITS: &str = "waits : {args: List(Str), stdin: List(U8)} -> Nat
 /// which is held open, until the test kills it.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn a_program_a_signal_stops_is_said_to_be() {
+fn reports_signal_exit() {
     use std::time::{Duration, Instant};
 
     let package = support::Package::new("signalled", WAITS);
@@ -658,7 +658,7 @@ fn find_running_program(faun: u32) -> Option<u32> {
 }
 
 #[test]
-fn the_stdin_runner_hands_the_program_arguments_and_input() {
+fn stdin_runner_passes_input() {
     let both = support::Package::new(
         "run-input",
         "both : {args: List(Str), stdin: List(U8)} -> Str
@@ -704,7 +704,7 @@ fn the_stdin_runner_hands_the_program_arguments_and_input() {
 }
 
 #[test]
-fn the_ported_programs_and_libraries_hold() {
+fn ported_programs_pass() {
     let mut files = Vec::new();
     let probes = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../probes");
     let mut pending = vec![example("aoc"), example("libraries"), probes];
@@ -752,7 +752,7 @@ fn is_inner_module(path: &Path) -> bool {
 }
 
 #[test]
-fn the_syntax_examples_hold() {
+fn syntax_examples_pass() {
     let Checked { failed, count } = support::test_file(&example("syntax/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 178);
@@ -763,7 +763,7 @@ fn the_syntax_examples_hold() {
 /// The unsigned copy infers every type the signed one writes.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn the_nbody_examples_hold() {
+fn nbody_examples_pass() {
     for path in ["benchmarks-game/n-body/main.fn", "nbody-untyped/main.fn"] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
             .arg("test")
@@ -778,7 +778,7 @@ fn the_nbody_examples_hold() {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn the_spectralnorm_example_holds() {
+fn spectralnorm_passes() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_faun"))
         .arg("test")
         .arg(example("benchmarks-game/spectral-norm/main.fn"))
@@ -854,7 +854,7 @@ fn check_mandelbrot_rows(image: &Path) {
 /// Each size is the one the benchmarks game checks the program at.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn the_benchmarks_game_programs_write_the_games_output() {
+fn benchmarks_game_output_matches() {
     let game = example("benchmarks-game");
     let built = std::env::temp_dir().join(format!("faun-game-{}", std::process::id()));
     std::fs::create_dir_all(&built).unwrap();
@@ -897,7 +897,7 @@ fn the_benchmarks_game_programs_write_the_games_output() {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn newton_finds_the_square_root_of_two() {
+fn newton_finds_sqrt_two() {
     let Checked { failed, count } = support::test_file(&example("newton.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 3);
@@ -923,7 +923,7 @@ fn quicksort_sorts_numbers_and_strings() {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn the_sat_solver_colours_australia_and_refutes_the_impossible() {
+fn sat_solver_colours_australia() {
     let Checked { failed, count } = support::test_file(&example("sat.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 7);
@@ -942,7 +942,7 @@ fn the_sat_solver_colours_australia_and_refutes_the_impossible() {
 
 /// A timing measures only a program whose expectations hold.
 #[test]
-fn the_benchmark_programs_hold() {
+fn benchmark_programs_pass() {
     for name in ["bench/grep.fn", "bench/sat.fn"] {
         let Checked { failed, count } = support::test_file(&example(name));
         assert_eq!(failed, Vec::<String>::new(), "{name}");
@@ -952,7 +952,7 @@ fn the_benchmark_programs_hold() {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn regular_expressions_match_by_derivatives() {
+fn regex_matches_by_derivatives() {
     let Checked { failed, count } = support::test_file(&example("regex.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 6);
@@ -976,7 +976,7 @@ fn regular_expressions_match_by_derivatives() {
 }
 
 #[test]
-fn connected_components_group_what_each_walk_reaches() {
+fn components_group_reachable() {
     let Checked { failed, count } = support::test_file(&example("components.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 3);
@@ -986,7 +986,7 @@ fn connected_components_group_what_each_walk_reaches() {
 /// rounds.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
-fn the_rps_arena_plays_ori_s_tournament() {
+fn rps_arena_matches_ori() {
     let Checked { failed, count } = support::test_file(&example("rps-arena/main.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 18);
@@ -1011,7 +1011,7 @@ fn the_rps_arena_plays_ori_s_tournament() {
 }
 
 #[test]
-fn files_answer_what_opening_one_met() {
+fn open_returns_error_kind() {
     let package = support::Package::new(
         "files",
         "import std.host {Files, File, IoError, Mode.*}
@@ -1062,7 +1062,7 @@ fn files_answer_what_opening_one_met() {
 ///
 /// The 6502 has no generator, so a program asking for one is refused there.
 #[test]
-fn entropy_draws_exactly_what_was_asked() {
+fn entropy_draws_exact_count() {
     let package = support::Package::new(
         "entropy",
         "import std.host {EntropyError}
@@ -1113,7 +1113,7 @@ fn build_for_6502(package: &support::Package) -> Ran {
 }
 
 #[test]
-fn a_generator_seeded_from_entropy_deals_differently() {
+fn entropy_seeds_differ() {
     let deal = example("libraries/random/examples/deal.fn");
     for target in ["x86_64-linux", "wasm32-wasi"] {
         let run = || support::faun(&["run", "--target", target], &deal, &[], b"");
@@ -1141,7 +1141,7 @@ fn a_generator_seeded_from_entropy_deals_differently() {
 
 /// The 6502 has no clock, so a program reading one is refused there.
 #[test]
-fn the_monotonic_clock_never_goes_back() {
+fn monotonic_clock_never_decreases() {
     let package = support::Package::new(
         "monotonic",
         "import std.host {Host, Monotonic}
@@ -1179,7 +1179,7 @@ fn the_monotonic_clock_never_goes_back() {
 
 /// The 6502 has no clock, so a program reading one is refused there.
 #[test]
-fn the_wall_clock_says_the_time_of_day() {
+fn wall_clock_returns_time() {
     let package = support::Package::new(
         "wall_clock",
         "import std.host {Host, WallClock}
@@ -1222,7 +1222,7 @@ fn the_wall_clock_says_the_time_of_day() {
 
 /// Nothing says how late a sleep may wake, so nothing here asks.
 #[test]
-fn a_sleep_never_wakes_early() {
+fn sleep_never_wakes_early() {
     let package = support::Package::new(
         "sleep",
         "import std.host {Host, Monotonic}
@@ -1254,7 +1254,7 @@ fn a_sleep_never_wakes_early() {
 }
 
 #[test]
-fn an_effect_calls_the_effectful_callback_it_is_handed_in_order() {
+fn effect_calls_callback_in_order() {
     let package = support::Package::new(
         "callbacks",
         "import std.host {Stdout}
@@ -1293,7 +1293,7 @@ fn an_effect_calls_the_effectful_callback_it_is_handed_in_order() {
 /// A read returns a count or `-errno` beside its bytes; cutting an error's
 /// high bits off would leave it a count of zero, the end.
 #[test]
-fn a_refused_read_answers_its_error_rather_than_the_end() {
+fn failed_read_returns_error() {
     let package = support::Package::new(
         "read-a-directory",
         "import std.host {Files, File, Mode.*, OpenError, ReadError, Chunk}
@@ -1330,7 +1330,7 @@ fn a_refused_read_answers_its_error_rather_than_the_end() {
 
 /// A copy per append would not finish twenty thousand appends.
 #[test]
-fn appends_are_linear_work() {
+fn appends_are_linear() {
     let package = support::Package::new(
         "appends",
         "built : (Nat, List(Nat)) -> List(Nat)
@@ -1351,7 +1351,7 @@ fn appends_are_linear_work() {
 /// Leaving the rest out is allowed rather than promised, so this tests the
 /// compiler, not the language.
 #[test]
-fn a_search_asked_for_its_first_answer_stops_there() {
+fn first_answer_stops_search() {
     let package = support::Package::new(
         "first-of-all",
         "leaves : (Nat, Nat) -> List(Nat)
@@ -1368,7 +1368,7 @@ fn a_search_asked_for_its_first_answer_stops_there() {
 ///
 /// This tests the compiler, not the language.
 #[test]
-fn a_search_walked_for_its_first_answer_stops_there() {
+fn first_answer_stops_walk() {
     let package = support::Package::new(
         "walked-first",
         "leaves : (Nat, Nat) -> List(Nat)
@@ -1401,7 +1401,7 @@ fn a_search_walked_for_its_first_answer_stops_there() {
 /// A copy of the long list per join would not finish two hundred thousand
 /// joins.
 #[test]
-fn joins_before_a_list_are_linear_work() {
+fn joins_before_list_are_linear() {
     let package = support::Package::new(
         "joins-before",
         "built : (Nat, List(Nat)) -> List(Nat)

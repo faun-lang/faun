@@ -64,7 +64,7 @@ fn collect_fixtures() -> Vec<Fixture> {
 }
 
 #[test]
-fn every_fixture_inflates_to_its_input() {
+fn fixtures_inflate() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
     let all = collect_fixtures();
     assert!(all.len() >= 70, "{} fixtures", all.len());
@@ -82,7 +82,7 @@ fn every_fixture_inflates_to_its_input() {
 }
 
 #[test]
-fn a_stream_cut_short_is_refused() {
+fn rejects_truncated_stream() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
     for Fixture { path, format, .. } in collect_fixtures() {
         let stream = std::fs::read(&path).unwrap();
@@ -100,7 +100,7 @@ fn a_stream_cut_short_is_refused() {
 /// in a run of one byte a match can reach a byte further back. Raw DEFLATE
 /// and bytes that were never a stream only need to end without a crash.
 #[test]
-fn a_corrupted_stream_is_refused_or_read_never_a_crash() {
+fn corrupt_stream_never_crashes() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
     let mut seed: u64 = 1952;
     let mut next = move || {

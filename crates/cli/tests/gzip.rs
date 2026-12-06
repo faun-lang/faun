@@ -72,7 +72,7 @@ fn collect_inputs() -> Vec<Input> {
 }
 
 #[test]
-fn gzip_reads_what_the_library_writes() {
+fn tool_reads_library_output() {
     let built = build_gzip();
     for Input { name, bytes: input } in collect_inputs() {
         for level in [0, 1, 6, 9] {
@@ -106,7 +106,7 @@ fn gzip_reads_what_the_library_writes() {
 }
 
 #[test]
-fn gzip_finds_the_name_the_library_wrote() {
+fn tool_reads_library_name() {
     let built = build_gzip();
     let Finished { output: file, .. } =
         run(built.command("gzip").args(["--name", "kept.txt"]), b"hello");
@@ -122,7 +122,7 @@ fn gzip_finds_the_name_the_library_wrote() {
 }
 
 #[test]
-fn the_library_reads_what_gzip_writes() {
+fn library_reads_tool_output() {
     let built = build_gzip();
     let all = collect_inputs();
     for Input { name, bytes: input } in &all {
@@ -168,7 +168,7 @@ fn the_library_reads_what_gzip_writes() {
 /// `gzip` given a file puts its name and time in the header, and a member
 /// Python wrote with every optional field reads back with them.
 #[test]
-fn the_library_reads_the_header_gzip_wrote() {
+fn library_reads_header() {
     let built = build_gzip();
     let directory = std::env::temp_dir().join(format!("faun-gzip-header-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -211,7 +211,7 @@ fn the_library_reads_the_header_gzip_wrote() {
 }
 
 #[test]
-fn a_damaged_file_is_refused() {
+fn rejects_damaged_file() {
     let built = build_gzip();
     let mut seed: u64 = 1953;
     let mut next = move || {

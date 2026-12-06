@@ -76,7 +76,7 @@ fn play_cartridge(package: &Package, cartridge: &Path, name: &str) -> Played {
 /// Its last six bytes are the vectors, which point into the cartridge's own
 /// routines at its start.
 #[test]
-fn a_cartridge_is_a_header_and_what_the_console_reads() {
+fn cartridge_layout() {
     let package = Package::new("nes-cartridge", "main!(host) -> host.exit!(0)");
     let image = std::fs::read(build_cartridge(&package, &example("ball.fn"))).unwrap();
     assert_eq!(image.len(), 16 + 0x8000);
@@ -94,7 +94,7 @@ fn a_cartridge_is_a_header_and_what_the_console_reads() {
 }
 
 #[test]
-fn a_console_has_no_streams() {
+fn console_has_no_streams() {
     let package = Package::new(
         "nes-streams",
         "main!(host) -> (
@@ -119,7 +119,7 @@ fn a_console_has_no_streams() {
 /// Brick breaker's rules name nothing of the console, so the reference
 /// interpreter checks them.
 #[test]
-fn brick_breaker_holds_its_rules_and_fits_a_cartridge() {
+fn brick_breaker_fits_cartridge() {
     let Checked { failed, count } = support::test_file(&example("bricks/game.fn"));
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(count, 16);
@@ -129,7 +129,7 @@ fn brick_breaker_holds_its_rules_and_fits_a_cartridge() {
 
 #[test]
 #[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
-fn the_ball_follows_the_controller() {
+fn ball_follows_controller() {
     let package = Package::new("nes-ball", "main!(host) -> host.exit!(0)");
     let cartridge = build_cartridge(&package, &example("ball.fn"));
     let Played { status, said } = play_cartridge(&package, &cartridge, "ball.lua");
@@ -140,7 +140,7 @@ fn the_ball_follows_the_controller() {
 /// program runs.
 #[test]
 #[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
-fn a_program_ends_with_the_status_it_worked_out() {
+fn exits_with_computed_status() {
     let package = Package::new(
         "nes-status",
         "held(True) -> 1
@@ -160,7 +160,7 @@ fn a_program_ends_with_the_status_it_worked_out() {
 
 #[test]
 #[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
-fn brick_breaker_breaks_bricks_at_full_speed() {
+fn brick_breaker_full_speed() {
     let package = Package::new("nes-bricks-played", "main!(host) -> host.exit!(0)");
     let cartridge = build_cartridge(&package, &example("bricks/main.fn"));
     let Played { status, said } = play_cartridge(&package, &cartridge, "bricks.lua");
@@ -200,7 +200,7 @@ const fn kernel(name: &'static str, answer: u8, cycles: u64) -> Kernel {
 
 #[test]
 #[ignore = "plays a cartridge in Mesen, which the flake's `nes` shell has"]
-fn the_kernels_take_the_cycles_recorded() {
+fn kernel_cycles_match_record() {
     let package = Package::new("nes-kernels", "main!(host) -> host.exit!(0)");
     let run = |name: &str| -> (u8, u64) {
         let cartridge = build_cartridge(&package, &example(&format!("kernels/{name}.fn")));

@@ -10,7 +10,7 @@ mod support;
 use support::{Checked, Package};
 
 #[test]
-fn each_value_feeds_a_hasher_its_parts() {
+fn values_hash_their_parts() {
     let package = Package::new(
         "each-value-feeds-a-hasher-its-parts",
         r#"# What each value feeds a hasher, as the words and byte strings it wrote.
@@ -41,7 +41,7 @@ fn each_value_feeds_a_hasher_its_parts() {
 }
 
 #[test]
-fn sorted_containers_keep_their_keys_in_order() {
+fn sorted_keep_key_order() {
     let package = Package::new(
         "sorted-containers-keep-their-keys-in-order",
         r#"built : SortedMap(Nat, Str)
@@ -70,7 +70,7 @@ fn sorted_containers_keep_their_keys_in_order() {
 }
 
 #[test]
-fn hashed_containers_keep_insertion_order() {
+fn hashed_keep_insertion_order() {
     let package = Package::new(
         "hashed-containers-keep-insertion-order",
         r#"counts : Map(Str, Nat)

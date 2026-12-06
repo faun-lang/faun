@@ -78,7 +78,7 @@ fn assert_as_cheap(name: &str, slack: u64, natural: &str, by_hand: &str) {
 }
 
 #[test]
-fn a_range_folded_is_never_built() {
+fn folded_range() {
     assert_as_cheap(
         "unbuilt-range-fold",
         2,
@@ -100,7 +100,7 @@ fn a_range_folded_is_never_built() {
 /// The step ignores the element, so the index the range would pass it is
 /// never computed, and the fold costs what stepping `n.times` costs.
 #[test]
-fn a_range_folded_without_its_elements_costs_what_times_costs() {
+fn elementless_fold_costs_times() {
     assert_as_cheap(
         "unbuilt-range-unread",
         0,
@@ -139,7 +139,7 @@ fn build_reading_program(name: &str, source: &str) -> Package {
 /// Taking one from a count that a pattern has already found to be a step
 /// costs what the step's own predecessor does, as `n.times` reads it.
 #[test]
-fn a_count_taken_one_from_costs_what_times_costs() {
+fn predecessor_costs_times() {
     let natural = build_reading_program(
         "unbuilt-count-down",
         r"
@@ -177,7 +177,7 @@ fn a_count_taken_one_from_costs_what_times_costs() {
 }
 
 #[test]
-fn a_repeat_summed_is_never_built() {
+fn summed_repeat() {
     assert_as_cheap(
         "unbuilt-repeat",
         2,
@@ -197,7 +197,7 @@ fn a_repeat_summed_is_never_built() {
 }
 
 #[test]
-fn a_range_filtered_and_mapped_through_recursion_is_never_built() {
+fn recursive_filter_map() {
     // Queens, which walks a range again for every queen placed.
     assert_as_cheap(
         "unbuilt-queens",
@@ -242,7 +242,7 @@ fn a_range_filtered_and_mapped_through_recursion_is_never_built() {
 }
 
 #[test]
-fn a_list_literal_compared_is_never_built() {
+fn compared_literal() {
     // PNG's tRNS: a grey sample is hidden where it is the key's one element.
     assert_as_cheap(
         "unbuilt-literal",
@@ -268,7 +268,7 @@ fn a_list_literal_compared_is_never_built() {
 }
 
 #[test]
-fn a_longer_literal_compared_is_taken_apart_an_element_at_a_time() {
+fn longer_literal_by_element() {
     // PNG's tRNS for an RGB sample, three elements against three.
     assert_as_cheap(
         "unbuilt-literal-rgb",
@@ -294,7 +294,7 @@ fn a_longer_literal_compared_is_taken_apart_an_element_at_a_time() {
 }
 
 #[test]
-fn a_range_mapped_and_read_by_position_is_never_built() {
+fn mapped_range_indexed() {
     // `get` also reads two positions past the end, which find nothing there
     // as they would in the list built.
     assert_as_cheap(
