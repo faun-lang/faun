@@ -1,8 +1,0 @@
-error: `Nothing` has 0 fields, but `Maybe(…)` binds 1
- --> a_sum_s_name_stands_for_constructors_carrying_as_many_fields_as_it_names.fn:6:5
-  |
-6 | get(Maybe(n)) -> n
-  |     ^^^^^^^^
-  |
-  = note: `Maybe(…)` matches every constructor, so each needs as many fields as it binds
-  = help: match the constructors instead

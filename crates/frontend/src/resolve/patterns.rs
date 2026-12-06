@@ -1,7 +1,6 @@
 use super::{
-    ClauseResolver, Compared, ConstructorSubstitution, NameKind, PassError, PatternAlternatives,
-    PatternContext, ResolveError, capitalised, error, h, literal, named_whole, repeated, s,
-    similar, standing_sum, twice,
+    ClauseResolver, Compared, NameKind, PassError, PatternAlternatives, PatternContext,
+    ResolveError, capitalised, error, h, literal, named_whole, repeated, s, similar, twice,
 };
 
 impl ClauseResolver<'_> {
@@ -134,21 +133,6 @@ impl ClauseResolver<'_> {
                 if let Some(qualifier) = qualifier {
                     let constructor = self.qualified(*qualifier, *name)?;
                     return Ok(h::Pattern::Constructor(constructor, fields));
-                }
-                if let Some(ConstructorSubstitution { sum, constructor }) = self.standing
-                    && sum == spelling
-                {
-                    return Ok(h::Pattern::Constructor(constructor, fields));
-                }
-                // A sum-name pattern is only expanded in a clause head.
-                if !fields.is_empty() && standing_sum(self.scope, spelling).is_some() {
-                    return Err(error(
-                        self.module,
-                        *span,
-                        ResolveError::SumPatternOutsideParameters {
-                            sum: name.text(self.source).to_owned(),
-                        },
-                    ));
                 }
                 // An undeclared name is structural. A claim by a declaration
                 // makes the choice type-dependent.

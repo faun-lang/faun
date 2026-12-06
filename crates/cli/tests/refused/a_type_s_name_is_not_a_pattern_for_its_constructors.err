@@ -1,0 +1,5 @@
+error: type `Shape` has no constructor `Shape`
+ --> a_type_s_name_is_not_a_pattern_for_its_constructors.fn:4:6
+  |
+4 | size(Shape(n)) -> n
+  |      ^^^^^^^^

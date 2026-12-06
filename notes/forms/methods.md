@@ -49,42 +49,20 @@ A type has one block, in its declaration. A second `Box.(` … `)` does not
 parse, and neither does `Nat.(` … `)` in a program adding to the standard
 library's `Nat`.
 
-### A sum standing for its constructors
+### Forwarding from a sum
 
-Among a clause's parameters, a sum's own name matches whichever constructor
-holds the value and binds its payload, and the same name in the clause's
-body builds that constructor again. So a sum whose methods forward to each
-payload's own writes one clause per method, from the arena example
-(`examples/rps-arena/main.fn`):
+A sum forwards a method to what it holds by one clause for each
+constructor. A constructor can be passed, so a helper can put the new
+value back, as the arena example does (`examples/rps-arena/main.fn`):
 
 ```ruby ignore
-Bot : [
-  AlwaysRock(AlwaysRock),
-  BeatLast(BeatLast),
-  Rotate(Rotate),
-  RandomBot(RandomBot),
-  Freq(Freq)
-].(
-  name : Bot -> Str
-  name(Bot(bot)) -> bot.name()
+open : Bot -> (Throw, Bot)
+open(Rotate(bot)) -> rewrap(bot.open(), Rotate)
+open(Freq(bot)) -> rewrap(bot.open(), Freq)
 
-  open : Bot -> (Throw, Bot)
-  open(Bot(bot)) -> (
-    (throw, next) = bot.open()
-    (throw, Bot(next))
-  )
-
-  answer : (Bot, Throw) -> (Throw, Bot)
-  answer(Bot(bot), last) -> (
-    (throw, next) = bot.answer(last)
-    (throw, Bot(next))
-  )
-)
+rewrap : ((Throw, a), (a -> Bot)) -> (Throw, Bot)
+rewrap((throw, next), wrap) -> (throw, wrap(next))
 ```
-
-The clause is checked once for each constructor, so each copy's payload has
-one type. The rules for this spelling are in the standard README's Tags
-section and in [tags](../values/tags.md).
 
 ## Derived members
 
@@ -206,6 +184,19 @@ unasked. The cost is a line in each nominal type that wants the structural
 member, and an error when it is used without one, which names the missing
 method and gives the line to write.
 
+### Why can't a sum's name stand for its constructors?
+
+It could: `open(Bot(bot))` matched any constructor of `Bot`, and
+`Bot(next)` in the body built the one that matched. It looked like a
+constructor and was not one. What the body built depended on the
+parameters, and the clause was checked once for each constructor, with
+`bot` at a different type each time. It also worked only in a clause's
+parameters, once, and where every constructor had as many fields.
+
+The cost of leaving it out is a clause for each constructor in each method.
+The arena's three methods take fifteen clauses instead of three. No other
+program here used it.
+
 ### Why at most one of `equals` and `cmp`?
 
 Two definitions of one fact can disagree. Rust allows `PartialEq` and `Ord`
@@ -238,6 +229,8 @@ NaN equals itself, and IEEE 754's comparison is the named `numeric_equals`
 
 ## History
 
+- **2026-12-06:** a sum's name stopped standing for its constructors in a
+  clause's parameters.
 - **2026-11-21:** a type holding a record stopped being told to derive
   `cmp`: the help offered `cmp : (Item, Item) -> Order` with no body, and
   writing it was rejected as the record's missing `cmp`. It now says to

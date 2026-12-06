@@ -1,7 +1,6 @@
 use super::{
-    ClauseResolver, ConstructorSubstitution, HashMap, HashSet, HiddenPlace, MemberKind, NameKind,
-    PassError, ResolveError, Symbol, capitalised, error, h, literal, repeated, s, similar,
-    standing_sum,
+    ClauseResolver, HashMap, HashSet, HiddenPlace, MemberKind, NameKind, PassError, ResolveError,
+    Symbol, capitalised, error, h, literal, repeated, s, similar,
 };
 
 struct PathUpdate<'a> {
@@ -189,7 +188,7 @@ impl ClauseResolver<'_> {
             }
             s::ExprKind::Paren(_) => unreachable!("a value in parentheses is read as the value"),
             s::ExprKind::Call(head, arguments) => {
-                let applied = self.applied(head)?;
+                let applied = self.expr(head)?;
                 if matches!(tree[tree.bare(head)].kind, s::ExprKind::Name(_))
                     && self.is_value_reference(&applied.kind)
                 {
@@ -335,38 +334,6 @@ impl ClauseResolver<'_> {
             span: expression.span,
             kind,
         })
-    }
-
-    /// When a sum expands to separate clauses, its name in a call selects the
-    /// constructor matched by this copy.
-    pub(super) fn applied(&mut self, id: s::ExprId) -> Result<h::Expr, PassError> {
-        let head = s::Expr {
-            kind: self.tree[self.tree.bare(id)].kind,
-            ..self.tree[id]
-        };
-        let s::ExprKind::Name(name) = head.kind else {
-            return self.expr(id);
-        };
-        let Some(spelling) = self.symbols.find(name.text(self.source)) else {
-            return self.expr(id);
-        };
-        if let Some(ConstructorSubstitution { sum, constructor }) = self.standing
-            && sum == spelling
-        {
-            return Ok(self
-                .sites
-                .expr(head.span, h::ExprKind::Constructor(constructor)));
-        }
-        if standing_sum(self.scope, spelling).is_some() {
-            return Err(error(
-                self.module,
-                head.span,
-                ResolveError::SumBuiltWithoutPattern {
-                    sum: name.text(self.source).to_owned(),
-                },
-            ));
-        }
-        self.expr(id)
     }
 
     pub(super) fn name(&mut self, name: s::Name) -> Result<h::ExprKind, PassError> {

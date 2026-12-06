@@ -1,8 +1,0 @@
-error: `Shape(…)` cannot match every constructor here
- --> a_sum_s_name_stands_for_its_constructors_only_among_a_clause_s_parameters.fn:7:3
-  |
-7 |   Shape(n) = shape
-  |   ^^^^^^^^
-  |
-  = note: a type's name matches every constructor only in clause parameters
-  = help: destructure the value in a clause of its own

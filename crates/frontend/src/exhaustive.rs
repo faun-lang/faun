@@ -864,7 +864,6 @@ impl<'a> Coverage<'a> {
 
 impl Coverage<'_> {
     /// The first head that earlier unguarded ones leave nothing to match.
-    /// Clauses copied from one share its span, and only fail together.
     fn unreachable(&self, heads: &[Head<'_>], columns: &[Column]) -> Option<Unreachable> {
         let written: Vec<_> = heads
             .iter()
@@ -873,36 +872,28 @@ impl Coverage<'_> {
         let ends = from_the_end(&written, columns.len());
         let mut covering: Vec<Span> = Vec::new();
         let mut earlier: Vec<Vec<Pattern>> = Vec::new();
-        for same in heads.chunk_by(|a, b| a.span == b.span) {
-            let mut reached = false;
-            let mut covered_by = None;
-            for head in same {
-                let rows: Vec<_> = t::Pattern::rows(head.patterns)
+        for head in heads {
+            let rows: Vec<_> = t::Pattern::rows(head.patterns)
+                .iter()
+                .map(|row| self.row(row, &ends))
+                .collect();
+            let is_covered = |before: &[Vec<Pattern>]| {
+                !rows.iter().any(|row| self.is_useful(before, row, columns))
+            };
+            if is_covered(&earlier) {
+                let covered_by = earlier
                     .iter()
-                    .map(|row| self.row(row, &ends))
-                    .collect();
-                let is_covered = |before: &[Vec<Pattern>]| {
-                    !rows.iter().any(|row| self.is_useful(before, row, columns))
-                };
-                if !is_covered(&earlier) {
-                    reached = true;
-                } else if covered_by.is_none() {
-                    let alone = earlier.iter().zip(&covering);
-                    covered_by = alone
-                        .filter(|(row, _)| is_covered(std::slice::from_ref(*row)))
-                        .map(|(_, span)| *span)
-                        .next();
-                }
-                if !head.guarded {
-                    covering.extend(rows.iter().map(|_| head.span));
-                    earlier.extend(rows);
-                }
-            }
-            if !reached {
+                    .zip(&covering)
+                    .find(|(row, _)| is_covered(std::slice::from_ref(*row)))
+                    .map(|(_, span)| *span);
                 return Some(Unreachable {
-                    span: same[0].span,
+                    span: head.span,
                     covered_by,
                 });
+            }
+            if !head.guarded {
+                covering.extend(rows.iter().map(|_| head.span));
+                earlier.extend(rows);
             }
         }
         None

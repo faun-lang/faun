@@ -283,7 +283,7 @@ fn resolve_module(
             }
             Step::Item(s::Item::Clause(clause)) => {
                 let name = global_value(module.id, clause.name, source, scope, symbols)?;
-                let clauses = resolve_clauses(
+                let clause = resolve_clause(
                     module.id,
                     clause,
                     name,
@@ -296,7 +296,7 @@ fn resolve_module(
                     None,
                     ResolutionIds { symbols, sites },
                 )?;
-                items.extend(clauses.into_iter().map(h::Item::Clause));
+                items.push(h::Item::Clause(clause));
             }
             Step::Item(s::Item::Expect(s::Expect { clause, example_of }))
             | Step::Example(s::Expect { clause, example_of }) => {
@@ -333,10 +333,7 @@ fn resolve_module(
                         values,
                         modules,
                     },
-                    ClauseScope {
-                        methods: None,
-                        standing: None,
-                    },
+                    None,
                     ResolutionIds { symbols, sites },
                 )?));
                 expectations.push(name);
@@ -974,150 +971,6 @@ fn expand(
 mod types;
 use types::{resolve_constraint, resolve_data, resolve_signature, written_type};
 
-/// Copy a clause using a sum's name for each constructor. Separate checking
-/// gives each payload its constructor's type without forming a union.
-fn resolve_clauses(
-    module: ModuleId,
-    clause: &s::Clause,
-    name: Symbol,
-    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    ModuleScope {
-        scope,
-        values,
-        modules,
-    }: ModuleScope<'_>,
-    methods: Option<&TypeBinding>,
-    ResolutionIds { symbols, sites }: ResolutionIds<'_>,
-) -> Result<Vec<h::Clause>, PassError> {
-    let mut named = Vec::new();
-    for &pattern in &tree[clause.patterns] {
-        standing_in(
-            ModuleSyntax { source, tree },
-            pattern,
-            scope,
-            symbols,
-            &mut named,
-        );
-    }
-    let Some(&SumPattern {
-        spelling,
-        fields: bound,
-        span,
-    }) = named.first()
-    else {
-        let resolved = resolve_clause(
-            module,
-            clause,
-            name,
-            ModuleSyntax { source, tree },
-            ModuleScope {
-                scope,
-                values,
-                modules,
-            },
-            ClauseScope {
-                methods,
-                standing: None,
-            },
-            ResolutionIds { symbols, sites },
-        )?;
-        return Ok(vec![resolved]);
-    };
-    let shown = symbols.text(spelling).to_owned();
-    if let Some(&SumPattern { span: again, .. }) = named.get(1) {
-        return Err(error(
-            module,
-            again,
-            ResolveError::SumPatternTwice { sum: shown },
-        ));
-    }
-    let variants = &scope.types[&spelling].variants;
-    if let Some(&(constructor, carried)) = variants.iter().find(|(_, carried)| *carried != bound) {
-        return Err(error(
-            module,
-            span,
-            ResolveError::SumPatternFields {
-                sum: shown,
-                bound,
-                constructor: symbols.spelling(constructor).to_owned(),
-                carried,
-            },
-        ));
-    }
-    variants
-        .iter()
-        .map(|&(constructor, _)| {
-            resolve_clause(
-                module,
-                clause,
-                name,
-                ModuleSyntax { source, tree },
-                ModuleScope {
-                    scope,
-                    values,
-                    modules,
-                },
-                ClauseScope {
-                    methods,
-                    standing: Some(ConstructorSubstitution {
-                        sum: spelling,
-                        constructor,
-                    }),
-                },
-                ResolutionIds {
-                    symbols: &mut *symbols,
-                    sites: &mut *sites,
-                },
-            )
-        })
-        .collect()
-}
-
-/// A visible constructor takes precedence over a sum with the same spelling.
-fn standing_sum(scope: &Interface, spelling: Symbol) -> Option<&TypeBinding> {
-    if scope.constructors.contains_key(&spelling) {
-        return None;
-    }
-    scope
-        .types
-        .get(&spelling)
-        .filter(|binding| !binding.variants.is_empty())
-}
-
-struct SumPattern {
-    spelling: Symbol,
-    fields: usize,
-    span: s::Span,
-}
-
-fn standing_in(
-    ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    pattern: s::PatternId,
-    scope: &Interface,
-    symbols: &Symbols,
-    found: &mut Vec<SumPattern>,
-) {
-    if let s::Pattern::Constructor {
-        span,
-        qualifier: None,
-        name,
-        fields,
-    } = tree[pattern]
-        && !fields.is_empty()
-        && let Some(spelling) = symbols.find(name.text(source))
-        && standing_sum(scope, spelling).is_some()
-    {
-        found.push(SumPattern {
-            spelling,
-            fields: fields.len(),
-            span,
-        });
-    }
-    tree.for_each_subpattern(pattern, |part| {
-        standing_in(ModuleSyntax { source, tree }, part, scope, symbols, found);
-    });
-}
-
 fn names_bound(
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
     pattern: s::PatternId,
@@ -1141,17 +994,6 @@ fn named_whole(tree: &s::Tree, pattern: s::PatternId) -> Option<s::Span> {
         .err()
 }
 
-#[derive(Clone, Copy)]
-struct ConstructorSubstitution {
-    sum: Symbol,
-    constructor: Symbol,
-}
-
-struct ClauseScope<'a> {
-    methods: Option<&'a TypeBinding>,
-    standing: Option<ConstructorSubstitution>,
-}
-
 fn resolve_clause(
     module: ModuleId,
     clause: &s::Clause,
@@ -1162,7 +1004,7 @@ fn resolve_clause(
         values,
         modules,
     }: ModuleScope<'_>,
-    ClauseScope { methods, standing }: ClauseScope<'_>,
+    methods: Option<&TypeBinding>,
     ResolutionIds { symbols, sites }: ResolutionIds<'_>,
 ) -> Result<h::Clause, PassError> {
     let mut resolver = ClauseResolver {
@@ -1173,7 +1015,6 @@ fn resolve_clause(
         values,
         modules,
         methods,
-        standing,
         symbols,
         sites,
         locals: HashMap::default(),
@@ -1324,7 +1165,6 @@ struct ClauseResolver<'a> {
     values: &'a Values,
     modules: &'a [LoadedModule],
     methods: Option<&'a TypeBinding>,
-    standing: Option<ConstructorSubstitution>,
     symbols: &'a mut Symbols,
     sites: &'a mut h::Sites,
     locals: HashMap<Symbol, h::LocalId>,
