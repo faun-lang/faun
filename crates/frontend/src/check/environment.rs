@@ -13,16 +13,39 @@ use crate::blessed::PreludeIds;
 use crate::declarations as n;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
+use crate::pass_errors::PassErrors;
 use crate::{ModuleId, Symbol, Symbols};
 
 impl<'a> Checker<'a> {
+    /// Fails if any declaration does, since every definition may depend on it.
     pub(super) fn new(
+        environment: Environment,
+        input: super::InferenceProgram<'a>,
+        symbols: &'a Symbols,
+        prelude: &'a PreludeIds,
+        sites: &'a h::Sites,
+    ) -> Result<Self, PassErrors> {
+        let program = input.program;
+        let mut checker = Self::after(environment, input, symbols, prelude, sites);
+        let mut errors = PassErrors::default();
+        for data in program.data.values() {
+            errors.collect(checker.add_data(data.module, data));
+        }
+        for function in &program.functions {
+            errors.collect(checker.declare(function));
+        }
+        errors.finish()?;
+        checker.validate_literal_protocols(program)?;
+        Ok(checker)
+    }
+
+    fn after(
         environment: Environment,
         super::InferenceProgram { program, earlier }: super::InferenceProgram<'a>,
         symbols: &'a Symbols,
         prelude: &'a PreludeIds,
         sites: &'a h::Sites,
-    ) -> Result<Self, PassError> {
+    ) -> Self {
         let Environment {
             infer,
             values,
@@ -35,7 +58,7 @@ impl<'a> Checker<'a> {
             partial,
             defined,
         } = environment;
-        let mut checker = Self {
+        Self {
             symbols,
             prelude,
             infer,
@@ -75,44 +98,49 @@ impl<'a> Checker<'a> {
             clause_types: Vec::new(),
             widenings: Vec::new(),
             checked: Facts::default(),
-        };
-        for data in program.data.values() {
-            checker.add_data(data.module, data)?;
         }
-        for function in &program.functions {
-            if let Some(signature) = &function.signature {
-                checker.add_signature(function.module, signature, function.owner)?;
-            }
-            let introduced = function.signature.as_ref().map(|signature| signature.span);
-            if let Some(span) =
-                introduced.or_else(|| function.clauses.first().map(|clause| clause.span))
-            {
-                checker.defined.insert(
-                    function.name,
-                    super::ModuleSite {
-                        module: function.module,
-                        span,
-                    },
-                );
-            }
-        }
-        checker.validate_literal_protocols(program)?;
-        Ok(checker)
     }
 
-    pub(super) fn into_environment(self) -> Environment {
+    /// Drop definitions that have no final type, with the pending work and the
+    /// partial results of checking them.
+    pub(super) fn discard(&mut self, program: &'a n::Program, definitions: &HashSet<Symbol>) {
+        let mut environment = self.take_environment();
+        environment.forget(definitions);
+        let input = super::InferenceProgram {
+            program,
+            earlier: self.earlier,
+        };
+        *self = Self::after(environment, input, self.symbols, self.prelude, self.sites);
+    }
+
+    pub(super) fn take_environment(&mut self) -> Environment {
         Environment {
-            infer: self.infer,
-            values: self.values,
-            open: self.open,
-            constructors: self.constructors,
-            methods: self.methods,
-            fields: self.fields,
-            bounds: self.bounds,
-            variable_names: self.variable_names,
-            partial: self.partial,
-            defined: self.defined,
+            infer: std::mem::take(&mut self.infer),
+            values: std::mem::take(&mut self.values),
+            open: std::mem::take(&mut self.open),
+            constructors: std::mem::take(&mut self.constructors),
+            methods: std::mem::take(&mut self.methods),
+            fields: std::mem::take(&mut self.fields),
+            bounds: std::mem::take(&mut self.bounds),
+            variable_names: std::mem::take(&mut self.variable_names),
+            partial: std::mem::take(&mut self.partial),
+            defined: std::mem::take(&mut self.defined),
         }
+    }
+
+    fn declare(&mut self, function: &n::Function) -> Result<(), PassError> {
+        if let Some(signature) = &function.signature {
+            self.add_signature(function.module, signature, function.owner)?;
+        }
+        let introduced = function.signature.as_ref().map(|signature| signature.span);
+        if let Some(span) =
+            introduced.or_else(|| function.clauses.first().map(|clause| clause.span))
+        {
+            let module = function.module;
+            self.defined
+                .insert(function.name, super::ModuleSite { module, span });
+        }
+        Ok(())
     }
 
     fn add_data(&mut self, module: ModuleId, data: &n::Data) -> Result<(), PassError> {

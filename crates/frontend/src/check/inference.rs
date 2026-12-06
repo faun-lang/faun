@@ -1,13 +1,15 @@
 use super::component_bounds::divide;
+use super::failures::Failures;
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, ClauseSignature, ClauseType, CoverageRow,
     Facts, Finish, HashMap, HashSet, InferredBound, InferredScheme, PassError, Reach,
     RequiredBound, Scheme, Symbol, Ty, TypeVariable, UnsignedMethod, View, component_name_set,
     components, counted, failure, free_variables, n,
 };
+use crate::pass_errors::PassErrors;
 
 impl<'a> Checker<'a> {
-    pub(super) fn check(&mut self, program: &'a n::Program) -> Result<Facts, PassError> {
+    pub(super) fn check(&mut self, program: &'a n::Program) -> Result<Facts, PassErrors> {
         let definitions: HashMap<_, _> = program
             .functions
             .iter()
@@ -21,14 +23,41 @@ impl<'a> Checker<'a> {
             .collect();
         let methods = self.unsigned_methods(program, &unsigned);
 
+        let mut failures = Failures::new(&definitions, &methods, self.symbols);
         for component in components(&definitions, &unsigned, &methods, self.symbols) {
-            self.infer_component(&component, &definitions, &methods)?;
+            let functions: Vec<_> = component.iter().map(|name| definitions[name]).collect();
+            if functions.iter().any(|it| failures.uses_broken(it)) {
+                failures.add_broken(&component);
+                continue;
+            }
+            let start = self.pending_methods.len();
+            let inferred = self.infer_component(&component, &definitions, &methods);
+            if inferred.is_ok() && !failures.requires_broken(&self.pending_methods[start..]) {
+                failures.add_typed(&component);
+                continue;
+            }
+            if let Err(error) = inferred {
+                failures.add(error, &functions, &self.pending_methods[start..]);
+            }
+            failures.add_broken(&component);
+            self.discard(program, &component.into_iter().collect());
         }
-        for (name, function) in &definitions {
-            if !unsigned.contains(name) {
-                self.check_signed(function)?;
+        for function in &program.functions {
+            if function.clauses.is_empty() || unsigned.contains(&function.name) {
+                continue;
+            }
+            let site = self.defined[&function.name];
+            if failures.has_signature(site) || failures.uses_broken(function) {
+                continue;
+            }
+            let start = self.pending_methods.len();
+            if let Err(error) = self.check_signed(function) {
+                failures.add(error, &[function], &self.pending_methods[start..]);
+                failures.add_signature(site);
+                self.discard(program, &HashSet::default());
             }
         }
+        failures.finish()?;
         Ok(self.facts(program, &methods))
     }
 

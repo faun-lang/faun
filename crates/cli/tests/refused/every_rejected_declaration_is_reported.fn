@@ -1,0 +1,7 @@
+Handler : [Handler(Nat -> Nat)]
+
+adder : Nat -> (Nat -> Nat)
+adder(n) -> n
+
+name_of : Nat -> Str
+name_of(n) -> n

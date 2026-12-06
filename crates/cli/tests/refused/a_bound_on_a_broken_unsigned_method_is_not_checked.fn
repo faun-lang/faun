@@ -1,0 +1,9 @@
+Card : {rank : Nat}.(
+  cmp(_, _) -> "less" + 1
+)
+
+sorted : List(Card) -> List(Card)
+sorted(cards) -> cards.sort()
+
+has_king : List(Card) -> Bool
+has_king(cards) -> cards.contains(Card({rank: 13}))

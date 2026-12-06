@@ -1,0 +1,34 @@
+error: mismatched types
+ --> type_errors_in_a_type_s_methods_are_all_reported.fn:3:26
+  |
+3 |   open(owner) -> Account({owner, balance: "none"})
+  |                          ^^^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
+  |
+  = note: expected `{balance: Nat, owner: Str}`
+             found `{balance: Str, owner: Str}`
+  = note: field 1 of `Account` is a `{balance: Nat, owner: Str}`
+
+error: mismatched types
+ --> type_errors_in_a_type_s_methods_are_all_reported.fn:6:31
+  |
+5 |   deposit : (Account, Nat) -> Account
+  |                               ------- expected because of this return type
+6 |   deposit(account, amount) -> account.balance + amount
+  |                               ^^^^^^^^^^^^^^^^^^^^^^^^ expected one type, found another
+  |
+  = note: expected `Account`
+             found `Nat`
+
+error: `Str` has no field or method `add`
+ --> type_errors_in_a_type_s_methods_are_all_reported.fn:9:10
+  |
+9 |   expect Account.open("Ada").label() == "Ada 0"
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: mismatched types
+  --> type_errors_in_a_type_s_methods_are_all_reported.fn:17:19
+   |
+16 | empty : Account -> Str
+   |                    --- expected because of this return type
+17 | empty(account) -> account.is_empty()
+   |                   ^^^^^^^^^^^^^^^^^^ expected `Str`, found `Bool`

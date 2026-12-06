@@ -1,0 +1,4 @@
+Card : {rank : Nat}.(
+  cmp : (Card, Card) -> (Nat -> Nat)
+  cmp(a, b) -> a.rank.cmp(b.rank)
+)

@@ -1,0 +1,8 @@
+halved : Nat -> Nat
+halved(n) -> "${n}"
+
+quartered : Nat -> Nat
+quartered(n) -> halved(halved(n))
+
+named : Nat -> Str
+named(n) -> halved(n)

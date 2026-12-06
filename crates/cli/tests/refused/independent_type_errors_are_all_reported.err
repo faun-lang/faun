@@ -1,0 +1,27 @@
+error: mismatched types
+ --> independent_type_errors_are_all_reported.fn:2:15
+  |
+1 | name_of : Nat -> Str
+  |                  --- expected because of this return type
+2 | name_of(n) -> n
+  |               ^ expected `Str`, found `Nat`
+
+error: mismatched types
+ --> independent_type_errors_are_all_reported.fn:5:17
+  |
+4 | length_of : Str -> Nat
+  |                    --- expected because of this return type
+5 | length_of(s) -> s
+  |                 ^ expected `Nat`, found `Str`
+
+error: `Str` has no field or method `add`
+ --> independent_type_errors_are_all_reported.fn:7:15
+  |
+7 | add_one(n) -> n + "one"
+  |               ^^^^^^^^^
+
+error: `Str` has no field or method `from_nat`
+  --> independent_type_errors_are_all_reported.fn:11:8
+   |
+11 | expect is_small("three")
+   |        ^^^^^^^^

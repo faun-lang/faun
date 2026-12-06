@@ -1,0 +1,7 @@
+error: mismatched types
+ --> a_member_derived_from_a_broken_one_is_not_checked.fn:3:16
+  |
+2 |   cmp : (Card, Card) -> Nat
+  |                         --- expected because of this return type
+3 |   cmp(a, b) -> a.rank.cmp(b.rank)
+  |                ^^^^^^^^^^^^^^^^^^ expected `Nat`, found `Order`

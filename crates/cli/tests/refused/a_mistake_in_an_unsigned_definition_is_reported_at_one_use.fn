@@ -1,0 +1,7 @@
+rounded(n) -> n.round_up()
+
+padded(n) -> rounded(n) + 1
+
+expect rounded(1) == 1
+expect padded(2) == 3
+expect padded(4) == 5

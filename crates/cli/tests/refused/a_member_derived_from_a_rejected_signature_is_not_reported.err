@@ -1,0 +1,7 @@
+error: `cmp` uses a function type outside its parameters
+ --> a_member_derived_from_a_rejected_signature_is_not_reported.fn:2:3
+  |
+2 |   cmp : (Card, Card) -> (Nat -> Nat)
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only call arguments can pass function values
