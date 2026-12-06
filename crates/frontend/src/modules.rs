@@ -232,6 +232,17 @@ struct ImportPath {
     item_index: usize,
     span: Span,
     parts: Vec<String>,
+    part_spans: Vec<Span>,
+}
+
+/// The index of the path part that names a module its package keeps private
+/// or does not have.
+struct NotPublic(usize);
+
+/// A lowercase name an import binds: a module, or a value from one.
+struct ImportedName {
+    span: Span,
+    module: Option<ModuleId>,
 }
 
 struct LinkedImport {
@@ -496,6 +507,7 @@ impl Loader {
                         .iter()
                         .map(|part| part.text(&text).to_string())
                         .collect(),
+                    part_spans: syntax.tree[import.path].iter().map(|part| part.0).collect(),
                 }),
                 _ => None,
             })
@@ -505,6 +517,7 @@ impl Loader {
             item_index,
             span,
             parts: path_parts,
+            part_spans,
         } in imports
         {
             let dependency = if path_parts == ["std", "host"] {
@@ -514,7 +527,9 @@ impl Loader {
                 })?
             } else if let Some(package) = self.package_root(&root, &path_parts[0])? {
                 self.exported_module(package, &path_parts)
-                    .map_err(|diagnostic| diagnostic.at(&file, span))?
+                    .map_err(|NotPublic(at)| {
+                        self.not_public(package, &path_parts[..=at], &file, part_spans[at])
+                    })?
             } else {
                 let module = module_path(&root.directory, &path_parts).map_err(|diagnostic| {
                     if diagnostic.location().is_some() {
@@ -531,6 +546,11 @@ impl Loader {
             });
         }
         self.visiting.pop();
+        if let Some(clash) =
+            module_name_clash(&linked_imports, &self.pending[id.index()].syntax, &file)
+        {
+            return Err(clash);
+        }
 
         let mut scope = self.prelude.clone().unwrap_or_default();
         for LinkedImport {
@@ -606,16 +626,14 @@ impl Loader {
             _ => None,
         });
         if let Some(module) = imported_module {
-            let diagnostic =
-                Diagnostic::new(format!("`{name}` is both an imported module and declared"));
+            let diagnostic = name_taken_by_module(name);
             let Some(declared) = declared else {
                 return diagnostic.at(file, module);
             };
             return diagnostic
                 .at(file, declared)
-                .label("declared here")
-                .secondary(file, module, "the module is imported here")
-                .help("name the declaration something else");
+                .label("this declaration needs another name")
+                .secondary(file, module, format!("this import binds `{name}`"));
         }
         let imported = syntax.items.iter().find_map(|item| match item {
             Item::Import(super::ast::ImportDecl {
@@ -755,25 +773,39 @@ impl Loader {
         Ok(Some(module))
     }
 
-    /// The module `path` names beyond its package's root: each name past
-    /// the first is a module the one before it exports.
-    fn exported_module(&mut self, root: ModuleId, path: &[String]) -> Result<ModuleId, Diagnostic> {
+    /// Each name past the first is a module the one before it exports.
+    fn exported_module(&self, root: ModuleId, path: &[String]) -> Result<ModuleId, NotPublic> {
         let mut module = root;
-        for (depth, name) in path.iter().enumerate().skip(1) {
-            let symbol = self.symbols.intern(name);
-            let Some(&inner) = self.pending[module.index()].public.modules.get(&symbol) else {
-                let outer = path[..depth].join(".");
-                return Err(Diagnostic::new(format!(
-                    "`{outer}` does not export the module `{name}`"
-                ))
-                .note("only the modules a package's root exports are public")
-                .help(format!(
-                    "its root makes it public with `import {name}` and `export {{{name}}}`"
-                )));
-            };
-            module = inner;
+        for (at, name) in path.iter().enumerate().skip(1) {
+            module = self
+                .symbols
+                .find(name)
+                .and_then(|name| self.pending[module.index()].public.modules.get(&name))
+                .copied()
+                .ok_or(NotPublic(at))?;
         }
         Ok(module)
+    }
+
+    fn not_public(&self, root: ModuleId, path: &[String], file: &Source, span: Span) -> Diagnostic {
+        let (name, outer) = path.split_last().expect("an import names a module");
+        let outer = outer.join(".");
+        let directory = self.pending[root.index()].path.parent();
+        // Past the root, a public path need not be a file's path.
+        let exists = path.len() == 2
+            && directory.is_some_and(|directory| module_path(directory, &path[1..]).is_ok());
+        let (message, label) = if exists {
+            (
+                format!("the module `{name}` is private to `{outer}`"),
+                format!("this module is not exported by `{outer}`"),
+            )
+        } else {
+            (
+                format!("`{outer}` has no module `{name}`"),
+                format!("this is not a module `{outer}` exports"),
+            )
+        };
+        Diagnostic::new(message).at(file, span).label(label)
     }
 
     /// Standard paths use `std/` regardless of installation location.
@@ -1257,6 +1289,71 @@ fn exports(
     Ok(public)
 }
 
+fn name_taken_by_module(name: &str) -> Diagnostic {
+    Diagnostic::new(format!(
+        "`{name}` is already the name of an imported module"
+    ))
+}
+
+/// Reports two imports that bind one name, where at least one binds a module.
+fn module_name_clash(
+    imports: &[LinkedImport],
+    syntax: &Module,
+    file: &Source,
+) -> Option<Diagnostic> {
+    let source = file.text();
+    let mut bound: HashMap<&str, ImportedName> = HashMap::default();
+    for import in imports {
+        let Item::Import(declaration) = &syntax.items[import.item_index] else {
+            unreachable!("recorded imports remain imports")
+        };
+        let (names, module) = match declaration.imported {
+            Imported::Module => {
+                let last = syntax.tree[declaration.path].last().copied();
+                (last.into_iter().collect(), Some(import.dependency))
+            }
+            Imported::Names(exposures) => {
+                let locals = syntax.tree[exposures].iter().map(|exposure| exposure.local);
+                (locals.collect::<Vec<_>>(), None)
+            }
+        };
+        for name in names {
+            let text = name.text(source);
+            let later = ImportedName {
+                span: name.0,
+                module,
+            };
+            let Some(earlier) = bound.get(text) else {
+                bound.insert(text, later);
+                continue;
+            };
+            if earlier.module == later.module {
+                continue;
+            }
+            // Only an imported value can be renamed where it is imported.
+            let (module, other) = if later.module.is_some() && earlier.module.is_none() {
+                (&later, earlier)
+            } else {
+                (earlier, &later)
+            };
+            let diagnostic = name_taken_by_module(text).at(file, other.span);
+            let diagnostic = if other.module.is_some() {
+                diagnostic
+                    .label("this import binds the same name")
+                    .help("import the names you need from one of them, in braces")
+            } else {
+                diagnostic.label("this import needs another name")
+            };
+            return Some(diagnostic.secondary(
+                file,
+                module.span,
+                format!("this import binds `{text}`"),
+            ));
+        }
+    }
+    None
+}
+
 fn expose_import(
     scope: &mut Interface,
     ImportedModule { id: module, face }: ImportedModule<'_>,
@@ -1270,10 +1367,11 @@ fn expose_import(
         Imported::Module => {
             let last = *tree[import.path].last().expect("an import names a module");
             let name = symbols.intern(last.text(source));
-            let bound = scope.modules.get(&name).is_some_and(|&had| had != module);
-            if bound || scope.values.contains_key(&name) {
-                let message = format!("module `{}` conflicts with another name", last.text(source));
-                return Err(Diagnostic::new(message).at(file, last.0));
+            if scope.values.contains_key(&name) {
+                let message = format!("the prelude already has a value `{}`", last.text(source));
+                return Err(Diagnostic::new(message)
+                    .at(file, last.0)
+                    .label("this import binds the same name"));
             }
             scope.modules.insert(name, module);
             return Ok(());

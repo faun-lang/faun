@@ -7,7 +7,11 @@ pub(super) fn resolve_data(
     module: ModuleId,
     data: &s::DataDecl,
     ModuleSyntax { source, tree }: ModuleSyntax<'_>,
-    ModuleScope { scope, values }: ModuleScope<'_>,
+    ModuleScope {
+        scope,
+        values,
+        modules,
+    }: ModuleScope<'_>,
     symbols: &mut Symbols,
     sites: &mut h::Sites,
 ) -> Result<h::DataDecl, PassError> {
@@ -84,7 +88,11 @@ pub(super) fn resolve_data(
                     clause,
                     name,
                     ModuleSyntax { source, tree },
-                    ModuleScope { scope, values },
+                    ModuleScope {
+                        scope,
+                        values,
+                        modules,
+                    },
                     Some(binding),
                     ResolutionIds { symbols, sites },
                 )?;

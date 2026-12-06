@@ -1,0 +1,5 @@
+error: `std` has no module `nope`
+ --> a_standard_module_that_does_not_exist.fn:1:12
+  |
+1 | import std.nope {thing}
+  |            ^^^^ this is not a module `std` exports
