@@ -1,7 +1,8 @@
-error: `Shape(…)` builds the constructor its clause took apart, and this clause takes none apart as `Shape`
+error: `Shape(…)` has no constructor to build here
  --> a_sum_s_name_builds_only_the_constructor_its_clause_took_apart.fn:6:12
   |
 6 | make(n) -> Shape(n)
   |            ^^^^^
   |
-  = help: name the constructor, or take the value apart as `Shape(…)` among the clause's parameters
+  = note: `Shape(…)` rebuilds the constructor that `Shape(…)` matched in the clause's parameters
+  = help: write the constructor, or match `Shape(…)` in the clause's parameters

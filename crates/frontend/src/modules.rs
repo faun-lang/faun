@@ -1340,7 +1340,7 @@ fn module_name_clash(
             let diagnostic = if other.module.is_some() {
                 diagnostic
                     .label("this import binds the same name")
-                    .help("import the names you need from one of them, in braces")
+                    .help("import names from one of them, in braces")
             } else {
                 diagnostic.label("this import needs another name")
             };

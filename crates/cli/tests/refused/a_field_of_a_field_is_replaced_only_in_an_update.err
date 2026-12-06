@@ -1,5 +1,7 @@
-error: a field of a field is replaced only in an update: `{a.b: value, *base}`
+error: this record cannot set a field of a field
  --> a_field_of_a_field_is_replaced_only_in_an_update.fn:3:9
   |
 3 | f(n) -> {a.b: n}
   |         ^^^^^^^^
+  |
+  = help: update a record that has the field: `{a.b: value, *base}`

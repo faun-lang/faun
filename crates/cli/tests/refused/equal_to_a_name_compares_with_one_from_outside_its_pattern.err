@@ -1,7 +1,7 @@
-error: `==a` compares with a name from outside its pattern, and this pattern binds `a`
+error: `==a` cannot compare with a name its own pattern binds
  --> equal_to_a_name_compares_with_one_from_outside_its_pattern.fn:4:13
   |
 4 | doubled([a, ==a, *_]) -> True
   |             ^^^
   |
-  = help: write `a` again in place of `==a` to compare the two parts for equality
+  = help: write `a` in place of `==a` to compare the two parts
