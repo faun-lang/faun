@@ -1,0 +1,7 @@
+error: `mean` needs a signature
+ --> a_type_nothing_infers_needs_a_signature.fn:2:62
+  |
+2 |   (total, count) = numbers.fold((0, 0), |(total, count), n| (total + n, count + 1))
+  |                                                              ^^^^^^^^^ the compiler cannot infer a type here
+  |
+  = help: write one above the definition: `mean : … -> …`

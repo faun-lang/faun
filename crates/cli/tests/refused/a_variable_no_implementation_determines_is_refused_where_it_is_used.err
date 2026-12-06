@@ -1,5 +1,7 @@
-error: nothing determines the types a `where` bound's member `fold` takes here
+error: the `fold` bound of `count` has a type nothing determines
  --> a_variable_no_implementation_determines_is_refused_where_it_is_used.fn:5:1
   |
 5 | count(_) -> 0
   | ^^^^^^^^^^^^^
+  |
+  = help: name each of the bound's types in a parameter or the result

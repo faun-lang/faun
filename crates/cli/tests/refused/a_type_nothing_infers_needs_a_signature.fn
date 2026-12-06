@@ -1,0 +1,6 @@
+mean(numbers) -> (
+  (total, count) = numbers.fold((0, 0), |(total, count), n| (total + n, count + 1))
+  total / count
+)
+
+expect mean([2, 4]) == 3

@@ -4,6 +4,17 @@ use super::{
     ordinary_variables, substitute_type, surface_type, t,
 };
 
+pub(super) enum Undischarged<'b> {
+    Undetermined(&'b InferredBound),
+    Broken(String),
+}
+
+impl From<String> for Undischarged<'_> {
+    fn from(message: String) -> Self {
+        Self::Broken(message)
+    }
+}
+
 impl Specializer<'_> {
     /// A site's type at this specialization. A type variable nothing pinned
     /// -- the element of `[]` in `[].len()` -- is `Nat`, as in Ori: no value
@@ -123,11 +134,11 @@ impl Specializer<'_> {
     /// Once an owner is known, its member's implementation gives the types of
     /// the member's other positions, which may be all that gives a variable
     /// its type. A variable that nothing determines is rejected, not guessed.
-    pub(super) fn discharge(
+    pub(super) fn discharge<'b>(
         &self,
-        bounds: &[InferredBound],
+        bounds: &'b [InferredBound],
         substitution: &mut HashMap<TypeVariable, Type>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Undischarged<'b>> {
         if bounds.is_empty() {
             return Ok(());
         }
@@ -148,7 +159,7 @@ impl Specializer<'_> {
                 }
             }
             if waiting.len() == before {
-                return Err(self.undetermined(waiting[0]));
+                return Err(Undischarged::Undetermined(waiting[0]));
             }
             open = waiting;
         }
@@ -160,18 +171,11 @@ impl Specializer<'_> {
         let undetermined = bounds
             .iter()
             .find(|bound| substitute_type(&bound.ty, substitution, self.symbols).is_err());
-        undetermined.map_or(Ok(()), |bound| Err(self.undetermined(bound)))
+        undetermined.map_or(Ok(()), |bound| Err(Undischarged::Undetermined(bound)))
     }
 
     fn concrete(&self, ty: Ty) -> Option<Type> {
         substitute_type(&ty, &HashMap::default(), self.symbols).ok()
-    }
-
-    fn undetermined(&self, bound: &InferredBound) -> String {
-        format!(
-            "nothing determines the types a `where` bound's member `{}` takes here",
-            self.symbols.text(bound.member)
-        )
     }
 
     /// Equate a bound with the member of `owner` that implements it.

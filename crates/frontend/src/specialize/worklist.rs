@@ -1,8 +1,11 @@
+use super::members::Undischarged;
 use super::{
-    Advised, CONCRETE, CallSite, Context, Definition, Function, FunctionKey, HashMap, Instance,
-    ModuleSite, Narrowings, Origin, PassError, Program, Rc, Specializer, Symbol, TypeKind,
-    VecDeque, concrete_scheme, embeds_signature, error, located, match_parameters, t,
+    Advised, CONCRETE, CallSite, Context, Definition, Function, FunctionKey, HashMap,
+    InferredBound, Instance, ModuleSite, Narrowings, Origin, PassError, Program, Rc, Specializer,
+    Symbol, Ty, TypeKind, VecDeque, concrete_scheme, embeds_signature, error, located,
+    match_parameters, t,
 };
+use crate::ast::Span;
 
 impl<'a> Specializer<'a> {
     pub(super) fn new(program: &'a t::Program, cx: &'a Context) -> Self {
@@ -229,7 +232,10 @@ impl<'a> Specializer<'a> {
                 &mut substitution,
             )?;
             self.discharge(&clause.bounds, &mut substitution)
-                .map_err(|message| located(module, clause.span, &message))?;
+                .map_err(|failure| match failure {
+                    Undischarged::Undetermined(bound) => self.undetermined(function, clause, bound),
+                    Undischarged::Broken(message) => located(module, clause.span, &message),
+                })?;
             specialized.extend(self.clause(
                 module,
                 clause,
@@ -242,4 +248,68 @@ impl<'a> Specializer<'a> {
             definition: Definition::Body(specialized),
         })
     }
+
+    fn undetermined(
+        &self,
+        function: &t::Function,
+        clause: &t::Clause,
+        bound: &InferredBound,
+    ) -> PassError {
+        let name = self.symbols.spelling(function.name);
+        if is_signed(bound.ty) {
+            let member = self.symbols.text(bound.member);
+            let message = format!("the `{member}` bound of `{name}` has a type nothing determines");
+            return located(function.module, clause.span, &message)
+                .help("name each of the bound's types in a parameter or the result");
+        }
+        let span = self.use_of(clause, bound).unwrap_or(clause.span);
+        located(
+            function.module,
+            span,
+            &format!("`{name}` needs a signature"),
+        )
+        .label("the compiler cannot infer a type here")
+        .help(format!("write one above the definition: `{name} : … -> …`"))
+    }
+
+    fn use_of(&self, clause: &t::Clause, bound: &InferredBound) -> Option<Span> {
+        let mut direct = None;
+        let mut inherited = None;
+        let inherits = |name: &Symbol| {
+            self.definitions.get(name).is_some_and(|function| {
+                let mut bounds = function.scheme.bounds.iter();
+                bounds.any(|callee| callee.member == bound.member)
+            })
+        };
+        for expression in clause.exprs() {
+            expression.for_each_within(&mut |inner| match &inner.kind {
+                t::ExprKind::Method(target, _)
+                | t::ExprKind::Connective(target, ..)
+                | t::ExprKind::Spliced(target, _) => match target {
+                    t::Target::Bound { owner, member, .. }
+                        if *owner == bound.owner && *member == bound.member =>
+                    {
+                        direct.get_or_insert(inner.span);
+                    }
+                    t::Target::Direct(name) if inherits(name) => {
+                        inherited.get_or_insert(inner.span);
+                    }
+                    _ => {}
+                },
+                t::ExprKind::Numeral(_) if bound.associated && inner.ty == bound.owner => {
+                    direct.get_or_insert(inner.span);
+                }
+                t::ExprKind::Function(name) if inherits(name) => {
+                    inherited.get_or_insert(inner.span);
+                }
+                _ => {}
+            });
+        }
+        direct.or(inherited)
+    }
+}
+
+/// Only a written type has rigid variables.
+fn is_signed(ty: Ty) -> bool {
+    ty.as_variable().is_some_and(|variable| variable.rigid) || ty.parts().into_iter().any(is_signed)
 }
