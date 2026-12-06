@@ -198,9 +198,11 @@ impl Specializer<'_> {
         let target = self
             .implementation(owner, bound.member)
             .map_err(|failure| failure.message)?;
-        // A record's or a tuple's own member takes two of it, so the owner
-        // gives every type.
         if self.is_structural(target, std::slice::from_ref(&owner)) {
+            if let View::Function(_, result) = required.view() {
+                let structural = self.structural_type(target, owner.to_checked(), result);
+                equations.equate(required, structural);
+            }
             return Ok(());
         }
         let scheme = self
