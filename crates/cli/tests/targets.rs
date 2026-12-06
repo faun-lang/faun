@@ -18,7 +18,7 @@ const BYTE_RESULT: &str = r"pick : (Nat, List(U8)) -> Result(List(U8), U8)
         )";
 
 #[test]
-fn both_arms_run_on_wasm_and_6502() {
+fn both_arms_run() {
     let package = Package::new("byte-result-targets", BYTE_RESULT);
     for target in ["wasm32-wasi", "mos6502-sim65"] {
         for (args, expected) in [(vec![], 11), (vec!["a", "b"], 3)] {
@@ -39,7 +39,7 @@ fn both_arms_run_on_wasm_and_6502() {
 }
 
 #[test]
-fn apple_silicon_builds_the_greeting() {
+fn apple_silicon_builds_hello() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../frontend/examples/minimal-hello.fn");
     let dir = Package::new("macho-greeting", "main!(host) -> host.exit!(0)");
@@ -66,7 +66,7 @@ fn apple_silicon_builds_the_greeting() {
 }
 
 #[test]
-fn shared_semantic_facts_lower_on_wasm_and_6502() {
+fn shared_facts_lower() {
     let package = Package::new(
         "semantic-targets",
         r"

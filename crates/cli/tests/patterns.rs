@@ -780,7 +780,7 @@ fn compare_results(function: &Function, line: &str) -> Option<String> {
 }
 
 #[test]
-fn clauses_cover_and_answer_as_their_patterns_say() {
+fn clauses_match_patterns() {
     let cases = std::env::var("FAUN_PATTERN_CASES")
         .ok()
         .and_then(|cases| cases.parse().ok())

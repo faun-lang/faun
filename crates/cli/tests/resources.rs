@@ -16,7 +16,7 @@ fn example(name: &str) -> PathBuf {
 
 /// A file that is not there is `NotFound`.
 #[test]
-fn copy_reads_one_file_into_another() {
+fn copy_copies_file() {
     let text = b"hello file\n".to_vec();
     let files = [("input.txt".to_owned(), text.clone())].into();
     let ExitedAmongFiles {
@@ -35,7 +35,7 @@ fn copy_reads_one_file_into_another() {
 }
 
 #[test]
-fn files_travel_in_lists_and_are_each_closed_once() {
+fn listed_files_close_once() {
     let ExitedAmongFiles {
         status,
         files: left,
@@ -47,7 +47,7 @@ fn files_travel_in_lists_and_are_each_closed_once() {
 
 /// A name that does not open is passed over.
 #[test]
-fn files_opened_by_one_recursion_are_closed_by_another() {
+fn recursion_closes_files() {
     let ExitedAmongFiles {
         status,
         written,
@@ -58,7 +58,7 @@ fn files_opened_by_one_recursion_are_closed_by_another() {
 }
 
 #[test]
-fn a_lent_file_may_be_held_where_a_function_leaves() {
+fn lent_file_outlives_call() {
     let text = "héllo wörld\n".as_bytes().to_vec();
     let files = [("input.txt".to_owned(), text.clone())].into();
     let ExitedAmongFiles {
@@ -73,7 +73,7 @@ fn a_lent_file_may_be_held_where_a_function_leaves() {
 /// A branch that never returns is a path by which `main!` ends, so it
 /// closes the file it holds there.
 #[test]
-fn a_branch_that_never_answers_closes_what_it_holds() {
+fn diverging_branch_closes_file() {
     let package = Package::new(
         "never-answers",
         "import std.host {Host, Mode.*}
@@ -105,7 +105,7 @@ fn a_branch_that_never_answers_closes_what_it_holds() {
 }
 
 #[test]
-fn a_file_closed_in_both_branches_of_an_if_is_closed_once() {
+fn if_closes_file_once() {
     let package = Package::new(
         "both-branches",
         "import std.host {Host, Files, IoError, Mode.*}
@@ -136,7 +136,7 @@ fn a_file_closed_in_both_branches_of_an_if_is_closed_once() {
 /// An empty list contains no file, and neither does a pair whose rows cover
 /// every value but those containing no file.
 #[test]
-fn a_test_showing_a_value_holds_no_file_leaves_nothing_to_close() {
+fn fileless_value_needs_no_close() {
     let package = Package::new(
         "nothing-held",
         "import std.host {Host, File, IoError, Mode.*}
@@ -180,7 +180,7 @@ fn a_test_showing_a_value_holds_no_file_leaves_nothing_to_close() {
 }
 
 #[test]
-fn files_in_a_record_are_used_up_field_by_field() {
+fn consumes_record_fields() {
     let package = Package::new(
         "record-fields",
         "import std.host {Host, File, IoError, Mode.*}
@@ -214,7 +214,7 @@ fn files_in_a_record_are_used_up_field_by_field() {
 }
 
 #[test]
-fn a_fake_holding_a_file_is_lent_to_a_generic_helper() {
+fn lends_fake_to_generic() {
     let package = Package::new(
         "logged",
         "import std.host {Host, File, Mode.*}
@@ -266,7 +266,7 @@ fn a_fake_holding_a_file_is_lent_to_a_generic_helper() {
 /// read it as ending at the zero byte, so no file named by its front is
 /// created.
 #[test]
-fn a_name_holding_a_nought_byte_is_refused() {
+fn rejects_zero_byte_name() {
     let package = Package::new(
         "nought-name",
         "import std.host {Host, File, IoError, Mode.*}

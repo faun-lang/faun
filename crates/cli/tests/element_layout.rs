@@ -39,7 +39,7 @@ const SYMBOLS: &str = r#"
 "#;
 
 #[test]
-fn a_list_of_small_tags_reads_back_what_was_written_on_every_target() {
+fn small_tags_round_trip() {
     let package = Package::new("element-layout-symbols", SYMBOLS);
     let Exited {
         status,
@@ -124,7 +124,7 @@ fn measure_peak(entry: &std::path::Path) -> Peak {
 }
 
 #[test]
-fn a_list_of_small_tags_holds_as_little_as_the_numbers_packed_by_hand() {
+fn small_tags_pack_tightly() {
     let natural = Package::new(
         "element-layout-tags",
         &format!(
@@ -205,7 +205,7 @@ const PAIRS_APART: &str = r#"
 /// Pairs are followed where lists are, so the program builds two separate
 /// lists too.
 #[test]
-fn pairs_that_never_meet_are_held_as_their_own_numbers_say() {
+fn separate_pairs_keep_own_layout() {
     let package = Package::new("pair-layout-apart", PAIRS_APART);
     let Exited {
         status,
@@ -270,7 +270,7 @@ const PAIR_AFTER_NEVER: &str = r#"
 /// Matching a list's last element is written with an arm that never
 /// returns first, which returns no pair.
 #[test]
-fn a_pair_answered_beside_an_arm_that_never_comes_back_is_the_match_s() {
+fn pair_beside_diverging_arm() {
     let package = Package::new("pair-after-never", PAIR_AFTER_NEVER);
     let Exited {
         status,
@@ -290,7 +290,7 @@ fn a_pair_answered_beside_an_arm_that_never_comes_back_is_the_match_s() {
 }
 
 #[test]
-fn lists_that_never_meet_are_held_as_their_own_elements_say() {
+fn separate_lists_keep_own_layout() {
     let package = Package::new("element-layout-apart", APART);
     let Exited {
         status,

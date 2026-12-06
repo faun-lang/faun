@@ -664,7 +664,7 @@ fn judge(at: usize, source: &str, broken: Option<Broken>) -> Option<String> {
 }
 
 #[test]
-fn every_way_through_uses_up_each_file_once() {
+fn every_path_consumes_file_once() {
     let cases = std::env::var("FAUN_RESOURCE_CASES")
         .ok()
         .and_then(|cases| cases.parse().ok())

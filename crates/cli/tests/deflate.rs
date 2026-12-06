@@ -97,7 +97,7 @@ fn collect_inputs() -> Vec<Input> {
 }
 
 #[test]
-fn every_level_reads_back_through_every_reader() {
+fn every_level_round_trips() {
     let gzip = BuiltExamples::new("flate", &["gzip"]);
     for Input { name, bytes: input } in collect_inputs() {
         for level in 0..=9 {
