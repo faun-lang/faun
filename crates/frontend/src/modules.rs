@@ -1360,7 +1360,7 @@ mod tests {
     }
 
     #[test]
-    fn private_names_cannot_be_imported() {
+    fn rejects_private_imports() {
         let fixture = Fixture::new("modules");
         fixture.write("hidden.fn", "secret = 0\n");
         let entry = fixture.write("main.fn", "import hidden {secret}\nmain = secret\n");
@@ -1369,7 +1369,7 @@ mod tests {
     }
 
     #[test]
-    fn import_cycles_are_rejected_before_reloading_a_source() {
+    fn rejects_import_cycles() {
         let fixture = Fixture::new("modules");
         let first = fixture.write("first.fn", "import second {}\n");
         fixture.write("second.fn", "import first {}\n");
@@ -1378,7 +1378,7 @@ mod tests {
     }
 
     #[test]
-    fn std_host_is_a_compiler_selected_virtual_module() {
+    fn mounts_target_host() {
         let fixture = Fixture::new("modules");
         let host = fixture.write("target/host.fn", "export {Host}\nHost : {argc: Nat}\n");
         let entry = fixture.write(
@@ -1398,7 +1398,7 @@ mod tests {
     }
 
     #[test]
-    fn standard_namespaces_are_path_stable() {
+    fn stabilizes_standard_namespaces() {
         let fixture = Fixture::new("modules");
         fixture.write("nat.fn", "export {Nat.*}\nNat : [Zero, Succ(Nat)]\n");
         let root = fixture.write(
@@ -1416,7 +1416,7 @@ mod tests {
     }
 
     #[test]
-    fn a_module_s_words_lead_a_type_s_new_name_capitalised() {
+    fn prefixes_type_with_module() {
         assert_eq!(capitalised_words("shapes"), "Shapes");
         assert_eq!(capitalised_words("flat_shapes"), "FlatShapes");
         assert_eq!(capitalised_words("v2__io_"), "V2Io");

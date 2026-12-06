@@ -611,7 +611,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base58_reads_back_what_it_writes() {
+    fn round_trips_base58() {
         for bytes in [&[][..], &[0], &[0, 0, 1], &[255; 32], b"hello world"] {
             assert_eq!(from_base58(&base58(bytes)).unwrap(), bytes);
         }
@@ -624,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn a_url_names_its_bundle_by_hash_and_may_hold_one_version() {
+    fn parses_bundle_urls() {
         let hash = base58(&[7; 32]);
         let one = url(&format!("https://example.com/pcg/1.2.0/{hash}.tar.zst")).unwrap();
         assert_eq!(
@@ -706,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn every_header_naming_a_package_reads_its_highest_compatible_version() {
+    fn selects_highest_compatible_version() {
         let mut world = World::new("highest");
         let old = world.bundle("lib", "1.2.0", 1, "");
         let new = world.bundle("lib", "1.4.1", 2, "");
@@ -740,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn the_package_built_uses_its_own_versions_and_refuses_a_newer_one_wanted() {
+    fn rejects_newer_transitive_version() {
         let mut world = World::new("own");
         let old = world.bundle("lib", "0.3.0", 1, "");
         let new = world.bundle("lib", "0.3.5", 2, "");
@@ -758,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn one_version_is_one_bundle() {
+    fn rejects_conflicting_bundle_hashes() {
         let mut world = World::new("one");
         let first = world.bundle("lib", "1.0.0", 1, "");
         let second = world.bundle("lib", "1.0.0", 2, "");
@@ -779,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dependency_with_no_version_is_its_own_package() {
+    fn keeps_unversioned_packages_distinct() {
         let mut world = World::new("bare");
         let versioned = world.bundle("lib", "1.0.0", 1, "");
         let hash = [9; 32];
@@ -794,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn a_url_that_names_no_bundle_is_refused() {
+    fn rejects_invalid_bundle_urls() {
         let hash = base58(&[7; 32]);
         for (written, expected) in [
             (

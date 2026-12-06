@@ -2650,7 +2650,7 @@ mod tests {
     }
 
     #[test]
-    fn declarations_group_clauses_and_lift_unsigned_methods() {
+    fn groups_clauses_and_lifts_methods() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -2686,7 +2686,7 @@ mod tests {
     }
 
     #[test]
-    fn context_selects_nat_int_and_str_elaboration() {
+    fn elaborates_literals_by_type() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -2718,7 +2718,7 @@ mod tests {
     }
 
     #[test]
-    fn elaboration_preserves_unwrapped_expression_sites() {
+    fn preserves_unwrapped_expression_sites() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -2763,7 +2763,7 @@ mod tests {
     }
 
     #[test]
-    fn typed_hir_carries_projections_widenings_and_generic_operations() {
+    fn retains_inferred_operations() {
         use crate::typed::{ExprKind, Target};
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
@@ -2795,7 +2795,7 @@ mod tests {
     }
 
     #[test]
-    fn never_is_an_ordinary_constructor_name() {
+    fn accepts_never_constructor() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -2805,7 +2805,7 @@ mod tests {
     }
 
     #[test]
-    fn polymorphic_functions_are_instantiated_at_each_call() {
+    fn instantiates_each_call() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "id : a -> a\nid(x) -> x\nnatural : Nat\nnatural = id(1)\ninteger : Int\ninteger = id(-1)\n",
@@ -2839,7 +2839,7 @@ mod tests {
     }
 
     #[test]
-    fn a_polymorphic_signature_cannot_be_implemented_by_one_concrete_type() {
+    fn rejects_concrete_polymorphic_body() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -2850,7 +2850,7 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_definitions_are_generalized_between_components() {
+    fn generalizes_between_components() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -2863,7 +2863,7 @@ mod tests {
     /// A function is passed into a call; bound to a name, it would be a
     /// value a program holds.
     #[test]
-    fn a_function_is_not_bound() {
+    fn rejects_function_binding() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -2881,7 +2881,7 @@ mod tests {
     /// that function, though nothing it writes says so: refused at the
     /// call, whether a record, a tuple, a list or a tag holds it.
     #[test]
-    fn a_function_is_not_stored_in_data_a_generic_definition_builds() {
+    fn rejects_functions_in_generic_data() {
         let builders = [
             "keep(f) -> {call: f}",
             "keep(f) -> (f, True)",
@@ -2907,7 +2907,7 @@ mod tests {
     }
 
     #[test]
-    fn receiver_type_selects_a_method() {
+    fn selects_method_by_receiver() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "increment : Nat -> Nat\nincrement(n) -> n.add(1)\ntruth : Bool -> Bool\ntruth(b) -> b.not()\n",
@@ -2926,7 +2926,7 @@ mod tests {
     /// type of, is a bound the definition carries: `flip` is generic over
     /// every type with a `not`.
     #[test]
-    fn a_method_several_types_have_is_a_bound() {
+    fn infers_bound_for_shared_method() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "Flip : [Off, On].(not : Flip -> Flip\nnot(Off) -> On\nnot(On) -> Off)\nflip(x) -> x.not()\n",
@@ -2946,7 +2946,7 @@ mod tests {
     /// have it too, as `Stdout` has `write_all!` where only `Host` is
     /// imported, and `say!` is generic over both.
     #[test]
-    fn a_method_one_type_in_scope_has_is_a_bound() {
+    fn infers_bound_for_unique_method() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "Fake : [Fake].(write_all! : (Fake, Nat) -> Nat\nwrite_all!(_, n) -> n)\nsay!(out, n) -> out.write_all!(n)\n",
@@ -2963,7 +2963,7 @@ mod tests {
     }
 
     #[test]
-    fn methods_of_unexposed_types_are_not_candidates() {
+    fn ignores_private_method_candidates() {
         let fixture = Fixture::new("check");
         fixture.write(
             "hidden.fn",
@@ -2982,7 +2982,7 @@ mod tests {
     }
 
     #[test]
-    fn repository_bootstrap_checks_polymorphic_utilities() {
+    fn checks_polymorphic_utilities() {
         let root = crate::standard_path();
         let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/utilities.fn");
         let loaded = modules::load_program(&entry, root, &crate::test_host()).unwrap();
@@ -2995,7 +2995,7 @@ mod tests {
     }
 
     #[test]
-    fn repository_bootstrap_exposes_arithmetic_for_nat_int_and_u8() {
+    fn exposes_standard_arithmetic() {
         let fixture = Fixture::new("check");
         let entry = fixture.write(
             "arithmetic.fn",
@@ -3030,7 +3030,7 @@ mod tests {
     }
 
     #[test]
-    fn pure_definitions_and_nested_expressions_cannot_hide_effects() {
+    fn rejects_effects_in_pure_contexts() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -3054,7 +3054,7 @@ mod tests {
     /// effect on a line of a block there would be skipped: it is refused,
     /// as it is in a block in any other operand or argument.
     #[test]
-    fn an_effect_in_a_block_inside_an_expression_is_refused() {
+    fn rejects_effect_in_expression_block() {
         let fixture = Fixture::new("check");
         let stop = "stop! : Bool -> Bool\nstop!(b) -> b\nid : Bool -> Bool\nid(b) -> b\n";
         for body in [
@@ -3083,7 +3083,7 @@ mod tests {
     /// A block standing where a line's value does keeps its lines on their
     /// own, an `if`'s branches included.
     #[test]
-    fn an_effect_in_a_block_standing_alone_is_allowed() {
+    fn allows_effect_in_statement_block() {
         let fixture = Fixture::new("check");
         let stop = "stop! : Bool -> Bool\nstop!(b) -> b\n";
         for body in [
@@ -3102,7 +3102,7 @@ mod tests {
     /// A constructor handed where its position wants another type says what
     /// it builds and what is wanted, rather than that there is no method.
     #[test]
-    fn a_constructor_where_another_type_is_wanted_says_both() {
+    fn reports_constructor_type_mismatch() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -3117,7 +3117,7 @@ mod tests {
     /// by, its first two fields in name order, rather than offering to
     /// derive what no record has.
     #[test]
-    fn a_record_asked_its_cmp_is_told_to_order_by_a_key() {
+    fn suggests_record_sort_key() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram { program, context: mut cx } = fixture.load(
             "less : ({score: Nat, id: Nat, name: Str}, {score: Nat, id: Nat, name: Str}) -> Order\nless(a, b) -> a.cmp(b)\n",
@@ -3138,7 +3138,7 @@ mod tests {
     /// A type over a record is not offered a derived `cmp`, which would be
     /// refused: it is told to write one.
     #[test]
-    fn a_type_over_a_record_is_told_to_write_its_cmp() {
+    fn suggests_explicit_record_cmp() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,
@@ -3160,7 +3160,7 @@ mod tests {
     /// constructor, is refused as the type's, not as the record's missing
     /// method; only a wrapper's help shows the clause to write.
     #[test]
-    fn a_cmp_over_a_record_is_not_derived() {
+    fn rejects_derived_record_cmp() {
         for (source, message, help) in [
             (
                 "Item : {score: Nat, id: Nat}.(\n  cmp : (Item, Item) -> Order\n)\n",
@@ -3185,7 +3185,7 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_nat_is_rejected() {
+    fn rejects_negative_nat() {
         let fixture = Fixture::new("check");
         let crate::ResolvedProgram {
             program,

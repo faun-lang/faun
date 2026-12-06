@@ -125,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn equal_ranges_belong_to_their_module_source() {
+    fn distinguishes_equal_source_ranges() {
         let mut sources = Sources::default();
         let first = sources.add("first.fn", "Alpha");
         let second = sources.add("second.fn", "Bravo");

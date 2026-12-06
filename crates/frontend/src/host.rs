@@ -239,7 +239,7 @@ mod tests {
     const HOST: &str = "export {Host}\nHost : {argc: Nat}.(\n  exit! : (Host, Nat) -> []\n)\n";
 
     #[test]
-    fn application_entry_requires_a_clause() {
+    fn requires_entry_clause() {
         let fixture = Fixture::new("host");
         let loaded = fixture.load_hosted(HOST, "import std.host {Host}\nmain! : Host -> []\n");
         let failure = Main::find_in(&loaded).unwrap_err();
@@ -247,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_without_main_is_a_library() {
+    fn detects_library_without_main() {
         let fixture = Fixture::new("host");
         let loaded = fixture.load_hosted(HOST, "double : Nat -> Nat\ndouble(n) -> n + n\n");
         assert_eq!(Main::find_in(&loaded).unwrap(), None);
@@ -255,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn host_authority_cannot_be_constructed_or_implemented_by_source() {
+    fn protects_host_authority() {
         let fixture = Fixture::new("host");
         let exported = HostIds::find_in(&fixture.load_hosted(
             "export {Host.*}\nHost : {argc: Nat}.(\n  exit! : (Host, Nat) -> []\n)\n",

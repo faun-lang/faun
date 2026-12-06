@@ -758,7 +758,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retains_signatures_and_distinguishes_empty_bodies_from_externals() {
+    fn preserves_empty_definitions() {
         let mut symbols = crate::Symbols::default();
         let provider = symbols.intern("provider");
         let key = |name| FunctionKey {

@@ -2189,7 +2189,7 @@ mod tests {
     }
 
     #[test]
-    fn numeral_threshold_and_guard_fallthrough_survive_planning() {
+    fn preserves_numeral_and_guard_decisions() {
         let checked = checked();
         let prelude = &checked.cx.prelude;
         let compiler = Compiler {
@@ -2239,7 +2239,7 @@ mod tests {
     }
 
     #[test]
-    fn unpacks_are_ordered_and_refutable_bindings_keep_their_source() {
+    fn orders_unpacks_and_locates_errors() {
         let mut checked = checked();
         let a = checked.cx.symbols.intern("a");
         let b = checked.cx.symbols.intern("b");
