@@ -2,7 +2,7 @@ use super::test_support::returned;
 use super::{Class, Op, Program, Relation, narrow::narrow, validate};
 
 /// The classes each `if` of the entry answers at.
-fn answered(p: &Program) -> Vec<Class> {
+fn result_classes(p: &Program) -> Vec<Class> {
     let entry = p.function(p.entry()).body().unwrap();
     p.walk_within(entry)
         .filter(|(op, _)| matches!(op, Op::If { .. }))
@@ -11,7 +11,7 @@ fn answered(p: &Program) -> Vec<Class> {
 }
 
 /// An `if` answering one of two bytes as a natural, read back as a byte,
-/// and the same answer handed on as a natural beside it.
+/// and the same answer forwarded as a natural beside it.
 fn joined() -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -19,19 +19,19 @@ fn joined() -> Program {
         let five = b.constant(byte, 5);
         let nine = b.constant(byte, 9);
         let less = b.compare(Relation::Less, five, nine);
-        let answer = b.if_(
+        let result = b.if_(
             less,
             &[Class::Natural],
             |b| {
-                let held = b.convert(Class::Natural, five);
-                b.yield_(&[held]);
+                let bounded = b.convert(Class::Natural, five);
+                b.yield_(&[bounded]);
             },
             |b| {
-                let held = b.convert(Class::Natural, nine);
-                b.yield_(&[held]);
+                let bounded = b.convert(Class::Natural, nine);
+                b.yield_(&[bounded]);
             },
         );
-        let back = b.convert(byte, answer[0]);
+        let back = b.convert(byte, result[0]);
         let seven = b.constant(byte, 7);
         let sum = b.binary(super::Binary::Add, back, seven);
         b.ret(&[sum]);
@@ -40,14 +40,14 @@ fn joined() -> Program {
 }
 
 #[test]
-fn a_natural_every_arm_makes_from_a_byte_is_answered_as_one() {
+fn narrows_branch_result_to_byte() {
     let source = joined();
     validate(&source).unwrap();
-    assert_eq!(answered(&source), [Class::Natural]);
-    let held = narrow(&source);
-    validate(&held).unwrap();
-    assert_eq!(answered(&held), [Class::fixed(8)]);
-    assert_eq!(returned(&held, held.entry()), [12u8.into()]);
+    assert_eq!(result_classes(&source), [Class::Natural]);
+    let bounded = narrow(&source);
+    validate(&bounded).unwrap();
+    assert_eq!(result_classes(&bounded), [Class::fixed(8)]);
+    assert_eq!(returned(&bounded, bounded.entry()), [12u8.into()]);
 }
 
 /// The classes each loop of the entry leaves with.
@@ -66,32 +66,32 @@ fn counted() -> Program {
     p.define(main, |b, _| {
         let byte = Class::fixed(8);
         let zero = b.constant(byte, 0);
-        let answer = b.loop_(&[zero], &[Class::Natural], |b, state| {
+        let result = b.loop_(&[zero], &[Class::Natural], |b, state| {
             let nine = b.constant(byte, 9);
             let done = b.compare(Relation::Equal, state[0], nine);
-            b.leave_if(done, |b| {
-                let held = b.convert(Class::Natural, state[0]);
-                b.break_(&[held]);
+            b.exit_if(done, |b| {
+                let bounded = b.convert(Class::Natural, state[0]);
+                b.break_(&[bounded]);
             });
             let one = b.constant(byte, 1);
             let next = b.binary(super::Binary::Add, state[0], one);
             b.continue_(&[next]);
         });
-        let back = b.convert(byte, answer[0]);
+        let back = b.convert(byte, result[0]);
         b.ret(&[back]);
     });
     p
 }
 
 #[test]
-fn a_natural_every_break_makes_from_a_byte_is_left_with_as_one() {
+fn narrows_loop_break_result_to_byte() {
     let source = counted();
     validate(&source).unwrap();
     assert_eq!(left(&source), [Class::Natural]);
-    let held = narrow(&source);
-    validate(&held).unwrap();
-    assert_eq!(left(&held), [Class::fixed(8)]);
-    assert_eq!(returned(&held, held.entry()), [9u8.into()]);
+    let bounded = narrow(&source);
+    validate(&bounded).unwrap();
+    assert_eq!(left(&bounded), [Class::fixed(8)]);
+    assert_eq!(returned(&bounded, bounded.entry()), [9u8.into()]);
 }
 
 /// The lesser of a word made a natural and a natural of any size, as a
@@ -105,25 +105,25 @@ fn least() -> Program {
         let max = b.constant(Class::Natural, u64::MAX);
         let count = b.binary(super::Binary::Add, max, max);
         let less = b.compare(Relation::Less, length, count);
-        let answer = b.if_(
+        let result = b.if_(
             less,
             &[Class::Natural],
             |b| b.yield_(&[length]),
             |b| b.yield_(&[count]),
         );
-        let back = b.convert(Class::Word, answer[0]);
+        let back = b.convert(Class::Word, result[0]);
         b.ret(&[back]);
     });
     p
 }
 
 #[test]
-fn the_lesser_of_a_word_and_a_natural_is_answered_as_a_word() {
+fn narrows_word_natural_minimum_to_word() {
     let source = least();
     validate(&source).unwrap();
-    assert_eq!(answered(&source), [Class::Natural]);
-    let held = narrow(&source);
-    validate(&held).unwrap();
-    assert_eq!(answered(&held), [Class::Word]);
-    assert_eq!(returned(&held, held.entry()), [5u8.into()]);
+    assert_eq!(result_classes(&source), [Class::Natural]);
+    let bounded = narrow(&source);
+    validate(&bounded).unwrap();
+    assert_eq!(result_classes(&bounded), [Class::Word]);
+    assert_eq!(returned(&bounded, bounded.entry()), [5u8.into()]);
 }

@@ -1,8 +1,7 @@
-//! Group signatures and clauses once, lifting methods into the function table.
+//! Group signatures and clauses before checking.
 //!
-//! This is still unchecked syntax: a signature may be absent, and checking must
-//! compare every clause's arity. Data declarations contain only type templates;
-//! their methods are ordinary functions with an owner, not nested declarations.
+//! Methods enter the function table with their owner. Data declarations retain
+//! only type templates.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::{Deserialize, Serialize};
@@ -37,7 +36,6 @@ pub struct Data {
     pub wrapper: Option<h::WrapperDecl>,
 }
 
-/// Consume module item lists into one declaration per function and type.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Keep the declaration walk exhaustive in one place.
 pub fn normalize(program: h::Program) -> Program {

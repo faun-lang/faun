@@ -4,4 +4,4 @@ error: `==a` compares with a name from outside its pattern, and this pattern bin
 4 | doubled([a, ==a, *_]) -> True
   |             ^^^
   |
-  = help: to ask two of its parts equal, write `a` again in place of `==a`
+  = help: write `a` again in place of `==a` to compare the two parts for equality

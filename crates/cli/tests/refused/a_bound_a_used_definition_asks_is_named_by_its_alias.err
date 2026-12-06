@@ -4,5 +4,5 @@ error: the type variable `h` has no field or method `write_u64`
 2 |   hash_into : (Point, h) -> h
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
-  = note: `Nat.hash_into`, used here, asks for `write_u64`
+  = note: `Nat.hash_into` requires `write_u64` here
   = help: write `Hasher(h)` in the signature's `where`, as `Nat.hash_into` does

@@ -1,4 +1,4 @@
-error: `[Go, Stop, *]` may hold tags a caller adds, so matching it needs a catch-all
+error: matching `[Go, Stop, *]` needs a catch-all for tags the caller can add
  --> arms_over_a_row_with_a_caller_s_rest_take_the_rest_with_a_catch_all.fn:4:22
   |
 4 | first_stop(judge) -> judge(0) is (

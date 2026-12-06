@@ -1,10 +1,10 @@
 # A map from strings, kept as a tree of their bytes: each node holds the
 # value of the key that ends there, if one does, and a child for each byte
-# a longer key goes on with. Keys sharing a prefix share its nodes, so
+# a longer key continues with. Keys sharing a prefix share its nodes, so
 # every key under a prefix is found by walking to it, and the keys that
 # begin a text by walking the text.
 #
-# Persistent: an insertion answers a new trie sharing every node off its
+# Persistent: an insertion returns a new trie sharing every node off its
 # key's path with the old. The children are a `SortedMap` by byte, so a
 # walk meets keys in byte order, which is `Str`'s order.
 

@@ -50,6 +50,7 @@
 //! it hands. Constants are compared by identity, so two interned apart
 //! count as two.
 
+use super::program::FunctionBody;
 use rustc_hash::FxHashSet as HashSet;
 
 use super::copy::{self, Scope};
@@ -68,11 +69,11 @@ const SMALL: usize = 256;
 pub(crate) fn specialize(program: &mut Program) {
     copy_for_values(program);
     // A definition holding a value hands it on, so what it calls may be
-    // handed one value everywhere in turn: hold until nothing more is.
-    let mut held: HashSet<(FnId, usize)> = HashSet::default();
+    // passed one value everywhere in turn: hold until nothing more is.
+    let mut bound_parameters: HashSet<(FnId, usize)> = HashSet::default();
     let mut changed = Vec::new();
     loop {
-        let more = hold_shared(program, &mut held);
+        let more = bind_shared_constants(program, &mut bound_parameters);
         if more.is_empty() {
             break;
         }
@@ -102,7 +103,7 @@ fn copy_for_values(program: &mut Program) {
                 keys.push(key);
             }
         }
-        // One value everywhere is bound where it is, by `hold_shared`.
+        // One value everywhere is bound where it is, by `bind_shared_constants`.
         if keys.len() < 2 || super::inline::cost(program, body) > LARGEST {
             continue;
         }
@@ -138,7 +139,10 @@ const fn worth_copying(original: usize, copy: usize) -> bool {
 
 /// Bind in each definition the values every call of it from outside hands
 /// alike: which definitions those are.
-fn hold_shared(program: &mut Program, held: &mut HashSet<(FnId, usize)>) -> Vec<FnId> {
+fn bind_shared_constants(
+    program: &mut Program,
+    bound_parameters: &mut HashSet<(FnId, usize)>,
+) -> Vec<FnId> {
     let sites = Sites::of(program);
     let mut bodies = Vec::new();
     for (at, calls) in sites.calls.iter().enumerate() {
@@ -151,15 +155,15 @@ fn hold_shared(program: &mut Program, held: &mut HashSet<(FnId, usize)>) -> Vec<
             .enumerate()
             .map(|(param, &passed)| {
                 let (first, rest) = calls.split_first()?;
-                let value =
-                    first.handed[param].filter(|_| passed && !held.contains(&(id, param)))?;
+                let value = first.constants[param]
+                    .filter(|_| passed && !bound_parameters.contains(&(id, param)))?;
                 rest.iter()
-                    .all(|call| call.handed[param] == Some(value))
+                    .all(|call| call.constants[param] == Some(value))
                     .then_some(value)
             })
             .collect());
         if shared.known() {
-            held.extend(
+            bound_parameters.extend(
                 shared
                     .0
                     .iter()
@@ -167,10 +171,13 @@ fn hold_shared(program: &mut Program, held: &mut HashSet<(FnId, usize)>) -> Vec<
                     .filter(|(_, value)| value.is_some())
                     .map(|(param, _)| (id, param)),
             );
-            bodies.push((id, holding(program, body, &shared)));
+            bodies.push(FunctionBody::new(
+                id,
+                bind_constants(program, body, &shared),
+            ));
         }
     }
-    let changed = bodies.iter().map(|&(id, _)| id).collect();
+    let changed = bodies.iter().map(|body| body.function).collect();
     program.replace_bodies(bodies);
     changed
 }
@@ -189,13 +196,13 @@ impl Key {
 struct Call {
     expr: ExprId,
     /// What each argument is, where it is known.
-    handed: Vec<Option<ConstId>>,
+    constants: Vec<Option<ConstId>>,
 }
 
 impl Call {
     fn key(&self, passed: &[bool]) -> Key {
         Key(self
-            .handed
+            .constants
             .iter()
             .zip(passed)
             .map(|(&value, &passed)| value.filter(|_| passed))
@@ -221,7 +228,7 @@ impl Sites {
                 .map(|at| vec![true; program.params(FnId::at(at)).len()])
                 .collect(),
         };
-        let reached = super::sweep::reached(program, entry).0;
+        let reached = super::sweep::reached(program, entry).functions;
         for (at, &reached) in reached.iter().enumerate() {
             let id = FnId::at(at);
             if let Some(body) = program.function(id).body()
@@ -235,7 +242,7 @@ impl Sites {
         // entry is called by nothing here.
         for (at, calls) in sites.calls.iter_mut().enumerate() {
             let id = FnId::at(at);
-            if recognised.answered(id) || entry == id {
+            if recognised.is_recognised(id) || entry == id {
                 calls.clear();
             }
         }
@@ -266,7 +273,7 @@ impl Sites {
                     } else {
                         self.calls[callee.index()].push(Call {
                             expr,
-                            handed: atoms.iter().map(|atom| known[atom.0.index()]).collect(),
+                            constants: atoms.iter().map(|atom| known[atom.0.index()]).collect(),
                         });
                     }
                     None
@@ -291,15 +298,15 @@ impl Sites {
 /// calling itself where `id` called itself.
 fn copied(program: &mut Program, id: FnId, body: Body, key: &Key) -> FnId {
     let suffix = program.functions().len().to_string();
-    let copy = program.declare_beside(id, &suffix, |_| {});
-    let body = holding(program, body, key);
+    let copy = program.declare_variant(id, &suffix, |_| {});
+    let body = bind_constants(program, body, key);
     renamed(program, body, id, copy);
-    program.replace_bodies(vec![(copy, body)]);
+    program.replace_body(copy, body);
     copy
 }
 
 /// `body` with each parameter `key` knows read as that value, bound first.
-fn holding(program: &mut Program, body: Body, key: &Key) -> Body {
+fn bind_constants(program: &mut Program, body: Body, key: &Key) -> Body {
     let mut scope = Scope::at(key.0.len());
     let locals: Vec<_> = key
         .0
@@ -312,8 +319,8 @@ fn holding(program: &mut Program, body: Body, key: &Key) -> Body {
             )
         })
         .collect();
-    let answer = copy::into(program, body, locals, &mut scope, None);
-    copy::close(program, scope, answer)
+    let result = copy::into(program, body, locals, &mut scope, None);
+    copy::close(program, scope, result)
 }
 
 /// Send the calls of `from` in `body`, which nothing else shares, to `to`.

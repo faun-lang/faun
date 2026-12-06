@@ -2,6 +2,7 @@ use super::inline::Inlining;
 use super::{
     Atom, Expr, FnId, InlineLimits, Local, Program, normalize_with_limits, structural, validate,
 };
+use crate::constructor;
 
 fn fixture() -> (Program, FnId, FnId) {
     let (mut program, nat, _, _) = super::tests::types();
@@ -28,7 +29,7 @@ fn fixture() -> (Program, FnId, FnId) {
 }
 
 #[test]
-fn structural_normalization_removes_aliases_without_expanding_or_discarding_calls() {
+fn removes_aliases_and_preserves_calls() {
     let (mut program, helper, effect) = fixture();
     structural(&mut program);
     validate(&program).unwrap();
@@ -45,7 +46,7 @@ fn structural_normalization_removes_aliases_without_expanding_or_discarding_call
 }
 
 #[test]
-fn callers_expand_original_bodies_not_already_expanded_callees() {
+fn inlines_from_original_bodies() {
     let (mut program, nat, _, _) = super::tests::types();
     let effect = program.declare("effect", &[], nat);
     let mut chain = vec![];
@@ -75,7 +76,7 @@ fn callers_expand_original_bodies_not_already_expanded_callees() {
 }
 
 #[test]
-fn each_zero_inline_limit_uses_structural_rebuilding_without_an_inlining_plan() {
+fn rebuilds_structurally_with_zero_inline_limits() {
     let (original, _, _) = fixture();
     let mut expected = original.clone();
     structural(&mut expected);
@@ -106,10 +107,8 @@ fn each_zero_inline_limit_uses_structural_rebuilding_without_an_inlining_plan() 
     }
 }
 
-/// A match that asks which constructor it has and answers with the one it
-/// has is the value it asked about.
 #[test]
-fn a_match_that_puts_back_what_it_took_apart_is_what_it_took_apart() {
+fn eliminates_identity_matches() {
     let (mut program, nat, _, _) = super::tests::types();
     let id = program.declare("id", &[nat], nat);
     program.define(id, |b, args| {
@@ -128,18 +127,17 @@ fn a_match_that_puts_back_what_it_took_apart_is_what_it_took_apart() {
     assert_eq!(program.expr(body.tail), Expr::Atom(Atom(Local::at(0))));
 }
 
-/// One that puts back a different constructor, or the right one out of
-/// other fields, is not. Both are what the rule would get wrong if it read
-/// only the shape and not the fields.
 #[test]
-fn a_match_that_puts_back_something_else_stays() {
+fn keeps_matches_that_change_values() {
     let mut program = Program::default();
     let bool_ = program.declare_type("Bool");
-    program.define_type(bool_, &[("False", &[]), ("True", &[])]);
+    program.define_type(
+        bool_,
+        &[constructor("False", &[]), constructor("True", &[])],
+    );
     let pair = program.declare_type("Pair");
-    program.define_type(pair, &[("Both", &[bool_, bool_])]);
+    program.define_type(pair, &[constructor("Both", &[bool_, bool_])]);
 
-    // `not`: each arm answers the other constructor.
     let (no, yes) = (program.ctor_at(bool_, 0), program.ctor_at(bool_, 1));
     let not = program.declare("not", &[bool_], bool_);
     program.define(not, |b, args| {
@@ -147,7 +145,6 @@ fn a_match_that_puts_back_something_else_stays() {
             b.con(if ctor == no { yes } else { no }, &[])
         })
     });
-    // `swap`: the right constructor, out of its fields the other way round.
     let swap = program.declare("swap", &[pair], pair);
     program.define(swap, |b, args| {
         b.match_(args[0], pair, |b, ctor, fields| {
@@ -159,8 +156,8 @@ fn a_match_that_puts_back_something_else_stays() {
 
     structural(&mut program);
     validate(&program).unwrap();
-    for held in [not, swap] {
-        let body = program.function(held).body().unwrap();
+    for function in [not, swap] {
+        let body = program.function(function).body().unwrap();
         assert!(
             matches!(program.expr(body.tail), Expr::Match(..)),
             "the match stays"
@@ -168,61 +165,63 @@ fn a_match_that_puts_back_something_else_stays() {
     }
 }
 
-/// And one whose arms work before answering stays, since the work is what
-/// the match is for.
 #[test]
-fn a_match_whose_arms_do_something_stays() {
+fn keeps_matches_with_effects() {
     let (mut program, nat, _, _) = super::tests::types();
     let effect = program.declare("effect", &[], nat);
-    let held = program.declare("held", &[nat], nat);
-    program.define(held, |b, args| {
+    let function = program.declare("held", &[nat], nat);
+    program.define(function, |b, args| {
         b.match_(args[0], nat, |b, ctor, fields| {
             b.call(effect, &[]);
             b.con(ctor, fields)
         })
     });
-    program.set_entry(held);
+    program.set_entry(function);
     validate(&program).unwrap();
 
     structural(&mut program);
     validate(&program).unwrap();
-    let body = program.function(held).body().unwrap();
+    let body = program.function(function).body().unwrap();
     assert!(matches!(program.expr(body.tail), Expr::Match(..)));
 }
 
-/// A match with no arms never answers, and the value it took apart does, so
-/// reading one as the other would be wrong. It is also not something a
-/// program may say: this is why the rule asks, and why nothing it runs on
-/// can answer yes.
 #[test]
-fn a_match_on_a_type_with_no_constructors_is_not_a_program() {
+fn rejects_matches_on_uninhabited_types() {
     let mut program = Program::default();
     let never = program.declare_type("Never");
     program.define_type(never, &[]);
-    let held = program.declare("held", &[never], never);
-    program.define(held, |b, args| {
+    let function = program.declare("held", &[never], never);
+    program.define(function, |b, args| {
         b.match_(args[0], never, |_, _, _| unreachable!("no arm to build"))
     });
-    program.set_entry(held);
-    let refused = validate(&program).unwrap_err();
+    program.set_entry(function);
+    let error = validate(&program).unwrap_err();
     assert!(
-        refused.message.contains("matches on nothing at all"),
-        "{refused}"
+        error.message.contains("matches on nothing at all"),
+        "{error}"
     );
 }
 
-/// `a < b` written through an order, as the standard library writes it:
-/// a truth, turned into an order, turned back into a truth, then asked.
-/// Composed, the question asked is the comparison's own truth, which is
-/// what range analysis reads a branch on.
+fn declare_order(program: &mut Program) -> crate::TypeId {
+    let order = program.declare_type("Order");
+    program.define_type(
+        order,
+        &[
+            constructor("Lt", &[]),
+            constructor("Eq", &[]),
+            constructor("Gt", &[]),
+        ],
+    );
+    order
+}
+
 #[test]
-fn a_truth_turned_into_tags_and_back_is_the_truth_itself() {
+fn collapses_boolean_tag_round_trip() {
     let library = super::fixture::Library::new();
     let (nat, bool_, less_than) = (library.nat, library.bool_, library.less_than);
     let (false_, true_) = (library.false_, library.true_);
     let mut program = library.program;
-    let order = program.declare_type("Order");
-    program.define_type(order, &[("Lt", &[]), ("Eq", &[]), ("Gt", &[])]);
+    let order = declare_order(&mut program);
     let [lt, eq, gt] = [0, 1, 2].map(|at| program.ctor_at(order, at));
     let main = program.declare("main", &[nat, nat], nat);
     program.define(main, |b, args| {
@@ -250,7 +249,6 @@ fn a_truth_turned_into_tags_and_back_is_the_truth_itself() {
     structural(&mut program);
     validate(&program).unwrap();
     let body = program.function(main).body().unwrap();
-    // The comparison is the third binding, at level 2, and the answer asks it.
     assert!(
         matches!(program.expr(body.tail), Expr::Match(Atom(on), _) if on.index() == 2),
         "{}",
@@ -258,17 +256,12 @@ fn a_truth_turned_into_tags_and_back_is_the_truth_itself() {
     );
 }
 
-/// Whether a byte is at most `k`, as a range pattern asks it: the byte
-/// taken apart, then compared by an order of below, equal and above, then
-/// that order asked whether it is not above. Below or equal is not above,
-/// so one comparison is asked, the other way round, and nothing asks
-/// whether the two are equal.
 #[test]
 #[expect(
     clippy::too_many_lines,
     reason = "the byte, the order and the question are each built by hand"
 )]
-fn at_most_is_one_comparison_the_other_way_round() {
+fn reduces_at_most_to_one_comparison() {
     let library = super::fixture::Library::new();
     let (nat, bool_, less_than, equals) = (
         library.nat,
@@ -279,9 +272,8 @@ fn at_most_is_one_comparison_the_other_way_round() {
     let (false_, true_) = (library.false_, library.true_);
     let mut program = library.program;
     let byte = program.declare_type("Byte");
-    program.define_type(byte, &[("Byte", &[nat])]);
-    let order = program.declare_type("Order");
-    program.define_type(order, &[("Lt", &[]), ("Eq", &[]), ("Gt", &[])]);
+    program.define_type(byte, &[constructor("Byte", &[nat])]);
+    let order = declare_order(&mut program);
     let [lt, eq, gt] = [0, 1, 2].map(|at| program.ctor_at(order, at));
     let main = program.declare("main", &[byte, nat, nat, nat], nat);
     program.define(main, |b, args| {

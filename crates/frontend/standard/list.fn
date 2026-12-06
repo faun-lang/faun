@@ -2,13 +2,13 @@
 # constraints. They follow Ori's standard list: the receiver
 # comes first, so `xs.get(i)` means `get(xs, i)`.
 #
-# A lookup that can miss answers a `Result` whose error is a structural
+# A lookup that can miss returns a `Result` whose error is a structural
 # tag naming the miss. A tag belongs to no module, so a caller's own
 # failures join it in one row.
 #
 # Every walk down a list is a loop, so a list is as long as memory allows
 # rather than as deep as a stack goes. A walk building a list is written as
-# what it answers, `[f(head), *map(tail, f)]`, and the compiler builds that
+# what it returns, `[f(head), *map(tail, f)]`, and the compiler builds that
 # front to back in a loop; one building something else calls itself last.
 
 import hasher {Hasher}
@@ -103,7 +103,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [2, 4].all(|n| n % 2 == 0)
   expect [].all(|n| n % 2 == 0)
 
-  # Each element handed to `visit!`, first to last, with `context`: the
+  # Each element passed to `visit!`, first to last, with `context`: the
   # walk that does something with each, where `fold` works something out.
   # `context` is what the callback needs to do it, a capability or a
   # resource it borrows each time, as a lambda can carry none.
@@ -120,7 +120,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3].fold(0, |total, n| total + n) == 6
   expect ["a", "b", "c"].fold("", |text, piece| text.concat(piece)) == "abc"
 
-  # A fold that may stop early: `f` answers `Continue(state)` to go on,
+  # A fold that may stop early: `f` returns `Continue(state)` to go on,
   # and `Stop(state)` to answer that state with the elements after left
   # unwalked.
   fold_until : (List(a), b, (b, a) -> [Continue(b), Stop(b)]) -> b
@@ -132,7 +132,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2, 3, 4].fold_until(0, |total, n| if n > 2 then Stop(total) else Continue(total + n)) == 3
   expect [1, 2].fold_until(0, |total, n| Continue(total + n)) == 3
 
-  # A fold whose step may fail: the state once every step answered `Ok`,
+  # A fold whose step may fail: the state once every step returned `Ok`,
   # or the first `Err`, the elements after it left unwalked.
   try_fold : (List(a), b, (b, a) -> Result(b, e)) -> Result(b, e)
   try_fold([], state, _) -> Ok(state)
@@ -178,7 +178,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   contains(values, wanted) -> values.any(|value| value == wanted)
   expect ["a", "b"].contains("b")
 
-  # The elements added up from their type's nought.
+  # The elements added up from their type's zero.
   sum : List(a) -> a where
     a.zero : a,
     a.add : (a, a) -> a
@@ -201,7 +201,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   last([*_, only]) -> Ok(only)
   expect [7, 8].last() == Ok(8)
 
-  # The element at `index`, counting from nought.
+  # The element at `index`, counting from zero.
   get : (List(a), Nat) -> Result(a, [OutOfBounds])
   get(values, index) -> front(drop(values, index))
   expect ["a", "b"].get(1) == Ok("b")
@@ -318,7 +318,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   # `values` cut into a quotient and a remainder: `complete` holds every
   # whole run of exactly `size` elements, in order, and `remainder` the short
   # run left at the end. Nothing is lost: `complete.flatten()` followed by
-  # `remainder` is `values`. At nought there is no whole run, so everything
+  # `remainder` is `values`. At zero there is no whole run, so everything
   # remains, as `Nat`'s `x / 0` is 0 and `x % 0` is `x`.
   blocks : (List(a), Nat) -> {complete: List(List(a)), remainder: List(a)}
   blocks(values, 0) -> {complete: [], remainder: values}
@@ -328,7 +328,7 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [1, 2].blocks(0) == {complete: [], remainder: [1, 2]}
 
   # Each element mapped while a state goes left to right beside it: `f`
-  # takes the state and an element, and answers the next state and that
+  # takes the state and an element, and returns the next state and that
   # element's result. The final state comes back with the results, so one
   # pass can both rewrite a list and carry something out of it.
   map_accum : (List(a), s, (s, a) -> (s, b)) -> (s, List(b))
@@ -361,16 +361,16 @@ List(a) : [Nil, Cons(a, List(a))].(
   cross(values, other) -> cross_into(values, other, [])
   expect [1, 2].cross(["x", "y"]) == [(1, "x"), (1, "y"), (2, "x"), (2, "y")]
 
-  # Each element beside its place, counting from nought.
+  # Each element beside its place, counting from zero.
   enumerate : List(a) -> List((Nat, a))
   enumerate(values) -> enumerate_from(values, 0)
   expect ["a", "b"].enumerate() == [(0, "a"), (1, "b")]
 
   # Every run of `size` neighbours, first to last: none where the list is
   # shorter than `size`, and one empty window at each place, the end
-  # included, where `size` is nought. A window starts at each place from
+  # included, where `size` is zero. A window starts at each place from
   # which `size` elements remain, and a natural's difference stops at
-  # nought, so a list too short has no place to start one.
+  # zero, so a list too short has no place to start one.
   windows : (List(a), Nat) -> List(List(a))
   windows(values, size) -> List.range(values.len() + 1 - size).map(|at| values.drop(at).take(size))
   expect [1, 2, 3].windows(2) == [[1, 2], [2, 3]]
@@ -410,16 +410,13 @@ List(a) : [Nil, Cons(a, List(a))].(
   expect [(2, "b"), (1, "x"), (2, "a")].sort_on(|(key, _)| key) == [(1, "x"), (2, "b"), (2, "a")]
 )
 
-# The pieces written after `joined`, each after `separator` once one has
-# been written, `started`.
 join_into : (List(a), a, a, Bool) -> a where
   a.concat : (a, a) -> a
 join_into([], joined, _, _) -> joined
 join_into([piece, *rest], joined, separator, True) -> join_into(rest, joined.concat(separator).concat(piece), separator, True)
 join_into([piece, *rest], _, separator, False) -> join_into(rest, piece, separator, True)
 
-# The read `update` already made, spent: a hit writes the changed element
-# back and a miss answers the list it was given.
+# An update reuses its existing lookup.
 updated : (List(a), Nat, a -> a, Result(a, [OutOfBounds])) -> List(a)
 updated(values, index, change, Ok(value)) -> List.put(values, index, change(value))
 updated(values, _, _, _) -> values
@@ -432,9 +429,7 @@ range_from : (Nat, Nat) -> List(Nat)
 range_from(_, 0) -> []
 range_from(next, Succ(left)) -> [next, *range_from(next + 1, left)]
 
-# The loops the walks above are that build something other than one list
-# element by element, each building its answer backwards onto `built` and
-# turning it round at the end.
+# A reversed accumulator lets the list builders below append whole lists in a loop.
 
 flat_map_into : (List(a), a -> List(b), List(b)) -> List(b)
 flat_map_into([], _, built) -> reverse_into(built, [])
@@ -453,10 +448,9 @@ fold_back : (List(a), b, (a, b) -> b) -> b
 fold_back([], state, _) -> state
 fold_back([head, *tail], state, f) -> fold_back(tail, f(head, state), f)
 
-# The runs of `blocks`: `start` is where the run being walked began, and
-# `left` how many of its elements come after the one at the front of
-# `values`. A run is the first `width` of `start`, which takes nothing apart
-# and copies nothing.
+# `start` is the beginning of the current block.
+# `left` counts its elements after the current head.
+# `List.take` returns the block without copying it.
 blocks_into : (List(a), List(a), (Nat, Nat), List(List(a))) -> {complete: List(List(a)), remainder: List(a)}
 blocks_into([], start, _, done) -> {complete: reverse_into(done, []), remainder: start}
 blocks_into([_, *rest], start, (width, 0), done) ->
@@ -464,7 +458,6 @@ blocks_into([_, *rest], start, (width, 0), done) ->
 blocks_into([_, *rest], start, (width, Succ(left)), done) ->
   blocks_into(rest, start, (width, left), done)
 
-# The first element, as `get` answers it.
 front : List(a) -> Result(a, [OutOfBounds])
 front([]) -> Err(OutOfBounds)
 front([head, *_]) -> Ok(head)
@@ -513,9 +506,7 @@ enumerate_from : (List(a), Nat) -> List((Nat, a))
 enumerate_from([], _) -> []
 enumerate_from([head, *tail], at) -> [(at, head), *enumerate_from(tail, at + 1)]
 
-# Once a window is short, every later one is too, so the walk ends there.
-# Sort each half and merge them. Past the first two clauses a list holds two
-# or more, so each half is shorter than it.
+# Both recursive halves are shorter once there are at least two elements.
 merge_sort : (List(a), a -> k) -> List(a) where Ordered(k)
 merge_sort([], _) -> []
 merge_sort(one is [_], _) -> one
@@ -524,8 +515,7 @@ merge_sort(values, key) -> (
   merge_into(merge_sort(front, key), merge_sort(back, key), key, [])
 )
 
-# Two sorted lists as one, the smaller key first and the left one on a tie,
-# which is what keeps the sort stable.
+# Taking the left element on a tie keeps the sort stable.
 merge_into : (List(a), List(a), a -> k, List(a)) -> List(a) where Ordered(k)
 merge_into([], right, _, built) -> reverse_into(built, right)
 merge_into(left, [], _, built) -> reverse_into(built, left)

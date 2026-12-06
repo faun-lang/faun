@@ -550,7 +550,6 @@ mod tests {
         assert_eq!(plan.cost().memory_accesses, 2);
     }
 
-    /// A copy from one slot to another uses the copy register.
     #[test]
     fn breaks_cycle_in_copy_register_when_unused() {
         let swap = [Copy::between(RAX, RCX), Copy::between(RCX, RAX)];

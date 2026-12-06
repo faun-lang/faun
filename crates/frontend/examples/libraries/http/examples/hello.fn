@@ -1,5 +1,5 @@
-# The smallest server: every request answered "Hello, world!", the same
-# response a C server answers in the benchmark beside it.
+# The smallest server: every request returned "Hello, world!", the same
+# response a C server returns in the benchmark beside it.
 #
 #     faun run hello.fn -- 8080
 

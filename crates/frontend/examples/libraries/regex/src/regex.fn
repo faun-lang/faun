@@ -1,24 +1,9 @@
-# Regular expressions by Brzozowski derivatives, matched by a lazy DFA, after
-# RE# and roc-regex. The derivative of a pattern by a byte is the pattern
-# matching what may follow that byte; each derivative met is a state, and
-# the states and their transitions are built once, when a pattern is
-# compiled, as far as a bound, and on the way where a search goes past it.
-# No backtracking: every search reads each byte of its text a bounded
-# number of times, so `(a*)*b` costs what `ab` does.
-#
-# Bytes are grouped into classes that no part of the pattern tells apart,
-# so a transition table has a column a class rather than a byte: `[a-z]+`
-# has two.
-#
-# Matches are leftmost-longest, as POSIX asks: of the matches starting
-# leftmost, the longest. A search reads the text once from its end with the
-# pattern reversed, which marks every place a match starts, then from each
-# start, leftmost first, runs the pattern forward for the longest match
-# there. Matches do not overlap.
-#
-# Beside the usual syntax, `&` intersects two patterns and `~` complements
-# one, as RE# does: `.*a.*&.*b.*` holds an `a` and a `b` in either order,
-# and `~(.*--.*)` is any text without `--`.
+# This implementation uses Brzozowski derivatives in a lazy DFA,
+# following RE# and roc-regex. Equivalent bytes share a transition.
+# A search visits each byte a bounded number of times without backtracking.
+# Matches are leftmost-longest and do not overlap. A reverse scan finds
+# candidate starts before a forward scan chooses the longest match.
+# As in RE#, `&` intersects patterns and `~` complements a pattern.
 
 package {}
 
@@ -87,8 +72,8 @@ rank(Star(_)) -> 7
 # and a row of transitions a state, a column a byte. A transition is where
 # its target's row begins, plus one where the target matches the empty
 # text, so a scan learns whether it may stop where it steps and where to
-# look next with no more arithmetic; nought is a transition not yet worked
-# out. State nought is never entered, one is the dead state, and two the
+# look next with no more arithmetic; zero is a transition not yet worked
+# out. State zero is never entered, one is the dead state, and two the
 # start.
 Dfa = {nodes: List(Node), ids: Map(Node, Nat), table: List(U32)}
 
@@ -100,7 +85,7 @@ Alphabet = {classes: List(Nat), representatives: List(U8), members: List(List(U8
 dead : Nat
 dead = 256
 
-# How many states compiling works out ahead; a search works out any more
+# How many states compiling evaluates ahead; a search evaluates any more
 # it meets.
 ahead : Nat
 ahead = 4096
@@ -112,7 +97,7 @@ Regex : {
 }.(
   # The pattern `source` compiled, or `BadPattern` with where and why it is
   # not one, a tag that joins a caller's own failures under `?`. `^` first
-  # and `$` last anchor the whole pattern, and are refused anywhere else.
+  # and `$` last anchor the whole pattern, and are rejected anywhere else.
   compile : Str -> Result(Regex, BadPattern)
   compile(source) -> compiled(source).map_err(BadPattern)
   expect Regex.compile("a(b|c)*d").is_ok()
@@ -318,7 +303,7 @@ split : (Str, Str) -> Result(List(Str), BadPattern)
 split(pattern, text) -> Regex.compile(pattern).map_ok(|regex| regex.split(text))
 expect split(", *", "a,b,  c") == Ok(["a", "b", "c"])
 
-# The answer of `use` on the pattern, or why it is not one: the examples'
+# The result of `use` on the pattern, or why it is not one: the examples'
 # shorthand.
 checked : (Str, Regex -> a) -> Result(a, BadPattern)
 checked(pattern, use) -> Regex.compile(pattern).map_ok(use)
@@ -424,13 +409,13 @@ longest(dfa, alphabet, bytes, at, entry, last) -> (
   longest(grown, alphabet, bytes, at + 1, stepped, last)
 )
 
-# Whether compiling worked out every state, and so every transition.
+# Whether compiling evaluated every state, and so every transition.
 complete : Dfa -> Bool
 complete(dfa) -> dfa.nodes.len() <= ahead
 
 # `started`, `collected` and `longest` over an automaton with every
-# transition worked out, which they read and never change: only its table
-# goes round the loop, and a transition is a `U32`, 256 the dead state's.
+# transition evaluated, which they read and never change: only its table
+# iterates the loop, and a transition is a `U32`, 256 the dead state's.
 # The reverse automaton of an unanchored pattern begins with every text,
 # so never dies, and `starts_in` does not look.
 starts_in : (List(U32), List(U8), Nat, U32, List(U64)) -> List(U64)
@@ -492,7 +477,7 @@ automaton(node) -> (
 start : Dfa -> Nat
 start(dfa) -> 512 + dfa.nodes.get(2).map_ok(nullable).ok_or(False).to_nat()
 
-# Each state from `id` on with all its transitions worked out, states found
+# Each state from `id` on with all its transitions evaluated, states found
 # on the way included, until there are `ahead` of them.
 explored : (Dfa, Alphabet, Nat) -> Dfa
 explored(dfa, alphabet, id) -> (
@@ -506,7 +491,7 @@ explored(dfa, alphabet, id) -> (
   explored(filled, alphabet, id + 1)
 )
 
-# The transition from state `id` by `byte`, worked out and recorded for
+# The transition from state `id` by `byte`, evaluated and recorded for
 # every byte of its class.
 step : (Dfa, Nat, U8, Alphabet) -> (Dfa, Nat)
 step(dfa, id, byte, alphabet) -> (
@@ -744,7 +729,7 @@ complemented(bytes, at) -> (
 )
 
 # `node` with the repetitions after it, `*`, `+`, `?` or a count in
-# braces; a second straight after the first is refused.
+# braces; a second straight after the first is rejected.
 repeated : (List(U8), Nat, Node, Bool) -> Parsed
 repeated(bytes, at, node, once) -> (
   bytes.get(at) is Ok(byte) else return Ok((node, at))

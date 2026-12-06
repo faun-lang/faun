@@ -39,6 +39,16 @@ enum Carried {
     },
 }
 
+struct Edge {
+    target: BlockId,
+    args: Range,
+}
+
+struct Landing {
+    target: BlockId,
+    values: Vec<Carried>,
+}
+
 impl Selector<'_> {
     /// Moves every edge whose number decides a later branch.
     #[expect(clippy::too_many_lines, reason = "one rewrite per kind of edge")]
@@ -54,7 +64,7 @@ impl Selector<'_> {
             let moved = match terminator {
                 Terminator::Jump { target, args } => self
                     .follow_edge(block, target, args, &numbers, &outside)
-                    .map(|(target, args)| Terminator::Jump { target, args })
+                    .map(|Edge { target, args }| Terminator::Jump { target, args })
                     .or_else(|| self.inline_branch(target, args, &outside)),
                 Terminator::Branch {
                     condition,
@@ -69,10 +79,20 @@ impl Selector<'_> {
                     let else_side =
                         self.follow_edge(block, else_target, else_args, &numbers, &outside);
                     (then_side.is_some() || else_side.is_some()).then(|| {
-                        let (then_target, then_args) =
-                            then_side.unwrap_or((then_target, then_args));
-                        let (else_target, else_args) =
-                            else_side.unwrap_or((else_target, else_args));
+                        let Edge {
+                            target: then_target,
+                            args: then_args,
+                        } = then_side.unwrap_or(Edge {
+                            target: then_target,
+                            args: then_args,
+                        });
+                        let Edge {
+                            target: else_target,
+                            args: else_args,
+                        } = else_side.unwrap_or(Edge {
+                            target: else_target,
+                            args: else_args,
+                        });
                         Terminator::Branch {
                             condition,
                             allowed,
@@ -223,7 +243,7 @@ impl Selector<'_> {
         args: Range,
         numbers: &HashMap<VReg, u64>,
         outside: &[bool],
-    ) -> Option<(BlockId, Range)> {
+    ) -> Option<Edge> {
         let entries: Vec<_> = self
             .functions
             .iter()
@@ -316,11 +336,14 @@ impl Selector<'_> {
             carried = next_carried;
             at = next;
             if decides {
-                landing = Some((at, carried.clone()));
+                landing = Some(Landing {
+                    target: at,
+                    values: carried.clone(),
+                });
             }
         }
-        let (target, carried) = landing?;
-        let args: Vec<VReg> = carried
+        let Landing { target, values } = landing?;
+        let args: Vec<VReg> = values
             .into_iter()
             .map(|value| match value {
                 Carried::Value(value)
@@ -335,7 +358,10 @@ impl Selector<'_> {
                 } => self.constant(from, number, width),
             })
             .collect();
-        Some((target, append(&mut self.operands, &args)))
+        Some(Edge {
+            target,
+            args: append(&mut self.operands, &args),
+        })
     }
 
     fn evaluate(&self, inst: Inst, known: &HashMap<VReg, Option<Carried>>) -> Evaluation {

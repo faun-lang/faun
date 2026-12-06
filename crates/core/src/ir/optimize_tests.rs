@@ -1,9 +1,4 @@
-//! What the machine passes recognise, what they leave alone, and that a
-//! program answers the same either way.
-//!
-//! Programs here are written straight into machine IR rather than read from
-//! source, so each one says only the shape it is about. What lowering
-//! actually writes is the frontend's business, and shown where it is read.
+//! Optimization tests compare evaluated results before and after a pass.
 
 use num_bigint::BigUint;
 
@@ -19,7 +14,6 @@ fn returns(p: &Program) -> BigUint {
     returned(p, p.entry())[0].clone()
 }
 
-/// Optimized, having checked that it still answers what it answered.
 fn settled(p: &Program) -> Program {
     let before = returns(p);
     let held = optimize(p);
@@ -27,19 +21,18 @@ fn settled(p: &Program) -> Program {
     held
 }
 
-fn count(p: &Program, wanted: impl Fn(&Op) -> bool) -> usize {
+fn count(p: &Program, expected: impl Fn(&Op) -> bool) -> usize {
     let body = p.function(p.entry()).body().expect("a body");
-    p.every(body).filter(|op| wanted(op)).count()
+    p.every(body).filter(|op| expected(op)).count()
 }
 
-/// The same, where what an instruction writes is held at decides.
-fn count_at(p: &Program, wanted: impl Fn(&Op, Class) -> bool) -> usize {
+fn count_at(p: &Program, expected: impl Fn(&Op, Class) -> bool) -> usize {
     let body = p.function(p.entry()).body().expect("a body");
     p.walk_within(body)
         .filter(|(op, results)| {
             results
                 .first()
-                .is_some_and(|&value| wanted(op, p.class(value)))
+                .is_some_and(|&value| expected(op, p.class(value)))
         })
         .count()
 }
@@ -48,12 +41,7 @@ const fn is_if(op: &Op) -> bool {
     matches!(*op, Op::If { .. })
 }
 
-/// The tag a comparison answers with, and a branch asking which tag it was:
-/// what lowering writes when a match reads a comparison, and what the two
-/// of them mean read together.
-///
-/// `tags` are what the comparison answers, true arm first.
-fn tagged(tags: (u64, u64)) -> Program {
+fn tagged([then_tag, else_tag]: [u64; 2]) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = opaque(b, 3);
@@ -63,24 +51,22 @@ fn tagged(tags: (u64, u64)) -> Program {
             test,
             &[BIT],
             |b| {
-                let held = b.constant(BIT, tags.0);
+                let held = b.constant(BIT, then_tag);
                 b.yield_(&[held]);
             },
             |b| {
-                let held = b.constant(BIT, tags.1);
+                let held = b.constant(BIT, else_tag);
                 b.yield_(&[held]);
             },
         )[0];
-        let nought = b.constant(BIT, 0);
-        let asks = b.compare(Relation::Equal, tag, nought);
+        let zero = b.constant(BIT, 0);
+        let asks = b.compare(Relation::Equal, tag, zero);
         let answer = arms(b, asks);
         b.ret(&[answer]);
     });
     p
 }
 
-/// Two arms answering two numbers, so which one ran can be read off the
-/// program's own result.
 fn arms(b: &mut super::Builder, condition: ValueId) -> ValueId {
     b.if_(
         condition,
@@ -97,8 +83,8 @@ fn arms(b: &mut super::Builder, condition: ValueId) -> ValueId {
 }
 
 #[test]
-fn a_branch_asking_which_tag_a_comparison_answered_becomes_the_comparison() {
-    let held = settled(&tagged((1, 0)));
+fn branches_directly_on_comparison() {
+    let held = settled(&tagged([1, 0]));
     assert_eq!(count(&held, is_if), 1, "one branch, not two");
     assert_eq!(
         count(&held, |op| matches!(
@@ -111,34 +97,28 @@ fn a_branch_asking_which_tag_a_comparison_answered_becomes_the_comparison() {
         0,
         "nothing left asking which tag it was"
     );
-    // 3 < 5, so the comparison holds, so the arm the `True` tag chose runs.
     assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
-/// The tags say which arm is which, and a type may name its constructors
-/// the other way round. Reading the comparison instead of the tag has to
-/// keep them straight, which is the whole of what it must not get wrong.
+/// Constructor order can differ from the order used by the comparison.
 #[test]
-fn which_arm_a_fused_branch_runs_follows_the_tags() {
-    for (tags, answer) in [((1, 0), 20u8), ((0, 1), 10)] {
+fn preserves_tag_arm_order_when_fusing() {
+    for (tags, answer) in [([1, 0], 20u8), ([0, 1], 10)] {
         let held = settled(&tagged(tags));
         assert_eq!(count(&held, is_if), 1);
         assert_eq!(returns(&held), BigUint::from(answer), "tags {tags:?}");
     }
 }
 
-/// Two arms answering the same number say nothing about which one ran, so
-/// asking which it was is not asking about the comparison.
 #[test]
-fn a_tag_that_says_nothing_is_not_read_as_a_comparison() {
-    let held = settled(&tagged((1, 1)));
+fn skips_fusing_noncomparison_tag() {
+    let held = settled(&tagged([1, 1]));
     assert_eq!(count(&held, is_if), 2, "neither branch is the other");
 }
 
-/// A tag something else reads is still worked out. Reading the comparison
-/// at the branch takes nothing away from whoever wanted the number.
+/// Another user of the tag still needs it after the branch rewrite.
 #[test]
-fn a_tag_read_elsewhere_survives_the_branch_that_no_longer_needs_it() {
+fn keeps_comparison_tag_with_other_uses() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = opaque(b, 3);
@@ -156,8 +136,8 @@ fn a_tag_read_elsewhere_survives_the_branch_that_no_longer_needs_it() {
                 b.yield_(&[held]);
             },
         )[0];
-        let nought = b.constant(BIT, 0);
-        let asks = b.compare(Relation::Equal, tag, nought);
+        let zero = b.constant(BIT, 0);
+        let asks = b.compare(Relation::Equal, tag, zero);
         let answer = arms(b, asks);
         let held = b.convert(Class::Word, tag);
         let total = b.binary(Binary::Add, answer, held);
@@ -169,21 +149,18 @@ fn a_tag_read_elsewhere_survives_the_branch_that_no_longer_needs_it() {
 }
 
 #[test]
-fn a_constant_is_written_at_the_width_it_is_read_at() {
+fn emits_constant_at_read_width() {
     let wide = Class::fixed(9);
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let narrow = b.constant(Class::fixed(3), 5);
         let read = b.convert(wide, narrow);
-        // Worked out, so the sum is not one known before it runs.
         let other = unknown(b, wide, 256);
         let total = b.binary(Binary::Add, read, other);
         let answer = b.convert(Class::Word, total);
         b.ret(&[answer]);
     });
     let held = settled(&p);
-    // Nothing widens it: what three bits can be, nine bits admit, so the
-    // constant is read where it stands and stays as narrow as it is.
     assert_eq!(
         count_at(&held, |op, class| {
             matches!(*op, Op::Convert { .. }) && class == wide
@@ -200,10 +177,8 @@ fn a_constant_is_written_at_the_width_it_is_read_at() {
     assert_eq!(returns(&held), BigUint::from(261u16));
 }
 
-/// Read narrower, a constant is the number that fits, which is what writing
-/// it at that width already means.
 #[test]
-fn a_constant_read_narrower_is_the_number_that_fits() {
+fn folds_constant_narrowing() {
     let narrow = Class::fixed(3);
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -220,7 +195,7 @@ fn a_constant_read_narrower_is_the_number_that_fits() {
 }
 
 #[test]
-fn what_nothing_reads_goes_and_what_reads_it_keeps_it() {
+fn removes_only_unused_values() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let kept = b.constant(Class::Word, 7);
@@ -234,16 +209,13 @@ fn what_nothing_reads_goes_and_what_reads_it_keeps_it() {
     assert_eq!(returns(&held), BigUint::from(7u8));
 }
 
-/// An arm that does something runs for what it does. Nobody wanting its
-/// answer is not nobody wanting it.
 #[test]
-fn a_branch_nothing_reads_stays_for_what_its_arms_do() {
+fn preserves_effectful_branch_without_results() {
     let (mut p, main) = Program::new("main");
     let note = p.external("note", &[Class::Word], Returns::Values(&[]));
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
         let one = b.constant(Class::Word, 1);
-        // Asked of something worked out, so which arm runs is not known.
         let unknown_zero = opaque(b, 0);
         let test = b.compare(Relation::Less, unknown_zero, one);
         b.if_(
@@ -265,10 +237,8 @@ fn a_branch_nothing_reads_stays_for_what_its_arms_do() {
     assert_eq!(count(&held, |op| matches!(*op, Op::Call { .. })), 1);
 }
 
-/// And one whose arms do nothing, and whose answer nothing reads, is gone
-/// along with the comparison it asked.
 #[test]
-fn a_branch_that_does_nothing_and_answers_nobody_goes() {
+fn removes_unused_pure_branch() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -283,11 +253,9 @@ fn a_branch_that_does_nothing_and_answers_nobody_goes() {
     assert_eq!(count(&held, |_| true), 1, "the constant it returns");
 }
 
-/// Each stage alone leaves the other's shapes where they were, which is
-/// what says the schedule is two stages rather than one.
 #[test]
-fn each_stage_alone_does_only_its_own_part() {
-    let p = tagged((1, 0));
+fn runs_optimization_stages_independently() {
+    let p = tagged([1, 0]);
     let fused = super::simplify::simplify(&p);
     assert_eq!(count(&fused, is_if), 2, "the tag is written and unread");
     let swept = super::prune::prune(&p);
@@ -298,18 +266,13 @@ fn each_stage_alone_does_only_its_own_part() {
     }
 }
 
-/// A number reached by adding one four times is that number plus four.
-///
-/// One past another is a constructor where a program is written, and the
-/// tier above has no addition to fold a run of them into. This one does.
 #[test]
-fn a_run_of_steps_past_a_value_is_one_step() {
+fn combines_consecutive_constant_offsets() {
     let held = settled(&stepped(WIDE, &[1, 1, 1, 1]));
     assert_eq!(count(&held, is_add), 1, "one step, not four");
-    // The number it steps by can be nothing but four.
     assert_eq!(
         count_at(&held, |op, class| {
-            *op == Op::Constant { value: 4 } && class == Class::Held(Bounds::at(4))
+            *op == Op::Constant { value: 4 } && class == Class::Bounded(Bounds::at(4))
         }),
         1
     );
@@ -320,25 +283,16 @@ fn a_run_of_steps_past_a_value_is_one_step() {
     );
 }
 
-/// A run whose total does not fit the width it is taken at is not a run
-/// this can say anything about.
-///
-/// No valid program has one: where each step fits, so does their total. So
-/// what this is about is an invalid program not being quietly turned into a
-/// valid-looking one that answers something else.
 #[test]
-fn a_run_that_would_not_fit_its_width_is_left_alone() {
+fn skips_out_of_range_offset_combination() {
     let narrow = Class::fixed(3);
-    // Three, and eight past it, which three bits do not hold.
     let held = optimize(&stepped(narrow, &[4, 4]));
     validate(&held).expect("a sound program");
     assert_eq!(count(&held, is_add), 2, "eight would not fit three bits");
 }
 
-/// One taken at a wider width than the step before it asserts something the
-/// narrower one did not, so the two are not one step.
 #[test]
-fn a_run_that_changes_width_is_two_runs() {
+fn combines_offsets_only_at_same_width() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let narrow = Class::fixed(3);
@@ -356,16 +310,14 @@ fn a_run_that_changes_width_is_two_runs() {
     assert_eq!(returns(&held), BigUint::from(4u8));
 }
 
-/// A value part way along a run is still worked out for whoever reads it.
 #[test]
-fn a_step_something_reads_survives_the_run_it_is_part_of() {
+fn keeps_shared_intermediate_offset() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let start = unknown(b, WIDE, 0);
         let one = b.constant(WIDE, 1);
         let first = b.binary_at(WIDE, Binary::Add, start, one);
         let second = b.binary_at(WIDE, Binary::Add, first, one);
-        // Both ends of the run are read, so both are written.
         let total = b.binary_at(WIDE, Binary::Add, first, second);
         let answer = b.convert(Class::Word, total);
         b.ret(&[answer]);
@@ -375,10 +327,8 @@ fn a_step_something_reads_survives_the_run_it_is_part_of() {
     assert_eq!(returns(&held), BigUint::from(3u8), "one and two");
 }
 
-/// A step of something worked out is not a step of a known number. It is a
-/// doubling, which is a shift, and the run it steps from stays a run.
 #[test]
-fn a_step_of_something_worked_out_is_left_alone() {
+fn leaves_dynamic_offsets_unchanged() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let start = unknown(b, WIDE, 1);
@@ -394,10 +344,8 @@ fn a_step_of_something_worked_out_is_left_alone() {
     assert_eq!(returns(&held), BigUint::from(4u8));
 }
 
-/// A product or quotient by a power of two is the shift it is, and by
-/// anything else is left where it stands.
 #[test]
-fn a_product_by_a_power_of_two_is_a_shift() {
+fn shifts_for_power_of_two_product() {
     for (by, shifts, adds) in [(2u64, 1, 0), (8, 1, 0), (3, 0, 0), (1, 0, 0)] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -414,11 +362,10 @@ fn a_product_by_a_power_of_two_is_a_shift() {
     }
 }
 
-/// A quotient too, and the distance has to be one every target can take.
+/// The shift count must fit even the narrowest target.
 #[test]
-fn a_quotient_by_a_power_of_two_is_a_shift() {
-    // Nine bits wide, so eight places is a shift and nine is not: a machine
-    // told to move a value further than it is wide answers something else.
+fn shifts_for_power_of_two_quotient() {
+    // An eight-place shift fits a nine-bit result, while nine places does not.
     for (by, shifts) in [(2u64, 1), (256, 1), (512, 0), (6, 0)] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -436,16 +383,11 @@ fn a_quotient_by_a_power_of_two_is_a_shift() {
 
 const WIDE: Class = Class::fixed(9);
 
-/// `value` as a word that a loop answers, going round once: what a loop
-/// leaves with is worked out, so no pass knows it before the program runs.
 fn opaque(b: &mut super::Builder, value: u64) -> ValueId {
     let held = b.constant(Class::Word, value);
     b.loop_(&[held], &[Class::Word], |b, state| b.break_(&[state[0]]))[0]
 }
 
-/// `value` at `class`, where no pass can see it: whichever arm a comparison
-/// chose, each answering it. Arithmetic on it is arithmetic on something
-/// worked out, which is what a pass recognising shapes of arithmetic reads.
 fn unknown(b: &mut super::Builder, class: Class, value: u64) -> ValueId {
     let zero = opaque(b, 0);
     let one = b.constant(Class::Word, 1);
@@ -464,14 +406,12 @@ fn unknown(b: &mut super::Builder, class: Class, value: u64) -> ValueId {
     )[0]
 }
 
-/// Arithmetic on numbers known before the program runs is the number it
-/// comes to, and an identity is what it was applied to.
 #[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one table of folds and one of identities, each checked against the reference"
 )]
-fn arithmetic_on_known_numbers_is_the_number_it_comes_to() {
+fn folds_constant_arithmetic() {
     for (op, x, y) in [
         (Binary::Add, 300, 11),
         (Binary::Sub, 300, 11),
@@ -529,10 +469,8 @@ fn arithmetic_on_known_numbers_is_the_number_it_comes_to() {
     }
 }
 
-/// A sum that would not fit the class it is claimed to fit is not folded
-/// into a number that does: that would be a pass choosing a modulus.
 #[test]
-fn a_known_sum_too_wide_for_its_class_is_left_alone() {
+fn skips_folding_out_of_range_sum() {
     let narrow = Class::fixed(3);
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -561,7 +499,6 @@ const fn is_shift(op: &Op) -> bool {
     matches!(*op, Op::Shift { .. })
 }
 
-/// Three, then each of `by` added to it in turn, answered as a word.
 fn stepped(class: Class, by: &[u64]) -> Program {
     let (mut p, main) = Program::new("main");
     let by = by.to_vec();
@@ -577,10 +514,8 @@ fn stepped(class: Class, by: &[u64]) -> Program {
     p
 }
 
-/// A remainder by a power of two is every bit below it, which is what
-/// reading a value at that width already means.
 #[test]
-fn a_remainder_by_a_power_of_two_is_a_width() {
+fn narrows_power_of_two_remainder() {
     for (by, bits) in [(256u64, 8), (4, 2), (1, 0)] {
         let held = settled(&remainder(by, 300));
         assert_eq!(
@@ -602,9 +537,8 @@ fn a_remainder_by_a_power_of_two_is_a_width() {
     }
 }
 
-/// By anything else it is a division, and stays one.
 #[test]
-fn a_remainder_by_anything_else_is_left_as_it_stands() {
+fn preserves_non_power_of_two_remainder() {
     let held = settled(&remainder(10, 300));
     assert_eq!(
         count(&held, |op| matches!(
@@ -619,14 +553,11 @@ fn a_remainder_by_anything_else_is_left_as_it_stands() {
     assert_eq!(returns(&held), BigUint::from(0u8), "300 mod 10");
 }
 
-/// A value masked by one less than a power of two is its bits below the
-/// power, as its remainder by the power is: `x & 7` is `x % 8`, on either
-/// side of the `&`.
 #[test]
-fn a_mask_of_the_low_bits_is_a_width() {
+fn narrows_contiguous_low_bit_mask() {
     for (mask, bits) in [(255u64, 8), (7, 3), (1, 1)] {
-        for mask_first in [false, true] {
-            let held = settled(&masked(mask, 300, mask_first));
+        for position in [MaskPosition::Right, MaskPosition::Left] {
+            let held = settled(&masked(mask, 300, position));
             let ands = count(&held, |op| {
                 matches!(
                     *op,
@@ -650,10 +581,9 @@ fn a_mask_of_the_low_bits_is_a_width() {
     }
 }
 
-/// A mask with a gap in it keeps bits no width does, and stays a mask.
 #[test]
-fn a_mask_with_a_gap_is_left_as_it_stands() {
-    let held = settled(&masked(5, 300, false));
+fn preserves_mask_with_gap() {
+    let held = settled(&masked(5, 300, MaskPosition::Right));
     let ands = count(&held, |op| {
         matches!(
             *op,
@@ -671,11 +601,8 @@ fn a_mask_with_a_gap_is_left_as_it_stands() {
     );
 }
 
-/// A difference that stops at nought, asked whether it is nought, is asking
-/// whether one number is no more than the other: one comparison, and no
-/// subtraction left, answering what the two did.
 #[test]
-fn a_difference_asked_whether_it_is_nought_is_a_comparison() {
+fn compares_operands_for_zero_difference() {
     for value in [100u64, 200, 201, 300] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -683,8 +610,8 @@ fn a_difference_asked_whether_it_is_nought_is_a_comparison() {
             let held = unknown(b, class, value);
             let bound = b.constant(class, 200);
             let rest = b.binary_at(class, Binary::Monus, held, bound);
-            let nought = b.constant(class, 0);
-            let at_most = b.compare(Relation::Equal, rest, nought);
+            let zero = b.constant(class, 0);
+            let at_most = b.compare(Relation::Equal, rest, zero);
             b.ret(&[at_most]);
         });
         let held = settled(&p);
@@ -706,9 +633,8 @@ fn a_difference_asked_whether_it_is_nought_is_a_comparison() {
     }
 }
 
-/// A value already narrow enough is read where it stands.
 #[test]
-fn a_conversion_that_takes_nothing_off_is_not_written() {
+fn removes_lossless_conversion() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let held = b.constant(Class::fixed(3), 5);
@@ -721,12 +647,8 @@ fn a_conversion_that_takes_nothing_off_is_not_written() {
     assert_eq!(returns(&held), BigUint::from(5u8));
 }
 
-/// A sum, a difference and a product of two sixty-four-bit numbers, each
-/// worked out as a natural and taken modulo 2^64 as a `U64`'s are, are
-/// worked out at sixty-four bits, wrapping, with no natural left: the
-/// product past the top, the sum past it, and the difference below nought.
 #[test]
-fn a_words_arithmetic_worked_out_as_a_natural_wraps_at_sixty_four_bits() {
+fn folds_u64_arithmetic_with_wraparound() {
     let (a, c) = (0xffff_ffff_ffff_fff1_u64, 0x0100_0000_01b3_u64);
     let cases = [
         (Binary::Mul, a, c, a.wrapping_mul(c)),
@@ -750,9 +672,6 @@ fn a_words_arithmetic_worked_out_as_a_natural_wraps_at_sixty_four_bits() {
     }
 }
 
-/// `left op right` worked out as naturals and taken modulo 2^64, as a
-/// `U64`'s arithmetic is written, answered as a word. A difference is
-/// `(left + 2^64 - right) % 2^64`, so that it never stops at nought.
 fn exact_then_low(op: Binary, left: u64, right: u64) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -776,21 +695,16 @@ fn exact_then_low(op: Binary, left: u64, right: u64) -> Program {
     p
 }
 
-/// A natural taken modulo a power of two no more than 2^64, as a narrower
-/// word's `of_nat` takes one, is its low bits: no remainder is left,
-/// whether the power is a machine number converted to a natural or a
-/// natural, the remainder is read as a machine number or as a natural, and
-/// the natural is past sixty-four bits or below.
 #[test]
-fn a_natural_modulo_a_power_of_two_is_its_low_bits() {
+fn extracts_low_bits_for_natural_remainder() {
     let values = [
         BigUint::from(0xfedc_ba98_7654_3210_u64),
         (BigUint::from(0xabcd_u16) << 64) + 0x0123_4567_89ab_cdef_u64,
     ];
     for bits in [8u16, 16, 32, 64] {
         for value in &values {
-            for as_natural in [false, true] {
-                let held = settled(&natural_remainder(bits, value, as_natural));
+            for result in [Remainder::Fixed, Remainder::Natural] {
+                let held = settled(&natural_remainder(bits, value, result));
                 let divides = count(&held, |op| {
                     matches!(
                         *op,
@@ -800,11 +714,8 @@ fn a_natural_modulo_a_power_of_two_is_its_low_bits() {
                         }
                     )
                 });
-                assert_eq!(
-                    divides, 0,
-                    "{value} mod 2^{bits}, as a natural: {as_natural}"
-                );
-                let expected = if as_natural {
+                assert_eq!(divides, 0, "{value} mod 2^{bits}, result: {result:?}");
+                let expected = if result == Remainder::Natural {
                     BigUint::from(1u8)
                 } else {
                     value % (BigUint::from(1u8) << bits)
@@ -815,10 +726,13 @@ fn a_natural_modulo_a_power_of_two_is_its_low_bits() {
     }
 }
 
-/// `value % 2^bits` for a natural no pass can see, the power written as
-/// lowering writes it, and the remainder read at as many bits and answered
-/// as a word, or compared as a natural with what it should be.
-fn natural_remainder(bits: u16, value: &BigUint, as_natural: bool) -> Program {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Remainder {
+    Fixed,
+    Natural,
+}
+
+fn natural_remainder(bits: u16, value: &BigUint, result: Remainder) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
@@ -843,7 +757,7 @@ fn natural_remainder(bits: u16, value: &BigUint, as_natural: bool) -> Program {
             b.natural(&(BigUint::from(1u8) << bits))
         };
         let low = b.binary(Binary::Mod, held, modulus);
-        if as_natural {
+        if result == Remainder::Natural {
             let expected = b.natural(&(value % (BigUint::from(1u8) << bits)));
             let same = b.compare(Relation::Equal, low, expected);
             b.ret(&[same]);
@@ -856,14 +770,19 @@ fn natural_remainder(bits: u16, value: &BigUint, as_natural: bool) -> Program {
     p
 }
 
-/// `value & mask`, or `mask & value`, answered as a word.
-fn masked(mask: u64, value: u64, mask_first: bool) -> Program {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaskPosition {
+    Left,
+    Right,
+}
+
+fn masked(mask: u64, value: u64, position: MaskPosition) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let class = Class::fixed(9);
         let held = unknown(b, class, value);
         let mask = b.constant(class, mask);
-        let (left, right) = if mask_first {
+        let (left, right) = if position == MaskPosition::Left {
             (mask, held)
         } else {
             (held, mask)
@@ -875,7 +794,6 @@ fn masked(mask: u64, value: u64, mask_first: bool) -> Program {
     p
 }
 
-/// `value % by`, answered as a word.
 fn remainder(by: u64, value: u64) -> Program {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
@@ -890,16 +808,15 @@ fn remainder(by: u64, value: u64) -> Program {
 }
 
 #[test]
-fn projecting_a_temporary_wide_product_does_not_allocate_it() {
+fn projects_temporary_product_without_allocation() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
-        // An explicitly boxed pair of n-body records has fourteen leaves.
-        // Forwarding does not depend on the source-level flattening budget.
+        // The boxed pair uses fourteen leaves.
         let shape = b.shape(&[Class::Word; 14]);
         let fields: Vec<_> = (0..14).map(|n| b.constant(Class::Word, n)).collect();
         let pair = b.cell(0, shape, &fields);
-        let first = b.cell_field((Class::Word, shape), pair, 0);
-        let last = b.cell_field((Class::Word, shape), pair, 13);
+        let first = b.cell_field(Class::Word, shape, pair, 0);
+        let last = b.cell_field(Class::Word, shape, pair, 13);
         let answer = b.binary(Binary::Add, first, last);
         b.ret(&[answer]);
     });
@@ -915,7 +832,7 @@ fn projecting_a_temporary_wide_product_does_not_allocate_it() {
 }
 
 #[test]
-fn a_constructed_cells_tag_is_known() {
+fn folds_tag_of_constructed_cell() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[]);
@@ -935,13 +852,13 @@ fn a_constructed_cells_tag_is_known() {
 }
 
 #[test]
-fn forwarding_a_managed_field_keeps_its_value() {
+fn preserves_forwarded_managed_field() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let shape = b.shape(&[Class::Natural]);
         let number = b.natural(&(BigUint::from(1u8) << 128usize));
         let cell = b.cell(0, shape, &[number]);
-        let field = b.cell_field((Class::Natural, shape), cell, 0);
+        let field = b.cell_field(Class::Natural, shape, cell, 0);
         let difference = b.binary(Binary::Monus, field, number);
         let answer = b.convert(Class::Word, difference);
         b.ret(&[answer]);
@@ -957,7 +874,7 @@ fn forwarding_a_managed_field_keeps_its_value() {
 }
 
 #[test]
-fn forwarding_one_field_preserves_eager_calls_in_all_fields() {
+fn preserves_eager_calls_when_forwarding_field() {
     struct Recording(Vec<BigUint>);
     impl evaluate::Host for Recording {
         fn call(
@@ -980,7 +897,7 @@ fn forwarding_one_field_preserves_eager_calls_in_all_fields() {
         let first = b.call_one(record, &[one]);
         let second = b.call_one(record, &[two]);
         let cell = b.cell(0, shape, &[first, second]);
-        let field = b.cell_field((Class::Word, shape), cell, 0);
+        let field = b.cell_field(Class::Word, shape, cell, 0);
         b.ret(&[field]);
     });
     let held = optimize(&p);
@@ -996,7 +913,7 @@ fn forwarding_one_field_preserves_eager_calls_in_all_fields() {
 }
 
 #[test]
-fn a_projection_through_a_call_still_reads_the_returned_cell() {
+fn projects_cell_returned_by_call() {
     let (mut p, main) = Program::new("main");
     let identity = p.declare("identity", &[Class::Cell], &[Class::Cell]);
     p.define(identity, |b, args| b.ret(&[args[0]]));
@@ -1005,7 +922,7 @@ fn a_projection_through_a_call_still_reads_the_returned_cell() {
         let number = b.constant(Class::Word, 42);
         let cell = b.cell(0, shape, &[number]);
         let returned = b.call_one(identity, &[cell]);
-        let field = b.cell_field((Class::Word, shape), returned, 0);
+        let field = b.cell_field(Class::Word, shape, returned, 0);
         b.ret(&[field]);
     });
     let held = settled(&p);
@@ -1016,19 +933,14 @@ fn a_projection_through_a_call_still_reads_the_returned_cell() {
 #[path = "simplify/prepend_tests.rs"]
 mod prepend_tests;
 
-/// A branch on a condition known before the program runs is the arm it
-/// takes: a small natural written as a constant, held as twice itself, is
-/// known not to name an object, so the test of its low bit and the arm
-/// that would have given up an object's claim go, and the shift that
-/// doubled it is the number it came to.
 #[test]
-fn a_branch_on_a_number_known_before_it_runs_is_the_arm_it_takes() {
+fn folds_branch_on_known_condition() {
     let (mut p, main) = Program::new("main");
     p.bind_layout(super::Layout { word_bits: 64 })
         .expect("a layout the program allows");
     let note = p.external("note", &[Class::Word], Returns::Values(&[]));
     p.define(main, |b, _| {
-        let three = b.constant(Class::Held(Bounds::at(3)), 3);
+        let three = b.constant(Class::Bounded(Bounds::at(3)), 3);
         let doubled = b.shift(Class::Word, super::Direction::Up, three, 1);
         let handle = b.convert(Class::Address, doubled);
         let held = b.convert(Class::Word, handle);
@@ -1038,8 +950,8 @@ fn a_branch_on_a_number_known_before_it_runs_is_the_arm_it_takes() {
             &[Class::Word],
             |b| {
                 b.call(note, &[held]);
-                let nought = b.constant(Class::Word, 0);
-                b.yield_(&[nought]);
+                let zero = b.constant(Class::Word, 0);
+                b.yield_(&[zero]);
             },
             |b| b.yield_(&[held]),
         )[0];
@@ -1052,21 +964,15 @@ fn a_branch_on_a_number_known_before_it_runs_is_the_arm_it_takes() {
     assert_eq!(count(&held, is_if), 0, "every branch is decided");
     assert_eq!(count(&held, |op| matches!(*op, Op::Call { .. })), 0);
     assert_eq!(count(&held, |op| matches!(*op, Op::Shift { .. })), 0);
-    // Six is not below two, so the second arm answers.
     assert_eq!(returns(&held), BigUint::from(20u8));
 }
 
-/// A number worked out while the program runs, moved up one place at a
-/// word, as a small natural is held: its lowest bit is nought, so a test of
-/// it is decided, but not of the two lowest; and moved down again it is
-/// what it was where it had a place to spare at the top, but not a word,
-/// whose top bit the move up lost.
 #[test]
 #[expect(
     clippy::too_many_lines,
     reason = "three cases of one program, each checked for what it answers and what is left"
 )]
-fn a_number_moved_up_has_its_low_bits_clear_and_comes_back_down() {
+fn folds_low_bits_and_inverse_of_left_shift() {
     for (class, bits) in [(Class::fixed(8), 1), (Class::fixed(8), 2), (Class::Word, 1)] {
         let (mut p, main) = Program::new("main");
         p.bind_layout(super::Layout { word_bits: 64 })
@@ -1087,8 +993,8 @@ fn a_number_moved_up_has_its_low_bits_clear_and_comes_back_down() {
                 low,
                 &[Class::Word],
                 |b| {
-                    let nought = b.constant(Class::Word, 0);
-                    b.yield_(&[nought]);
+                    let zero = b.constant(Class::Word, 0);
+                    b.yield_(&[zero]);
                 },
                 |b| b.yield_(&[back]),
             )[0];
@@ -1111,11 +1017,8 @@ fn a_number_moved_up_has_its_low_bits_clear_and_comes_back_down() {
     }
 }
 
-/// A byte read a known number past a sum is read from the sum at that
-/// number: the header added to an index and a buffer's start is the load's
-/// offset, so the address is one sum and the number no instruction.
 #[test]
-fn a_known_number_added_to_an_address_is_the_offset_it_is_read_at() {
+fn folds_constant_address_offset() {
     let (mut p, main) =
         Program::new_with_params("main", &[("start", Class::Word), ("index", Class::Word)]);
     p.bind_layout(super::Layout { word_bits: 64 })
@@ -1152,16 +1055,13 @@ fn a_known_number_added_to_an_address_is_the_offset_it_is_read_at() {
     );
 }
 
-/// A word divided by eight, the eight held as exactly itself and read as a
-/// word, is the word moved down three places, as legalization writes a
-/// small natural's quotient.
 #[test]
-fn a_word_divided_by_a_held_power_of_two_is_moved_down() {
+fn shifts_word_for_proven_power_of_two_divisor() {
     let (mut p, main) = Program::new_with_params("main", &[("x", Class::Word)]);
     p.bind_layout(super::Layout { word_bits: 64 })
         .expect("a layout the program allows");
     p.define(main, |b, args| {
-        let eight = b.constant(Class::Held(Bounds::at(8)), 8);
+        let eight = b.constant(Class::Bounded(Bounds::at(8)), 8);
         let eight = b.convert(Class::Word, eight);
         let halved = b.shift(Class::Word, super::Direction::Down, args[0], 1);
         let quotient = b.binary_at(Class::Word, Binary::Div, halved, eight);
@@ -1182,11 +1082,9 @@ fn a_word_divided_by_a_held_power_of_two_is_moved_down() {
     );
 }
 
-/// A word's every bit less `x` is `x` flipped, and that plus one is nought
-/// less `x`: `!x + 1` is the negation `0 - x` is, worked out the same way.
 #[test]
-fn a_words_complement_plus_one_is_its_negation() {
-    let word = Class::Held(Bounds {
+fn folds_twos_complement_negation() {
+    let word = Class::Bounded(Bounds {
         low: 0,
         high: Some(u64::MAX),
     });
@@ -1196,7 +1094,7 @@ fn a_words_complement_plus_one_is_its_negation() {
     p.define(main, |b, args| {
         let ones = b.constant(word, u64::MAX);
         let flipped = b.binary_at(word, Binary::Monus, ones, args[0]);
-        let one = b.constant(Class::Held(Bounds::at(1)), 1);
+        let one = b.constant(Class::Bounded(Bounds::at(1)), 1);
         let negated = b.binary_at(word, Binary::Add, flipped, one);
         let kept = b.binary_at(word, Binary::And, args[0], negated);
         b.ret(&[kept]);
@@ -1204,10 +1102,10 @@ fn a_words_complement_plus_one_is_its_negation() {
     validate(&p).unwrap();
     let held = optimize(&p);
     validate(&held).unwrap();
-    let binaries = |wanted: Binary| {
+    let binaries = |expected: Binary| {
         count(
             &held,
-            |op| matches!(*op, Op::Binary { op, .. } if op == wanted),
+            |op| matches!(*op, Op::Binary { op, .. } if op == expected),
         )
     };
     assert_eq!(
@@ -1217,10 +1115,8 @@ fn a_words_complement_plus_one_is_its_negation() {
     );
 }
 
-/// Under `a < b`, asking `b < a` or `a == b` again is answered: the branch
-/// asking it goes, and with it the arm it would not take.
 #[test]
-fn a_comparison_a_branch_above_it_answered_is_answered() {
+fn reuses_comparison_from_enclosing_branch() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let (a, len) = (opaque(b, 3), opaque(b, 5));
@@ -1255,11 +1151,8 @@ fn a_comparison_a_branch_above_it_answered_is_answered() {
     assert_eq!(returns(&held), BigUint::from(30u8), "10 then 20");
 }
 
-/// A difference stopping at nought under a branch finding what it takes
-/// off no more than what it takes it from never stopped there: it is a
-/// plain difference.
 #[test]
-fn a_difference_a_branch_says_never_stops_is_a_plain_difference() {
+fn uses_subtraction_when_branch_proves_no_saturation() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let n = opaque(b, 9);

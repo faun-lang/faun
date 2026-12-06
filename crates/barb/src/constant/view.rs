@@ -5,7 +5,7 @@ use num_bigint::BigUint;
 use num_traits::One;
 
 use super::{
-    ConstructionError, Held, Shape, checked, header_bytes, read_natural, read_u64, shape,
+    ConstructionError, OwnedConstant, Shape, checked, header_bytes, read_natural, read_u64, shape,
     write_natural,
 };
 use crate::budget::{Budget, LimitExceeded};
@@ -267,9 +267,9 @@ impl<'a> Constant<'a> {
         self.bytes.len()
     }
 
-    pub(crate) fn to_owned(self, budget: &mut Budget) -> Result<Held, LimitExceeded> {
+    pub(crate) fn to_owned(self, budget: &mut Budget) -> Result<OwnedConstant, LimitExceeded> {
         budget.bytes(self.bytes.len())?;
-        Ok(Held {
+        Ok(OwnedConstant {
             owner: self.owner,
             bytes: self.bytes.to_vec(),
         })
@@ -318,7 +318,7 @@ impl<'a> Constant<'a> {
 
     /// Split one value, charging before copies and while locating nested fields.
     /// Only requesting a tail decodes and decrements its count.
-    pub(crate) fn parts(self, budget: &mut Budget) -> Result<(CtorId, Vec<Held>), LimitExceeded> {
+    pub(crate) fn parts(self, budget: &mut Budget) -> Result<DecodedConstructor, LimitExceeded> {
         budget.bytes(self.bytes.len())?;
         let Head { ctor, mut at, tail } = self.head();
         budget.spend(
@@ -328,7 +328,7 @@ impl<'a> Constant<'a> {
         for (index, &owner) in self.types.fields(ctor).iter().enumerate() {
             if tail != Some(index) {
                 let took = field_extent(self.types, owner, &self.bytes[at..], budget)?;
-                fields.push(Held {
+                fields.push(OwnedConstant {
                     owner,
                     bytes: self.bytes[at..at + took].to_vec(),
                 });
@@ -344,14 +344,19 @@ impl<'a> Constant<'a> {
             bytes.extend_from_slice(&self.bytes[at..]);
             fields.insert(
                 recursive,
-                Held {
+                OwnedConstant {
                     owner: self.owner,
                     bytes,
                 },
             );
         }
-        Ok((ctor, fields))
+        Ok(DecodedConstructor { ctor, fields })
     }
+}
+
+pub(crate) struct DecodedConstructor {
+    pub(crate) ctor: CtorId,
+    pub(crate) fields: Vec<OwnedConstant>,
 }
 
 /// Read through one-field products, which add nothing to an encoding.
@@ -385,7 +390,7 @@ struct Head {
     tail: Option<usize>,
 }
 
-impl Held {
+impl OwnedConstant {
     pub(crate) fn as_constant<'a>(&'a self, types: TypeInfo<'a>) -> Constant<'a> {
         Constant::new(types, self.owner, &self.bytes)
     }

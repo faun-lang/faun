@@ -9,7 +9,7 @@ pub(super) fn widest(a: Class, b: Class) -> Class {
         (Class::Word, _) | (_, Class::Word) => Class::Word,
         // What either can be, which is narrower than the wider of the two
         // wherever the two say more than a width does.
-        (Class::Held(a), Class::Held(b)) => Class::Held(a.or(b)),
+        (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(a.or(b)),
         _ => a,
     }
 }
@@ -24,13 +24,13 @@ pub(super) fn widest(a: Class, b: Class) -> Class {
 /// A class with room for every value either of two can be.
 ///
 /// Not a class either of them is: what a sum can be is narrower than what
-/// it is worked out in, and the tier above said which. This answers only
+/// it is evaluated in, and the tier above said which. This answers only
 /// the room.
 fn room(a: Class, b: Class) -> Class {
     match (a, b) {
         (Class::Natural, _) | (_, Class::Natural) => Class::Natural,
         (Class::Word, _) | (_, Class::Word) => Class::Word,
-        (Class::Held(a), Class::Held(b)) => Class::Held(barb::Bounds {
+        (Class::Bounded(a), Class::Bounded(b)) => Class::Bounded(barb::Bounds {
             low: 0,
             high: a.high.zip(b.high).map(|(a, b)| a.max(b)),
         }),
@@ -72,16 +72,16 @@ pub(super) fn lower(
         return shifted_one(b, result, left, right)
             .unwrap_or_else(|| power(b, result, left, right, None));
     }
-    // Where the answer lives, if there is room there for what either side
-    // brings: then nothing is converted afterwards and the answer says what
+    // Where the result lives, if there is room there for what either side
+    // brings: then nothing is converted afterwards and the result says what
     // the tier above proved it can be, rather than what it needed room for.
     // Otherwise somewhere with the room, and narrowed after.
     let brought = room(b.class(left), b.class(right));
     // A bitwise or can set bits neither side's greatest has, but none
     // above the wider's top bit.
     let brought = match (op, brought) {
-        (Operation::Or | Operation::Xor, Class::Held(held)) => {
-            Class::Held(held.merged(barb::Bounds::at(0), false))
+        (Operation::Or | Operation::Xor, Class::Bounded(bounds)) => {
+            Class::Bounded(bounds.merged(barb::Bounds::at(0), barb::BitwiseMerge::Xor))
         }
         _ => brought,
     };
@@ -92,10 +92,10 @@ pub(super) fn lower(
     };
     let left = at(b, left, class);
     let right = at(b, right, class);
-    // An operand may be narrower than the width the answer is worked out
+    // An operand may be narrower than the width the result is evaluated
     // at, so the width is said rather than taken from whichever operand
     // happens to be on the left.
-    let answer = match op {
+    let computed = match op {
         Operation::Add => b.binary_at(class, Binary::Add, left, right),
         Operation::Mul => b.binary_at(class, Binary::Mul, left, right),
         Operation::Div => b.binary_at(class, Binary::Div, left, right),
@@ -108,12 +108,12 @@ pub(super) fn lower(
             unreachable!("comparison lowered separately")
         }
     };
-    at(b, answer, result)
+    at(b, computed, result)
 }
 
 /// A monus reads its operands as a comparison does, and answers at the
 /// class the tier above proved, which may be narrower than either operand:
-/// the answer is never more than `left`. Only a natural's monus answers a
+/// the result is never more than `left`. Only a natural's monus answers a
 /// natural, so a machine answer to one is converted afterwards.
 fn monus(b: &mut Builder, result: Class, left: ValueId, right: ValueId) -> ValueId {
     let class = widest(b.class(left), b.class(right));
@@ -123,12 +123,12 @@ fn monus(b: &mut Builder, result: Class, left: ValueId, right: ValueId) -> Value
     if natural == (result == Class::Natural) {
         return b.binary_at(result, Binary::Monus, left, right);
     }
-    let answer = b.binary_at(class, Binary::Monus, left, right);
-    at(b, answer, result)
+    let computed = b.binary_at(class, Binary::Monus, left, right);
+    at(b, computed, result)
 }
 
 /// Two to the power of `exponent`, which is one moved up `exponent` places:
-/// at a natural where nothing bounds it, so the power is never worked out a
+/// at a natural where nothing bounds it, so the power is never evaluated a
 /// multiplication at a time, and whatever divides or multiplies by it can
 /// move by the exponent instead.
 fn shifted_one(
@@ -138,7 +138,7 @@ fn shifted_one(
     exponent: ValueId,
 ) -> Option<ValueId> {
     if b.known_number(base) != Some(2)
-        || !matches!(result, Class::Held(_) | Class::Word | Class::Natural)
+        || !matches!(result, Class::Bounded(_) | Class::Word | Class::Natural)
     {
         return None;
     }
@@ -155,11 +155,11 @@ fn shifted_one(
 /// step, from the bottom, multiplying in the base's power for each bit
 /// that is set.
 ///
-/// Everything is worked out at the answer's class, which the tier above
+/// Everything is evaluated at the result's class, which the tier above
 /// proved it fits. That holds for every step as well: what has been
 /// multiplied in is the base to the power of the exponent's low bits, and
 /// the base is squared only while bits are left above, so neither is ever
-/// more than the answer.
+/// more than the result.
 fn power(
     b: &mut Builder,
     result: Class,
@@ -167,7 +167,7 @@ fn power(
     exponent: ValueId,
     modulus: Option<ValueId>,
 ) -> ValueId {
-    // Loop state is held at one class throughout, which is the answer's
+    // Loop state is held at one class throughout, which is the result's
     // even where the base alone is narrower.
     let base = if b.class(base) == result {
         base
@@ -182,7 +182,7 @@ fn power(
         let [built, base, exponent] = [state[0], state[1], state[2]];
         let zero = b.constant(counted, 0);
         let done = compare(b, Relation::Equal, exponent, zero);
-        b.leave_if(done, |b| b.break_(&[built]));
+        b.exit_if(done, |b| b.break_(&[built]));
         let two = b.constant(Class::fixed(2), 2);
         let low = lower(b, Operation::Mod, bit, exponent, two);
         let built = b.if_(
@@ -190,8 +190,8 @@ fn power(
             &[result],
             |b| {
                 let product = b.binary_at(result, Binary::Mul, built, base);
-                let kept = reduced(b, result, product, modulus);
-                b.yield_(&[kept]);
+                let remainder = reduced(b, result, product, modulus);
+                b.yield_(&[remainder]);
             },
             |b| b.yield_(&[built]),
         )[0];
@@ -240,8 +240,8 @@ pub(super) fn power_mod(
     // Reduce before narrowing the base: a wide input can have a small
     // remainder, but truncating it first would change that remainder.
     let base = lower(b, Operation::Mod, work, base, modulus);
-    let answer = power(b, work, base, exponent, Some(modulus));
-    at(b, answer, result)
+    let computed = power(b, work, base, exponent, Some(modulus));
+    at(b, computed, result)
 }
 
 fn reduced(b: &mut Builder, class: Class, value: ValueId, modulus: Option<ValueId>) -> ValueId {

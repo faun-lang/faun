@@ -12,7 +12,7 @@ import std.host {Host}
 import chess {Position, perft}
 
 # Peter McKenzie's Kiwipete, a position with castling, en passant, pins
-# and promotions near at hand on both sides.
+# and promotions near at forward both sides.
 kiwipete : Str
 kiwipete = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
 

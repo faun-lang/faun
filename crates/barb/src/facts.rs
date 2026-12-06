@@ -27,7 +27,7 @@ pub enum Operation {
     Or,
     /// A bit wherever exactly one has one.
     Xor,
-    /// The first to the power of the second, where nought to the nought is
+    /// The first to the power of the second, where zero to the zero is
     /// one.
     Pow,
     /// Constructor identity matters: a Bool's declaration order is arbitrary.
@@ -41,7 +41,7 @@ pub enum Operation {
     },
 }
 
-/// The widest power [`Operation::calculate`] works out.
+/// The widest power [`Operation::calculate`] evaluates.
 const MOST_POWER_BITS: u64 = 1 << 20;
 
 impl Operation {
@@ -73,8 +73,8 @@ impl Operation {
             Self::And => a & b,
             Self::Or => a | b,
             Self::Xor => a ^ b,
-            // Too large a power is refused rather than worked out; the
-            // evaluator's budget refuses it before asking.
+            // Too large a power is rejected rather than evaluated; the
+            // evaluator's budget rejects it before asking.
             Self::Pow => {
                 let exponent = u32::try_from(b).ok()?;
                 if a.bits().saturating_mul(u64::from(exponent)) > MOST_POWER_BITS {
@@ -100,7 +100,7 @@ impl Operation {
 /// definition computes, never from its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SequenceOperation {
-    /// How many elements the one parameter holds: nought for the empty
+    /// How many elements the one parameter holds: zero for the empty
     /// sequence and one more than the rest's for a step, whatever the
     /// element.
     Length,
@@ -130,7 +130,7 @@ pub(super) struct Recognised {
     /// routine for.
     pub floats: Vec<Option<Float>>,
     pub rotations: Vec<Option<super::Rotation>>,
-    /// The count of a word's bits a definition works out.
+    /// The count of a word's bits a definition evaluates.
     pub counts: Vec<Option<super::BitCount>>,
 }
 
@@ -148,7 +148,7 @@ impl Recognised {
 
     /// Whether a call to `id` is answered as what it was recognized as,
     /// rather than by walking its body.
-    pub(super) fn answered(&self, id: FnId) -> bool {
+    pub(super) fn is_recognised(&self, id: FnId) -> bool {
         self.operations[id.index()].is_some()
             || self.sequences[id.index()].is_some()
             || self.floats[id.index()].is_some()
@@ -232,23 +232,23 @@ impl Facts {
             .get(id.index())
             .copied()
             .flatten()?;
-        let high = self.takes(id).first()?.high?;
+        let high = self.parameter_bounds(id).first()?.high?;
         (rotation.bits == 64 || high < (1u64 << rotation.bits)).then_some(rotation)
     }
 
-    /// The count of a word's bits `id` is recognized as working out, where
-    /// its input range fits the count's width: an answer a target with the
+    /// The count of a word's bits `id` is recognized as evaluating, where
+    /// its input range fits the count's width: a result a target with the
     /// instruction gives in its place. Every count is recognized by its
     /// shape; whether a target writes the instruction or walks the body is
     /// the machine tier's to say.
     #[must_use]
     pub fn bit_count(&self, id: FnId) -> Option<super::BitCount> {
         let count = self.recognised.counts.get(id.index()).copied().flatten()?;
-        let high = self.takes(id).first()?.high?;
+        let high = self.parameter_bounds(id).first()?.high?;
         (count.bits == 64 || high < (1u64 << count.bits)).then_some(count)
     }
 
-    /// The IEEE 754 operation `id`'s code is recognized as: an answer a
+    /// The IEEE 754 operation `id`'s code is recognized as: a result a
     /// target with the instruction gives in its place, and one without it
     /// by walking the body.
     #[must_use]
@@ -260,7 +260,7 @@ impl Facts {
         self.recognised.sequences.get(id.index()).copied().flatten()
     }
     #[must_use]
-    pub fn held(&self, id: ExprId) -> Bounds {
+    pub fn expression_bounds(&self, id: ExprId) -> Bounds {
         self.ranges
             .terms
             .get(id.index())
@@ -268,7 +268,7 @@ impl Facts {
             .unwrap_or(Bounds::ANY)
     }
     #[must_use]
-    pub fn arguments(&self, id: ExprId) -> &[Bounds] {
+    pub fn argument_bounds(&self, id: ExprId) -> &[Bounds] {
         self.ranges
             .arguments
             .get(id.index())
@@ -276,7 +276,7 @@ impl Facts {
     }
 
     #[must_use]
-    pub fn matched(&self, id: ExprId) -> Bounds {
+    pub fn scrutinee_bounds(&self, id: ExprId) -> Bounds {
         self.ranges
             .matched
             .get(id.index())
@@ -288,13 +288,16 @@ impl Facts {
     /// found never reached may still name it; what it takes is then said to
     /// be anything, since nothing bounds it.
     #[must_use]
-    pub fn called(&self, id: FnId) -> bool {
+    pub fn is_called(&self, id: FnId) -> bool {
         self.ranges.called.get(id.index()).copied().unwrap_or(true)
     }
 
     #[must_use]
-    pub fn takes(&self, id: FnId) -> &[Bounds] {
-        self.ranges.takes.get(id.index()).map_or(&[], Vec::as_slice)
+    pub fn parameter_bounds(&self, id: FnId) -> &[Bounds] {
+        self.ranges
+            .parameter_bounds
+            .get(id.index())
+            .map_or(&[], Vec::as_slice)
     }
     #[must_use]
     pub fn affine(&self, id: ExprId) -> Option<&Affine> {
@@ -304,7 +307,7 @@ impl Facts {
     /// anything where a value was built out of sight or the field is the
     /// rest of a spine.
     #[must_use]
-    pub fn field(&self, program: &Program, ctor: CtorId, at: usize) -> Bounds {
+    pub fn field_bounds(&self, program: &Program, ctor: CtorId, at: usize) -> Bounds {
         self.ranges
             .fields
             .get(super::ranges::slot(program, ctor, at))
@@ -312,9 +315,9 @@ impl Facts {
             .unwrap_or(Bounds::ANY)
     }
     #[must_use]
-    pub fn answers(&self, id: FnId) -> Bounds {
+    pub fn result_bounds(&self, id: FnId) -> Bounds {
         self.ranges
-            .answers
+            .result_bounds
             .get(id.index())
             .copied()
             .unwrap_or(Bounds::ANY)
@@ -322,7 +325,7 @@ impl Facts {
 }
 
 /// Ranges and affine forms over `program`, given which of its functions are
-/// recognised equations. [`Program::analyze`] keeps the answer.
+/// recognised equations. [`Program::analyze`] keeps the result.
 #[must_use]
 pub(super) fn analyze(
     program: &Program,

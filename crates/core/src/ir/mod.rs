@@ -107,19 +107,19 @@ pub use layout::Layout;
 pub use legalize::legalize;
 pub(crate) use lower::Prepared;
 pub use lower::barb_target;
-pub use lower::{MAKE_ARGUMENTS, lower, lower_counting_arguments};
+pub use lower::{BUILD_ARGUMENTS, lower, lower_counting_arguments};
 #[cfg(test)]
 pub(crate) use lower::{built, lower_built};
 pub use merge_ifs::merge_ifs;
 pub use model::{
-    Binary, Class, DataId, Definition, Direction, Exit, Function, FunctionId, Known, KnownId,
-    KnownLeaf, KnownLeaves, Offset, Op, Origin, Range, Region, RegionId, Relation, Returns,
-    ShapeId, Span, Terminator, ValueId, Width,
+    Binary, BufferMove, BufferPosition, BufferSlice, Class, DataId, Definition, Direction, Exit,
+    Function, FunctionId, Known, KnownId, KnownLeaf, KnownLeaves, Offset, Op, Origin, Range,
+    Region, RegionId, Relation, Returns, ShapeId, Span, Terminator, ValueId, Width,
 };
 pub use optimize::optimize;
 pub use program::Program;
 pub use rotate::rotate;
-pub use shifts::expand_shifts;
+pub(crate) use shifts::{RegisterShifts, expand_shifts};
 pub use split::split;
 pub use spread::spread;
 pub use steady::steady;

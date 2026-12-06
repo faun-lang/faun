@@ -3,7 +3,7 @@ use super::{Class, Offset, Program, Relation, Width, conversions_taking_nothing}
 /// `v < 4` bounds `v` in the arm where it holds, so two bits keep all of
 /// it there; in the other arm, and before the branch, they need not.
 #[test]
-fn a_comparison_bounds_what_it_compares_in_the_arm_it_holds() {
+fn bounds_operands_in_true_branch() {
     let (mut program, main) = Program::new_with_params("main", &[("count", Class::Word)]);
     let two_bits = Class::fixed(2);
     let (mut before, mut under, mut over) = (None, None, None);
@@ -16,14 +16,14 @@ fn a_comparison_bounds_what_it_compares_in_the_arm_it_holds() {
             below,
             &[two_bits],
             |b| {
-                let held = b.convert(two_bits, count);
-                under = Some(held);
-                b.yield_(&[held]);
+                let bounds = b.convert(two_bits, count);
+                under = Some(bounds);
+                b.yield_(&[bounds]);
             },
             |b| {
-                let held = b.convert(two_bits, count);
-                over = Some(held);
-                b.yield_(&[held]);
+                let bounds = b.convert(two_bits, count);
+                over = Some(bounds);
+                b.yield_(&[bounds]);
             },
         );
         let wide = b.convert(Class::Word, kept[0]);
@@ -35,9 +35,8 @@ fn a_comparison_bounds_what_it_compares_in_the_arm_it_holds() {
     assert!(!whole[over.unwrap().index()]);
 }
 
-/// `c < v` bounds `v` by `c` where it does not hold.
 #[test]
-fn a_comparison_the_other_way_bounds_the_arm_it_fails_in() {
+fn bounds_operands_in_false_branch() {
     let (mut program, main) = Program::new_with_params("main", &[("count", Class::Word)]);
     let two_bits = Class::fixed(2);
     let (mut above, mut at_most) = (None, None);
@@ -49,14 +48,14 @@ fn a_comparison_the_other_way_bounds_the_arm_it_fails_in() {
             exceeds,
             &[two_bits],
             |b| {
-                let held = b.convert(two_bits, count);
-                above = Some(held);
-                b.yield_(&[held]);
+                let bounds = b.convert(two_bits, count);
+                above = Some(bounds);
+                b.yield_(&[bounds]);
             },
             |b| {
-                let held = b.convert(two_bits, count);
-                at_most = Some(held);
-                b.yield_(&[held]);
+                let bounds = b.convert(two_bits, count);
+                at_most = Some(bounds);
+                b.yield_(&[bounds]);
             },
         );
         let wide = b.convert(Class::Word, kept[0]);
@@ -70,7 +69,7 @@ fn a_comparison_the_other_way_bounds_the_arm_it_fails_in() {
 /// A byte a load read is below what eight bits keep, wherever it is read,
 /// and a word it read is not.
 #[test]
-fn a_load_narrower_than_a_word_bounds_what_it_reads() {
+fn bounds_subword_load() {
     let (mut program, main) = Program::new_with_params("main", &[("address", Class::Word)]);
     let (mut byte, mut word) = (None, None);
     program.define(main, |b, args| {

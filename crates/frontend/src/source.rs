@@ -1,14 +1,14 @@
-//! Source ownership for parsed modules and diagnostics.
+//! Own source text for parsed modules and diagnostics.
 //!
-//! Syntax spans stay as two-word byte ranges. A parsed module carries the
-//! source identity once, rather than paying for it on every name and node.
+//! Each parsed module stores its source identity once. Individual spans are
+//! byte ranges.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::{Path, PathBuf};
 
 use super::ast::Span;
 
-/// The identity of one source in a [`Sources`] collection.
+/// Identifies a source in [`Sources`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceId(u32);
 
@@ -19,7 +19,7 @@ impl Default for SourceId {
 }
 
 impl SourceId {
-    /// A source parsed without being inserted into a collection.
+    /// Reserved for syntax parsed outside a source collection.
     pub const DETACHED: Self = Self(u32::MAX);
 
     #[must_use]
@@ -28,7 +28,6 @@ impl SourceId {
     }
 }
 
-/// One immutable source file.
 #[derive(Clone, Debug)]
 pub struct Source {
     name: PathBuf,
@@ -46,33 +45,31 @@ impl Source {
         &self.text
     }
 
-    /// Read a span known to belong to this source.
+    /// Read the text covered by a span.
     ///
     /// # Panics
-    ///
-    /// Panics when `span` did not come from this source.
+    /// Panics if the span cannot index this source.
     #[must_use]
     pub fn get(&self, span: Span) -> &str {
         span.text(&self.text)
     }
 }
 
-/// Own all source text used by one frontend invocation.
+/// Store source text for one frontend invocation.
 ///
-/// A snapshot holds the built-in library's sources, and writes only their
-/// names: reading them back takes each text from the library built in.
+/// Snapshots serialize built-in library sources by name and reload their text
+/// from the library.
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
     files: Vec<Source>,
 }
 
 impl Sources {
-    /// Insert source text and return the identity used by its parsed module.
+    /// Insert a source and return its identity.
     ///
     /// # Panics
-    ///
-    /// Panics when inserting `u32::MAX` source files in one invocation; that
-    /// identity is reserved for detached syntax.
+    /// Panics when the next identity reaches `u32::MAX`, which is reserved for
+    /// detached syntax.
     pub fn add(&mut self, name: impl Into<PathBuf>, text: impl Into<String>) -> SourceId {
         let raw = u32::try_from(self.files.len()).expect("fewer than 2^32 source files");
         assert_ne!(raw, u32::MAX, "the detached source ID stays reserved");
@@ -125,7 +122,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn equal_ranges_belong_to_their_module_source() {
+    fn distinguishes_equal_source_ranges() {
         let mut sources = Sources::default();
         let first = sources.add("first.fn", "Alpha");
         let second = sources.add("second.fn", "Bravo");

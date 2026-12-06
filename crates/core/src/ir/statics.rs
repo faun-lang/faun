@@ -17,7 +17,7 @@
 //! arena's address to each before anything else runs: a loop over the
 //! table, and nothing at all where no object holds another.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use num_bigint::BigUint;
 
@@ -31,13 +31,52 @@ use super::{
 /// Where the known objects lie, and what the entry patches.
 #[derive(Default)]
 pub(super) struct Statics {
-    arena: Option<DataId>,
     /// Where each object lies: the datum, the arena or the data's, and how
     /// many bytes into it.
-    places: HashMap<KnownId, (DataId, u64)>,
+    places: HashMap<KnownId, StaticLocation>,
     /// The table of places holding an address, each `entry` wide, and how
     /// many there are.
-    table: Option<(DataId, Width, u64)>,
+    relocation: Option<Relocation>,
+}
+
+#[derive(Clone, Copy)]
+struct StaticLocation {
+    datum: DataId,
+    offset: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Relocation {
+    arena: DataId,
+    datum: DataId,
+    entry: Width,
+    count: u64,
+}
+
+#[derive(Default)]
+struct Reached {
+    order: Vec<KnownId>,
+    seen: HashSet<KnownId>,
+}
+
+enum EncodedLeaf {
+    Bits(u64),
+    Relocation(u64),
+}
+
+struct ObjectLayout {
+    bytes: Vec<u8>,
+    offsets: HashMap<KnownId, u64>,
+    addresses: Vec<u64>,
+}
+
+fn locations(
+    datum: DataId,
+    offsets: HashMap<KnownId, u64>,
+) -> impl Iterator<Item = (KnownId, StaticLocation)> {
+    offsets
+        .into_iter()
+        .map(move |(id, offset)| (id, StaticLocation { datum, offset }))
 }
 
 impl Statics {
@@ -52,44 +91,41 @@ impl Statics {
         if order.is_empty() {
             return Ok(Self::default());
         }
-        let (arena_order, arena_held) = arena_objects(source, &order, word_bits);
+        let arena_objects = arena_objects(source, &order, word_bits);
         let plain: Vec<_> = order
             .iter()
             .copied()
-            .filter(|id| !arena_held.contains_key(id))
+            .filter(|id| !arena_objects.seen.contains(id))
             .collect();
         let mut places = HashMap::new();
         if !plain.is_empty() {
-            let (bytes, offsets, _) = lay(source, packed, word_bits, &plain);
+            let ObjectLayout { bytes, offsets, .. } = lay(source, packed, word_bits, &plain);
             pad(output, Origin::Data, word_bits);
             let datum = output.intern(&bytes);
-            places.extend(offsets.into_iter().map(|(id, at)| (id, (datum, at))));
+            places.extend(locations(datum, offsets));
         }
-        if arena_order.is_empty() {
+        if arena_objects.order.is_empty() {
             return Ok(Self {
                 places,
                 ..Self::default()
             });
         }
-        let (bytes, offsets, addresses) = lay(source, packed, word_bits, &arena_order);
-        if u32::try_from(bytes.len()).is_err() {
+        let layout = lay(source, packed, word_bits, &arena_objects.order);
+        if u32::try_from(layout.bytes.len()).is_err() {
             return Err("the known objects do not fit the target".into());
         }
         // The arena starts on a word, as every object in it does.
         pad(output, Origin::Globals, word_bits);
-        let arena = output.global(&bytes);
-        places.extend(offsets.into_iter().map(|(id, at)| (id, (arena, at))));
-        let table = (!addresses.is_empty()).then(|| table(output, &addresses, word_bits));
-        Ok(Self {
-            arena: Some(arena),
-            places,
-            table,
-        })
+        let arena = output.global(&layout.bytes);
+        places.extend(locations(arena, layout.offsets));
+        let relocation = (!layout.addresses.is_empty())
+            .then(|| relocation_table(output, arena, &layout.addresses, word_bits));
+        Ok(Self { places, relocation })
     }
 
     /// Where the known object `id` lies.
     pub(super) fn address(&self, b: &mut Builder, id: KnownId) -> ValueId {
-        let (datum, offset) = self.places[&id];
+        let StaticLocation { datum, offset } = self.places[&id];
         let datum = b.address_of(datum);
         if offset == 0 {
             return datum;
@@ -103,7 +139,13 @@ impl Statics {
     /// Add the arena's address to every address an object holds, before
     /// anything reads one: once, as the program starts.
     pub(super) fn relocate(&self, b: &mut Builder) {
-        let (Some(arena), Some((table, entry, count))) = (self.arena, self.table) else {
+        let Some(Relocation {
+            arena,
+            datum: table,
+            entry,
+            count,
+        }) = self.relocation
+        else {
             return;
         };
         let arena = b.address_of(arena);
@@ -116,14 +158,14 @@ impl Statics {
         b.loop_(&[table], &[], |b, state| {
             let at = state[0];
             let more = b.compare(Relation::Less, at, end);
-            b.leave_unless(more, |b| b.break_(&[]));
+            b.exit_unless(more, |b| b.break_(&[]));
             let entry_at = b.convert(Class::Address, at);
             let place = b.load(entry, entry_at, Offset::Bytes(0));
             let place = b.binary(Binary::Add, base, place);
             let place = b.convert(Class::Address, place);
-            let held = b.load(Width::Word, place, Offset::Bytes(0));
-            let held = b.binary(Binary::Add, held, base);
-            b.store(Width::Word, place, Offset::Bytes(0), held);
+            let known = b.load(Width::Word, place, Offset::Bytes(0));
+            let known = b.binary(Binary::Add, known, base);
+            b.store(Width::Word, place, Offset::Bytes(0), known);
             let next = b.binary(Binary::Add, at, step);
             b.continue_(&[next]);
         });
@@ -133,38 +175,32 @@ impl Statics {
 /// Every known object `source` names, and everything each names, each
 /// once, in the order first reached.
 fn reached(source: &Program) -> Vec<KnownId> {
-    let mut order = Vec::new();
-    let mut seen = HashMap::new();
+    let mut reached = Reached::default();
     for body in source.functions().iter().filter_map(super::Function::body) {
         for op in source.every(body) {
             if let Op::Known(id) = *op {
-                reach(source, id, &mut order, &mut seen);
+                reached.visit(source, id);
             }
         }
     }
-    order
+    reached.order
 }
 
 /// What holds an address, of `order`, and everything it reaches, in the
 /// order first reached: what the arena holds.
-fn arena_objects(
-    source: &Program,
-    order: &[KnownId],
-    word_bits: u16,
-) -> (Vec<KnownId>, HashMap<KnownId, u64>) {
-    let mut held = HashMap::new();
-    let mut arena = Vec::new();
+fn arena_objects(source: &Program, order: &[KnownId], word_bits: u16) -> Reached {
+    let mut arena = Reached::default();
     for &id in order {
-        if holds_address(source, source.known(id), word_bits) {
-            reach(source, id, &mut arena, &mut held);
+        if has_address(source, source.known(id), word_bits) {
+            arena.visit(source, id);
         }
     }
-    (arena, held)
+    arena
 }
 
 /// Whether `known` holds an address, which the entry must patch: another
 /// object's, or a natural's too wide to be held in place.
-fn holds_address(source: &Program, known: &Known, word_bits: u16) -> bool {
+fn has_address(source: &Program, known: &Known, word_bits: u16) -> bool {
     if known.leaves.names_objects() || matches!(known.leaves, KnownLeaves::Mixed(_)) {
         return true;
     }
@@ -201,12 +237,7 @@ fn pad(output: &mut Program, origin: Origin, word_bits: u16) {
 
 /// The objects of `order` laid out end to end: their bytes, where each
 /// lies in them, and where each address one holds lies.
-fn lay(
-    source: &Program,
-    packed: &[Packed],
-    word_bits: u16,
-    order: &[KnownId],
-) -> (Vec<u8>, HashMap<KnownId, u64>, Vec<u64>) {
+fn lay(source: &Program, packed: &[Packed], word_bits: u16, order: &[KnownId]) -> ObjectLayout {
     let word = u64::from(word_bits / 8);
     let mut laying = Laying {
         source,
@@ -229,13 +260,22 @@ fn lay(
         let at = offsets[&id];
         laying.object(source.known(id), at, &offsets);
     }
-    (laying.bytes, offsets, laying.places)
+    ObjectLayout {
+        bytes: laying.bytes,
+        offsets,
+        addresses: laying.places,
+    }
 }
 
 /// The table of places in the arena holding an address, in the data, each
 /// entry as narrow as an arena can be long: its datum, how wide each entry
 /// is, and how many there are.
-fn table(output: &mut Program, places: &[u64], word_bits: u16) -> (DataId, Width, u64) {
+fn relocation_table(
+    output: &mut Program,
+    arena: DataId,
+    places: &[u64],
+    word_bits: u16,
+) -> Relocation {
     let entry = if word_bits == 16 {
         Width::Bits16
     } else {
@@ -246,36 +286,34 @@ fn table(output: &mut Program, places: &[u64], word_bits: u16) -> (DataId, Width
         .iter()
         .flat_map(|place| place.to_le_bytes()[..size].to_vec())
         .collect();
-    (
-        output.intern(&laid),
+    Relocation {
+        arena,
+        datum: output.intern(&laid),
         entry,
-        u64::try_from(places.len()).expect("a count fits"),
-    )
+        count: u64::try_from(places.len()).expect("a count fits"),
+    }
 }
 
-/// `id` and everything it names, each once, in the order first reached.
-fn reach(
-    source: &Program,
-    id: KnownId,
-    order: &mut Vec<KnownId>,
-    seen: &mut HashMap<KnownId, u64>,
-) {
-    let mut pending = vec![id];
-    while let Some(id) = pending.pop() {
-        if seen.insert(id, 0).is_some() {
-            continue;
+impl Reached {
+    /// `id` and everything it names, each once, in the order first reached.
+    fn visit(&mut self, source: &Program, id: KnownId) {
+        let mut pending = vec![id];
+        while let Some(id) = pending.pop() {
+            if !self.seen.insert(id) {
+                continue;
+            }
+            self.order.push(id);
+            pending.extend(
+                source
+                    .known(id)
+                    .leaves
+                    .iter()
+                    .filter_map(|leaf| match leaf {
+                        KnownLeaf::Object(object) => Some(object),
+                        _ => None,
+                    }),
+            );
         }
-        order.push(id);
-        pending.extend(
-            source
-                .known(id)
-                .leaves
-                .iter()
-                .filter_map(|leaf| match leaf {
-                    KnownLeaf::Object(object) => Some(object),
-                    _ => None,
-                }),
-        );
     }
 }
 
@@ -343,13 +381,15 @@ impl Laying<'_> {
                 .iter()
                 .zip(classes)
                 .zip(&packed.leaves)
-                .map(|((leaf, &class), laid)| {
-                    let (value, address) = self.leaf(leaf, class, offsets);
-                    if address {
-                        self.places.push(start + laid.offset);
-                    }
-                    value
-                })
+                .map(
+                    |((leaf, &class), laid)| match self.leaf(leaf, class, offsets) {
+                        EncodedLeaf::Bits(value) => value,
+                        EncodedLeaf::Relocation(value) => {
+                            self.places.push(start + laid.offset);
+                            value
+                        }
+                    },
+                )
                 .collect();
             let laid = packed.lay(&values, self.word_bits);
             let from = usize::try_from(start).expect("an offset fits");
@@ -364,18 +404,18 @@ impl Laying<'_> {
         leaf: &KnownLeaf,
         class: Class,
         offsets: &HashMap<KnownId, u64>,
-    ) -> (u64, bool) {
+    ) -> EncodedLeaf {
         match leaf {
-            KnownLeaf::Object(id) => (offsets[id], true),
+            KnownLeaf::Object(id) => EncodedLeaf::Relocation(offsets[id]),
             KnownLeaf::Number(n) if class == Class::Natural => {
                 if *n < natural::half(self.word_bits) {
-                    (n * 2, false)
+                    EncodedLeaf::Bits(n * 2)
                 } else {
-                    (self.natural(&n.to_le_bytes()) + 1, true)
+                    EncodedLeaf::Relocation(self.natural(&n.to_le_bytes()) + 1)
                 }
             }
-            KnownLeaf::Number(n) => (*n, false),
-            KnownLeaf::Natural(magnitude) => (self.natural(magnitude) + 1, true),
+            KnownLeaf::Number(n) => EncodedLeaf::Bits(*n),
+            KnownLeaf::Natural(magnitude) => EncodedLeaf::Relocation(self.natural(magnitude) + 1),
         }
     }
 

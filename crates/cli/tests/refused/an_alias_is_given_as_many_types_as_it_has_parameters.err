@@ -1,4 +1,4 @@
-error: alias `Edge` takes 1 type, and is given 0
+error: alias `Edge` expects 1 type, but this use supplies 0
  --> an_alias_is_given_as_many_types_as_it_has_parameters.fn:5:1
   |
 5 | first : List(Edge) -> Nat

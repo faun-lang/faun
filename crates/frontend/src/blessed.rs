@@ -1,12 +1,10 @@
-//! The small syntax-to-prelude contract for literals.
+//! Connect literal syntax to prelude definitions.
 //!
-//! These are not runtime intrinsics. A numeral is an ordinary `Nat` value,
-//! and at any other type that takes one it is what the type's `from_nat`
-//! answers for that natural, negated through `neg` where an `Int` is
-//! written so, while a string literal is permitted to construct the
-//! private `Str`/`List`/`U8` representation. Canonical identities are discovered once from the loaded
-//! standard package instead of compared by spelling throughout later passes.
+//! A numeral starts as a natural number. Its chosen type can convert it through
+//! `from_nat`, and a signed literal can apply `neg`. String literals use their
+//! wrapper's private constructor.
 
+use crate::literal::{IntegerLiteral, Notation, Sign};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -24,68 +22,54 @@ pub struct PreludeIds {
     pub str_: Symbol,
     pub u8_: Symbol,
     pub list: Symbol,
-    /// What says which `Int` a natural is: an integer numeral's value.
     pub int_from_nat: Symbol,
     pub int_neg: Symbol,
     pub bool_not: Symbol,
     pub bool_false: Symbol,
     pub bool_true: Symbol,
     pub str_constructor: Symbol,
-    /// How an interpolated string's pieces are joined.
     pub str_concat: Symbol,
-    /// What a string pattern is tested with.
     pub str_equals: Symbol,
-    /// The methods `&` and `|` call at `Bool`, where the operator is the
-    /// connective, working out its right side only where the left has not
-    /// decided. A call of either method otherwise spelled is an ordinary
-    /// call.
+    /// Only the operator form short-circuits. Direct calls evaluate both
+    /// operands.
     pub bool_and: Symbol,
     pub bool_or: Symbol,
     pub u8_constructor: Symbol,
     pub list_nil: Symbol,
     pub list_cons: Symbol,
-    /// What a clause splits a list with to match its end, `[*front, last]`.
+    /// These methods split lists for suffix patterns such as `[*front, last]`.
     pub list_len: Symbol,
     pub list_take: Symbol,
     pub list_drop: Symbol,
-    /// A comparison's answer, and the fixed view of it each ordering
-    /// operator reads: `<` is `lt`, `<=` is `le`, and so on.
+    /// Each ordering operator selects a view of the `cmp` result.
     pub order: Symbol,
     pub order_lt: Symbol,
     pub order_le: Symbol,
     pub order_gt: Symbol,
     pub order_ge: Symbol,
-    /// How a tuple's `cmp` goes on past an equal position.
+    /// Continue a tuple comparison past an equal position.
     pub order_or: Symbol,
     pub order_eq: Symbol,
-    /// The other two answers, which a derived `cmp` gives between two
-    /// constructors.
     pub order_less: Symbol,
     pub order_greater: Symbol,
-    /// Whether an order is `Eq`: an ordered type's `equals`.
     pub order_is_eq: Symbol,
-    /// The spellings of the members a closed record, a tuple or a tag row
-    /// has without declaring them, where anything spells them.
+    /// Structural members are discovered by their spelling when used.
     pub equals: Option<Symbol>,
     pub cmp: Option<Symbol>,
     pub to_str: Option<Symbol>,
     pub hash_into: Option<Symbol>,
-    /// How a derived `hash_into` feeds which constructor it took apart.
+    /// Hashing feeds the constructor index before its fields.
     pub write_u64: Option<Symbol>,
-    /// What `?` takes apart and answers with.
+    /// The constructors used to lower `?`.
     pub result: Symbol,
     pub result_ok: Symbol,
     pub result_err: Symbol,
-    /// The fixed-width words a numeral may be, each what its `from_nat`
-    /// answers for the number written.
     pub words: Vec<Word>,
-    /// The floats a decimal numeral may be, each built with its
-    /// `of_decimal`, the first the one nothing else decides.
+    /// Use the first float when no context selects one.
     pub floats: Vec<Float>,
 }
 
-/// A prelude float a decimal numeral may be: the type, how `digits /
-/// 10^scale` becomes one, and how it is negated.
+/// Construct decimals as `digits / 10^scale` and negate them when needed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Float {
     pub ty: Symbol,
@@ -94,38 +78,30 @@ pub struct Float {
     pub neg: Symbol,
 }
 
-/// A prelude word a numeral may be: the type, and its `from_nat`.
-///
-/// `from_nat` says whether a natural is one and which: a numeral of the
-/// word is what it answers `Ok` with for the number written, worked out
-/// where it is compiled.
+/// A fixed-width numeral is the compile-time success value of `from_nat`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Word {
     pub ty: Symbol,
     pub name: String,
     pub from_nat: Symbol,
-    /// What a numeral pattern of the word is tested with.
     pub equals: Symbol,
 }
 
 impl PreludeIds {
-    /// Locate and validate identities needed by literal syntax.
+    /// Locate the prelude definitions that literal syntax requires.
     ///
-    /// Private wrapper constructors are read from their defining module, not
-    /// its public interface. This is the precise privilege string syntax has.
+    /// String syntax can use private wrappers in their defining module.
     ///
     /// # Errors
-    ///
     /// Reports the first missing standard type, constructor, or method.
     pub fn find_in(program: &LoadedProgram) -> Result<Self, Diagnostic> {
         Self::find_among(&program.view())
     }
 
-    /// [`Self::find_in`], among the modules loaded so far.
+    /// Find literal definitions among the loaded modules.
     ///
     /// # Errors
-    ///
-    /// As [`Self::find_in`].
+    /// See [`Self::find_in`].
     #[expect(
         clippy::too_many_lines,
         reason = "one standard identity per line, in the order the struct declares them"
@@ -209,33 +185,26 @@ pub enum NumeralType<'a> {
     Word(&'a Word),
 }
 
-/// Literal-focused core syntax. It is independent of the surface tree so type
-/// inference can decide a numeral first and Barb lowering can consume the
-/// result without knowing source spellings.
+/// Represent elaborated literals independently of source syntax.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LiteralExpr {
     Natural(BigUint),
-    /// A list of bytes known whole, held as its bytes rather than a
-    /// constructor per byte, however long it is.
+    /// Keep the bytes together instead of allocating one constructor per byte.
     Bytes(Vec<u8>),
     Construct(Symbol, Vec<Self>),
     Call(Symbol, Vec<Self>),
-    /// What a type's `from_nat`, the definition named, answers `Ok` with
-    /// for the number written: worked out where the numeral's type is
-    /// known whole, and refused there where the answer is `Err`.
+    /// Evaluate `from_nat` when the numeral's concrete type is known.
     Narrowed {
         from_nat: Symbol,
         written: BigUint,
-        /// Written as a character literal, which is how a refusal names it.
-        character: bool,
+        /// Preserve character notation for diagnostics.
+        notation: Notation,
     },
 }
 
-/// A decimal numeral, `digits / 10^scale`, as the float context selected:
-/// its `of_decimal`, negated through its `neg` where it is written with a
-/// `-`.
+/// Call the selected float's conversion for `digits / 10^scale`.
 #[must_use]
-pub fn decimal(digits: BigUint, scale: u32, negative: bool, float: &Float) -> LiteralExpr {
+pub fn decimal(digits: BigUint, scale: u32, sign: Sign, float: &Float) -> LiteralExpr {
     let value = LiteralExpr::Call(
         float.of_decimal,
         vec![
@@ -243,62 +212,57 @@ pub fn decimal(digits: BigUint, scale: u32, negative: bool, float: &Float) -> Li
             LiteralExpr::Natural(BigUint::from(scale)),
         ],
     );
-    if negative {
+    if sign.is_negative() {
         LiteralExpr::Call(float.neg, vec![value])
     } else {
         value
     }
 }
 
-/// Elaborate a numeral after context has selected `Nat` or `Int`.
-/// `character` says it was written as a character literal, which is how a
-/// refusal names it.
+/// Elaborate a numeral at its selected integer type.
 ///
 /// # Errors
-///
-/// Rejects a negative `Nat`; callers cannot accidentally erase its sign.
-pub fn numeral(
-    magnitude: BigUint,
-    negative: bool,
-    character: bool,
+/// Rejects negative natural numerals.
+pub(crate) fn numeral(
+    IntegerLiteral {
+        magnitude,
+        sign,
+        notation,
+    }: IntegerLiteral,
     ty: NumeralType<'_>,
     prelude: &PreludeIds,
 ) -> Result<LiteralExpr, LiteralElaborationError> {
     if let NumeralType::Word(word) = ty {
-        if negative {
+        if sign.is_negative() {
             return Err(LiteralElaborationError::Negative(word.name.clone()));
         }
-        // Whether the word takes the number is its `from_nat`'s to say,
-        // which is asked where every definition has been checked.
+        // Defer conversion until the definition of `from_nat` has been checked.
         return Ok(LiteralExpr::Narrowed {
             from_nat: word.from_nat,
             written: magnitude,
-            character,
+            notation,
         });
     }
     let integer = |written| LiteralExpr::Narrowed {
         from_nat: prelude.int_from_nat,
         written,
-        character,
+        notation,
     };
-    match (ty, negative) {
-        (NumeralType::Nat, false) => Ok(LiteralExpr::Natural(magnitude)),
-        (NumeralType::Nat, true) => Err(LiteralElaborationError::NegativeNat),
-        (NumeralType::Int, false) => Ok(integer(magnitude)),
-        (NumeralType::Int, true) => {
+    match (ty, sign) {
+        (NumeralType::Nat, Sign::Nonnegative) => Ok(LiteralExpr::Natural(magnitude)),
+        (NumeralType::Nat, Sign::Negative) => Err(LiteralElaborationError::NegativeNat),
+        (NumeralType::Int, Sign::Nonnegative) => Ok(integer(magnitude)),
+        (NumeralType::Int, Sign::Negative) => {
             Ok(LiteralExpr::Call(prelude.int_neg, vec![integer(magnitude)]))
         }
         (NumeralType::Word(_), _) => unreachable!("a word is elaborated above"),
     }
 }
 
-/// A character literal at `ty`, which at a `U8` must be ASCII: a byte of a
-/// `Str` is one of its UTF-8, which writes every other character as more
-/// than one.
+/// Check a character literal at its selected type.
 ///
 /// # Errors
-///
-/// Refuses a character at a `U8` that UTF-8 does not write as one byte.
+/// Rejects a `U8` character whose UTF-8 encoding takes more than one byte.
 pub fn character(
     magnitude: &BigUint,
     ty: NumeralType<'_>,
@@ -323,19 +287,15 @@ pub fn character(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiteralElaborationError {
     NegativeNat,
-    /// A word has no negative numerals.
     Negative(String),
-    /// A numeral its type's `from_nat` answers `Err` for.
+    /// The conversion returned `Err` for the numeral.
     TooLarge {
         written: BigUint,
-        /// Written as a character literal, whose scalar `written` is.
-        character: bool,
+        notation: Notation,
         name: String,
-        /// What `from_nat` answered, as the source would write it.
-        answered: String,
+        /// The conversion result in source notation.
+        result: String,
     },
-    /// A character literal at a `U8` that UTF-8 writes as more than one
-    /// byte.
     NotOneByte {
         scalar: char,
         name: String,
@@ -349,11 +309,11 @@ impl fmt::Display for LiteralElaborationError {
             Self::Negative(name) => write!(f, "a `{name}` has no negative numerals"),
             Self::TooLarge {
                 written,
-                character: true,
+                notation: Notation::Character,
                 name,
                 ..
             } => {
-                // A scalar the literal held, so it fits a `u32` and is a `char`.
+                // The lexer already validated the Unicode scalar.
                 let scalar = u32::try_from(written).expect("a character literal is a scalar");
                 let shown = char::from_u32(scalar).expect("a character literal is a scalar");
                 let shown = shown.escape_debug();
@@ -376,16 +336,15 @@ impl fmt::Display for LiteralElaborationError {
 }
 
 impl LiteralElaborationError {
-    /// What explains it, beyond what it says.
     #[must_use]
     pub fn note(&self) -> Option<String> {
         match self {
             Self::TooLarge {
                 written,
                 name,
-                answered,
+                result,
                 ..
-            } => Some(format!("`{name}.from_nat({written})` is `{answered}`")),
+            } => Some(format!("`{name}.from_nat({written})` is `{result}`")),
             Self::NotOneByte { scalar, .. } => {
                 let mut encoded = [0; 4];
                 let bytes = scalar.encode_utf8(&mut encoded).as_bytes();
@@ -400,20 +359,18 @@ impl LiteralElaborationError {
         }
     }
 
-    /// `refused` with what explains this and how to write what was meant.
     #[must_use]
-    pub fn advise<R: Advised>(&self, refused: R) -> R {
-        let refused = match self.note() {
-            Some(note) => refused.note(note),
-            None => refused,
+    pub fn advise<R: Advised>(&self, diagnostic: R) -> R {
+        let diagnostic = match self.note() {
+            Some(note) => diagnostic.note(note),
+            None => diagnostic,
         };
         match self.help() {
-            Some(help) => refused.help(help),
-            None => refused,
+            Some(help) => diagnostic.help(help),
+            None => diagnostic,
         }
     }
 
-    /// How to write what was meant instead.
     #[must_use]
     pub fn help(&self) -> Option<String> {
         match self {
@@ -435,7 +392,7 @@ impl LiteralElaborationError {
 
 impl std::error::Error for LiteralElaborationError {}
 
-/// Build a `Str` directly from valid UTF-8 bytes using its private wrappers.
+/// Build a `Str` from valid UTF-8 through its private wrappers.
 #[must_use]
 pub fn string(bytes: &[u8], prelude: &PreludeIds) -> LiteralExpr {
     LiteralExpr::Construct(
@@ -444,7 +401,6 @@ pub fn string(bytes: &[u8], prelude: &PreludeIds) -> LiteralExpr {
     )
 }
 
-/// The word the prelude exports as `name`, where it has a `from_nat`.
 fn word(program: &Modules<'_>, name: &str) -> Option<Word> {
     let binding = binding(program, name).ok()?;
     let from_nat = method(program, &binding, name, "from_nat").ok()?;
@@ -534,41 +490,49 @@ mod tests {
         let fixture = Fixture::new("blessed");
         let root = fixture.standard();
         let entry = fixture.write("main.fn", "id(x) -> x\n");
-        // The loader owns all source text, so removing the fixture afterwards
-        // does not invalidate the program.
+        // The loader owns the source text and survives fixture removal.
         let host = fixture.write("host.fn", "export {Host}\nHost : {argc: Nat}\n");
         modules::load_program(&entry, &root, &host).unwrap()
     }
 
     #[test]
-    fn int_numerals_use_library_conversions() {
+    fn converts_int_numerals() {
         let loaded = loaded();
         let ids = PreludeIds::find_in(&loaded).unwrap();
+        let elaborate = |magnitude: u8, sign, ty| {
+            numeral(
+                IntegerLiteral {
+                    magnitude: magnitude.into(),
+                    sign,
+                    notation: Notation::Numeric,
+                },
+                ty,
+                &ids,
+            )
+        };
         assert_eq!(
-            numeral(BigUint::from(42u8), true, false, NumeralType::Int, &ids).unwrap(),
+            elaborate(42u8, Sign::Negative, NumeralType::Int).unwrap(),
             LiteralExpr::Call(
                 ids.int_neg,
                 vec![LiteralExpr::Narrowed {
                     from_nat: ids.int_from_nat,
                     written: BigUint::from(42u8),
-                    character: false,
+                    notation: Notation::Numeric,
                 }]
             )
         );
         assert_eq!(
-            numeral(BigUint::from(42u8), false, false, NumeralType::Nat, &ids).unwrap(),
+            elaborate(42u8, Sign::Nonnegative, NumeralType::Nat).unwrap(),
             LiteralExpr::Natural(BigUint::from(42u8))
         );
         assert_eq!(
-            numeral(BigUint::from(1u8), true, false, NumeralType::Nat, &ids),
+            elaborate(1u8, Sign::Negative, NumeralType::Nat),
             Err(LiteralElaborationError::NegativeNat)
         );
     }
 
-    /// A string is its UTF-8 bytes behind the private wrapper, held whole
-    /// rather than a constructor per byte.
     #[test]
-    fn strings_are_their_utf8_bytes_behind_the_wrapper() {
+    fn wraps_utf8_bytes() {
         let loaded = loaded();
         let ids = PreludeIds::find_in(&loaded).unwrap();
         let value = string("é".as_bytes(), &ids);

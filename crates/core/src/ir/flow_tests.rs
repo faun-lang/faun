@@ -1,5 +1,7 @@
 use super::evaluate::{self, Config, Error, Host, HostResult, Memory, RejectHost};
 use super::*;
+use barb::constructor;
+use barb::parameter;
 use num_bigint::BigUint;
 
 fn rejects(p: &Program, message: &str) {
@@ -8,7 +10,7 @@ fn rejects(p: &Program, message: &str) {
 }
 
 #[test]
-fn declarations_and_built_but_incomplete_bodies_are_different_errors() {
+fn distinguishes_missing_and_incomplete_bodies() {
     let (mut p, main) = Program::new("main");
     assert!(p.function(p.entry()).body().is_none());
     assert_eq!(
@@ -28,7 +30,7 @@ fn declarations_and_built_but_incomplete_bodies_are_different_errors() {
 }
 
 #[test]
-fn returning_no_values_is_not_terminal() {
+fn continues_after_unit_call() {
     let (mut p, main) = Program::new("main");
     let call = p.external("unit", &[], Returns::Values(&[]));
     p.define(main, |b, _| {
@@ -38,7 +40,7 @@ fn returning_no_values_is_not_terminal() {
 }
 
 #[test]
-fn never_calls_need_no_marker_and_reject_following_code_or_transfers() {
+fn rejects_code_after_never_call() {
     for following in 0..3 {
         let (mut p, main) = Program::new("main");
         let stop = p.external("stop", &[], Returns::Never);
@@ -67,7 +69,7 @@ fn never_calls_need_no_marker_and_reject_following_code_or_transfers() {
 }
 
 #[test]
-fn terminal_branches_reject_both_extra_instructions_and_extra_transfers() {
+fn rejects_code_after_terminal_branches() {
     for following in 0..3 {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -90,7 +92,7 @@ fn terminal_branches_reject_both_extra_instructions_and_extra_transfers() {
 }
 
 #[test]
-fn yielding_branches_and_breaking_loops_still_need_a_continuation() {
+fn requires_continuation_after_yield_or_break() {
     for case in 0..4 {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -115,7 +117,7 @@ fn yielding_branches_and_breaking_loops_still_need_a_continuation() {
 }
 
 #[test]
-fn nested_yields_and_breaks_do_not_finish_the_enclosing_region() {
+fn keeps_enclosing_region_open_after_yield_or_break() {
     for inside_loop in [false, true] {
         let (mut p, main) = Program::new("main");
         p.define(main, |b, _| {
@@ -140,7 +142,7 @@ fn nested_yields_and_breaks_do_not_finish_the_enclosing_region() {
 }
 
 #[test]
-fn a_nested_loops_break_does_not_make_an_outer_loop_return() {
+fn keeps_outer_loop_divergent_after_inner_break() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         b.loop_(&[], &[], |b, _| {
@@ -187,7 +189,7 @@ impl Host for Stop {
     clippy::too_many_lines,
     reason = "build, legalize and run both paths at every word width"
 )]
-fn an_earlier_branch_break_survives_a_terminal_tail_and_legalization() {
+fn preserves_branch_break_before_terminal_tail() {
     for condition in [0, 1] {
         let (mut p, main) = Program::new("main");
         let stop = p.external("stop", &[Class::Word], Returns::Never);
@@ -208,9 +210,9 @@ fn an_earlier_branch_break_survives_a_terminal_tail_and_legalization() {
                 natural::Config {
                     word_bits,
                     heap_bytes: 512,
-                    grows: false,
+                    growth: natural::HeapGrowth::Fixed,
                     inline_small: true,
-                    inline_counts: false,
+                    reference_counts: natural::ReferenceCounts::Calls,
                     join_routines: false,
                     digit_runs: false,
                     size_classes: false,
@@ -219,7 +221,7 @@ fn an_earlier_branch_break_survives_a_terminal_tail_and_legalization() {
             .unwrap();
             validate(&rebuilt).unwrap();
             for program in [&p, &rebuilt] {
-                let answer = evaluate::evaluate(
+                let result = evaluate::evaluate(
                     program,
                     main,
                     &[],
@@ -231,9 +233,9 @@ fn an_earlier_branch_break_survives_a_terminal_tail_and_legalization() {
                 )
                 .unwrap();
                 if condition == 0 {
-                    assert_eq!(answer.halted().unwrap(), &[BigUint::from(0u8)]);
+                    assert_eq!(result.halted().unwrap(), &[BigUint::from(0u8)]);
                 } else {
-                    assert_eq!(answer.returned().unwrap(), &[BigUint::from(1u8)]);
+                    assert_eq!(result.returned().unwrap(), &[BigUint::from(1u8)]);
                 }
             }
         }
@@ -241,7 +243,7 @@ fn an_earlier_branch_break_survives_a_terminal_tail_and_legalization() {
 }
 
 #[test]
-fn internal_never_contracts_propagate_but_cannot_return_unit() {
+fn propagates_never_and_rejects_unit_return() {
     let (mut p, main) = Program::new("main");
     let forever = p.declare_never("forever", &[]);
     p.define(main, |b, _| {
@@ -256,19 +258,22 @@ fn internal_never_contracts_propagate_but_cannot_return_unit() {
 }
 
 #[test]
-fn source_never_functions_keep_their_contract_without_inlining() {
+fn preserves_never_signature_without_inlining() {
     let routines = crate::platform::Routines::builtin().with_word(64);
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+    source.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
     let zero = source.ctor_at(nat, 0);
     let world = tests::host(&mut source, nat);
-    let finish = source.declare_named("finish!", &[("host", world.host)], world.never);
+    let finish = source.declare_named("finish!", &[parameter("host", world.host)], world.never);
     source.define(finish, |b, args| {
         let status = b.con(zero, &[]);
         b.call(world.exit, &[args[0], status])
     });
-    let main = source.declare_named("main!", &[("host", world.host)], world.never);
+    let main = source.declare_named("main!", &[parameter("host", world.host)], world.never);
     source.define(main, |b, args| b.call(finish, &[args[0]]));
     source.set_entry(main);
     let p = lower_built(&source, &routines).unwrap();
@@ -288,7 +293,7 @@ fn source_never_functions_keep_their_contract_without_inlining() {
 
 #[test]
 #[should_panic(expected = "a terminated region cannot be extended")]
-fn an_explicit_transfer_cannot_be_overwritten() {
+fn rejects_second_explicit_transfer() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let word = b.constant(Class::Word, 0);
@@ -299,7 +304,7 @@ fn an_explicit_transfer_cannot_be_overwritten() {
 
 #[test]
 #[should_panic(expected = "a terminated region cannot be extended")]
-fn an_instruction_cannot_be_reordered_before_an_explicit_transfer() {
+fn rejects_instruction_after_explicit_transfer() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let word = b.constant(Class::Word, 0);
@@ -310,11 +315,11 @@ fn an_instruction_cannot_be_reordered_before_an_explicit_transfer() {
 
 #[test]
 #[expect(clippy::too_many_lines, reason = "table of immediate operand shapes")]
-fn immediate_operands_preserve_order_and_repeated_uses() {
+fn lists_operands_in_order_with_repeats() {
     let (mut p, main) = Program::new("main");
-    let a = p.mint_one(Class::Word).0;
-    let b = p.mint_one(Class::Word).0;
-    let args = p.hold(&[b, a, b]);
+    let a = p.mint_one(Class::Word).value;
+    let b = p.mint_one(Class::Word).value;
+    let args = p.store_operands(&[b, a, b]);
     let cases: &[(Op, &[ValueId])] = &[
         (Op::Constant { value: 7 }, &[]),
         (Op::Convert { value: a }, &[a]),
@@ -365,7 +370,7 @@ fn immediate_operands_preserve_order_and_repeated_uses() {
 }
 
 #[test]
-fn immediate_operands_leave_nested_regions_and_exits_to_the_caller() {
+fn excludes_nested_region_operands() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);

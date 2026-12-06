@@ -15,7 +15,7 @@ Host : {args: List(Str), raw_args: List(List(U8))}.( ... )
 
 - **`args`.** Arguments as text, with the program's own name first. Unix
   arguments are bytes, Windows arguments are UTF-16, and WASI 0.2 and later
-  already requires UTF-8. If an argument is not valid text, the target refuses
+  already requires UTF-8. If an argument is not valid text, the target rejects
   to start and reports that on stderr, before `main!` runs. That is the one
   place a startup failure is allowed, and it only happens to a program that
   reads `args`.
@@ -45,7 +45,7 @@ Env : [Env].(
   target passes the real environment. Requirement reports should still say
   "reads the environment" so it can be audited.
 - A value that isn't UTF-8 reads as `Absent` through `get`. A `get_raw`
-  that answers bytes can come later if it is needed.
+  that returns bytes can come later if it is needed.
 - There is no `set!`. A child's environment is given explicitly in its spawn
   spec (see [processes.md](processes.md)).
 
@@ -67,7 +67,7 @@ Stdout : [Stdout].(
 
 Done (see [roadmap.md](roadmap.md)):
 
-- **`End` instead of an empty list.** `read!` answers `Chunk`,
+- **`End` instead of an empty list.** `read!` returns `Chunk`,
   `[Data(bytes), End]`, so the loop's exit is a tag, as Ori proposes.
 - **Per-operation error rows.** `ReadError : [IsADirectory, Other(Nat)]` and
   `WriteError : [BrokenPipe, NoSpace, Other(Nat)]`. Neither carries
@@ -75,7 +75,7 @@ Done (see [roadmap.md](roadmap.md)):
 - **Broken pipes are values, on every target.** Writing to a pipe nobody
   reads raises `SIGPIPE` on Linux, which ends the process by default. The
   Linux target ignores it before anything else runs in a program that
-  writes, so the write answers `Err(BrokenPipe)`, as it does under WASI and
+  writes, so the write returns `Err(BrokenPipe)`, as it does under WASI and
   Windows. That costs 25 bytes of code, hello world included.
 
   Why this over the alternatives:
@@ -178,6 +178,6 @@ one's name; the split is not made yet.
 ## Runners
 
 `run!` and `run_stdin!` stay as Faun code in the host module: read what the
-callback's shape asks for, call the pure function, print the answer, and exit.
+callback's shape asks for, call the pure function, print the result, and exit.
 A runner is where portability pays off most, because the application code is a
 pure function and the runner is written once per target.

@@ -10,7 +10,7 @@ resolution, UDP and Unix sockets are not built. What was decided:
   its address while connections from before wind down.
 - **A connection reads and writes as a descriptor**: `receive!` is the
   stream read files use, and `send!` is `sendto` with `MSG_NOSIGNAL`. The
-  `sockaddr` is bytes built in Faun, handed as a name is.
+  `sockaddr` is bytes built in Faun, passed as a name is.
 - **Deadlines are on the poller's operations** (`Receive` and `Send` take a
   `Duration`), not on the blocking calls, which wait as long as it takes.
 - The peer's address from `accept4` and IPv6 parsing are left for later;
@@ -84,7 +84,7 @@ ReceiveError : [Reset, TimedOut, Other(Nat)]
 SendError : [Reset, BrokenPipe, Other(Nat)]
 ```
 
-- **The same stream shape as files and stdio.** `receive!` answers `End` on
+- **The same stream shape as files and stdio.** `receive!` returns `End` on
   an orderly close, and `send!` is partial. `send_all!` is the same Faun loop
   as `write_all!`. A structural bound `Readable(r)` or `Writable(w)` lets one
   function copy from any source to any sink.
@@ -113,8 +113,8 @@ UdpSocket.receive_from! : (UdpSocket, Nat) -> Result((List(U8), Address), Receiv
 UdpSocket.close! : UdpSocket -> Result({}, [Other(Nat)])
 ```
 
-- A datagram goes whole or not at all, so `send_to!` answers `{}`, not a
-  count. A datagram over the path MTU is the host's to fragment or refuse
+- A datagram goes whole or not at all, so `send_to!` returns `{}`, not a
+  count. A datagram over the path MTU is the host's to fragment or reject
   (`TooLarge`).
 - `receive_from!` truncates to `n` bytes on every platform, silently on
   some. Answer a `truncated: Bool` where the platform reports it (`MSG_TRUNC`

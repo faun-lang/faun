@@ -66,7 +66,7 @@ What is recognized of a definition turns on its code alone, never on the
 target. So the frontend API is just the program: types, functions, the
 entry, and which declarations the target provides. What Barb is told of
 the target comes from the machine tier when it optimizes the program for
-one: what the routines answer and the entry is handed, how long a list can
+one: what the routines answer and the entry is passed, how long a list can
 be, and how wide a word is.
 
 Every program has exactly one entry, and every optimization is rooted
@@ -90,16 +90,16 @@ can't observe which it got.
 A pass takes a Program and rewrites it in place. The output is always plain
 Barb.
 
-Facts are not handed from pass to pass. A pass asks for them when it needs
+Facts are not passed from pass to pass. A pass asks for them when it needs
 them, derived from the program as it stands. Only recognition is cached on
 the Program, because rewriting a body keeps what it means. Expression IDs
-change on rewriting, so `optimize` answers the program it made with its
+change on rewriting, so `optimize` returns the program it made with its
 facts as one `Optimized`, which nothing rewrites again.
 
-What a value the program builds can be is worked out from the code that
+What a value the program builds can be is evaluated from the code that
 builds it, a constructor's fields from every place the program builds one.
-What a value from outside can be, what a routine answers or the entry is
-handed, is what the target says of that value and nothing more: no field
+What a value from outside can be, what a routine returns or the entry is
+passed, is what the target says of that value and nothing more: no field
 is said to hold anything everywhere. So bytes read from a file are bytes
 because the routine reading them says so, and a byte the program builds is
 one because its arithmetic is taken modulo 256.
@@ -135,16 +135,16 @@ Shape the program:
 4. **Constants.** A definition taking nothing that does work is folded
    where the budget allows, left alone where it is named once in a
    definition made at most once, so inlining can fuse it with its reader,
-   and otherwise worked out once in the entry and handed to every
+   and otherwise evaluated once in the entry and passed to every
    definition reaching it as a parameter. A walk naming a table then reads
    it rather than building it every round
    ([computation](../computation.md#a-constant-is-worked-out-once)).
    First, in a definition that may run more than once, a call whose
-   arguments are all known where it is written, answering a structure
+   arguments are all known where it is written, returning a structure
    rather than a number or a list, is lifted with the closed calls it
    reads into a constant of its own, two copied alike being one, so a
    pattern compiled where it is matched is compiled once. A call handing
-   a helper such arguments goes to a copy of it with them worked out in
+   a helper such arguments goes to a copy of it with them evaluated in
    its body, made only where reading the helper with them taken as known
    shows something to lift.
 5. **Inlining.** Copy helpers into their callers, keeping one loop breaker
@@ -174,33 +174,33 @@ Remove list work:
 Fold what is known:
 
 9. **Simplification.** Callee-first constant folding, identities, and
-   sharing repeated calls, so a caller sees its callees' answers. What
-   follows a match of one arm goes on inside it, however deep the match
-   is nested in others of one arm, so a call worked out there is shared
+   sharing repeated calls, so a caller sees its callees' returns. What
+   follows a match of one arm continues inside it, however deep the match
+   is nested in others of one arm, so a call evaluated there is shared
    with the rest of the body: a map lookup then an update hashes the key
    once. A construction, a match, or a call of a pure definition the same
    as one still in scope is shared too, so the update finds the key's
    slot once, unless it builds a structure holding itself: two trees
    written are two trees built.
-   Then a list a counting walk builds, `List.range(n).map(f)`, handed to a
+   Then a list a counting walk builds, `List.range(n).map(f)`, passed to a
    definition reading it only by its length and by what dropping a
-   position leaves, goes to a copy taking what the walk was handed: the
-   length is the count, and position `i` holds `f` worked out at `i` where
+   position leaves, goes to a copy taking what the walk was passed: the
+   length is the count, and position `i` holds `f` evaluated at `i` where
    `i` is below it, and nothing where it is not, as the list built does.
-10. **Specialization.** A construction nothing but one call reads, handed
-    to a definition that takes it apart, goes to a copy of the definition
+10. **Specialization.** A construction nothing but one call reads, passed
+    to a definition that destructures it, goes to a copy of the definition
     taking its fields, where simplifying the copy decides a match: so
     `key == [grey]` compares without building `[grey]`. Then copy a loop
     for each known value its callers pass, where that decides a match,
     hold a value every caller hands alike however far down a chain of
-    definitions it is handed, and simplify again.
+    definitions it is passed, and simplify again.
 11. **Joining rounds.** Inline again where specializing left two
     definitions calling each other, so the loop calls itself.
 
 Tidy up:
 
-12. **Unread parameters.** A parameter nothing reads is handed the
-    caller's own in place of what was worked out for it.
+12. **Unread parameters.** A parameter nothing reads is passed the
+    caller's own in place of what was evaluated for it.
 13. **Sweep.** Drop definitions the entry doesn't reach.
 14. **Cleanup.** Drop unused pure work, move work into the one arm that
     reads it, work a pure read of a list out before an earlier write of it,
@@ -209,12 +209,12 @@ Tidy up:
 
 For the target:
 
-15. **Counted walks.** Where the target gives a word, a counted walk handed
-    numbers no wider than half a word is split from a copy handed only
+15. **Counted walks.** Where the target gives a word, a counted walk passed
+    numbers no wider than half a word is split from a copy passed only
     those, so the copy's numbers are narrow; on a word of 32 bits or more a
     walk holding a list is split too, and a front a counted walk builds is
     written over what follows it. Then each family of lists of numbers is a
-    type of its own, and the facts are worked out.
+    type of its own, and the facts are evaluated.
 
 Pure work can be dropped or moved freely. Calls reaching a declaration are
 effects and keep their order, count and path.
@@ -230,11 +230,11 @@ down what is left, `range` is a producer like `map`, and a fold reading it
 reads each element as it is made. Its elements are still bounded by
 `count`: a count kept beside a walk down what is left never passes what
 the two start as together
-([counters](../../crates/barb/src/counters.rs)).
+([counting](../../crates/barb/src/counting.rs)).
 
 `List.repeat` was left building from the end. Front to back, evaluating
 a known repeat at compile time appends to a list a walk at a time, which
-cost a third more compiling for inflate's table of noughts; and a walk
+cost a third more compiling for inflate's table of zeros; and a walk
 pushing the same value every round builds the same list from either end,
 so fusion takes it as it is.
 
@@ -243,13 +243,13 @@ so fusion takes it as it is.
 A list read by position, `xs.get(i)` walking `i` up to `xs.len()`, held
 every element at once to read each one once: on x86-64 nine times the
 memory of the same sum written as a fold, which fusion never builds. Its
-copy reads no list. An element is worked out where it would have been
+copy reads no list. An element is evaluated where it would have been
 read, and never more often than building the list worked it out: the
 reader must read one position a step, a position it counts up by a known
-number each time it goes round, or one position at most without going
+number each time it iterates, or one position at most without going
 round, and the list must be read by that one call alone. So a table built
 once and looked up many times, `crc32`'s, is built as it was; and a list
-read at a position not counted up, read from its end, or handed to
+read at a position not counted up, read from its end, or passed to
 anything else as well is built.
 
 ### Why copy a definition for a construction rather than inline it?
@@ -259,7 +259,7 @@ list is what most definitions taking a list apart are. A copy taking the
 construction's fields is what inlining one round would leave, with the
 rest of the recursion still the original's. Each copy's own calls are read
 again, so a literal of three elements takes three copies, one for each
-element, and the last hands on the known empty end.
+element, and the last forwards the known empty end.
 
 The cost is size. A copy is kept only where it decides a match, only for a
 body that may run more than once, since one run once builds its
@@ -272,7 +272,7 @@ walk for a list built once; it takes none.
 
 Barb recognizes by shape. A program's own walk counting a number down
 while building front to back fuses as `range` does, and its own
-comparison of a list it builds is taken apart as `equals` is.
+comparison of a list it builds is destructured as `equals` is.
 
 ## History
 

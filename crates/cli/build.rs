@@ -16,7 +16,7 @@ fn main() {
         .expect("the checking thread starts")
         .join()
         .expect("checking the standard library does not panic")
-        .unwrap_or_else(|refused| panic!("the standard library is refused: {refused}"));
+        .unwrap_or_else(|refused| panic!("the standard library failed to compile: {refused}"));
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     fs::write(out.join("standard.snapshot"), snapshot).expect("OUT_DIR is writable");
 }

@@ -1,4 +1,4 @@
-error: constructor `Handler` holds a function
+error: constructor `Handler` contains a function
  --> a_function_is_not_stored_in_data.fn:3:1
   |
 3 | Handler : [Handler((Nat -> Nat))]

@@ -1,24 +1,5 @@
-//! Where each claim to a managed value is taken and given up, written into
-//! the program as [`Op::Claim`] and [`Op::Release`].
-//!
-//! Every local managed result owns a claim, and so do loop parameters and
-//! the parameters [`super::ownership`] finds owned; the rest borrow. A claim
-//! is given up right after its value's last use in its region. A use that
-//! takes a claim -- an exit, a cell field, a buffer an instruction builds
-//! from, a loop's initial state, a same-class conversion, an owned
-//! parameter -- moves the value's own claim where that use is its last, and
-//! takes a new one otherwise. A value whose last use is an `if` hands its
-//! claim to both arms, and each gives it up at its own last use. An exit
-//! gives up whatever the scopes it leaves still hold.
-//!
-//! A managed value read out of a field takes a claim of its own there. An
-//! immortal buffer, a cell borrowed from a caller-owned root, and a cell a
-//! region constructor builds hold no claim of their own.
-//!
-//! Written here, every claim is an instruction a pass may read, count, and
-//! take out where it can show the claim does nothing; legalization only
-//! writes the counts. Nothing here changes what a program does or how many
-//! claims it takes.
+//! Insert ownership operations for managed machine values.
+//! Each owned value must be transferred or released on every reachable path.
 
 use std::cell::Cell;
 
@@ -29,13 +10,11 @@ use super::region::Plan;
 use super::rewrite::{Declarations, Rebuild, skeleton};
 use super::{Class, Exit, FunctionId, Op, Program, RegionId, Terminator, ValueId};
 
-/// `source` with every claim it takes and gives up written where it is,
-/// for a target of `word_bits` whose heap grows where `grows` says: what
-/// legalization reads, which `faun emit claims` prints.
+/// Make ownership transfers explicit before legalizing managed values.
 #[must_use]
-pub fn place(source: &Program, word_bits: u16, grows: bool) -> Program {
+pub fn place(source: &Program, word_bits: u16, growth: super::natural::HeapGrowth) -> Program {
     let packed = packed(source, word_bits);
-    let plan = if grows && word_bits == 64 {
+    let plan = if growth == super::natural::HeapGrowth::Dynamic && word_bits == 64 {
         Plan::of(source, &packed)
     } else {
         Plan::default()
@@ -59,9 +38,9 @@ pub fn place(source: &Program, word_bits: u16, grows: bool) -> Program {
         placing
             .constructing
             .set(placing.plan.constructors.contains(&id));
-        let held = placing.owned_parameters(id, body);
+        let claim = placing.owned_parameters(id, body);
         output.define(id, |b, params| {
-            placing.region(b, body, &mut Vec::new(), ScopeKind::Ordinary, params, held);
+            placing.region(b, body, &mut Vec::new(), ScopeKind::Ordinary, params, claim);
         });
     }
     output
@@ -70,17 +49,31 @@ pub fn place(source: &Program, word_bits: u16, grows: bool) -> Program {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScopeKind {
     Ordinary,
-    /// Parameters own the claims carried by this iteration.
+    /// Each iteration owns the claims on its carried parameters.
     Loop,
 }
 
-/// The claims a region holds at one point of its walk, by source value.
+#[derive(Clone, Copy)]
+enum JoinKind {
+    Prepend,
+    Extend,
+}
+
+impl JoinKind {
+    const fn from_op(op: Op) -> Self {
+        if matches!(op, Op::BufferPrepend { .. }) {
+            Self::Prepend
+        } else {
+            Self::Extend
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Scope {
-    held: Vec<ValueId>,
+    claim: Vec<ValueId>,
     kind: ScopeKind,
-    /// A loop's parameters it borrows, by place, which go round holding no
-    /// claim.
+    /// Borrowed parameters carry no ownership between iterations.
     borrowed: Vec<(usize, ValueId)>,
 }
 
@@ -88,15 +81,36 @@ const fn top(scopes: &mut [Scope]) -> &mut Scope {
     scopes.last_mut().expect("a region being walked")
 }
 
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    live: &'a Liveness,
+    index: usize,
+}
+
+impl<'a> Site<'a> {
+    const fn new(live: &'a Liveness, index: usize) -> Self {
+        Self { live, index }
+    }
+}
+
+struct Branch {
+    condition: ValueId,
+    then_region: RegionId,
+    else_region: RegionId,
+}
+
+struct Loop {
+    initial: super::Range,
+    body: RegionId,
+}
+
 struct Placing<'a> {
     rebuild: Rebuild<'a>,
-    /// Which parameters each loop borrows.
     borrows: ownership::Borrows,
     plan: Plan,
     owned: Vec<Vec<bool>>,
     borrowed_cells: Vec<bool>,
     immortal: Vec<bool>,
-    /// Whether the function being walked builds region cells.
     constructing: Cell<bool>,
 }
 
@@ -105,7 +119,6 @@ impl Placing<'_> {
         self.rebuild.source()
     }
 
-    /// The parameters of a function's body that arrive holding a claim.
     fn owned_parameters(&self, id: FunctionId, body: RegionId) -> Vec<ValueId> {
         self.source()
             .values(self.source().region(body).params)
@@ -120,15 +133,13 @@ impl Placing<'_> {
         self.constructing.get() && self.source().class(old) == Class::Cell
     }
 
-    /// Whether a result holds a claim of its own once written.
-    fn holds(&self, old: ValueId) -> bool {
+    fn contains(&self, old: ValueId) -> bool {
         managed(self.source().class(old))
             && !self.borrowed_cells[old.index()]
             && !self.immortal[old.index()]
             && !self.region_cell(old)
     }
 
-    /// Take a new claim to `old`, where it counts one.
     fn claim(&self, b: &mut Builder, old: ValueId) {
         if managed(self.source().class(old))
             && !self.region_cell(old)
@@ -142,8 +153,7 @@ impl Placing<'_> {
         b.release(self.rebuild.value(old));
     }
 
-    /// Walk one region holding `held` on entry: claims handed down by an
-    /// enclosing `if`, owned parameters, or a loop's carried state.
+    /// Each arm has its own ownership state for values passed down.
     fn region(
         &self,
         b: &mut Builder,
@@ -151,7 +161,7 @@ impl Placing<'_> {
         scopes: &mut Vec<Scope>,
         kind: ScopeKind,
         params: &[ValueId],
-        held: Vec<ValueId>,
+        claim: Vec<ValueId>,
     ) {
         let source = self.source();
         let old = source.region(region);
@@ -171,21 +181,20 @@ impl Placing<'_> {
             ScopeKind::Ordinary => Vec::new(),
         };
         scopes.push(Scope {
-            held,
+            claim,
             kind,
             borrowed,
         });
         self.release_dead(b, scopes, &live, None);
         let len = source.ops(region).len();
         for (at, (op, results)) in source.walk(region).enumerate() {
-            self.op(b, *op, results, scopes, (&live, at));
+            self.op(b, *op, results, scopes, Site::new(&live, at));
             for &result in results {
-                if self.holds(result) {
-                    top(scopes).held.push(result);
+                if self.contains(result) {
+                    top(scopes).claim.push(result);
                 }
             }
-            // A terminal loop, if or call has no continuation. Returns
-            // from its child scopes have already given up their claims.
+            // A terminal loop, branch, or call has no continuation.
             if old.terminator.is_some() || at + 1 < len {
                 self.release_dead(b, scopes, &live, Some(at));
             }
@@ -196,8 +205,7 @@ impl Placing<'_> {
         scopes.pop();
     }
 
-    /// Give up what the innermost scope holds and nothing reads from `at`
-    /// on.
+    /// Release values with no more uses in the innermost scope.
     fn release_dead(
         &self,
         b: &mut Builder,
@@ -207,16 +215,14 @@ impl Placing<'_> {
     ) {
         let scope = top(scopes);
         let (dead, kept): (Vec<_>, Vec<_>) =
-            scope.held.iter().partition(|&&value| live.dead(value, at));
-        scope.held = kept;
+            scope.claim.iter().partition(|&&value| live.dead(value, at));
+        scope.claim = kept;
         for &value in dead.iter().rev() {
             self.release(b, value);
         }
     }
 
-    /// A claim to `old` for a use at `at` that takes one: its own, where
-    /// this region holds it and this is its only and last reading, and a
-    /// new one otherwise.
+    /// The last consuming use can transfer the existing claim.
     fn take(
         &self,
         b: &mut Builder,
@@ -225,12 +231,10 @@ impl Placing<'_> {
         at: usize,
         old: ValueId,
     ) {
-        self.take_times(b, scopes, live, (at, 1), old);
+        self.take_times(b, scopes, live, at, 1, old);
     }
 
-    /// Claims to each of `olds` for a use at `at` that takes them all: a
-    /// value read nowhere else there and last there gives its own claim to
-    /// its first place and a new one to each other.
+    /// Repeated operands require separate claims even at their last use.
     fn take_all(
         &self,
         b: &mut Builder,
@@ -242,26 +246,25 @@ impl Placing<'_> {
         for (place, &old) in olds.iter().enumerate() {
             let times = olds.iter().filter(|&&other| other == old).count();
             if olds.iter().position(|&other| other == old) == Some(place) {
-                self.take_times(b, scopes, live, (at, times), old);
+                self.take_times(b, scopes, live, at, times, old);
             } else {
                 self.claim(b, old);
             }
         }
     }
 
-    /// Claims to the two buffers a prepend or a join takes. Runs of one
-    /// buffer value prepended take one claim for both: legalization takes
-    /// the second only where it copies.
+    /// Two slices of the same buffer can share one claim.
     fn take_joined(
         &self,
         b: &mut Builder,
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
-        prepends: bool,
+        live: &Liveness,
+        at: usize,
+        join: JoinKind,
         buffers: [ValueId; 2],
     ) {
-        if prepends && buffers[0] == buffers[1] {
-            self.take_times(b, scopes, live, (at, 2), buffers[0]);
+        if matches!(join, JoinKind::Prepend) && buffers[0] == buffers[1] {
+            self.take_times(b, scopes, live, at, 2, buffers[0]);
         } else {
             self.take_all(b, scopes, live, at, &buffers);
         }
@@ -272,15 +275,16 @@ impl Placing<'_> {
         b: &mut Builder,
         scopes: &mut [Scope],
         live: &Liveness,
-        (at, times): (usize, usize),
+        at: usize,
+        times: usize,
         old: ValueId,
     ) {
         let scope = top(scopes);
         if managed(self.source().class(old))
             && live.last_times(old, at, times)
-            && let Some(held) = scope.held.iter().position(|&value| value == old)
+            && let Some(claim) = scope.claim.iter().position(|&value| value == old)
         {
-            scope.held.remove(held);
+            scope.claim.remove(claim);
             return;
         }
         self.claim(b, old);
@@ -298,26 +302,26 @@ impl Placing<'_> {
         let leaving = self.source().values(terminator.values);
         let looped = scopes[start].borrowed.clone();
         for (at, &old) in leaving.iter().enumerate() {
-            // A borrowed parameter handed on in its own place holds no claim.
+            // Passing a borrowed parameter back in its own position needs no
+            // retain.
             if terminator.exit == Exit::Continue && looped.contains(&(at, old)) {
                 continue;
             }
-            // Everything the exited scopes hold dies here, so a claim one
-            // of them holds moves out, unless it leaves twice.
+            // Exit releases owned values from the scopes it leaves.
             let once = leaving.iter().filter(|&&value| value == old).count() == 1;
-            let held = scopes[start..].iter_mut().find_map(|scope| {
-                let at = scope.held.iter().position(|&value| value == old)?;
+            let claim = scopes[start..].iter_mut().find_map(|scope| {
+                let at = scope.claim.iter().position(|&value| value == old)?;
                 Some((scope, at))
             });
-            match held {
+            match claim {
                 Some((scope, at)) if once => {
-                    scope.held.remove(at);
+                    scope.claim.remove(at);
                 }
                 _ => self.claim(b, old),
             }
         }
         for scope in scopes[start..].iter().rev() {
-            for &value in scope.held.iter().rev() {
+            for &value in scope.claim.iter().rev() {
                 self.release(b, value);
             }
         }
@@ -330,14 +334,13 @@ impl Placing<'_> {
         }
     }
 
-    /// The claims an instruction takes, then the instruction.
     fn op(
         &self,
         b: &mut Builder,
         op: Op,
         results: &[ValueId],
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
+        site: Site<'_>,
     ) {
         let source = self.source();
         let fresh = match op {
@@ -347,19 +350,22 @@ impl Placing<'_> {
                 else_region,
             } => self.branch(
                 b,
-                (condition, then_region, else_region),
+                Branch {
+                    condition,
+                    then_region,
+                    else_region,
+                },
                 results,
                 scopes,
-                (live, at),
+                site,
             ),
             Op::Loop { initial, body } => {
-                self.looped(b, (initial, body), results, scopes, (live, at))
+                self.looped(b, Loop { initial, body }, results, scopes, site)
             }
             _ => {
-                self.takes(b, op, results, scopes, (live, at));
+                self.takes(b, op, results, scopes, site);
                 let fresh = self.rebuild.plain(b, op, results);
-                // A managed value read out of a field is a holder of its own,
-                // unless it is a cell borrowed from a caller-owned root.
+                // A managed field read can outlive its source object.
                 if matches!(op, Op::BufferField { .. } | Op::CellField { .. })
                     && managed(source.class(results[0]))
                     && !self.borrowed_cells[results[0].index()]
@@ -372,14 +378,13 @@ impl Placing<'_> {
         self.stand(results, &fresh);
     }
 
-    /// The claims an instruction holding no region takes from its operands.
     fn takes(
         &self,
         b: &mut Builder,
         op: Op,
         results: &[ValueId],
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
+        Site { live, index: at }: Site<'_>,
     ) {
         let source = self.source();
         let taken: Vec<ValueId> = match op {
@@ -394,8 +399,8 @@ impl Placing<'_> {
             }
             Op::BufferPrepend { operands, .. } | Op::BufferExtend { operands, .. } => {
                 let operands = source.values(operands);
-                let prepends = matches!(op, Op::BufferPrepend { .. });
-                self.take_joined(b, scopes, (live, at), prepends, [operands[0], operands[3]]);
+                let join = JoinKind::from_op(op);
+                self.take_joined(b, scopes, live, at, join, [operands[0], operands[3]]);
                 return;
             }
             Op::Convert { value }
@@ -420,22 +425,25 @@ impl Placing<'_> {
         }
     }
 
-    /// An `if`: what this region holds and reads last here is each arm's to
-    /// give up, where that arm last reads it.
+    /// Each arm takes ownership of values whose last use is the branch.
     fn branch(
         &self,
         b: &mut Builder,
-        (condition, then_region, else_region): (ValueId, RegionId, RegionId),
+        Branch {
+            condition,
+            then_region,
+            else_region,
+        }: Branch,
         results: &[ValueId],
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
+        Site { live, index: at }: Site<'_>,
     ) -> Vec<ValueId> {
         let scope = top(scopes);
-        let (handed, kept): (Vec<_>, Vec<_>) = scope
-            .held
+        let (passed, kept): (Vec<_>, Vec<_>) = scope
+            .claim
             .iter()
             .partition(|&&value| live.dead(value, Some(at)));
-        scope.held = kept;
+        scope.claim = kept;
         let arms: &[Scope] = scopes;
         let arm = |b: &mut Builder, region| {
             let mut scopes = arms.to_vec();
@@ -445,7 +453,7 @@ impl Placing<'_> {
                 &mut scopes,
                 ScopeKind::Ordinary,
                 &[],
-                handed.clone(),
+                passed.clone(),
             );
         };
         b.if_(
@@ -456,14 +464,13 @@ impl Placing<'_> {
         )
     }
 
-    /// A loop: its initial state taken, each round holding what it carries.
     fn looped(
         &self,
         b: &mut Builder,
-        (initial, body): (super::Range, RegionId),
+        Loop { initial, body }: Loop,
         results: &[ValueId],
         scopes: &mut [Scope],
-        (live, at): (&Liveness, usize),
+        Site { live, index: at }: Site<'_>,
     ) -> Vec<ValueId> {
         let source = self.source();
         let params = source.values(source.region(body).params);
@@ -502,12 +509,7 @@ impl Placing<'_> {
     }
 }
 
-/// `source` without the claims that count nothing.
-///
-/// Those are claims to a natural held in its word, which no count is kept
-/// for, and to a natural laid out before the program runs, whose count
-/// never changes. Every claim to such a value goes, taken and given up
-/// alike, so what is left balances as what was there did.
+/// Operations on immediate naturals do not need ownership changes.
 #[must_use]
 pub fn elide(source: &Program, word_bits: u16) -> Program {
     let bits = natural_bits(source);
@@ -546,13 +548,11 @@ impl super::rewrite::Pass for Elide {
     }
 }
 
-/// The most bits an operation's answer can have, from its operands'.
 fn binary_bits(op: super::Binary, l: Option<u32>, r: Option<u32>) -> Option<u32> {
     use super::Binary;
     match op {
         Binary::Add => l.zip(r).map(|(l, r)| l.max(r) + 1),
         Binary::Mul => l.zip(r).map(|(l, r)| l + r),
-        // A word's worth at most.
         Binary::MulHigh => l.zip(r).map(|(l, r)| (l + r).min(64)),
         Binary::Sub | Binary::Monus | Binary::Div | Binary::ShiftDown => l,
         Binary::Mod => l.zip(r).map(|(l, r)| l.min(r)).or(l),
@@ -565,8 +565,7 @@ fn binary_bits(op: super::Binary, l: Option<u32>, r: Option<u32>) -> Option<u32>
     }
 }
 
-/// The most bits what an arm answers in place `at` can have, or nought
-/// where it leaves some other way and answers nothing.
+/// Use zero when the width is unknown.
 fn yielded_bits(
     source: &Program,
     region: RegionId,
@@ -584,10 +583,7 @@ fn yielded_bits(
     }
 }
 
-/// The most bits each natural can have, where its instructions say: what
-/// a narrower number converted holds, a constant's own, and what sums,
-/// products, differences, quotients, remainders, bitwise ands and shifts
-/// down of such numbers can come to; a branch answers the more of its arms'.
+/// The inferred widths identify values that always fit as immediates.
 fn natural_bits(source: &Program) -> Vec<Option<u32>> {
     let mut bits: Vec<Option<u32>> = vec![None; source.values_count()];
     for function in source.functions() {
@@ -606,7 +602,7 @@ fn region_bits(source: &Program, region: RegionId, bits: &mut Vec<Option<u32>>) 
                 class => class.width().map(u32::from),
             }
         };
-        let answer = match *op {
+        let width = match *op {
             Op::Constant { value } => Some(u64::BITS - value.leading_zeros()),
             Op::Convert { value } => of(bits, value),
             Op::Count { count, .. } => Some(u16::BITS - count.bits.leading_zeros()),
@@ -632,7 +628,7 @@ fn region_bits(source: &Program, region: RegionId, bits: &mut Vec<Option<u32>>) 
             _ => None,
         };
         if let [result] = results {
-            bits[result.index()] = answer;
+            bits[result.index()] = width;
         }
     }
 }

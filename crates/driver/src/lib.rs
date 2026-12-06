@@ -13,7 +13,7 @@ use faun_core::ir;
 use faun_core::platform::Routines;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::Diagnostic;
-use faun_frontend::platform::{Platform, Routine};
+use faun_frontend::platform::{Platform, ResourceEffect, Routine};
 
 /// Describes `target` to the frontend.
 #[must_use]
@@ -26,7 +26,11 @@ fn platform_for(name: &str, routines: &Routines) -> Platform {
         name,
         routines.all().map(|routine| Routine {
             name: routine.name.clone(),
-            consumes: routine.consumes,
+            effect: if routine.consumes {
+                ResourceEffect::Consume
+            } else {
+                ResourceEffect::Retain
+            },
         }),
     )
 }

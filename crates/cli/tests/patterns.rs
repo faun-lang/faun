@@ -3,7 +3,7 @@
 //! Each function takes one or two of `Bool`, `Nat`, `List(Bool)` and `Opt`,
 //! written as clauses, as one `is ( arms )`, or as a chain of `if`s. Where
 //! some sampled value is matched by no clause without a guard, checking must
-//! refuse the function; otherwise each value must return the clause the model
+//! reject the function; otherwise each value must return the clause the model
 //! picks. The coverage check and pattern compilation are each held to the
 //! model rather than to each other: planning trusts that a way checking found
 //! covered is one no value takes, and a disagreement would be a program that
@@ -212,7 +212,7 @@ impl Binding<'_> {
                 inner: format!("m{}", self.bound.len()),
                 bound,
             },
-            Ty::List => unreachable!("lists are not asked of"),
+            Ty::List => unreachable!("generated guards must exclude list bindings"),
         })
     }
 }
@@ -666,7 +666,7 @@ fn build_numeral_run(name: String, form: Form) -> Function {
     }
 }
 
-/// Refuses a draw missing a case, so a change to the weights cannot quietly
+/// Rejects a draw missing a case, so a change to the weights cannot quietly
 /// stop asking about one.
 fn assert_draw_is_complete(functions: &[Function]) {
     let clauses = || functions.iter().flat_map(|function| &function.clauses);
@@ -757,7 +757,7 @@ fn compare_results(function: &Function, line: &str) -> Option<String> {
     let expected = values.iter().map(|values| {
         evaluate_model(function, values)
             .answering
-            .expect("a covered value is answered")
+            .expect("a covered value must produce a result")
     });
     let mismatch = values
         .iter()

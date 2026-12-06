@@ -7,7 +7,7 @@ export {Square.*}
 # A square of the board: `a1` is 0, `b1` 1, and so on along each rank up
 # to `h8`, 63, as shakmaty and cozy-chess number them.
 Square : Nat.(
-  # The square on file `file` and rank `rank`, each counted from nought:
+  # The square on file `file` and rank `rank`, each counted from zero:
   # `a1` is `(0, 0)` and `h8` `(7, 7)`.
   from_coords : (Nat, Nat) -> Result(Square, [OutOfRange])
   from_coords(file, rank) if file < 8 & rank < 8 -> Ok(Square(rank * 8 + file))
@@ -15,13 +15,13 @@ Square : Nat.(
   expect Square.from_coords(4, 3).map_ok(Square.to_str) == Ok("e4")
   expect Square.from_coords(8, 0) == Err(OutOfRange)
 
-  # The square's file, counted from nought: 0 for the `a` file, 7 for the
+  # The square's file, counted from zero: 0 for the `a` file, 7 for the
   # `h` file.
   file : Square -> Nat
   file(Square(n)) -> n % 8
   expect Square.from_str("e4").map_ok(Square.file) == Ok(4)
 
-  # The square's rank, counted from nought: 0 for the first rank, 7 for the
+  # The square's rank, counted from zero: 0 for the first rank, 7 for the
   # eighth.
   rank : Square -> Nat
   rank(Square(n)) -> n / 8

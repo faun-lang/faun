@@ -1,29 +1,8 @@
-# Seeded random numbers, for simulations, games, shuffles, tests and
-# procedural data: anything that wants many draws, or a run it can repeat.
-#
-# `Pcg32` is PCG-XSH-RR: a small deterministic generator with one private
-# 64-bit state and a `U32` output, named for its algorithm, as any other
-# generator here would be. Seed it once and every draw after that is pure:
-# thread the returned state through `next`.
-#
-# Its seed is its whole state, 64 bits, so `seed` takes a `U64` and nothing
-# handed to it is dropped. `from_entropy!(host.entropy)` draws exactly that
-# many bytes, so a caller never says how many; a generator with more state
-# draws more. A run nobody can predict is seeded from entropy. A run to be
-# repeated draws its `U64` first, prints it, and seeds from that:
-#
-#     drawn = host.entropy.bytes!(8)?
-#     seed = drawn.fold(U64.zero, |value, byte| (value << 8) | U64.of_u8(byte))
-#     printed = host.println!("seed ${seed}")
-#     generator = Pcg32.seed(seed)
-#
-# A generator cannot be turned back into the number it came from, so a seed
-# not printed first is not to be had afterwards.
-#
-# It is not cryptographically secure, and nothing here is. A key, a nonce or
-# a token comes from `host.entropy.bytes!` itself, every time: a generator's
-# state is an ordinary value, and a copy of it kept or used twice draws the
-# same secret twice, which the operating system's generator never does.
+# `Pcg32` implements PCG-XSH-RR with 64 bits of private state.
+# Pass the returned state into the next draw. Save the original seed
+# before drawing if the run needs to be reproducible.
+# Use `host.entropy.bytes!` directly for secrets. Copying a generator
+# state repeats its draws.
 
 package {}
 
@@ -32,7 +11,7 @@ export {Pcg32}
 Pcg32 : U64.(
   # One advance of `increment + value`: advancing from zero is `0·m + i = i`,
   # so PCG's usual seed-then-advance-twice collapses to the constant already
-  # written below. `*` and `+` on a `U64` wrap modulo 2^64 and are worked out
+  # written below. `*` and `+` on a `U64` wrap modulo 2^64 and are evaluated
   # in machine words wherever they appear, as the 64-bit state is held in
   # them, across calls too.
   seed : U64 -> Pcg32
@@ -64,7 +43,7 @@ Pcg32 : U64.(
   # documents, followed by one indexed read. No permutation stands behind
   # it: one element out of `n` costs one draw, not `n`.
   #
-  # An empty list has no index at all, so what the reduction answers at a
+  # An empty list has no index at all, so what the reduction returns at a
   # zero length never reaches the caller: every index misses, and that miss
   # names the empty list.
   choice : (Pcg32, List(a)) -> Result((a, Pcg32), [Empty])
@@ -139,8 +118,8 @@ expect random_take(Pcg32.seed(42), 6) == [
 # 1795671209, and 1924641435 land on indices 1, 4, and 0.
 expect draws(Pcg32.seed(42), [10, 20, 30, 40, 50], 3) == Ok([20, 50, 10])
 
-# A one-element list answers with that element at every draw, and an empty
-# one answers with the miss instead of a value.
+# A one-element list returns with that element at every draw, and an empty
+# one returns with the miss instead of a value.
 expect draws(Pcg32.seed(7), [9], 4) == Ok([9, 9, 9, 9])
 expect Pcg32.seed(7).choice(List.range(0)).is_err()
 

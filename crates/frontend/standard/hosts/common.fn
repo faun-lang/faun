@@ -1,8 +1,6 @@
-# What every host module shares: the rows its streams and files answer, how
-# a file is opened, and the loops that go on reading or writing until a
-# stream is done. A host module imports this and exports what a program
-# names. Nothing here reaches a target's routines: each loop is generic over
-# the stream it is handed, so it is written once and is the same everywhere.
+# Host modules import these shared types and stream operations.
+# The stream loops are generic, so each target can use the same
+# implementation with its own routines.
 
 import bounds {Printable}
 
@@ -11,13 +9,13 @@ export {Bytes, Chunk, Mode.*, IoError, OpenError, ReadError, WriteError, CloseEr
 # What a stream or a file moves.
 Bytes = List(U8)
 
-# What one read answers: some bytes, or that the stream has ended and no
+# What one read returns: some bytes, or that the stream has ended and no
 # more will come.
 Chunk = [Data(List(U8)), End]
 
 # How a file is opened: to read it as it is; to write it from nothing, made
 # if it is not there; to write after what it holds, made if it is not there;
-# to write it made new, refused as `AlreadyExists` if it is there; to read
+# to write it made new, rejected as `AlreadyExists` if it is there; to read
 # and write it as it is; and to read and write it, made if it is not there.
 Mode : [Read, Overwrite, Append, CreateNew, Edit, Load]
 
@@ -46,7 +44,7 @@ IoError = [NotFound, Denied, AlreadyExists, NotADirectory, IsADirectory, NotEmpt
 # about the time of day, and holds no number a program can read, since
 # where the clock starts is the target's to choose: Linux's starts at boot.
 # A moment is never earlier than one read before it in the same run.
-# Whether the clock goes on while the machine sleeps is the target's to
+# Whether the clock continues while the machine sleeps is the target's to
 # say; on Linux it does not.
 #
 # Only the host module makes one, so its nanoseconds stay hidden, and how a
@@ -117,7 +115,7 @@ v4_part : (List(Str), U32, Nat, Result(Nat, [Malformed])) -> Result(Ip, [Malform
 v4_part(rest, word, count, Ok(byte)) if byte < 256 -> v4(rest, (word << 8) | U32.of_nat(byte), count + 1)
 v4_part(_, _, _, _) -> Err(Malformed)
 
-# Sixteen bits in hexadecimal, without leading noughts.
+# Sixteen bits in hexadecimal, without leading zeros.
 hex16 : U64 -> Str
 hex16(value) -> hex_digits(value.to_nat(), [])
 
@@ -134,7 +132,7 @@ Address = {ip: Ip, port: U16}
 
 # The address as Linux's `sockaddr_in` or `sockaddr_in6` lays it out: its
 # family, the port most significant byte first, then the address as it is
-# written, and noughts where the kernel wants them.
+# written, and zeros where the kernel wants them.
 sockaddr : Address -> List(U8)
 sockaddr({ip: V4(word), port}) -> [2, 0].concat(be16(port)).concat(be32(word)).concat(List.repeat(0, 8))
 sockaddr({ip: V6(high, low), port}) -> [10, 0].concat(be16(port)).concat([0, 0, 0, 0]).concat(be64(high)).concat(be64(low)).concat([0, 0, 0, 0])
@@ -165,16 +163,16 @@ SendError = [Reset, BrokenPipe, TimedOut, Other(Nat)]
 # What opening or waiting on a poller can meet.
 PollError = [Other(Nat)]
 
-# What a read answers, from the bytes the target filled and what it said:
+# What a read returns, from the bytes the target filled and what it said:
 # none is the end, since a read asked for none never reaches the target.
 filled : (List(U8), Result(Nat, e)) -> Result(Chunk, e)
 filled(_, Err(error)) -> Err(error)
 filled([], Ok(_)) -> Ok(End)
 filled(bytes, Ok(_)) -> Ok(Data(bytes))
 
-# Every byte to the end, after `read`. Each chunk goes on the end of what
+# Every byte to the end, after `read`. Each chunk continues the end of what
 # came before, in place where there is room. A stream that never ends is
-# read for as long as it goes on.
+# read for as long as it continues.
 read_chunks! : (r, List(U8)) -> Result(List(U8), ReadError) where
   r.read! : (r, Nat) -> Result(Chunk, ReadError)
 read_chunks!(input, read) -> (
@@ -218,7 +216,7 @@ write_everything!(output, bytes) -> (
 )
 
 # Write the last `left` of `bytes` until none are left. Nothing is counted,
-# since a total would be a number the host's answers add up to, wider than
+# since a total would be a number the host's returns add up to, wider than
 # any word a target picks: once it ends well, every byte went. The bytes go
 # round unchanged, so bytes known before the program runs are still known on
 # every round, and what is left only falls, so it is never more than there
@@ -240,7 +238,7 @@ write_on! : (w, List(U8), Nat, Nat) -> Result({}, WriteError) where
 write_on!(_, _, _, 0) -> Err(Other(5))
 write_on!(output, bytes, left, went) -> write_rest!(output, bytes, left - went)
 
-# What a runner finishes with: nought where what it printed was written.
+# What a runner finishes with: zero where what it printed was written.
 # `value` said on `output`, and a line's end after it.
 finish! : (o, a) -> U8 where
   o.write_all! : (o, List(U8)) -> Result(Nat, WriteError),
@@ -268,7 +266,7 @@ reported_status(Ok(_)) -> 1
 reported_status(Err(_)) -> 2
 
 # Run `app` on the arguments and what standard input held, printing what it
-# answers on `output`; input that could not be read is reported on `errors`,
+# returns on `output`; input that could not be read is reported on `errors`,
 # and the app is not run.
 serve_stdin! : (o, w, Result(List(U8), ReadError), List(Str), {args: List(Str), stdin: List(U8)} -> a) -> U8 where
   o.write_all! : (o, List(U8)) -> Result(Nat, WriteError),
@@ -306,18 +304,18 @@ Holding(c) : [Idle, Busy(Pending(c))]
 # by its number, since descriptors are small and dense; how many of them
 # hold an operation; its timers by deadline, with what each carries;
 # descriptors whose operation is to be done next, and operations found past
-# their deadlines, each still to be handed back; how many timers it has
+# their deadlines, each still to be passed back; how many timers it has
 # numbered; and no later than when the soonest operation's deadline passes.
 # An operation's deadline is kept with it alone, so adding one and finishing
 # one cost nothing more: once `soonest` passes, every slot is looked at
-# once, those past their deadline handed back as timed out, and `soonest`
+# once, those past their deadline passed back as timed out, and `soonest`
 # found again from the rest. Timers, fewer and wanting to be on time, are
 # kept in deadline order.
 Polling(c) = {slots: List(Slot(c)), busy: Nat, timers: SortedMap((U64, Nat), c), ready: List(Nat), expired: List((Nat, U64)), counter: Nat, soonest: U64, interrupt: Watch(c)}
 
 # Whether a poller waits for the program to be asked to stop, by Ctrl-C or
 # by whatever runs it: not; for that, by the host's own number for how it
-# watches, and with what to hand back; or asked, still to be handed back.
+# watches, and with what to hand back; or asked, still to be passed back.
 Watch(c) : [Unwatched, Watching(Nat, c), Asked(Nat, c)]
 
 # What a poller is to do next: the operation of a descriptor ready for it;
@@ -369,8 +367,8 @@ placed : (List(Slot(c)), Nat, Slot(c)) -> List(Slot(c))
 placed(slots, fd, entry) if fd < slots.len() -> slots.put(fd, entry)
 placed(slots, fd, entry) -> slots.concat(List.repeat(Vacant, fd - slots.len())).append(entry)
 
-# `state` with `fd`'s slot `entry`. The state is taken apart where it is
-# handed in, so its slots are held once and `fd`'s is written where it
+# `state` with `fd`'s slot `entry`. The state is destructured where it is
+# passed in, so its slots are held once and `fd`'s is written where it
 # lies, rather than the slots copied.
 slotted : (Polling(c), Nat, Slot(c)) -> Polling(c)
 slotted({slots, busy, timers, ready, expired, counter, soonest, interrupt}, fd, entry) -> {slots: placed(slots, fd, entry), busy, timers, ready, expired, counter, soonest, interrupt}
@@ -396,7 +394,7 @@ enrolled : (Polling(c), Nat) -> Polling(c)
 enrolled(state, fd) -> slotted(state, fd, Known(readable + writable, Idle))
 
 # `state` waiting on `fd` for `pending`, which gives up at `deadline`, or
-# never where that is nought, and done next where `fd` is already ready the
+# never where that is zero, and done next where `fd` is already ready the
 # way it waits.
 pend : (Polling(c), Nat, Pending(c), U64) -> Polling(c)
 pend({slots, busy, timers, ready, expired, counter, soonest, interrupt}, fd, pending, deadline) -> (
@@ -415,7 +413,7 @@ pend({slots, busy, timers, ready, expired, counter, soonest, interrupt}, fd, pen
 )
 
 # `state` no longer waiting on `fd`, taking it as no longer ready the ways
-# `spent` says, where that is not nought, until the kernel says it is.
+# `spent` says, where that is not zero, until the kernel says it is.
 unpend : (Polling(c), Nat, Nat) -> Polling(c)
 unpend({slots, busy, timers, ready, expired, counter, soonest, interrupt}, fd, spent) -> (
   was = slots.get(fd).ok_or(Vacant)
@@ -469,7 +467,7 @@ timed({slots, busy, timers, ready, expired, counter, soonest, interrupt}, deadli
 readied : (Polling(c), List(Nat)) -> Polling(c)
 readied({slots, busy, timers, expired, counter, soonest, interrupt, *}, ready) -> {slots, busy, timers, ready, expired, counter, soonest, interrupt}
 
-# `state` with `expired` still to be handed back.
+# `state` with `expired` still to be passed back.
 expiring : (Polling(c), List((Nat, U64))) -> Polling(c)
 expiring({slots, busy, timers, ready, counter, soonest, interrupt, *}, expired) -> {slots, busy, timers, ready, expired, counter, soonest, interrupt}
 
@@ -477,7 +475,7 @@ expiring({slots, busy, timers, ready, counter, soonest, interrupt, *}, expired) 
 untimed : (Polling(c), Nat, U64) -> Polling(c)
 untimed({slots, busy, timers, ready, expired, counter, soonest, interrupt}, key, deadline) -> {slots, busy, timers: timers.remove((deadline, key)), ready, expired, counter, soonest, interrupt}
 
-# Every operation past its deadline at `now`, to be handed back, and the
+# Every operation past its deadline at `now`, to be passed back, and the
 # soonest deadline of the rest.
 swept : (Polling(c), U64) -> Polling(c)
 swept(state, now) -> (
@@ -490,7 +488,7 @@ sweep(fd, found, least, deadline, _) if deadline == U64.zero -> (fd + 1, found, 
 sweep(fd, found, least, deadline, now) if deadline <= now -> (fd + 1, found.prepend((fd, deadline)), least)
 sweep(fd, found, least, deadline, _) -> (fd + 1, found, least.min(deadline))
 
-# When the operation a slot holds gives up; nought for none, and for one
+# When the operation a slot holds gives up; zero for none, and for one
 # that never does.
 deadline_of : Slot(c) -> U64
 deadline_of(Known(_, Busy(Receiving(_, deadline, _)))) -> deadline
@@ -512,7 +510,7 @@ watch_handle({interrupt: Watching(handle, _), *}) -> Ok(handle)
 watch_handle({interrupt: Asked(handle, _), *}) -> Ok(handle)
 watch_handle(_) -> Err(Unwatched)
 
-# `state` once the kernel said the program was asked to stop: handed back
+# `state` once the kernel said the program was asked to stop: passed back
 # next, where it was waited for.
 asked : Polling(c) -> Polling(c)
 asked(state is {interrupt: Watching(handle, payload), *}) -> interrupting(state, Asked(handle, payload))
@@ -547,7 +545,7 @@ expired_step(state, (fd, deadline), Ok(pending)) if deadline_of(Known(0, Busy(pe
 expired_step(state, _, _) -> poller_step(state)
 
 # What to do next knowing it is `now`, after `poller_step` said to find
-# out: a timer due, handed back; every operation looked at where the
+# out: a timer due, passed back; every operation looked at where the
 # soonest deadline has passed; or wait for the kernel no longer than the
 # nearest deadline.
 poller_due : (Polling(c), U64) -> Step(c)
@@ -615,7 +613,7 @@ expect step_said(poller_due(untimely, U64.of_nat(1500000))) == "wait 1"
 expect step_said(poller_due(untimely, U64.of_nat(2000000))) == "expire 5"
 expect step_said(poller_due(unpend(untimely, 5, 0), U64.of_nat(2000000))) == "idle"
 expect busy_fds(untimely) == [5]
-# Waiting only for a stop is waiting; once asked, the stop is handed back
+# Waiting only for a stop is waiting; once asked, the stop is passed back
 # first, and nothing is left.
 expect step_said(poller_step(watching(polling, 9, "stop"))) == "timed"
 expect step_said(poller_step(asked(watching(untimely, 9, "stop")))) == "signal 9 stop"

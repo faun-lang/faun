@@ -1,4 +1,4 @@
-error: in a pattern, `is` names the whole value: a name stands on its left
+error: put a name to the left of `is` to bind the whole value
  --> in_a_pattern_is_names_the_whole_by_a_name.fn:4:7
   |
 4 | first(Ok(_) is [x, *_]) -> x

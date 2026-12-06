@@ -1,12 +1,13 @@
 //! Splitting keeps what a program answers: each instruction on numbers wider
 //! than the word answers the same run a word at a time as it does whole.
 
+use super::BufferSlice;
 use num_bigint::BigUint;
 
 use super::evaluate::{self, RejectHost};
 use super::{Binary, Builder, Class, Direction, FunctionId, Program, Relation, ValueId, split};
 
-/// A program whose entry answers nought, and a function `test` taking and
+/// A program whose entry answers zero, and a function `test` taking and
 /// answering `params` and `results`, whose body `body` writes.
 fn program(
     params: &[Class],
@@ -20,8 +21,8 @@ fn program(
     });
     let test = p.declare("test", params, results);
     p.define(test, |b, args| {
-        let answer = body(b, args);
-        b.ret(&answer);
+        let result = body(b, args);
+        b.ret(&result);
     });
     super::validate(&p).unwrap();
     (p, test)
@@ -40,7 +41,10 @@ fn run(p: &Program, test: FunctionId, args: &[BigUint], word_bits: u16) -> Vec<B
         &mut RejectHost,
     )
     .expect("an evaluation");
-    evaluation.returned().expect("an answer").to_vec()
+    evaluation
+        .returned()
+        .expect("evaluation must return a result")
+        .to_vec()
 }
 
 /// How many words a target of `word_bits` holds `class` in.
@@ -75,8 +79,8 @@ fn joined(words: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> 
             let whole = words[at..at + n]
                 .iter()
                 .rev()
-                .fold(BigUint::default(), |held, word| {
-                    (held << usize::from(word_bits)) + word
+                .fold(BigUint::default(), |value, word| {
+                    (value << usize::from(word_bits)) + word
                 });
             at += n;
             whole
@@ -84,12 +88,17 @@ fn joined(words: &[BigUint], classes: &[Class], word_bits: u16) -> Vec<BigUint> 
         .collect()
 }
 
+struct Signature<'a> {
+    params: &'a [Class],
+    results: &'a [Class],
+}
+
 /// That `test` answers the same for every one of `cases`, whole and split,
 /// at every narrow word.
 fn same(
     p: &Program,
     test: FunctionId,
-    (params, results): (&[Class], &[Class]),
+    Signature { params, results }: Signature<'_>,
     cases: &[Vec<BigUint>],
 ) {
     for word_bits in [16, 32] {
@@ -153,16 +162,16 @@ fn pairs(left: u16, right: u16) -> Vec<(BigUint, BigUint)> {
 /// A sum, a difference, a monus and a product: each wide, each answering
 /// what it does whole, where it fits.
 #[test]
-fn arithmetic_on_words_answers_what_it_does_whole() {
+fn preserves_arithmetic_after_word_splitting() {
     let (a, c) = (Class::fixed(40), Class::fixed(24));
-    for (op, answer) in [
+    for (op, result) in [
         (Binary::Add, Class::fixed(41)),
         (Binary::Sub, Class::fixed(40)),
         (Binary::Monus, Class::fixed(40)),
         (Binary::Mul, Class::fixed(64)),
     ] {
-        let (p, test) = program(&[a, c], &[answer], |b, args| {
-            vec![b.binary_at(answer, op, args[0], args[1])]
+        let (p, test) = program(&[a, c], &[result], |b, args| {
+            vec![b.binary_at(result, op, args[0], args[1])]
         });
         let cases: Vec<_> = pairs(40, 24)
             .into_iter()
@@ -170,15 +179,23 @@ fn arithmetic_on_words_answers_what_it_does_whole() {
             .filter(|(x, y)| op != Binary::Sub || x >= y)
             .map(|(x, y)| vec![x, y])
             .collect();
-        same(&p, test, (&[a, c], &[answer]), &cases);
+        same(
+            &p,
+            test,
+            Signature {
+                params: &[a, c],
+                results: &[result],
+            },
+            &cases,
+        );
     }
 }
 
 /// A quotient and a remainder, by divisors fitting half a word, which is
-/// short division, and by wider ones, which go through a natural; by nought
+/// short division, and by wider ones, which go through a natural; by zero
 /// as a word's quotient is.
 #[test]
-fn division_on_words_answers_what_it_does_whole() {
+fn preserves_division_after_word_splitting() {
     let a = Class::fixed(48);
     for divisor in [Class::fixed(7), Class::fixed(8), Class::fixed(40)] {
         for op in [Binary::Div, Binary::Mod] {
@@ -190,13 +207,21 @@ fn division_on_words_answers_what_it_does_whole() {
                 .into_iter()
                 .map(|(x, y)| vec![x, y])
                 .collect();
-            same(&p, test, (&[a, divisor], &[a]), &cases);
+            same(
+                &p,
+                test,
+                Signature {
+                    params: &[a, divisor],
+                    results: &[a],
+                },
+                &cases,
+            );
         }
     }
 }
 
 #[test]
-fn orders_on_words_answer_what_they_do_whole() {
+fn preserves_ordering_after_word_splitting() {
     let (a, c) = (Class::fixed(40), Class::fixed(36));
     for relation in [Relation::Equal, Relation::Less] {
         let (p, test) = program(&[a, c], &[Class::Word], |b, args| {
@@ -204,14 +229,22 @@ fn orders_on_words_answer_what_they_do_whole() {
         });
         let mut cases: Vec<_> = pairs(40, 36).into_iter().map(|(x, y)| vec![x, y]).collect();
         cases.extend(numbers(36, 3).into_iter().map(|x| vec![x.clone(), x]));
-        same(&p, test, (&[a, c], &[Class::Word]), &cases);
+        same(
+            &p,
+            test,
+            Signature {
+                params: &[a, c],
+                results: &[Class::Word],
+            },
+            &cases,
+        );
     }
 }
 
 #[test]
-fn shifts_on_words_answer_what_they_do_whole() {
+fn preserves_shifts_after_word_splitting() {
     let a = Class::fixed(40);
-    for (direction, by, answer) in [
+    for (direction, by, result) in [
         (Direction::Up, 3, Class::fixed(43)),
         (Direction::Up, 16, Class::fixed(56)),
         (Direction::Up, 21, Class::fixed(61)),
@@ -220,46 +253,70 @@ fn shifts_on_words_answer_what_they_do_whole() {
         (Direction::Down, 32, a),
         (Direction::Down, 17, a),
     ] {
-        let (p, test) = program(&[a], &[answer], |b, args| {
-            vec![b.shift(answer, direction, args[0], by)]
+        let (p, test) = program(&[a], &[result], |b, args| {
+            vec![b.shift(result, direction, args[0], by)]
         });
         let cases: Vec<_> = numbers(40, 5).into_iter().map(|x| vec![x]).collect();
-        same(&p, test, (&[a], &[answer]), &cases);
+        same(
+            &p,
+            test,
+            Signature {
+                params: &[a],
+                results: &[result],
+            },
+            &cases,
+        );
     }
 }
 
 /// Read at a wider class, a number is itself; at a narrower one, what that
 /// class holds of it; as a word, its lowest word's worth.
 #[test]
-fn conversions_on_words_answer_what_they_do_whole() {
+fn preserves_conversions_after_word_splitting() {
     let a = Class::fixed(40);
-    for answer in [
+    for result in [
         Class::fixed(60),
         Class::fixed(20),
         Class::fixed(36),
         Class::Word,
         Class::fixed(8),
     ] {
-        let (p, test) = program(&[a], &[answer], |b, args| vec![b.convert(answer, args[0])]);
+        let (p, test) = program(&[a], &[result], |b, args| vec![b.convert(result, args[0])]);
         let cases: Vec<_> = numbers(40, 13).into_iter().map(|x| vec![x]).collect();
-        same(&p, test, (&[a], &[answer]), &cases);
+        same(
+            &p,
+            test,
+            Signature {
+                params: &[a],
+                results: &[result],
+            },
+            &cases,
+        );
     }
 }
 
-/// Wide state goes round a loop, through an `if` and a call, and into a
+/// Wide state iterates a loop, through an `if` and a call, and into a
 /// cell and a buffer and back out, as it does whole.
 #[test]
-fn wide_values_cross_regions_calls_and_fields() {
+fn passes_split_values_through_regions_calls_and_fields() {
     let wide = Class::fixed(48);
     let (p, test) = crossing(wide);
     let cases: Vec<_> = numbers(48, 17)
         .into_iter()
         .flat_map(|x| [0u8, 1, 5, 8].map(|n| vec![x.clone(), BigUint::from(n)]))
         .collect();
-    same(&p, test, (&[wide, Class::Word], &[wide, wide]), &cases);
+    same(
+        &p,
+        test,
+        Signature {
+            params: &[wide, Class::Word],
+            results: &[wide, wide],
+        },
+        &cases,
+    );
 }
 
-/// A function taking a `wide` number and a count, going round a loop with
+/// A function taking a `wide` number and a count, iterating a loop with
 /// it, through an `if` and a call, into a cell and a buffer and out.
 fn crossing(wide: Class) -> (Program, FunctionId) {
     let (mut p, main) = Program::new("main");
@@ -274,17 +331,17 @@ fn crossing(wide: Class) -> (Program, FunctionId) {
     });
     let test = p.declare("test", &[wide, Class::Word], &[wide, wide]);
     p.define(test, |b, args| {
-        let looped = halving(b, [args[0], args[1]], (wide, twice));
+        let looped = halving(b, [args[0], args[1]], wide, twice);
         // Into a cell beside a word, and a buffer, and back.
         let shape = b.shape(&[Class::Word, wide]);
         let seven = b.constant(Class::Word, 7);
         let cell = b.cell(1, shape, &[seven, looped]);
-        let held = b.cell_field((wide, shape), cell, 1);
+        let value = b.cell_field(wide, shape, cell, 1);
         let elements = b.shape(&[wide]);
         let empty = b.buffer_empty(elements);
         let none = b.constant(Class::Word, 0);
-        let pushed = b.buffer_push((empty, none, none), elements, &[held]);
-        let read = b.buffer_field((wide, elements), pushed.into(), 0);
+        let pushed = b.buffer_push(BufferSlice::new(empty, none, none), elements, &[value]);
+        let read = b.buffer_field(wide, elements, pushed.into(), 0);
         let constant = b.constant(wide, 0x1234_5678_9abc);
         b.ret(&[read, constant]);
     });
@@ -294,7 +351,7 @@ fn crossing(wide: Class) -> (Program, FunctionId) {
 
 /// Down from `count`, halving `x` where the count is odd and doubling a
 /// quarter of it by a call to `twice` where not, all at `wide`.
-fn halving(b: &mut Builder, start: [ValueId; 2], (wide, twice): (Class, FunctionId)) -> ValueId {
+fn halving(b: &mut Builder, start: [ValueId; 2], wide: Class, twice: FunctionId) -> ValueId {
     let zero = b.constant(Class::Word, 0);
     b.loop_(&start, &[wide], |b, state| {
         let [x, n] = [state[0], state[1]];
@@ -322,13 +379,13 @@ fn halving(b: &mut Builder, start: [ValueId; 2], (wide, twice): (Class, Function
 }
 
 /// A routine answering one 64-bit number, in as many words as `words`.
-struct Answering {
+struct ReturnHost {
     value: u64,
     words: usize,
     word_bits: u16,
 }
 
-impl evaluate::Host for Answering {
+impl evaluate::Host for ReturnHost {
     fn call(
         &mut self,
         name: &str,
@@ -351,10 +408,10 @@ impl evaluate::Host for Answering {
 
 /// A routine answering a number wider than the word answers it as words,
 /// the least significant first, and its declaration says so; what it is
-/// handed is not split. A program adding one to what it answered answers
+/// passed is not split. A program adding one to what it answered answers
 /// the same whole and split.
 #[test]
-fn a_routine_answers_a_wide_number_in_words() {
+fn returns_wide_external_result_as_words() {
     let wide = Class::fixed(64);
     let (p, routine, main) = one_after_the_clock(wide);
     let value = 0x0123_4567_89ab_cdef;
@@ -362,7 +419,7 @@ fn a_routine_answers_a_wide_number_in_words() {
         &p,
         main,
         64,
-        &mut Answering {
+        &mut ReturnHost {
             value,
             words: 1,
             word_bits: 64,
@@ -379,18 +436,18 @@ fn a_routine_answers_a_wide_number_in_words() {
             split.signature(declared.returns.classes()),
             vec![Class::Word; words]
         );
-        let answered = run_with(
+        let returned = run_with(
             &split,
             main,
             word_bits,
-            &mut Answering {
+            &mut ReturnHost {
                 value,
                 words,
                 word_bits,
             },
         );
         assert_eq!(
-            joined(&answered, &[wide], word_bits),
+            joined(&returned, &[wide], word_bits),
             whole,
             "{word_bits} bits"
         );
@@ -441,15 +498,15 @@ fn run_with(
     )
     .expect("an evaluation")
     .returned()
-    .expect("an answer")
+    .expect("evaluation must return a result")
     .to_vec()
 }
 
-/// What a routine was handed, word by word, and answering nought.
+/// What a routine was passed, word by word, and answering zero.
 #[derive(Default)]
-struct Handed(Vec<BigUint>);
+struct ArgumentHost(Vec<BigUint>);
 
-impl evaluate::Host for Handed {
+impl evaluate::Host for ArgumentHost {
     fn call(
         &mut self,
         name: &str,
@@ -462,11 +519,11 @@ impl evaluate::Host for Handed {
     }
 }
 
-/// A routine handed a number wider than the word is handed it as words,
-/// the least significant first, after what it is handed before it, and its
+/// A routine passed a number wider than the word is passed it as words,
+/// the least significant first, after what it is passed before it, and its
 /// declaration says so.
 #[test]
-fn a_routine_is_handed_a_wide_number_in_words() {
+fn passes_wide_external_argument_as_words() {
     let wide = Class::fixed(64);
     let deadline = 0x0123_4567_89ab_cdef_u64;
     let (mut p, entry) = Program::new("main");
@@ -483,8 +540,8 @@ fn a_routine_is_handed_a_wide_number_in_words() {
     p.define(test, |b, _| {
         let id = b.constant(Class::Word, 1);
         let at = b.constant(wide, deadline);
-        let answer = b.call_one(routine, &[id, at]);
-        b.ret(&[answer]);
+        let result = b.call_one(routine, &[id, at]);
+        b.ret(&[result]);
     });
     super::validate(&p).unwrap();
     for word_bits in [16, 32] {
@@ -496,13 +553,13 @@ fn a_routine_is_handed_a_wide_number_in_words() {
             split.signature(declared.params),
             vec![Class::Word; 1 + words]
         );
-        let mut handed = Handed::default();
-        run_with(&split, test, word_bits, &mut handed);
+        let mut captured = ArgumentHost::default();
+        run_with(&split, test, word_bits, &mut captured);
         let expected = split_args(
             &[BigUint::from(1u8), BigUint::from(deadline)],
             &[Class::Word, wide],
             word_bits,
         );
-        assert_eq!(handed.0, expected, "{word_bits} bits");
+        assert_eq!(captured.0, expected, "{word_bits} bits");
     }
 }

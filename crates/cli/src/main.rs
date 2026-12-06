@@ -18,8 +18,9 @@ use args::{Color, Command, Invocation, Stage};
 use faun_aarch64_macos::Aarch64Macos;
 use faun_core::targets::{Favour, SymbolTable, Target};
 use faun_frontend::diagnostic::Diagnostic;
-use faun_frontend::packages::Packages;
-use faun_frontend::{Failure, Reporting, Side};
+use faun_frontend::packages::{DependencyScope, Packages};
+use faun_frontend::platform::DebugMode;
+use faun_frontend::{Comparison, Failure, Reporting, Side};
 use faun_mos6502_sim65::{Mos6502Nes, Mos6502Sim65};
 use faun_wasm32_wasi::Wasm32Wasi;
 use faun_x86_64_linux::X86_64Linux;
@@ -176,7 +177,7 @@ fn build(
     output: &Path,
     favour: Favour,
     symbols: SymbolTable,
-    debug: bool,
+    debug: DebugMode,
 ) -> Result<(), Diagnostic> {
     let faun_frontend::Package::Application(barb) = faun_frontend::check_package_using(
         source,
@@ -201,7 +202,7 @@ fn build(
 fn run(
     source: &Path,
     target: &dyn Target,
-    debug: bool,
+    debug: DebugMode,
     args: &[String],
 ) -> Result<ExitCode, Diagnostic> {
     let runner = find_runner(target)?;
@@ -241,7 +242,12 @@ fn stopping_signal(_status: std::process::ExitStatus) -> Option<i32> {
     None
 }
 
-fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result<(), Diagnostic> {
+fn test(
+    source: &Path,
+    target: &dyn Target,
+    debug: DebugMode,
+    color: Color,
+) -> Result<(), Diagnostic> {
     let runner = find_runner(target)?;
     let packages = resolve_packages(source)?;
     let mut tests = faun_frontend::lower_tests_to_barb_using(
@@ -261,14 +267,16 @@ fn test(source: &Path, target: &dyn Target, debug: bool, color: Color) -> Result
     // Standard output carries the expectations' records, so what the `dbg`s
     // wrote is on standard error, passed on unchanged.
     io::stderr().write_all(&output.stderr).ok();
-    let results = tests.answered(&output.stdout).map_err(Diagnostic::new)?;
+    let results = tests
+        .parse_output(&output.stdout)
+        .map_err(Diagnostic::new)?;
     if !output.status.success() {
         report_failures(&results.failed, color);
         // Each record is printed as its expectation is asked, so the one
         // after the last record is the one that stopped.
         let message = format!("the expectations stopped with {}", output.status);
         let stopped = Diagnostic::new(message);
-        return Err(match tests.expectations.get(results.asked) {
+        return Err(match tests.expectations.get(results.completed) {
             Some(running) => stopped
                 .at_location(running.location.clone())
                 .note("this expectation was being asked"),
@@ -287,12 +295,24 @@ fn report_failures(failed: &[Failure<'_>], color: Color) {
             diagnostic = diagnostic.note(format!("an example of `{definition}`"));
         }
         match &failure.sides {
-            Some((Side::Shown(left), Side::Shown(right))) => {
+            Some(Comparison {
+                left: Side::Shown(left),
+                right: Side::Shown(right),
+            }) => {
                 diagnostic = diagnostic
                     .note(format!("left:  {left}"))
                     .note(format!("right: {right}"));
             }
-            Some((Side::Unshown(ty), _) | (_, Side::Unshown(ty))) => {
+            Some(
+                Comparison {
+                    left: Side::Unshown(ty),
+                    ..
+                }
+                | Comparison {
+                    right: Side::Unshown(ty),
+                    ..
+                },
+            ) => {
                 diagnostic =
                     diagnostic.note(format!("neither side is shown: `{ty}` has no `to_str`"));
             }
@@ -385,7 +405,11 @@ fn emit(stage: Stage, source: &Path, target: &dyn Target) -> Result<(), Diagnost
         Stage::Barb => barb.render(),
         Stage::Machine => machine()?.render(),
         Stage::Claims => faun_core::ir::elide_claims(
-            &faun_core::ir::place_claims(&machine()?, target.word(), true),
+            &faun_core::ir::place_claims(
+                &machine()?,
+                target.word(),
+                faun_core::ir::natural::HeapGrowth::Dynamic,
+            ),
             target.word(),
         )
         .render(),
@@ -416,7 +440,11 @@ fn print_uses(source: &Path) -> Result<(), Diagnostic> {
     println!("{}", source.display());
     for used in &packages.tree {
         let indent = "  ".repeat(used.depth + 1);
-        let tests = if used.for_tests { " (tests)" } else { "" };
+        let tests = if used.scope == DependencyScope::Tests {
+            " (tests)"
+        } else {
+            ""
+        };
         let chosen = used
             .chosen
             .map(|version| format!(" (uses {version})"))

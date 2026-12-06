@@ -2,19 +2,19 @@
 //! call one, and a call of one stands on a line of its own, so the order
 //! effects happen in is the order their lines are written in.
 //!
-//! An effect may be handed an effectful callback, a parameter named with a
+//! An effect may be passed an effectful callback, a parameter named with a
 //! `!`, and calls it as it calls any effect. Only an effect hands one on: a
-//! named effect, or a callback it was itself handed, passed straight into a
+//! named effect, or a callback it was itself passed, passed straight into a
 //! call. Whether the parameter it is passed for is a callback is checked once
 //! every call names its callee, in `second_class`.
 
 use super::failure;
 use crate::declarations as n;
-use crate::diagnostic::{Advised, Refusal};
+use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 use crate::{ModuleId, Symbol, Symbols};
 
-/// Refuse the first effect called where it may not be.
+/// Reject the first effect called where it may not be.
 ///
 /// The host's `dbg_shown`, what `dbg` is in a build with `--debug`, is
 /// pure and writes, as nothing else may: see [`crate::debug`].
@@ -22,7 +22,7 @@ pub(super) fn check(
     program: &n::Program,
     symbols: &Symbols,
     host: Option<ModuleId>,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     for function in &program.functions {
         if Some(function.module) == host && source_name(symbols, function.name) == "dbg_shown" {
             continue;
@@ -36,9 +36,9 @@ pub(super) fn check(
 }
 
 /// A parameter one clause names as a callback, with a `!`, every clause
-/// does, or leaves unnamed: what a function is handed there is an effect or
+/// does, or leaves unnamed: what a function is passed there is an effect or
 /// is not, whichever clause takes it.
-fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), Refusal> {
+fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), PassError> {
     let effectful: Vec<usize> = function
         .clauses
         .iter()
@@ -53,7 +53,7 @@ fn agreed(function: &n::Function, symbols: &Symbols) -> Result<(), Refusal> {
                     function.module,
                     span,
                     format!(
-                        "`{}` is handed an effectful callback here, which another of its clauses names with a `!`",
+                        "`{}` receives an effectful callback here and another clause names that parameter with `!`",
                         source_name(symbols, function.name)
                     ),
                 )
@@ -73,11 +73,11 @@ enum Standing {
     /// Inside an expression: an argument, an operand, a guard.
     Inside,
     /// On a line of a block that is itself inside an expression, which
-    /// runs where, and whether, that expression works out the block.
+    /// runs where, and whether, that expression evaluates the block.
     InBlockInside,
 }
 
-fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<(), Refusal> {
+fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<(), PassError> {
     let owner = Some(clause);
     let scope = Scope {
         module,
@@ -94,7 +94,7 @@ fn in_clause(module: ModuleId, clause: &h::Clause, symbols: &Symbols) -> Result<
 }
 
 /// What every expression of a clause is checked against: its module, the
-/// callbacks its clause is handed, and the program's names.
+/// callbacks its clause is passed, and the program's names.
 #[derive(Clone, Copy)]
 struct Scope<'a> {
     module: ModuleId,
@@ -112,20 +112,20 @@ impl Scope<'_> {
     }
 }
 
-/// An argument handed straight into a call: an effect named there, or a
-/// callback the clause was handed, is handed on as a callback, which only an
+/// An argument passed straight into a call: an effect named there, or a
+/// callback the clause was passed, is forwarded as a callback, which only an
 /// effect may do; anything else is an expression inside the call.
 fn argument(
     scope: Scope<'_>,
     argument: &h::Expr,
     owner: Option<&h::Clause>,
-) -> Result<(), Refusal> {
-    let handed = match argument.kind {
+) -> Result<(), PassError> {
+    let effect = match argument.kind {
         h::ExprKind::Global(name) if scope.symbols.text(name).ends_with('!') => Some(name),
         h::ExprKind::Local(local) => scope.callback(local),
         _ => None,
     };
-    let Some(effect) = handed else {
+    let Some(effect) = effect else {
         return expr(scope, argument, owner, Standing::Inside);
     };
     let effect_name = source_name(scope.symbols, effect);
@@ -134,18 +134,18 @@ fn argument(
         Some(owner) => Err(failure(
             scope.module,
             argument.span,
-            format!("`{owner}` is pure, so it cannot hand on the effect `{effect_name}`"),
+            format!("`{owner}` is pure, so it cannot pass the effect `{effect_name}`"),
         )
         .help(format!(
-            "a definition that hands on an effect is one: name it `{owner}!`, here and where it is called"
+            "rename this definition to `{owner}!` and update its call sites"
         ))),
         None => Err(failure(
             scope.module,
             argument.span,
-            format!("a lambda cannot hand on the effect `{effect_name}`"),
+            format!("a lambda cannot pass the effect `{effect_name}`"),
         )
         .note("a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`")
-        .help("hand the effect to the call directly, rather than from inside a lambda")),
+        .help("pass the effect directly as an argument")),
     }
 }
 
@@ -156,14 +156,14 @@ fn expr(
     expression: &h::Expr,
     owner: Option<&h::Clause>,
     standing: Standing,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let Scope {
         module, symbols, ..
     } = scope;
     let effect = |name: Symbol| symbols.text(name).ends_with('!');
     let within = |inner: &h::Expr, standing| expr(scope, inner, owner, standing);
     let called = |name| call(module, expression.span, name, owner, standing, symbols);
-    let handed = |arguments: &[h::Expr]| {
+    let check_arguments = |arguments: &[h::Expr]| {
         arguments
             .iter()
             .try_for_each(|inner| argument(scope, inner, owner))
@@ -173,18 +173,18 @@ fn expr(
             module,
             expression.span,
             format!(
-                "effect `{}` must be called and stand on its own",
+                "effect `{}` must be called on its own line",
                 source_name(symbols, *name)
             ),
         )),
         // What `?` propagates, or `return` answers, stands where it does;
-        // what `is` tests is worked out first, once, so it stands there too.
+        // what `is` tests is evaluated first, once, so it stands there too.
         h::ExprKind::Try(value) | h::ExprKind::Return(value) | h::ExprKind::Is(value, _) => {
             within(value, standing)
         }
         // A block's lines stand on their own where the block does, and its
         // answer where the block does. A block inside an expression is
-        // worked out where, and only if, the expression works it out: on
+        // evaluated where, and only if, the expression works it out: on
         // the right of `&` or `|` on `Bool` perhaps not at all, so an
         // effect on one of its lines could be skipped.
         h::ExprKind::Block(body) => {
@@ -200,20 +200,20 @@ fn expr(
         h::ExprKind::Call(head, arguments) => {
             match head.kind {
                 h::ExprKind::Global(name) if effect(name) => called(name)?,
-                // A callback the clause was handed, called as the effect it is.
+                // A callback the clause was passed, called as the effect it is.
                 h::ExprKind::Local(local) if let Some(name) = scope.callback(local) => {
                     called(name)?;
                 }
                 _ => within(head, Standing::Inside)?,
             }
-            handed(arguments)
+            check_arguments(arguments)
         }
         h::ExprKind::Method(receiver, name, _, arguments) => {
             if effect(*name) {
                 called(*name)?;
             }
             within(receiver, Standing::Inside)?;
-            handed(arguments)
+            check_arguments(arguments)
         }
         h::ExprKind::Member(_, name) => {
             if effect(*name) {
@@ -232,7 +232,7 @@ fn expr(
                 within(&arm.body, standing)
             })
         }
-        // A condition is worked out first, once, and a branch is taken
+        // A condition is evaluated first, once, and a branch is taken
         // after it: each stands where the `if` does.
         h::ExprKind::If(..) => expression.try_for_each_child(|inner| within(inner, standing)),
         _ => expression.try_for_each_child(|inner| within(inner, Standing::Inside)),
@@ -246,7 +246,7 @@ fn call(
     owner: Option<&h::Clause>,
     standing: Standing,
     symbols: &Symbols,
-) -> Result<(), Refusal> {
+) -> Result<(), PassError> {
     let effect_name = source_name(symbols, effect);
     let named = owner.map(|clause| {
         (
@@ -263,7 +263,7 @@ fn call(
                 format!("`{owner}` is a value, so it cannot call the effect `{effect_name}`"),
             )
             .help(format!(
-                "call `{effect_name}` in the effect that uses `{owner}`, and hand on what it answers"
+                "call `{effect_name}` in the effect that uses `{owner}` and pass the result"
             )));
         }
         Some((owner, false)) => {
@@ -283,29 +283,29 @@ fn call(
                 format!("a lambda cannot call the effect `{effect_name}`"),
             )
             .note("a lambda is pure; an effect takes an effectful callback as a parameter named with a `!`")
-            .help("write the walk as a recursive definition named with `!`, whose lines may call effects, or hand it an effect"));
+            .help("write a recursive effect with a name ending in `!`, or pass an effect as its callback"));
         }
     }
     // An effect inside an expression would happen in an order the line's
-    // reader must work out; standing alone, it happens where its line is.
-    let refused = || {
+    // reader must evaluate; standing alone, it happens where its line is.
+    let error = || {
         failure(
             module,
             span,
             format!(
-                "effect `{}` must stand on its own",
+                "effect `{}` must be called on its own line",
                 source_name(symbols, effect)
             ),
         )
     };
     match standing {
         Standing::Alone => Ok(()),
-        Standing::Inside => Err(refused().label("inside an expression").help(
-            "bind what it answers to a name on a line of its own, and use the name here",
-        )),
-        Standing::InBlockInside => Err(refused()
+        Standing::Inside => Err(error()
+            .label("inside an expression")
+            .help("bind the result on its own line and use that name here")),
+        Standing::InBlockInside => Err(error()
             .label("on a line of a block inside an expression")
-            .note("a block inside an expression is worked out where the expression works it out, and on the right of `&` or `|` perhaps not at all")
+            .note("a block nested in an expression may be skipped on the right of `&` or `|`")
             .help("move the line out of the block, before the line the block is in")),
     }
 }

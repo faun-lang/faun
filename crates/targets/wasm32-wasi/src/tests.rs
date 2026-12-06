@@ -23,7 +23,7 @@ fn accepts_fixed_widths_up_to_32_bits() {
     assert!(TARGET.accepts(&narrow(32)).is_ok());
     let error = TARGET.accepts(&narrow(33)).unwrap_err();
     assert!(
-        error.contains("holds 32 bits, and a value here needs 33"),
+        error.contains("requires a single 32-bit word here, but this value needs 33 bits"),
         "{error}"
     );
 }

@@ -61,7 +61,7 @@ matched([value, *rest], pattern, borders, length, at, border, found) -> (
 )
 
 # For each place in `values`, how long a run from there matches the list's
-# front; nought at the front itself, as is usual.
+# front; zero at the front itself, as is usual.
 z_function : List(a) -> List(Nat) where Equatable(a)
 z_function([]) -> []
 z_function(values) -> (

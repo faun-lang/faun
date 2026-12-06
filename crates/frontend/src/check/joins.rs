@@ -1,87 +1,82 @@
-//! Where ways meet: the branches of an `if`, the arms of an `is`, and what
-//! a clause or lambda answers, by its body and its `return`s. Each way
-//! answers the join's type, except one whose type is `[]`, the empty tag
-//! row: it never answers, so it takes the type the others answer. Where
-//! every way is `[]`, the join is too.
+//! Unify values at branches, match arms, and function returns.
 //!
-//! The rule is one way: a value of another type never flows into `[]`. A
-//! way whose type is not yet known where it stands, a call whose receiver
-//! or callee is still being worked out, waits for it, and is settled with
-//! what else waits. One still unknown when the line holding it, or its
-//! clause or group of definitions, takes its defaults answers the join's
-//! type, as any way does: a call through a generic receiver, whose answer
-//! is `[]` only once a caller says what the receiver is, is one.
+//! Only returning paths constrain a join. If all paths have type `[]`, the join
+//! also has type `[]`. Delay inputs whose types may resolve to `[]`. At
+//! defaulting, constrain remaining unknowns to the join type.
 
-use super::unify::{Mismatch, OTHER_REST, rests_tags, show, show_apart};
+use super::unify::{Mismatch, OTHER_REST, format_type_pair, rests_tags, show};
 use super::{Checker, Marks};
 use super::{Ty, View};
 use crate::ModuleId;
 use crate::ast::Span;
-use crate::diagnostic::{Advised, Refusal};
+use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 
-/// A join's ways, as far as they are known.
 #[derive(Clone, Debug)]
 pub(super) struct Join {
     module: ModuleId,
     span: Span,
-    ways: Ways,
-    /// What the join answers.
-    answer: Ty,
-    /// Each way that met the answer, and its type, in the order they met.
-    answered: Vec<(Span, Ty)>,
-    /// Whether a way of a type other than `[]` met the answer, or the
-    /// answer was decided before any way did, as a signature decides it.
-    met: bool,
-    /// How many ways wait for their type.
+    kind: JoinKind,
+    result_ty: Ty,
+    /// Keep input order so mismatches can point to an earlier branch.
+    inputs: Vec<JoinInput>,
+    /// A signature or a returning input can determine the result.
+    result: JoinResult,
     waiting: usize,
-    /// Whether every way is in.
-    closed: bool,
+    phase: JoinPhase,
 }
 
-/// What a join's ways are, which says why one that does not fit was
-/// wanted to be of the type it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinResult {
+    Unconstrained,
+    Constrained,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinPhase {
+    Collecting,
+    Closed,
+}
+
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Ways {
-    /// The branches of an `if`.
+struct JoinInput {
+    span: Span,
+    ty: Ty,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum JoinKind {
     Branches,
-    /// The arms of an `is`, taking apart the value at this span.
+    /// The span identifies the matched value.
     Arms(Span),
-    /// What a clause or lambda answers, by its body and its `return`s, and
-    /// where its signature writes that type, where one does.
-    Answers(Option<Span>),
+    /// Include the result type's span for a signed clause.
+    Returns(Option<Span>),
 }
 
-/// How a way's value meets its join's answer.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Meeting {
-    /// Unified.
+pub(super) enum JoinConstraint {
     Unified,
-    /// Subsumed, as a clause's body meets its signature: a closed row may
-    /// be widened where it is answered, at this site.
+    /// Widen a closed row at its result site when the signature expects a
+    /// larger row.
     Subsumed(h::SiteId),
 }
 
-/// A way whose type was not known where it stood.
-#[derive(Clone, Debug)]
-pub(super) struct PendingWay {
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PendingJoinInput {
     join: usize,
     module: ModuleId,
     span: Span,
     ty: Ty,
-    meeting: Meeting,
-    resolved: bool,
+    constraint: JoinConstraint,
 }
 
-/// Whether `ty`, resolved, is `[]`.
-pub(super) fn never(ty: &Ty) -> bool {
+pub(super) fn is_never(ty: &Ty) -> bool {
     matches!(ty.view(), View::Variants(tags, None) if tags.is_empty())
 }
 
-/// Whether `expression` may turn out never to answer once what it waits
-/// on is settled: a call, or what answers one. A word or tag applied
-/// builds a value, and its position is what decides its reading.
-pub(super) fn may_never_answer(expression: &h::Expr) -> bool {
+/// A pending call may diverge. A constructor or tag application constructs a
+/// value.
+pub(super) fn may_diverge(expression: &h::Expr) -> bool {
     match &expression.kind {
         h::ExprKind::Call(head, _) => !matches!(
             head.kind,
@@ -93,227 +88,244 @@ pub(super) fn may_never_answer(expression: &h::Expr) -> bool {
         | h::ExprKind::Try(_)
         | h::ExprKind::If(..)
         | h::ExprKind::Match(..) => true,
-        h::ExprKind::Block(body) => may_never_answer(&body.result),
+        h::ExprKind::Block(body) => may_diverge(&body.result),
         _ => false,
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum JoinResolution {
+    Known,
+    Flush,
+}
+
 impl Checker<'_> {
-    /// A join answering `answer`, at `span`. An answer already decided,
-    /// as a signature's is, counts as a way of its type.
-    pub(super) fn join(&mut self, module: ModuleId, span: Span, ways: Ways, answer: Ty) -> usize {
-        let met = !matches!(self.infer.resolve(answer).view(), View::Var(_));
+    /// A result fixed by a signature counts as a returning input.
+    pub(super) fn join(
+        &mut self,
+        module: ModuleId,
+        span: Span,
+        kind: JoinKind,
+        result_ty: Ty,
+    ) -> usize {
+        let result = if matches!(self.infer.resolve(result_ty).view(), View::Var(_)) {
+            JoinResult::Unconstrained
+        } else {
+            JoinResult::Constrained
+        };
         self.joins.push(Join {
             module,
             span,
-            ways,
-            answer,
-            answered: Vec::new(),
-            met,
+            kind,
+            result_ty,
+            inputs: Vec::new(),
+            result,
             waiting: 0,
-            closed: false,
+            phase: JoinPhase::Collecting,
         });
         self.joins.len() - 1
     }
 
-    pub(super) fn join_answer(&self, join: usize) -> Ty {
-        self.joins[join].answer
+    pub(super) fn join_type(&self, join: usize) -> Ty {
+        self.joins[join].result_ty
     }
 
-    /// Note that a way of another type than `[]` met `join`'s answer, as a
-    /// `?` does when it answers an `Err` early.
-    pub(super) fn join_met(&mut self, join: usize) {
-        self.joins[join].met = true;
+    /// An early `Err` counts as a returning input even though `?` continues
+    /// with the success value.
+    pub(super) fn record_return_input(&mut self, join: usize) {
+        self.joins[join].result = JoinResult::Constrained;
     }
 
-    /// The way `expression`, of type `ty`, into `join`: skipped where it
-    /// is `[]`, waiting where it may yet be, and otherwise meeting the
-    /// answer.
-    pub(super) fn way(
+    /// Skip a diverging input and defer one that may still diverge.
+    pub(super) fn add_join_input(
         &mut self,
         join: usize,
         module: ModuleId,
         expression: &h::Expr,
         ty: &Ty,
-        meeting: Meeting,
-    ) -> Result<(), Refusal> {
+        constraint: JoinConstraint,
+    ) -> Result<(), PassError> {
         let resolved = self.infer.resolve(ty);
-        if never(&resolved) {
+        if is_never(&resolved) {
             return Ok(());
         }
-        if matches!(resolved.view(), View::Var(_)) && may_never_answer(expression) {
+        if matches!(resolved.view(), View::Var(_)) && may_diverge(expression) {
             self.joins[join].waiting += 1;
-            self.pending_ways.push(PendingWay {
+            self.pending_join_inputs.push(Some(PendingJoinInput {
                 join,
                 module,
                 span: expression.span,
                 ty: *ty,
-                meeting,
-                resolved: false,
-            });
+                constraint,
+            }));
             return Ok(());
         }
-        self.meet(join, module, expression.span, ty, meeting)
+        self.constrain_input(join, module, expression.span, ty, constraint)
     }
 
-    /// Every way of `join` is in: where none waits, it is decided.
-    pub(super) fn close_join(&mut self, join: usize) -> Result<(), Refusal> {
-        self.joins[join].closed = true;
-        self.decide(join)
+    pub(super) fn close_join(&mut self, join: usize) -> Result<(), PassError> {
+        self.joins[join].phase = JoinPhase::Closed;
+        self.finalize_join(join)
     }
 
-    /// A way's value meeting its join's answer.
-    fn meet(
+    fn constrain_input(
         &mut self,
         join: usize,
         module: ModuleId,
         span: Span,
         ty: &Ty,
-        meeting: Meeting,
-    ) -> Result<(), Refusal> {
-        self.joins[join].met = true;
-        let answer = self.joins[join].answer;
-        match meeting {
-            Meeting::Unified => self
+        constraint: JoinConstraint,
+    ) -> Result<(), PassError> {
+        self.joins[join].result = JoinResult::Constrained;
+        let result_ty = self.joins[join].result_ty;
+        match constraint {
+            JoinConstraint::Unified => self
                 .infer
-                .unify(ty, answer)
-                .map_err(|reason| self.unmet(join, module, span, ty, &reason))?,
-            Meeting::Subsumed(site) => {
+                .unify(ty, result_ty)
+                .map_err(|reason| self.input_mismatch(join, module, span, ty, &reason))?,
+            JoinConstraint::Subsumed(site) => {
                 let widened = self
                     .infer
-                    .subsume(ty, answer)
-                    .map_err(|reason| self.unmet(join, module, span, ty, &reason))?;
+                    .subsume(ty, result_ty)
+                    .map_err(|reason| self.input_mismatch(join, module, span, ty, &reason))?;
                 if widened {
-                    self.widenings.push((module, span, site, answer));
+                    self.widenings.push(super::TypedSite {
+                        site,
+                        ty: result_ty,
+                    });
                 }
             }
         }
-        self.joins[join].answered.push((span, *ty));
+        self.joins[join].inputs.push(JoinInput { span, ty: *ty });
         Ok(())
     }
 
-    /// Why a way at `span`, of type `ty`, does not meet `join`'s answer,
-    /// pointing as Rust does at what made the answer the type it is: the
-    /// branch before it, the arms before it, or the signature.
-    fn unmet(
+    /// Point to the preceding branch, arms, or signature that fixed the
+    /// expected type.
+    fn input_mismatch(
         &self,
         join: usize,
         module: ModuleId,
         span: Span,
         ty: &Ty,
         reason: &Mismatch,
-    ) -> Refusal {
+    ) -> PassError {
         let Join {
             module: at,
-            ways,
-            ref answer,
-            ref answered,
+            kind,
+            ref result_ty,
+            ref inputs,
             ..
         } = self.joins[join];
-        let refused = self.mismatch(module, span, ty, answer, reason);
+        let error = self.mismatch(module, span, ty, result_ty, reason);
         let shown = |ty: &Ty| show(self.infer.resolve(ty), self.symbols);
         let among = matches!(reason, Mismatch::NotAmong { .. });
-        match ways {
-            Ways::Branches if !among => match answered.first() {
-                Some((first, _)) => refused
+        match kind {
+            JoinKind::Branches if !among => match inputs.first() {
+                Some(first) => error
                     .retitled("`if` and `else` have incompatible types")
-                    .also(at, *first, "expected because of this"),
-                None => refused,
+                    .also(at, first.span, "expected because of this"),
+                None => error,
             },
-            Ways::Arms(tested) if !among => answered.iter().fold(
-                refused.retitled("`is` arms have incompatible types").also(
+            JoinKind::Arms(tested) if !among => inputs.iter().fold(
+                error.retitled("`is` arms have incompatible types").also(
                     at,
                     tested,
                     "`is` arms have incompatible types",
                 ),
-                |refused, (arm, ty)| {
-                    refused.also(
+                |error, arm| {
+                    error.also(
                         at,
-                        *arm,
-                        format!("this is found to be of type `{}`", shown(ty)),
+                        arm.span,
+                        format!("this is found to be of type `{}`", shown(&arm.ty)),
                     )
                 },
             ),
-            Ways::Answers(Some(written)) => {
-                let (expected, _) = show_apart(
-                    self.infer.resolve(answer),
+            JoinKind::Returns(Some(written)) => {
+                let (expected, _) = format_type_pair(
+                    self.infer.resolve(result_ty),
                     self.infer.resolve(ty),
                     self.symbols,
                 );
-                let refused = refused.also(
+                let error = error.also(
                     at,
                     written,
                     format!("expected `{expected}` because of return type"),
                 );
-                // Each `*` is a rest of its own, so a body answers the
-                // rest it was given only where the answer's type is
-                // worked out from it.
-                let refused = if matches!(reason, Mismatch::Reason(OTHER_REST)) {
-                    let row = if rests_tags(self.infer.resolve(answer)) {
+                // Independently quantified signature tails cannot unify.
+                let error = if matches!(reason, Mismatch::Reason(OTHER_REST)) {
+                    let row = if rests_tags(self.infer.resolve(result_ty)) {
                         "row"
                     } else {
                         "record"
                     };
-                    refused.help(format!(
-                        "to answer a {row} with the rest it was given, write the answer's type as `_`"
+                    error.help(format!(
+                        "write `_` as the return type to let the compiler infer the {row}'s rest"
                     ))
                 } else {
-                    refused
+                    error
                 };
-                // Nothing answers `[]`, so a body of that type ends by
-                // leaving, as an exit does.
-                if never(&self.infer.resolve(answer)) {
-                    refused.help("end it with a call that never answers, as `host.exit!(0)`")
+                if is_never(&self.infer.resolve(result_ty)) {
+                    error.help(
+                        "end the body with a call that never returns, such as `host.exit!(0)`",
+                    )
                 } else {
-                    refused
+                    error
                 }
             }
-            Ways::Branches | Ways::Arms(_) | Ways::Answers(None) => refused,
+            JoinKind::Branches | JoinKind::Arms(_) | JoinKind::Returns(None) => error,
         }
     }
 
-    /// A join every way of which is in and known: where each was `[]`,
-    /// so is the answer.
-    fn decide(&mut self, join: usize) -> Result<(), Refusal> {
+    /// A completed join with no returning inputs has type `[]`.
+    fn finalize_join(&mut self, join: usize) -> Result<(), PassError> {
         let Join {
             module,
             span,
-            ref answer,
-            met,
+            ref result_ty,
+            result,
             waiting,
-            closed,
+            phase,
             ..
         } = self.joins[join];
-        if !closed || waiting > 0 || met {
+        if phase != JoinPhase::Closed || waiting > 0 || result == JoinResult::Constrained {
             return Ok(());
         }
-        let answer = *answer;
-        let never = Ty::variants(Vec::new(), None);
-        self.unify_at(module, span, &never, &answer)
+        let result_ty = *result_ty;
+        let never_ty = Ty::variants(Vec::new(), None);
+        self.unify_at(module, span, &never_ty, &result_ty)
     }
 
-    /// Settle each way since `marks` whose type is now known, or with
-    /// `flush`, every one: what is still unknown answers its join's type.
-    /// Answers whether any was settled.
-    pub(super) fn settle_ways(&mut self, marks: Marks, flush: bool) -> Result<bool, Refusal> {
+    /// Settle known inputs. In the final pass, constrain unresolved inputs to
+    /// the join type.
+    pub(super) fn resolve_join_inputs(
+        &mut self,
+        marks: Marks,
+        resolution: JoinResolution,
+    ) -> Result<bool, PassError> {
         let mut progress = false;
         loop {
             let mut moved = false;
-            for index in marks.ways..self.pending_ways.len() {
-                let way = self.pending_ways[index].clone();
-                if way.resolved {
+            for index in marks.join_inputs..self.pending_join_inputs.len() {
+                let Some(input) = self.pending_join_inputs[index] else {
+                    continue;
+                };
+                let resolved = self.infer.resolve(input.ty);
+                if matches!(resolved.view(), View::Var(_)) && resolution == JoinResolution::Known {
                     continue;
                 }
-                let resolved = self.infer.resolve(way.ty);
-                if matches!(resolved.view(), View::Var(_)) && !flush {
-                    continue;
+                self.pending_join_inputs[index] = None;
+                self.joins[input.join].waiting -= 1;
+                if !is_never(&resolved) {
+                    self.constrain_input(
+                        input.join,
+                        input.module,
+                        input.span,
+                        &input.ty,
+                        input.constraint,
+                    )?;
                 }
-                self.pending_ways[index].resolved = true;
-                self.joins[way.join].waiting -= 1;
-                if !never(&resolved) {
-                    self.meet(way.join, way.module, way.span, &way.ty, way.meeting)?;
-                }
-                self.decide(way.join)?;
+                self.finalize_join(input.join)?;
                 moved = true;
             }
             if !moved {

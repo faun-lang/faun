@@ -1,23 +1,8 @@
-//! How a known value is encoded.
+//! Constants use a self-delimiting structural encoding.
 //!
-//! The pool is one byte buffer and a value is a range into it. Everything is
-//! self-delimiting, so no length is stored anywhere except where a value's
-//! own shape needs one:
-//!
-//! - **spine-shaped** — a count, then that many element encodings
-//! - **one constructor** — its fields, with no tag to choose between them
-//! - **otherwise** — a tag, then its fields
-//!
-//! A type is spine-shaped when it has two constructors, one taking nothing
-//! and one taking exactly one field of the type itself. That is `Nat` and it
-//! is `List`, which is the point: `Nat` is the member whose elements carry
-//! nothing, so all that survives is the count, and a chain of `Succ` costs
-//! the logarithm of its value rather than its value.
-//!
-//! The encoding is structural — which constructor, which fields. It is not a
-//! layout. A target is free to hold the same value as a word, as a view into
-//! static memory, or as a counted cell, and machine IR is where that is
-//! decided.
+//! Constants share one byte buffer and refer to ranges within it.
+//! A `Nat` spine reduces to a count with logarithmic encoded size.
+//! Machine IR chooses the target layout.
 
 use num_bigint::BigUint;
 
@@ -32,17 +17,17 @@ mod view;
 pub use checked::ConstructionError;
 pub(super) use checked::DecodeError;
 pub(super) use pool::ConstantPool;
-pub(super) use view::natural_size;
 pub use view::{Constant, ConstantView, ConstructorView, NaturalView, SpineView, TooWide};
+pub(super) use view::{DecodedConstructor, natural_size};
 
-/// An owned, validated constant. Only the codec may create one.
+/// Only the codec may construct this validated value.
 #[derive(Clone, Debug)]
-pub(super) struct Held {
+pub(super) struct OwnedConstant {
     owner: TypeId,
     bytes: Vec<u8>,
 }
 
-impl Held {
+impl OwnedConstant {
     pub(super) const fn owner(&self) -> TypeId {
         self.owner
     }
@@ -51,11 +36,9 @@ impl Held {
     }
 }
 
-/// How a type's values are encoded, read off its declaration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
-    /// `nil` takes nothing; `cons` takes the rest of the value at `recursive`
-    /// and carries its element in whatever fields remain.
+    /// Only `cons` has fields, with the rest at `recursive`.
     Spine {
         nil: CtorId,
         cons: CtorId,
@@ -64,7 +47,7 @@ pub(crate) enum Shape {
     Tagged,
 }
 
-/// A value under construction, before it is encoded.
+/// This constructor tree has yet to be encoded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Value(pub CtorId, pub Vec<Self>);
 
@@ -99,7 +82,7 @@ pub(super) fn shape(types: TypeInfo<'_>, id: TypeId) -> Shape {
     }
 }
 
-/// Encode an already-validated constructor tree without materializing a spine.
+/// The caller must validate the constructor tree before encoding it.
 fn encode(types: TypeInfo<'_>, id: TypeId, value: &Value, out: &mut Vec<u8>) {
     match shape(types, id) {
         Shape::Spine {
@@ -107,7 +90,7 @@ fn encode(types: TypeInfo<'_>, id: TypeId, value: &Value, out: &mut Vec<u8>) {
             cons,
             recursive,
         } => {
-            // Walking twice beats allocating a temporary chain of references.
+            // Two passes avoid allocating a temporary chain of references.
             let mut count = 0u64;
             let mut rest = value;
             while rest.0 == cons {
@@ -138,8 +121,7 @@ fn encode(types: TypeInfo<'_>, id: TypeId, value: &Value, out: &mut Vec<u8>) {
     }
 }
 
-/// Independent, tree-materializing oracle for codec and optimizer tests.
-/// Production consumers use validated views and bounded field scans.
+/// Tests use this independent tree decoder as an oracle.
 #[cfg(test)]
 pub(super) fn decode(program: &Program, id: TypeId, bytes: &[u8]) -> (Value, usize) {
     match shape(program.type_info(), id) {
@@ -176,7 +158,6 @@ fn decode_spine(
         }
         elements.push(element);
     }
-    // Built from the end, so each element holds the rest of the value.
     let mut value = Value(nil, Vec::new());
     for mut element in elements.into_iter().rev() {
         element[recursive] = value;
@@ -205,7 +186,7 @@ fn decode_tagged(program: &Program, id: TypeId, bytes: &[u8]) -> (Value, usize) 
     (Value(ctor, fields), at)
 }
 
-/// Locate a terminated header; its magnitude need not fit any machine integer.
+/// The header may encode a value larger than a machine integer.
 fn header_bytes(bytes: &[u8]) -> Option<&[u8]> {
     let end = bytes.iter().position(|byte| byte & 0x80 == 0)?;
     Some(&bytes[..=end])
@@ -231,13 +212,11 @@ pub(super) fn write_natural(value: &BigUint, out: &mut Vec<u8>) {
     }
 }
 
-/// Write a number straight into the pool, without building the chain of
-/// constructors it stands for.
+/// Encoding a number directly avoids constructing a unary chain.
 pub(super) fn write_number(value: u64, out: &mut Vec<u8>) {
     leb128(value, out);
 }
 
-/// Seven bits a byte, low first, with the high bit set while more follow.
 fn leb128(mut value: u64, out: &mut Vec<u8>) {
     loop {
         let byte = u8::try_from(value & 0x7F).expect("seven bits");
@@ -250,10 +229,8 @@ fn leb128(mut value: u64, out: &mut Vec<u8>) {
     }
 }
 
-// Read the bounded queries without allocating bigint digits. Find the end
-// first so unterminated encodings still panic even after numerical overflow.
-// Folding high digits first also accepts arbitrarily zero-padded encodings,
-// just like read_natural; length alone is not evidence of overflow.
+// The header must terminate even if the value overflows.
+// Zero padding is valid, so header length alone cannot prove overflow.
 fn read_u64(bytes: &[u8]) -> (Option<u64>, usize) {
     let header = header_bytes(bytes).expect("a terminated number");
     let value = header.iter().rev().try_fold(0u64, |value, byte| {

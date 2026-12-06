@@ -1,0 +1,734 @@
+use super::{
+    Atom, Builder, Connective, Decision, EmitContext, Expr, ExprKind, FnId, HashMap, LocalId,
+    Symbol, Type, TypeKind, Unpack, Value, p,
+};
+
+pub(super) fn emit_decision(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    decision: &Decision,
+    values: &HashMap<Value, Atom>,
+    outer: &HashMap<LocalId, Atom>,
+) -> Atom {
+    match decision {
+        Decision::Body { body, locals } => {
+            let mut within = outer.clone();
+            within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
+            emit_body(context, builder, body, within)
+        }
+        Decision::Match {
+            subject,
+            owner,
+            arms,
+        } => {
+            let owner_id = context.type_ids[owner];
+            builder.match_(values[subject], owner_id, |builder, constructor, fields| {
+                let arm = arms
+                    .iter()
+                    .find(|arm| context.constructor_ids[&(arm.constructor, *owner)] == constructor)
+                    .expect("the plan has one arm per constructor");
+                let fields = context.arm_fields(builder, *owner, fields);
+                let mut nested = values.clone();
+                for (value, atom) in arm.fields.iter().zip(fields) {
+                    nested.insert(*value, atom);
+                }
+                emit_decision(context, builder, &arm.decision, &nested, outer)
+            })
+        }
+        Decision::Record {
+            subject,
+            owner,
+            fields,
+            decision,
+        } => builder.match_(
+            values[subject],
+            context.type_ids[owner],
+            |builder, _, atoms| {
+                let mut nested = values.clone();
+                for (value, atom) in fields.iter().zip(atoms) {
+                    nested.insert(*value, *atom);
+                }
+                emit_decision(context, builder, decision, &nested, outer)
+            },
+        ),
+        Decision::Let {
+            value,
+            subject,
+            locals,
+            decision,
+        } => {
+            let mut within = outer.clone();
+            within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
+            let evaluated = emit_body(context, builder, subject, within);
+            let mut values = values.clone();
+            values.insert(*value, evaluated);
+            emit_decision(context, builder, decision, &values, outer)
+        }
+        Decision::Guard {
+            condition,
+            locals,
+            false_constructor,
+            true_constructor,
+            otherwise,
+            matched,
+        } => {
+            let mut within = outer.clone();
+            within.extend(locals.iter().map(|(local, value)| (*local, values[value])));
+            let condition = emit_body(context, builder, condition, within);
+            let bool_ty = Type::named(context.prelude.bool_, Vec::new());
+            let bool_id = context.type_ids[&bool_ty];
+            let false_id = context.constructor_ids[&(*false_constructor, bool_ty)];
+            let true_id = context.constructor_ids[&(*true_constructor, bool_ty)];
+            builder.match_(condition, bool_id, |builder, constructor, _| {
+                if constructor == false_id {
+                    emit_decision(context, builder, otherwise, values, outer)
+                } else {
+                    assert_eq!(constructor, true_id, "Bool has exactly two constructors");
+                    emit_decision(context, builder, matched, values, outer)
+                }
+            })
+        }
+        Decision::Numeral {
+            subject,
+            number,
+            equal,
+            otherwise,
+        } => {
+            if let Some(cases) = dense_run(decision) {
+                return emit_dense(context, builder, *subject, &cases, values, outer);
+            }
+            let equals = context
+                .numerals
+                .expect("a numeral's test is written before it is read")
+                .equals;
+            let known = numeral(context, builder, number);
+            let test = builder.call(equals, &[values[subject], known]);
+            emit_if(
+                context,
+                builder,
+                test,
+                DecisionBranches {
+                    yes: equal,
+                    no: otherwise,
+                },
+                values,
+                outer,
+            )
+        }
+        Decision::Split {
+            subject,
+            count,
+            len,
+            take,
+            drop,
+            front,
+            back,
+            decision,
+        } => {
+            let nat_ty = Type::named(context.prelude.nat, Vec::new());
+            let count = builder
+                .natural(
+                    context.type_ids[&nat_ty],
+                    &num_bigint::BigUint::from(*count),
+                )
+                .expect("Nat has a natural's shape");
+            let count = builder.known(count);
+            let list = values[subject];
+            let (len, take, drop) = (
+                context.function_ids[len],
+                context.function_ids[take],
+                context.function_ids[drop],
+            );
+            let beyond = builder.call(drop, &[list, count]);
+            let kept = builder.call(len, &[beyond]);
+            let mut nested = values.clone();
+            nested.insert(*front, builder.call(take, &[list, kept]));
+            nested.insert(*back, builder.call(drop, &[list, kept]));
+            emit_decision(context, builder, decision, &nested, outer)
+        }
+        Decision::Unreachable { subject, ty } => {
+            builder.call(context.unreachable_ids[ty], &[values[subject]])
+        }
+    }
+}
+
+/// The fewest numerals in a row a search is written for, below which a test
+/// of each is as quick.
+const SEARCHED: usize = 4;
+
+#[derive(Clone, Copy)]
+struct NumeralCase<'d> {
+    number: &'d num_bigint::BigUint,
+    matched: &'d Decision,
+}
+
+struct DenseCases<'d> {
+    run: Vec<NumeralCase<'d>>,
+    others: Vec<NumeralCase<'d>>,
+    rest: &'d Decision,
+}
+
+#[derive(Clone, Copy)]
+struct NumeralTest {
+    subject: Value,
+    compare: FnId,
+}
+
+struct RemainingCases<'a, 'd> {
+    numbered: &'a [NumeralCase<'d>],
+    rest: &'d Decision,
+}
+
+struct DecisionBranches<'d> {
+    yes: &'d Decision,
+    no: &'d Decision,
+}
+
+/// Where a run of numeral tests of one value asks for every number from
+/// one to another, at least [`SEARCHED`] of them: those numbers in order,
+/// to be searched rather than asked one at a time, the chain's other
+/// numbers, and what is left where none is. A number asked again is taken
+/// by its first arm, as a test of each in turn would.
+fn dense_run(decision: &Decision) -> Option<DenseCases<'_>> {
+    let Decision::Numeral { subject, .. } = decision else {
+        return None;
+    };
+    let mut cases: Vec<NumeralCase<'_>> = Vec::new();
+    let mut at = decision;
+    while let Decision::Numeral {
+        subject: tested,
+        number,
+        equal,
+        otherwise,
+    } = at
+    {
+        if tested != subject {
+            break;
+        }
+        if !cases.iter().any(|case| case.number == number) {
+            cases.push(NumeralCase {
+                number,
+                matched: equal,
+            });
+        }
+        at = otherwise;
+    }
+    let mut sorted = cases.clone();
+    sorted.sort_by(|a, b| a.number.cmp(b.number));
+    // The longest stretch of numbers each one more than the last.
+    let (mut best, mut from) = (0..0, 0);
+    for end in 1..=sorted.len() {
+        if end == sorted.len() || *sorted[end].number != sorted[end - 1].number + 1u32 {
+            if end - from > best.len() {
+                best = from..end;
+            }
+            from = end;
+        }
+    }
+    if best.len() < SEARCHED {
+        return None;
+    }
+    let run = sorted[best].to_vec();
+    let (low, high) = (run[0].number, run[run.len() - 1].number);
+    let others = cases
+        .into_iter()
+        .filter(|case| case.number < low || case.number > high)
+        .collect();
+    Some(DenseCases {
+        run,
+        others,
+        rest: at,
+    })
+}
+
+/// A run from `dense_run`: one test that the value lies within the run,
+/// and then halving it, so that a run of sixteen asks five times where a
+/// test of each asked up to sixteen. Each half ends at one number, which
+/// needs no asking: nothing else is left for the value to be. Outside the
+/// run, the chain's other numbers are asked in turn.
+fn emit_dense(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    subject: Value,
+    DenseCases { run, others, rest }: &DenseCases<'_>,
+    values: &HashMap<Value, Atom>,
+    outer: &HashMap<LocalId, Atom>,
+) -> Atom {
+    let numerals = context
+        .numerals
+        .expect("a numeral's test is written before it is read");
+    let first = numeral(context, builder, run[0].number);
+    let end = numeral(context, builder, &(run[run.len() - 1].number + 1u32));
+    let within = builder.call(numerals.within, &[values[&subject], first, end]);
+    branch(context, builder, within, |builder, matched| {
+        if matched {
+            emit_search(
+                context,
+                builder,
+                NumeralTest {
+                    subject,
+                    compare: numerals.less,
+                },
+                run,
+                values,
+                outer,
+            )
+        } else {
+            emit_each(
+                context,
+                builder,
+                NumeralTest {
+                    subject,
+                    compare: numerals.equals,
+                },
+                RemainingCases {
+                    numbered: others,
+                    rest,
+                },
+                values,
+                outer,
+            )
+        }
+    })
+}
+
+/// Ask whether the value is each of `numbered` in turn, and where it is
+/// none of them, `rest`.
+fn emit_each(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    test: NumeralTest,
+    RemainingCases { numbered, rest }: RemainingCases<'_, '_>,
+    values: &HashMap<Value, Atom>,
+    outer: &HashMap<LocalId, Atom>,
+) -> Atom {
+    let Some((
+        NumeralCase {
+            number,
+            matched: equal,
+        },
+        later,
+    )) = numbered.split_first()
+    else {
+        return emit_decision(context, builder, rest, values, outer);
+    };
+    let known = numeral(context, builder, number);
+    let result = builder.call(test.compare, &[values[&test.subject], known]);
+    branch(context, builder, result, |builder, matched| {
+        if matched {
+            emit_decision(context, builder, equal, values, outer)
+        } else {
+            emit_each(
+                context,
+                builder,
+                test,
+                RemainingCases {
+                    numbered: later,
+                    rest,
+                },
+                values,
+                outer,
+            )
+        }
+    })
+}
+
+/// Halve `run`, which the value is known to lie within, until one number
+/// is left.
+fn emit_search(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    test: NumeralTest,
+    run: &[NumeralCase<'_>],
+    values: &HashMap<Value, Atom>,
+    outer: &HashMap<LocalId, Atom>,
+) -> Atom {
+    if let [NumeralCase { matched: only, .. }] = run {
+        return emit_decision(context, builder, only, values, outer);
+    }
+    let (low, high) = run.split_at(run.len() / 2);
+    let pivot = numeral(context, builder, high[0].number);
+    let below = builder.call(test.compare, &[values[&test.subject], pivot]);
+    branch(context, builder, below, |builder, matched| {
+        let half = if matched { low } else { high };
+        emit_search(context, builder, test, half, values, outer)
+    })
+}
+
+/// `number` as a natural known before the program runs.
+fn numeral(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    number: &num_bigint::BigUint,
+) -> Atom {
+    let nat_ty = Type::named(context.prelude.nat, Vec::new());
+    let known = builder
+        .natural(context.type_ids[&nat_ty], number)
+        .expect("Nat has a natural's shape");
+    builder.known(known)
+}
+
+/// `yes` where `test` holds, and `no` where it does not.
+fn emit_if(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    test: Atom,
+    DecisionBranches { yes, no }: DecisionBranches<'_>,
+    values: &HashMap<Value, Atom>,
+    outer: &HashMap<LocalId, Atom>,
+) -> Atom {
+    branch(context, builder, test, |builder, matched| {
+        emit_decision(
+            context,
+            builder,
+            if matched { yes } else { no },
+            values,
+            outer,
+        )
+    })
+}
+
+/// A match on the `Bool` `test`, each way written by `arm`, told whether
+/// the test holds there.
+fn branch(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    test: Atom,
+    mut arm: impl FnMut(&mut Builder<'_>, bool) -> Atom,
+) -> Atom {
+    let bool_ty = Type::named(context.prelude.bool_, Vec::new());
+    let true_id = context.constructor_ids[&(context.prelude.bool_true, bool_ty)];
+    builder.match_(
+        test,
+        context.type_ids[&bool_ty],
+        |builder, constructor, _| arm(builder, constructor == true_id),
+    )
+}
+
+fn emit_body(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    body: &p::Body,
+    locals: HashMap<LocalId, Atom>,
+) -> Atom {
+    emit_bindings(context, builder, &body.bindings, &body.result, locals)
+}
+
+/// Emit bindings in order, then the result. A binding of `value?` takes the
+/// value apart: its `Ok` continues to the rest of the body, and its `Err` is
+/// what this answers, at once.
+fn emit_bindings(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    bindings: &[p::Binding],
+    result: &Expr,
+    mut locals: HashMap<LocalId, Atom>,
+) -> Atom {
+    let Some((binding, rest)) = bindings.split_first() else {
+        return emit_expr(context, builder, result, &locals);
+    };
+    let bind = |locals: &mut HashMap<LocalId, Atom>, value| match binding.unpack {
+        Unpack::Ignore => {}
+        Unpack::Bind(local) => {
+            locals.insert(local, value);
+        }
+        Unpack::Fields { .. } => unreachable!("an unpack is emitted by `destructure`"),
+    };
+    let p::Bound::Value(Expr {
+        kind: ExprKind::Try(taken),
+        ..
+    }) = &binding.value
+    else {
+        let value = emit_bound(context, builder, &binding.value, &locals);
+        if !matches!(binding.unpack, Unpack::Ignore | Unpack::Bind(_)) {
+            return destructure(
+                context,
+                builder,
+                value,
+                &binding.unpack,
+                locals,
+                &|builder, locals| emit_bindings(context, builder, rest, result, locals),
+            );
+        }
+        bind(&mut locals, value);
+        return emit_bindings(context, builder, rest, result, locals);
+    };
+    let value = emit_expr(context, builder, taken, &locals);
+    let (TypeKind::Named(_, taken_types), TypeKind::Named(_, result_types)) =
+        (taken.ty.kind(), context.result_type.kind())
+    else {
+        unreachable!("`?` requires a result operand and a result return type")
+    };
+    let ok = context.constructor_ids[&(context.prelude.result_ok, taken.ty)];
+    builder.match_(
+        value,
+        context.type_ids[&taken.ty],
+        |builder, built, fields| {
+            if built == ok {
+                let mut locals = locals.clone();
+                bind(&mut locals, fields[0]);
+                emit_bindings(context, builder, rest, result, locals)
+            } else {
+                let error = context.widen(builder, fields[0], taken_types[1], result_types[1]);
+                context.construct(
+                    builder,
+                    context.prelude.result_err,
+                    *context.result_type,
+                    &[error],
+                )
+            }
+        },
+    )
+}
+
+/// What a binding binds: its value, or for an `if`, a match on its
+/// condition whose arm for each answer evaluates that branch alone.
+fn emit_bound(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    bound: &p::Bound,
+    locals: &HashMap<LocalId, Atom>,
+) -> Atom {
+    match bound {
+        p::Bound::Value(value) => emit_expr(context, builder, value, locals),
+        // The subject is the decision's value zero; its bodies see what
+        // the body around it binds.
+        p::Bound::Match { subject, decision } => {
+            let tested = emit_expr(context, builder, subject, locals);
+            let values = std::iter::once((Value(0), tested)).collect();
+            emit_decision(context, builder, decision, &values, locals)
+        }
+        p::Bound::If { condition, yes, no } => {
+            let test = emit_expr(context, builder, condition, locals);
+            let true_ = context.constructor_ids[&(context.prelude.bool_true, condition.ty)];
+            builder.match_(
+                test,
+                context.type_ids[&condition.ty],
+                |builder, built, _| {
+                    let branch = if built == true_ { yes } else { no };
+                    emit_bindings(
+                        context,
+                        builder,
+                        &branch.bindings,
+                        &branch.result,
+                        locals.clone(),
+                    )
+                },
+            )
+        }
+    }
+}
+
+/// Execute an unpack already validated and ordered by pattern compilation.
+fn destructure(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    value: Atom,
+    unpack: &Unpack,
+    mut locals: HashMap<LocalId, Atom>,
+    then: &dyn Fn(&mut Builder<'_>, HashMap<LocalId, Atom>) -> Atom,
+) -> Atom {
+    match unpack {
+        Unpack::Ignore => then(builder, locals),
+        Unpack::Bind(local) => {
+            locals.insert(*local, value);
+            then(builder, locals)
+        }
+        Unpack::Fields { owner, fields } => {
+            builder.match_(value, context.type_ids[owner], |builder, _, values| {
+                let values = context.arm_fields(builder, *owner, values);
+                destructure_each(context, builder, &values, fields, locals.clone(), then)
+            })
+        }
+    }
+}
+
+fn destructure_each(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    values: &[Atom],
+    fields: &[Unpack],
+    locals: HashMap<LocalId, Atom>,
+    then: &dyn Fn(&mut Builder<'_>, HashMap<LocalId, Atom>) -> Atom,
+) -> Atom {
+    let (Some((&value, values)), Some((unpack, fields))) =
+        (values.split_first(), fields.split_first())
+    else {
+        return then(builder, locals);
+    };
+    destructure(
+        context,
+        builder,
+        value,
+        unpack,
+        locals,
+        &|builder, locals| destructure_each(context, builder, values, fields, locals, then),
+    )
+}
+
+fn emit_expr(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    expression: &Expr,
+    locals: &HashMap<LocalId, Atom>,
+) -> Atom {
+    match &expression.kind {
+        ExprKind::Function(_, never)
+        | ExprKind::ConstructorFunction(_, never)
+        | ExprKind::Invoke(.., never)
+        | ExprKind::Lambda(.., never) => never.absurd(),
+        ExprKind::Block(_) => unreachable!("pattern compiling takes a block's bindings out"),
+        ExprKind::If(..) | ExprKind::Is(..) | ExprKind::Match(..) => {
+            unreachable!("pattern compiling binds each `if` on its own")
+        }
+        ExprKind::Local(local) => locals[local],
+        ExprKind::Natural(magnitude) => {
+            let nat = context.type_ids[&Type::named(context.prelude.nat, Vec::new())];
+            let constant = builder
+                .natural(nat, magnitude)
+                .expect("the Nat shape was validated before emission");
+            builder.known(constant)
+        }
+        ExprKind::Bytes(bytes) => {
+            let list = context.type_ids[&expression.ty];
+            let constant = builder
+                .bytes(list, bytes)
+                .expect("a byte list's shape was validated before emission");
+            builder.known(constant)
+        }
+        ExprKind::Construct(constructor, fields) => {
+            let fields = fields
+                .iter()
+                .map(|field| emit_expr(context, builder, field, locals))
+                .collect::<Vec<_>>();
+            context.construct(builder, *constructor, expression.ty, &fields)
+        }
+        // Evaluated in the order written, then placed in the order the
+        // record's type keeps its fields.
+        ExprKind::Record(fields) => {
+            let compiled_fields = fields
+                .iter()
+                .map(|(name, field)| (*name, emit_expr(context, builder, field, locals)))
+                .collect::<Vec<_>>();
+            let TypeKind::Record(layout) = expression.ty.kind() else {
+                unreachable!("a record expression builds a record")
+            };
+            let fields: Vec<_> = layout
+                .iter()
+                .map(|(name, _)| {
+                    compiled_fields
+                        .iter()
+                        .find(|(found, _)| found == name)
+                        .map(|(_, field)| *field)
+                        .expect("a record expression gives each field of its type")
+                })
+                .collect();
+            builder.con(context.record_constructor_ids[&expression.ty], &fields)
+        }
+        ExprKind::Tuple(members) => {
+            let members: Vec<_> = members
+                .iter()
+                .map(|member| emit_expr(context, builder, member, locals))
+                .collect();
+            builder.con(context.record_constructor_ids[&expression.ty], &members)
+        }
+        // The replacements are evaluated first, in the order written, then
+        // the record is destructured and built again with them in their places.
+        ExprKind::Update(base, fields) => {
+            let record = emit_expr(context, builder, base, locals);
+            let replaced: Vec<_> = fields
+                .iter()
+                .map(|(name, field)| (*name, emit_expr(context, builder, field, locals)))
+                .collect();
+            let TypeKind::Record(layout) = expression.ty.kind() else {
+                unreachable!("an update builds a record")
+            };
+            let constructor = context.record_constructor_ids[&expression.ty];
+            builder.match_(
+                record,
+                context.type_ids[&expression.ty],
+                |builder, _, fields| {
+                    let rebuilt: Vec<_> = layout
+                        .iter()
+                        .zip(fields)
+                        .map(|((name, _), kept)| {
+                            replaced
+                                .iter()
+                                .find(|(found, _)| found == name)
+                                .map_or(*kept, |(_, value)| *value)
+                        })
+                        .collect();
+                    builder.con(constructor, &rebuilt)
+                },
+            )
+        }
+        ExprKind::Project(receiver, field) => {
+            let atom = emit_expr(context, builder, receiver, locals);
+            emit_projection(context, builder, atom, receiver.ty, *field)
+        }
+        // `left & right` answers the left where it is `False`, and `left |
+        // right` where it is `True`; only otherwise is the right evaluated.
+        ExprKind::Connective(connective, left, right) => {
+            let decided = match connective {
+                Connective::And => context.prelude.bool_false,
+                Connective::Or => context.prelude.bool_true,
+            };
+            let decided = context.constructor_ids[&(decided, left.ty)];
+            let left_value = emit_expr(context, builder, left, locals);
+            builder.match_(
+                left_value,
+                context.type_ids[&left.ty],
+                |builder, built, _| {
+                    if built == decided {
+                        left_value
+                    } else {
+                        emit_expr(context, builder, right, locals)
+                    }
+                },
+            )
+        }
+        ExprKind::DirectCall(key, arguments) => {
+            let arguments = arguments
+                .iter()
+                .map(|argument| emit_expr(context, builder, argument, locals))
+                .collect::<Vec<_>>();
+            builder.call(context.function_ids[key], &arguments)
+        }
+        ExprKind::Widen(value) => {
+            let atom = emit_expr(context, builder, value, locals);
+            context.widen(builder, atom, value.ty, expression.ty)
+        }
+        ExprKind::Try(_) => unreachable!("every `?` is bound on its own before emission"),
+        // Pattern compiling put each `return` where the function answers.
+        ExprKind::Return(value) => emit_expr(context, builder, value, locals),
+    }
+}
+
+fn emit_projection(
+    context: &EmitContext<'_>,
+    builder: &mut Builder<'_>,
+    receiver: Atom,
+    receiver_ty: Type,
+    field: Symbol,
+) -> Atom {
+    if let TypeKind::Record(fields) = receiver_ty.kind() {
+        let index = fields
+            .iter()
+            .position(|(name, _)| *name == field)
+            .expect("checked projection names a record field");
+        return builder.match_(receiver, context.type_ids[&receiver_ty], |_, _, values| {
+            values[index]
+        });
+    }
+    // A record wrapper holds its record's fields itself.
+    let TypeKind::Record(fields) = context.record_wrappers[&receiver_ty].kind() else {
+        unreachable!("record wrappers map to record types")
+    };
+    let index = fields
+        .iter()
+        .position(|(name, _)| *name == field)
+        .expect("checked projection names a record field");
+    builder.match_(receiver, context.type_ids[&receiver_ty], |_, _, values| {
+        values[index]
+    })
+}

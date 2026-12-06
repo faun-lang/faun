@@ -183,8 +183,8 @@ impl rewrite::Pass for Fit {
                 if rebuild.source().function(function).external().is_none() =>
             {
                 let args = pack(b, &rebuild.args(args), self.budget.params);
-                let answered = b.call(function, &args);
-                unpack(b, &answered, &rebuild.classes(results), self.budget.results)
+                let result = b.call(function, &args);
+                unpack(b, &result, &rebuild.classes(results), self.budget.results)
             }
             Op::If {
                 condition,
@@ -267,11 +267,11 @@ fn classes(classes: &[Class], limit: usize) -> Vec<Class> {
 ///
 /// What packs a run knows the classes of what it hands over, and what
 /// unpacks it the classes it takes, and the two differ where a narrower
-/// value is handed to something taking a wider one. A cell is laid out by
+/// value is passed to something taking a wider one. A cell is laid out by
 /// the classes it holds, so both lay it out by what neither can disagree on.
 const fn crossing(class: Class) -> Class {
     match class {
-        Class::Held(_) => Class::Word,
+        Class::Bounded(_) => Class::Word,
         other => other,
     }
 }
@@ -290,7 +290,7 @@ fn pack(b: &mut Builder, values: &[ValueId], limit: usize) -> Vec<ValueId> {
     packed
 }
 
-/// The run `pack` was handed, read back from what crossed. `classes` are
+/// The run `pack` was passed, read back from what crossed. `classes` are
 /// the classes of the run before packing.
 fn unpack(b: &mut Builder, crossed: &[ValueId], classes: &[Class], limit: usize) -> Vec<ValueId> {
     if classes.len() <= limit {
@@ -302,7 +302,7 @@ fn unpack(b: &mut Builder, crossed: &[ValueId], classes: &[Class], limit: usize)
     let crossed: Vec<_> = classes[limit - 1..].iter().copied().map(crossing).collect();
     let shape = b.shape(&crossed);
     for (index, &class) in (0u32..).zip(&classes[limit - 1..]) {
-        values.push(b.cell_field((class, shape), cell, index));
+        values.push(b.cell_field(class, shape, cell, index));
     }
     values
 }

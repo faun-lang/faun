@@ -9,11 +9,11 @@ the frontend, a program is only refused for what its target cannot do.
 
 ## API
 
-| Function              | Takes          | Answers                       |
-| --------------------- | -------------- | ----------------------------- |
-| `check_package`       | a package      | `Library`, or `Application`   |
-| `lower_to_barb`       | an application | its Barb, before optimization |
-| `lower_tests_to_barb` | a package      | Barb running its `expect`s    |
+| Function              | Input     | Returns                     |
+| --------------------- | --------- | --------------------------- |
+| `check_package`       | a package | `Library`, or `Application` |
+| `lower_to_barb`       | a package | the application as Barb     |
+| `lower_tests_to_barb` | a package | Barb running its `expect`s  |
 
 Each also takes the target, as a `Platform`. `Library` and `Application`
 are the two cases of `Package`; an application carries its Barb.
@@ -22,7 +22,7 @@ A package whose entry defines `main!` is an application. One that doesn't
 is a library, and the frontend's checks are all a library has: it never
 becomes Barb. The target matters to the frontend only through its host
 module, which says what `Host` offers, and the routines it provides:
-which there are, and which use up what they are handed. A `Platform` says
+which there are, and which consume their arguments. A `Platform` says
 exactly that much, and nothing about words, classes or images.
 
 The frontend depends on `faun-barb` alone. What becomes of its Barb --
@@ -35,18 +35,16 @@ sequence, and `faun_driver::platform` reads a `Platform` off a target.
 - **Types.** Hindley–Milner inference, with rows, and methods resolved by
   their receiver.
 - **Coverage.** Clauses and arms cover what they take apart.
-- **Functions are second class.** A function is handed to a call, never
-  held as a value.
+- **Functions are second class.** Functions can be passed as callbacks.
 - **Resources.** A resource is used up exactly once.
 - **Effects.** An effect is a name ending in `!`, and effects stand one to a
   line.
 - **The entry.** `main!` and the host meet the application's ABI.
 
-## What it hands Barb
+## What it lowers to Barb
 
 - Every definition at concrete types: monomorphized.
-- No function values: each set of callbacks a function is handed gets a
-  definition of its own.
+- No function values: each set of callbacks gets its own specialized definition.
 - Every call and construction saturated, every match covering its type.
 - Exactly one entry, `main!`'s.
 - Nothing about what a function means. Barb recognizes that from the code.

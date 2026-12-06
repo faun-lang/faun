@@ -1,4 +1,4 @@
-error: `==n` compares outside any `|`, which an alternative not holding it could not answer
+error: `==n` compares across alternatives, but another alternative may not bind it
  --> equal_to_a_name_compares_outside_any_or.fn:4:24
   |
 4 | pick(r, n) -> r is (Ok(==n) | Err(Gone))

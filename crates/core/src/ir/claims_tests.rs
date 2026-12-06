@@ -1,5 +1,6 @@
 use super::test_support::returned;
 use super::{Binary, Class, Op, Program, claims::place, validate};
+use super::{BufferPosition, BufferSlice};
 
 /// How many claims and releases `p` writes.
 fn counted(p: &Program) -> (usize, usize) {
@@ -19,25 +20,25 @@ fn counted(p: &Program) -> (usize, usize) {
 /// its last use, so it takes a claim of its own, and the second moves the
 /// buffer's claim; each longer buffer is given up after it is read.
 #[test]
-fn a_use_that_takes_a_claim_moves_it_where_it_is_last_and_takes_one_otherwise() {
+fn moves_claim_only_at_last_use() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
         let empty = b.buffer_empty(word);
         let one = b.constant(Class::Word, 1);
-        let [first, start] = b.buffer_push((empty, zero, zero), word, &[one]);
+        let [first, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[one]);
         let two = b.constant(Class::Word, 2);
-        let left = b.buffer_push((first, start, one), word, &[two]);
+        let left = b.buffer_push(BufferSlice::new(first, start, one), word, &[two]);
         let three = b.constant(Class::Word, 3);
-        let right = b.buffer_push((first, start, one), word, &[three]);
-        let a = b.buffer_field((Class::Word, word), left.into(), 0);
-        let c = b.buffer_field((Class::Word, word), right.into(), 0);
+        let right = b.buffer_push(BufferSlice::new(first, start, one), word, &[three]);
+        let a = b.buffer_field(Class::Word, word, left.into(), 0);
+        let c = b.buffer_field(Class::Word, word, right.into(), 0);
         let sum = b.binary(Binary::Add, a, c);
         b.ret(&[sum]);
     });
     validate(&p).unwrap();
-    let placed = place(&p, 64, true);
+    let placed = place(&p, 64, super::natural::HeapGrowth::Dynamic);
     validate(&placed).unwrap();
     assert_eq!(counted(&p), (0, 0));
     assert_eq!(counted(&placed), (1, 2));
@@ -48,7 +49,7 @@ fn a_use_that_takes_a_claim_moves_it_where_it_is_last_and_takes_one_otherwise() 
 /// Every claim to a natural a word holds goes: a byte widened, and that
 /// doubled, are each held in a word, so neither is counted.
 #[test]
-fn a_natural_held_in_its_word_takes_no_claim() {
+fn skips_claim_for_word_sized_natural() {
     let (mut p, main) = Program::new("main");
     let keep = p.declare("keep", &[Class::Natural, Class::Natural], &[Class::Word]);
     p.define(keep, |b, params| {
@@ -61,27 +62,27 @@ fn a_natural_held_in_its_word_takes_no_claim() {
         let byte = b.constant(Class::fixed(8), 200);
         let wide = b.convert(Class::Natural, byte);
         let doubled = b.binary(Binary::Add, wide, wide);
-        let answer = b.call(keep, &[doubled, wide]);
-        b.ret(&answer);
+        let result = b.call(keep, &[doubled, wide]);
+        b.ret(&result);
     });
     validate(&p).unwrap();
-    let placed = place(&p, 64, true);
+    let placed = place(&p, 64, super::natural::HeapGrowth::Dynamic);
     let elided = super::claims::elide(&placed, 64);
     validate(&elided).unwrap();
     assert_eq!(counted(&elided), (0, 0));
     assert_eq!(returned(&elided, elided.entry()), returned(&p, p.entry()));
 }
 
-/// A loop reading a buffer it hands on as it came, round after round,
+/// A loop reading a buffer it forwards as it came, round after round,
 /// borrows it: the loop takes no claim to it, carries none round and gives
 /// none up, and the function handing it in borrows it from its caller.
 #[test]
-fn a_loop_reading_what_it_hands_on_as_it_came_borrows_it() {
+fn borrows_unchanged_loop_state() {
     use super::ownership::owned_parameters;
     let (p, sum) = summed();
     validate(&p).unwrap();
     assert!(!owned_parameters(&p)[sum.index()][0]);
-    let placed = place(&p, 64, true);
+    let placed = place(&p, 64, super::natural::HeapGrowth::Dynamic);
     validate(&placed).unwrap();
     let body = placed.function(sum).body().unwrap();
     assert_eq!(
@@ -105,27 +106,27 @@ fn summed() -> (Program, super::FunctionId) {
     );
     p.define(sum, |b, params| {
         let zero = b.constant(Class::Word, 0);
-        let answer = b.loop_(&[params[0], zero, zero], &[Class::Word], |b, state| {
+        let result = b.loop_(&[params[0], zero, zero], &[Class::Word], |b, state| {
             let (buffer, at, total) = (state[0], state[1], state[2]);
             let done = b.compare(super::Relation::Equal, at, params[2]);
-            b.leave_if(done, |b| b.break_(&[total]));
+            b.exit_if(done, |b| b.break_(&[total]));
             let start = b.binary(Binary::Add, params[1], at);
-            let read = b.buffer_field((Class::Word, word), (buffer, start), 0);
+            let read = b.buffer_field(Class::Word, word, BufferPosition::new(buffer, start), 0);
             let total = b.binary(Binary::Add, total, read);
             let one = b.constant(Class::Word, 1);
             let next = b.binary(Binary::Add, at, one);
             b.continue_(&[buffer, next, total]);
         });
-        b.ret(&answer);
+        b.ret(&result);
     });
     p.define(main, |b, _| {
         let zero = b.constant(Class::Word, 0);
         let empty = b.buffer_empty(word);
         let seven = b.constant(Class::Word, 7);
-        let [one, start] = b.buffer_push((empty, zero, zero), word, &[seven]);
+        let [one, start] = b.buffer_push(BufferSlice::new(empty, zero, zero), word, &[seven]);
         let count = b.constant(Class::Word, 1);
-        let answer = b.call(sum, &[one, start, count]);
-        b.ret(&answer);
+        let result = b.call(sum, &[one, start, count]);
+        b.ret(&result);
     });
     (p, sum)
 }
@@ -135,28 +136,32 @@ fn summed() -> (Program, super::FunctionId) {
 /// claim for the two, so nothing is claimed, and legalization turns the
 /// front round where nothing else holds the buffer.
 #[test]
-fn a_front_turned_round_before_its_own_rest_takes_one_claim_for_both() {
+fn shares_claim_for_self_prepend() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let word = b.shape(&[Class::Word]);
         let zero = b.constant(Class::Word, 0);
         let empty = b.buffer_empty(word);
-        let mut list = (empty, zero, zero);
+        let mut list = BufferSlice::new(empty, zero, zero);
         for (value, len) in [(3, 1), (2, 2), (1, 3)] {
             let value = b.constant(Class::Word, value);
             let [buffer, start] = b.buffer_push(list, word, &[value]);
-            list = (buffer, start, b.constant(Class::Word, len));
+            list = BufferSlice::new(buffer, start, b.constant(Class::Word, len));
         }
-        let (buffer, start, _) = list;
+        let BufferSlice { buffer, start, .. } = list;
         let two = b.constant(Class::Word, 2);
         let one = b.constant(Class::Word, 1);
         let rest = b.binary(Binary::Add, start, two);
-        let turned = b.buffer_prepend((buffer, rest, one), (buffer, start, two), word);
-        let first = b.buffer_field((Class::Word, word), turned.into(), 0);
+        let turned = b.buffer_prepend(
+            BufferSlice::new(buffer, rest, one),
+            BufferSlice::new(buffer, start, two),
+            word,
+        );
+        let first = b.buffer_field(Class::Word, word, turned.into(), 0);
         b.ret(&[first]);
     });
     validate(&p).unwrap();
-    let placed = place(&p, 64, true);
+    let placed = place(&p, 64, super::natural::HeapGrowth::Dynamic);
     validate(&placed).unwrap();
     assert_eq!(counted(&placed).0, 0);
     assert_eq!(returned(&placed, placed.entry()), [2u8.into()]);

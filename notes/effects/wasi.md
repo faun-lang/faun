@@ -17,7 +17,7 @@ WASI has already worked through most of the questions these notes ask.
    descriptor and may not escape it.
 3. **CloudABI (2014–2016, Nuxi, led by Ed Schouten).** CloudABI is a
    POSIX-like ABI made only of the capability-mode subset: no `open` of an
-   absolute path, only `openat` from a descriptor that was handed in. Programs
+   absolute path, only `openat` from a descriptor that was passed in. Programs
    received their descriptors at startup through a configuration. It never
    became widespread, and its authors later pointed users to WASI instead.
 4. **Emscripten (2011 onward).** Early wasm, and asm.js before it, emulated

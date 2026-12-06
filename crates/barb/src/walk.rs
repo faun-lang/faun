@@ -62,16 +62,25 @@ pub(super) fn reads(program: &Program, exprs: impl Iterator<Item = ExprId>, leve
         .sum()
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct TopMatch {
+    pub(super) subject: usize,
+    pub(super) arms: Range,
+}
+
 /// A body that is nothing but a match: which local it takes apart, which
 /// with no bindings before it is a parameter, and its arms.
-pub(super) fn top_match(program: &Program, body: Body) -> Option<(usize, Range)> {
+pub(super) fn top_match(program: &Program, body: Body) -> Option<TopMatch> {
     if !body.bindings.is_empty() {
         return None;
     }
     let Expr::Match(Atom(on), arms) = program.expr(body.tail) else {
         return None;
     };
-    Some((on.index(), arms))
+    Some(TopMatch {
+        subject: on.index(),
+        arms,
+    })
 }
 
 /// A match's two arms, `first`'s before `second`'s, whichever order the

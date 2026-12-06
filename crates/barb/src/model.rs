@@ -11,7 +11,7 @@ use crate::index::index;
 // here, so a program is a self-contained value and two of them cannot
 // disagree about what a symbol means.
 //
-// Each ID is handed out by the program that holds what it names, and read
+// Each ID is passed out by the program that holds what it names, and read
 // back by position only to key a side table: what a program has is walked
 // through it, as `Program::function_ids` walks its functions, and no tier
 // below makes an ID from a position. The tests of those tiers do, to name
@@ -69,8 +69,14 @@ pub struct Type {
     pub name: Symbol,
     /// Whether diagnostic rendering writes this type at each use rather than
     /// as a separate declaration.
-    pub(super) inline: bool,
+    pub(super) display: TypeDisplay,
     pub(super) definition: TypeDefinition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TypeDisplay {
+    Inline,
+    Declaration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +89,7 @@ impl Type {
     /// Return whether diagnostic rendering omits a separate declaration.
     #[must_use]
     pub const fn is_inline(&self) -> bool {
-        self.inline
+        matches!(self.display, TypeDisplay::Inline)
     }
 
     /// Constructors are assigned once, including an empty run for an empty type.

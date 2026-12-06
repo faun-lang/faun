@@ -1,7 +1,7 @@
 //! The first-order program resource checking and pattern compilation read.
 //!
 //! [`crate::callbacks`] leaves no function value: every callback is made
-//! into the definition it is handed to, and every call of one is direct.
+//! into the definition it is passed to, and every call of one is direct.
 //! What is left is the specialized program with nothing but data flowing
 //! between definitions, which these types say by being specialization's at
 //! [`FirstOrder`], a phase with no values, so that no function value can be
@@ -20,3 +20,4 @@ pub(crate) type Binding = s::Binding<FirstOrder>;
 pub(crate) type Expr = s::Expr<FirstOrder>;
 pub(crate) type ExprKind = s::ExprKind<FirstOrder>;
 pub(crate) type Arm = s::Arm<FirstOrder>;
+pub(crate) type GuardedPattern = s::GuardedPattern<FirstOrder>;

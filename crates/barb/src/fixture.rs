@@ -5,7 +5,7 @@
 //! clause, so recognition, folding and bounds see the same shapes they see
 //! from source. Tests add their own declarations and entry to `program`.
 
-use super::{ConstId, CtorId, FnId, Program, TypeId};
+use super::{ConstId, CtorId, FnId, Program, TypeId, constructor};
 
 #[derive(Debug)]
 pub struct Library {
@@ -41,9 +41,15 @@ impl Library {
     pub fn new() -> Self {
         let mut p = Program::default();
         let nat = p.declare_type("Nat");
-        p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
+        p.define_type(
+            nat,
+            &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+        );
         let bool_ = p.declare_type("Bool");
-        p.define_type(bool_, &[("False", &[]), ("True", &[])]);
+        p.define_type(
+            bool_,
+            &[constructor("False", &[]), constructor("True", &[])],
+        );
         let (zero, succ) = (p.ctor_at(nat, 0), p.ctor_at(nat, 1));
         let (false_, true_) = (p.ctor_at(bool_, 0), p.ctor_at(bool_, 1));
         let two = [nat, nat];
@@ -96,9 +102,9 @@ impl Library {
         });
 
         let equals = p.declare("equals", &two, bool_);
-        compare(&mut p, equals, (nat, zero), [true_, false_, false_]);
+        compare(&mut p, equals, nat, zero, [true_, false_, false_]);
         let less_than = p.declare("less_than", &two, bool_);
-        compare(&mut p, less_than, (nat, zero), [false_, true_, false_]);
+        compare(&mut p, less_than, nat, zero, [false_, true_, false_]);
 
         // mod(a, Zero) -> a
         // mod(Zero Succ(b)) -> Zero
@@ -199,11 +205,11 @@ impl Library {
     }
 }
 
-/// A comparison written as its four clauses: both nought, nought against
-/// more, more against nought, and a step down on both sides. `answers` are
+/// A comparison written as its four clauses: both zero, zero against
+/// more, more against zero, and a step down on both sides. `constructors` are
 /// the tags for the first three.
-fn compare(p: &mut Program, id: FnId, (nat, zero): (TypeId, CtorId), answers: [CtorId; 3]) {
-    let [both, below, above] = answers;
+fn compare(p: &mut Program, id: FnId, nat: TypeId, zero: CtorId, constructors: [CtorId; 3]) {
+    let [both, below, above] = constructors;
     p.define(id, |b, args| {
         b.match_(args[0], nat, |b, ctor, left| {
             let left_zero = ctor == zero;
@@ -221,7 +227,7 @@ fn compare(p: &mut Program, id: FnId, (nat, zero): (TypeId, CtorId), answers: [C
 
 /// Give `program` an entry reaching every one of `roots`.
 ///
-/// The entry is handed each root's parameters from outside, calls each root
+/// The entry is passed each root's parameters from outside, calls each root
 /// with its own, and answers all their answers together. A test about several definitions is then one
 /// program with one entry, as every program is, and nothing it checks is
 /// unreachable.
@@ -230,28 +236,28 @@ pub fn enter(program: &mut Program, roots: &[FnId]) -> FnId {
         .iter()
         .map(|&id| program.function(id).result)
         .collect();
-    let answers = program.declare_type("Entered");
-    program.define_type(answers, &[("Entered", &results)]);
-    let answer = program.ctor_at(answers, 0);
+    let result_type = program.declare_type("Entered");
+    program.define_type(result_type, &[constructor("Entered", &results)]);
+    let result_ctor = program.ctor_at(result_type, 0);
     let params: Vec<TypeId> = roots
         .iter()
         .flat_map(|&id| program.params(id).to_vec())
         .collect();
     let counts: Vec<usize> = roots.iter().map(|&id| program.params(id).len()).collect();
-    let entry = program.declare("enter", &params, answers);
+    let entry = program.declare("enter", &params, result_type);
     let roots = roots.to_vec();
     program.define(entry, |b, args| {
-        let mut taken = 0;
-        let answered: Vec<_> = roots
+        let mut offset = 0;
+        let call_results: Vec<_> = roots
             .iter()
             .zip(&counts)
             .map(|(&root, &count)| {
-                let called = b.call(root, &args[taken..taken + count]);
-                taken += count;
+                let called = b.call(root, &args[offset..offset + count]);
+                offset += count;
                 called
             })
             .collect();
-        b.con(answer, &answered)
+        b.con(result_ctor, &call_results)
     });
     program.set_entry(entry);
     entry
@@ -263,7 +269,7 @@ mod tests {
     use crate::Operation;
 
     #[test]
-    fn every_operation_is_recognised_from_its_equations() {
+    fn recognizes_fixture_arithmetic() {
         let mut library = Library::new();
         let operations = [
             library.add,
@@ -295,9 +301,8 @@ mod tests {
         ));
     }
 
-    /// A program built on the library folds to what its arithmetic says.
     #[test]
-    fn a_program_on_the_library_answers_its_arithmetic() {
+    fn evaluates_fixture_arithmetic() {
         let mut library = Library::new();
         let (two, three) = (library.number(2), library.number(3));
         let (nat, bool_) = (library.nat, library.bool_);

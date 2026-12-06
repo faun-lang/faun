@@ -205,7 +205,7 @@ pub fn decimal(numeral: Numeral, source: &str) -> Result<(BigUint, u32), Literal
         .filter(|magnitude| *magnitude <= EXPONENT_LIMIT)
         .ok_or_else(|| {
             error(format!(
-                "the exponent of `{text}` reaches past {EXPONENT_LIMIT}, where every float is nought or infinite"
+                "the exponent of `{text}` is outside ±{EXPONENT_LIMIT}, beyond which floats round to zero or infinity"
             ))
         })?;
     let places = u32::try_from(fraction.len()).map_err(|_| error("too many digits".into()))?;

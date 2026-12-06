@@ -1,13 +1,15 @@
 use super::{Class, Op, Program, Returns, evaluate, validate};
 use crate::platform::Routines;
+use barb::constructor;
 use barb::fixture::Library;
+use barb::parameter;
 use barb::{Atom, Builder, CtorId, FnId, TypeId};
 use num_bigint::BigUint;
 
 const ZERO: Class = Class::fixed(0);
 const BIT: Class = Class::fixed(1);
 
-/// The arithmetic library with the authority an entry is handed and the two
+/// The arithmetic library with the authority an entry is passed and the two
 /// routines these programs call: `read_byte!`, bounded as its routine says, and
 /// `exit!`, which does not come back.
 struct Hosted {
@@ -36,7 +38,7 @@ impl Hosted {
     /// Declare the entry, `main!(host)`, which leaves through `exit!`.
     fn main(&mut self, body: impl FnOnce(&mut Builder, Atom) -> Atom) {
         let p = &mut self.library.program;
-        let main = p.declare_named("main!", &[("host", self.host)], self.never);
+        let main = p.declare_named("main!", &[parameter("host", self.host)], self.never);
         p.define(main, |b, args| body(b, args[0]));
         p.set_entry(main);
     }
@@ -54,7 +56,7 @@ impl Hosted {
 /// answering `(host, never, input, exit)`.
 fn host_routines(p: &mut barb::Program, nat: TypeId) -> (TypeId, TypeId, FnId, FnId) {
     let host = p.declare_type("Host");
-    p.define_type(host, &[("Host", &[])]);
+    p.define_type(host, &[constructor("Host", &[])]);
     let never = p.declare_type("Never");
     p.define_type(never, &[]);
     let input = p.declare("read_byte!", &[host], nat);
@@ -62,15 +64,38 @@ fn host_routines(p: &mut barb::Program, nat: TypeId) -> (TypeId, TypeId, FnId, F
     (host, never, input, exit)
 }
 
+#[derive(Clone, Copy)]
+struct Natural {
+    ty: TypeId,
+    zero: CtorId,
+    succ: CtorId,
+}
+
+impl Natural {
+    fn of(library: &Library) -> Self {
+        Self {
+            ty: library.nat,
+            zero: library.zero,
+            succ: library.succ,
+        }
+    }
+}
+
 /// `n` as the chain of constructors a program writes for it.
-fn written(b: &mut Builder, (zero, succ): (CtorId, CtorId), n: usize) -> Atom {
-    let nought = b.con(zero, &[]);
-    (0..n).fold(nought, |held, _| b.con(succ, &[held]))
+fn written(b: &mut Builder, Natural { zero, succ, .. }: Natural, n: usize) -> Atom {
+    let zero_value = b.con(zero, &[]);
+    (0..n).fold(zero_value, |value, _| b.con(succ, &[value]))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Optimization {
+    Scheduled,
+    Unoptimized,
 }
 
 /// Every stage, or none of them.
-fn stages(optimized: bool) -> fn(&mut barb::Program) {
-    if optimized {
+fn stages(optimization: Optimization) -> fn(&mut barb::Program) {
+    if optimization == Optimization::Scheduled {
         barb::test_support::schedule
     } else {
         |_| {}
@@ -86,19 +111,19 @@ fn without_laws(program: &mut barb::Program) {
 }
 
 #[test]
-fn zero_constants_choose_fixed0_but_the_entry_still_returns_a_word() {
+fn lowers_zero_constant_with_word_entry_result() {
     for word_bits in [16, 32, 64] {
         for (value, bits) in [(0, 0), (1, 1), (2, 2)] {
-            for optimized in [true, false] {
+            for optimization in [Optimization::Scheduled, Optimization::Unoptimized] {
                 let routines = Routines::builtin().with_word(word_bits);
                 let mut hosted = Hosted::new();
-                let nat = (hosted.library.zero, hosted.library.succ);
+                let nat = Natural::of(&hosted.library);
                 let exit = hosted.exit;
                 hosted.main(|b, host| {
                     let status = written(b, nat, value);
                     b.call(exit, &[host, status])
                 });
-                let program = hosted.lower(&routines, stages(optimized));
+                let program = hosted.lower(&routines, stages(optimization));
                 let entry = program.function(program.entry());
                 assert_eq!(program.signature(entry.returns.classes()), [Class::Word]);
                 let body = entry.body().unwrap();
@@ -116,24 +141,26 @@ fn zero_constants_choose_fixed0_but_the_entry_still_returns_a_word() {
 /// Computing it calls `read_byte!` again: knowing the result must not erase that
 /// call. Optimized or not, since inlining would otherwise remove the calls
 /// and joins these tests are about.
-fn program(word_bits: u16, optimized: bool) -> Program {
-    let routines = Routines::builtin().with_word(word_bits);
+fn program(bits: u16, mode: Optimization) -> Program {
     let mut hosted = Hosted::new();
     let (host, input, exit) = (hosted.host, hosted.input, hosted.exit);
     let library = &hosted.library;
     let (nat, bool_, equals) = (library.nat, library.bool_, library.equals);
+    let natural = Natural::of(library);
     let (zero, succ, yes) = (library.zero, library.succ, library.true_);
     let p = &mut hosted.library.program;
 
     // keep_zero!(h, n) -> observed = read_byte!(h) n
-    let keep_zero = p.declare_named("keep_zero!", &[("h", host), ("n", nat)], nat);
+    let keep_params = [parameter("h", host), parameter("n", nat)];
+    let keep_zero = p.declare_named("keep_zero!", &keep_params, nat);
     p.define(keep_zero, |b, args| {
         b.call(input, &[args[0]]);
         args[1]
     });
     // select_zero!(h, False) -> keep_zero!(h, Zero)
     // select_zero!(h, True) -> keep_zero!(h, Zero)
-    let select_zero = p.declare_named("select_zero!", &[("h", host), ("flag", bool_)], nat);
+    let select_params = [parameter("h", host), parameter("flag", bool_)];
+    let select_zero = p.declare_named("select_zero!", &select_params, nat);
     p.define(select_zero, |b, args| {
         b.match_(args[1], bool_, |b, _, _| {
             let zero = b.con(zero, &[]);
@@ -154,19 +181,19 @@ fn program(word_bits: u16, optimized: bool) -> Program {
     });
     hosted.main(|b, host| {
         let count = b.call(input, &[host]);
-        let one = written(b, (zero, succ), 1);
+        let one = written(b, natural, 1);
         let first = b.call(equals, &[count, one]);
         let z = b.call(select_zero, &[host, first]);
         let status = b.call(zero_or_one, &[first, z]);
         b.call(exit, &[host, status])
     });
-    hosted.lower(&routines, stages(optimized))
+    hosted.lower(&Routines::builtin().with_word(bits), stages(mode))
 }
 
 #[test]
-fn zero_parameters_results_and_joins_are_not_erased() {
+fn preserves_zero_width_parameters_results_and_joins() {
     for word_bits in [16, 32, 64] {
-        let p = program(word_bits, false);
+        let p = program(word_bits, Optimization::Unoptimized);
         for (name, params, result) in [
             ("keep_zero!", vec![ZERO], ZERO),
             ("select_zero!", vec![BIT], ZERO),
@@ -201,17 +228,18 @@ fn zero_parameters_results_and_joins_are_not_erased() {
 }
 
 #[test]
-fn range_proven_zero_arithmetic_selects_fixed0() {
+fn selects_zero_width_for_proven_zero_arithmetic() {
     for word_bits in [16, 32, 64] {
         let routines = Routines::builtin().with_word(word_bits);
         let mut hosted = Hosted::new();
         let (input, exit) = (hosted.input, hosted.exit);
         let library = &hosted.library;
-        let (zero, succ, modulo) = (library.zero, library.succ, library.modulo);
+        let natural = Natural::of(library);
+        let modulo = library.modulo;
         // main!(h) -> n = read_byte!(h) exit!(h mod(n Succ(Zero)))
         hosted.main(|b, host| {
             let n = b.call(input, &[host]);
-            let one = written(b, (zero, succ), 1);
+            let one = written(b, natural, 1);
             let status = b.call(modulo, &[n, one]);
             b.call(exit, &[host, status])
         });
@@ -272,11 +300,18 @@ struct Comparisons {
 )]
 fn comparisons(
     p: &mut barb::Program,
-    (nat, zero, succ): (TypeId, CtorId, CtorId),
+    Natural {
+        ty: nat,
+        zero,
+        succ,
+    }: Natural,
     order: [&str; 2],
 ) -> Comparisons {
     let bool_ = p.declare_type("Bool");
-    p.define_type(bool_, &[(order[0], &[]), (order[1], &[])]);
+    p.define_type(
+        bool_,
+        &[constructor(order[0], &[]), constructor(order[1], &[])],
+    );
     let named = |p: &barb::Program, name: &str| {
         (0..2)
             .map(|tag| p.ctor_at(bool_, tag))
@@ -345,33 +380,29 @@ fn comparisons(
 }
 
 /// `probe(n)`, answering what `probe` asks of `n`.
-fn declare_probe(
-    p: &mut barb::Program,
-    (nat, zero, succ): (TypeId, CtorId, CtorId),
-    ops: &Comparisons,
-    probe: Probe,
-) -> FnId {
-    let id = p.declare("probe", &[nat], ops.bool_);
+fn declare_probe(p: &mut barb::Program, natural: Natural, ops: &Comparisons, probe: Probe) -> FnId {
+    let id = p.declare("probe", &[natural.ty], ops.bool_);
+    let zero = natural.zero;
     p.define(id, |b, args| {
         let n = args[0];
         match probe {
             Probe::IsOne => {
-                let one = written(b, (zero, succ), 1);
+                let one = written(b, natural, 1);
                 b.call(ops.equals, &[n, one])
             }
             Probe::BelowOne => {
-                let one = written(b, (zero, succ), 1);
+                let one = written(b, natural, 1);
                 b.call(ops.less_than, &[n, one])
             }
             Probe::DividesByOne => {
-                let one = written(b, (zero, succ), 1);
+                let one = written(b, natural, 1);
                 let r = b.call(ops.modulo, &[n, one]);
-                let nought = b.con(zero, &[]);
-                b.call(ops.equals, &[r, nought])
+                let zero_value = b.con(zero, &[]);
+                b.call(ops.equals, &[r, zero_value])
             }
             Probe::BelowZero => {
-                let nought = b.con(zero, &[]);
-                b.call(ops.less_than, &[n, nought])
+                let zero_value = b.con(zero, &[]);
+                b.call(ops.less_than, &[n, zero_value])
             }
         }
     });
@@ -388,25 +419,36 @@ fn comparison_programs(word_bits: u16, order: [&str; 2], probe: Probe) -> (Progr
     let routines = Routines::builtin().with_word(word_bits);
     let mut p = barb::Program::default();
     let nat = p.declare_type("Nat");
-    p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-    let (zero, succ) = (p.ctor_at(nat, 0), p.ctor_at(nat, 1));
+    p.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+    );
+    let natural = Natural {
+        ty: nat,
+        zero: p.ctor_at(nat, 0),
+        succ: p.ctor_at(nat, 1),
+    };
     let (host, never, input, exit) = host_routines(&mut p, nat);
-    let ops = comparisons(&mut p, (nat, zero, succ), order);
-    let probe = declare_probe(&mut p, (nat, zero, succ), &ops, probe);
+    let ops = comparisons(&mut p, natural, order);
+    let probe = declare_probe(&mut p, natural, &ops, probe);
     // status!(h, False) -> exit!(h, Zero)
     // status!(h, True) -> exit!(h, Succ(Zero))
-    let status = p.declare_named("status!", &[("h", host), ("flag", ops.bool_)], never);
+    let status = p.declare_named(
+        "status!",
+        &[parameter("h", host), parameter("flag", ops.bool_)],
+        never,
+    );
     p.define(status, |b, args| {
         b.match_(args[1], ops.bool_, |b, ctor, _| {
-            let answer = written(b, (zero, succ), usize::from(ctor != ops.no));
-            b.call(exit, &[args[0], answer])
+            let status = written(b, natural, usize::from(ctor != ops.no));
+            b.call(exit, &[args[0], status])
         })
     });
-    let main = p.declare_named("main!", &[("h", host)], never);
+    let main = p.declare_named("main!", &[parameter("h", host)], never);
     p.define(main, |b, args| {
         let n = b.call(input, &[args[0]]);
-        let asked = b.call(probe, &[n]);
-        b.call(status, &[args[0], asked])
+        let result = b.call(probe, &[n]);
+        b.call(status, &[args[0], result])
     });
     p.set_entry(main);
 
@@ -452,10 +494,10 @@ fn comparison_arms(p: &Program, yes_tag: u64) {
 }
 
 #[test]
-fn comparison_arms_use_minimal_constants_and_a_wide_enough_join() {
+fn narrows_comparison_arms_and_fits_join() {
     for word_bits in [16, 32, 64] {
         for (order, yes_tag) in [(["False", "True"], 1), (["True", "False"], 0)] {
-            for (probe, answers, known) in [
+            for (probe, expected_values, known) in [
                 (Probe::IsOne, [0u8, 1, 0, 0], None),
                 (Probe::BelowOne, [1, 0, 0, 0], None),
                 (Probe::DividesByOne, [1, 1, 1, 1], Some(true)),
@@ -472,7 +514,7 @@ fn comparison_arms_use_minimal_constants_and_a_wide_enough_join() {
                         "a proven zero is narrowed after the join"
                     );
                 }
-                for (input, answer) in [0, 1, 2, 33].into_iter().zip(answers) {
+                for (input, expected) in [0, 1, 2, 33].into_iter().zip(expected_values) {
                     for p in [&lowered, &optimized] {
                         let mut host = Host {
                             input,
@@ -481,7 +523,7 @@ fn comparison_arms_use_minimal_constants_and_a_wide_enough_join() {
                         let result = evaluate_entry(p, word_bits, &mut host);
                         assert_eq!(
                             result.halted().unwrap(),
-                            [BigUint::from(answer)],
+                            [BigUint::from(expected)],
                             "{order:?}: {probe:?}, input={input}"
                         );
                         assert_eq!(host.calls, ["read_byte!", "exit!"]);
@@ -535,10 +577,10 @@ impl evaluate::Host for Host {
 }
 
 #[test]
-fn zero_results_preserve_eager_calls_and_nonreturning_execution() {
+fn preserves_eager_and_terminal_calls_for_zero_results() {
     for word_bits in [16, 32, 64] {
-        for optimized in [true, false] {
-            let p = program(word_bits, optimized);
+        for optimization in [Optimization::Scheduled, Optimization::Unoptimized] {
+            let p = program(word_bits, optimization);
             for input in [1, 2, 33] {
                 for halt_on_read in [None, Some(2)] {
                     let mut host = Host {
@@ -547,12 +589,12 @@ fn zero_results_preserve_eager_calls_and_nonreturning_execution() {
                         ..Host::default()
                     };
                     let result = evaluate_entry(&p, word_bits, &mut host);
-                    let (answer, calls): (u8, &[&str]) = if halt_on_read.is_some() {
+                    let (expected, calls): (u8, &[&str]) = if halt_on_read.is_some() {
                         (7, &["read_byte!", "read_byte!"])
                     } else {
                         (u8::from(input == 1), &["read_byte!", "read_byte!", "exit!"])
                     };
-                    assert_eq!(result.halted().unwrap(), [BigUint::from(answer)]);
+                    assert_eq!(result.halted().unwrap(), [BigUint::from(expected)]);
                     assert_eq!(host.calls, calls);
                 }
             }

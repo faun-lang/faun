@@ -1,4 +1,4 @@
-# A string known before the program runs is handed over where it lies.
+# A string known before the program runs is passed over where it lies.
 
 import std.host {Host}
 

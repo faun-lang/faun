@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap as HashMap;
 use num_bigint::BigUint;
 
 use super::{
-    Constant, ConstructionError, Held, Value, checked, encode, write_natural, write_number,
+    Constant, ConstructionError, OwnedConstant, Value, checked, encode, write_natural, write_number,
 };
 use crate::budget::LimitExceeded;
 use crate::index::Pool;
@@ -26,7 +26,7 @@ pub(crate) struct ConstantPool {
     /// Each constant held, by its type and encoding: one written again is
     /// the one already held, so a value is one constant however many times
     /// a program writes it.
-    held: HashMap<(TypeId, Box<[u8]>), ConstId>,
+    interned: HashMap<(TypeId, Box<[u8]>), ConstId>,
 }
 
 impl ConstantPool {
@@ -45,7 +45,7 @@ impl ConstantPool {
         value: &Value,
     ) -> Result<ConstId, ConstructionError> {
         checked::tree(types, owner, value)?;
-        Ok(self.hold(owner, |out| encode(types, owner, value, out)))
+        Ok(self.intern_with(owner, |out| encode(types, owner, value, out)))
     }
 
     pub(crate) fn number(
@@ -55,7 +55,7 @@ impl ConstantPool {
         value: u64,
     ) -> Result<ConstId, ConstructionError> {
         checked::natural(types, owner)?;
-        Ok(self.hold(owner, |out| write_number(value, out)))
+        Ok(self.intern_with(owner, |out| write_number(value, out)))
     }
 
     pub(crate) fn natural(
@@ -65,7 +65,7 @@ impl ConstantPool {
         value: &BigUint,
     ) -> Result<ConstId, ConstructionError> {
         checked::natural(types, owner)?;
-        Ok(self.hold(owner, |out| write_natural(value, out)))
+        Ok(self.intern_with(owner, |out| write_natural(value, out)))
     }
 
     pub(crate) fn byte_spine(
@@ -76,7 +76,7 @@ impl ConstantPool {
     ) -> Result<ConstId, ConstructionError> {
         checked::byte_spine(types, owner)?;
         let count = u64::try_from(bytes.len()).map_err(|_| LimitExceeded::ValueSize)?;
-        Ok(self.hold(owner, |out| {
+        Ok(self.intern_with(owner, |out| {
             write_number(count, out);
             for &byte in bytes {
                 write_number(u64::from(byte), out);
@@ -88,18 +88,18 @@ impl ConstantPool {
     /// as its own is, constructor for constructor, so it is encoded alike.
     pub(crate) fn retyped(&mut self, id: ConstId, owner: TypeId) -> ConstId {
         let bytes = self.bytes(id).to_vec();
-        self.hold(owner, |out| out.extend_from_slice(&bytes))
+        self.intern_with(owner, |out| out.extend_from_slice(&bytes))
     }
 
-    pub(crate) fn intern_held(&mut self, value: &Held) -> ConstId {
-        self.hold(value.owner(), |out| out.extend_from_slice(value.encoded()))
+    pub(crate) fn intern_owned(&mut self, value: &OwnedConstant) -> ConstId {
+        self.intern_with(value.owner(), |out| out.extend_from_slice(value.encoded()))
     }
 
-    fn hold(&mut self, owner: TypeId, write: impl FnOnce(&mut Vec<u8>)) -> ConstId {
+    fn intern_with(&mut self, owner: TypeId, write: impl FnOnce(&mut Vec<u8>)) -> ConstId {
         let start = self.bytes.len();
         write(&mut self.bytes);
         let key = (owner, Box::from(&self.bytes[start..]));
-        if let Some(&id) = self.held.get(&key) {
+        if let Some(&id) = self.interned.get(&key) {
             self.bytes.truncate(start);
             return id;
         }
@@ -107,7 +107,7 @@ impl ConstantPool {
             owner,
             bytes: Range::of(start, self.bytes.len() - start),
         });
-        self.held.insert(key, id);
+        self.interned.insert(key, id);
         id
     }
 }
@@ -119,11 +119,11 @@ mod tests {
     use crate::{Ctor, CtorId, Symbol, Type};
 
     #[test]
-    fn a_pool_needs_only_declarations_not_a_program_or_name_table() {
+    fn encodes_constants_from_declarations() {
         let mut types = Pool::default();
         let nat = types.push(Type {
             name: Symbol::at(0),
-            inline: false,
+            display: crate::model::TypeDisplay::Declaration,
             definition: TypeDefinition::Defined(Range::of(0, 2)),
         });
         let mut ctors = Pool::default();

@@ -6,6 +6,12 @@ use super::model::{Body, ConstId, Expr, ExprId, FnId, Range, Symbol, TypeId};
 use super::program::Program;
 use super::{Facts, Operation, SequenceOperation};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntrinsicTraversal {
+    IncludeBodies,
+    SkipBodies,
+}
+
 impl Program {
     /// The whole program: its types, then its functions.
     #[must_use]
@@ -60,8 +66,8 @@ impl Program {
         let Some(entry) = self.entry else {
             return vec![true; count];
         };
-        let through = self.reached(entry, facts, true);
-        let around = self.reached(entry, facts, false);
+        let through = self.reached(entry, facts, IntrinsicTraversal::IncludeBodies);
+        let around = self.reached(entry, facts, IntrinsicTraversal::SkipBodies);
         through
             .iter()
             .zip(around)
@@ -70,15 +76,22 @@ impl Program {
     }
 
     /// Which definitions `entry` reaches, going into answered definitions'
-    /// bodies only where `answered` says to.
-    fn reached(&self, entry: FnId, facts: Option<&Facts>, answered: bool) -> Vec<bool> {
+    /// bodies only when they are included.
+    fn reached(
+        &self,
+        entry: FnId,
+        facts: Option<&Facts>,
+        intrinsics: IntrinsicTraversal,
+    ) -> Vec<bool> {
         let mut reached = vec![false; self.functions().len()];
         let mut waiting = vec![entry];
         while let Some(id) = waiting.pop() {
             if std::mem::replace(&mut reached[id.index()], true) {
                 continue;
             }
-            if !answered && self.answered_as(id, facts).is_some() {
+            if intrinsics == IntrinsicTraversal::SkipBodies
+                && self.operation_name(id, facts).is_some()
+            {
                 continue;
             }
             let Some(body) = self.function(id).body() else {
@@ -139,8 +152,8 @@ impl Program {
             params.join(", "),
             self.name(self.type_(function.result).name)
         );
-        if let Some(answered) = self.answered_as(id, facts) {
-            let _ = writeln!(out, " <{answered}>");
+        if let Some(operation) = self.operation_name(id, facts) {
+            let _ = writeln!(out, " <{operation}>");
             return;
         }
         match function.body() {
@@ -157,7 +170,7 @@ impl Program {
     /// the IEEE 754 operation it is recognized as, or, where `facts`
     /// are given, the operation it was recognized as. Its body is the
     /// operation's equations and says nothing new, so it is not rendered.
-    fn answered_as(&self, id: FnId, facts: Option<&Facts>) -> Option<String> {
+    fn operation_name(&self, id: FnId, facts: Option<&Facts>) -> Option<String> {
         if let Some(float) = self.function(id).float {
             return Some(float.to_string());
         }

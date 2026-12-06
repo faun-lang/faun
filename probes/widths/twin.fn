@@ -17,12 +17,12 @@ compared(a, b) -> (
 )
 
 # `a` against the numbers whose high bits are `high` and whose low 32 bits
-# are nought, `byte` and `word`.
+# are zero, `byte` and `word`.
 row : (Nat, Nat, Nat, Nat) -> Nat
 row(a, high, byte, word) -> compared(a, high) + compared(a, high + byte) + compared(a, high + word)
 
 # Step `i`'s numbers: a word and its low byte, each against itself and the
-# other above the high bits of `carry`, one or nought in bit 32, and of
+# other above the high bits of `carry`, one or zero in bit 32, and of
 # `mantissa`, a float's mantissa with its leading bit, held in 53 bits.
 step : Nat -> Nat
 step(i) -> (

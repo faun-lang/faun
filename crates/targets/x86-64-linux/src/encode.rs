@@ -9,6 +9,7 @@ use super::machine::{
 };
 use super::{Code, Reloc};
 use barb::index::Range;
+use faun_core::targets::code::{self, BranchWidth, Layout};
 
 #[expect(
     clippy::too_many_lines,
@@ -25,7 +26,7 @@ pub(crate) fn encode(program: &Allocated) -> Code {
         match *inst {
             Inst::XorSelf { dst } => asm.xor_self(dst),
             Inst::Move { dst, src, width } => {
-                asm.mov_reg(dst, src, width == RegisterWidth::Word);
+                asm.mov_reg(dst, src, width);
             }
             Inst::Exchange { left, right } => asm.exchange(left, right),
             Inst::PushImmediate(value) => asm.fixed(&[0x6A, value.cast_unsigned()]),
@@ -112,9 +113,9 @@ pub(crate) fn encode(program: &Allocated) -> Code {
                 dst,
                 src,
                 width,
-            } => asm.bit_scan(direction, dst, src, width == RegisterWidth::Word),
+            } => asm.bit_scan(direction, dst, src, width),
             Inst::PopCount { dst, src, width } => {
-                asm.pop_count(dst, src, width == RegisterWidth::Word);
+                asm.pop_count(dst, src, width);
             }
             Inst::MultiplyImmediate {
                 dst,
@@ -140,7 +141,7 @@ pub(crate) fn encode(program: &Allocated) -> Code {
                 if bits == 64 {
                     asm.emit(&[0x66]);
                 }
-                asm.rex(false, Some(left), right);
+                asm.rex(RegisterWidth::Low32, Some(left), right);
                 asm.emit(&[0x0f, 0x2e, modrm(left, right)]);
             }
             Inst::Float {
@@ -153,7 +154,7 @@ pub(crate) fn encode(program: &Allocated) -> Code {
             Inst::MultiplyWide => asm.multiply_wide(),
             Inst::Increment { dst } => {
                 asm.step();
-                asm.rex(true, None, dst);
+                asm.rex(RegisterWidth::Word, None, dst);
                 asm.emit(&[0xFF, 0xC0 | dst.low()]);
             }
             Inst::Syscall => asm.fixed(&[0x0F, 0x05]),
@@ -200,7 +201,10 @@ pub(crate) fn encode(program: &Allocated) -> Code {
         asm.patch(hole, positions[program.label_position(target)]);
     }
 
-    let (bytes, raw_positions) = asm.finish();
+    let Encoding {
+        bytes,
+        offsets: raw_positions,
+    } = asm.finish();
     let functions = program
         .functions()
         .map(|(function, at)| (function, raw_positions[positions[at]]))
@@ -268,14 +272,14 @@ enum RawInst {
 }
 
 impl RawInst {
-    fn len(&self, far: bool) -> usize {
+    fn len(&self, width: BranchWidth) -> usize {
         match *self {
             Self::Fixed(bytes) => bytes.len(),
             Self::Call { .. } => 5,
             // The near forms are `EB cb` and `7x cb`. The far forms are
             // `E9 cd` and `0F 8x cd`.
-            Self::Jump { cc: None, .. } if far => 5,
-            Self::Jump { cc: Some(_), .. } if far => 6,
+            Self::Jump { cc: None, .. } if width.is_long() => 5,
+            Self::Jump { cc: Some(_), .. } if width.is_long() => 6,
             Self::Jump { .. } => 2,
         }
     }
@@ -286,6 +290,11 @@ struct RawEncoder {
     insts: Vec<RawInst>,
     pool: Vec<u8>,
     open: Option<usize>,
+}
+
+struct Encoding {
+    bytes: Vec<u8>,
+    offsets: Vec<usize>,
 }
 
 impl RawEncoder {
@@ -308,9 +317,10 @@ impl RawEncoder {
     ///
     /// The widths are then measured again. A jump only ever widens, so this
     /// settles.
-    fn finish(mut self) -> (Vec<u8>, Vec<usize>) {
+    fn finish(mut self) -> Encoding {
         self.close();
-        let (far, at) = self.settle_widths();
+        let layout = self.settle_widths();
+        let at = layout.offsets();
         let mut bytes = Vec::with_capacity(at.last().copied().unwrap_or(0));
         for (id, inst) in self.insts.iter().enumerate() {
             match *inst {
@@ -326,36 +336,28 @@ impl RawEncoder {
                 }
                 RawInst::Jump { cc, to } => {
                     let to = to.expect("every jump is aimed");
-                    let from = at[id] + inst.len(far[id]);
+                    let width = layout.width(id);
+                    let from = at[id] + inst.len(width);
                     let step = i64::try_from(at[to]).expect("a reachable offset")
                         - i64::try_from(from).expect("a reachable offset");
-                    match (cc, far[id]) {
-                        (None, false) => bytes.push(0xEB),
-                        (None, true) => bytes.push(0xE9),
-                        (Some(cc), false) => bytes.push(0x70 | cc),
-                        (Some(cc), true) => bytes.extend_from_slice(&[0x0F, 0x80 | cc]),
-                    }
-                    if far[id] {
-                        let step = i32::try_from(step).expect("a jump within 2 GiB");
-                        bytes.extend_from_slice(&step.to_le_bytes());
-                    } else {
-                        let step = i8::try_from(step).expect("a jump that reaches");
-                        bytes.push(step.cast_unsigned());
-                    }
+                    encode_jump(&mut bytes, cc, width, step);
                 }
             }
         }
-        (bytes, at)
+        Encoding {
+            bytes,
+            offsets: layout.into_offsets(),
+        }
     }
 
-    fn settle_widths(&self) -> (Vec<bool>, Vec<usize>) {
-        let len = |id: usize, far| self.insts[id].len(far);
-        faun_core::targets::code::settled(self.insts.len(), len, |at, id| {
+    fn settle_widths(&self) -> Layout {
+        let len = |id: usize, width| self.insts[id].len(width);
+        code::settle(self.insts.len(), len, |at, id| {
             let RawInst::Jump { to, .. } = self.insts[id] else {
                 return false;
             };
             let to = to.expect("every jump is aimed");
-            let from = at[id] + self.insts[id].len(false);
+            let from = at[id] + self.insts[id].len(BranchWidth::Short);
             let step = i64::try_from(at[to]).expect("a reachable offset")
                 - i64::try_from(from).expect("a reachable offset");
             i8::try_from(step).is_err()
@@ -367,7 +369,7 @@ impl RawEncoder {
     /// It does so although it names the 32-bit half of the register.
     fn xor_self(&mut self, dst: Reg) {
         self.step();
-        self.rex(false, Some(dst), dst);
+        self.rex(RegisterWidth::Low32, Some(dst), dst);
         self.emit(&[0x31, modrm(dst, dst)]);
     }
 
@@ -380,42 +382,42 @@ impl RawEncoder {
             (left, right)
         };
         if left == Reg::Rax {
-            self.rex(true, None, right);
+            self.rex(RegisterWidth::Word, None, right);
             self.emit(&[0x90 | right.low()]);
         } else {
-            self.rex(true, Some(left), right);
+            self.rex(RegisterWidth::Word, Some(left), right);
             self.emit(&[0x87, modrm(left, right)]);
         }
     }
 
-    fn mov_reg(&mut self, dst: Reg, src: Reg, wide: bool) {
+    fn mov_reg(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.step();
         match (dst.is_xmm(), src.is_xmm()) {
             (false, false) => {
-                self.rex(wide, Some(src), dst);
+                self.rex(width, Some(src), dst);
                 self.emit(&[0x89, modrm(src, dst)]);
             }
             (true, false) => {
                 self.emit(&[0x66]);
-                self.rex(wide, Some(dst), src);
+                self.rex(width, Some(dst), src);
                 self.emit(&[0x0F, 0x6E, modrm(dst, src)]);
             }
             (false, true) => {
                 self.emit(&[0x66]);
-                self.rex(wide, Some(src), dst);
+                self.rex(width, Some(src), dst);
                 self.emit(&[0x0F, 0x7E, modrm(src, dst)]);
             }
             (true, true) => {
                 if src != dst {
-                    self.rex(false, Some(dst), src);
+                    self.rex(RegisterWidth::Low32, Some(dst), src);
                     self.emit(&[0x0F, 0x28, modrm(dst, src)]);
                 }
-                if !wide {
+                if width == RegisterWidth::Low32 {
                     // This truncates without a general-purpose scratch
                     // register, even for a copy to itself.
                     for extension in [6, 2] {
                         self.emit(&[0x66]);
-                        self.rex(false, None, dst);
+                        self.rex(RegisterWidth::Low32, None, dst);
                         self.emit(&[0x0F, 0x73, 0xC0 | (extension << 3) | dst.low(), 32]);
                     }
                 }
@@ -431,27 +433,27 @@ impl RawEncoder {
 
     fn push_reg(&mut self, src: Reg) {
         self.step();
-        self.rex(false, None, src);
+        self.rex(RegisterWidth::Low32, None, src);
         self.emit(&[0x50 + src.low()]);
     }
 
     /// The encoding is `FF /2`.
     fn call_register(&mut self, target: Reg) {
         self.step();
-        self.rex(false, None, target);
+        self.rex(RegisterWidth::Low32, None, target);
         self.emit(&[0xFF, 0xD0 | target.low()]);
     }
 
     fn pop(&mut self, dst: Reg) {
         self.step();
-        self.rex(false, None, dst);
+        self.rex(RegisterWidth::Low32, None, dst);
         self.emit(&[0x58 + dst.low()]);
     }
 
     /// The move zero-extends to 64 bits.
     fn mov_imm32(&mut self, dst: Reg, value: u32) {
         self.step();
-        self.rex(false, None, dst);
+        self.rex(RegisterWidth::Low32, None, dst);
         self.emit(&[0xB8 + dst.low()]);
         self.emit(&value.to_le_bytes());
     }
@@ -460,7 +462,7 @@ impl RawEncoder {
     fn mov_sext_imm32(&mut self, dst: Reg, value: i32) {
         self.step();
         // ModRM.reg holds the opcode extension /0, not a register.
-        self.rex(true, None, dst);
+        self.rex(RegisterWidth::Word, None, dst);
         self.emit(&[0xC7, modrm(Reg::Rax, dst)]);
         self.emit(&value.to_le_bytes());
     }
@@ -495,18 +497,26 @@ impl RawEncoder {
     fn load_indexed(&mut self, width: MemoryWidth, dst: Reg, address: IndexedAddress, disp: i32) {
         self.step();
         match width {
-            MemoryWidth::Byte => self.emit_indexed(&[0x0F, 0xB6], true, dst, address, disp),
-            MemoryWidth::Bits16 => self.emit_indexed(&[0x0F, 0xB7], true, dst, address, disp),
+            MemoryWidth::Byte => {
+                self.emit_indexed(&[0x0F, 0xB6], RegisterWidth::Word, dst, address, disp);
+            }
+            MemoryWidth::Bits16 => {
+                self.emit_indexed(&[0x0F, 0xB7], RegisterWidth::Word, dst, address, disp);
+            }
             MemoryWidth::Bits32 if dst.is_xmm() => {
                 self.emit(&[0x66]);
-                self.emit_indexed(&[0x0F, 0x6E], false, dst, address, disp);
+                self.emit_indexed(&[0x0F, 0x6E], RegisterWidth::Low32, dst, address, disp);
             }
-            MemoryWidth::Bits32 => self.emit_indexed(&[0x8B], false, dst, address, disp),
+            MemoryWidth::Bits32 => {
+                self.emit_indexed(&[0x8B], RegisterWidth::Low32, dst, address, disp);
+            }
             MemoryWidth::Word if dst.is_xmm() => {
                 self.emit(&[0xF3]);
-                self.emit_indexed(&[0x0F, 0x7E], false, dst, address, disp);
+                self.emit_indexed(&[0x0F, 0x7E], RegisterWidth::Low32, dst, address, disp);
             }
-            MemoryWidth::Word => self.emit_indexed(&[0x8B], true, dst, address, disp),
+            MemoryWidth::Word => {
+                self.emit_indexed(&[0x8B], RegisterWidth::Word, dst, address, disp);
+            }
         }
     }
 
@@ -516,21 +526,27 @@ impl RawEncoder {
     fn store_indexed(&mut self, width: MemoryWidth, src: Reg, address: IndexedAddress, disp: i32) {
         self.step();
         match width {
-            MemoryWidth::Byte => self.emit_indexed(&[0x88], true, src, address, disp),
+            MemoryWidth::Byte => {
+                self.emit_indexed(&[0x88], RegisterWidth::Word, src, address, disp);
+            }
             MemoryWidth::Bits16 => {
                 self.emit(&[0x66]);
-                self.emit_indexed(&[0x89], false, src, address, disp);
+                self.emit_indexed(&[0x89], RegisterWidth::Low32, src, address, disp);
             }
             MemoryWidth::Bits32 if src.is_xmm() => {
                 self.emit(&[0x66]);
-                self.emit_indexed(&[0x0F, 0x7E], false, src, address, disp);
+                self.emit_indexed(&[0x0F, 0x7E], RegisterWidth::Low32, src, address, disp);
             }
-            MemoryWidth::Bits32 => self.emit_indexed(&[0x89], false, src, address, disp),
+            MemoryWidth::Bits32 => {
+                self.emit_indexed(&[0x89], RegisterWidth::Low32, src, address, disp);
+            }
             MemoryWidth::Word if src.is_xmm() => {
                 self.emit(&[0x66]);
-                self.emit_indexed(&[0x0F, 0xD6], false, src, address, disp);
+                self.emit_indexed(&[0x0F, 0xD6], RegisterWidth::Low32, src, address, disp);
             }
-            MemoryWidth::Word => self.emit_indexed(&[0x89], true, src, address, disp),
+            MemoryWidth::Word => {
+                self.emit_indexed(&[0x89], RegisterWidth::Word, src, address, disp);
+            }
         }
     }
 
@@ -538,26 +554,25 @@ impl RawEncoder {
     fn store_immediate(&mut self, width: MemoryWidth, address: Address, disp: i32, immediate: i32) {
         let Address { base, index, scale } = address;
         self.step();
-        let (opcode, wide, bytes) = match width {
-            MemoryWidth::Byte => (0xC6, false, 1),
-            MemoryWidth::Bits16 => {
-                self.emit(&[0x66]);
-                (0xC7, false, 2)
-            }
-            MemoryWidth::Bits32 => (0xC7, false, 4),
-            MemoryWidth::Word => (0xC7, true, 4),
-        };
+        if width == MemoryWidth::Bits16 {
+            self.emit(&[0x66]);
+        }
+        let ImmediateStore {
+            opcode,
+            width: register_width,
+            bytes,
+        } = ImmediateStore::for_width(width);
         // The register field holds the opcode extension /0, not a register.
         if let Some(index) = index {
             self.emit_indexed(
                 &[opcode],
-                wide,
+                register_width,
                 Reg::Rax,
                 IndexedAddress { base, index, scale },
                 disp,
             );
         } else {
-            self.rex(wide, None, base);
+            self.rex(register_width, None, base);
             self.emit_address(&[opcode], Reg::Rax, base, disp);
         }
         self.emit(&immediate.to_le_bytes()[..bytes]);
@@ -566,14 +581,14 @@ impl RawEncoder {
     fn emit_indexed(
         &mut self,
         opcode: &[u8],
-        wide: bool,
+        width: RegisterWidth,
         reg: Reg,
         address: IndexedAddress,
         disp: i32,
     ) {
         let IndexedAddress { base, index, scale } = address;
         debug_assert!(scale <= 3, "a scaled index multiplies by eight at most");
-        let rex = (u8::from(wide) << 3)
+        let rex = (u8::from(width == RegisterWidth::Word) << 3)
             | (u8::from(reg.is_extended()) << 2)
             | (u8::from(index.is_extended()) << 1)
             | u8::from(base.is_extended());
@@ -641,12 +656,12 @@ impl RawEncoder {
     }
 
     fn emit_memory(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
-        self.rex(true, Some(reg), base);
+        self.rex(RegisterWidth::Word, Some(reg), base);
         self.emit_address(opcode, reg, base, disp);
     }
 
     fn emit_memory_narrow(&mut self, opcode: &[u8], reg: Reg, base: Reg, disp: i32) {
-        self.rex(false, Some(reg), base);
+        self.rex(RegisterWidth::Low32, Some(reg), base);
         self.emit_address(opcode, reg, base, disp);
     }
 
@@ -674,7 +689,7 @@ impl RawEncoder {
         self.step();
         match bits {
             0 => {
-                self.rex(false, Some(dst), dst);
+                self.rex(RegisterWidth::Low32, Some(dst), dst);
                 self.emit(&[0x31, modrm(dst, dst)]);
             }
             8 => {
@@ -682,23 +697,23 @@ impl RawEncoder {
                 self.emit(&[0x0F, 0xB6, modrm(dst, dst)]);
             }
             16 => {
-                self.rex(false, Some(dst), dst);
+                self.rex(RegisterWidth::Low32, Some(dst), dst);
                 self.emit(&[0x0F, 0xB7, modrm(dst, dst)]);
             }
             32 => {
-                self.rex(false, Some(dst), dst);
+                self.rex(RegisterWidth::Low32, Some(dst), dst);
                 self.emit(&[0x89, modrm(dst, dst)]);
             }
             64 => {}
             1..=7 => {
-                self.rex(false, None, dst);
+                self.rex(RegisterWidth::Low32, None, dst);
                 self.emit(&[0x83, 0xE0 | dst.low(), (1u8 << bits) - 1]);
             }
             9..=31 => {
                 if dst == Reg::Rax {
                     self.emit(&[0x25]);
                 } else {
-                    self.rex(false, None, dst);
+                    self.rex(RegisterWidth::Low32, None, dst);
                     self.emit(&[0x81, 0xE0 | dst.low()]);
                 }
                 self.emit(&((1u32 << bits) - 1).to_le_bytes());
@@ -725,7 +740,7 @@ impl RawEncoder {
             ShiftDirection::Left => 4,
             ShiftDirection::Right => 5,
         };
-        self.rex(bits > 32, None, dst);
+        self.rex(register_width(bits), None, dst);
         let operand = 0xC0 | (extension << 3) | dst.low();
         if by == 1 {
             self.emit(&[0xD1, operand]);
@@ -742,7 +757,7 @@ impl RawEncoder {
             ShiftDirection::Left => 4,
             ShiftDirection::Right => 5,
         };
-        self.rex(true, None, dst);
+        self.rex(RegisterWidth::Word, None, dst);
         self.emit(&[0xD3, 0xC0 | (extension << 3) | dst.low()]);
     }
 
@@ -754,7 +769,12 @@ impl RawEncoder {
         if bits == 8 {
             self.rex_byte(None, dst);
         } else {
-            self.rex(bits == 64, None, dst);
+            let width = if bits == 64 {
+                RegisterWidth::Word
+            } else {
+                RegisterWidth::Low32
+            };
+            self.rex(width, None, dst);
         }
         let opcode = match by {
             Some(1) => 0xD0,
@@ -769,9 +789,9 @@ impl RawEncoder {
         }
     }
 
-    fn bit_scan(&mut self, direction: ScanDirection, dst: Reg, src: Reg, wide: bool) {
+    fn bit_scan(&mut self, direction: ScanDirection, dst: Reg, src: Reg, width: RegisterWidth) {
         self.step();
-        self.rex(wide, Some(dst), src);
+        self.rex(width, Some(dst), src);
         let opcode = match direction {
             ScanDirection::Forward => 0xBC,
             ScanDirection::Reverse => 0xBD,
@@ -780,23 +800,23 @@ impl RawEncoder {
     }
 
     /// The mandatory prefix of `popcnt` comes before any `REX` prefix.
-    fn pop_count(&mut self, dst: Reg, src: Reg, wide: bool) {
+    fn pop_count(&mut self, dst: Reg, src: Reg, width: RegisterWidth) {
         self.step();
         self.emit(&[0xF3]);
-        self.rex(wide, Some(dst), src);
+        self.rex(width, Some(dst), src);
         self.emit(&[0x0F, 0xB8, modrm(dst, src)]);
     }
 
     /// This form keeps the low 64 bits and leaves every other register alone.
     fn multiply(&mut self, dst: Reg, src: Reg) {
         self.step();
-        self.rex(true, Some(dst), src);
+        self.rex(RegisterWidth::Word, Some(dst), src);
         self.emit(&[0x0F, 0xAF, 0xC0 | (dst.low() << 3) | src.low()]);
     }
 
     fn multiply_immediate(&mut self, dst: Reg, src: Reg, immediate: i32, bits: u16) {
         self.step();
-        self.rex(bits > 32, Some(dst), src);
+        self.rex(register_width(bits), Some(dst), src);
         if let Ok(immediate) = i8::try_from(immediate) {
             self.emit(&[0x6B, modrm(dst, src), immediate.cast_unsigned()]);
         } else {
@@ -872,7 +892,7 @@ impl RawEncoder {
             // sqrtss does not change destination bits 32..127. They must
             // not leak into a later word spill or integer bit observation.
             self.emit(&[0x66]);
-            self.rex(false, Some(dst), dst);
+            self.rex(RegisterWidth::Low32, Some(dst), dst);
             self.emit(&[0x0F, 0xEF, modrm(dst, dst)]);
         }
         let opcode = match float.operation {
@@ -884,7 +904,7 @@ impl RawEncoder {
         };
         let source = right.unwrap_or(left);
         self.emit(&[if wide { 0xF2 } else { 0xF3 }]);
-        self.rex(false, Some(dst), source);
+        self.rex(RegisterWidth::Low32, Some(dst), source);
         self.emit(&[0x0F, opcode, modrm(dst, source)]);
     }
 
@@ -911,7 +931,7 @@ impl RawEncoder {
             1..=0x7F => 0x40,
             _ => 0x80,
         };
-        self.rex(false, Some(dst), Reg::Rax);
+        self.rex(RegisterWidth::Low32, Some(dst), Reg::Rax);
         self.emit(&[
             0x0F,
             if bits == 8 { 0xB6 } else { 0xB7 },
@@ -937,7 +957,7 @@ impl RawEncoder {
         };
         if reg.is_xmm() {
             self.emit(&[if opcode == 0x8B { 0xF3 } else { 0x66 }]);
-            self.rex(false, Some(reg), Reg::Rsp);
+            self.rex(RegisterWidth::Low32, Some(reg), Reg::Rsp);
             self.emit(&[0x0F, if opcode == 0x8B { 0x7E } else { 0xD6 }]);
         } else {
             self.emit(&[0x48 | (u8::from(reg.is_extended()) << 2), opcode]);
@@ -955,7 +975,7 @@ impl RawEncoder {
     /// set above the result, and it is shorter than the 64-bit form.
     fn alu_sized(&mut self, opcode: u8, dst: Reg, src: Reg, bits: u16) {
         self.step();
-        self.rex(bits > 32, Some(src), dst);
+        self.rex(register_width(bits), Some(src), dst);
         self.emit(&[opcode, modrm(src, dst)]);
     }
 
@@ -972,7 +992,7 @@ impl RawEncoder {
             Alu::Compare => 7,
             Alu::Test => panic!("no immediate form requested for {op:?}"),
         };
-        self.rex(bits > 32, None, dst);
+        self.rex(register_width(bits), None, dst);
         let operand = 0xC0 | (extension << 3) | dst.low();
         if let Ok(immediate) = i8::try_from(immediate) {
             self.emit(&[0x83, operand, immediate.cast_unsigned()]);
@@ -996,7 +1016,7 @@ impl RawEncoder {
         self.step();
         // Without `REX.W` the address truncates to 32 bits, which ASLR makes
         // fatal.
-        self.rex(true, Some(dst), Reg::Rax);
+        self.rex(RegisterWidth::Word, Some(dst), Reg::Rax);
         self.emit(&[0x8D, (dst.low() << 3) | 5]);
         self.emit(&[0; 4]);
         self.insts.len()
@@ -1040,9 +1060,11 @@ impl RawEncoder {
     }
 
     /// `reg` is `None` for the forms with no `ModRM` byte.
-    fn rex(&mut self, wide: bool, reg: Option<Reg>, rm: Reg) {
+    fn rex(&mut self, width: RegisterWidth, reg: Option<Reg>, rm: Reg) {
         let reg = reg.is_some_and(Reg::is_extended);
-        let bits = (u8::from(wide) << 3) | (u8::from(reg) << 2) | u8::from(rm.is_extended());
+        let bits = (u8::from(width == RegisterWidth::Word) << 3)
+            | (u8::from(reg) << 2)
+            | u8::from(rm.is_extended());
         if bits != 0 {
             self.emit(&[0x40 | bits]);
         }
@@ -1061,8 +1083,65 @@ impl RawEncoder {
     }
 }
 
+struct ImmediateStore {
+    opcode: u8,
+    width: RegisterWidth,
+    bytes: usize,
+}
+
+impl ImmediateStore {
+    const fn for_width(width: MemoryWidth) -> Self {
+        match width {
+            MemoryWidth::Byte => Self {
+                opcode: 0xC6,
+                width: RegisterWidth::Low32,
+                bytes: 1,
+            },
+            MemoryWidth::Bits16 => Self {
+                opcode: 0xC7,
+                width: RegisterWidth::Low32,
+                bytes: 2,
+            },
+            MemoryWidth::Bits32 => Self {
+                opcode: 0xC7,
+                width: RegisterWidth::Low32,
+                bytes: 4,
+            },
+            MemoryWidth::Word => Self {
+                opcode: 0xC7,
+                width: RegisterWidth::Word,
+                bytes: 4,
+            },
+        }
+    }
+}
+
+const fn register_width(bits: u16) -> RegisterWidth {
+    if bits > 32 {
+        RegisterWidth::Word
+    } else {
+        RegisterWidth::Low32
+    }
+}
+
 fn modrm(reg: Reg, rm: Reg) -> u8 {
     0xC0 | (reg.low() << 3) | rm.low()
+}
+
+fn encode_jump(bytes: &mut Vec<u8>, cc: Option<u8>, width: BranchWidth, step: i64) {
+    match (cc, width) {
+        (None, BranchWidth::Short) => bytes.push(0xEB),
+        (None, BranchWidth::Long) => bytes.push(0xE9),
+        (Some(cc), BranchWidth::Short) => bytes.push(0x70 | cc),
+        (Some(cc), BranchWidth::Long) => bytes.extend_from_slice(&[0x0F, 0x80 | cc]),
+    }
+    if width.is_long() {
+        let step = i32::try_from(step).expect("a jump within 2 GiB");
+        bytes.extend_from_slice(&step.to_le_bytes());
+    } else {
+        let step = i8::try_from(step).expect("a jump that reaches");
+        bytes.push(step.cast_unsigned());
+    }
 }
 
 #[cfg(test)]
@@ -1076,7 +1155,6 @@ mod tests {
         encode(&instructions.finish().unwrap()).bytes
     }
 
-    /// `xchg` is one byte shorter where one side is `rax`.
     #[test]
     fn encodes_register_swap_as_xchg() {
         let swap = |left, right| encoded(|a| a.exchange(left, right));

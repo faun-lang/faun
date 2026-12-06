@@ -194,9 +194,8 @@ fn benchmark(name: &str, entry: &Path) {
     if let Err(diagnostic) = load()
         .map_err(|error| error.to_string())
         .and_then(|loaded| {
-            let (program, mut cx) =
-                faun_frontend::resolve(loaded).map_err(|error| error.to_string())?;
-            faun_frontend::checked(program, &mut cx)
+            let mut resolved = faun_frontend::resolve(loaded).map_err(|error| error.to_string())?;
+            faun_frontend::checked(resolved.program, &mut resolved.context)
                 .map(drop)
                 .map_err(|error| error.to_string())
         })
@@ -208,9 +207,9 @@ fn benchmark(name: &str, entry: &Path) {
         let started = Instant::now();
         let loaded = load().expect("loaded before");
         let loaded_at = Instant::now();
-        let (program, mut cx) = faun_frontend::resolve(loaded).expect("resolved before");
+        let mut resolved = faun_frontend::resolve(loaded).expect("resolved before");
         let resolved_at = Instant::now();
-        let checked = faun_frontend::checked(program, &mut cx);
+        let checked = faun_frontend::checked(resolved.program, &mut resolved.context);
         let checked_at = Instant::now();
         black_box(checked.expect("checked before"));
         loading = loading.min(loaded_at - started);

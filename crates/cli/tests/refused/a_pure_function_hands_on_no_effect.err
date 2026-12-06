@@ -1,7 +1,7 @@
-error: `go` is pure, so it cannot hand on the effect `say!`
+error: `go` is pure, so it cannot pass the effect `say!`
  --> a_pure_function_hands_on_no_effect.fn:8:17
   |
 8 |   each = xs.map(say!)
   |                 ^^^^
   |
-  = help: a definition that hands on an effect is one: name it `go!`, here and where it is called
+  = help: rename this definition to `go!` and update its call sites

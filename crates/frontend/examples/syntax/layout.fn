@@ -1,4 +1,4 @@
-# Lines. An item or a block's line ends at a new line; a line goes on after
+# Lines. An item or a block's line ends at a new line; a line continues after
 # an arrow, after an infix operator or a comma, and into a chain that begins
 # with `.`. Indentation carries no meaning.
 
@@ -13,7 +13,7 @@ area(width, height) -> (
 
 expect area(5, 4) == 6
 
-# The answer may begin on the line after the arrow.
+# The result may begin on the line after the arrow.
 answer : Nat
 answer =
   42
@@ -29,7 +29,7 @@ total(a, b, c) ->
 
 expect total(1, 2, 3) == 7
 
-# A chain goes on at a line that begins with `.`.
+# A chain continues at a line that begins with `.`.
 evens_doubled : List(Nat) -> List(Nat)
 evens_doubled(values) ->
   values

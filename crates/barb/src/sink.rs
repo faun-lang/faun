@@ -25,13 +25,14 @@
 
 use super::copy::{self, Scope};
 use super::facts::Recognised;
+use super::program::FunctionBody;
 use super::{Arm, Atom, Body, Expr, ExprId, FnId, Local, Program};
 
 /// The most expressions a run put in each arm may hold.
 const MOST: usize = 16;
 
 /// Put each run of bindings a match's answer waits behind in each arm of
-/// what takes it apart, in every definition.
+/// what destructures it, in every definition.
 pub(crate) fn sink(program: &mut Program) {
     let recognised = program.recognised().clone();
     let mut bodies = Vec::new();
@@ -45,8 +46,17 @@ pub(crate) fn sink(program: &mut Program) {
             continue;
         }
         let locals = (0..params).map(|at| Atom(Local::at(at))).collect();
-        let rebuilt = write(program, &recognised, body, locals, (params, params));
-        bodies.push((id, rebuilt));
+        let rebuilt = write(
+            program,
+            &recognised,
+            body,
+            locals,
+            BindingLevels {
+                source: params,
+                target: params,
+            },
+        );
+        bodies.push(FunctionBody::new(id, rebuilt));
     }
     program.replace_bodies(bodies);
 }
@@ -74,7 +84,7 @@ fn anywhere(program: &Program, recognised: &Recognised, body: Body, base: usize)
         || nested(body.tail, base + bindings.len())
 }
 
-/// Where `body`, whose first binding takes `base`, ends by taking apart a
+/// Where `body`, whose first binding takes `base`, ends by destructuring a
 /// match it bound, each of whose arms builds a constructor, behind a few
 /// bindings that work out only numbers and constructors and do not read
 /// it: the match's place among the bindings.
@@ -112,7 +122,7 @@ fn sinkable(program: &Program, recognised: &Recognised, body: Body, base: usize)
     (!read).then_some(at)
 }
 
-/// Whether `expr` works out nothing but numbers and constructors, adding
+/// Whether `expr` evaluates nothing but numbers and constructors, adding
 /// how many expressions it holds to `size`.
 fn pure(program: &Program, recognised: &Recognised, expr: ExprId, size: &mut usize) -> bool {
     *size += 1;
@@ -142,6 +152,16 @@ fn pure(program: &Program, recognised: &Recognised, expr: ExprId, size: &mut usi
     }
 }
 
+struct BindingLevels {
+    source: usize,
+    target: usize,
+}
+
+struct SourceLocals<'a> {
+    atoms: &'a [Atom],
+    base: usize,
+}
+
 /// Write `body`, whose first binding took `base` where it was written and
 /// takes `level` now, each local read through `locals`.
 fn write(
@@ -149,11 +169,14 @@ fn write(
     recognised: &Recognised,
     body: Body,
     locals: Vec<Atom>,
-    (base, level): (usize, usize),
+    BindingLevels {
+        source: base,
+        target: level,
+    }: BindingLevels,
 ) -> Body {
     let mut scope = Scope::at(level);
-    let answer = written(program, recognised, body, locals, base, &mut scope);
-    copy::close(program, scope, answer)
+    let result = written(program, recognised, body, locals, base, &mut scope);
+    copy::close(program, scope, result)
 }
 
 /// The same, into `scope`, answering what it comes to.
@@ -188,8 +211,18 @@ fn written(
         unreachable!("a run is put in the arms of a match");
     };
     let arms_base = base + bindings.len();
-    let rebuilt = with_run(program, recognised, arms, run, (&locals, arms_base), scope);
-    let arms = program.terms.hold_arms(&rebuilt);
+    let rebuilt = with_run(
+        program,
+        recognised,
+        arms,
+        run,
+        SourceLocals {
+            atoms: &locals,
+            base: arms_base,
+        },
+        scope,
+    );
+    let arms = program.terms.store_arms(&rebuilt);
     copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
 }
 
@@ -200,7 +233,10 @@ fn with_run(
     recognised: &Recognised,
     arms: super::Range,
     run: &[ExprId],
-    (locals, base): (&[Atom], usize),
+    SourceLocals {
+        atoms: locals,
+        base,
+    }: SourceLocals<'_>,
     scope: &Scope,
 ) -> Vec<Arm> {
     let mut rebuilt = Vec::new();
@@ -213,7 +249,7 @@ fn with_run(
             inner.push(value);
         }
         inner.extend((0..fields).map(|at| Atom(Local::at(scope.level + at))));
-        let answer = written(
+        let result = written(
             program,
             recognised,
             arm.body,
@@ -223,7 +259,7 @@ fn with_run(
         );
         rebuilt.push(Arm {
             ctor: arm.ctor,
-            body: copy::close(program, arm_scope, answer),
+            body: copy::close(program, arm_scope, result),
         });
     }
     rebuilt
@@ -252,13 +288,16 @@ fn expr(
             recognised,
             arm.body,
             inner,
-            (level + fields, scope.level + fields),
+            BindingLevels {
+                source: level + fields,
+                target: scope.level + fields,
+            },
         );
         rebuilt.push(Arm {
             ctor: arm.ctor,
             body,
         });
     }
-    let arms = program.terms.hold_arms(&rebuilt);
+    let arms = program.terms.store_arms(&rebuilt);
     copy::push(program, scope, Expr::Match(locals[on.0.index()], arms))
 }

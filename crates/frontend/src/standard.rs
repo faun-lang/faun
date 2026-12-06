@@ -43,7 +43,7 @@ pub(crate) fn set_snapshot(snapshot: &'static [u8]) {
     let _ = SNAPSHOT.set(snapshot);
 }
 
-/// The snapshot to read the library from: none where none was handed
+/// The snapshot to read the library from: none where none was passed
 /// over, or where `FAUN_STD` names the library's text.
 pub(crate) fn snapshot() -> Option<&'static [u8]> {
     (root_module() == built_in_root())

@@ -5,6 +5,6 @@ error: `Nat` has no field or method `abs`
   |            ^^^^^^^
 ...
 7 | walked = size(step(0, 3))
-  |                    - nothing decides this numeral's type, so it is a `Nat`
+  |                    - the compiler defaults this numeral to `Nat` because it cannot infer its type
   |
   = help: `Nat` has no negative numbers: use `Int` here, for example with a signature, or by writing `Int.of_nat(…)`

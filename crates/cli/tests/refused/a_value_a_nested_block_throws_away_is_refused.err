@@ -1,4 +1,4 @@
-error: this value is worked out and then thrown away
+error: this expression's result is discarded
  --> a_value_a_nested_block_throws_away_is_refused.fn:5:3
   |
 5 |   n + 1

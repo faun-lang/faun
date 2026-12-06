@@ -1,32 +1,10 @@
-# PNG decoding and encoding (the W3C PNG specification, third edition).
-#
-# An `Image` is a width, a height, a colour and its pixels, 8 bits a
-# sample, which `Image.from_pixels` checks agree before it makes one, so
-# every image there is can be encoded. `encode` writes one as a PNG file
-# and `decode` reads one back as it was.
-#
-# Decoding reads every colour type at every bit depth PNG allows, with or
-# without Adam7 interlacing. Each pixel comes back in the colour nearest
-# the file's: a palette's entries as red, green and blue, with alpha where
-# tRNS gives any; tRNS's key as an alpha channel; a 16-bit sample as its
-# high byte, as libpng's `png_set_strip_16` does; and a sample of fewer
-# than 8 bits scaled to the full range, so 1-bit white is 255. Corrupt or
-# cut-short input answers `Err` naming why; nothing panics or reads past
-# the end.
-#
-# Every chunk's CRC-32 is checked. The image data is every IDAT joined
-# and inflated through the flate library's zlib reader; each row is then
-# unfiltered into one list holding every pass's rows, which the pixels are
-# read from. Ancillary chunks other than tRNS, such as gamma and colour
-# space, are skipped: the samples come back as the file holds them.
-#
-# Encoding writes 8-bit samples in the image's own colour, without
-# interlacing. Each row is filtered as libpng chooses, by the smallest sum
-# of its bytes taken as signed, unless one filter is asked for, and the
-# rows are compressed through the flate library's deflate.
-#
-# Written in the most natural Faun spelling: where that runs slowly, the
-# compiler has a bug to fix, and notes/compression.md lists them.
+# The W3C PNG specification, third edition, defines the format.
+# Decoding supports every colour type, bit depth, and Adam7 interlacing.
+# The decoder verifies chunk CRCs and reports errors for truncated input.
+# Like libpng, it keeps the high byte of 16-bit samples. It scales samples
+# below 8 bits to the full range and skips ancillary chunks except tRNS.
+# Encoding writes noninterlaced 8-bit samples. The filter heuristic
+# minimizes the sum of the absolute signed-byte values, as libpng does.
 
 package {
   uses: {
@@ -59,9 +37,9 @@ channels(Rgba) -> 4
 widest : Nat
 widest = 0x7fffffff
 
-# Why `Image.from_pixels` refused an image.
+# Why `Image.from_pixels` rejected an image.
 ImageError = [
-  # A side is nought: PNG has no empty image.
+  # A side is zero: PNG has no empty image.
   ZeroSize,
   # A side is wider than PNG allows, 2^31 - 1.
   TooLarge,
@@ -110,7 +88,7 @@ Image : {width: Nat, height: Nat, color: Color, pixels: List(U8)}.(
   pixels(Image(image)) -> image.pixels
   expect Image.from_pixels(2, 1, Grey, [7, 8]).map_ok(Image.pixels) == Ok([7, 8])
 
-  # The pixel in column `x` of row `y`, counting from nought at the top
+  # The pixel in column `x` of row `y`, counting from zero at the top
   # left, as its channels.
   pixel : (Image, Nat, Nat) -> Result(List(U8), [OutOfBounds])
   pixel(Image(image), x, y) -> (
@@ -191,7 +169,7 @@ ColorType = [Grey, GreyAlpha, Rgb, Rgba, Indexed]
 # the colour type allows; and whether its rows are Adam7 interlaced.
 Info = {width: Nat, height: Nat, color_type: ColorType, depth: Nat, interlaced: Bool}
 
-# Every way a file can be refused.
+# Every way a file can be rejected.
 PngError = [
   # The first eight bytes are not PNG's signature.
   NotPng,
@@ -415,10 +393,10 @@ unfilter_passes(data, [pass, *rest], bits, at, raw) -> (
 # One row's bytes reconstructed and appended to `raw`, whose last
 # `stride` bytes are the row before, unless this is a pass's first row.
 # Each filter adds to a byte some of `a`, the byte `back` before it in
-# this row, `b`, the one above, and `c`, the one above `a`, each nought
+# this row, `b`, the one above, and `c`, the one above `a`, each zero
 # where there is none. A filter is chosen once a row, so the walk for
 # each knows which of them it needs; on a first row, where `b` and `c`
-# are nought, Up is None and Paeth is Sub.
+# are zero, Up is None and Paeth is Sub.
 unfilter_row : (List(U8), List(U8), Nat, Nat, Bool, Nat) -> List(U8)
 unfilter_row(row, raw, _, _, True, 0) -> raw.concat(row)
 unfilter_row(row, raw, _, _, True, 2) -> raw.concat(row)
@@ -462,7 +440,7 @@ paeth_row([x, *rest], raw, above, back, column) -> (
 
 # Whichever of `a`, `b` and `c` is nearest `a + b - c`, ties going in
 # that order: the distances are `b`'s from `c`, `a`'s from `c`, and
-# `a + b`'s from twice `c`, so nothing goes below nought.
+# `a + b`'s from twice `c`, so nothing goes below zero.
 paeth : (U8, U8, U8) -> U8
 paeth(a, b, c) -> (
   (x, y, z) = (a.to_nat(), b.to_nat(), c.to_nat())
@@ -507,7 +485,7 @@ appended(out, Rgb, (red, green, blue, _)) -> out.append(red).append(green).appen
 appended(out, Rgba, (red, green, blue, alpha)) -> out.append(red).append(green).append(blue).append(alpha)
 
 # An interlaced image's pixels: every pass's pixels written where they
-# fall in the whole image, which starts as nought and is written in place.
+# fall in the whole image, which starts as zero and is written in place.
 interlaced_pixels : (List(U8), Info, List(Pass), Format) -> List(U8)
 interlaced_pixels(raw, info, passes, format) -> (
   whole = List.repeat(0, info.width * info.height * channels(format.color))
@@ -702,7 +680,7 @@ expect Image.from_pixels(2, 1, Grey, [0, 255])
 #
 # A row is walked as four lists side by side: the row's bytes `x`, the
 # bytes `a` to their left, those above them, `b`, and those above `a`, `c`.
-# Before the first row, and left of the first pixel, there are noughts.
+# Before the first row, and left of the first pixel, there are zeros.
 filtered : (List(U8), Nat, Nat, Filter) -> List(U8)
 filtered(pixels, stride, per, filter) ->
   filter_rows(pixels, List.repeat(0, stride), stride, per, filter, pixels.len() / stride, [])
@@ -765,7 +743,7 @@ predicted(a, b, c, _) -> paeth(a, b, c)
 mean : (U8, U8) -> U8
 mean(a, b) -> U8.of_nat((a.to_nat() + b.to_nat()) / 2)
 
-# A byte's distance from nought, taken as signed.
+# A byte's distance from zero, taken as signed.
 signed : U8 -> Nat
 signed(value) -> (
   n = value.to_nat()

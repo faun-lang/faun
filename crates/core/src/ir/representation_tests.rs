@@ -1,7 +1,9 @@
 use super::tests::{World, host};
 use super::*;
 use crate::platform::Routines;
+use barb::constructor;
 use barb::fixture::Library;
+use barb::parameter;
 
 fn bodies(program: &Program) -> usize {
     program
@@ -57,10 +59,13 @@ impl Standard {
         let (one, two) = (library.number(1), library.number(2));
         let p = &mut library.program;
         let u8_type = p.declare_type("U8");
-        p.define_type(u8_type, &[("U8", &[bool_; 8])]);
+        p.define_type(u8_type, &[constructor("U8", &[bool_; 8])]);
         let byte = p.ctor_at(u8_type, 0);
         let int = p.declare_type("Int");
-        p.define_type(int, &[("Pos", &[nat]), ("NegSucc", &[nat])]);
+        p.define_type(
+            int,
+            &[constructor("Pos", &[nat]), constructor("NegSucc", &[nat])],
+        );
         let (pos, neg) = (p.ctor_at(int, 0), p.ctor_at(int, 1));
 
         let flags = |p: &mut barb::Program, name: &str, flag: barb::CtorId| {
@@ -108,11 +113,11 @@ impl Standard {
         let u8_from_nat = p.declare("u8_from_nat_wrapping", &[nat], u8_type);
         p.define(u8_from_nat, |b, args| {
             let two = b.known(two);
-            let mut held = args[0];
+            let mut remaining = args[0];
             let mut flags = Vec::with_capacity(8);
             for _ in 0..8 {
-                flags.push(b.call(low_bit, &[held]));
-                held = b.call(div, &[held, two]);
+                flags.push(b.call(low_bit, &[remaining]));
+                remaining = b.call(div, &[remaining, two]);
             }
             b.con(byte, &flags)
         });
@@ -167,10 +172,11 @@ impl Standard {
         body: impl FnOnce(&mut barb::Builder<'_>, barb::Atom, &Self) -> barb::Atom,
     ) -> barb::Program {
         let world = &self.world;
-        let main =
-            self.library
-                .program
-                .declare_named("main!", &[("host", world.host)], world.never);
+        let main = self.library.program.declare_named(
+            "main!",
+            &[parameter("host", world.host)],
+            world.never,
+        );
         let mut program = std::mem::take(&mut self.library.program);
         program.define(main, |b, args| body(b, args[0], &self));
         program.set_entry(main);
@@ -178,12 +184,10 @@ impl Standard {
         program
     }
 
-    /// `exit!(host, status)`.
     fn exit(&self, b: &mut barb::Builder<'_>, host: barb::Atom, status: barb::Atom) -> barb::Atom {
         b.call(self.world.exit, &[host, status])
     }
 
-    /// `exit!(host, Zero)`.
     fn exit_zero(&self, b: &mut barb::Builder<'_>, host: barb::Atom) -> barb::Atom {
         let zero = b.con(self.library.zero, &[]);
         self.exit(b, host, zero)
@@ -191,16 +195,16 @@ impl Standard {
 
     /// A number known outright, built as the constructors that spell it.
     fn nat(&self, b: &mut barb::Builder<'_>, n: u64) -> barb::Atom {
-        let mut held = b.con(self.library.zero, &[]);
+        let mut value = b.con(self.library.zero, &[]);
         for _ in 0..n {
-            held = b.con(self.library.succ, &[held]);
+            value = b.con(self.library.succ, &[value]);
         }
-        held
+        value
     }
 }
 
 #[test]
-fn unused_library_types_and_functions_do_not_need_runtime_representations() {
+fn skips_unused_library_representations() {
     let source = Standard::new().main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
         let two = s.nat(b, 2);
@@ -219,7 +223,7 @@ fn unused_library_types_and_functions_do_not_need_runtime_representations() {
     }
 }
 
-/// A byte's value and a signed magnitude, each worked out through the
+/// A byte's value and a signed magnitude, each evaluated through the
 /// library: all eight flags set is 255, and the magnitude of minus one is 1.
 fn statuses(b: &mut barb::Builder<'_>, s: &Standard) -> [barb::Atom; 2] {
     let ones = b.call(s.u8_ones, &[]);
@@ -232,7 +236,7 @@ fn statuses(b: &mut barb::Builder<'_>, s: &Standard) -> [barb::Atom; 2] {
 }
 
 #[test]
-fn folded_library_calls_leave_no_runtime_representation_demand() {
+fn skips_runtime_representation_after_folding_library_call() {
     let mut source = Standard::new().main(|b, host, s| {
         let [byte, magnitude] = statuses(b, s);
         let sum = b.call(s.library.add, &[byte, magnitude]);
@@ -247,7 +251,7 @@ fn folded_library_calls_leave_no_runtime_representation_demand() {
 }
 
 #[test]
-fn default_pipeline_removes_folded_library_temporaries() {
+fn removes_folded_library_temporaries() {
     for (which, expected) in [(0, 255), (1, 1), (2, 256)] {
         let source = Standard::new().main(|b, host, s| {
             let [byte, magnitude] = statuses(b, s);
@@ -287,12 +291,18 @@ fn default_pipeline_removes_folded_library_temporaries() {
     clippy::too_many_lines,
     reason = "one fixture declares its types, builds its values, and checks the signature"
 )]
-fn tagged_union_slots_are_as_wide_as_what_is_built_there() {
+fn sizes_tagged_union_slots_for_constructed_values() {
     let mut standard = Standard::new();
     let (nat, zero) = (standard.library.nat, standard.library.zero);
     let p = &mut standard.library.program;
     let pair = p.declare_type("Pair");
-    p.define_type(pair, &[("NoPair", &[]), ("MkPair", &[nat, nat])]);
+    p.define_type(
+        pair,
+        &[
+            constructor("NoPair", &[]),
+            constructor("MkPair", &[nat, nat]),
+        ],
+    );
     let mk_pair = p.ctor_at(pair, 1);
     let first = p.declare("first", &[pair], nat);
     p.define(first, |b, args| {
@@ -306,9 +316,9 @@ fn tagged_union_slots_are_as_wide_as_what_is_built_there() {
     });
     let source = standard.main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
-        let nought = b.con(s.library.zero, &[]);
-        let held = b.con(mk_pair, &[n, nought]);
-        let n = b.call(first, &[held]);
+        let zero_value = b.con(s.library.zero, &[]);
+        let pair = b.con(mk_pair, &[n, zero_value]);
+        let n = b.call(first, &[pair]);
         let two = s.nat(b, 2);
         let rest = b.call(s.library.modulo, &[n, two]);
         s.exit(b, host, rest)
@@ -326,12 +336,12 @@ fn tagged_union_slots_are_as_wide_as_what_is_built_there() {
         .find(|function| machine.name(function.name) == "first")
         .unwrap();
     // The tag, then a slot for each number a machine holds: the byte read,
-    // and the nought beside it.
+    // and the zero beside it.
     assert_eq!(
         machine.signature(first.params),
         [
             Class::fixed(1),
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(511)
             }),
@@ -341,14 +351,20 @@ fn tagged_union_slots_are_as_wide_as_what_is_built_there() {
     );
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoundTrip {
+    Byte,
+    Signed,
+}
+
 /// A byte converted from a count and back, or a count made signed and its
-/// magnitude taken; each answers nought.
-fn runtime_product(byte: bool) -> barb::Program {
+/// magnitude taken; each answers zero.
+fn runtime_product(conversion: RoundTrip) -> barb::Program {
     Standard::new().main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
-        if byte {
-            let held = b.call(s.u8_from_nat, &[n]);
-            b.call(s.u8_to_nat, &[held]);
+        if conversion == RoundTrip::Byte {
+            let byte = b.call(s.u8_from_nat, &[n]);
+            b.call(s.u8_to_nat, &[byte]);
         } else {
             let signed = b.call(s.int_from_nat, &[n]);
             b.call(s.int_abs, &[signed]);
@@ -358,9 +374,9 @@ fn runtime_product(byte: bool) -> barb::Program {
 }
 
 #[test]
-fn default_pipeline_accepts_runtime_product_programs() {
-    for byte in [true, false] {
-        let mut source = runtime_product(byte);
+fn lowers_runtime_products_in_default_pipeline() {
+    for conversion in [RoundTrip::Byte, RoundTrip::Signed] {
+        let mut source = runtime_product(conversion);
         barb::test_support::schedule(&mut source);
         let machine = crate::lower_built_to_machine_ir(&source, &routines()).unwrap();
         validate(&machine).unwrap();
@@ -371,14 +387,14 @@ fn default_pipeline_accepts_runtime_product_programs() {
 /// number is a sum carrying a number, held flat as its tag and a slot.
 /// Neither builds a cell, and neither unused binding is erased by lowering.
 #[test]
-fn runtime_products_and_signed_sums_lower_without_erasing_unused_bindings() {
+fn preserves_unused_bindings_when_lowering_products_and_sums() {
     let zero_byte = Standard::new().main(|b, host, s| {
         b.call(s.u8_zero, &[]);
         s.exit_zero(b, host)
     });
     for (source, cells) in [
-        (runtime_product(true), false),
-        (runtime_product(false), false),
+        (runtime_product(RoundTrip::Byte), false),
+        (runtime_product(RoundTrip::Signed), false),
         (zero_byte, false),
     ] {
         let machine = lower_program(&source).unwrap();
@@ -396,13 +412,19 @@ fn runtime_products_and_signed_sums_lower_without_erasing_unused_bindings() {
     }
 }
 
-/// `select!(host, x)` leaves with nought where `x` is built by `good` and
-/// works out a byte's value where it is anything else, and `main!` calls it
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Nat,
+    Bool,
+}
+
+/// `select!(host, x)` leaves with zero where `x` is built by `good` and
+/// evaluates a byte's value where it is anything else, and `main!` calls it
 /// with a value built by `argument`.
-fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
+fn selected(owner_type: Selection, good: usize, argument: usize) -> barb::Program {
     let mut standard = Standard::new();
     let lib = &standard.library;
-    let (owner, tags) = if owner_is_nat {
+    let (owner, tags) = if owner_type == Selection::Nat {
         (lib.nat, [lib.zero, lib.succ])
     } else {
         (lib.bool_, [lib.false_, lib.true_])
@@ -413,14 +435,14 @@ fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
     let p = &mut standard.library.program;
     let select = p.declare_named(
         "select!",
-        &[("host", host_type), ("x", owner)],
+        &[parameter("host", host_type), parameter("x", owner)],
         standard.world.never,
     );
     p.define(select, |b, args| {
         b.match_(args[1], owner, |b, ctor, _| {
             if ctor == tags[good] {
-                let nought = b.con(zero, &[]);
-                b.call(exit, &[args[0], nought])
+                let zero_value = b.con(zero, &[]);
+                b.call(exit, &[args[0], zero_value])
             } else {
                 let byte = b.call(u8_zero, &[]);
                 let value = b.call(u8_to_nat, &[byte]);
@@ -429,7 +451,7 @@ fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
         })
     });
     standard.main(|b, host, s| {
-        let value = if owner_is_nat {
+        let value = if owner_type == Selection::Nat {
             s.nat(b, u64::try_from(argument).unwrap())
         } else {
             b.con(tags[argument], &[])
@@ -439,10 +461,14 @@ fn selected(owner_is_nat: bool, good: usize, argument: usize) -> barb::Program {
 }
 
 #[test]
-fn unsupported_types_in_impossible_arms_do_not_demand_storage_or_functions() {
-    // Nought is `Zero`, one is `Succ(Zero)`, and the Bool case takes `True`.
-    for (owner_is_nat, good, argument) in [(true, 0, 0), (true, 1, 1), (false, 1, 1)] {
-        let source = selected(owner_is_nat, good, argument);
+fn skips_storage_and_functions_in_impossible_arms() {
+    // Zero is `Zero`, one is `Succ(Zero)`, and the Bool case takes `True`.
+    for (owner_type, good, argument) in [
+        (Selection::Nat, 0, 0),
+        (Selection::Nat, 1, 1),
+        (Selection::Bool, 1, 1),
+    ] {
+        let source = selected(owner_type, good, argument);
         // No folding or inlining: the lowering's own reachability must agree
         // between function discovery, type demand, and branch emission.
         let machine = lower_program(&source).unwrap();
@@ -452,18 +478,21 @@ fn unsupported_types_in_impossible_arms_do_not_demand_storage_or_functions() {
 }
 
 #[test]
-fn recognized_definition_bodies_do_not_demand_runtime_representations() {
+fn skips_representing_recognized_bodies() {
     let routines = routines();
     let mut source = barb::Program::default();
     let nat = source.declare_type("Nat");
-    source.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-    let int = source.declare_type("Int");
-    source.define_type(int, &[("Pos", &[nat]), ("NegSucc", &[nat])]);
-    let (zero, succ, pos) = (
-        source.ctor_at(nat, 0),
-        source.ctor_at(nat, 1),
-        source.ctor_at(int, 0),
+    source.define_type(
+        nat,
+        &[constructor("Zero", &[]), constructor("Succ", &[nat])],
     );
+    let int = source.declare_type("Int");
+    let fields = [nat];
+    let variants = [constructor("Pos", &fields), constructor("NegSucc", &fields)];
+    source.define_type(int, &variants);
+    let zero = source.ctor_at(nat, 0);
+    let succ = source.ctor_at(nat, 1);
+    let pos = source.ctor_at(int, 0);
     let world = host(&mut source, nat);
     // add(a, Zero) -> ignored = Pos(a) a
     // add(a, Succ(b)) -> Succ(add(a, b))
@@ -479,11 +508,11 @@ fn recognized_definition_bodies_do_not_demand_runtime_representations() {
             }
         })
     });
-    let main = source.declare_named("main!", &[("host", world.host)], world.never);
+    let main = source.declare_named("main!", &[parameter("host", world.host)], world.never);
     source.define(main, |b, args| {
         let n = b.call(world.input, &[args[0]]);
-        let nought = b.con(zero, &[]);
-        let sum = b.call(add, &[n, nought]);
+        let zero_value = b.con(zero, &[]);
+        let sum = b.call(add, &[n, zero_value]);
         b.call(world.exit, &[args[0], sum])
     });
     source.set_entry(main);
@@ -498,7 +527,7 @@ fn recognized_definition_bodies_do_not_demand_runtime_representations() {
     clippy::too_many_lines,
     reason = "declare the leaving routine, then lower both ways of leaving"
 )]
-fn unsupported_values_after_nonreturning_bindings_are_not_lowered() {
+fn skips_values_after_nonreturning_binding() {
     for leaves_through_stop in [false, true] {
         let mut standard = Standard::new();
         let (nat, zero, exit, host_type) = (
@@ -511,19 +540,19 @@ fn unsupported_values_after_nonreturning_bindings_are_not_lowered() {
         // stop!(h, Zero) -> exit!(h, Zero); stop!(h, Succ(n)) -> exit!(h, Zero)
         let stop = p.declare_named(
             "stop!",
-            &[("host", host_type), ("n", nat)],
+            &[parameter("host", host_type), parameter("n", nat)],
             standard.world.never,
         );
         p.define(stop, |b, args| {
             b.match_(args[1], nat, |b, _, _| {
-                let nought = b.con(zero, &[]);
-                b.call(exit, &[args[0], nought])
+                let zero_value = b.con(zero, &[]);
+                b.call(exit, &[args[0], zero_value])
             })
         });
         let source = standard.main(|b, host, s| {
             let count = b.call(s.world.input, &[host]);
-            let nought = b.con(s.library.zero, &[]);
-            let n = b.call(s.library.add, &[count, nought]);
+            let zero_value = b.con(s.library.zero, &[]);
+            let n = b.call(s.library.add, &[count, zero_value]);
             if leaves_through_stop {
                 b.call(stop, &[host, n]);
             } else {
@@ -545,7 +574,7 @@ fn unsupported_values_after_nonreturning_bindings_are_not_lowered() {
 }
 
 #[test]
-fn detached_arena_expressions_do_not_demand_a_representation() {
+fn ignores_detached_arena_expressions() {
     let standard = Standard::new();
     let (exit, zero) = (standard.world.exit, standard.library.zero);
     let mut source = standard.main(|b, host, s| {
@@ -573,14 +602,14 @@ fn detached_arena_expressions_do_not_demand_a_representation() {
     clippy::too_many_lines,
     reason = "one fixture declares its types and functions and checks the lowering"
 )]
-fn a_wrapper_around_a_product_stays_transparent_when_matched() {
+fn matches_product_wrapper_transparently() {
     let mut standard = Standard::new();
     let nat = standard.library.nat;
     let p = &mut standard.library.program;
     let pair = p.declare_type("Pair");
-    p.define_type(pair, &[("MkPair", &[nat, nat])]);
+    p.define_type(pair, &[constructor("MkPair", &[nat, nat])]);
     let boxed = p.declare_type("Boxed");
-    p.define_type(boxed, &[("MkBoxed", &[pair])]);
+    p.define_type(boxed, &[constructor("MkBoxed", &[pair])]);
     let (mk_pair, mk_boxed) = (p.ctor_at(pair, 0), p.ctor_at(boxed, 0));
     let unbox = p.declare("unbox", &[boxed], pair);
     p.define(unbox, |b, args| {
@@ -592,10 +621,10 @@ fn a_wrapper_around_a_product_stays_transparent_when_matched() {
     });
     let source = standard.main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
-        let nought = b.con(s.library.zero, &[]);
-        let inner = b.con(mk_pair, &[n, nought]);
-        let held = b.con(mk_boxed, &[inner]);
-        let inner = b.call(unbox, &[held]);
+        let zero_value = b.con(s.library.zero, &[]);
+        let inner = b.con(mk_pair, &[n, zero_value]);
+        let boxed = b.con(mk_boxed, &[inner]);
+        let inner = b.call(unbox, &[boxed]);
         let n = b.call(first, &[inner]);
         let two = s.nat(b, 2);
         let rest = b.call(s.library.modulo, &[n, two]);
@@ -626,19 +655,25 @@ fn a_wrapper_around_a_product_stays_transparent_when_matched() {
 
 /// A cell's fields are held at the class the cell says, which is the class a
 /// projection reads them back at. Storing a value at whatever width it was
-/// worked out as would let a projection read a count as an address.
+/// evaluated as would let a projection read a count as an address.
 #[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one fixture declares its types, builds its values, and checks facts and evaluation"
 )]
-fn cell_fields_are_held_at_the_class_their_projection_reads() {
+fn preserves_cell_field_class_in_projection() {
     let mut standard = Standard::new();
     let (nat, zero) = (standard.library.nat, standard.library.zero);
     let p = &mut standard.library.program;
     // It reaches itself, so no run of slots bounds it and it is a cell.
     let pair = p.declare_type("Pair");
-    p.define_type(pair, &[("NoPair", &[]), ("MkPair", &[nat, nat, pair])]);
+    p.define_type(
+        pair,
+        &[
+            constructor("NoPair", &[]),
+            constructor("MkPair", &[nat, nat, pair]),
+        ],
+    );
     let (no_pair, mk_pair) = (p.ctor_at(pair, 0), p.ctor_at(pair, 1));
     let first = p.declare("first", &[pair], nat);
     p.define(first, |b, args| {
@@ -652,10 +687,10 @@ fn cell_fields_are_held_at_the_class_their_projection_reads() {
     });
     let source = standard.main(|b, host, s| {
         let n = b.call(s.world.input, &[host]);
-        let nought = b.con(s.library.zero, &[]);
+        let zero_value = b.con(s.library.zero, &[]);
         let rest = b.con(no_pair, &[]);
-        let held = b.con(mk_pair, &[n, nought, rest]);
-        let n = b.call(first, &[held]);
+        let pair = b.con(mk_pair, &[n, zero_value, rest]);
+        let n = b.call(first, &[pair]);
         let two = s.nat(b, 2);
         let rest = b.call(s.library.modulo, &[n, two]);
         s.exit(b, host, rest)
@@ -683,12 +718,12 @@ fn cell_fields_are_held_at_the_class_their_projection_reads() {
         }
     }
     // The byte read is held as wide as a read can answer, and the second
-    // field only ever holds nought: each field is as wide as what is built
+    // field only ever holds zero: each field is as wide as what is built
     // there.
     assert_eq!(
         built,
         [
-            Class::Held(barb::Bounds {
+            Class::Bounded(barb::Bounds {
                 low: 0,
                 high: Some(511)
             }),

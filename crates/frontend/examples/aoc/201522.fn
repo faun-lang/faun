@@ -77,7 +77,7 @@ strike(fight, damage) -> (
 
 # The rest of a round after the wizard has drained and the effects have
 # ticked: cast, tick again, and take the boss's blow. A fight the boss has
-# lost by any step is answered as it stands, one the wizard lost not at all.
+# lost by any step is returned as it stands, one the wizard lost not at all.
 Round : [Lost, Won(Fight), Going(Fight)].(
   equals : (Round, Round) -> Bool
 )

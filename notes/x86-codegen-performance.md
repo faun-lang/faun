@@ -41,7 +41,7 @@ image's.
 
 ## Tail calls and jump threading
 
-A call whose answers are its function's answers, to a function taking
+A call whose returns are its function's returns, to a function taking
 nothing on the stack, is a jump once the frame is closed, so the callee
 returns straight to the caller's caller. Jump threading then copies a run
 of at most two moves ending in a jump or a return over the one jump that
@@ -100,7 +100,7 @@ elsewhere, so both are kept.
 
 A constructor with no fields, of a sum whose other constructors have them,
 was a cell allocated each time one was made: the `Continue` a processor's
-step answers in [assemulator-fn](https://github.com/benburk/assemulator-fn),
+step returns in [assemulator-fn](https://github.com/benburk/assemulator-fn),
 26 million of them made and freed in 26 million steps, a third of the time.
 Each such constructor is now one immortal cell laid out in the image, so
 making one allocates nothing. The emulator ran 26% fewer instructions,
@@ -137,7 +137,7 @@ there already.
 scores eight of the game's programs against its C ones, by time, memory and
 compressed source. The programs are written plainly rather than tuned, so
 each slow one says what the compiler has yet to learn; its README lists
-them. Writing them found `F64.cmp` working out each place in the total
+them. Writing them found `F64.cmp` evaluating each place in the total
 order as a natural past a word ([floats](values/floats.md)): a draft of
 mandelbrot that kept its sizes in words ran 18.4 seconds at 4,000, and 2.1
 once the place was a word. Comparing the two places still calls
@@ -191,7 +191,7 @@ Two changes in machine IR, which every target reads, measured by the
 ratchet's suite in x86-64 instructions on the stock backend, each against
 the commit before it.
 
-A comparison of two naturals worked out their order as a number, nought,
+A comparison of two naturals evaluated their order as a number, zero,
 one or two, from a `Less` and an `Equal` of the words holding them, and
 then compared that number with the one the comparison wanted. Where both
 are immediates, it is now the one word comparison it was written as, and
@@ -219,7 +219,7 @@ Tried and not kept, each with the ratchet's verdict in
 - **Threading in selection.** An edge carrying a number to a block that
   only compares it and branches goes straight to the side the branch
   takes, and the block is dropped where nothing else reaches it, so `a &
-  b` branches on `a`'s and `b`'s comparisons rather than writing nought or
+  b` branches on `a`'s and `b`'s comparisons rather than writing zero or
   one into a join and testing it. Deflate at level 9 ran 10% fewer
   instructions, queens 2.6% and mandelbrot 1.5 to 2.4%, and nothing ran
   more, but x86-64 alone is one group of the score's thirteen: neutral.
@@ -240,6 +240,6 @@ Tried and not kept, each with the ratchet's verdict in
 - The deflate search's spills. Its loop takes nine values and calls
   `nat.compare` and `nat.release` on a cold path for its chain count, a
   `Nat`, and `perf annotate` shows its values stored to the stack where
-  it starts and read back before it goes round. Keeping a loop's values in
+  it starts and read back before it iterates. Keeping a loop's values in
   registers past a call off its common path would keep the chain walk in
   registers.

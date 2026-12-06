@@ -1,5 +1,5 @@
 # Writing numbers as the formats want them, and reading them back a byte
-# at a time. A reader takes the bytes left and answers what it read with
+# at a time. A reader takes the bytes left and returns what it read with
 # the bytes after it, or `Malformed`, so readers chain with `?`.
 
 export {

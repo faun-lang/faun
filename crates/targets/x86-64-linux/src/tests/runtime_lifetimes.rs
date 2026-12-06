@@ -11,8 +11,8 @@ const C: Class = Class::Cell;
 
 #[test]
 fn nested_loops_reuse_tiny_heap() {
-    for early_return in [false, true] {
-        fixture::check(&crate::X86_64Linux, None, early_return);
+    for exit in [fixture::NestedExit::Break, fixture::NestedExit::EarlyReturn] {
+        fixture::check(&crate::X86_64Linux, None, exit);
     }
 }
 
@@ -41,7 +41,7 @@ fn spine(p: &mut Program) -> Spine {
     });
     let read = sum(p, leaf, node);
     p.define(child, |b, args| {
-        let next = b.cell_field((C, node), args[0], 0);
+        let next = b.cell_field(C, node, args[0], 0);
         b.ret(&[next]);
     });
     Spine { build, read, child }
@@ -68,14 +68,14 @@ fn sum(p: &mut Program, leaf: ShapeId, node: ShapeId) -> FunctionId {
             tag,
             &[],
             |b| {
-                let next = b.cell_field((C, node), args[0], 0);
+                let next = b.cell_field(C, node, args[0], 0);
                 let sum = b.call_one(read, &[next]);
                 let one = b.constant(W, 1);
                 let sum = b.binary(Binary::Add, sum, one);
                 b.ret(&[sum]);
             },
             |b| {
-                let value = b.cell_field((W, leaf), args[0], 0);
+                let value = b.cell_field(W, leaf, args[0], 0);
                 b.ret(&[value]);
             },
         );
@@ -189,8 +189,8 @@ fn weight(p: &mut Program, empty: u32, pair: ShapeId) -> FunctionId {
             &[],
             |b| b.ret(&[tag]),
             |b| {
-                let weight = b.cell_field((W, pair), args[0], 0);
-                let child = b.cell_field((C, pair), args[0], 1);
+                let weight = b.cell_field(W, pair, args[0], 0);
+                let child = b.cell_field(C, pair, args[0], 1);
                 let rest = b.call_one(read, &[child]);
                 let weight = b.binary(Binary::Add, tag, weight);
                 let total = b.binary(Binary::Add, weight, rest);

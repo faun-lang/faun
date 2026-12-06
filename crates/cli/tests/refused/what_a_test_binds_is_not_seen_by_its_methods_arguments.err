@@ -1,8 +1,8 @@
-error: `v` is bound by a test, and seen only where that test is known to have held
+error: `v` is in scope only where its pattern test succeeds
  --> what_a_test_binds_is_not_seen_by_its_methods_arguments.fn:4:30
   |
 4 | small(r) -> (r is Ok(v)).and(v < 100)
-  |                              ^ not known to hold here
+  |                              ^ this test might not succeed here
   |
   = help: a test's names go along `&`, not into a call's arguments: `r is Ok(v) & v < 100`
   = help: a test binds along its `&` chain, into `then`, into its clause from a guard, for the lines below its `else` line, and into its arm from an arm's pattern; past an `|` only what both sides bind, and nothing under `!` or in `else`

@@ -167,7 +167,7 @@ impl Scan<'_> {
             Expr::Call(callee, args) => {
                 if callee == self.id {
                     self.recurses = true;
-                } else if !self.recognized.answered(callee)
+                } else if !self.recognized.is_recognised(callee)
                     || self.program.atoms(args).iter().any(|&a| ty(a) == self.tree)
                 {
                     return None;

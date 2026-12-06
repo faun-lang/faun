@@ -9,14 +9,14 @@ summed([x, *xs]) -> x + summed(xs)
 
 expect summed([1, 2, 3]) == 6 & summed([]) == 0
 
-# A worklist taken apart a head at a time, what it has seen handed on.
+# A worklist destructured a head at a time, what it has seen forwarded.
 counted : (List(Nat), Nat) -> Nat
 counted([], seen) -> seen
 counted([_, *ready], seen) -> counted(ready, seen + 1)
 
 expect counted([5, 6, 7], 0) == 3
 
-# A walk that stops early is a fold that stops: `fold_until`'s step answers
+# A walk that stops early is a fold that stops: `fold_until`'s step returns
 # `Continue` to go on and `Stop` to answer at once.
 evens_until : (List(Nat), Nat) -> Nat
 evens_until(xs, stop) -> xs.fold_until(0, |total, x| if x == stop then Stop(total) else if x % 2 == 0 then Continue(total + x) else Continue(total))
@@ -34,7 +34,7 @@ pairs_below(pairs) -> pairs.map(|(low, high)| List.range(high).count(|n| n >= lo
 expect pairs_below([(1, 3), (0, 2)]) == 4
 
 # Kahn's algorithm, the graph a list of each node's targets. Each step
-# answers the state it hands the next, and a node's edges are a fold.
+# returns the state it hands the next, and a node's edges are a fold.
 Kahn = {ready: List(Nat), degrees: Map(Nat, Nat)}
 
 toposort : List(List(Nat)) -> Result(List(Nat), [Cycle])

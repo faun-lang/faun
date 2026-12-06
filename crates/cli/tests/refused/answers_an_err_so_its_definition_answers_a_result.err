@@ -1,7 +1,7 @@
-error: `?` answers an `Err` early, but this answers `Nat`
+error: `?` can return an `Err` early, but this body returns `Nat`
  --> answers_an_err_so_its_definition_answers_a_result.fn:7:11
   |
 7 | bar(n) -> dog(n)?
   |           ^^^^^^^
   |
-  = help: answer a `Result` here, or take the value apart with `is` rather than `?`
+  = help: return a `Result` from this body or match the value with `is`

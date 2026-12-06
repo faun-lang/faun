@@ -1,88 +1,52 @@
-//! A value built only to be handed to a definition that takes it apart.
+//! Avoid constructing values that only a callee destructures.
 //!
-//! `key == [grey]` builds a one-element list and hands it to the list's
-//! `equals`, which asks first which constructor it is and then reads its
-//! fields. Nothing else reads the list. A copy of `equals` taking the
-//! element and the rest in its place, with the list built at its top, has
-//! that question decided by simplifying it: the arm it takes reads the
-//! fields where the caller made them, and the list is never built.
-//!
-//! ```text
-//! v = push(x, rest); f(a, v)          f.push(a, x, rest) = v = push(x, rest); f-body
-//! ```
-//!
-//! A copy is kept only where simplifying it leaves fewer matches between
-//! two or more arms than its original: a way through it decided for that
-//! constructor. One that decides nothing would only move the building, and
-//! is called by nothing, so the sweep takes it away.
-//!
-//! The copy's own calls are read the same way, a definition calling itself
-//! included: a literal of three elements is taken apart one copy at a time,
-//! each deciding one push, and a call handing back what a copy was made
-//! for is sent to that copy, which then goes round by itself with nothing
-//! built. A known value of a constructor with no fields, as the empty list
-//! ending a literal is, is taken as that constructor wherever it is read;
-//! other known values are [`super::specialize`]'s, which runs after.
-//!
-//! A body run at most once, as the entry's is, is left as it is: what it
-//! builds it builds once, and a copy for it would only make the program
-//! larger. Only a construction read once, by the call, is followed, and
-//! only into a definition the entry reaches with a body, that is not
-//! answered as a recognized operation, and that takes the parameter apart
-//! with a match of two or more arms. Copying keeps every call and effect
-//! where it was.
+//! Preserve eager effects. Keep a specialization only if simplification removes
+//! a constructor test, and skip bodies that already run at most once.
 
 use rustc_hash::FxHashMap as HashMap;
 
 use super::copy::{self, Scope};
 use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Local, Program, TypeId};
 
-/// The most copies made of one definition.
 const COPIES: usize = 8;
-/// The most a construction's copies may copy, in what copying allocates:
-/// as much as inlining copies of one callee.
+/// Cap additional allocation across all copies of a construction.
 const LARGEST: usize = 256;
 
-/// Send every call handing a definition a construction it takes apart, and
-/// that nothing else reads, to a copy taking the construction's fields.
 pub(crate) fn constructions(program: &mut Program) {
     let count = program.functions().len();
     let recognised = program.recognised();
-    let answered = (0..count)
-        .map(|at| recognised.answered(FnId::at(at)))
+    let recognized_functions = (0..count)
+        .map(|at| recognised.is_recognised(FnId::at(at)))
         .collect();
     let entry = program.entry();
-    let reached = super::sweep::reached(program, entry).0;
-    let once = super::once::made_once(program, entry, &reached);
+    let reached = super::sweep::reached(program, entry).functions;
+    let once = super::once::find_single_calls(program, entry, &reached);
     let mut unbuilt = Unbuilt {
-        answered,
+        recognized_functions,
         copies: HashMap::default(),
-        made: HashMap::default(),
+        origins: HashMap::default(),
         program,
     };
     let count = unbuilt.program.functions().len();
     for (at, &reached) in reached.iter().enumerate().take(count) {
         let id = FnId::at(at);
-        if reached && !once[at] && !unbuilt.answered(id) {
+        if reached && !once[at] && !unbuilt.is_recognised(id) {
             unbuilt.rewrite(id);
         }
     }
-    // Each copy kept is read in turn, for the constructions it builds.
+    // A kept copy can expose another constructor to specialize.
     let mut read = count;
     while read < unbuilt.program.functions().len() {
         let id = FnId::at(read);
         read += 1;
-        if unbuilt.made.contains_key(&id) {
+        if unbuilt.origins.contains_key(&id) {
             unbuilt.rewrite(id);
         }
     }
 }
 
-/// The most constructors one argument is taken apart into.
 const NODES: usize = 8;
 
-/// A construction as a call hands it: its constructor, and each field that
-/// is itself a construction nothing else reads, taken apart in turn.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Shape {
     ctor: CtorId,
@@ -90,32 +54,35 @@ struct Shape {
 }
 
 impl Shape {
-    /// How many constructors it holds, itself among them.
     fn nodes(&self) -> usize {
         1 + self.fields.iter().flatten().map(Self::nodes).sum::<usize>()
     }
 }
 
-/// What each parameter of a definition is handed, where it is handed a
-/// construction it takes apart.
 type Key = Vec<Option<Shape>>;
 
-/// What a local holds, where it is a construction nothing but one call
-/// reads, or a known value of a constructor with no fields: which was
-/// built.
-#[derive(Clone)]
-struct Made {
-    ctor: CtorId,
-    fields: Vec<Atom>,
-    built: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstructionSource {
+    Built,
+    Known,
 }
 
-/// A call handing a construction, found in a body.
+#[derive(Clone, Copy)]
+enum BodyOrigin {
+    Original,
+    Specialized,
+}
+
+#[derive(Clone)]
+struct Construction {
+    ctor: CtorId,
+    fields: Vec<Atom>,
+    source: ConstructionSource,
+}
+
 struct Site {
     expr: ExprId,
     callee: FnId,
-    /// Each argument as written, its shape where it is a construction read
-    /// nowhere else, and what that is made of: the fields at its leaves.
     args: Vec<Atom>,
     shapes: Vec<Option<Shape>>,
     leaves: Vec<Vec<Atom>>,
@@ -123,42 +90,40 @@ struct Site {
 
 struct Unbuilt<'a> {
     program: &'a mut Program,
-    /// Whether each definition is answered as a recognized operation.
-    answered: Vec<bool>,
-    /// The copy made for each definition and key, `None` where one was made
-    /// and decided nothing.
+    recognized_functions: Vec<bool>,
+    /// A cached `None` means an attempted copy decided no match.
     copies: HashMap<(FnId, Key), Option<FnId>>,
-    /// Every copy kept, with what it was copied from and for.
-    made: HashMap<FnId, (FnId, Key)>,
+    origins: HashMap<FnId, (FnId, Key)>,
 }
 
 impl Unbuilt<'_> {
-    fn answered(&self, id: FnId) -> bool {
-        self.answered.get(id.index()) == Some(&true)
+    fn is_recognised(&self, id: FnId) -> bool {
+        self.recognized_functions.get(id.index()) == Some(&true)
     }
 
-    /// Send each call in `id`'s body that hands a construction its callee
-    /// takes apart to the copy made for it.
     fn rewrite(&mut self, id: FnId) {
         let Some(body) = self.program.function(id).body() else {
             return;
         };
         let mut sites = Vec::new();
         let mut known = vec![None; self.program.params(id).len()];
-        // A copy hands on the rest of what it took apart, whose end may be
-        // a known value: there that is followed too.
-        let copied = self.made.contains_key(&id);
-        self.sites(body, copied, &mut known, &mut sites);
+        // A specialized copy may expose the end of a recursive sequence.
+        let origin = if self.origins.contains_key(&id) {
+            BodyOrigin::Specialized
+        } else {
+            BodyOrigin::Original
+        };
+        self.sites(body, origin, &mut known, &mut sites);
         for site in sites {
-            if site.callee == id && !self.made.contains_key(&id) {
+            if site.callee == id && !self.origins.contains_key(&id) {
                 continue;
             }
             let Some(key) = self.key(&site) else {
                 continue;
             };
-            // A copy's call handing back what it was made for goes round on
-            // the copy itself.
-            let copy = match self.made.get(&id) {
+            // A recursive call with the same specialization key can reuse the
+            // current copy.
+            let copy = match self.origins.get(&id) {
                 Some((origin, made_for)) if *origin == site.callee && *made_for == key => Some(id),
                 _ => self.copy(site.callee, &key),
             };
@@ -172,32 +137,29 @@ impl Unbuilt<'_> {
                     None => args.push(site.args[at]),
                 }
             }
-            let args = self.program.terms.hold_atoms(args.into_iter());
+            let args = self.program.terms.store_atoms(args.into_iter());
             self.program.write(site.expr, Expr::Call(copy, args));
         }
     }
 
-    /// Every call in `body`, whose bindings and arms `known` maps to the
-    /// construction each level holds where nothing but one call reads it,
-    /// handing such a construction.
     fn sites(
         &self,
         body: Body,
-        copied: bool,
-        known: &mut Vec<Option<Made>>,
+        origin: BodyOrigin,
+        known: &mut Vec<Option<Construction>>,
         sites: &mut Vec<Site>,
     ) {
         let depth = known.len();
         let bindings = self.program.bindings(body.bindings);
         let reads = self.live_reads(body, depth);
         for (at, &expr) in bindings.iter().chain([&body.tail]).enumerate() {
-            let held = match self.program.expr(expr) {
-                Expr::Con(ctor, fields) if reads.get(at) == Some(&1) => Some(Made {
+            let construction = match self.program.expr(expr) {
+                Expr::Con(ctor, fields) if reads.get(at) == Some(&1) => Some(Construction {
                     ctor,
                     fields: self.program.atoms(fields).to_vec(),
-                    built: true,
+                    source: ConstructionSource::Built,
                 }),
-                Expr::Static(value) => self.fieldless(value, copied),
+                Expr::Static(value) => self.fieldless(value, origin),
                 Expr::Call(callee, args) => {
                     let args = self.program.atoms(args).to_vec();
                     sites.extend(site(known, expr, callee, args));
@@ -207,41 +169,37 @@ impl Unbuilt<'_> {
                     for arm in self.program.arms(arms) {
                         let fields = self.program.fields(arm.ctor).len();
                         known.extend(std::iter::repeat_n(None, fields));
-                        self.sites(arm.body, copied, known, sites);
+                        self.sites(arm.body, origin, known, sites);
                         known.truncate(known.len() - fields);
                     }
                     None
                 }
                 Expr::Con(..) | Expr::Atom(_) => None,
             };
-            known.push(held);
+            known.push(construction);
         }
         known.truncate(depth);
     }
 
-    /// The constructor a known value is, where it has no fields: such as
-    /// the empty list ending a literal, which is that constructor however
-    /// often it is read. A number is left to [`super::specialize`].
-    fn fieldless(&self, value: super::ConstId, copied: bool) -> Option<Made> {
+    /// Fieldless known values need no field extraction.
+    fn fieldless(&self, value: super::ConstId, origin: BodyOrigin) -> Option<Construction> {
         let ctor = self.program.constant(value).constructor();
         let owner = self.program.ctor(ctor).owner;
         let natural = matches!(
             super::type_shape(self.program, owner),
             super::TypeShape::Natural { .. }
         );
-        (self.program.fields(ctor).is_empty() && !natural).then(|| Made {
+        (self.program.fields(ctor).is_empty() && !natural).then(|| Construction {
             ctor,
             fields: Vec::new(),
-            built: copied,
+            source: match origin {
+                BodyOrigin::Original => ConstructionSource::Known,
+                BodyOrigin::Specialized => ConstructionSource::Built,
+            },
         })
     }
 
-    /// How many times each binding of `body`, the first at level `base`, is
-    /// read after it; a construction read by nothing is not counted as
-    /// reading what it holds, as simplifying a copy leaves the one it took
-    /// apart. Within a binding, and the arms in it, a level below its own is
-    /// one of those bound before it; its arms bind its own level and those
-    /// after for themselves.
+    /// A dead construction does not count as reading its fields.
     fn live_reads(&self, body: Body, base: usize) -> Vec<usize> {
         let bindings = self.program.bindings(body.bindings);
         let mut reads = vec![0; bindings.len()];
@@ -270,53 +228,46 @@ impl Unbuilt<'_> {
         reads
     }
 
-    /// Which constructions a call hands that its callee takes apart, where
-    /// it hands any.
     fn key(&self, site: &Site) -> Option<Key> {
         let callee = site.callee;
         let body = self.program.function(callee).body()?;
-        if self.answered(callee) {
+        if self.is_recognised(callee) {
             return None;
         }
         let key: Key = site
             .shapes
             .iter()
             .enumerate()
-            .map(|(param, shape)| shape.clone().filter(|_| self.taken_apart(body, param)))
+            .map(|(param, shape)| shape.clone().filter(|_| self.destructures(body, param)))
             .collect();
-        // Taking a construction apart may take a copy for each constructor
-        // in it, as a literal list takes one for each element.
+        // Each nested constructor can require another specialized copy.
         let nodes: usize = key.iter().flatten().map(Shape::nodes).sum();
         let cost = super::inline::cost(self.program, body);
         (nodes > 0 && nodes.saturating_mul(cost) <= LARGEST).then_some(key)
     }
 
-    /// Whether a body takes its parameter `param` apart with a match of two
-    /// or more arms. No arm binds a parameter's level, so any match on it
-    /// is on the parameter.
-    fn taken_apart(&self, body: Body, param: usize) -> bool {
+    fn destructures(&self, body: Body, param: usize) -> bool {
         super::walk::within(self.program, body).any(|expr| {
             matches!(self.program.expr(expr),
                 Expr::Match(on, arms) if on.0.index() == param && arms.len() > 1)
         })
     }
 
-    /// The copy of `id` taking each construction `key` names as its
-    /// fields, made the first time it is asked for, where it decides
-    /// something.
     fn copy(&mut self, id: FnId, key: &Key) -> Option<FnId> {
         if let Some(&known) = self.copies.get(&(id, key.clone())) {
             return known;
         }
-        let made = self
+        let copy_count = self
             .copies
             .keys()
             .filter(|(origin, _)| *origin == id)
             .count();
-        let copy = (made < COPIES).then(|| self.copied(id, key)).flatten();
+        let copy = (copy_count < COPIES)
+            .then(|| self.copied(id, key))
+            .flatten();
         self.copies.insert((id, key.clone()), copy);
         if let Some(copy) = copy {
-            self.made.insert(copy, (id, key.clone()));
+            self.origins.insert(copy, (id, key.clone()));
         }
         copy
     }
@@ -339,7 +290,6 @@ impl Unbuilt<'_> {
             self.program.functions().len()
         );
         let copy = self.program.declare(&name, &params, result);
-        // Each construction built first, of the leaves it now takes.
         let mut scope = Scope::at(params.len());
         let mut taken = 0;
         let mut locals = Vec::new();
@@ -352,9 +302,9 @@ impl Unbuilt<'_> {
             };
             locals.push(local);
         }
-        let answer = copy::into(self.program, body, locals, &mut scope, None);
-        let written = copy::close(self.program, scope, answer);
-        self.program.replace_bodies(vec![(copy, written)]);
+        let result = copy::into(self.program, body, locals, &mut scope, None);
+        let written = copy::close(self.program, scope, result);
+        self.program.replace_body(copy, written);
         super::normalize::resimplify(self.program, &[copy]);
         let simplified = self
             .program
@@ -365,23 +315,29 @@ impl Unbuilt<'_> {
     }
 }
 
-/// A call of `callee` with `args`, where it hands a construction `known`
-/// says nothing else reads.
-fn site(known: &[Option<Made>], expr: ExprId, callee: FnId, args: Vec<Atom>) -> Option<Site> {
+fn site(
+    known: &[Option<Construction>],
+    expr: ExprId,
+    callee: FnId,
+    args: Vec<Atom>,
+) -> Option<Site> {
     let (mut shapes, mut leaves) = (Vec::new(), Vec::new());
     for &atom in &args {
         let mut nodes = NODES;
-        let mut made_of = Vec::new();
-        // Only what is built is followed; a known value only inside it.
+        let mut fields = Vec::new();
+        // A known value may appear inside a construction but is not specialized
+        // on its own.
         let shape = match &known[atom.0.index()] {
-            Some(made) if made.built => taken(known, atom, &mut nodes, &mut made_of),
+            Some(construction) if construction.source == ConstructionSource::Built => {
+                taken(known, atom, &mut nodes, &mut fields)
+            }
             _ => {
-                made_of.push(atom);
+                fields.push(atom);
                 None
             }
         };
         shapes.push(shape);
-        leaves.push(made_of);
+        leaves.push(fields);
     }
     shapes.iter().any(Option::is_some).then_some(Site {
         expr,
@@ -392,16 +348,14 @@ fn site(known: &[Option<Made>], expr: ExprId, callee: FnId, args: Vec<Atom>) -> 
     })
 }
 
-/// The shape of what `atom` holds, where `known` says it is a construction
-/// read only where it is handed on, taken apart while `nodes` lasts; the
-/// atoms at its leaves, or `atom` itself, pushed onto `leaves`.
 fn taken(
-    known: &[Option<Made>],
+    known: &[Option<Construction>],
     atom: Atom,
     nodes: &mut usize,
     leaves: &mut Vec<Atom>,
 ) -> Option<Shape> {
-    let Some(Made { ctor, fields, .. }) = known[atom.0.index()].as_ref().filter(|_| *nodes > 0)
+    let Some(Construction { ctor, fields, .. }) =
+        known[atom.0.index()].as_ref().filter(|_| *nodes > 0)
     else {
         leaves.push(atom);
         return None;
@@ -417,7 +371,6 @@ fn taken(
     })
 }
 
-/// The types of the leaves of `shape`, in order.
 fn leaf_types(program: &Program, shape: &Shape, types: &mut Vec<TypeId>) {
     for (at, field) in shape.fields.iter().enumerate() {
         match field {
@@ -427,7 +380,6 @@ fn leaf_types(program: &Program, shape: &Shape, types: &mut Vec<TypeId>) {
     }
 }
 
-/// `shape` built in `scope` of its leaves, the parameters from `next` on.
 fn built(program: &mut Program, shape: &Shape, next: &mut usize, scope: &mut Scope) -> Atom {
     let fields: Vec<Atom> = shape
         .fields
@@ -441,6 +393,6 @@ fn built(program: &mut Program, shape: &Shape, next: &mut usize, scope: &mut Sco
             }
         })
         .collect();
-    let fields = program.terms.hold_atoms(fields.into_iter());
+    let fields = program.terms.store_atoms(fields.into_iter());
     copy::push(program, scope, Expr::Con(shape.ctor, fields))
 }

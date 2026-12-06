@@ -1,27 +1,14 @@
-//! A target's selected instructions, and the labels that tie them together.
-//!
-//! Every target that writes a flat sequence of instructions needs the same
-//! things beside it: labels made before the code they name, bound to a
-//! position once, and still naming the right instruction after others are
-//! dropped. [`Code`] owns both, so no pass can move one without the other.
-//! What an instruction is stays with its target: this only stores them.
+//! Backend instruction sequences and their labels.
 
 use barb::index::index;
 
 index!(pub Label);
 
-/// Instructions in order, and the position each label is bound to.
-///
-/// A label stands before whatever comes next, so its position is the index
-/// of the instruction after it, or the length where nothing does. Dropping
-/// an instruction moves every label that stood before it to what that
-/// instruction stood before.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Code<I> {
     insts: Vec<I>,
     labels: Vec<Option<usize>>,
-    /// Where the label bound last stands. Labels are bound at the end, and
-    /// dropping instructions never reorders them, so this is the furthest.
+    /// Labels are bound at the end in instruction order.
     last_bound: Option<usize>,
 }
 
@@ -36,18 +23,16 @@ impl<I> Default for Code<I> {
 }
 
 impl<I> Code<I> {
-    /// A label, not yet bound anywhere.
     pub fn label(&mut self) -> Label {
         let label = Label::at(self.labels.len());
         self.labels.push(None);
         label
     }
 
-    /// Bind a label before whatever is pushed next.
+    /// Bind a label at the current end of the instruction sequence.
     ///
     /// # Panics
-    ///
-    /// If the label is already bound, or was made by other code.
+    /// If the label is already bound or belongs to another sequence.
     pub fn bind(&mut self, label: Label) {
         let position = &mut self.labels[label.index()];
         assert!(position.is_none(), "a label is bound once");
@@ -64,33 +49,27 @@ impl<I> Code<I> {
         &self.insts
     }
 
-    /// The instructions, to rewrite in place. Their count cannot change
-    /// here, so no label moves.
+    /// Rewriting in place cannot change the instruction count.
     #[must_use]
     pub fn insts_mut(&mut self) -> &mut [I] {
         &mut self.insts
     }
 
-    /// Where a label is bound, if it is.
+    /// Return the bound instruction position, if any.
     ///
     /// # Panics
-    ///
-    /// If the label was made by other code.
+    /// If the label belongs to another sequence.
     #[must_use]
     pub fn position(&self, label: Label) -> Option<usize> {
         self.labels[label.index()]
     }
 
-    /// Whether any label stands at `at` or after it.
-    ///
-    /// A rewrite of the instructions from `at` on must ask first: a jump to
-    /// a label among them would skip part of what it replaced.
+    /// A rewrite must preserve labels into its replaced suffix.
     #[must_use]
     pub fn labelled_from(&self, at: usize) -> bool {
         self.last_bound.is_some_and(|last| last >= at)
     }
 
-    /// Every label made so far, with where it is bound.
     #[must_use]
     pub fn labels(&self) -> impl ExactSizeIterator<Item = (Label, Option<usize>)> + '_ {
         self.labels
@@ -99,16 +78,13 @@ impl<I> Code<I> {
             .map(|(at, &position)| (Label::at(at), position))
     }
 
-    /// Drop the instruction at `at`, moving labels after it back by one.
+    /// Remove an instruction and move any later labels.
     ///
     /// # Panics
-    ///
     /// If there is no instruction at `at`.
     pub fn remove(&mut self, at: usize) -> I {
         let inst = self.insts.remove(at);
-        // No label stands after the last one bound: a peephole taking back
-        // what it just wrote, past every label, moves none and need not
-        // look at each.
+        // A peephole removal cannot leave labels after the last bound label.
         if self.last_bound.is_none_or(|last| last <= at) {
             return inst;
         }
@@ -125,12 +101,9 @@ impl<I> Code<I> {
         inst
     }
 
-    /// Put `with` where the instruction at `at` was, so a label before it
-    /// stands before the first of them, and every label after it moves on
-    /// by as many as were added.
+    /// Keep a label at the replacement position before the new instructions.
     ///
     /// # Panics
-    ///
     /// If there is no instruction at `at`.
     pub fn replace(&mut self, at: usize, with: Vec<I>) {
         assert!(at < self.insts.len(), "an instruction to replace");
@@ -148,14 +121,10 @@ impl<I> Code<I> {
         self.insts.splice(at..=at, with);
     }
 
-    /// Put each run of `runs` where the instruction at its position was, as
-    /// [`Self::replace`] would one at a time, in one pass: what is rewritten
-    /// is the code once and each label once, however many runs there are,
-    /// where replacing each moved every instruction and label after it.
+    /// Replace several instructions in one pass so each label moves once.
     ///
     /// # Panics
-    ///
-    /// If two runs replace one instruction, or a position has none.
+    /// If two runs replace one instruction or a replacement position has none.
     pub fn replace_all(&mut self, mut runs: Vec<(usize, Vec<I>)>) {
         if runs.is_empty() {
             return;
@@ -190,44 +159,38 @@ impl<I> Code<I> {
         self.insts = insts;
     }
 
-    /// Where each of `count` positions stands once `runs`, in order, take
-    /// the places of theirs, a label before a replaced instruction before
-    /// the first of its run; and how many instructions are added in all.
+    /// Replacement positions must be sorted.
     fn moved_by(count: usize, runs: &[(usize, Vec<I>)]) -> (Vec<usize>, usize) {
         let mut moved = Vec::with_capacity(count + 1);
-        // Instructions put in, and those they took the places of, so far:
-        // never more taken than stood before.
-        let (mut added, mut taken) = (0, 0);
+        let (mut added, mut removed) = (0, 0);
         let mut next = runs.iter().peekable();
         for at in 0..=count {
-            moved.push(at + added - taken);
+            moved.push(at + added - removed);
             if let Some(&&(replaced, ref run)) = next.peek()
                 && replaced == at
             {
                 added += run.len();
-                taken += 1;
+                removed += 1;
                 next.next();
             }
         }
-        (moved, added.saturating_sub(taken))
+        (moved, added.saturating_sub(removed))
     }
 
-    /// Keep the instructions `kept` says to, in order, and move every label
-    /// that stood before a dropped one.
+    /// Keep selected instructions and move their labels.
     ///
     /// # Panics
-    ///
-    /// If `kept` does not say for every instruction.
+    /// If `kept` does not have one entry per instruction.
     pub fn keep(&mut self, kept: &[bool]) {
         assert_eq!(kept.len(), self.insts.len(), "a keep for every instruction");
-        if kept.iter().all(|&held| held) {
+        if kept.iter().all(|&retain| retain) {
             return;
         }
         let mut moved = Vec::with_capacity(kept.len() + 1);
         let mut at = 0;
-        for &held in kept {
+        for &retain in kept {
             moved.push(at);
-            at += usize::from(held);
+            at += usize::from(retain);
         }
         moved.push(at);
         for position in self
@@ -238,46 +201,76 @@ impl<I> Code<I> {
         {
             *position = moved[*position];
         }
-        let mut held = kept.iter();
+        let mut remaining = kept.iter();
         self.insts
-            .retain(|_| *held.next().expect("a keep for every instruction"));
+            .retain(|_| *remaining.next().expect("a keep for every instruction"));
     }
 }
 
-/// Which of `count` steps need their wide form, and where every step lands
-/// once they have it.
-///
-/// `len` is what step `id` costs, wide or not, and `misses` whether step
-/// `id`, short, fails to reach where it goes from where `at` puts it, which
-/// only a branch can.
-///
-/// Nothing is written to find out. Every branch starts short, and any
-/// found not to reach is widened and the measuring done again; a branch
-/// only ever widens, so this settles.
-pub fn settled(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchWidth {
+    Short,
+    Long,
+}
+
+impl BranchWidth {
+    #[must_use]
+    pub const fn is_long(self) -> bool {
+        matches!(self, Self::Long)
+    }
+}
+
+#[derive(Debug)]
+pub struct Layout {
+    widths: Vec<BranchWidth>,
+    offsets: Vec<usize>,
+}
+
+impl Layout {
+    /// Return the branch width for an instruction position.
+    ///
+    /// # Panics
+    /// If the instruction is outside this layout.
+    #[must_use]
+    pub fn width(&self, instruction: usize) -> BranchWidth {
+        self.widths[instruction]
+    }
+
+    #[must_use]
+    pub fn offsets(&self) -> &[usize] {
+        &self.offsets
+    }
+
+    #[must_use]
+    pub fn into_offsets(self) -> Vec<usize> {
+        self.offsets
+    }
+}
+
+/// Branches can widen only once, which bounds layout iteration.
+pub fn settle(
     count: usize,
-    len: impl Fn(usize, bool) -> usize,
+    len: impl Fn(usize, BranchWidth) -> usize,
     misses: impl Fn(&[usize], usize) -> bool,
-) -> (Vec<bool>, Vec<usize>) {
-    let mut far = vec![false; count];
+) -> Layout {
+    let mut widths = vec![BranchWidth::Short; count];
     loop {
-        // Where each step would land, at the widths it was given.
-        let mut at = Vec::with_capacity(count + 1);
-        let mut held = 0;
-        for (id, &wide) in far.iter().enumerate() {
-            at.push(held);
-            held += len(id, wide);
+        let mut offsets = Vec::with_capacity(count + 1);
+        let mut offset = 0;
+        for (id, &width) in widths.iter().enumerate() {
+            offsets.push(offset);
+            offset += len(id, width);
         }
-        at.push(held);
-        let mut again = false;
-        for (id, wide) in far.iter_mut().enumerate() {
-            if !*wide && misses(&at, id) {
-                *wide = true;
-                again = true;
+        offsets.push(offset);
+        let mut changed = false;
+        for (id, width) in widths.iter_mut().enumerate() {
+            if *width == BranchWidth::Short && misses(&offsets, id) {
+                *width = BranchWidth::Long;
+                changed = true;
             }
         }
-        if !again {
-            return (far, at);
+        if !changed {
+            return Layout { widths, offsets };
         }
     }
 }
@@ -287,7 +280,7 @@ mod tests {
     use super::Code;
 
     #[test]
-    fn a_dropped_instruction_leaves_its_labels_before_what_followed_it() {
+    fn moves_labels_to_next_retained_instruction() {
         let mut code = Code::default();
         let first = code.label();
         let middle = code.label();
@@ -315,12 +308,9 @@ mod tests {
         assert!(code.labelled_from(1) && !code.labelled_from(2));
     }
 
-    /// Runs put in place all at once land where putting them in one at a
-    /// time from the last puts them, and so do the labels around them: a
-    /// run shrinking the code, first, one growing it, and one as long as
-    /// what it replaces.
+    /// The order of replacements does not change label placement.
     #[test]
-    fn runs_replaced_together_are_runs_replaced_one_by_one() {
+    fn groups_instruction_replacements_without_changing_output() {
         let build = || {
             let mut code = Code::default();
             let labels: Vec<_> = (0..6).map(|_| code.label()).collect();
@@ -347,7 +337,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "a label is bound once")]
-    fn a_label_is_bound_once() {
+    fn rejects_duplicate_label_binding() {
         let mut code = Code::<u8>::default();
         let label = code.label();
         code.bind(label);

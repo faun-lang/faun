@@ -126,7 +126,7 @@ of thing whole-program analysis could certify. Not first.
 
 ## Input
 
-`open_input!` answers an `AudioIn` with `read!` of frames, symmetric with
+`open_input!` returns an `AudioIn` with `read!` of frames, symmetric with
 output, and a reactor source `AudioReady(AudioIn, c)`. Microphone access
 is a capability a platform prompts for, so opening can answer `Denied`.
 

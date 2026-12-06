@@ -4,5 +4,5 @@ error: `Box.peek` has a signature and no clauses
 4 |   peek : Box -> Nat
   |   ^^^^^^^^^^^^^^^^^
   |
-  = note: only the host leaves a definition for its target to answer
+  = note: only the host may declare a routine that the target implements
   = help: write the clauses of `Box.peek`

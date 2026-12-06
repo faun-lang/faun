@@ -3,12 +3,12 @@
 //! Barb works these out, machine IR carries them as the class a value is
 //! held at, and a target reads them to decide how many bytes a value takes
 //! and whether anything has to be taken off it. Said once, here where it is
-//! worked out, and read below in the same words, because a fact said twice
+//! evaluated, and read below in the same words, because a fact said twice
 //! in two vocabularies is two facts that have to agree and nothing checking
 //! that they do.
 //!
 //! Today this is an interval. What else is worth knowing -- which bits are
-//! certainly nought, whether a value is certainly not nought -- belongs
+//! certainly zero, whether a value is certainly not zero -- belongs
 //! beside it rather than instead of it: an interval answers what a
 //! comparison decides, and a bit pattern answers what a mask does, and
 //! neither answers the other.
@@ -19,6 +19,12 @@
 pub struct Bounds {
     pub low: u64,
     pub high: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BitwiseMerge {
+    Or,
+    Xor,
 }
 
 impl Bounds {
@@ -75,7 +81,7 @@ impl Bounds {
         }
     }
 
-    /// One less, stopping at nought, which is what taking one apart holds.
+    /// One less, stopping at zero, which is what taking one apart holds.
     #[must_use]
     pub fn down(self) -> Self {
         if self.is_nothing() {
@@ -196,10 +202,9 @@ impl Bounds {
     }
 
     /// What a bitwise or, or exclusive or, of the two can be: no bit above
-    /// the wider's highest. `at_least` is whether the answer is at least
-    /// each operand, as an or's is and an exclusive or's is not.
+    /// the wider's highest.
     #[must_use]
-    pub fn merged(self, other: Self, at_least: bool) -> Self {
+    pub fn merged(self, other: Self, operation: BitwiseMerge) -> Self {
         if self.is_nothing() || other.is_nothing() {
             return Self::NOTHING;
         }
@@ -208,7 +213,10 @@ impl Bounds {
             u64::MAX.checked_shr(widest.leading_zeros()).unwrap_or(0)
         });
         Self {
-            low: if at_least { self.low.max(other.low) } else { 0 },
+            low: match operation {
+                BitwiseMerge::Or => self.low.max(other.low),
+                BitwiseMerge::Xor => 0,
+            },
             high,
         }
     }
@@ -222,7 +230,7 @@ impl Bounds {
             return Self::NOTHING;
         }
         let high = match self.high {
-            // Nought to the nought is one, and to anything else nought.
+            // Zero to the zero is one, and to anything else zero.
             Some(0 | 1) => Some(1),
             Some(base) => exponent
                 .high
@@ -259,7 +267,7 @@ impl Bounds {
             && match (self.high, other.high) {
                 (_, None) => true,
                 (None, Some(_)) => false,
-                (Some(held), Some(other)) => held <= other,
+                (Some(bounds), Some(other)) => bounds <= other,
             }
     }
 }

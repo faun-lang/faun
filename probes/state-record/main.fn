@@ -1,4 +1,4 @@
-# The `n`th Fibonacci number modulo 1000003: its two last values handed on
+# The `n`th Fibonacci number modulo 1000003: its two last values forwarded
 # as a record.
 package {}
 

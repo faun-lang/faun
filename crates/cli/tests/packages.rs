@@ -168,7 +168,6 @@ fn inlines_higher_order_definition() {
     assert!(!barb.render().contains("twice"));
 }
 
-/// Clauses that leave a case unmatched are in `refused/`.
 #[test]
 fn accepts_exhaustive_clauses() {
     let covered = Package::new(

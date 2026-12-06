@@ -33,9 +33,9 @@ than by async or threads.
 
 ## What the host API is for
 
-A host API answers four questions for a program:
+A host API returns four questions for a program:
 
-1. **What may it touch?** Authority. A value the program was handed, never
+1. **What may it touch?** Authority. A value the program was passed, never
    a global it can name.
 2. **What does the call mean?** Semantics the program can rely on on every
    target that claims the contract.
@@ -49,7 +49,7 @@ Everything below is a consequence of taking all four seriously at once.
 ## Goals
 
 - **No ambient authority.** `Host` is the root. Components such as `Stdout`,
-  `Dir` or `Network` are derived from it by pure selectors and can be handed to
+  `Dir` or `Network` are derived from it by pure selectors and can be passed to
   a library on their own. Importing a module grants nothing.
 - **Portability means checked requirements, not lowest common denominator.**
   A target implements only the contracts it can honor exactly and omits the
@@ -61,7 +61,7 @@ Everything below is a consequence of taking all four seriously at once.
   replacing a file atomically, are Faun library code over those primitives.
   This keeps the trusted surface small and the per-call cost at one primitive.
 - **Bytes cross where they lie.** A write hands the list's own storage to the
-  target, and a read fills storage the target is handed. No copying at the
+  target, and a read fills storage the target is passed. No copying at the
   boundary, and no allocation inside the host.
 - **Every host call returns.** A call may block, but no call takes over the
   program's control flow. A program that lives forever is a reactor (see

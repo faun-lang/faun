@@ -1,5 +1,5 @@
 # How far a civil clock is ahead of UTC, to the second: what a time zone
-# answers for each moment, and what RFC 3339 writes after a time.
+# returns for each moment, and what RFC 3339 writes after a time.
 
 import text {two, digits, byte, sign}
 
@@ -13,7 +13,7 @@ Offset : [Offset(Int)].(
 
   hash_into : (Offset, h) -> h where Hasher(h)
 
-  # UTC's own offset, nought.
+  # UTC's own offset, zero.
   utc : Offset
   utc = Offset(Int.zero)
 
@@ -23,7 +23,7 @@ Offset : [Offset(Int)].(
   expect Offset.from_hours(-5).map_ok(Offset.seconds) == Ok(-18000)
   expect Offset.from_hours(26) == Err(OutOfRange)
 
-  # An offset of `seconds`, within 25:59:59 of nought.
+  # An offset of `seconds`, within 25:59:59 of zero.
   from_seconds : Int -> Result(Offset, [OutOfRange])
   from_seconds(seconds) if seconds.abs() <= offset_seconds_limit -> Ok(Offset(seconds))
   from_seconds(_) -> Err(OutOfRange)
@@ -87,7 +87,7 @@ read_offset(bytes) -> (
 )
 
 # Two digits after a colon or none, where the separator so far, `Colon`,
-# `Bare` or `Unknown`, allows it; nought where no digits follow.
+# `Bare` or `Unknown`, allows it; zero where no digits follow.
 offset_part : (List(U8), [Colon, Bare, Unknown]) -> Result(([Colon, Bare, Unknown], Nat, List(U8)), [Malformed])
 offset_part([':', *rest], Colon | Unknown) -> (
   (value, after) = digits(rest, 2)?

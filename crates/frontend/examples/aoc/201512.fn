@@ -8,9 +8,9 @@
 #
 # Part two ignores any object with a "red" member — the elves double-counted
 # those — and only objects, never arrays. The rule rides along as a mode:
-# the gross balance counts everything, the net balance skips the red-handed.
+# the gross balance counts everything, the net balance skips the red-passed.
 # The mode is a tag rather than a predicate so it dispatches in the head: the
-# red-handed rule is the clause `total(Object(members), Net) if members.any(red) -> 0`.
+# red-passed rule is the clause `total(Object(members), Net) if members.any(red) -> 0`.
 
 package {
   uses: {

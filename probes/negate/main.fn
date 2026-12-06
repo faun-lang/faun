@@ -1,6 +1,6 @@
 # The lowest set bit of each of `n` words a generator steps through, summed:
 # a word kept by `w & (0 - w)`, as a bit trick writes it. `0 - w` is the
-# word's negation, worked out in the word.
+# word's negation, evaluated in the word.
 package {}
 
 import std.host {Host}

@@ -115,9 +115,9 @@ impl Target for X86_64Linux {
             selected::FramePointers::Omitted
         };
         let with_slot = vdso_slot(program);
-        let (program, vdso) = with_slot
-            .as_ref()
-            .map_or((program, None), |(extended, slot)| (extended, Some(*slot)));
+        let (program, vdso) = with_slot.as_ref().map_or((program, None), |extended| {
+            (&extended.program, Some(extended.slot))
+        });
         let allocated = selected::select_and_allocate_with(program, favour, frame_pointers, vdso)
             .expect("accepted machine IR has a valid x86 selected allocation");
         let code = encode::encode(&allocated);
@@ -129,9 +129,14 @@ impl Target for X86_64Linux {
     }
 }
 
+struct ProgramSlot {
+    program: Program,
+    slot: DataId,
+}
+
 /// The program's start writes the address of the vDSO's `clock_gettime` to
 /// the slot, or zero where the kernel mapped no vDSO or it has none.
-fn vdso_slot(program: &Program) -> Option<(Program, DataId)> {
+fn vdso_slot(program: &Program) -> Option<ProgramSlot> {
     let reads_a_clock = program
         .functions()
         .iter()
@@ -140,7 +145,10 @@ fn vdso_slot(program: &Program) -> Option<(Program, DataId)> {
     reads_a_clock.then(|| {
         let mut extended = program.clone();
         let slot = extended.global(&[0; 8]);
-        (extended, slot)
+        ProgramSlot {
+            program: extended,
+            slot,
+        }
     })
 }
 

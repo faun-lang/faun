@@ -34,7 +34,7 @@ stage of [`checked()`](../crates/frontend/src/lib.rs): resolution, record
 builders, grouping, deriving, inference, elaboration and coverage. What it
 leaves is a `Library`.
 
-**Step two** goes on loading from where the library's loader stopped,
+**Step two** continues loading from where the library's loader stopped,
 reading the host and the entry's package, and resolves, desugars, groups,
 derives, infers, elaborates and covers only those modules, against the
 library's state, which it extends: sources, modules, symbols and sites are
@@ -52,7 +52,7 @@ program and one `Context`.
 ### As built
 
 [`library.rs`](../crates/frontend/src/library.rs) holds the two steps. The
-loader stops after the standard package and goes on from where it stopped;
+loader stops after the standard package and continues from where it stopped;
 resolution, the record builders, grouping, deriving, the checker and the
 coverage check each take the modules after those already checked, with what
 checking those left: an `Earlier` holding the number of modules checked,
@@ -223,7 +223,7 @@ command builds it in with `include_bytes!` and hands it over with
 `faun_frontend::use_standard_snapshot` before it does anything else. A
 compile then reads the whole snapshot in place of step one, unless
 `FAUN_STD` is set or the entry is within the library, which are checked
-from the text as before; a frontend never handed one, as in its own tests,
+from the text as before; a frontend never passed one, as in its own tests,
 checks the library from its text.
 
 The build script takes 0.13 seconds, unoptimized: no `build-override` is
@@ -313,7 +313,7 @@ fewer, every suite program in 8% to 56% fewer.
 The separation is tested by the evaluator and the test suite, comparing
 every image of the suite, the probes and their twins, and the examples, on
 every target with both backends, built favouring speed and size, with the
-trunk's, and every refused program's message; and by a test that checking a
+trunk's, and every rejected program's message; and by a test that checking a
 program after the library leaves the library's typed program as it was.
 
 The snapshot is tested by:
@@ -327,7 +327,7 @@ The snapshot is tested by:
   and the probes and their twins, for x86-64, wasm32 and the 6502 with both
   backends, favouring speed and size, 1,884 builds in all, is byte for byte
   the trunk compiler's, and so is every refusal's message;
-- the refused programs' messages, among them two that point into the
+- the rejected programs' messages, among them two that point into the
   library, which the command's tests check with the snapshot built in;
 - the evaluator, as for any change.
 

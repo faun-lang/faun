@@ -1,12 +1,12 @@
 # Ranges
 
-Barb works out what every number in a program can be, so that machine IR
+Barb evaluates what every number in a program can be, so that machine IR
 can hold a natural known to be small in a word with no tag to test
 ([numbers](../values/numbers.md#how-a-nat-runs)). This note owns how: the
-abstract domain, which values are related, the engine that goes round a
+abstract domain, which values are related, the engine that iterates a
 recursion, and what each costs. What comes out is the same `Ranges`
 lowering has always read, a least and a greatest for every term,
-parameter, answer and field.
+parameter, result and field.
 
 ## Three stages
 
@@ -20,10 +20,10 @@ The analysis is a numeric program in, ranges out:
    it, a record a value nothing is known of. Each statement keeps the Barb
    term it came from and the site that makes its value.
 2. **Solve** (`barb/solve.rs`, with `packs.rs`). A solver generic over the
-   relational domain, `solve::<D: Domain>(&Numeric, Scope) -> Solution`,
+   relational domain, `solve::<D: Domain>(&Numeric) -> Solution`,
    chooses packs from the numeric program once and runs the engine below.
    It reads nothing of Barb, so a test writes a numeric program by hand.
-3. **Map back** (`barb/bounds.rs`). What the solver found, by term,
+3. **Map back** (`barb/ranges.rs`). What the solver found, by term,
    definition and slot, becomes `Ranges`: nothing reached is anything, a
    spine's rest says nothing, and what is assumed of a field holds.
 
@@ -55,7 +55,7 @@ bound from another, `s = a + [lo, hi]`, takes `a`'s row moved, in `O(n)`.
 A matrix whose closure finds a negative cycle holds no values, and the arm
 that built it is never reached.
 
-Naturals are at least nought, and that is said of every value. A natural
+Naturals are at least zero, and that is said of every value. A natural
 past 2^64 is still known exactly where it is a constant, beside the
 octagon, as it was beside the interval: a remainder by 2^64 is a word. A
 constructor's field holds an interval, every value built into it, as
@@ -68,7 +68,7 @@ is walked, a pass over its body groups its values: the two sides of a
 comparison; a sum or a difference and its operands, a constant operand
 being an offset rather than a value; a step and what it steps; a match's
 rest and what it took apart; a length and its list; and, in a definition
-that goes round, the numbers and lengths a recursive call hands on, with
+that iterates, the numbers and lengths a recursive call forwards, with
 the parameters they become. Only a value reaching a comparison or a
 recursive call through these is grouped. Each group, a pack, is one
 octagon; any other value is an interval alone.
@@ -80,7 +80,7 @@ side share places, and a pack's matrix is as large as the most of its
 values in scope at once. A pack groups at most 96 values.
 
 Octagons are kept in every definition, a loop or not. Keeping them only
-in definitions that go round costs less, but makes a cliff of where a
+in definitions that iterate costs less, but makes a cliff of where a
 guard is written: the same `bit + 9 <= total` bounds `bit` in a recursion
 and is lost one helper away, and 485 ranges came out wider than the walk
 this replaced. Performance should not depend on how a program is spelled,
@@ -88,18 +88,18 @@ so there is one mode.
 
 ## What a term says
 
-- **A comparison** answers a `Bool` that carries, for each tag, what it
+- **A comparison** returns a `Bool` that carries, for each tag, what it
   says: `True` of `a < b` is `a - b <= -1`, `False` is `b - a <= 0`.
   Matching the `Bool`, now or after handing it through a binding, says that
   tag's constraint and closes.
-- **A match answering tags** carries, for each tag an arm can answer, what
+- **A match returning tags** carries, for each tag an arm can answer, what
   that arm learned of the values before the match, and what its last term
   says of that tag besides. A tag several arms answer carries what all of
   them learned, joined, however many tags there are. So the `True` of
   `a < n & b < m` says both held. This is gathered only for a match whose
   answer is matched again on its tag.
 - **A sum** `s = a + b` says `s - a` lies in `b`'s interval and `s - b` in
-  `a`'s. A difference, which stops at nought, says `s <= a`. A step says
+  `a`'s. A difference, which stops at zero, says `s <= a`. A step says
   `s - n = 1`.
 - **A call** hands its callee what holds of its arguments: their intervals,
   and the constraints between any two, from their pack or their intervals.
@@ -109,25 +109,25 @@ so there is one mode.
 
 A worklist of definitions, callees first, walked in sweeps: a sweep walks
 what is waiting in order, and a definition waits again when what it is
-handed, what something it calls answers or a field it reads grows. Only a
+passed, what something it calls returns or a field it reads grows. Only a
 call that reads its callee's answer waits on it: a call of an operation
-works out its answer from its operands where it is made, so `+` answering
+evaluates its answer from its operands where it is made, so `+` returning
 more never walks again everything that adds.
 
-A round that goes round, a definition calling itself or several calling
+A round that iterates, a definition calling itself or several calling
 each other, is gone round where the sweep meets it until none of it
-waits, before the sweep goes on; what it hands a definition before it
+waits, before the sweep continues; what it hands a definition before it
 waits for the next sweep. So what calls a recursion reads where it settled,
 widened and all, rather than walking again for each step of its climb: a
 climb of twenty rungs in `bit_length`'s `widen` once walked the float
 routines that call it twenty times, and now walks them once.
 
-A value, an entry, an answer or a field, counts each sweep it grew in, and,
-where the round going round reads it, each time round it grew within that
+A value, an entry, a result or a field, counts each sweep it grew in, and,
+where the round iterating reads it, each time round it grew within that
 round; past eight of either, a bound that moved jumps to the next
 threshold: a machine width, 2^8, 2^16, 2^32 or 2^64 less one, the most a
 sequence's length can be, or one less than a divisor the program names;
-and past the widest to none. What a definition is handed stops sooner at a
+and past the widest to none. What a definition is passed stops sooner at a
 number the definition tests that parameter for being: a count stepped up
 to 48 and stopped by a clause for 48 settles there, since no more than 48
 and found not to be it, it is 47 at most, and its step 48 again. A bound
@@ -140,12 +140,12 @@ A constraint between two parameters widens to
 the widths alone. Counting sweeps rather than walks keeps a value many
 callers each hand a little more from being taken for a value counting up,
 and a round counts afresh each time it is gone round, so a climb it began
-before what it is handed was known does not use up the next one's. What a
-round answers or builds is counted only in a time round after what its
-definitions are handed stopped growing: it grows as they do, and widening
+before what it is passed was known does not consume the next one's. What a
+round returns or builds is counted only in a time round after what its
+definitions are passed stopped growing: it grows as they do, and widening
 them first bounds it, where widening it alongside would lose the bound, as
-a count beside a list of at most ten answering at most ten. A recursive
-call handing on a value no more than the parameter it becomes hands on
+a count beside a list of at most ten returning at most ten. A recursive
+call handing on a value no more than the parameter it becomes forwards
 only how low it goes, and one handing a parameter on unchanged hands
 nothing, so a bound widened while callers settled comes back down.
 
@@ -161,10 +161,10 @@ without widening, at most eight times.
 | a guard narrowing a sum's operands   | the sum's constraints, closed         |
 | `refine` of `a < b` by intervals     | `a - b <= -1`, kept relational        |
 | per-tag implications, 8 tags at most | per-tag constraints, any tags         |
-| `counters.rs`, a count beside a walk | `count + rest <= C`, kept by widening |
+| `counting.rs`, a count beside a walk | `count + rest <= C`, kept by widening |
 | 32 rounds, then forgetting all       | sweeps; widening per value; no limit  |
 
-`affine.rs`, a sum of atoms times constants, answers what an index is in
+`affine.rs`, a sum of atoms times constants, returns what an index is in
 terms of others for addressing, a different question, and stays. Machine
 IR's guard analysis, `ir/bounds.rs`, reads comparisons of machine values
 that Barb's terms no longer name one for one, and stays.
@@ -218,9 +218,9 @@ table by an index below 256 coming back empty.
 
 Those twice-the-instructions were the order of the walk, not the
 octagons: each rung of a recursion's climb was a sweep, and each sweep
-walked again everything reading what the recursion answered, and
-everything that adds whenever a sum grew. Going round a recursion where
-the sweep meets it, and waking only what reads an answer, n-body settles
+walked again everything reading what the recursion returned, and
+everything that adds whenever a sum grew. Iterating a recursion where
+the sweep meets it, and waking only what reads a result, n-body settles
 in 11 sweeps and 345 walks of a body where it took 29 and 639, mandelbrot
 in 11 and 329 where it took 26 and 648. Over the 94 programs, analysing
 takes 25.8 billion instructions where it took 37.3, and compiling 154.9
@@ -246,7 +246,7 @@ A walk taking a count down while it counts another number up, or counting
 a number up below one it keeps, holds what it counts up below where it
 started and its count together. Where the count comes from outside the
 program, as `n` parsed from an argument does, nothing bounds it, and
-neither is what is counted up nor anything worked out of it: `i * 7919 %
+neither is what is counted up nor anything evaluated of it: `i * 7919 %
 251` is a natural product and remainder every step. Built as a list,
 `List.range(n).map(f)` had its length bound `i`; fused into one walk with
 what reads it, the list and its bound are gone.
@@ -254,13 +254,13 @@ what reads it, the list and its bound are gone.
 Lowering for a target whose word is 32 or 64 bits, `barb::counted` copies
 each innermost such walk, and every call from outside asks first whether
 the numbers it hands the walk to count with are at most half a word, and
-no more than a list's length: where they are, the copy runs, handed
+no more than a list's length: where they are, the copy runs, passed
 nothing larger, and analysis bounds all it counts; where not, the walk
-does. A known number asks nothing, and a question analysis answers yes
+does. A known number asks nothing, and a question analysis returns yes
 everywhere takes only that arm, so a walk already that narrow is the copy
 alone. Half a word, so that two numbers counted up multiplied still fit a
 word: on x86-64 at most 2^32 - 1, on wasm32 2^16 - 1, where a wider bound
-leaves products past 32 bits that wasm32 works out in halves. A walk
+leaves products past 32 bits that wasm32 evaluates in halves. A walk
 keeping a sequence it reads counts positions in it, which its length
 bounds already, and is not copied. On the 6502 half a word is 255, and
 narrow arithmetic is written out where a natural's is a call, so a copy

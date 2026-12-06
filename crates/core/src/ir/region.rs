@@ -1,6 +1,6 @@
 //! A region for a closed recursive constructor. Every non-static cell in
 //! the result is made by this invocation or one of its recursive calls.
-//! Outside the constructor the root may only be handed to readers that
+//! Outside the constructor the root may only be passed to readers that
 //! neither publish it nor return any descendant. Its last use can therefore
 //! release all the storage without walking the nodes.
 
@@ -54,7 +54,7 @@ fn constructor(p: &Program, id: FunctionId, packed: &[Packed]) -> bool {
         || !returns_cell(p, id)
         || p.signature(f.params)
             .iter()
-            .any(|c| !matches!(c, Class::Held(_) | Class::Word | Class::Natural))
+            .any(|c| !matches!(c, Class::Bounded(_) | Class::Word | Class::Natural))
     {
         return false;
     }
@@ -66,7 +66,7 @@ fn constructor(p: &Program, id: FunctionId, packed: &[Packed]) -> bool {
             Op::Cell { shape, fields, .. }
                 if p.shaped(shape)
                     .iter()
-                    .all(|c| matches!(c, Class::Held(_) | Class::Word | Class::Cell))
+                    .all(|c| matches!(c, Class::Bounded(_) | Class::Word | Class::Cell))
                     && node_bytes(&packed[shape.index()]) <= CAPACITY =>
             {
                 builds |= !fields.is_empty();
@@ -109,7 +109,7 @@ const fn counts(op: &Op) -> bool {
 
 /// Whether a constructor's instruction may answer a cell: one it builds,
 /// one a call or a branch answers, or one laid out before the program runs.
-const fn answers_cell(op: &Op) -> bool {
+const fn op_returns_cell(op: &Op) -> bool {
     matches!(
         op,
         Op::Cell { .. } | Op::Call { .. } | Op::If { .. } | Op::Known(_)
@@ -128,7 +128,7 @@ fn connected(p: &Program, region: RegionId, exit: super::Exit) -> bool {
     }
     let mut live = HashSet::default();
     for (op, results) in p.walk(region) {
-        // Counting a claim neither builds nor hands on a cell.
+        // Counting a claim neither builds nor forwards a cell.
         if counts(op) {
             continue;
         }
@@ -138,7 +138,7 @@ fn connected(p: &Program, region: RegionId, exit: super::Exit) -> bool {
             }
         }
         for &v in results.iter().filter(|&&v| p.class(v) == Class::Cell) {
-            if !answers_cell(op) {
+            if !op_returns_cell(op) {
                 return false;
             }
             live.insert(v);
@@ -220,15 +220,24 @@ fn caller_roots(p: &Program, constructors: &HashSet<FunctionId>) -> HashMap<Valu
     roots
 }
 
+#[derive(Clone, Copy)]
+enum AllocationSites {
+    Ordinary,
+    Regional,
+}
+
 impl Plan {
     fn shapes<'a>(
         &'a self,
         p: &'a Program,
-        regional: bool,
+        sites: AllocationSites,
     ) -> impl Iterator<Item = super::ShapeId> + 'a {
         p.functions
             .iter_enumerated()
-            .filter(move |(id, _)| self.constructors.contains(id) == regional)
+            .filter(move |(id, _)| match sites {
+                AllocationSites::Ordinary => !self.constructors.contains(id),
+                AllocationSites::Regional => self.constructors.contains(id),
+            })
             .filter_map(|(_, f)| f.body())
             .flat_map(|body| p.every(body))
             .filter_map(|op| match *op {
@@ -258,12 +267,12 @@ impl Plan {
                 return None;
             }
         }
-        let mut shapes = self.shapes(p, false);
+        let mut shapes = self.shapes(p, AllocationSites::Ordinary);
         let fixed: Vec<_> = packed[shapes.next()?.index()].managed().collect();
         if fixed.len() <= 1
             && shapes.all(|s| packed[s.index()].managed().eq(fixed.iter().copied()))
             && self
-                .shapes(p, true)
+                .shapes(p, AllocationSites::Regional)
                 .any(|s| !packed[s.index()].managed().eq(fixed.iter().copied()))
         {
             Some(fixed)
@@ -334,7 +343,7 @@ impl Chunks {
         define_allocate(p, allocate, head, library, payload_offset);
         p.define(release, |b, args| {
             b.loop_(args, &[], |b, state| {
-                b.leave_unless(state[0], |b| b.ret(&[]));
+                b.exit_unless(state[0], |b| b.ret(&[]));
                 let block = b.convert(A, state[0]);
                 let next = b.load(Width::Word, block, Offset::Words(3));
                 // A chunk is exclusively owned from allocation to here.

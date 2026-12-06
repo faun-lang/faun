@@ -141,7 +141,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_spelling_has_one_identity() {
+    fn interns_each_spelling_once() {
         let mut symbols = Symbols::default();
         let first = symbols.intern("Nat");
         let second = symbols.intern("Nat");
@@ -153,7 +153,7 @@ mod tests {
     /// Names are ordered by their spelling, not by when each was first
     /// seen.
     #[test]
-    fn names_are_ordered_by_spelling() {
+    fn sorts_symbols_by_name() {
         let mut symbols = Symbols::default();
         let y = symbols.intern("y");
         let x = symbols.intern("x");

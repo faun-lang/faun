@@ -12,7 +12,7 @@ fn branches(p: &Program) -> usize {
 /// Two branches on one condition, the second reading what the first
 /// answered, are one branch answering the same.
 #[test]
-fn branches_on_one_condition_one_after_another_are_one_branch() {
+fn merges_adjacent_branches_with_same_condition() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
@@ -54,15 +54,15 @@ fn branches_on_one_condition_one_after_another_are_one_branch() {
 /// A target carrying two values out of a branch keeps a run answering
 /// three as two branches: the first two merged, the third as it was.
 #[test]
-fn a_run_is_merged_only_as_wide_as_a_branch_carries() {
+fn limits_branch_merging_by_carried_values() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
         let four = b.constant(Class::Word, 4);
         let below = b.compare(Relation::Less, three, four);
-        let mut answers = Vec::new();
+        let mut results = Vec::new();
         for (yes, no) in [(1, 2), (10, 20), (100, 200)] {
-            let answered = b.if_(
+            let branch_values = b.if_(
                 below,
                 &[Class::Word],
                 |b| {
@@ -74,10 +74,10 @@ fn a_run_is_merged_only_as_wide_as_a_branch_carries() {
                     b.yield_(&[no]);
                 },
             );
-            answers.push(answered[0]);
+            results.push(branch_values[0]);
         }
-        let some = b.binary(Binary::Add, answers[0], answers[1]);
-        let all = b.binary(Binary::Add, some, answers[2]);
+        let some = b.binary(Binary::Add, results[0], results[1]);
+        let all = b.binary(Binary::Add, some, results[2]);
         b.ret(&[all]);
     });
     let merged = merge_ifs(&p, 2);
@@ -89,7 +89,7 @@ fn a_run_is_merged_only_as_wide_as_a_branch_carries() {
 /// What the first branch answers that only the second's arms read is not
 /// answered by the merged branch.
 #[test]
-fn what_only_later_arms_read_stays_inside_the_merged_branch() {
+fn keeps_branch_local_inputs_inside_merged_branch() {
     let (mut p, main) = Program::new("main");
     p.define(main, |b, _| {
         let three = b.constant(Class::Word, 3);
@@ -115,11 +115,11 @@ fn what_only_later_arms_read_stays_inside_the_merged_branch() {
     let merged = merge_ifs(&p, usize::MAX);
     validate(&merged).unwrap();
     let body = merged.function(merged.entry()).body().unwrap();
-    let answered: Vec<usize> = merged
+    let branch_values: Vec<usize> = merged
         .walk(body)
         .filter(|(op, _)| matches!(op, Op::If { .. }))
         .map(|(_, results)| results.len())
         .collect();
-    assert_eq!(answered, [1]);
+    assert_eq!(branch_values, [1]);
     assert_eq!(returned(&merged, merged.entry()), [6u8.into()]);
 }

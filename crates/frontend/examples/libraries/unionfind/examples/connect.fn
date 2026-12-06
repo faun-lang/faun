@@ -1,7 +1,7 @@
 # Union-find as a benchmark: `count` elements joined by `count` unions of
 # scattered pairs, each pair asked first whether it is joined already,
-# answering how many sets are left, how many pairs were joined already, and
-# how large nought's set is.
+# returning how many sets are left, how many pairs were joined already, and
+# how large zero's set is.
 
 package {
   uses: {

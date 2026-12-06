@@ -145,18 +145,35 @@ impl<R: Register> Code<R> {
 ///
 /// Returns an error when the registers run out or the result is not valid.
 pub fn allocate<R: Register>(code: &Code<R>) -> Result<(Liveness, Allocation<R>), String> {
-    let (liveness, allocation, _) = allocate_recording(code)?;
+    let Recorded {
+        liveness,
+        allocation,
+        states: _states,
+    } = allocate_recording(code)?;
     Ok((liveness, allocation))
 }
 
-fn allocate_recording<R: Register>(
-    code: &Code<R>,
-) -> Result<(Liveness, Allocation<R>, States<R>), String> {
+struct Recorded<R> {
+    liveness: Liveness,
+    allocation: Allocation<R>,
+    states: States<R>,
+}
+
+struct PlacedAllocation<R> {
+    allocation: Allocation<R>,
+    states: States<R>,
+}
+
+fn allocate_recording<R: Register>(code: &Code<R>) -> Result<Recorded<R>, String> {
     verify_register_sets(code)?;
     let liveness = Liveness::build(code)?;
-    let (allocation, states) = Allocator::new(code, &liveness)?.run()?;
+    let PlacedAllocation { allocation, states } = Allocator::new(code, &liveness)?.run()?;
     allocation.verify(code, &liveness)?;
-    Ok((liveness, allocation, states))
+    Ok(Recorded {
+        liveness,
+        allocation,
+        states,
+    })
 }
 
 /// See [`Allocator::entry_location`].
@@ -466,7 +483,7 @@ impl Liveness {
     }
 
     fn build<R: Register>(code: &Code<R>) -> Result<Self, String> {
-        let (blocks, points) = number_points(code)?;
+        let NumberedPoints { blocks, points } = number_points(code)?;
         // Each block occupies a consecutive run of points, in block order.
         let mut point_blocks = Vec::with_capacity(points);
         for layout in &blocks {
@@ -541,7 +558,12 @@ impl Liveness {
     }
 }
 
-fn number_points<R: Register>(code: &Code<R>) -> Result<(Vec<BlockPoints>, usize), String> {
+struct NumberedPoints {
+    blocks: Vec<BlockPoints>,
+    points: usize,
+}
+
+fn number_points<R: Register>(code: &Code<R>) -> Result<NumberedPoints, String> {
     let mut cursor = 0;
     let mut blocks = Vec::with_capacity(code.blocks.len());
     for (id, block) in code.blocks.iter_enumerated() {
@@ -567,7 +589,10 @@ fn number_points<R: Register>(code: &Code<R>) -> Result<(Vec<BlockPoints>, usize
             terminator,
         });
     }
-    Ok((blocks, cursor))
+    Ok(NumberedPoints {
+        blocks,
+        points: cursor,
+    })
 }
 
 fn live_out<R: Register>(
@@ -869,6 +894,27 @@ struct BankPressure {
     most: usize,
 }
 
+#[derive(PartialEq, Eq)]
+struct FixedRead<R> {
+    value: VReg,
+    register: R,
+}
+
+struct LoopClobbers<R> {
+    disturbed: RegSet,
+    fixed_reads: Vec<FixedRead<R>>,
+}
+
+struct UsedBanks {
+    pressures: Vec<BankPressure>,
+    seen: Vec<VReg>,
+}
+
+struct EntryLocation<R> {
+    value: VReg,
+    location: Location<R>,
+}
+
 impl<'a, R: Register> Allocator<'a, R> {
     fn new(code: &'a Code<R>, liveness: &'a Liveness) -> Result<Self, String> {
         if code.values > usize::try_from(u32::MAX).expect("u32 fits usize") {
@@ -915,7 +961,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         })
     }
 
-    fn run(mut self) -> Result<(Allocation<R>, States<R>), String> {
+    fn run(mut self) -> Result<PlacedAllocation<R>, String> {
         self.allocate_blocks()?;
         let spills = self.place_spills(&predecessors(self.code, self.liveness));
         self.plan_edges(&spills)?;
@@ -950,7 +996,10 @@ impl<'a, R: Register> Allocator<'a, R> {
             stores,
         };
         allocation.index = Index::new(&allocation, self.liveness.points());
-        Ok((allocation, self.states))
+        Ok(PlacedAllocation {
+            allocation,
+            states: self.states,
+        })
     }
 
     fn allocate_blocks(&mut self) -> Result<(), String> {
@@ -1012,7 +1061,7 @@ impl<'a, R: Register> Allocator<'a, R> {
     /// A block started from scratch would make every edge into it move
     /// everything back.
     fn inherit(&mut self, layout: &BlockPoints, predecessors: &[Predecessor]) {
-        for (value, location) in self.predecessor_locations(layout, predecessors) {
+        for EntryLocation { value, location } in self.predecessor_locations(layout, predecessors) {
             let free = match location {
                 Location::Register(reg) => self.placement.occupant(reg).is_none(),
                 Location::Spill(_) => true,
@@ -1171,12 +1220,20 @@ impl<'a, R: Register> Allocator<'a, R> {
         let Some(last) = self.loop_end(predecessors) else {
             return;
         };
-        let (disturbed, fixed_reads) = self.disturbed_in_loop(layout, last);
+        let LoopClobbers {
+            disturbed,
+            fixed_reads,
+        } = self.disturbed_in_loop(layout, last);
         for value in self.liveness.live(layout.entry).iter() {
             let Some(Location::Register(current)) = self.placement.get(value) else {
                 continue;
             };
-            if !disturbed.contains(current) || fixed_reads.contains(&(value, current)) {
+            if !disturbed.contains(current)
+                || fixed_reads.contains(&FixedRead {
+                    value,
+                    register: current,
+                })
+            {
                 continue;
             }
             let reserved = RegSet(!self.homes[value.index()].0 | disturbed.0);
@@ -1198,7 +1255,7 @@ impl<'a, R: Register> Allocator<'a, R> {
             .max()
     }
 
-    fn disturbed_in_loop(&self, layout: &BlockPoints, last: usize) -> (RegSet, Vec<(VReg, R)>) {
+    fn disturbed_in_loop(&self, layout: &BlockPoints, last: usize) -> LoopClobbers<R> {
         let start = self
             .liveness
             .blocks
@@ -1226,11 +1283,17 @@ impl<'a, R: Register> Allocator<'a, R> {
                     .spec(&inst, offset + at)
                     .map(|spec| spec.constraint)
                 {
-                    fixed_reads.push((operand, reg));
+                    fixed_reads.push(FixedRead {
+                        value: operand,
+                        register: reg,
+                    });
                 }
             }
         }
-        (disturbed, fixed_reads)
+        LoopClobbers {
+            disturbed,
+            fixed_reads,
+        }
     }
 
     fn unread_in_loop(&self, layout: &BlockPoints) -> Vec<VReg> {
@@ -1264,7 +1327,10 @@ impl<'a, R: Register> Allocator<'a, R> {
             .flat_map(|inner| inner.entry.index()..=inner.terminator.index())
             .collect();
         let mut value_banks = std::mem::take(&mut self.value_banks);
-        let (mut pressures, seen) = self.banks_used(&points, &mut value_banks);
+        let UsedBanks {
+            mut pressures,
+            seen,
+        } = self.banks_used(&points, &mut value_banks);
         let mut counts = vec![0; pressures.len()];
         for at in points {
             counts.fill(0);
@@ -1285,11 +1351,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         pressures
     }
 
-    fn banks_used(
-        &self,
-        points: &[usize],
-        value_banks: &mut [u64],
-    ) -> (Vec<BankPressure>, Vec<VReg>) {
+    fn banks_used(&self, points: &[usize], value_banks: &mut [u64]) -> UsedBanks {
         let mut seen = Vec::new();
         let mut pressures: Vec<BankPressure> = Vec::new();
         for &at in points {
@@ -1316,14 +1378,14 @@ impl<'a, R: Register> Allocator<'a, R> {
                 .filter(|(_, pressure)| self.takes_room_in(value, pressure.bank))
                 .fold(0, |bits, (at, _)| bits | 1 << at);
         }
-        (pressures, seen)
+        UsedBanks { pressures, seen }
     }
 
     fn predecessor_locations(
         &self,
         layout: &BlockPoints,
         predecessors: &[Predecessor],
-    ) -> Vec<(VReg, Location<R>)> {
+    ) -> Vec<EntryLocation<R>> {
         // A frequently run predecessor comes first, so that a value that lived
         // across a rarely made call is brought back on the rare path.
         let allocated = predecessors
@@ -1354,10 +1416,9 @@ impl<'a, R: Register> Allocator<'a, R> {
             .iter()
             .filter(|value| !params.contains(value))
             .filter_map(|value| {
-                Some((
-                    value,
-                    self.entry_location(layout, &predecessor_states, value, location_of(value)?),
-                ))
+                let from = location_of(value)?;
+                let location = self.entry_location(layout, &predecessor_states, value, from);
+                Some(EntryLocation { value, location })
             })
             .collect();
         let args = &self.code.operands[args.range()];
@@ -1374,7 +1435,7 @@ impl<'a, R: Register> Allocator<'a, R> {
         args: &[VReg],
         location_of: impl Fn(VReg) -> Option<Location<R>>,
         incoming: &[Incoming<'_, R>],
-    ) -> Vec<(VReg, Location<R>)> {
+    ) -> Vec<EntryLocation<R>> {
         let id = block;
         let block = self.code.blocks[block];
         let params = &self.code.block_params[block.params.range()];
@@ -1392,7 +1453,10 @@ impl<'a, R: Register> Allocator<'a, R> {
                 && spec.allowed.contains(reg)
                 && self.homes[param.index()].contains(reg)
             {
-                locations.push((param, Location::Register(reg)));
+                locations.push(EntryLocation {
+                    value: param,
+                    location: Location::Register(reg),
+                });
             }
         }
         locations
@@ -3427,15 +3491,21 @@ mod tests {
 
     #[test]
     fn spills_only_under_register_pressure() {
-        let (liveness, _, states) = allocate_recording(&under_pressure(5)).unwrap();
+        let Recorded {
+            liveness, states, ..
+        } = allocate_recording(&under_pressure(5)).unwrap();
         assert!((0..5).any(|value| spilled(&liveness, &states, value)));
-        let (liveness, _, states) = allocate_recording(&under_pressure(2)).unwrap();
+        let Recorded {
+            liveness, states, ..
+        } = allocate_recording(&under_pressure(2)).unwrap();
         assert!(!(0..2).any(|value| spilled(&liveness, &states, value)));
     }
 
     #[test]
     fn spills_value_read_furthest_ahead() {
-        let (liveness, _, states) = allocate_recording(&defines_then_reads(3, &[1, 2, 0])).unwrap();
+        let Recorded {
+            liveness, states, ..
+        } = allocate_recording(&defines_then_reads(3, &[1, 2, 0])).unwrap();
         let spilled = |value: usize| spilled(&liveness, &states, value);
         assert!(spilled(0));
         assert!(!spilled(1));
@@ -3444,7 +3514,11 @@ mod tests {
     #[test]
     fn single_spill_stores_at_eviction() {
         let code = defines_then_reads(3, &[1, 2, 0]);
-        let (liveness, allocation, states) = allocate_recording(&code).unwrap();
+        let Recorded {
+            liveness,
+            allocation,
+            states,
+        } = allocate_recording(&code).unwrap();
         assert!(spilled(&liveness, &states, 0));
         assert!(allocation.stores.is_empty(), "{:?}", allocation.stores);
         let written = allocation
@@ -3517,7 +3591,9 @@ mod tests {
     /// nothing is reloaded on each iteration.
     #[test]
     fn loop_head_spills_values_unread_in_loop() {
-        let (liveness, _, states) = allocate_recording(&value_live_across_loop()).unwrap();
+        let Recorded {
+            liveness, states, ..
+        } = allocate_recording(&value_live_across_loop()).unwrap();
         let head = liveness.blocks[1].entry;
         assert!(matches!(
             states.location(&liveness, head, VReg::at(0)),
@@ -3572,7 +3648,7 @@ mod tests {
             &code.rare,
         );
         assert_eq!(order, [0, 2, 3, 1]);
-        let (_, allocation, _) = allocate_recording(&code).unwrap();
+        let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
         let out = allocation
             .edge_moves
             .iter()
@@ -3709,7 +3785,9 @@ mod tests {
         code.instructions[clobbering].clobbers = RegSet::of(&[Two::B]);
         append(&mut code, &[VReg::at(0), VReg::at(1)], None);
         close(&mut code, 0, Terminator::Halt);
-        let (liveness, _, states) = allocate_recording(&code).unwrap();
+        let Recorded {
+            liveness, states, ..
+        } = allocate_recording(&code).unwrap();
         // After the instruction that overwrites B, `v0` is read in B.
         let overwritten = liveness.blocks[0].instructions[2].late.index();
         let in_b = (0..=overwritten).any(|at| {
@@ -3732,7 +3810,7 @@ mod tests {
         append(&mut code, &[VReg::at(0)], None);
         append(&mut code, &[VReg::at(1)], None);
         close(&mut code, 0, Terminator::Halt);
-        let (_, allocation, _) = allocate_recording(&code).unwrap();
+        let Recorded { allocation, .. } = allocate_recording(&code).unwrap();
         assert!(
             allocation
                 .transitions

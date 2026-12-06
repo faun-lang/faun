@@ -88,10 +88,20 @@ struct Base {
     least: u8,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FunctionEntry {
+    Call,
+    FallThrough,
+}
+
+const fn place_width(wide: bool) -> Width {
+    if wide { Width::Word } else { Width::Byte }
+}
+
 #[derive(Clone, Copy)]
 struct Term {
     value: ValueId,
-    wide: bool,
+    width: Width,
     up: u16,
 }
 
@@ -321,13 +331,25 @@ enum Source {
 /// to be entered at the test; see `Lowering::asked_once`.
 const SHORT_BODY: usize = 10;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BranchArm {
+    Then,
+    Else,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoopPosition {
+    Last,
+    BeforeTail,
+}
+
 #[derive(Clone, Copy)]
 struct LoopTest {
     at: usize,
     condition: ValueId,
     continue_arm: RegionId,
     exit_arm: RegionId,
-    continue_is_then: bool,
+    continue_branch: BranchArm,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -456,7 +478,7 @@ enum Operand {
     /// is never stored or read back.
     Zp {
         at: u8,
-        wide: bool,
+        width: Width,
     },
 }
 
@@ -464,13 +486,19 @@ impl Operand {
     const fn low(self) -> Self {
         match self {
             Self::Imm(value) => Self::Imm(value & 0xFF),
-            Self::Zp { at, .. } => Self::Zp { at, wide: false },
+            Self::Zp { at, .. } => Self::Zp {
+                at,
+                width: Width::Byte,
+            },
         }
     }
 
     /// A scratch pair holds two bytes whatever is put in it.
     const fn pair(at: u8) -> Self {
-        Self::Zp { at, wide: true }
+        Self::Zp {
+            at,
+            width: Width::Word,
+        }
     }
 
     /// Byte 0 is the low byte.
@@ -480,10 +508,10 @@ impl Operand {
                 let [low, high] = value.to_le_bytes();
                 ByteOperand::Imm(if index == 0 { low } else { high })
             }
-            Self::Zp { at, wide } => {
+            Self::Zp { at, width } => {
                 if index == 0 {
                     ByteOperand::Zero(at)
-                } else if wide {
+                } else if matches!(width, Width::Word) {
                     ByteOperand::Zero(at + 1)
                 } else {
                     ByteOperand::Imm(0)
@@ -773,7 +801,7 @@ impl<'p> Reads<'p, '_> {
                     self.require(start, self.needs[param.index()]);
                 }
             }
-            _ => unreachable!("only a branch or a loop holds regions"),
+            _ => unreachable!("only a branch or a loop can contain regions"),
         }
     }
 
@@ -927,7 +955,7 @@ fn check_stack_depth(planned: &Lowering, heap: u16) -> Result<(), String> {
     let name = |id: FunctionId| program.name(program.function(id).name);
     // The reset routine calls an entry that returns and falls into one that
     // does not.
-    let called = if program.comes_back(entry) {
+    let called = if program.can_return(entry) {
         super::calls::RETURN_ADDRESS
     } else {
         0
@@ -937,7 +965,7 @@ fn check_stack_depth(planned: &Lowering, heap: u16) -> Result<(), String> {
         let deep = pushed / super::calls::RETURN_ADDRESS;
         let most = machine.usable_stack() / super::calls::RETURN_ADDRESS;
         return Err(format!(
-            "{target} calls go {deep} deep, from `{}` down to `{}`, and the hardware stack holds {most} return addresses",
+            "{target} supports {most} hardware return addresses, but calls from `{}` to `{}` require {deep}",
             name(entry),
             name(depth.pushed.last_function)
         ));
@@ -999,7 +1027,12 @@ fn assemble(planned: &Lowering, heap: u16, stack: StackPointer) -> Result<Code, 
     let (program, machine) = (state.program, state.machine);
     state.watch_the_stack(heap);
     state.reset(heap, stack);
-    state.functions(stack == StackPointer::Set && !program.comes_back(program.entry()));
+    let entry_mode = if stack == StackPointer::Set && !program.can_return(program.entry()) {
+        FunctionEntry::FallThrough
+    } else {
+        FunctionEntry::Call
+    };
+    state.functions(entry_mode);
     state.emit_pool();
     state.emit_overflow_message();
 
@@ -1149,7 +1182,7 @@ impl Lowering<'_> {
 
         // An entry that leaves through the exit hook never returns here. It
         // is written next, so running off the end of this enters it.
-        if !self.program.comes_back(self.program.entry()) {
+        if !self.program.can_return(self.program.entry()) {
             return;
         }
         let entry = self.starts[self.program.entry().index()];
@@ -1227,13 +1260,13 @@ impl Lowering<'_> {
     }
 
     fn set_pair(&mut self, pair: u8, value: u16) {
-        self.set_place(pair, value, true);
+        self.set_place(pair, value, Width::Word);
     }
 
-    fn set_place(&mut self, at: u8, value: u16, wide: bool) {
+    fn set_place(&mut self, at: u8, value: u16, width: Width) {
         let [low, high] = value.to_le_bytes();
         self.asm.copy_byte(ByteOperand::Imm(low), at);
-        if wide {
+        if width == Width::Word {
             self.asm.copy_byte(ByteOperand::Imm(high), at + 1);
         }
     }
@@ -1241,7 +1274,7 @@ impl Lowering<'_> {
     /// The entry goes first so the reset routine can fall into it, and the
     /// overflow routine goes before the first other function that checks the
     /// stack, so that one reaches it with a short branch back.
-    fn functions(&mut self, fallen: bool) {
+    fn functions(&mut self, entry_mode: FunctionEntry) {
         let entry = self.program.entry();
         let rest = (0..self.program.functions().len())
             .map(FunctionId::at)
@@ -1252,7 +1285,12 @@ impl Lowering<'_> {
                 self.say_stack_overflow();
                 said = true;
             }
-            self.function(id, fallen && id.index() == entry.index());
+            let mode = if id.index() == entry.index() {
+                entry_mode
+            } else {
+                FunctionEntry::Call
+            };
+            self.function(id, mode);
         }
         if !said {
             self.say_stack_overflow();
@@ -1271,7 +1309,7 @@ impl Lowering<'_> {
         self.measured = self.frames_measured(heap);
     }
 
-    fn function(&mut self, id: FunctionId, fallen: bool) {
+    fn function(&mut self, id: FunctionId, entry: FunctionEntry) {
         let function = self.program.function(id);
         let Some(body) = function.body().filter(|_| self.called[id.index()]) else {
             return;
@@ -1280,7 +1318,7 @@ impl Lowering<'_> {
         // A call may come from anywhere, even code written later; only
         // falling in from the reset routine, then the one way in, keeps what
         // that routine left in the accumulator.
-        if fallen {
+        if entry == FunctionEntry::FallThrough {
             self.asm.bind(start);
         } else {
             self.asm.bind_reentered(start);
@@ -1744,7 +1782,7 @@ impl Lowering<'_> {
         ) {
             reach.fixed.push(Term {
                 value,
-                wide: true,
+                width: Width::Word,
                 up,
             });
             return true;
@@ -1765,7 +1803,7 @@ impl Lowering<'_> {
             reach.through.extend(seen);
             reach.fixed.push(Term {
                 value: from,
-                wide: self.is_wide(value),
+                width: place_width(self.is_wide(value)),
                 up,
             });
             return true;
@@ -1895,7 +1933,7 @@ impl Lowering<'_> {
         self.home_spans = homes;
         if slots.len() > MOST_SLOTS {
             return Err(format!(
-                "frame exceeds {} bytes: {} values are held at once past the zero page, and {MOST_SLOTS} fit",
+                "frame exceeds {} bytes: {} values need slots beyond the zero page at once, but only {MOST_SLOTS} fit",
                 2 * MOST_SLOTS,
                 slots.len()
             ));
@@ -2836,7 +2874,7 @@ impl Lowering<'_> {
         }
         match self.source[value.index()] {
             Source::Const(word) => {
-                let word = u16::try_from(word).expect("a word this target can hold");
+                let word = u16::try_from(word).expect("the value must fit in a target word");
                 self.set_pair(pair, word);
             }
             Source::Addr(id) => {
@@ -2927,14 +2965,14 @@ impl Lowering<'_> {
         }
         match self.source[value.index()] {
             Source::Const(word) => {
-                Operand::Imm(u16::try_from(word).expect("a word this target can hold"))
+                Operand::Imm(u16::try_from(word).expect("the value must fit in a target word"))
             }
             Source::Addr(id) => Operand::Imm(self.address(id)),
             // A count read as a byte has zero in its pair's high byte, set
             // where its loop begins, so both bytes of the pair are its own.
             Source::Home(home) => Operand::Zp {
                 at: home,
-                wide: self.is_wide(value) || self.narrowed_counts[value.index()],
+                width: place_width(self.is_wide(value) || self.narrowed_counts[value.index()]),
             },
             Source::Slot(_) => {
                 self.read(scratch, value);
@@ -2981,7 +3019,16 @@ impl Lowering<'_> {
                 // A one-byte value already in a two-byte place has only its
                 // low byte written; the high byte keeps its old contents
                 // until zero is written there.
-                if wide && !(there && matches!(from, Operand::Zp { wide: true, .. })) {
+                if wide
+                    && !(there
+                        && matches!(
+                            from,
+                            Operand::Zp {
+                                width: Width::Word,
+                                ..
+                            }
+                        ))
+                {
                     self.asm.copy_byte(from.byte(1), home + 1);
                 }
             }
@@ -3583,17 +3630,20 @@ impl Lowering<'_> {
         else {
             return None;
         };
-        // A branch with results is refused, because what follows reads them.
+        // A branch with results is rejected, because what follows reads them.
         if !results.is_empty() {
             return None;
         }
         let reaches_continue = |arm: RegionId| path_to_continue(program, arm, &mut Vec::new());
-        let ends_body = at + 1 == order.len();
-        let continue_is_then = self.continues_first(exit, ends_body, [then_region, else_region])?;
-        let (continue_arm, exit_arm) = if continue_is_then {
-            (then_region, else_region)
+        let position = if at + 1 == order.len() {
+            LoopPosition::Last
         } else {
-            (else_region, then_region)
+            LoopPosition::BeforeTail
+        };
+        let continue_branch = self.continue_branch(exit, position, then_region, else_region)?;
+        let (continue_arm, exit_arm) = match continue_branch {
+            BranchArm::Then => (then_region, else_region),
+            BranchArm::Else => (else_region, then_region),
         };
         // Something must run after the test for a jump back to be saved,
         // and the exit arm must exit the loop.
@@ -3604,7 +3654,7 @@ impl Lowering<'_> {
             condition,
             continue_arm,
             exit_arm,
-            continue_is_then,
+            continue_branch,
         })
     }
 
@@ -3623,22 +3673,25 @@ impl Lowering<'_> {
                 .all(|op| !matches!(op, Op::If { .. } | Op::Loop { .. } | Op::Call { .. }))
     }
 
-    fn continues_first(
+    fn continue_branch(
         &self,
         exit: Option<Exit>,
-        ends_body: bool,
-        [then_region, else_region]: [RegionId; 2],
-    ) -> Option<bool> {
-        let program = self.program;
-        let reaches_continue = |arm: RegionId| path_to_continue(program, arm, &mut Vec::new());
-        match exit {
+        position: LoopPosition,
+        then_region: RegionId,
+        else_region: RegionId,
+    ) -> Option<BranchArm> {
+        let reaches_continue = |arm: RegionId| path_to_continue(self.program, arm, &mut Vec::new());
+        let (then_continues, else_continues) = match exit {
             // The body continues at its end, so the arm that yields continues.
-            Some(Exit::Continue) if self.yields(then_region) != self.yields(else_region) => {
-                Some(self.yields(then_region))
+            Some(Exit::Continue) => (self.yields(then_region), self.yields(else_region)),
+            None if position == LoopPosition::Last => {
+                (reaches_continue(then_region), reaches_continue(else_region))
             }
-            None if ends_body && reaches_continue(then_region) != reaches_continue(else_region) => {
-                Some(reaches_continue(then_region))
-            }
+            _ => return None,
+        };
+        match (then_continues, else_continues) {
+            (true, false) => Some(BranchArm::Then),
+            (false, true) => Some(BranchArm::Else),
             _ => None,
         }
     }
@@ -3672,7 +3725,7 @@ impl Lowering<'_> {
         self.asm.bind(question);
         self.run(body, &steps, &order[..test.at]);
         let comparison = self.take_comparison(test.condition);
-        if test.continue_is_then {
+        if test.continue_branch == BranchArm::Then {
             self.branch_if_true(test.condition, comparison, top);
         } else {
             self.branch_if_false(test.condition, comparison, top);
@@ -3795,7 +3848,7 @@ impl Lowering<'_> {
         let from = match self.operand(term.value, T0) {
             Operand::Zp { at, .. } => Operand::Zp {
                 at,
-                wide: term.wide,
+                width: term.width,
             },
             Operand::Imm(known) => return Operand::Imm(known << term.up),
         };
@@ -3949,7 +4002,7 @@ impl Lowering<'_> {
                 self.grow(args[0]);
                 self.commit(results[0], T1);
             }
-            other => panic!("`{other}` is not one this answers for, which `accepts` says first"),
+            other => panic!("`accepts` must filter unsupported routine `{other}`"),
         }
     }
 
@@ -4056,7 +4109,7 @@ impl Lowering<'_> {
         let wide = self.is_wide(result);
         if kept == 0 {
             // Fixed0 has exactly one inhabitant: reduction modulo one.
-            self.set_place(T0, 0, wide);
+            self.set_place(T0, 0, place_width(wide));
         } else if kept < bits(self.program.class(value)) && !self.fits_on_path(value, kept) {
             let byte = if kept <= 8 { T0 } else { T0 + 1 };
             let mask = ((1u16 << ((kept - 1) % 8 + 1)) - 1).to_le_bytes()[0];
@@ -4104,14 +4157,21 @@ impl Lowering<'_> {
         dest: u8,
         width: Width,
     ) -> bool {
-        let (Operand::Zp { at, wide }, Operand::Imm(1)) = (left, right) else {
+        let (
+            Operand::Zp {
+                at,
+                width: operand_width,
+            },
+            Operand::Imm(1),
+        ) = (left, right)
+        else {
             return false;
         };
         if at != dest || !matches!(op, Binary::Add | Binary::Sub) {
             return false;
         }
         match (width, op) {
-            (Width::Word, _) if wide => self.step(op, dest),
+            (Width::Word, _) if operand_width == Width::Word => self.step(op, dest),
             (Width::Byte, Binary::Add) => self.asm.inc_zp(dest),
             (Width::Byte, _) => self.asm.dec_zp(dest),
             _ => return false,
@@ -4130,8 +4190,14 @@ impl Lowering<'_> {
         dest: u8,
         width: Width,
     ) -> bool {
-        let (Operand::Zp { at, wide: true }, ByteOperand::Imm(0), Width::Word) =
-            (left, right.byte(1), width)
+        let (
+            Operand::Zp {
+                at,
+                width: Width::Word,
+            },
+            ByteOperand::Imm(0),
+            Width::Word,
+        ) = (left, right.byte(1), width)
         else {
             return false;
         };
@@ -4264,7 +4330,7 @@ impl Lowering<'_> {
             }
             let kept = self.asm.label();
             self.asm.branch(Cc::Carry, kept);
-            self.clear(dest, wide);
+            self.clear(dest, place_width(wide));
             self.asm.bind(kept);
         } else {
             // Subtracting the high bytes only for the borrow would push the
@@ -4278,15 +4344,15 @@ impl Lowering<'_> {
             self.asm.sta_zp(dest);
             self.asm.jmp(done);
             self.asm.bind(under);
-            self.clear(dest, false);
+            self.clear(dest, Width::Byte);
             self.asm.bind(done);
         }
         self.commit(result, dest);
     }
 
-    fn clear(&mut self, at: u8, wide: bool) {
+    fn clear(&mut self, at: u8, width: Width) {
         self.asm.copy_byte(ByteOperand::Imm(0), at);
-        if wide {
+        if width == Width::Word {
             self.asm.copy_byte(ByteOperand::Imm(0), at + 1);
         }
     }

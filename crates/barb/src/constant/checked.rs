@@ -131,11 +131,11 @@ pub(super) fn fields(
     count: usize,
     owners: impl Iterator<Item = Result<TypeId, ConstructionError>>,
 ) -> Result<(), ConstructionError> {
-    let held = types
+    let constructor = types
         .get_ctor(ctor)
         .ok_or(ConstructionError::UnknownConstructor(ctor))?;
-    if !defined(types, held.owner) {
-        return Err(ConstructionError::UndefinedType(held.owner));
+    if !defined(types, constructor.owner) {
+        return Err(ConstructionError::UndefinedType(constructor.owner));
     }
     let expected = types.fields(ctor);
     if expected.len() != count {

@@ -1,7 +1,7 @@
 # The string algorithms as a benchmark: a text of `count` letters from a
 # small alphabet, every place a pattern begins in it found, and the edit
 # distance and a longest common subsequence of two of its runs a
-# thousandth of its length, answering how many places, the distance and
+# thousandth of its length, returning how many places, the distance and
 # the subsequence's length.
 
 package {

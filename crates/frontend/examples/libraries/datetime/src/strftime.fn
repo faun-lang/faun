@@ -5,7 +5,7 @@
 # writes a name in capitals.
 #
 # Each type hands over what it has, and a directive asking for what it
-# lacks, such as `%z` of a `Date`, is refused rather than guessed.
+# lacks, such as `%z` of a `Date`, is rejected rather than guessed.
 
 import days {days_from_civil, weekday_number, ordinal, iso_week, seconds_per_day}
 import text {padded, trimmed, ascii}

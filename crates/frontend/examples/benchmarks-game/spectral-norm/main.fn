@@ -15,7 +15,7 @@
 
 import std.host {Host}
 
-# The matrix's entry at row `i` and column `j`, counting from nought. The
+# The matrix's entry at row `i` and column `j`, counting from zero. The
 # indices are floats, as Chapel's and Haskell's programs take them: each
 # number here is whole and below `2^53`, so exact, and the entry is the one
 # integers would give.

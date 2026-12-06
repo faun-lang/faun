@@ -1,8 +1,8 @@
-//! What a refusal at a bitwise operator's operand says of precedence.
+//! What an error at a bitwise operator's operand says of precedence.
 //!
 //! `&`, `|` and `^` bind looser than the comparisons, so a mask test
 //! written as C writes it unparenthesized, `flags & 4 == 0`, is
-//! `flags & (4 == 0)`: a `Nat` and a `Bool` handed to one `and`. The
+//! `flags & (4 == 0)`: a `Nat` and a `Bool` passed to one `and`. The
 //! refusal is a type's, at the operand, and says nothing of why; where it
 //! falls on the operand of a bitwise operator one of whose sides is a
 //! comparison written without parentheses, this adds the reading the author
@@ -11,15 +11,15 @@
 use crate::ast::{BinaryOp, Span};
 use crate::context::Context;
 use crate::declarations as n;
-use crate::diagnostic::{Advised, Refusal};
+use crate::diagnostic::{Advised, PassError};
 use crate::hir as h;
 
 /// `refused`, with what to write instead where it falls on the right of a
 /// bitwise operator whose other side, or whose right, is an unparenthesized
 /// comparison.
-pub(super) fn hinted(mut refused: Refusal, program: &n::Program, cx: &Context) -> Refusal {
-    let Some((module, at)) = refused.at else {
-        return refused;
+pub(super) fn add_hint(mut error: PassError, program: &n::Program, cx: &Context) -> PassError {
+    let Some(crate::diagnostic::ModuleSite { module, span: at }) = error.at else {
+        return error;
     };
     let text = cx.source(module).text();
     let mut found = None;
@@ -34,12 +34,12 @@ pub(super) fn hinted(mut refused: Refusal, program: &n::Program, cx: &Context) -
         }
     }
     if let Some(help) = found {
-        // What a refusal of its own would advise, such as converting a
+        // What an error of its own would advise, such as converting a
         // numeral, does not apply to an operand the author did not mean.
-        refused.advice.help.clear();
-        refused = refused.help(help);
+        error.advice.help.clear();
+        error = error.help(help);
     }
-    refused
+    error
 }
 
 /// What to write for the bitwise operator in `expression` whose right
@@ -60,24 +60,34 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
             }
         };
         // `flags & 4 == 0`, read `flags & (4 == 0)`.
-        if let Some((compared, (low, high))) = comparison(right, text) {
+        if let Some(Comparison {
+            operator: compared,
+            left: low,
+            right: high,
+        }) = comparison(right, text)
+        {
             let fix = format!(
                 "({} {bitwise} {}) {compared} {}",
                 written(left.span),
                 beside(low),
                 written(high.span)
             );
-            return Some(told(bitwise, compared, &fix));
+            return Some(format_precedence_hint(bitwise, compared, &fix));
         }
         // `0 == flags & 4`, read `(0 == flags) & 4`.
-        if let Some((compared, (low, high))) = comparison(left, text) {
+        if let Some(Comparison {
+            operator: compared,
+            left: low,
+            right: high,
+        }) = comparison(left, text)
+        {
             let fix = format!(
                 "{} {compared} ({} {bitwise} {})",
                 written(low.span),
                 beside(high),
                 written(right.span)
             );
-            return Some(told(bitwise, compared, &fix));
+            return Some(format_precedence_hint(bitwise, compared, &fix));
         }
     }
     let mut found = None;
@@ -89,7 +99,7 @@ fn hint(expression: &h::Expr, at: Span, text: &str) -> Option<String> {
     found
 }
 
-fn told(bitwise: &str, compared: &str, fix: &str) -> String {
+fn format_precedence_hint(bitwise: &str, compared: &str, fix: &str) -> String {
     format!("`{bitwise}` binds looser than `{compared}`: write `{fix}`")
 }
 
@@ -110,12 +120,15 @@ fn shifts(expression: &h::Expr, text: &str) -> bool {
     ) && !parenthesized(expression.span.text(text))
 }
 
+struct Comparison<'a> {
+    operator: &'static str,
+    left: &'a h::Expr,
+    right: &'a h::Expr,
+}
+
 /// The operator of a comparison written without parentheses, and its two
 /// sides.
-fn comparison<'a>(
-    expression: &'a h::Expr,
-    text: &str,
-) -> Option<(&'static str, (&'a h::Expr, &'a h::Expr))> {
+fn comparison<'a>(expression: &'a h::Expr, text: &str) -> Option<Comparison<'a>> {
     let h::ExprKind::Binary(operator, left, right) = &expression.kind else {
         return None;
     };
@@ -131,7 +144,11 @@ fn comparison<'a>(
     if parenthesized(expression.span.text(text)) {
         return None;
     }
-    Some((compared, (&**left, &**right)))
+    Some(Comparison {
+        operator: compared,
+        left,
+        right,
+    })
 }
 
 /// Whether `written` is one parenthesized expression: its first `(`

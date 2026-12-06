@@ -8,4 +8,4 @@ error: mismatched types
   |
   = note: expected `[]`
              found `Result({}, [BrokenPipe, NoSpace, Other(Nat), *])`
-  = help: end it with a call that never answers, as `host.exit!(0)`
+  = help: end the body with a call that never returns, such as `host.exit!(0)`

@@ -1,6 +1,6 @@
 //! What the tiers below are entitled to assume of a program.
 //!
-//! [`parse`](super::parse) refuses what it cannot read; this refuses what it
+//! [`parse`](super::parse) rejects what it cannot read; this rejects what it
 //! read and cannot mean. The two are different jobs and only one of them is
 //! about text: a program built rather than written reaches here too, and
 //! nothing about a builder makes a call give a name what it takes.
@@ -19,18 +19,18 @@
 use super::model::{Atom, Body, Expr, ExprId, FnId, Range};
 use super::program::Program;
 
-/// Why a program was refused, and where in it.
+/// Why a program was rejected, and where in it.
 ///
 /// Barb knows no source, so a place is one of its own ids: a frontend that
 /// kept which source each came from maps them back to what was written.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal {
+pub struct ValidationError {
     pub message: String,
-    /// The definition refused, when it is one definition's fault.
+    /// The definition rejected, when it is one definition's fault.
     pub function: Option<FnId>,
 }
 
-impl Refusal {
+impl ValidationError {
     const fn of_program(message: String) -> Self {
         Self {
             message,
@@ -47,22 +47,22 @@ impl Refusal {
     }
 }
 
-impl std::fmt::Display for Refusal {
+impl std::fmt::Display for ValidationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
     }
 }
 
-impl std::error::Error for Refusal {}
+impl std::error::Error for ValidationError {}
 
-/// A refusal told to someone is its message.
-impl From<Refusal> for String {
-    fn from(refusal: Refusal) -> Self {
-        refusal.message
+/// An error told to someone is its message.
+impl From<ValidationError> for String {
+    fn from(error: ValidationError) -> Self {
+        error.message
     }
 }
 
-/// Refuse a program the tiers below could not read rightly.
+/// Reject a program the tiers below could not read rightly.
 ///
 /// # Errors
 ///
@@ -71,15 +71,15 @@ impl From<Refusal> for String {
 /// # Panics
 ///
 /// If the program outgrew the four billion names or arguments it may have.
-pub(crate) fn validate(program: &Program) -> Result<(), Refusal> {
+pub(crate) fn validate(program: &Program) -> Result<(), ValidationError> {
     if program.entry.is_none() {
-        return Err(Refusal::of_program(
+        return Err(ValidationError::of_program(
             "a program needs an entry: the function a target enters".to_owned(),
         ));
     }
     for ty in program.types() {
         if matches!(ty.definition, super::model::TypeDefinition::Declared) {
-            return Err(Refusal::of_program(format!(
+            return Err(ValidationError::of_program(format!(
                 "type `{}` was declared but never defined",
                 program.name(ty.name)
             )));
@@ -92,7 +92,8 @@ pub(crate) fn validate(program: &Program) -> Result<(), Refusal> {
         };
         let name = program.name(program.function(id).name);
         let level = u32::try_from(program.params(id).len()).expect("a sane arity");
-        shaped(program, name, body, level).map_err(|message| Refusal::of_function(message, id))?;
+        shaped(program, name, body, level)
+            .map_err(|message| ValidationError::of_function(message, id))?;
     }
     Ok(())
 }
@@ -113,13 +114,13 @@ fn term(program: &Program, name: &str, id: ExprId, level: u32) -> Result<(), Str
         Expr::Static(..) => Ok(()),
         Expr::Con(ctor, args) => {
             let fields = program.fields(ctor).len();
-            let held = program.name(program.ctor(ctor).name);
-            saturated(program, name, held, args, fields, level)
+            let callee_name = program.name(program.ctor(ctor).name);
+            saturated(program, name, callee_name, args, fields, level)
         }
         Expr::Call(called, args) => {
             let params = program.params(called).len();
-            let held = program.name(program.function(called).name);
-            saturated(program, name, held, args, params, level)
+            let callee_name = program.name(program.function(called).name);
+            saturated(program, name, callee_name, args, params, level)
         }
         Expr::Match(scrutinee, arms) => {
             bound(name, scrutinee, level)?;
@@ -147,14 +148,14 @@ fn bound(name: &str, atom: Atom, level: u32) -> Result<(), String> {
 fn saturated(
     program: &Program,
     name: &str,
-    held: &str,
+    callee_name: &str,
     args: Range,
-    takes: usize,
+    arity: usize,
     level: u32,
 ) -> Result<(), String> {
-    if args.len() != takes {
+    if args.len() != arity {
         return Err(format!(
-            "{name} gives `{held}` {} where it takes {takes}",
+            "{name} gives `{callee_name}` {} where it takes {arity}",
             args.len()
         ));
     }
@@ -168,14 +169,14 @@ fn saturated(
 /// the declaration gave them. Exhaustive by shape rather than by checking,
 /// which is what lets a tier below read the arm it wants by tag.
 fn covers(program: &Program, name: &str, arms: Range) -> Result<(), String> {
-    let held = program.arms(arms);
-    let Some(first) = held.first() else {
+    let arms = program.arms(arms);
+    let Some(first) = arms.first() else {
         return Err(format!("{name} matches on nothing at all"));
     };
     let owner = program.ctor(first.ctor).owner;
     let ctors = program.ctors(owner).len();
-    let wrong = held.len() != ctors
-        || held.iter().enumerate().any(|(at, arm)| {
+    let wrong = arms.len() != ctors
+        || arms.iter().enumerate().any(|(at, arm)| {
             let tag = u32::try_from(at).expect("a sane constructor count");
             arm.ctor != program.ctor_at(owner, tag)
         });
@@ -183,7 +184,7 @@ fn covers(program: &Program, name: &str, arms: Range) -> Result<(), String> {
         let owner = program.name(program.type_(owner).name);
         return Err(format!(
             "{name} matches `{owner}` with {} arms of its {ctors}",
-            held.len()
+            arms.len()
         ));
     }
     Ok(())

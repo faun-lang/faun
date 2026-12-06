@@ -25,7 +25,7 @@ impl Scope {
     }
 }
 
-/// What a copy writes in place of an expression it copies: handed the
+/// What a copy writes in place of an expression it copies: passed the
 /// scope it is copied into, the expression's id in the body copied from,
 /// and the expression with its locals already read through the map, it
 /// answers what to write, having written any bindings that needs first.
@@ -40,8 +40,8 @@ pub(super) fn body(
     edit: Option<&mut Edit<'_>>,
 ) -> Body {
     let mut scope = Scope::at(level);
-    let answer = into(program, body, locals, &mut scope, edit);
-    close(program, scope, answer)
+    let result = into(program, body, locals, &mut scope, edit);
+    close(program, scope, result)
 }
 
 /// Copy `body`'s bindings into `scope`, answering what its tail comes to.
@@ -68,17 +68,17 @@ pub(super) fn expr(
     scope: &mut Scope,
     mut edit: Option<&mut Edit<'_>>,
 ) -> Atom {
-    let map = |held: &[Atom]| -> Vec<Atom> { held.iter().map(|a| locals[a.0.index()]).collect() };
+    let map = |atoms: &[Atom]| -> Vec<Atom> { atoms.iter().map(|a| locals[a.0.index()]).collect() };
     let copied = match program.expr(id) {
         Expr::Atom(atom) => return locals[atom.0.index()],
-        held @ Expr::Static(_) => held,
+        static_ @ Expr::Static(_) => static_,
         Expr::Con(ctor, fields) => {
             let fields = map(program.atoms(fields));
-            Expr::Con(ctor, program.terms.hold_atoms(fields.into_iter()))
+            Expr::Con(ctor, program.terms.store_atoms(fields.into_iter()))
         }
         Expr::Call(callee, args) => {
             let args = map(program.atoms(args));
-            Expr::Call(callee, program.terms.hold_atoms(args.into_iter()))
+            Expr::Call(callee, program.terms.store_atoms(args.into_iter()))
         }
         Expr::Match(on, arms) => {
             let mut rebuilt = Vec::new();
@@ -98,7 +98,7 @@ pub(super) fn expr(
                     body: copied,
                 });
             }
-            let arms = program.terms.hold_arms(&rebuilt);
+            let arms = program.terms.store_arms(&rebuilt);
             Expr::Match(locals[on.0.index()], arms)
         }
     };
@@ -110,18 +110,18 @@ pub(super) fn expr(
 pub(super) fn push(program: &mut Program, scope: &mut Scope, expr: Expr) -> Atom {
     let id = program.terms.push(expr);
     scope.bindings.push(id);
-    let held = Atom(Local::at(scope.level));
+    let local = Atom(Local::at(scope.level));
     scope.level += 1;
-    held
+    local
 }
 
-/// A scope's bindings, answering `answer`: the last binding is the tail
+/// A scope's bindings, answering `result`: the last binding is the tail
 /// where it is what the scope answers.
-pub(super) fn close(program: &mut Program, mut scope: Scope, answer: Atom) -> Body {
-    let tail = if answer.0.index() + 1 == scope.level && !scope.bindings.is_empty() {
+pub(super) fn close(program: &mut Program, mut scope: Scope, result: Atom) -> Body {
+    let tail = if result.0.index() + 1 == scope.level && !scope.bindings.is_empty() {
         scope.bindings.pop().expect("the last binding")
     } else {
-        program.terms.push(Expr::Atom(answer))
+        program.terms.push(Expr::Atom(result))
     };
-    program.terms.hold_body(&scope.bindings, tail)
+    program.terms.store_body(&scope.bindings, tail)
 }

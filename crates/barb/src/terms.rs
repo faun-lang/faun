@@ -56,20 +56,20 @@ impl TermArena {
 
     /// Accept copied or mapped arguments without requiring a temporary vector.
     /// Check the run before writing; a panicking iterator is not rolled back.
-    pub(super) fn hold_atoms(&mut self, atoms: impl ExactSizeIterator<Item = Atom>) -> Range {
+    pub(super) fn store_atoms(&mut self, atoms: impl ExactSizeIterator<Item = Atom>) -> Range {
         let range = Range::of(self.atoms.len(), atoms.len());
         self.atoms.extend(atoms);
         range
     }
 
-    pub(super) fn hold_body(&mut self, bindings: &[ExprId], tail: ExprId) -> Body {
+    pub(super) fn store_body(&mut self, bindings: &[ExprId], tail: ExprId) -> Body {
         Body {
             bindings: append_range(&mut self.bindings, bindings),
             tail,
         }
     }
 
-    pub(super) fn hold_arms(&mut self, arms: &[Arm]) -> Range {
+    pub(super) fn store_arms(&mut self, arms: &[Arm]) -> Range {
         append_range(&mut self.arms, arms)
     }
 }

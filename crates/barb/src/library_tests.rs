@@ -1,5 +1,5 @@
 use super::budget::Budget;
-use super::constant::Held;
+use super::constant::OwnedConstant;
 use super::evaluate::Evaluator;
 use super::*;
 use num_bigint::BigUint;
@@ -22,10 +22,13 @@ impl Library {
         let (add, mul) = (library.add, library.mul);
         let mut p = library.program;
         let signed = p.declare_type("Signed");
-        p.define_type(signed, &[("Pos", &[nat]), ("NegSucc", &[nat])]);
+        p.define_type(
+            signed,
+            &[constructor("Pos", &[nat]), constructor("NegSucc", &[nat])],
+        );
         let (pos, neg) = (p.ctor_at(signed, 0), p.ctor_at(signed, 1));
         let pair = p.declare_type("Pair");
-        p.define_type(pair, &[("Pair", &[nat, nat])]);
+        p.define_type(pair, &[constructor("Pair", &[nat, nat])]);
         let both = p.ctor_at(pair, 0);
 
         // magnitude(Pos(n)) -> n
@@ -135,11 +138,11 @@ impl Library {
         )
     }
 
-    fn call(&self, name: &str, args: &[Held]) -> Held {
+    fn call(&self, name: &str, args: &[OwnedConstant]) -> OwnedConstant {
         let id = self.function(name);
         assert_eq!(
             self.program.params(id),
-            args.iter().map(Held::owner).collect::<Vec<_>>()
+            args.iter().map(OwnedConstant::owner).collect::<Vec<_>>()
         );
         Evaluator {
             program: &self.program,
@@ -156,13 +159,13 @@ impl Library {
         .unwrap_or_else(|reason| panic!("cannot evaluate {name}: {reason:?}"))
     }
 
-    fn natural(&self, n: impl Into<BigUint>) -> Held {
+    fn natural(&self, n: impl Into<BigUint>) -> OwnedConstant {
         let owner = self.program.params(self.function("add"))[0];
-        Held::number(self.program.type_info(), owner, &n.into())
+        OwnedConstant::number(self.program.type_info(), owner, &n.into())
     }
 
     // Construct values independently of the library's own definitions.
-    fn construct(&self, name: &str, fields: &[Held]) -> Held {
+    fn construct(&self, name: &str, fields: &[OwnedConstant]) -> OwnedConstant {
         let ctor = (0..self.program.types().len())
             .flat_map(|at| self.program.ctors(TypeId::at(at)))
             .find(|c| self.program.name(c.name) == name)
@@ -177,7 +180,7 @@ impl Library {
                     .ctor_at(ctor.owner, u32::try_from(tag).unwrap())
             })
             .unwrap();
-        Held::build(
+        OwnedConstant::build(
             self.program.type_info(),
             id,
             fields,
@@ -186,7 +189,7 @@ impl Library {
         .unwrap()
     }
 
-    fn integer(&self, n: i64) -> Held {
+    fn integer(&self, n: i64) -> OwnedConstant {
         if n < 0 {
             self.construct("NegSucc", &[self.natural(n.unsigned_abs() - 1)])
         } else {
@@ -194,12 +197,12 @@ impl Library {
         }
     }
 
-    fn pair(&self, a: impl Into<BigUint>, b: impl Into<BigUint>) -> Held {
+    fn pair(&self, a: impl Into<BigUint>, b: impl Into<BigUint>) -> OwnedConstant {
         self.construct("Pair", &[self.natural(a), self.natural(b)])
     }
 }
 
-fn same(actual: &Held, expected: &Held) {
+fn same(actual: &OwnedConstant, expected: &OwnedConstant) {
     assert_eq!(actual.owner(), expected.owner());
     assert_eq!(actual.encoded(), expected.encoded());
 }
@@ -207,7 +210,7 @@ fn same(actual: &Held, expected: &Held) {
 /// Evaluation reads a definition's equations when nothing about it is
 /// recognised, and answers what recognised arithmetic would.
 #[test]
-fn small_library_calls_also_evaluate_without_arithmetic_recognition() {
+fn evaluates_without_arithmetic_recognition() {
     let mut lib = Library::new();
     lib.operations.fill(None);
     for a in -3i64..=3 {
@@ -229,7 +232,7 @@ fn small_library_calls_also_evaluate_without_arithmetic_recognition() {
 }
 
 #[test]
-fn library_products_sums_and_large_magnitudes_fold_as_ordinary_calls() {
+fn folds_aggregates_and_large_magnitudes() {
     let mut lib = Library::new();
     let huge = BigUint::from(1u8) << 100usize;
     let expected = lib.construct("Pos", &[lib.natural((&huge + 1u8) * (&huge + 1u8))]);
@@ -268,7 +271,7 @@ fn library_products_sums_and_large_magnitudes_fold_as_ordinary_calls() {
     assert_calls_fold(&mut lib, &cases);
 }
 
-fn assert_calls_fold(lib: &mut Library, cases: &[(&str, Vec<Held>)]) {
+fn assert_calls_fold(lib: &mut Library, cases: &[(&str, Vec<OwnedConstant>)]) {
     let mut probes = vec![];
     for (index, (name, args)) in cases.iter().enumerate() {
         let expected = lib.call(name, args);
@@ -276,7 +279,7 @@ fn assert_calls_fold(lib: &mut Library, cases: &[(&str, Vec<Held>)]) {
         let probe = lib
             .program
             .declare(&format!("probe_{index}"), &[], expected.owner());
-        let values: Vec<_> = args.iter().map(|v| lib.program.intern_held(v)).collect();
+        let values: Vec<_> = args.iter().map(|v| lib.program.intern_owned(v)).collect();
         lib.program.define(probe, |b, _| {
             let args: Vec<_> = values.iter().map(|&v| b.known(v)).collect();
             b.call(called, &args)
@@ -306,46 +309,67 @@ fn assert_calls_fold(lib: &mut Library, cases: &[(&str, Vec<Held>)]) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeNames {
+    Standard,
+    Renamed,
+}
+
 /// A probe over renamed types whose constructors are declared in another
 /// order folds to what the same probe does over the usual ones.
 #[test]
-fn library_meaning_does_not_depend_on_names_or_constructor_order() {
-    for renamed in [false, true] {
-        let (mut program, probe) = naming_probe(renamed);
+fn ignores_names_and_constructor_order() {
+    for names in [ProbeNames::Standard, ProbeNames::Renamed] {
+        let (mut program, probe) = naming_probe(names);
         normalize_with_limits(&mut program, InlineLimits::default());
         fold(&mut program);
         validate(&program).unwrap();
         let Expr::Static(value) = program.expr(program.function(probe).body().unwrap().tail) else {
-            panic!("probe did not fold (renamed={renamed})");
+            panic!("probe did not fold (names={names:?})");
         };
         let ConstantView::Natural(number) = program.constant(value).view() else {
             panic!("a natural");
         };
-        assert_eq!(number.try_u64(), Ok(255), "renamed={renamed}");
+        assert_eq!(number.try_u64(), Ok(255), "names={names:?}");
     }
 }
 
 /// `magnitude(NegSucc(sub(add(k, one), one)))` for `k = 254`, over a number
-/// type and a signed type that are, where `renamed`, called otherwise, with
+/// type and a signed type that are, in the renamed case, called otherwise, with
 /// their constructors declared the other way round and the arithmetic
 /// called otherwise too.
 #[expect(
     clippy::too_many_lines,
     reason = "the types, the arithmetic and the probe are one fixture"
 )]
-fn naming_probe(renamed: bool) -> (Program, FnId) {
-    let name = |plain: &'static str, other: &'static str| if renamed { other } else { plain };
+fn naming_probe(names: ProbeNames) -> (Program, FnId) {
+    let name = |plain: &'static str, other: &'static str| {
+        if names == ProbeNames::Renamed {
+            other
+        } else {
+            plain
+        }
+    };
     let mut p = Program::default();
     let nat = p.declare_type(name("Nat", "Count"));
     let signed = p.declare_type(name("Signed", "Integer"));
-    if renamed {
-        p.define_type(nat, &[("Next", &[nat]), ("Nil", &[])]);
-        p.define_type(signed, &[("Below", &[nat]), ("Above", &[nat])]);
+    if names == ProbeNames::Renamed {
+        p.define_type(nat, &[constructor("Next", &[nat]), constructor("Nil", &[])]);
+        p.define_type(
+            signed,
+            &[constructor("Below", &[nat]), constructor("Above", &[nat])],
+        );
     } else {
-        p.define_type(nat, &[("Zero", &[]), ("Succ", &[nat])]);
-        p.define_type(signed, &[("Pos", &[nat]), ("NegSucc", &[nat])]);
+        p.define_type(
+            nat,
+            &[constructor("Zero", &[]), constructor("Succ", &[nat])],
+        );
+        p.define_type(
+            signed,
+            &[constructor("Pos", &[nat]), constructor("NegSucc", &[nat])],
+        );
     }
-    let tag = u32::from(renamed);
+    let tag = u32::from(names == ProbeNames::Renamed);
     let (zero, succ) = (p.ctor_at(nat, tag), p.ctor_at(nat, 1 - tag));
     let (pos, neg) = (p.ctor_at(signed, tag), p.ctor_at(signed, 1 - tag));
 
@@ -388,8 +412,8 @@ fn naming_probe(renamed: bool) -> (Program, FnId) {
     let k = p.intern_number(nat, 254).unwrap();
     let probe = p.declare("probe", &[], nat);
     p.define(probe, |b, _| {
-        let nought = b.con(zero, &[]);
-        let one = b.con(succ, &[nought]);
+        let zero_value = b.con(zero, &[]);
+        let one = b.con(succ, &[zero_value]);
         let k = b.known(k);
         let up = b.call(add, &[k, one]);
         let back = b.call(sub, &[up, one]);

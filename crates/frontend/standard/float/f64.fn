@@ -54,7 +54,7 @@ F64 : U64.(
   expect F64.copy_sign(1.5, F64.of_bits(0xfff8000000000001)) == 1.5
   expect F64.copy_sign(1.5, F64.nan.neg()) == 1.5
 
-  # The NaN. Every invalid operation answers it, and every NaN pattern reads
+  # The NaN. Every invalid operation returns it, and every NaN pattern reads
   # as it.
   nan : F64
   nan = F64(0x7ff8000000000000)
@@ -99,7 +99,7 @@ F64 : U64.(
 
   # The nearest value to `n`, correctly rounded; past the largest, infinity.
   # A conversion only: a plain numeral is never a float, so `3` in a float
-  # position is refused and `3.0` is how a float is written (numbers.md).
+  # position is rejected and `3.0` is how a float is written (numbers.md).
   #
   # Below `2^52`, `n` is exact: its bits under the pattern of `2^52` make
   # `2^52 + n`, and taking `2^52` away leaves `n`, both exactly, so the
@@ -135,7 +135,7 @@ F64 : U64.(
   expect F64.of_int(-3) == -3.0
 
   # `n` when it converts exactly, and otherwise `Inexact`: the reading that
-  # refuses to round, as the words' `from_nat` refuses to wrap.
+  # rejects to round, as the words' `from_nat` rejects to wrap.
   from_nat : Nat -> Result(F64, [Inexact])
   from_nat(n) -> exact_int64(of_nat(n), Int.of_nat(n))
   expect F64.from_nat(3) == Ok(3.0)
@@ -338,12 +338,10 @@ F64 : U64.(
 
 )
 
-# `2^52`, the least value whose units are its last place.
+# This is the smallest magnitude with unit spacing.
 two_to_52 : F64
 two_to_52 = F64(0x4330000000000000)
 
-# The binary64 wrapper's seams: a pattern from the core becomes a word, and
-# a word's pattern goes to the core.
 wrap64 : Nat -> F64
 wrap64(pattern) -> F64(U64.of_nat(pattern))
 
@@ -362,37 +360,29 @@ rounded64(Finite(sign, mantissa, field), rule, _) if field < 1075 ->
   wrap64(rounded(binary64, sign, mantissa, field, rule))
 rounded64(_, _, x) -> x
 
-# `x` when it is exactly `i`; otherwise `Err(Inexact)`.
 exact_int64 : (F64, Int) -> Result(F64, [Inexact])
 exact_int64(x, i) if F64.integer_part(x) == Ok(i) -> Ok(x)
 exact_int64(_, _) -> Err(Inexact)
 
-# The pattern with the sign bit cleared, as a natural: the classification
-# of a value is a comparison of this against the exponent field's limits,
-# which no NaN's sign or payload can move.
+# The exponent thresholds work for all NaN payloads and signs.
 magnitude64 : F64 -> Nat
 magnitude64(F64(w)) -> U64.to_nat(w) % 0x8000000000000000
 
 f64 : U64 -> F64
 f64(bits) -> F64(bits)
 
-# A pattern's place in the total order, `rank`'s at this width, in a word:
-# the NaN viewed first, then a negative pattern complemented and any other
-# lifted above them, by setting the sign bit it lacks. Every place is below
-# 2^64, where `rank`'s sum is a natural no word is known to hold, so a
-# comparison is one of two words.
+# Every rank fits in a `U64`, so comparisons need only word arithmetic.
 place64 : U64 -> U64
 place64(bits) -> (
   sign = U64.of_nat(0x8000000000000000)
-  # The infinities' pattern, below which every pattern is a number, and the
-  # one NaN's, which `observe` puts in place of any other.
+  # The absolute pattern distinguishes infinities from NaNs.
   seen = if (bits & U64.of_nat(0x7fffffffffffffff)) > U64.of_nat(0x7ff0000000000000)
     then U64.of_nat(0x7ff8000000000000)
     else bits
   if seen >= sign then !seen else seen | sign
 )
 
-# The same order as `rank`'s, a NaN with a sign and a payload among them.
+# The negative NaN with a payload checks that its rank is canonical.
 expect (
   patterns = [0x8000000000000000, 0, 0xbff0000000000000, 0x3ff0000000000000, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0xfff8000000000001, 1, 0x800fffffffffffff]
   patterns.map(|p| place64(U64.of_nat(p)).to_nat()) == patterns.map(|p| rank(binary64, p))

@@ -12,7 +12,7 @@
 //! This runs once legalization has written every claim out, so a value is
 //! a word or an address and nothing more: reading one from before the loop
 //! rather than through its state changes nothing but where it is held.
-//! Before that, a value holding a claim has to go round in the state, which
+//! Before that, a value holding a claim has to iterate in the state, which
 //! is what holds the claim.
 //!
 //! A parameter goes where every `Continue` of its loop hands it either
@@ -41,8 +41,12 @@ pub fn steady(source: &Program) -> Program {
     )
 }
 
-/// Which of each loop's parameters go, by the loop's body, and what each
-/// that goes is the same as.
+struct LoopEntry {
+    initial: Vec<ValueId>,
+    body: RegionId,
+}
+
+/// Loop parameters that can be replaced by their initial values.
 struct Found {
     dropped: HashMap<RegionId, Vec<bool>>,
     same: Vec<Option<ValueId>>,
@@ -54,25 +58,28 @@ impl Found {
             dropped: HashMap::default(),
             same: vec![None; source.values_count()],
         };
-        let loops: Vec<(Vec<ValueId>, RegionId)> = source
+        let loops: Vec<LoopEntry> = source
             .functions()
             .iter()
             .filter_map(super::Function::body)
             .flat_map(|body| source.walk_within(body))
             .filter_map(|(op, _)| match *op {
-                Op::Loop { initial, body } => Some((source.values(initial).to_vec(), body)),
+                Op::Loop { initial, body } => Some(LoopEntry {
+                    initial: source.values(initial).to_vec(),
+                    body,
+                }),
                 _ => None,
             })
             .collect();
         let rounds: Vec<Vec<Vec<ValueId>>> = loops
             .iter()
-            .map(|&(_, body)| continues(source, body))
+            .map(|entry| continues(source, entry.body))
             .collect();
         while loops
             .iter()
             .zip(&rounds)
-            .fold(false, |changed, ((initial, body), rounds)| {
-                found.settle(source, (initial, *body), rounds) || changed
+            .fold(false, |changed, (entry, rounds)| {
+                found.settle(source, entry, rounds) || changed
             })
         {}
         found
@@ -87,29 +94,24 @@ impl Found {
     }
 
     /// Drop every parameter of the loop of `body`, started with `initial`
-    /// and handed `rounds` where it goes round, that each round hands
+    /// and passed `rounds` where it iterates, that each round hands
     /// itself or what started it. Whether any went.
-    fn settle(
-        &mut self,
-        source: &Program,
-        (initial, body): (&[ValueId], RegionId),
-        rounds: &[Vec<ValueId>],
-    ) -> bool {
-        let params = source.values(source.region(body).params);
+    fn settle(&mut self, source: &Program, entry: &LoopEntry, rounds: &[Vec<ValueId>]) -> bool {
+        let params = source.values(source.region(entry.body).params);
         let mut changed = false;
-        for (at, (&param, &start)) in params.iter().zip(initial).enumerate() {
+        for (at, (&param, &start)) in params.iter().zip(&entry.initial).enumerate() {
             if self.same[param.index()].is_some() {
                 continue;
             }
             let start = self.canonical(start);
             let steady = rounds.iter().all(|values| {
-                let handed = self.canonical(values[at]);
-                handed == param || handed == start
+                let passed = self.canonical(values[at]);
+                passed == param || passed == start
             });
             if steady {
                 self.same[param.index()] = Some(start);
                 self.dropped
-                    .entry(body)
+                    .entry(entry.body)
                     .or_insert_with(|| vec![false; params.len()])[at] = true;
                 changed = true;
             }
@@ -119,7 +121,7 @@ impl Found {
 }
 
 /// What each `Continue` of the loop of `body` hands it: those in its arms,
-/// and not those of a loop within it, which go round that loop.
+/// and not those of a loop within it, which iterate that loop.
 fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
     let mut found = Vec::new();
     let mut regions = vec![body];
@@ -143,7 +145,7 @@ fn continues(source: &Program, body: RegionId) -> Vec<Vec<ValueId>> {
     found
 }
 
-/// The rewrite: each loop started and handed on without what goes, which
+/// The rewrite: each loop started and forwarded without what goes, which
 /// its body reads from before it.
 struct Steady {
     dropped: HashMap<RegionId, Vec<bool>>,

@@ -16,19 +16,19 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
 
 - **`value is pattern`** is a `Bool` that binds where it is known to have
   held: along `&`, into `then`, below an `else` line. Built.
-- **`condition else …`,** a block's line, goes on where the condition
+- **`condition else …`,** a block's line, continues where the condition
   holds, keeping its names for the lines below, and otherwise leaves: `else
   return x`, `return`'s value any expression, a block doing effects first
   among them; beside it, `if c return x` leaves where `c` holds. These
   replace design E's `if` lines. Both fresh designs led the line with a
   keyword, `guard`, and it was built first as `expect … else`; the keyword
-  went on 2026-10-07, since `return` already marks every leave (and
+  continued 2026-10-07, since `return` already marks every leave (and
   `continue` and `break` did, while there were loops), and a block ending
-  in a leave as an `else`'s went on 2026-10-08, `return` taking a block.
+  in a leave as an `else`'s continued 2026-10-08, `return` taking a block.
   Built.
 - **A bare `expect` in a body,** an assumption checked in development and
   skipped in optimized builds, binding nothing, is for later; until then a
-  body's line beginning `expect` is refused.
+  body's line beginning `expect` is rejected.
 - **Arms after `is`** are a line each; an arm may be a block. Built,
   with guards, 2026-10-07. Arms on a bare parameter are left to style:
   clauses by default, arms where the other parameters would repeat on every
@@ -44,10 +44,10 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
   `Some(==node)`, a part only, never a test's or an arm's whole pattern,
   which `x == y` writes. Within one pattern, a name written twice asks its parts
   equal, `[a, a, *_]`, in a test as in a clause's head; `[a, ==a]` is
-  refused, since `==` reads as reaching outside the pattern.
+  rejected, since `==` reads as reaching outside the pattern.
   Built, 2026-10-06.
 - **`=` binds a name again as a shadow,** to the end of its block, at any
-  type; a binding again that nothing reads is refused. Nothing changes in
+  type; a binding again that nothing reads is rejected. Nothing changes in
   place, so a step is `order = order.append(node)`. A pattern binds a name
   in scope again where it matched, as `=` does (2026-10-11). No-rebinding
   (built 2026-10-05) gave way on 2026-10-07 to binding from here on,
@@ -90,7 +90,7 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
 - **Clauses:** pattern, optional guard, `->` body. Kept as they are.
 - **Ternary:** `if c then a else b`. Built.
 - **Infallible destructure:** `(a, b) = pair`. A pattern that can fail is
-  refused, with advice.
+  rejected, with advice.
 - **Fallible destructure:** pattern and optional conditions, else leave by
   `return`: `r is Ok(v) else return 0`. A
   default is a ternary, `n = if r is Ok(v) then v else 0`, or `r.ok_or(0)`.
@@ -125,7 +125,7 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
 - `&` and `|` short-circuit on `Bool`. Built.
 - Effects stand one to a line. Built.
 - `?` leaves from a branch, an arm or a block inside either. Built. On the
-  right of `&` or `|` it is refused, since that side may not be worked out.
+  right of `&` or `|` it is rejected, since that side may not be evaluated.
 
 **Constraints**
 
@@ -278,7 +278,7 @@ zip_with(_, _, _) -> Err(Mismatch)
 ```
 
 `r is Ok(limit)` where `limit` is a name already binds it again, as `=`
-would, where the test holds; `Ok(==limit)` compares. Refused until
+would, where the test holds; `Ok(==limit)` compares. Rejected until
 2026-10-11.
 
 ## What Faun had on 2026-10-04
@@ -320,7 +320,7 @@ helper definition, and a fallible binding.
 
 ## The functionality
 
-Each question below is independent of how it is spelled. A design answers
+Each question below is independent of how it is spelled. A design returns
 every one.
 
 ### 1. Where a match happens
@@ -381,16 +381,16 @@ failure path is the cover.
 
 ### 7. Pattern vocabulary, beyond today's
 
-- **The whole and its parts:** bind `node` and also take it apart. Rust and
+- **The whole and its parts:** bind `node` and also destructure it. Rust and
   Haskell `node @ Leaf(x)`, OCaml and Roc `Leaf(x) as node`; here `node is
   Leaf(x)`, after Finch.
 - **Against a name in scope:** match where the value equals `limit`, not
   bind a new `limit`. Elixir pins, `^limit`; most languages make you write a
   guard. In Faun a name in a pattern always binds, so `n is limit` binds a
-  fresh `limit`, which is a trap to refuse or warn of.
+  fresh `limit`, which is a trap to reject or warn of.
 - **Not this shape:** `!(x is P)`, which binds nothing; C# has `x is not P`.
 - **Or-patterns everywhere:** today only a clause's parameters take them.
-- **View patterns:** match what a function answers of the value, Haskell's
+- **View patterns:** match what a function returns of the value, Haskell's
   `(len -> 0)`. Rarely worth the syntax; a guard does it.
 
 ## Tensions
@@ -404,7 +404,7 @@ failure path is the cover.
 - **Names always bind.** Every pattern position shadows, so comparing with a
   name in scope needs a guard, and forgetting is silent.
 - **`?` cannot leave from a nested place.** A branch, an arm, the right side
-  of `&`: `?` there is refused until leaving from a nested match is built.
+  of `&`: `?` there is rejected until leaving from a nested match is built.
 - **Clauses and many-way `is` overlap.** `f(x) -> x is (…)` does what
   clauses do. Style, not grammar, sends a parameter to clauses.
 
@@ -542,7 +542,7 @@ first, then the pattern** (`x is P`) reads as a question and composes with
 - **A test, `r is Ok(n) & n == limit`.** Nothing new; long, and easy to
   forget.
 - **A pin, `r is Ok(^limit)`.** Elixir's; a sigil.
-- **Refuse shadowing in a test.** The trap cannot happen, for a rule of its
+- **Reject shadowing in a test.** The trap cannot happen, for a rule of its
   own.
 
 ## Whole designs
@@ -689,7 +689,7 @@ exit = "return" expr | "continue" | "break"
 
 Leaving where it holds reads best for a plain test, `if n == 0 return 0`;
 leaving where it fails is what a binding needs, since what the condition
-binds goes on with the lines below. A plain test could be written either
+binds continues with the lines below. A plain test could be written either
 way; the style is the first, unless the condition binds for what follows.
 
 Since decided otherwise: leaving where the condition fails became a line of
@@ -768,7 +768,7 @@ Weighed against it, and left:
 - **A postfix form,** `heap.pop().( Err(Empty) -> …, Ok(e) -> … )`,
   reusing a type's `.(`: no keyword or token, but cryptic, and its gain is
   chaining, which naming each step works against.
-- **Lambdas of several clauses** handed to a method, `popped.match(|Err(Empty)|
+- **Lambdas of several clauses** passed to a method, `popped.match(|Err(Empty)|
   -> …, |Ok(e)| -> …)`: one construct for branching in name, with a heavier
   spelling of the same meaning.
 - **Commas between arms,** for one-line branches: they parse, but blocks
@@ -808,7 +808,7 @@ tried, in order, and what each cost:
   every use, `$order.append(node)`, a sigil on every mention.
 - **A separate assignment operator,** `x := x + 1`, `=` binding only new
   names: every change and every new name would show on its line, and a
-  typo would be refused rather than warned of; but a second binding
+  typo would be rejected rather than warned of; but a second binding
   operator for what one `=` says.
 - **Binding from here on,** Python's model, built 2026-10-07: a name bound
   again was seen past branches and across a loop's rounds, at any type on
@@ -819,7 +819,7 @@ tried, in order, and what each cost:
   first built: a straight line of steps converting a value, `Str` to `Nat`,
   needed a name for each; held to one type only where read from
   2026-10-12.
-- **A pattern only declaring,** `r is Ok(limit)` refused where `limit` was
+- **A pattern only declaring,** `r is Ok(limit)` rejected where `limit` was
   in scope, until 2026-10-11: it guarded against meaning a comparison, but
   made a name in a pattern read by what was in scope, and cost a worklist
   `ready = rest`, a step a `continue` above it would skip.
@@ -829,15 +829,15 @@ tried, in order, and what each cost:
   block. Turned down on 2026-10-07, since a branch's `count = count + 1`
   would vanish after the branch, silently; taken on 2026-11-10, when loops
   went and with them most of what binding from here on carried, together
-  with refusing a binding again that nothing reads, which catches that
+  with rejecting a binding again that nothing reads, which catches that
   case.
 
 ## Open questions
 
 - **Relational patterns,** `Some(< 0)`, for floats. Later, if wanted.
 - **Left for later in what is built:** a test of a value holding a
-  resource, used up on the failing side where no shape it may still have
-  holds one; a type taken apart by its own name, as `U8(…)`.
+  resource, consumed on the failing side where no shape it may still have
+  holds one; a type destructured by its own name, as `U8(…)`.
 
 ## A brief, without syntax
 
@@ -879,8 +879,8 @@ better.
 
 ### The language
 
-- **Pure and strict.** Every expression is worked out before it is used,
-  except the right operand of a logical and or or, which is worked out only
+- **Pure and strict.** Every expression is evaluated before it is used,
+  except the right operand of a logical and or or, which is evaluated only
   where the left has not decided. Values have no identity: no references,
   no aliasing, no mutation a caller can see.
 - **Effects are marked.** A function that performs effects is marked as
@@ -888,7 +888,7 @@ better.
   line, as what a line tests, or as a whole body, never inside an
   expression.
 - **Failure is a value.** There are no exceptions. A computation that can
-  fail answers a result, success or failure, whose failures are a union of
+  fail returns a result, success or failure, whose failures are a union of
   tags the type system tracks; an operator passes a failure on to the
   caller.
 - **Functions are second class.** A function may be passed to a call, never
@@ -910,12 +910,12 @@ better.
 - **Records:** structural, fields by name; a pattern may name some fields
   and leave the rest.
 - **Tuples** of two or more.
-- **Lists:** taken apart at the front, at the back, or both, around one
+- **Lists:** destructured at the front, at the back, or both, around one
   rest.
 - **Naturals,** inductive in principle, written as numerals; fixed-width
   integers, floats, characters and strings, matched by literal, and the
   ordered ones by an inclusive range open at either end.
-- **Nominal wrappers:** a named type around one value, taken apart by its
+- **Nominal wrappers:** a named type around one value, destructured by its
   name.
 
 ### Goals
@@ -926,18 +926,18 @@ better.
 3. **Ask whether a value has a shape,** as a boolean value.
 4. **Take a value apart where it cannot fail.**
 5. **Take a value apart where it can,** binding its parts for what
-   follows, or else leave: the function with an answer, a loop's round, or
+   follows, or else leave: the function with a result, a loop's round, or
    a loop.
 6. **Leave early on a plain condition.**
 7. **Combine tests and conditions,** a later one reading what an earlier
    one bound, short-circuiting.
 8. **Test several values at once.**
 9. **A default where a shape is missing.**
-10. **Name a value and take it apart at once.**
+10. **Name a value and destructure it at once.**
 11. **Compare with a name in scope** without binding a new one by mistake.
 12. **Alternatives,** binding the same names, wherever a pattern stands.
 13. **Loops** that take each element apart, and that take a worklist apart
-    as they go round.
+    as they iterate.
 14. **Names seen exactly where their match is known to have held,** and a
     clear message where one is used beyond that.
 
@@ -952,7 +952,7 @@ better.
 - A body reads top to bottom, a step to a line, and nests shallowly;
   pulling a step out into a named helper stays cheap.
 - Programs as short as their Python, or shorter.
-- Mistakes the compiler can see are refused, with a message saying what to
+- Mistakes the compiler can see are rejected, with a message saying what to
   write instead.
 
 ### Non-goals
@@ -967,7 +967,7 @@ better.
 - Macros and operators a program defines.
 - Syntax for choosing a value, such as a default operator: a method or a
   conditional does it. Syntax is for control flow and for binding names.
-- A conditional answering nothing, and an exit not written as one.
+- A conditional returning nothing, and an exit not written as one.
 - A shorthand that only saves writing a name twice.
 - Checking a partial test for completeness: only a many-way match, and a
   function's clauses, must cover every case.
@@ -975,7 +975,7 @@ better.
 ### Programs to try a design on
 
 - **Drain a priority queue:** take the cheapest entry off, or answer the
-  state when it is empty; visit it, add what the visit found, go round.
+  state when it is empty; visit it, add what the visit found, iterate.
 - **Walk back a path:** look up how a node was reached; unreachable fails,
   reached from itself ends the path, otherwise go on from its predecessor.
 - **Tokenize:** many ways on a byte list's front: empty, a digit, a space

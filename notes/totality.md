@@ -9,7 +9,7 @@ hard, the designs in between, and what would change the decision.
 
 ## What totality is, and is not
 
-Total means every call answers. It does not mean every call answers soon. A
+Total means every call returns. It does not mean every call returns soon. A
 walk counting to 2^64 is total. So totality is a promise about meaning,
 not about time or memory.
 
@@ -26,7 +26,7 @@ There are four ways a language can make the promise:
   fold that consumes one constructor each step (Gödel's System T, Dhall).
   Nothing is checked, because nothing else can be written.
 - **Structural recursion.** Any recursion is allowed where one argument is
-  a part of what was handed in (Agda, Coq by default).
+  a part of what was passed in (Agda, Coq by default).
 - **Analysis.** The compiler proves descent from the code as written.
   Size-change termination (SCT) composes how each call changes its
   arguments' sizes around every loop, and accepts when every repeating path
@@ -47,8 +47,8 @@ written down. Faun dropped the check on 2026-09-29.
 
 ### One meaning for pure code
 
-When every pure call answers, and no operation can fail, the order in
-which pure code runs cannot be observed: only the answer can. A pure
+When every pure call returns, and no operation can fail, the order in
+which pure code runs cannot be observed: only the result can. A pure
 program then means one thing however it is evaluated, eagerly, lazily, in
 parallel or reordered.
 
@@ -61,15 +61,15 @@ even(n) -> n == 0 | odd(n - 1)
 odd(n) -> n != 0 & even(n - 1)
 ```
 
-At nought `0 - 1` is `0`, so working out the right side would go round
-forever. So Faun promises it: on `Bool`, `&` and `|` work out their right
+At zero `0 - 1` is `0`, so evaluating the right side would iterate
+forever. So Faun promises it: on `Bool`, `&` and `|` evaluate their right
 side only where the left has not decided
 ([operators](forms/operators.md)).
 
 Totality would not have made `&` an ordinary call, only made most of the
 promise invisible. A condition's `&` carries the names an `is` binds to its
 right, `r is Ok(v) & v < 100`, and `v` exists only where the left held, so
-that right side is worked out only there in any language. What totality
+that right side is evaluated only there in any language. What totality
 would remove is the need to say so where nothing is bound, and the same
 for `select` and `Order.or`, which stay ordinary calls.
 
@@ -80,10 +80,10 @@ left out. That is enough for dead code removal, fusion and pruning, which
 only skip. It is not enough for what moves work earlier or does it on
 spec:
 
-- working out both branches of an `if` and picking one without a jump, as
+- evaluating both branches of an `if` and picking one without a jump, as
   C compilers do with `cmov`
 - hoisting a call out of a branch, or out of a loop that might not run
-- working out independent pure calls in parallel
+- evaluating independent pure calls in parallel
 - folding any closed call at compile time
 
 Each runs work on a path that would not have run it, so where that work
@@ -100,7 +100,7 @@ cannot.
 ### A class of mistakes caught when compiling
 
 Recursing on the list rather than its rest, or on `n` rather than `n - 1`,
-was a refusal: "goes round on what it was handed, not on a part of it."
+was an error: "goes round on what it was handed, not on a part of it."
 Without the check, the program hangs when run, and a test that reaches it
 hangs instead of failing.
 
@@ -153,7 +153,7 @@ analysis that needs nothing written:
   point to smaller nodes, which the code keeps true but no analysis of the
   definition can see. It needs a proof, or a type that keeps the
   invariant.
-- **Searches.** `mine` stops because an answer exists for its input. No
+- **Searches.** `mine` stops because a result exists for its input. No
   analysis can know that; a bound is the honest form.
 
 Interpreters for a language that can loop, and servers, must not stop at
@@ -165,8 +165,8 @@ language, with total handlers.
 Where no argument shrinks, the program has to say what does. There are two
 ways, and both are text written for the checker's sake:
 
-- **Fuel.** A step count handed down and taken one from each round. Faun
-  had 71 lines of it in 20 files. The graph library handed every walk
+- **Fuel.** A step count passed down and taken one from each round. Faun
+  had 71 lines of it in 20 files. The graph library passed every walk
   `stored_edges(graph) + 1`, a helper that existed for nothing else. Worse,
   a limit one too small turns a hang into a silently wrong answer: a drain
   one short returns a partial walk.
@@ -209,13 +209,13 @@ October work found three such bugs in the old checker.
 ### Verdicts that move
 
 - **Optimization.** Termination was checked again after optimization, and
-  at one point a program was accepted or refused depending on how much had
+  at one point a program was accepted or rejected depending on how much had
   been inlined.
 - **How a condition is spelled.** A guard was read in one order of an `&`
   and not the other, or lost when a later clause took a parameter apart.
 - **Generic code.** A generic definition is judged at each type it is used
-  at. `countdown(n) -> countdown(n - 1) + 1` with a base case at nought is
-  proved at `Nat`, whose subtraction stops at nought. It is refused at
+  at. `countdown(n) -> countdown(n - 1) + 1` with a base case at zero is
+  proved at `Nat`, whose subtraction stops at zero. It is rejected at
   `Int`, where a negative argument never comes back, and at `U8`, where it
   does come back, by wrapping round, but no size shows it. A library author
   cannot see what their definition requires of its type, and one no program
@@ -237,13 +237,13 @@ change a program that was correct.
   fusion and pruning sound with no proof. It never lets the optimizer
   conclude that anything stops, so nothing is derived from a loop that must
   have ended, unlike C++'s forward-progress rule.
-- **Two connectives choose.** `&` and `|` on `Bool` work out their right
+- **Two connectives choose.** `&` and `|` on `Bool` evaluate their right
   side only where the left does not decide, and a program may rely on it.
   The operators choose; the methods `and` and `or` are ordinary calls
   ([operators](forms/operators.md)).
 - **Bounded compile-time work.** Constant folding runs within a budget.
 - **Kept refusals.** Exhaustive matching stays, for its own reasons
-  ([pattern matching](forms/pattern-matching.md)), and so does refusing a
+  ([pattern matching](forms/pattern-matching.md)), and so does rejecting a
   callback wrapped anew each round, which is about what can be compiled.
 
 ## Rationale
@@ -252,12 +252,12 @@ change a program that was correct.
 
 The guarantee caught a real but rare mistake, and the bill was visible in
 every program that recursed on anything but a part of its input: fuel,
-wrong answers where fuel ran short, refusals of correct programs, and a
+wrong returns where fuel ran short, refusals of correct programs, and a
 large share of checking time. The optimizer turned out to need only that
 unneeded work may be skipped: fusion and pruning, the two passes that
 relied on every call coming back, only ever skip work nothing needs
 ([computation](computation.md#why-may-unneeded-work-be-left-out)).
-Dropping it removed the 2,315-line analysis, and 14 refused programs about
+Dropping it removed the 2,315-line analysis, and 14 rejected programs about
 stopping became accepted ones.
 
 The costs Faun accepted:
@@ -267,7 +267,7 @@ The costs Faun accepted:
   Ori was built on the premise that purity and totality make unused pure
   work unobservable; Faun makes it unobservable by the rule directly.
 - **A class of mistake moves to run time.** Recursing on a list instead of
-  its rest was refused; now the program hangs.
+  its rest was rejected; now the program hangs.
 - **No diagnostic for a definition that may not stop.** The recourse, if
   one is ever wanted, is the analysis from the history, as an opt-in report
   and never a gate.
@@ -290,7 +290,7 @@ small, since checking a given measure is simpler than finding one. But
 every definition whose descent is not on an argument carries a measure,
 and often a proof, written for the checker. The worklist programs above
 would each gain one. That is the same kind of text as fuel, without the
-wrong answers, and it runs against Faun's aim of short programs that are
+wrong returns, and it runs against Faun's aim of short programs that are
 pleasant to write.
 
 ### Why not total by default, with a `partial` marker?
@@ -304,7 +304,7 @@ least careful dependency.
 ### Why not track divergence as an effect?
 
 Koka infers a `div` effect for any function it cannot show stops, and F\*
-separates `Tot` from `Dv`. Nothing is refused, and the compiler knows
+separates `Tot` from `Dv`. Nothing is rejected, and the compiler knows
 where totality holds. In Faun it would be inferred, like an effect a
 function might have, and not written. It still needs the analysis, with
 its cost and its bugs, since an optimization trusting the fact must never
@@ -333,7 +333,7 @@ moved away from assuming it everywhere: before LLVM 12 it deleted Rust's
 function attribute, `mustprogress`, that a frontend opts into.
 
 Faun has no undefined behaviour anywhere: no operation fails, and every
-one answers. Assuming termination would add the one exception, where a
+one returns. Assuming termination would add the one exception, where a
 looping bug could skip a check and run an effect it should not have.
 Faun's rule is the safe half of the assumption: it permits leaving work
 out, and never concluding that anything stops, so a looping bug is a hang,
@@ -348,7 +348,7 @@ Most of what speculation wants is small: straight-line arithmetic with no
 call that can come round again, and a fold over a list, which stops since
 the list is finite. Both stop with nothing to prove. A fact the compiler
 reads off such code, as LLVM deduces `willreturn` for straight-line code
-and counted loops, would let the optimizer work out both branches of a
+and counted loops, would let the optimizer evaluate both branches of a
 cheap `if`, or hoist a call out of a branch, with no whole-program
 analysis, no refusals and no cost to checking. It would not give pure code
 one meaning, so it would not remove the special case in `&` and `|`. This
@@ -371,7 +371,7 @@ is unexplored.
 - **Types that compute.** Full dependent types would need it; Faun has
   ruled them out. Indexed types would not.
 - **Running untrusted code.** Totality plus a resource limit is a
-  guarantee that can be handed to someone. Faun has no such use today, and
+  guarantee that can be passed to someone. Faun has no such use today, and
   totality alone does not bound time.
 
 ## History
@@ -383,11 +383,11 @@ is unexplored.
   showed the optimizer needed only that unneeded work may be skipped.
   `barb/stops.rs` and `barb/relations.rs` went, keeping only `breakers`
   (loop breakers for inlining) and `callees_first` (folding order) in a
-  module of their own; the 14 refused programs about stopping went; the
+  module of their own; the 14 rejected programs about stopping went; the
   graph library's `drain_stack`, `drain_queue` and `stored_edges` were
   dropped, while bounds that mean something, such as Newton's method's,
-  stayed. Range analysis then read a term nothing ever answers as able to
-  hold anything, so `host.exit!(spin(3))` was refused where
+  stayed. Range analysis then read a term nothing ever returns as able to
+  hold anything, so `host.exit!(spin(3))` was rejected where
   `host.println!(spin(3).to_str())` built and hung.
 - **2026-10:** the check was revived as an experiment on Faun's code as
   written. It ended near 2,900 lines, adding 3–10 ms to a check, found
@@ -401,5 +401,5 @@ is unexplored.
 - [Dependent types](dependent-types.md): why types that compute are out
 - [Pattern matching](forms/pattern-matching.md): exhaustiveness, kept for
   its own reasons
-- [Functions](values/functions.md): the refusal that remains, a callback
+- [Functions](values/functions.md): the error that remains, a callback
   wrapped anew each round

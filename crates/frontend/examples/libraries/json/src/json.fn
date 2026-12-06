@@ -8,7 +8,7 @@
 #
 # Decoding and encoding are written out, one line a member. A type's
 # `from_json` reads its members by name through `Fields`, each required, with
-# a default, or optional, and refuses members it did not read; its `to_json`
+# a default, or optional, and rejects members it did not read; its `to_json`
 # is an object built from a list of pairs. Nothing is derived. A type with
 # its own `from_json` is found by `fields.decode(name)` wherever a member of
 # that type is read, so codecs compose without naming each other.
@@ -71,7 +71,7 @@ Json : [
     .err_as(Missing)
   get(_, _) -> Err(Missing)
 
-  # An array's element at `index`, counting from nought.
+  # An array's element at `index`, counting from zero.
   at : (Json, Nat) -> Result(Json, [Missing])
   at(Array(values), index) -> values.get(index).err_as(Missing)
   at(_, _) -> Err(Missing)
@@ -95,7 +95,7 @@ Json : [
   nat(_) -> Failed(Expected("natural number"))
 
   # The four widths, through each type's own `from_nat`: an integer the type
-  # cannot hold is refused as the wrong kind of value.
+  # cannot hold is rejected as the wrong kind of value.
   u8 : Json -> Decode(U8)
   u8(Int(Pos(n))) -> fitted(U8.from_nat(n), "u8")
   u8(_) -> Failed(Expected("u8"))
@@ -130,13 +130,13 @@ Json : [
   array(_, _) -> Failed(Expected("array"))
 
   # An object used as a map, each member's value by `decode`, in the order
-  # written. A name written twice is refused.
+  # written. A name written twice is rejected.
   object_of : (Json, Json -> Decode(a)) -> Decode(Map(Str, a))
   object_of(Object(members), decode) -> decode_members(members, decode, Map.empty)
   object_of(_, _) -> Failed(Expected("object"))
 
   # A value by `decode`, or where it is `null`, `Err(Missing)`: the row an
-  # optional member answers where it is absent.
+  # optional member returns where it is absent.
   nullable : (Json, Json -> Decode(a)) -> Decode(Result(a, [Missing]))
   nullable(Null, _) -> Decoded(Err(Missing), [])
   nullable(value, decode) -> decode(value).map(Ok)
@@ -243,7 +243,7 @@ DecodeError : [
 )
 
 # A decode carries the places, in their object, of the members it read, so
-# `Fields.finish` can refuse a member no field read, or one read twice, in
+# `Fields.finish` can reject a member no field read, or one read twice, in
 # one pass over the object.
 Decode(a) : [Decoded(a, List(Nat)), Failed(DecodeError)].(
   # Two decodes as one, by `combine`; a record builder pairs a record's
@@ -263,7 +263,7 @@ Decode(a) : [Decoded(a, List(Nat)), Failed(DecodeError)].(
   result(Decoded(value, _)) -> Ok(value)
 
   # A decode chosen by what an earlier one found, as a tagged union reads
-  # its tag and then its fields. `context`, usually the fields, is handed
+  # its tag and then its fields. `context`, usually the fields, is passed
   # to `choose` with the value. The members both read are kept together,
   # as `sequence` keeps them, so `finish` still sees every one.
   and_then : (Decode(a), c, (a, c) -> Decode(b)) -> Decode(b)
@@ -271,7 +271,7 @@ Decode(a) : [Decoded(a, List(Nat)), Failed(DecodeError)].(
   and_then(Decoded(value, used), context, choose) -> claimed(choose(value, context), used)
 )
 
-# One member looked for: absent, found and decoded, or found and refused.
+# One member looked for: absent, found and decoded, or found and rejected.
 # `required`, `default` and `opt` say what an absent one means.
 Field(a) : [Missing(Str), Value(Nat, a), Failed(DecodeError)].(
   required : Field(a) -> Decode(a)
@@ -292,13 +292,13 @@ Field(a) : [Missing(Str), Value(Nat, a), Failed(DecodeError)].(
 
 # An object's members, bound once with `Fields.of` and read by name. A value
 # that is not an object binds too, and every read of it fails, so a decoder
-# is written the same whatever it is handed.
+# is written the same whatever it is passed.
 Fields : Result(List((Str, Json)), DecodeError).(
   of : Json -> Fields
   of(Object(members)) -> Fields(Ok(members))
   of(_) -> Fields(Err(Expected("object")))
 
-  # `decoded`, refused where the object has a member nothing read: one
+  # `decoded`, rejected where the object has a member nothing read: one
   # whose name nothing read, or a second of a name read.
   finish : (Fields, Decode(a)) -> Decode(a)
   finish(Fields(Ok(members)), decoded) -> finish_object(members, decoded)
@@ -358,7 +358,7 @@ Fields : Result(List((Str, Json)), DecodeError).(
 Stop = (Problem, List(U8))
 
 # The value, array and object parsers are one cycle of mutual recursion,
-# each answering what it read and the input after it, so `?` is all the
+# each returning what it read and the input after it, so `?` is all the
 # plumbing there is.
 parse_value : List(U8) -> Result((Json, List(U8)), Stop)
 parse_value([]) -> Err((UnexpectedEnd, []))
@@ -488,7 +488,7 @@ string_done(Err(_), rest) -> Err((InvalidUnicode, rest))
 
 # One decoded `\uXXXX`, whose escape begins `escape`. A scalar outside the
 # surrogates is a character; a high surrogate takes the low one after it;
-# anything else, a lone low surrogate or a high one with none, is refused.
+# anything else, a lone low surrogate or a high one with none, is rejected.
 unicode_escape : (Nat, List(U8), List(U8), List(U8)) -> Result((Str, List(U8)), Stop)
 unicode_escape(code, rest, acc, _) if code < 0xd800 | 0xdfff < code ->
   parse_string(rest, prepend_codepoint(acc, code))
@@ -622,7 +622,7 @@ found_field(Failed(error), name, _) -> Failed(AtField(name, error))
 found_field(Decoded(found, _), _, place) -> Value(place, found)
 
 # `decoded`, where it read each of the object's members once. Where one was
-# never read, the first such is refused: as a second of a name read, or as
+# never read, the first such is rejected: as a second of a name read, or as
 # unknown. One read twice is an overlap.
 finish_object : (List((Str, Json)), Decode(a)) -> Decode(a)
 finish_object(_, Failed(error)) -> Failed(error)
@@ -632,7 +632,7 @@ finish_object(members, Decoded(value, used)) -> marked(used, List.repeat(False, 
   Ok(marks) then Failed(unread(members.zip(marks), []))
 )
 
-# `marks` with each of `places` set, refused where one already is.
+# `marks` with each of `places` set, rejected where one already is.
 marked : (List(Nat), List(Bool)) -> Result(List(Bool), [Overlap])
 marked([], marks) -> Ok(marks)
 marked([place, *_], marks) if marks.get(place).ok_or(False) -> Err(Overlap)
@@ -766,7 +766,7 @@ first_user_name(document) -> (
 expect Json.from_str("{\"users\":[{\"name\":\"Ada\"}]}").map_ok(first_user_name) == Ok(Ok(String("Ada")))
 expect Object([]).get("x") == Err(Missing) & Array([Null]).at(1) == Err(Missing) & Null.get("x") == Err(Missing)
 
-# A strict object refuses a member nothing read, a second of a name read as
+# A strict object rejects a member nothing read, a second of a name read as
 # written twice; a loose one reads the first. Reading one member twice is
 # an overlap.
 pair : (Str, Bool) -> Result({a: Nat, b: Nat}, DecodeError)

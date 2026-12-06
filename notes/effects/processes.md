@@ -134,7 +134,7 @@ exec! : (Host, Spec) -> Result([], SpawnError)
 ```
 
 It returns only on failure. A linear resource may not still be live at the
-call, as at `exit!`: a branch that never answers must use up what it holds,
+call, as at `exit!`: a branch that never returns must consume what it holds,
 as a `return` must. It is a Unix-only contract,
 which is useful for
 wrappers and shells, and it is honest about what it does: after it succeeds,

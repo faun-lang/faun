@@ -49,7 +49,7 @@ User : {
 
 # A tagged union rides an object whose `"type"` member says which variant it
 # is. `and_then` reads the tag, and its value chooses which members to read
-# next; the members both stages read are merged, so `finish` still refuses
+# next; the members both stages read are merged, so `finish` still rejects
 # one that neither read.
 Event : [Click(U16, U16), Scroll(Int), Quit].(
   from_json : Json -> Decode(Event)
@@ -130,7 +130,7 @@ expect Log.from_json(sample.to_json()).result() == Ok(sample)
 expect read_log("{\"owner\":{\"name\":\"A\",\"age\":1}}")
   == Ok(Log({owner: User({display_name: "A", age: 1, balance: 0, active: False, scores: []}), events: []}))
 
-# A member nothing reads, and a member written twice, are refused, and a
+# A member nothing reads, and a member written twice, are rejected, and a
 # failure inside says where it is.
 expect "${read_log("{\"owner\":{\"name\":\"A\",\"age\":1},\"extra\":1}")}"
   == "Err(Undecoded(unknown JSON field `extra`))"
@@ -181,7 +181,7 @@ expect prices("{\"currency\":\"EUR\",\"prices\":{\"tea\":2.5,\"cake\":4},\"disco
 expect prices("{\"currency\":\"EUR\",\"prices\":{},\"discount\":0.1}").map_ok(|p| p.discount == Ok(0.1)).ok_or(False)
 
 # A log read from standard input, written back for people, or what was
-# wrong with it. The app answers text, which a runner prints as it is.
+# wrong with it. The app returns text, which a runner prints as it is.
 app : {stdin: List(U8), *} -> Str
 app(input) -> (
   Str.from_utf8(input.stdin) is Ok(text) else return "error: standard input is not UTF-8"

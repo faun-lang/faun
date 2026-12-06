@@ -2,7 +2,7 @@
 //! numbers. Lowering writes such a body where the tier above proved every
 //! arm but one unreachable, as a list's tail compared with nothing once
 //! the caller has proven it empty; leaving the call costs its frame and the
-//! arguments worked out for it, and the function, inlined, does nothing.
+//! arguments evaluated for it, and the function, inlined, does nothing.
 
 use std::collections::BTreeMap;
 
@@ -11,20 +11,20 @@ use crate::ir::{Builder, Exit, FunctionId, Op, Program, RegionId, ValueId};
 
 /// `program`, each call to a function answering only constants replaced by
 /// them.
-pub(super) fn answered_in_place(program: &Program) -> Program {
-    let answers: BTreeMap<_, _> = program
+pub(super) fn replace_constant_calls(program: &Program) -> Program {
+    let constants: BTreeMap<_, _> = program
         .functions()
         .iter()
         .enumerate()
         .filter_map(|(at, function)| {
-            let answers = constants_returned(program, function.body()?)?;
-            Some((FunctionId::at(at), answers))
+            let constants = constants_returned(program, function.body()?)?;
+            Some((FunctionId::at(at), constants))
         })
         .collect();
-    if answers.is_empty() {
+    if constants.is_empty() {
         return program.clone();
     }
-    rewrite::rebuild(program, &mut Answered(answers))
+    rewrite::rebuild(program, &mut ConstantCalls(constants))
 }
 
 /// What a body answers, where it writes nothing but constants and returns
@@ -46,18 +46,19 @@ fn constants_returned(program: &Program, body: RegionId) -> Option<Vec<u64>> {
         .collect()
 }
 
-struct Answered(BTreeMap<FunctionId, Vec<u64>>);
+struct ConstantCalls(BTreeMap<FunctionId, Vec<u64>>);
 
-impl Pass for Answered {
+impl Pass for ConstantCalls {
     fn op(&mut self, rebuild: &Rebuild<'_>, b: &mut Builder, op: Op, results: &[ValueId]) -> bool {
         let Op::Call { function, .. } = op else {
             return false;
         };
-        let Some(answers) = self.0.get(&function) else {
+        let Some(constants) = self.0.get(&function) else {
             return false;
         };
-        for ((&old, class), &answer) in results.iter().zip(rebuild.classes(results)).zip(answers) {
-            rebuild.stands_for(old, b.constant(class, answer));
+        for ((&old, class), &result) in results.iter().zip(rebuild.classes(results)).zip(constants)
+        {
+            rebuild.stands_for(old, b.constant(class, result));
         }
         true
     }

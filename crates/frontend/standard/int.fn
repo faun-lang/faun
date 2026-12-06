@@ -15,10 +15,10 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   expect Int.of_nat(3) == 3
 
   # Every natural is an integer: what a numeral of a generic type asks,
-  # which a type taking only some numbers answers `Err` for the rest.
+  # which a type taking only some numbers returns `Err` for the rest.
   from_nat : Nat -> Result(Int, [])
   from_nat(n) -> Ok(Pos(n))
-  expect Int.from_nat(3).ok_or(0) == 3
+  expect Int.from_nat(3) == Ok(3)
 
   abs : Int -> Nat
   abs(Pos(n)) -> n
@@ -123,7 +123,6 @@ Int : [Pos(Nat), NegSucc(Nat)].(
   hash_into(a, hasher) -> hasher.write_u64(U64.of_nat(is_negative(a).to_nat())).write_u64(U64.of_nat(abs(a)))
 )
 
-# The number `text` writes, where `bare` is it without a leading `-`.
 signed : (Str, Str) -> Result(Int, [Malformed])
 signed(bare, text) if bare.len() == text.len() -> Nat.from_str(text).map_ok(Int.of_nat)
 signed(bare, _) -> Nat.from_str(bare).map_ok(|n| Int.of_nat(n).neg())
@@ -133,14 +132,10 @@ difference(a, 0) -> Pos(a)
 difference(0, Succ(b)) -> NegSucc(b)
 difference(Succ(a), Succ(b)) -> difference(a, b)
 
-# A negative dividend's quotient, one further from zero where the division
-# left something over.
 rounded_away : (Nat, Nat) -> Nat
 rounded_away(quotient, 0) -> quotient
 rounded_away(quotient, _) -> quotient + 1
 
-# A negative dividend's remainder `r` against a divisor of `magnitude`,
-# folded up to the non-negative one.
 folded_up : (Nat, Nat) -> Int
 folded_up(0, _) -> Pos(0)
 folded_up(r, magnitude) -> Pos(magnitude - r)

@@ -15,25 +15,25 @@ The foundation is sound. The hardest pieces already exist:
   plus `exit!`. `write_all!`, `read_to_end!` and the runners are Faun
   code.
 - **Linearity.** `crates/frontend/src/linearity.rs` infers borrow and consume,
-  and refuses drops, double use, and `?` while a resource is held.
-- **Bytes handed over without copying.** `Takes::Bytes` and
+  and rejects drops, double use, and `?` while a resource is held.
+- **Bytes passed over without copying.** `Parameter::Bytes` and
   `Returns::Filled`.
 - **Confinement.** Linux opens with `openat2` and `RESOLVE_BENEATH`, and WASI
   uses its preopens.
 
 The gaps are breadth (no clocks, environment, sockets or processes),
-a routine vocabulary that answers only one word or one filled buffer, the
+a routine vocabulary that returns only one word or one filled buffer, the
 routine catalog living in `faun_core`, and no poller or reactor.
 
 ## Small fixes to the existing host modules
 
 **Status: done.** All eight are in the host modules now. What each became:
 
-- `exit!` takes a `U8`, so a status worked out from a `Nat` says
+- `exit!` takes a `U8`, so a status evaluated from a `Nat` says
   `U8.of_nat(n)`. The success-or-failure split is not made.
-- `read!` answers `Chunk = [Data(List(U8)), End]`, and a read asked for none
-  answers none without asking the target.
-- `close!` answers `Result({}, CloseError)`.
+- `read!` returns `Chunk = [Data(List(U8)), End]`, and a read asked for none
+  returns none without asking the target.
+- `close!` returns `Result({}, CloseError)`.
 - The rows are `OpenError`, `ReadError`, `WriteError` and `CloseError`, all
   structural aliases, with `IoError` their union for a program's own
   signatures. `IoError.*` is no longer an import; tags need none.
@@ -59,10 +59,10 @@ What each fix was, as proposed:
    argument count, which is the case where this bites. Take a `U8`, or split
    into `exit! : (Host, [Success, Failure]) -> []` and `exit_code!` (see
    [console.md](console.md)).
-2. **Answer `End` instead of an empty list.** `read!` answers `[]` at end of
+2. **Answer `End` instead of an empty list.** `read!` returns `[]` at end of
    input, which can't be told apart from a zero-byte request. Use
    `[Data(List(U8)), End]`. `read_chunks!` and `read_on!` get simpler.
-3. **Drop meaningless numbers from results.** `close!` answers
+3. **Drop meaningless numbers from results.** `close!` returns
    `Result(Nat, IoError)` where the `Nat` is always 0. Answer `{}`.
 4. **Narrow the error rows.** A stream `read!` or `write!` can't meet
    `NotFound`, `IsADirectory` or `NotEmpty`. Give streams
@@ -70,7 +70,7 @@ What each fix was, as proposed:
    `open!`. Faun's tag rows join where `?` meets them, so callers lose nothing.
 5. **`BrokenPipe` can't happen on Linux today.** No `SIGPIPE` disposition is
    set, so writing to a closed pipe kills the process before the tag is ever
-   answered. Either ignore `SIGPIPE` at startup, so the write answers
+   returned. Either ignore `SIGPIPE` at startup, so the write returns
    `Err(BrokenPipe)`, or remove the tag from the Linux row. Ignoring is the
    more consistent choice.
 6. **Open with `O_CLOEXEC`.** Linux's `flags(Mode)` doesn't set it (it is
@@ -102,9 +102,9 @@ host modules are per target anyway.
 ### 1. Entropy
 
 **Status: done.** `host.entropy` is an `Entropy`, whose `bytes!(count)`
-answers exactly `count` bytes or `Err(EntropyUnavailable)`. One method: a
+returns exactly `count` bytes or `Err(EntropyUnavailable)`. One method: a
 partial draw is no use to a program, and the capability already says where
-the bytes come from, so the method names only what it answers.
+the bytes come from, so the method names only what it returns.
 
 - **Shape:** fill a buffer, as `fd_read!` does. `Built::Read` now hands its
   primitive any leading scalars, then the buffer and the count, so
@@ -112,13 +112,13 @@ the bytes come from, so the method names only what it answers.
 - **Linux:** `getrandom(buf, len, 0)`, which blocks only until the kernel's
   generator is first ready. **WASI:** `random_get(buf, len)`, imported only by
   a program that draws. **sim65 and macOS:** omitted, so a program drawing is
-  refused at compile time.
-- **Failure is a value.** Faun has no panics, so the one tag is answered
-  rather than the program aborted. It is rare: a sandbox refusing the call, or
+  rejected at compile time.
+- **Failure is a value.** Faun has no panics, so the one tag is returned
+  rather than the program aborted. It is rare: a sandbox rejecting the call, or
   a WASI runner that has no generator.
 - **The loop is in Faun.** Each host module's `drawing!` draws until it has
   `count`, since Linux may answer fewer than asked past 256 bytes, and a
-  draw answering none where some were asked is `EntropyUnavailable` rather
+  draw returning none where some were asked is `EntropyUnavailable` rather
   than a reason to ask forever. Nothing is buffered between draws.
 - **Why first:** it's the smallest possible new routine, and it unlocks
   seeded hashing that can't be predicted, randomized tests, and UUIDs.
@@ -126,7 +126,7 @@ the bytes come from, so the method names only what it answers.
 ### 2. Clocks and sleep
 
 **Status: the monotonic clock, sleep and the wall clock are done.**
-`host.monotonic.now!()` answers an `Instant`, and `later.since(earlier)` a
+`host.monotonic.now!()` returns an `Instant`, and `later.since(earlier)` a
 `Duration`, on x86-64 Linux and WASI. What was decided, and why:
 
 - **Names follow Rust and Jiff together.** `Instant` is the monotonic
@@ -134,7 +134,7 @@ the bytes come from, so the method names only what it answers.
   in Jiff, which chose that name so as not to be taken for Rust's
   `Instant`. Temporal's `Instant` means wall time, so that name stays off it.
 - **`Duration` is signed**, as Jiff's `SignedDuration` is: one moment less a
-  later one is negative, and saturating it to nought, as Rust's `Duration`
+  later one is negative, and saturating it to zero, as Rust's `Duration`
   does, hides the mistake. It holds an `Int` of nanoseconds, so no sum
   overflows. It is exact: a calendar's day or month is a calendar library's,
   apart from it, as Jiff keeps `Span` apart from `SignedDuration`. It lives
@@ -144,11 +144,11 @@ the bytes come from, so the method names only what it answers.
   Haskell's `getMonotonicTimeNSec` and OCaml's `mtime` hold one; signed, as
   Go and Java do; or seconds and nanoseconds, as Rust does) can change with
   no program noticing.
-- **A read answers its nanoseconds.** `clock_now!(id)` answers a 64-bit
+- **A read returns its nanoseconds.** `clock_now!(id)` returns a 64-bit
   number, which `split.rs` now splits for a routine as for any function: a
-  routine answering something wider than a word answers it as words, the
-  least significant first, and is still handed what it was. On x86-64 that
-  is one register: a `timespec` of noughts pushed, the syscall, then the
+  routine returning something wider than a word returns it as words, the
+  least significant first, and is still passed what it was. On x86-64 that
+  is one register: a `timespec` of zeros pushed, the syscall, then the
   seconds popped, multiplied and the nanoseconds added. On WASI it is two:
   `clock_time_get` writes eight aligned bytes into the target's scratch
   cells, which WASI requires and a list's bytes are not, and each word is
@@ -160,7 +160,7 @@ the bytes come from, so the method names only what it answers.
   segment, hash table and symbols. Where it lies goes in a word of the
   program's globals, which a read calls through with the stack aligned to
   sixteen bytes, as the C convention asks; where the kernel mapped no vDSO
-  or it has no such symbol, the word is nought and a read makes the
+  or it has no such symbol, the word is zero and a read makes the
   syscall. A program reading no clock has neither the word nor the search.
 - **Measured** on x86-64 over a million reads: 16 ns each through the vDSO,
   against 15.1 ns for C through glibc's, and 205 ns through the syscall,
@@ -179,14 +179,14 @@ the bytes come from, so the method names only what it answers.
   waking it sooner is asked again with the same deadline, in Faun, which
   adds no time. A deadline past, or a length of none or less, returns at
   once, the latter without asking the target. Sleep cannot fail, so it
-  answers `{}`.
+  returns `{}`.
 - **`Instant.plus` and `minus` saturate**: past the latest moment a `U64`
   holds is that moment, and before the clock's start is its start. As
   deadlines they mean forever and already past, which is what was asked,
   so no sleep needs a `?`. `Duration` is an `Int` and never needs this.
-- **A routine is handed wide numbers as words too**: the deadline is 64
+- **A routine is passed wide numbers as words too**: the deadline is 64
   bits, two words on WASI, as `clock_now!`'s answer is.
-- **The wall clock answers a `Timestamp`.** `host.wall_clock.now!()` reads
+- **The wall clock returns a `Timestamp`.** `host.wall_clock.now!()` reads
   `CLOCK_REALTIME`, through the vDSO on x86-64 and `clock_time_get` on
   WASI, as the monotonic clock reads its own. A `Timestamp` is in the
   standard library, an `Int` of nanoseconds after the epoch, as Jiff's is
@@ -194,7 +194,7 @@ the bytes come from, so the method names only what it answers.
   epoch's seconds and nanoseconds, and `to_str` as RFC 3339 in UTC. Its
   own capability, apart from `Monotonic`, says which a program reads: a
   program that measures with a clock someone may set is wrong whenever
-  they do. A moment before 1970 is not read, since `clock_now!` answers a
+  they do. A moment before 1970 is not read, since `clock_now!` returns a
   `U64`.
 - **Still to come:** an opaque value for a benchmark to time work that an
   optimizer may not move past a read.
@@ -248,15 +248,15 @@ functions calling each other grows the stack, where one calling itself last
 does not.
 
 - **Shapes:** `socket`, `connect`, `bind`, `listen` and `accept4` all take
-  scalars plus a `sockaddr`. Faun builds the `sockaddr` as bytes, handed with
-  `Takes::Bytes`. Reads and writes reuse the stream routines on the socket's
+  scalars plus a `sockaddr`. Faun builds the `sockaddr` as bytes, passed with
+  `Parameter::Bytes`. Reads and writes reuse the stream routines on the socket's
   descriptor.
 - **Targets:** Linux only at first. WASI preview 1 can't create sockets, and
   sim65 has none.
 - **Why:** it's the first effect that makes Faun useful for services. A
   blocking server that handles one connection at a time is enough to exercise
   the API and the linearity rules before the poller exists.
-- `accept4` also answers the peer's address, which is the first case that
+- `accept4` also returns the peer's address, which is the first case that
   wants two results. Filling a buffer with the `sockaddr` covers it.
 
 ### 6. Processes (Linux first)
@@ -285,7 +285,7 @@ structural steps below.
 ## Structural steps, in order
 
 1. **Move the routine catalog into the target crates.** Core keeps the
-   vocabulary (`Takes`, `Returns`, `consumes`); each target registers its own
+   vocabulary (`Parameter`, `Returns`, `consumes`); each target registers its own
    routines. This should happen before the list grows much.
 2. **Share the host module's portable half** (fix 8 above), so that adding an
    effect means writing its target-specific part only.

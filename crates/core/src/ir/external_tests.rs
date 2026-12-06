@@ -1,6 +1,7 @@
 use super::evaluate::{self, Error, Host, HostResult, Memory, Outcome};
 use super::*;
 use crate::targets::Target;
+use barb::constructor;
 use num_bigint::BigUint;
 
 fn program() -> Program {
@@ -14,7 +15,7 @@ fn program() -> Program {
 
 struct Reply {
     calls: Vec<String>,
-    answer: fn(&[BigUint]) -> HostResult,
+    respond: fn(&[BigUint]) -> HostResult,
 }
 
 impl Host for Reply {
@@ -25,14 +26,14 @@ impl Host for Reply {
         _: &mut Memory<'_>,
     ) -> Result<HostResult, Error> {
         self.calls.push(name.to_owned());
-        Ok((self.answer)(args))
+        Ok((self.respond)(args))
     }
 }
 
-fn reply(answer: fn(&[BigUint]) -> HostResult) -> Reply {
+fn reply(respond: fn(&[BigUint]) -> HostResult) -> Reply {
     Reply {
         calls: Vec::new(),
-        answer,
+        respond,
     }
 }
 
@@ -46,9 +47,9 @@ fn run(
 }
 
 fn call_external(p: &mut Program, function: FunctionId) {
-    let held = p.function(function);
-    let classes = p.signature(held.params).to_vec();
-    let returns = held.returns;
+    let declaration = p.function(function);
+    let classes = p.signature(declaration.params).to_vec();
+    let returns = declaration.returns;
     p.define(p.entry(), |b, _| {
         let status = b.constant(Class::Word, 0);
         let args: Vec<_> = classes.iter().map(|&class| b.constant(class, 0)).collect();
@@ -81,7 +82,7 @@ impl Target for Provider {
             name: "count!".to_owned(),
             offered: true,
             authority: false,
-            takes: Vec::new(),
+            parameters: Vec::new(),
             returns: crate::platform::Returns::Value(Class::Word),
             built: None,
             consumes: false,
@@ -94,7 +95,7 @@ impl Target for Provider {
 }
 
 #[test]
-fn returning_unit_and_never_are_not_interchangeable() {
+fn distinguishes_unit_and_never_returns() {
     for returns in [Returns::Never, Returns::Values([].as_slice())] {
         let mut p = program();
         let effect = p.external("host", &[], returns);
@@ -122,7 +123,7 @@ fn returning_unit_and_never_are_not_interchangeable() {
 }
 
 #[test]
-fn target_contracts_check_parameters_results_and_returning_behavior() {
+fn validates_external_signatures_and_return_behavior() {
     for (params, returns) in [
         (&[][..], Returns::Never),
         (&[Class::Address][..], Returns::Never),
@@ -143,7 +144,7 @@ fn target_contracts_check_parameters_results_and_returning_behavior() {
 }
 
 #[test]
-fn word_results_and_exact_target_widths_share_an_abi_but_narrower_claims_do_not() {
+fn accepts_only_target_word_width_for_abi() {
     for bits in [16, 32, 64] {
         for class in [Class::Word, Class::fixed(bits)] {
             let mut p = program();
@@ -164,12 +165,12 @@ fn word_results_and_exact_target_widths_share_an_abi_but_narrower_claims_do_not(
 }
 
 #[test]
-fn source_externals_check_unit_against_nonreturning_provider_contracts() {
+fn rejects_unit_declaration_for_terminal_provider() {
     use crate::platform;
     for returns in [platform::Returns::Unit, platform::Returns::Never] {
         let mut source = barb::Program::default();
         let unit = source.declare_type("Unit");
-        source.define_type(unit, &[("Unit", &[])]);
+        source.define_type(unit, &[constructor("Unit", &[])]);
         let never = source.declare_type("Never");
         source.define_type(never, &[]);
         let result = if returns == platform::Returns::Unit {
@@ -186,7 +187,7 @@ fn source_externals_check_unit_against_nonreturning_provider_contracts() {
             name: "foreign".into(),
             offered: false,
             authority: false,
-            takes: vec![],
+            parameters: vec![],
             returns,
             built: None,
             consumes: false,

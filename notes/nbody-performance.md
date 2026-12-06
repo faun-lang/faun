@@ -42,7 +42,7 @@ branches, which fusing `kick` with the `map` that moves every body then
 more than takes back. The sequence identities (`aa1801e`) drop the
 `prepend(built, [])` each walk ended with. Energies match at every count
 checked. Composing in-place walks then writes `kick`'s answer into the
-buffer it walks too, through the `map_accum` it goes on with, so a step
+buffer it walks too, through the `map_accum` it continues with, so a step
 builds no buffer at all; the rest of the gap is the calls between walks,
 the index and uniqueness checks each replacement makes, and reference-count
 traffic. Keeping a list's length through recognized sequence operations
