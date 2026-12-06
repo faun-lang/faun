@@ -1,0 +1,7 @@
+error: `Dnoe` is not a tag of `[Done, Failed]`
+ --> an_arm_names_a_tag_the_result_cannot_have.fn:3:3
+  |
+3 |   Dnoe then "done"
+  |   ^^^^
+  |
+  = help: did you mean `Done`?

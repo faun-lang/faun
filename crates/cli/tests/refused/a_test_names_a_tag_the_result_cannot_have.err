@@ -1,0 +1,7 @@
+error: `Dnoe` is not a tag of `[Done, Failed]`
+ --> a_test_names_a_tag_the_result_cannot_have.fn:3:23
+  |
+3 | expect !(status(0) is Dnoe)
+  |                       ^^^^
+  |
+  = help: did you mean `Done`?

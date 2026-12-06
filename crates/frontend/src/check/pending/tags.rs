@@ -1,6 +1,6 @@
 use super::{
     Advised, Bound, BoundMember, BoundSite, Checker, HashSet, Marks, ModuleSite, Pass, PassError,
-    PendingTag, Reach, Reading, Symbol, TagResolution, Ty, View, counted, failure,
+    PendingTag, Reach, Reading, Symbol, TagPosition, TagResolution, Ty, View, counted, failure,
     format_type_pair,
 };
 
@@ -96,6 +96,13 @@ impl Checker<'_> {
             match self.infer.resolve(pending.result).view() {
                 View::Var(_) => continue,
                 View::Variants(tags, _) => {
+                    if pending.position == TagPosition::Pattern
+                        && let Some(reason) =
+                            self.impossible_tag(pending.dual.spelling, pending.result)
+                    {
+                        let ty = pending.result;
+                        return Err(self.mismatch(pending.module, pending.span, &ty, &ty, &reason));
+                    }
                     let fields = pending.fields.clone().unwrap_or_default();
                     let fields = match tags
                         .iter()

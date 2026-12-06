@@ -64,7 +64,9 @@ The row now holds `CatFailure(...)` and `DogFailure(...)`, and the inner
 A row written in a signature is closed for the body and open to callers.
 The body may answer only those tags: `first([]) -> Err(Nope)` under
 `[Empty]` is rejected with `` `Nope` is not among the tags of `[Empty]` ``.
-A caller may still join `first`'s row with its own. A row in a parameter is
+A caller may still join `first`'s row with its own, as `?` does. A test
+joins nothing: `xs.first() is Err(Emtpy)` is rejected, since no value of
+the row has that tag. A row in a parameter is
 what the definition handles, and stays closed. Clauses, or an `is`'s arms,
 that take a row apart with no catch-all close it too, so after `f(A) -> 1`
 and `f(B) -> 2`, the call `f(C)` is rejected.
@@ -89,9 +91,8 @@ expect describe(TimedOut) == "failed"
 Without `*`, `describe(TimedOut)` is rejected, whatever catch-all the
 clauses have. Where the definition gives the row, as its result or as a
 callback's parameter, a written row is already closed for the body and
-open to callers, so `[A, *]` there is `[A]`. Each `*` is a rest of its
-own, so `[A, *] -> [A, *]` cannot answer what it was given; writing the
-answer as `_` does. An alias's `*` is each use's own, and a declared type
+open to callers, so a `*` there is rejected. To return the row it was
+passed, a definition writes its result as `_`. An alias's `*` is each use's own, and a declared type
 holds no `*`: its tags, and what its tags hold, are its own.
 
 A signature may write `_` for a row it leaves to its `?`s:
@@ -276,20 +277,20 @@ the row flows, not on how deep it lies.
   wanted, and matched; it may not be returned where another `*` is.
 - **Where a definition gives the row**: its result, or a callback's
   parameter. A written row there is already closed for the body and open
-  to callers, so `[A, *]` and `[A]` are one type. `*` is allowed rather
-  than rejected as redundant, so that a type a message prints may be
-  pasted where it was printed; a message shows such a row as `[A]`, as
-  it is most often written.
+  to callers, so a `*` would add nothing: the caller would choose tags the
+  definition cannot know, and so cannot return. `Nat -> [A, *]` is
+  rejected, since it reads as if the definition may return more. An alias
+  may still write `*` and be used as a result, because it may be a
+  parameter's type too.
 - **Inside other types**: `Result(a, [A, *])` and `List([A, *])` take the
   position of the type around them. As a parameter, a match on the
-  `Err`'s row needs a catch-all; as a result, either spelling is the
-  same. `(Nat -> [A, *]) -> Nat` is passed a callback that may answer
+  `Err`'s row needs a catch-all; as a result, it is rejected. `(Nat -> [A, *]) -> Nat` is passed a callback that may answer
   tags of the caller's; `([A, *] -> Nat) -> Nat` gives its callback rows,
-  and is `([A] -> Nat) -> Nat`.
+  and is written `([A] -> Nat) -> Nat`.
 - **Several `*`**: each is its own rest, as for records.
   `([A, *], [A, *]) -> Bool` takes two rows whose rests the caller
-  chooses apart, and `[A, *] -> [A, *]` written `f(x) -> x` is rejected:
-  the result's rest is not the parameter's. The message tells the two
+  chooses apart. Where an alias writes both, `Row -> Row` written
+  `f(x) -> x` is rejected: the result's rest is not the parameter's. The message tells the two
   apart, `` expected `[A]`, found `[A, *]` ``, numbering them where they
   would still read alike, with help to write the result as `_`.
 - **Payloads**: `[A(Nat), *]` fixes the written tags' payloads; a
@@ -322,10 +323,20 @@ one whose `*` a signature wrote where the definition receives it, shows
 not. At a use, a row its signature closed shows `*`, `[Green, Red, *]`
 for a constant written `[Red, Green]`, since the use may add tags to it.
 
-The cost is a second spelling of a result row, and one more thing a
-reader of a parameter must notice. Wrapping a producer's row in a tag
+The cost is one more thing a reader of a parameter must notice. Wrapping a producer's row in a tag
 with a variable payload, `[TimedOut, Inner(e)]`, is still the way to keep
 provenance rather than merge rows.
+
+### Why can't a test name a tag its value cannot have?
+
+A result's row is open so that a caller can join it with others. A test
+used that openness too, so `status(n) is Dnoe` added `Dnoe` to the row and
+was never true. A misspelled tag is a tag, so nothing else could find it.
+
+The check asks what the row holds when the test is read, and whether an
+expression built it. A row still being inferred is left alone: a
+parameter's without a signature, or a recursive definition's before its
+other clauses are read. Such a test may still name a tag no value has.
 
 ### Why can exports hide constructors?
 
@@ -363,6 +374,8 @@ bot's own.
 
 ## History
 
+- **2026-12-06:** a result's row may no longer write `*`, and a test may no
+  longer name a tag that its value cannot have.
 - **2026-11-21:** a row may write `*`, `[A, *]`, a rest its caller
   chooses, as a record's `*` is. Before, the grammar rejected it, "expected
   one of `]`, a type name, found `*`", though inference made such rows

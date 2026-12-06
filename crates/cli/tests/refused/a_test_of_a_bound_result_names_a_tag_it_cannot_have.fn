@@ -1,0 +1,8 @@
+status : Nat -> [Done, Failed]
+status(n) -> if n == 0 then Done else Failed
+label : Nat -> Nat
+label(n) -> (
+  s = status(n)
+  if s is Dnoe then 1 else 2
+)
+expect label(0) == 2

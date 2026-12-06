@@ -357,14 +357,16 @@ impl Elaborator<'_> {
                 }
                 h::ExprKind::Try(value) => t::ExprKind::Try(Box::new(self.expr(*value))),
                 h::ExprKind::Return(value) => t::ExprKind::Return(Box::new(self.expr(*value))),
-                h::ExprKind::Is(value, pattern) => {
-                    t::ExprKind::Is(Box::new(self.expr(*value)), self.pattern(pattern))
+                h::ExprKind::Is(test) => {
+                    let h::Test { value, pattern, .. } = *test;
+                    t::ExprKind::Is(Box::new(self.expr(value)), self.pattern(pattern))
                 }
                 h::ExprKind::Match(value, arms) => t::ExprKind::Match(
                     Box::new(self.expr(*value)),
                     arms.into_iter()
                         .map(|arm| t::Arm {
                             pattern: self.pattern(arm.pattern),
+                            pattern_span: arm.pattern_span,
                             guard: arm.guard.map(|guard| self.expr(guard)),
                             body: self.expr(arm.body),
                         })

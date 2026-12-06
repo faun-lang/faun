@@ -85,6 +85,7 @@ pub enum Decided {}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Arm {
     pub pattern: Pattern,
+    pub pattern_span: Span,
     pub guard: Option<Expr>,
     pub body: Expr,
 }

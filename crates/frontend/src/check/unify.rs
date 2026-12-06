@@ -170,6 +170,9 @@ pub(super) struct Infer {
     /// Cache resolved links so a chain is walked once.
     links: RefCell<Vec<Option<Ty>>>,
     next_rigid: u32,
+    /// Row tails that only callers could fill: each ends a row that some
+    /// expression built, so the value has none but the tags already there.
+    produced: HashSet<u32>,
     /// Roll back bindings made during the outermost probe.
     trail: Vec<u32>,
     mode: BindingMode,
@@ -186,6 +189,8 @@ impl Infer {
             self.links.get_mut()[index(id)] = None;
         }
         self.links.get_mut().truncate(variables);
+        // A later variable reuses a probe's number.
+        self.produced.retain(|id| index(*id) < variables);
         self.mode = outer;
         result
     }
@@ -202,6 +207,22 @@ impl Infer {
         let id = u32::try_from(links.len()).expect("fewer than 2^32 inference variables");
         links.push(None);
         Ty::var(id)
+    }
+
+    pub(super) fn fresh_produced(&mut self) -> Ty {
+        let tail = self.fresh();
+        self.mark_produced(tail);
+        tail
+    }
+
+    fn mark_produced(&mut self, tail: Ty) {
+        if let View::Var(id) = tail.view() {
+            self.produced.insert(id);
+        }
+    }
+
+    pub(super) fn is_produced(&self, tail: u32) -> bool {
+        self.produced.contains(&tail)
     }
 
     pub(super) fn resolve(&self, ty: impl Into<Ty>) -> Ty {
@@ -516,7 +537,11 @@ impl Infer {
                         ))
                     };
                 }
-                let rest = self.fresh();
+                let rest = if self.is_produced(v) && self.is_produced(w) {
+                    self.fresh_produced()
+                } else {
+                    self.fresh()
+                };
                 self.unify(Ty::var(v), former.build(&only_right, Some(rest)))?;
                 self.unify(Ty::var(w), former.build(&only_left, Some(rest)))
             }
@@ -554,6 +579,11 @@ impl Infer {
             .iter()
             .map(|variable| (*variable, self.fresh()))
             .collect();
+        for rest in returned_rests(scheme.ty) {
+            if let Some(&tail) = replacements.get(&rest) {
+                self.mark_produced(tail);
+            }
+        }
         Instantiation {
             ty: substitute(scheme.ty, &replacements),
             replacements,
@@ -618,6 +648,19 @@ fn given_rests(ty: Ty, variance: Variance, rests: &mut Vec<u32>) {
     }
 }
 
+/// Collect the tails of rows a definition returns that its parameters do not
+/// share.
+fn returned_rests(ty: Ty) -> Vec<u32> {
+    let mut rests = Vec::new();
+    let (parameters, result) = match ty.view() {
+        View::Function(parameters, result) => (parameters, result),
+        _ => (&[][..], ty),
+    };
+    given_rests(result, Variance::Covariant, &mut rests);
+    rests.retain(|rest| !parameters.iter().any(|ty| contains(*ty, *rest)));
+    rests
+}
+
 pub(super) fn contains(ty: impl Into<Ty>, variable: u32) -> bool {
     let ty = ty.into();
     ty.flexible()
@@ -677,6 +720,7 @@ impl<'de> Deserialize<'de> for Infer {
             next_rigid,
             trail: Vec::new(),
             mode: BindingMode::Commit,
+            produced: HashSet::default(),
         })
     }
 }

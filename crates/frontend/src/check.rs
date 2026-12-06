@@ -592,6 +592,12 @@ enum Reach {
     Type,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TagPosition {
+    Expression,
+    Pattern,
+}
+
 #[derive(Clone, Debug)]
 struct PendingTag {
     module: ModuleId,
@@ -600,6 +606,7 @@ struct PendingTag {
     fields: Option<Vec<Ty>>,
     /// Only expression fields can widen because pattern fields flow outward.
     field_sites: Vec<ExpressionSite>,
+    position: TagPosition,
     result: Ty,
     resolved: bool,
 }

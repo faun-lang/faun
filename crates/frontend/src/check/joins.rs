@@ -17,7 +17,7 @@ pub(super) struct Join {
     module: ModuleId,
     span: Span,
     kind: JoinKind,
-    result_ty: Ty,
+    pub(super) result_ty: Ty,
     /// Keep input order so mismatches can point to an earlier branch.
     inputs: Vec<JoinInput>,
     /// A signature or a returning input can determine the result.
@@ -63,10 +63,10 @@ pub(super) enum JoinConstraint {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PendingJoinInput {
-    join: usize,
+    pub(super) join: usize,
     module: ModuleId,
     span: Span,
-    ty: Ty,
+    pub(super) ty: Ty,
     constraint: JoinConstraint,
 }
 

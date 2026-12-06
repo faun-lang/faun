@@ -155,19 +155,24 @@ impl Checker<'_> {
                 )?;
                 Ok(self.infer.fresh())
             }
-            h::ExprKind::Is(value, pattern) => {
+            h::ExprKind::Is(test) => {
+                let h::Test {
+                    value,
+                    pattern,
+                    pattern_span,
+                } = &**test;
                 if let h::ExprKind::Unary(crate::ast::UnaryOp::Not, _) = value.kind {
                     self.prefix_helps.insert(
                         value.site,
                         "`!` takes only the operand it touches, which `is` then tests: to negate the test, `!(x is P)`",
                     );
                 }
-                let tested = self.expr(module, value, locals)?;
-                self.tested_pattern(module, pattern, &tested, locals, value.span)?;
+                let tested = self.tested_value(module, value, locals)?;
+                self.tested_pattern(module, pattern, &tested, locals, *pattern_span)?;
                 Ok(self.bool_type())
             }
             h::ExprKind::Match(value, arms) => {
-                let tested = self.expr(module, value, locals)?;
+                let tested = self.tested_value(module, value, locals)?;
                 let join_ty = self.infer.fresh();
                 let join = self.join(module, expression.span, JoinKind::Arms(value.span), join_ty);
                 for arm in arms {

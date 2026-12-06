@@ -1,8 +1,8 @@
 use super::{
     Advised, Checker, ClauseExpectation, ClauseJoin, ClauseType, Coverage, CoverageRow, Finish,
     JoinConstraint, JoinKind, Marks, ModuleId, PassError, PendingClosing, PendingNumeral,
-    PendingTag, Scheme, Ty, UNIT_BLOCK_NOTE, View, collect_pattern_locals, counted, failure, h,
-    show,
+    PendingTag, Scheme, TagPosition, Ty, UNIT_BLOCK_NOTE, View, collect_pattern_locals, counted,
+    failure, h, show,
 };
 
 impl Checker<'_> {
@@ -151,6 +151,19 @@ impl Checker<'_> {
         )
     }
 
+    /// Settle the value first, so that its patterns meet the tags it can have.
+    pub(super) fn tested_value(
+        &mut self,
+        module: ModuleId,
+        value: &h::Expr,
+        locals: &mut Vec<Option<Scheme>>,
+    ) -> Result<Ty, PassError> {
+        let marks = self.marks();
+        let tested = self.expr(module, value, locals)?;
+        self.settle(marks)?;
+        Ok(tested)
+    }
+
     pub(super) fn tested_pattern(
         &mut self,
         module: ModuleId,
@@ -245,21 +258,28 @@ impl Checker<'_> {
             // structural tag.
             h::Pattern::Dual(dual, fields) => {
                 let field_types: Vec<_> = fields.iter().map(|_| self.infer.fresh()).collect();
+                let start = self.pending_tags.len();
                 self.pending_tags.push(PendingTag {
                     module,
                     span,
                     dual: dual.clone(),
                     fields: Some(field_types.clone()),
                     field_sites: Vec::new(),
+                    position: TagPosition::Pattern,
                     result: *expected,
                     resolved: false,
                 });
+                // A known type gives the fields theirs before they are checked.
+                self.settle_tags(start)?;
                 for (field, ty) in fields.iter().zip(&field_types) {
                     self.pattern(module, field, ty, locals, span)?;
                 }
                 Ok(())
             }
             h::Pattern::Tag(label, fields) => {
+                if let Some(reason) = self.impossible_tag(*label, *expected) {
+                    return Err(self.mismatch(module, span, expected, expected, &reason));
+                }
                 let field_types: Vec<_> = fields.iter().map(|_| self.infer.fresh()).collect();
                 let row = Ty::variants(
                     vec![(*label, field_types.clone())],
