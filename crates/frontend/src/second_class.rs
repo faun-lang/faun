@@ -17,6 +17,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::VecDeque;
 
 use crate::ModuleId;
+use crate::check::FUNCTION_USE_NOTE;
 use crate::context::Context;
 use crate::diagnostic::{Advised, PassError};
 use crate::hir::LocalId;
@@ -28,24 +29,19 @@ use crate::specialize::{
 /// and the first effectful one passed to a parameter that is no callback.
 pub(crate) fn check(program: &Program, cx: &Context) -> Result<(), PassError> {
     check_function_values(program, &cx.package)?;
-    first_effect_misplaced(program, &cx.package, &cx.symbols)
+    first_effect_misplaced(program, &cx.symbols)
 }
 
 /// Reject the first effectful function passed to a parameter its callee
 /// does not name with a `!`.
-fn first_effect_misplaced(
-    program: &Program,
-    package: &[ModuleId],
-    symbols: &crate::Symbols,
-) -> Result<(), PassError> {
+fn first_effect_misplaced(program: &Program, symbols: &crate::Symbols) -> Result<(), PassError> {
     let callbacks = callback_parameters(program);
     for function in &program.functions {
         let Definition::Body(clauses) = &function.definition else {
             continue;
         };
         for clause in clauses {
-            misplaced_in(clause, &callbacks, symbols)
-                .map_err(|error| blamed(program, package, &function.key, error))?;
+            misplaced_in(clause, &callbacks, symbols)?;
         }
     }
     Ok(())
@@ -85,26 +81,34 @@ fn misplaced_in(
                 return;
             };
             for (at, argument) in arguments.iter().enumerate() {
-                let effectful = match &argument.kind {
-                    ExprKind::Function(key, _) => symbols.text(key.name).ends_with('!'),
-                    ExprKind::Local(local) => {
-                        clause.effects.iter().any(|effect| effect.local == *local)
+                let effect = match &argument.kind {
+                    ExprKind::Function(key, _) if symbols.text(key.name).ends_with('!') => {
+                        Some(key.name)
                     }
-                    _ => false,
+                    ExprKind::Local(local) => clause
+                        .effects
+                        .iter()
+                        .find(|effect| effect.local == *local)
+                        .map(|effect| effect.name),
+                    _ => None,
                 };
                 let taken = callbacks
                     .get(callee)
                     .is_some_and(|taking| taking.contains(&at));
-                if effectful && !taken && found.is_ok() {
-                    found = Err(located(
-                        argument,
-                        &format!(
-                            "`{}` does not accept an effectful callback here",
-                            spelled(symbols, callee.name)
-                        ),
-                    )
-                    .note("effectful callback parameters end in `!`, as in `each!(list, visit!)`")
-                    .help("pass this callback to an effect whose callback parameter ends in `!`"));
+                if let Some(effect) = effect
+                    && !taken
+                    && found.is_ok()
+                {
+                    let message = format!(
+                        "`{}` cannot take the effect `{}`",
+                        spelled(symbols, callee.name),
+                        spelled(symbols, effect)
+                    );
+                    found = Err(located(argument, &message)
+                        .note("only a parameter whose name ends in `!` takes an effect")
+                        .help(
+                            "pass it to a definition with such a parameter, such as `List.each!`",
+                        ));
                 }
             }
         });
@@ -138,9 +142,9 @@ fn check_function_values(program: &Program, package: &[ModuleId]) -> Result<(), 
     Ok(())
 }
 
-/// An error in `callee`, placed at the first call written in `package`
-/// on the way to it where it is outside the package, since that call
-/// forwarded the function; where it would be held is shown beside it.
+/// An error in `callee`, placed at the nearest call written in `package` if
+/// the definition is outside the package or is passed the function: a generic
+/// definition is wrong only for a call that passes one.
 fn blamed(
     program: &Program,
     package: &[ModuleId],
@@ -148,7 +152,12 @@ fn blamed(
     error: PassError,
 ) -> PassError {
     let site = error.at;
-    if package.contains(&site.module) {
+    let is_passed_function = callee
+        .signature
+        .parameters
+        .iter()
+        .any(|ty| matches!(ty.kind(), TypeKind::Function(_)));
+    if package.contains(&site.module) && !is_passed_function {
         return error;
     }
     let callers = callers(program);
@@ -157,13 +166,12 @@ fn blamed(
     while let Some(callee) = waiting.pop_front() {
         for &CallSite { caller, call } in callers.get(callee).into_iter().flatten() {
             if package.contains(&call.module) {
-                let mut blamed = located(call, &error.message)
-                    .label("this call passes a function that would be stored");
+                let mut blamed = located(call, "this call cannot pass a function").also(
+                    site.module,
+                    site.span,
+                    "the function is used as a value here",
+                );
                 blamed.advice.notes = error.advice.notes;
-                blamed.secondary.push(crate::diagnostic::SiteLabel {
-                    site,
-                    text: "this function would be stored here".to_owned(),
-                });
                 return blamed;
             }
             if seen.insert(caller) {
@@ -242,8 +250,8 @@ fn value(
     {
         return Err(
             located(expression, "this function cannot be stored in a value")
-                .label("taken out of a value here")
-                .note("a function can only be passed to a call"),
+                .label("this reads a function from a value")
+                .note(FUNCTION_USE_NOTE),
         );
     }
     match &expression.kind {
@@ -264,15 +272,13 @@ fn placed(expression: &Expr, position: Position) -> Result<(), PassError> {
     if signature.parameters.is_empty() {
         return Err(located(
             expression,
-            "a definition with no parameters is a value, reached by its name",
+            "this definition is a value, not a function",
         ));
     }
     if position == Position::Value {
-        return Err(located(
-            expression,
-            "a function may only be passed straight into a call",
-        )
-        .note("a function cannot be bound, returned, or stored"));
+        return Err(
+            located(expression, "this function cannot be used as a value").note(FUNCTION_USE_NOTE),
+        );
     }
     Ok(())
 }

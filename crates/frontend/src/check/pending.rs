@@ -12,9 +12,9 @@ use super::joins::is_never;
 use super::render::{TypePair, show, show_pair};
 use super::unify::{Scheme, free_variables, replaced, ty_embeds};
 use super::{
-    Bound, CallMismatch, Checker, ComponentUse, Finish, Marks, MethodImpl, MethodSource,
-    NumeralOperation, PendingMethod, PendingNumeral, PendingTag, Places, Reach, Reading,
-    TagPosition, apply_signature, extra_arguments, failure, missing_arguments,
+    Bound, CallMismatch, Checker, ComponentUse, FUNCTION_USE_NOTE, Finish, Marks, MethodImpl,
+    MethodSource, NumeralOperation, PendingMethod, PendingNumeral, PendingTag, Places, Reach,
+    Reading, TagPosition, apply_signature, extra_arguments, failure, missing_arguments,
 };
 use super::{
     BoundMember, BoundSite, Defaulted, ExpressionSite, MethodCall, MethodName, ModuleSite,
@@ -363,9 +363,11 @@ impl Checker<'_> {
             if !has_function_input {
                 continue;
             }
-            let message = format!("`{}` contains a function", show(resolved, &self.names));
+            let shown = show(resolved, &self.names);
+            let message = "this value cannot contain a function";
             return Err(PassError::at(inputs.module, inputs.span, message)
-                .note("data may not store functions; a function is passed into a call"));
+                .label(format!("this is a `{shown}`"))
+                .note(FUNCTION_USE_NOTE));
         }
         Ok(())
     }

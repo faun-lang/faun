@@ -43,6 +43,8 @@ pub struct InferredBound {
     pub bare: bool,
 }
 
+pub(crate) const FUNCTION_USE_NOTE: &str = "a function can only be called or passed as an argument";
+
 const UNIT_BLOCK_NOTE: &str = "a block ending in a binding or an early-return line returns `{}`";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

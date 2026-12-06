@@ -2,6 +2,6 @@ error: this function cannot be stored in a value
  --> a_function_cannot_be_taken_out_of_a_value.fn:3:15
   |
 3 |   Run(f) then f(1)
-  |               ^ taken out of a value here
+  |               ^ this reads a function from a value
   |
-  = note: a function can only be passed to a call
+  = note: a function can only be called or passed as an argument
