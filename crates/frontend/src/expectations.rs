@@ -441,6 +441,7 @@ fn printing(
     );
     h::Binding {
         pattern: h::Pattern::Wild,
+        pattern_span: span,
         value: printed,
     }
 }

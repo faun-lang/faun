@@ -1,0 +1,2 @@
+oks : List(Result(Nat, Str)) -> List(Nat)
+oks(results) -> results.map(|Ok(n)| n)

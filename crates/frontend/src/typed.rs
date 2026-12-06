@@ -106,6 +106,7 @@ impl Body {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Binding {
     pub pattern: Pattern,
+    pub pattern_span: Span,
     pub value: Expr,
 }
 
