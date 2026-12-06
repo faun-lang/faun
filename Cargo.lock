@@ -346,6 +346,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "faun-thumb"
+version = "0.1.0"
+dependencies = [
+ "faun-barb",
+ "faun-core",
+ "faun-regalloc",
+]
+
+[[package]]
 name = "faun-wasm32-wasi"
 version = "0.1.0"
 dependencies = [
