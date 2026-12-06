@@ -100,8 +100,8 @@ answer : Nat
 answer = 42
 
 pairs_of : (Nat, List(Nat)) -> Nat
-pairs_of(limit, all is [first, first, *rest]) if all.len() > limit -> first + rest.len()
-pairs_of(limit, [limit, *_]) -> 1000
+pairs_of(limit, all is [first, ==first, *rest]) if all.len() > limit -> first + rest.len()
+pairs_of(limit, [==limit, *_]) -> 1000
 pairs_of(_, [==answer]) -> answer
 pairs_of(_, _) -> 0
 

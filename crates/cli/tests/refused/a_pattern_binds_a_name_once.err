@@ -1,0 +1,7 @@
+error: this pattern names `a` twice
+ --> a_pattern_binds_a_name_once.fn:2:13
+  |
+2 | doubled([a, a, *_]) -> True
+  |             ^ named again here
+  |
+  = help: write `==a` to compare the two

@@ -1,5 +1,5 @@
 use super::{
-    ClauseResolver, Compared, NameKind, PassError, PatternAlternatives, PatternContext,
+    ClauseResolver, Compared, Comparison, NameKind, PassError, PatternAlternatives, PatternContext,
     ResolveError, capitalised, error, h, literal, named_whole, repeated, s, similar, twice,
 };
 
@@ -50,7 +50,7 @@ impl ClauseResolver<'_> {
                         .is_some_and(|first| first.contains_key(&spelling))
                 {
                     if self.pattern_context == PatternContext::Match {
-                        return self.rebind(*name, spelling);
+                        return Ok(self.rebind(*name, spelling));
                     }
                     return self.assign(*name, spelling);
                 }
@@ -63,35 +63,17 @@ impl ClauseResolver<'_> {
                     Some(bound) => !bound.insert(spelling) && !alternate,
                     None => self.locals.contains_key(&spelling),
                 };
-                // A repeated name gets a fresh local for its equality test.
-                // References still see the first binding.
-                if again_here
-                    && (self.pattern_context == PatternContext::Match || self.shadowing.is_none())
-                    && self.alternatives == PatternAlternatives::Outside
-                    && self.compared.is_some()
-                    && let Some(first) = self.locals.get(&spelling).copied()
-                {
-                    let first = self.sites.expr(name.0, h::ExprKind::Local(first));
-                    let again = h::LocalId(self.next_local);
-                    self.next_local = self
-                        .next_local
-                        .checked_add(1)
-                        .expect("fewer than 2^32 locals");
-                    if let Some(compared) = self.compared.as_mut() {
-                        compared.push(Compared {
-                            value: first,
-                            local: again,
-                            span: name.0,
-                        });
-                    }
-                    return Ok(h::Pattern::Bind(again));
-                }
                 if again_here && self.alternatives == PatternAlternatives::Outside {
                     return Err(error(
                         self.module,
                         name.0,
-                        ResolveError::RepeatedInBinding {
+                        ResolveError::RepeatedName {
                             name: name.text(self.source).to_owned(),
+                            comparison: if self.compared.is_some() {
+                                Comparison::Allowed
+                            } else {
+                                Comparison::Rejected
+                            },
                         },
                     ));
                 }
@@ -242,22 +224,6 @@ impl ClauseResolver<'_> {
                         self.module,
                         *span,
                         ResolveError::EqualityInBinding { written },
-                    ));
-                }
-                // Repeating a name in one pattern adds an equality test.
-                let spelling = self.symbols.intern(name.text(self.source));
-                let own = self
-                    .shadowing
-                    .as_ref()
-                    .is_none_or(|bound| bound.contains(&spelling));
-                if own && self.locals.contains_key(&spelling) {
-                    return Err(error(
-                        self.module,
-                        *span,
-                        ResolveError::EqualityWithOwnName {
-                            written,
-                            name: name.text(self.source).to_owned(),
-                        },
                     ));
                 }
                 let value = self.written(&s::Expr {

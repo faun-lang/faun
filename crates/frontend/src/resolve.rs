@@ -1076,7 +1076,7 @@ fn resolve_clause(
     })
 }
 
-/// Repeated names and explicit equality tests in a head use the matched type's
+/// Equality tests in a head use the matched type's
 /// `equals`.
 fn prepend_equalities(
     compared: Vec<Compared>,
@@ -1174,8 +1174,8 @@ struct ClauseResolver<'a> {
     /// A pattern may shadow a local from its outer scope but cannot bind it
     /// twice in the same binding.
     shadowing: Option<HashSet<Symbol>>,
-    /// Repeated names in a match test compare equal, while lambda parameters
-    /// may shadow outer locals.
+    /// A match test may bind a name again in a condition, where an assignment
+    /// is rejected.
     pattern_context: PatternContext,
     hidden: HashSet<Symbol>,
     tested: Vec<Symbol>,
@@ -1194,7 +1194,7 @@ struct ClauseResolver<'a> {
 
 mod bindings;
 mod errors;
-use errors::{AliasKind, HiddenPlace, MemberKind, NameKind, ResolveError};
+use errors::{AliasKind, Comparison, HiddenPlace, MemberKind, NameKind, ResolveError};
 mod expressions;
 mod patterns;
 

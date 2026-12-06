@@ -45,13 +45,11 @@ pub(super) enum ResolveError {
 
     BindingNamesWhole,
     BindingWithAlternatives,
-    RepeatedInBinding {
+    RepeatedName {
         name: String,
+        comparison: Comparison,
     },
     RepeatedInAlternative {
-        name: String,
-    },
-    RepeatedLocal {
         name: String,
     },
     ConditionalAssignment {
@@ -77,10 +75,6 @@ pub(super) enum ResolveError {
     },
     EqualityInBinding {
         written: String,
-    },
-    EqualityWithOwnName {
-        written: String,
-        name: String,
     },
     EqualityWithWhole {
         name: String,
@@ -188,6 +182,13 @@ pub(super) enum AliasKind {
     Constraint,
 }
 
+/// Whether a pattern may test what it matches with `==name`.
+#[derive(Clone, Copy)]
+pub(super) enum Comparison {
+    Allowed,
+    Rejected,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum HiddenPlace {
     Elsewhere,
@@ -263,17 +264,20 @@ impl From<ResolveError> for PassError {
             }
             E::BindingWithAlternatives => Self::from("this binding cannot contain alternatives")
                 .help("test the value: `value is (A(x) | B(x)) else return …`"),
-            E::RepeatedInBinding { name } => Self::from(format!("this pattern names `{name}` twice"))
-                .label("named again here")
-                .note("only clause parameters and tests can compare repeated names")
-                .help("give each part its own name"),
+            E::RepeatedName { name, comparison } => {
+                let help = match comparison {
+                    Comparison::Allowed => format!("write `=={name}` to compare the two"),
+                    Comparison::Rejected => "give each part its own name".to_owned(),
+                };
+                Self::from(format!("this pattern names `{name}` twice"))
+                    .label("named again here")
+                    .help(help)
+            }
             E::RepeatedInAlternative { name } => {
                 Self::from(format!("this alternative names `{name}` twice"))
                     .label("named again here")
                     .help("give each part its own name, and compare them in a guard")
             }
-            E::RepeatedLocal { name } => Self::from(format!("this pattern names `{name}` twice"))
-                .label("named again here"),
             E::ConditionalAssignment { name } => {
                 Self::from(format!("this assignment to `{name}` might not execute"))
                     .label("this is in a condition, or the right of `&` or `|`")
@@ -314,12 +318,6 @@ impl From<ResolveError> for PassError {
                     .note("a comparison can fail, and this pattern must always match")
                     .help("test the value: `value is pattern else return …`")
             }
-            E::EqualityWithOwnName { written, name } => Self::from(format!(
-                "`{written}` cannot compare with a name its own pattern binds"
-            ))
-            .help(format!(
-                "write `{name}` in place of `{written}` to compare the two parts"
-            )),
             E::EqualityWithWhole { name, value } => {
                 Self::from(format!("`=={name}` cannot compare the whole value"))
                     .note("a pattern's `==` compares one part of the value")

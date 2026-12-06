@@ -40,12 +40,11 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
   not offer Finch's idea, so that says nothing against it.
 - **`is` inside a pattern** binds the whole and its parts: `right is [y,
   *_]`. Built, 2026-10-06.
-- **`==name` in a pattern** compares with a name from outside it:
+- **`==name` in a pattern** compares with a name already bound:
   `Some(==node)`, a part only, never a test's or an arm's whole pattern,
-  which `x == y` writes. Within one pattern, a name written twice asks its parts
-  equal, `[a, a, *_]`, in a test as in a clause's head; `[a, ==a]` is
-  rejected, since `==` reads as reaching outside the pattern.
-  Built, 2026-10-06.
+  which `x == y` writes. Built, 2026-10-06. Since 2026-12-06 it also
+  reaches a name bound earlier in its own pattern, `[a, ==a, *_]`, where
+  a name written twice used to ask for equality.
 - **`=` binds a name again as a shadow,** to the end of its block, at any
   type; a binding again that nothing reads is rejected. Nothing changes in
   place, so a step is `order = order.append(node)`. A pattern binds a name
@@ -108,7 +107,7 @@ brief at the end (by Claude and by GPT-6 Astra, both of which arrived at
 **Pattern vocabulary**
 
 - Today's forms: constructors, literals, ranges, strings, lists with a
-  rest, records open or closed, tuples, a repeated name as equality.
+  rest, records open or closed, tuples.
 - Or-patterns everywhere, not only in a clause's parameters.
 - The whole and its parts, `is` inside a pattern: `right is [y, *_]`.
   Built.
