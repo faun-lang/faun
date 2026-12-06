@@ -22,7 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use faun_core::ir::{DataId, FunctionId, Program};
-use faun_core::targets::{Favour, SymbolTable, Target, startup_parameters, write_image};
+use faun_core::targets::{Favour, LINUX, SymbolTable, Target, startup_parameters, write_image};
 
 /// The width of every class except a fixed one.
 pub(crate) const WORD_BITS: u16 = 64;
@@ -43,6 +43,18 @@ pub(crate) const EXTENSIONS: Extensions = Extensions { popcnt: false };
 /// One per System V integer argument register.
 const ARG_COUNT: usize = 6;
 
+const ROUTINES: [&str; LINUX.len() + 2] = {
+    let mut routines = [""; LINUX.len() + 2];
+    let mut at = 0;
+    while at < LINUX.len() {
+        routines[at] = LINUX[at];
+        at += 1;
+    }
+    routines[at] = "nogfx_probe!";
+    routines[at + 1] = "nogfx_submit_probe!";
+    routines
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X86_64Linux;
 
@@ -56,7 +68,7 @@ impl Target for X86_64Linux {
     }
 
     fn provides(&self) -> &'static [&'static str] {
-        faun_core::targets::LINUX
+        &ROUTINES
     }
 
     /// A process is given the low 47 bits of address.
@@ -114,14 +126,18 @@ impl Target for X86_64Linux {
         } else {
             selected::FramePointers::Omitted
         };
-        let with_slot = vdso_slot(program);
-        let (program, vdso) = with_slot
-            .as_ref()
-            .map_or((program, None), |(extended, slot)| (extended, Some(*slot)));
-        let allocated = selected::select_and_allocate_with(program, favour, frame_pointers, vdso)
-            .expect("accepted machine IR has a valid x86 selected allocation");
+        let imports = imports(program);
+        let program = imports.program.as_ref().unwrap_or(program);
+        let allocated = selected::select_and_allocate_with(
+            program,
+            favour,
+            frame_pointers,
+            imports.vdso,
+            imports.nogfx,
+        )
+        .expect("accepted machine IR has a valid x86 selected allocation");
         let code = encode::encode(&allocated);
-        elf::image(&code, program, symbols)
+        elf::image(&code, program, symbols, imports.nogfx)
     }
 
     fn write(&self, image: &[u8], output: &Path) -> io::Result<PathBuf> {
@@ -129,19 +145,41 @@ impl Target for X86_64Linux {
     }
 }
 
-/// The program's start writes the address of the vDSO's `clock_gettime` to
-/// the slot, or zero where the kernel mapped no vDSO or it has none.
-fn vdso_slot(program: &Program) -> Option<(Program, DataId)> {
-    let reads_a_clock = program
-        .functions()
-        .iter()
-        .filter_map(faun_core::ir::Function::external)
-        .any(|symbol| program.name(symbol) == "clock_now!");
-    reads_a_clock.then(|| {
-        let mut extended = program.clone();
-        let slot = extended.global(&[0; 8]);
-        (extended, slot)
-    })
+struct Imports {
+    program: Option<Program>,
+    /// Written by the Faun entry from the kernel's aux vector.
+    vdso: Option<DataId>,
+    /// Written by the ELF interpreter before Faun's entry runs.
+    nogfx: Option<DataId>,
+}
+
+fn imports(program: &Program) -> Imports {
+    let mut clock = false;
+    let mut nogfx = false;
+    for function in program.functions() {
+        if let Some(symbol) = function.external() {
+            match program.name(symbol) {
+                "clock_now!" => clock = true,
+                "nogfx_submit_probe!" => nogfx = true,
+                _ => {}
+            }
+        }
+    }
+    let mut extended = (clock || nogfx).then(|| program.clone());
+    let vdso = clock.then(|| extended.as_mut().expect("clock import").global(&[0; 8]));
+    let nogfx = nogfx.then(|| {
+        let program = extended.as_mut().expect("NoGFX import");
+        let used = program.globals().len();
+        if !used.is_multiple_of(8) {
+            program.global(&[0; 8][..8 - used % 8]);
+        }
+        program.global(&[0; 8])
+    });
+    Imports {
+        program: extended,
+        vdso,
+        nogfx,
+    }
 }
 
 struct Code {

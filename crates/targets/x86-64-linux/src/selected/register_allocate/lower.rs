@@ -1516,6 +1516,21 @@ impl<'a> Lowering<'a> {
                 debug_assert_eq!(dst, Reg::Rax);
                 self.forget(dst);
             }
+            (Opcode::CallImported, Immediate::Data(slot)) => {
+                let dst = result()?;
+                debug_assert_eq!(dst, Reg::Rax);
+                self.load_data_address(Reg::Rax, slot);
+                self.asm.load(MemoryWidth::Word, Reg::Rax, Reg::Rax, 0);
+                // The host follows System V. Restore the exact Faun stack,
+                // whether or not this function keeps its frame pointer.
+                self.asm.push_reg(Reg::Rbp);
+                self.asm.mov_reg(Reg::Rbp, Reg::Rsp, RegisterWidth::Word);
+                self.asm.alu_immediate(Alu::And, Reg::Rsp, -16, 64);
+                self.asm.call_register(Reg::Rax);
+                self.asm.mov_reg(Reg::Rsp, Reg::Rbp, RegisterWidth::Word);
+                self.asm.pop(Reg::Rbp);
+                self.forget_call_clobbers();
+            }
             (Opcode::Syscall, Immediate::Integer(number)) => {
                 // The arguments are already where the kernel reads them.
                 self.materialize(Reg::Rax, number);

@@ -1,0 +1,117 @@
+package {uses: {gpu: "../gpu-plan"}}
+
+import std.host {Chunk.*}
+import gpu {Buffer, DownloadSlot, Pipeline, Plan}
+
+Stamp = {scene: Nat, ticket: Nat}
+Selection = [Miss, Hit(Nat)]
+Input = [Show, Move, Pick, Read(Stamp, Selection)]
+
+Ui : {stamp: Stamp, selected: Selection}.(
+  equals : (Ui, Ui) -> Bool
+
+  start : Ui
+  start = Ui({stamp: {scene: 1, ticket: 0}, selected: Miss})
+
+  step : (Ui, Input) -> Ui
+  step(Ui({stamp, selected}), Pick) -> Ui({stamp: {scene: stamp.scene, ticket: stamp.ticket + 1}, selected})
+  step(Ui({stamp, selected: _}), Move) -> Ui({stamp: {scene: stamp.scene + 1, ticket: stamp.ticket}, selected: Miss})
+  step(Ui({stamp, selected: _}), Read(result, hit)) if stamp == result -> Ui({stamp, selected: hit})
+  step(ui, _) -> ui
+
+  packet : Ui -> List(U8)
+  packet(Ui({stamp, selected})) -> bytes(stamp.scene).concat(bytes(stamp.ticket)).concat(bytes(index(selected)))
+)
+
+index(Miss) -> 64
+index(Hit(id)) -> id
+
+bytes(n) -> (
+  (a, b, c, d) = U32.wrap(n).le_bytes()
+  [a,b,c,d]
+)
+
+word(a, b, c, d) -> a.to_nat() + b.to_nat() * 256 + c.to_nat() * 65536 + d.to_nat() * 16777216
+
+event(['t', *_]) -> Ok(Show)
+event(['m', *_]) -> Ok(Move)
+event(['p', x, y, *_]) if x < 128 & y < 128 -> Ok(Pick)
+event(['d', a,b,c,d, e,f,g,h, i,j,k,l]) -> (
+  id = word(i,j,k,l)
+  stamp = {scene: word(a,b,c,d), ticket: word(e,f,g,h)}
+  result(stamp, id)
+)
+event(_) -> Err(BadInput)
+
+result(stamp, id) if id < 64 -> Ok(Read(stamp, Hit(id)))
+result(stamp, 64) -> Ok(Read(stamp, Miss))
+result(_, _) -> Err(BadInput)
+
+tree = Buffer.at(1)
+answer = Buffer.at(2)
+download = DownloadSlot.at(7)
+build_tree = Pipeline.named(1, 0)
+test_ray = Pipeline.named(2, 1)
+mix = Pipeline.named(4, 2)
+fill = Pipeline.named(5, 0)
+a = Buffer.at(3)
+b = Buffer.at(4)
+
+build_plan = Plan.build([], [], [Compute(build_tree, [], tree)])
+query_plan(0) -> Plan.build([], [], [])
+query_plan(_) -> Plan.build([tree], [], [Compute(test_ray, [tree], answer), Readback(answer, download)])
+
+request!(host, ui, ['b', *_]) -> send_plan!(host, ui, build_plan)
+request!(host, ui, ['g', free, *_]) -> send_plan!(host, ui, query_plan(free))
+request!(host, ui, ['s', 0, *_]) -> send_plan!(host, ui, Plan.build([], [], [Compute(fill, [], a)]))
+request!(host, ui, ['s', 1, *_]) -> send_plan!(host, ui, Plan.build([], [], [Compute(fill, [], b)]))
+request!(host, ui, ['o', swap, *_]) -> send_plan!(host, ui, order_plan(swap))
+
+order_plan(swap) -> (
+  inputs = (swap == 0).select([a,b], [b,a])
+  Plan.build([a,b], [], [Compute(mix, inputs, answer), Readback(answer, download)])
+)
+request!(host, ui, packet) -> respond!(host, ui, event(packet))
+
+send_plan!(host, _, Err(_)) -> host.exit!(1)
+send_plan!(host, ui, Ok(plan)) -> (
+  sent = host.stdout.write_all!(plan.packet())
+  sent!(host, ui, sent)
+)
+
+main!(host) -> next!(host, Ui.start, [])
+next!(host, ui, data) if data.len() == 13 -> request!(host, ui, data)
+next!(host, ui, data) -> (
+  chunk = host.stdin.read!(13 - data.len())
+  receive!(host, ui, data, chunk)
+)
+receive!(host, _, _, Ok(End)) -> host.exit!(0)
+receive!(host, ui, data, Ok(Data(chunk))) -> next!(host, ui, data.concat(chunk))
+receive!(host, _, _, _) -> host.exit!(1)
+
+respond!(host, _, Err(_)) -> host.exit!(1)
+respond!(host, ui, Ok(input)) -> send!(host, ui.step(input))
+
+send!(host, Ui({stamp, selected: _})) if stamp.scene > 0xffffffff | stamp.ticket > 0xffffffff -> host.exit!(1)
+send!(host, ui) -> (
+  sent = host.stdout.write_all!(ui.packet())
+  sent!(host, ui, sent)
+)
+sent!(host, ui, Ok(_)) -> next!(host, ui, [])
+sent!(host, _, _) -> host.exit!(1)
+
+first = Ui.start.step(Pick)
+second = first.step(Move).step(Pick)
+
+expect first.step(Read({scene: 1, ticket: 1}, Hit(3))).packet() == [1,0,0,0, 1,0,0,0, 3,0,0,0]
+expect second.step(Read({scene: 1, ticket: 1}, Hit(3))) == second
+expect second.step(Read({scene: 2, ticket: 1}, Hit(3))) == second
+expect second.step(Read({scene: 2, ticket: 2}, Hit(9))).step(Read({scene: 2, ticket: 2}, Miss)) == second
+expect event(['d',1,0,0,0,1,0,0,0,65,0,0,0]) == Err(BadInput)
+
+expect build_plan.map_ok(Plan.packet) == Ok([1,'C',0,2,1,0])
+expect query_plan(1).map_ok(Plan.packet) == Ok([2,'C',2,4,2,1,1,'R',4,128])
+expect query_plan(0).map_ok(Plan.packet) == Ok([0])
+
+expect order_plan(0).map_ok(Plan.packet) == Ok([2,'C',24,4,4,2,3,4,'R',4,128])
+expect order_plan(1).map_ok(Plan.packet) == Ok([2,'C',24,4,4,2,4,3,'R',4,128])

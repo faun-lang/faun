@@ -416,6 +416,18 @@ impl Routines {
                 None,
             ),
             offered("exit!", &[word], Returns::Never),
+            held(
+                "nogfx_probe!",
+                (true, true),
+                &[Takes::Bytes],
+                Returns::Value(Class::fixed(64)),
+                Some(Built::Put("nogfx_submit_probe!".into())),
+            ),
+            primitive(
+                "nogfx_submit_probe!",
+                &[Takes::StaticBytes],
+                Returns::Value(Class::fixed(64)),
+            ),
             // Sockets and the poller, as Linux's system calls answer them:
             // a descriptor, nought, or a count, or `-errno`. A socket is
             // opened with the authority to listen; what a descriptor names

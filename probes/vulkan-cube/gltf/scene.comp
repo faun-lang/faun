@@ -1,0 +1,43 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "camera.glsl"
+
+layout(local_size_x = 64) in;
+
+struct Job {
+    vec4 lo;
+    vec4 hi;
+    uvec4 draw;
+};
+layout(set = 0, binding = 0, std430) readonly buffer Jobs { Job entries[]; } jobs;
+layout(set = 1, binding = 0, std430) writeonly buffer Commands { uint words[]; } commands;
+layout(set = 2, binding = 0, std140) uniform View {
+    vec4 center_scale;
+    vec4 angles_aspect;
+} view;
+
+bool visible(Job job) {
+    vec3 low = vec3(1e30), high = vec3(-1e30);
+    for (uint i = 0u; i < 8u; ++i) {
+        vec3 corner = mix(job.lo.xyz, job.hi.xyz, bvec3((i & 1u) != 0u, (i & 2u) != 0u, (i & 4u) != 0u));
+        vec3 point = project(corner, view.center_scale, view.angles_aspect).xyz;
+        low = min(low, point);
+        high = max(high, point);
+    }
+    // Conservative padding keeps small rounding differences at clip edges harmless.
+    return all(lessThanEqual(low, vec3(1.0001))) &&
+           all(greaterThanEqual(high, vec3(-1.0001, -1.0001, -0.0001)));
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(view.angles_aspect.w)) return;
+    Job job = jobs.entries[i];
+    uint k = i * 5u;
+    // SDL_GPUIndexedIndirectDrawCommand, with firstInstance kept at zero.
+    commands.words[k] = job.draw.x;
+    commands.words[k + 1] = visible(job) ? 1u : 0u;
+    commands.words[k + 2] = job.draw.y;
+    commands.words[k + 3] = job.draw.z;
+    commands.words[k + 4] = 0u;
+}

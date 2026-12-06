@@ -1,0 +1,128 @@
+package {uses: {window: "window", orbit: "../gltf/orbit", asset: "../gltf/asset", common: "viewer-common"}}
+
+import std.host {Host}
+import common {check, read!, await_done!, control, camera, float_bytes, stop!, test_control!}
+import window {open!, event!, pixels!, frame_pixels!, collect!, close!, abort!, indexed_mesh!, depth_pipeline!, draw_indexed!}
+import orbit {initial, move}
+import asset {import_geometry, Geometry}
+
+main!(host) -> (
+  result = launch!(host, host.args.drop(1))
+  finish!(host, result)
+)
+finish!(host, Ok(_)) -> host.exit!(0)
+finish!(host, Err(reason)) -> (
+  _ = abort!(host)
+  _ = host.println!("native glTF viewer failed: ${reason}")
+  host.exit!(1)
+)
+
+launch!(host, ["--test", path]) -> run!(host, path, True)
+launch!(host, [path]) -> run!(host, path, False)
+launch!(_, _) -> Err("expected [--test] FILE.glb")
+
+run!(host, path, test) -> (
+  bytes = read!(host, path)?
+  scene = import_geometry(bytes).map_err(geometry_error)?
+  _ = check(scene.meshes.len() <= 14, "geometry exceeds the viewer draw budget")?
+  vertex = read!(host, "geometry.vert.bin")?
+  fragment = read!(host, "geometry.frag.bin")?
+  _ = open!(host, 640, 384)?
+  pipeline = depth_pipeline!(host, vertex, fragment)?
+  _ = test_depth!(host, pipeline, test)?
+  meshes = upload_all!(host, scene.meshes, [])?
+  _ = host.println!("glTF: ${meshes.len()} indexed batches uploaded.")
+  go!(host, {pipeline, meshes, scene}, test)
+)
+geometry_error(Invalid(why)) -> why
+
+upload_all!(_, [], meshes) -> Ok(meshes.reverse())
+upload_all!(host, [part,*more], meshes) -> (
+  uploaded = indexed_mesh!(host, part.vertices, part.indices)?
+  upload_more!(host, more, meshes, uploaded)
+)
+upload_more!(_, _, _, UploadDeferred) -> Err("unexpected mesh upload backpressure")
+upload_more!(host, more, meshes, Uploaded(mesh, serial)) -> (
+  _ = await_done!(host, serial, 5000)?
+  upload_all!(host, more, meshes.prepend(mesh))
+)
+
+frame!(host, world, view) -> (
+  extent = pixels!(host)?
+  draw_indexed!(host, world.pipeline, world.meshes, camera(world.scene, view, extent), 18, 23, 33)
+)
+
+go!(host, world, False) -> loop!(host, world, initial, True)
+go!(host, world, True) -> scene_test!(host, world)
+
+loop!(host, world, view, dirty) -> (
+  event = event!(host)?
+  act!(host, world, view, dirty, event)
+)
+act!(host, _, _, _, Closed) -> stop!(host, 5000)
+act!(host, _, _, _, Key(41)) -> stop!(host, 5000)
+act!(host, world, view, _, Key(code)) -> loop!(host, world, move(view, control(code)), True)
+act!(host, world, view, _, Resized) -> loop!(host, world, view, True)
+act!(host, world, view, _, Redraw) -> loop!(host, world, view, True)
+act!(host, world, view, dirty, Quiet) -> (
+  _ = collect!(host)?
+  redraw!(host, world, view, dirty)
+)
+redraw!(host, world, view, False) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(8))
+  loop!(host, world, view, False)
+)
+redraw!(host, world, view, True) -> (
+  result = frame!(host, world, view)?
+  _ = host.monotonic.sleep!(Duration.of_millis(8))
+  loop!(host, world, view, result == Deferred)
+)
+
+test_depth!(_, _, False) -> Ok({})
+test_depth!(host, pipeline, True) -> (
+  near = [-0.8,-0.7,0.5, 0.8,-0.7,0.5, 0.0,0.8,0.5].flat_map(float_bytes)
+  far = [-0.8,-0.7,-0.5, 0.8,-0.7,-0.5, 0.0,0.8,-0.5].flat_map(float_bytes)
+  bad = indexed_mesh!(host, near, [0,0,1,0,3,0])
+  _ = check(bad.is_err(), "accepted out-of-range index")?
+  meshes = upload_all!(host, [{vertices: near, indices: [0,0,1,0,2,0]},
+    {vertices: far, indices: [0,0,1,0,2,0]}], [])?
+  uniform = [0.0,0.0,0.0,1.0,0.0,0.0,1.6666666,0.0].flat_map(float_bytes)
+  first = await_indexed!(host, pipeline, meshes, uniform, 5000)?
+  _ = await_done!(host, first, 5000)?
+  _ = host.println!("Depth probe presented near-first, far-last.")
+  second = await_indexed!(host, pipeline, meshes.reverse(), uniform, 5000)?
+  _ = await_done!(host, second, 5000)?
+  _ = host.println!("Depth probe presented far-first, near-last.")
+  Ok({})
+)
+
+await_indexed!(_, _, _, _, 0) -> Err("indexed swapchain frame timeout")
+await_indexed!(host, pipeline, meshes, uniform, budget) -> (
+  frame = draw_indexed!(host, pipeline, meshes, uniform, 18, 23, 33)?
+  indexed_more!(host, pipeline, meshes, uniform, budget, frame)
+)
+indexed_more!(_, _, _, _, _, Presented(serial)) -> Ok(serial)
+indexed_more!(host, pipeline, meshes, uniform, budget, Deferred) -> (
+  _ = host.monotonic.sleep!(Duration.of_millis(1))
+  await_indexed!(host, pipeline, meshes, uniform, budget - 1)
+)
+
+scene_test!(host, world) -> (
+  extent = pixels!(host)?
+  first = await_indexed!(host, world.pipeline, world.meshes, camera(world.scene, initial, extent), 5000)?
+  next = move(initial, 'R')
+  second = await_indexed!(host, world.pipeline, world.meshes, camera(world.scene, next, extent), 5000)?
+  _ = check(second == first + 1, "expected two in-flight indexed frames")?
+  _ = test_control!(host, 'r', 120, 75)?
+  busy = frame!(host, world, next)?
+  _ = check(busy == Deferred, "resize overran the frame budget")?
+  _ = await_done!(host, second, 5000)?
+  resized = pixels!(host)?
+  third = await_indexed!(host, world.pipeline, world.meshes, camera(world.scene, next, resized), 5000)?
+  actual = frame_pixels!(host)?
+  _ = check(third == second + 1 & actual.width == resized.width & actual.height == resized.height
+    & actual.width != extent.width, "resized depth/swapchain extent")?
+  _ = await_done!(host, third, 5000)?
+  _ = host.println!("Native indexed glTF passed: orbit, depth slots, resize with two frames outstanding.")
+  stop!(host, 5000)
+)

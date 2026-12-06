@@ -1,0 +1,196 @@
+package {uses: {gpu: "../gpu-plan"}}
+
+import std.host {Chunk.*}
+import gpu {Buffer, UploadSlot, DownloadSlot, Pipeline, Plan, PlanError}
+export {Camera, encode_frame, pick_plan, accept_pick, seed}
+
+View = {left: U8, right: U8, offset: U8}
+
+Camera : {position: Nat, revision: Nat}.(
+  start : Camera
+  start = Camera({position: 8, revision: 1})
+
+  move : (Camera, U8) -> Camera
+  move(Camera({position, revision}), 'r') -> moved(position, (position + 1).min(111), revision)
+  move(Camera({position, revision}), 'l') -> moved(position, position - 1, revision)
+  move(Camera({position, revision}), 'R') -> moved(position, (position + 16).min(111), revision)
+  move(Camera({position, revision}), 'L') -> moved(position, position - 16, revision)
+  move(camera, _) -> camera
+
+  view : Camera -> View
+  view(Camera({position, revision: _})) -> (
+    left = position / 16
+    {left: U8.wrap(left), right: U8.wrap(left + 1), offset: U8.wrap(position % 16)}
+  )
+
+  revision : Camera -> Nat
+  revision(Camera({position: _, revision})) -> revision
+
+  frame : Camera -> List(U8)
+  frame(camera) -> (
+    view = camera.view()
+    ['F', view.left, view.right, view.offset]
+  )
+)
+
+moved(position, next, revision) if position == next -> Camera({position, revision})
+moved(_, position, revision) -> Camera({position, revision: revision + 1})
+
+Feedback = {a: U8, b: U8, reusable: U8, staging: U8}
+Admission = [Skip, Admit(U8, U8)]
+
+dead(chunk, view) -> chunk != view.left & chunk != view.right
+safe(reusable, bit) -> reusable.to_nat() / bit % 2 == 1
+
+reserve(f, _) if f.staging == 0 -> Skip
+reserve(f, view) if f.a == view.left & f.b == view.right | f.b == view.left & f.a == view.right -> Skip
+reserve(f, view) if dead(f.a, view) & safe(f.reusable, 1) -> Admit(0, missing(f, view))
+reserve(f, view) if dead(f.b, view) & safe(f.reusable, 2) -> Admit(1, missing(f, view))
+reserve(_, _) -> Skip
+
+missing(f, view) if f.a == view.left | f.b == view.left -> view.right
+missing(_, view) -> view.left
+
+admission_bytes(Skip) -> [255,255]
+admission_bytes(Admit(slot, chunk)) -> [slot, chunk]
+
+upload(Skip) -> []
+upload(Admit(slot, _)) -> [Upload(UploadSlot.at(0), Buffer.at(slot.to_nat() + 1))]
+
+buffers(f, view) -> (
+  a = dead(f.a, view).select([], [Buffer.at(1)])
+  b = dead(f.b, view).select([], [Buffer.at(2)])
+  a.concat(b)
+)
+
+new_buffer(Skip) -> []
+new_buffer(Admit(slot, _)) -> [Buffer.at(slot.to_nat() + 1)]
+
+encode_frame : (Camera, Feedback) -> Result(List(U8), PlanError)
+encode_frame(camera, f) -> (
+  view = camera.view()
+  ready = buffers(f, view)
+  admission = reserve(f, view)
+  evict_a = (f.a != 255 & dead(f.a, view)).select(1, 0)
+  evict_b = (f.b != 255 & dead(f.b, view)).select(2, 0)
+  passes = upload(admission).concat([Draw(ready.concat(new_buffer(admission)))])
+  plan = Plan.build(ready, [UploadSlot.at(0)], passes)?
+  header = [view.left, view.right, view.offset, evict_a + evict_b]
+  Ok(header.concat(admission_bytes(admission)).concat(plan.packet()))
+)
+
+Pick = {x: U8, y: U8, a: U8, b: U8, free: U8, ticket: U8}
+
+pick_plan : (Camera, Pick) -> Result(List(U8), PlanError)
+pick_plan(camera, p) if p.free == 0 -> Ok([0])
+pick_plan(camera, p) -> (
+  view = camera.view()
+  x = p.x.to_nat() + 2 * view.offset.to_nat()
+  chunk = (x < 32).select(view.left, view.right)
+  index = p.y.to_nat() * 32 + x % 32
+  pick_slot(camera, p, chunk, index)
+)
+pick_slot(camera, p, chunk, index) if p.a == chunk -> pick_on(camera, p, chunk, index, 0)
+pick_slot(camera, p, chunk, index) if p.b == chunk -> pick_on(camera, p, chunk, index, 1)
+pick_slot(_, _, _, _) -> Ok([0])
+
+pick_on(camera, p, chunk, index, slot) if p.x >= 32 | p.y >= 32 | camera.revision() > 0xffffffff -> Err(BadSlot)
+pick_on(camera, p, chunk, index, slot) -> (
+  terrain = Buffer.at(slot.to_nat() + 1)
+  answer = Buffer.at(3)
+  plan = Plan.build([terrain], [], [Compute(Pipeline.named(3, 1), [terrain], answer), Readback(answer, DownloadSlot.at(7))])?
+  (a, b, c, d) = U32.wrap(camera.revision()).le_bytes()
+  Ok([1,slot,chunk,U8.wrap(index),U8.wrap(index / 256),a,b,c,d,p.ticket, *plan.packet()])
+)
+
+accept_pick : (Camera, Nat, U8) -> List(U8)
+accept_pick(camera, revision, height) -> (revision == camera.revision()).select([1,height], [0,0])
+
+read_packet!(host, camera, 'g', [a,b,reusable,staging]) -> send_frame!(host, camera,
+  encode_frame(camera, {a, b, reusable, staging}))
+read_packet!(host, camera, 'p', [x,y,a,b,free,ticket]) -> send_frame!(host, camera,
+  pick_plan(camera, {x,y,a,b,free,ticket}))
+read_packet!(host, camera, 'd', [a,b,c,d,height]) -> (
+  revision = a.to_nat() + b.to_nat() * 256 + c.to_nat() * 65536 + d.to_nat() * 16777216
+  send_frame!(host, camera, Ok(accept_pick(camera, revision, height)))
+)
+read_packet!(host, camera, key, data) -> (
+  chunk = host.stdin.read!(payload_size(key) - data.len())
+  more_packet!(host, camera, key, data, chunk)
+)
+payload_size('g') -> 4
+payload_size('p') -> 6
+payload_size(_) -> 5
+more_packet!(host, camera, key, data, Ok(Data(bytes))) -> read_packet!(host, camera, key, data.concat(bytes))
+more_packet!(host, _, _, _, _) -> host.exit!(1)
+
+send_frame!(host, camera, Ok(packet)) -> (
+  sent = host.stdout.write_all!(packet)
+  next!(host, camera, sent)
+)
+send_frame!(host, _, Err(_)) -> host.exit!(1)
+
+wave(i, length) -> (i % (length * 2)).min(length * 2 - i % (length * 2))
+
+tile(i) -> (
+  x = i % 256
+  y = i / 256
+  height = wave(x + y * 2, 34) * 4 + wave(y + x * 2, 19) * 3 + wave(x + y, 13) * 2
+  [U8.wrap(height), 0, 0, 0]
+)
+
+chunk(id) -> List.range(1024).flat_map(|i| tile(i / 32 * 256 + id * 32 + i % 32))
+
+seed : List(U8)
+seed = ['N','G','T','1', *List.range(8).flat_map(chunk)]
+
+main!(host) -> (
+  sent = host.stdout.write_all!(seed)
+  next!(host, Camera.start, sent)
+)
+
+next!(host, _, Err(_)) -> host.exit!(1)
+next!(host, camera, Ok(_)) -> (
+  input = host.stdin.read!(1)
+  control!(host, camera, input)
+)
+
+control!(host, _, Ok(End)) -> host.exit!(0)
+control!(host, _, Ok(Data(['q']))) -> host.exit!(0)
+control!(host, camera, Ok(Data([key]))) if key == 'g' | key == 'p' | key == 'd' ->
+  read_packet!(host, camera, key, [])
+control!(host, camera, Ok(Data([key]))) if key == 't' | key == 'r' | key == 'l' | key == 'R' | key == 'L' -> (
+  next = camera.move(key)
+  sent = host.stdout.write_all!(next.frame())
+  next!(host, next, sent)
+)
+control!(host, _, _) -> host.exit!(1)
+
+expect Camera.start.frame() == ['F',0,1,8]
+expect Camera.start.move('R').frame() == ['F',1,2,8]
+expect Camera.start.move('l').frame() == ['F',0,1,7]
+expect Camera.start.move('L').move('l').frame() == ['F',0,1,0]
+expect Camera({position: 111, revision: 1}).move('R').frame() == ['F',6,7,15]
+expect tile(0) == [0,0,0,0]
+expect tile(1) == [12,0,0,0]
+expect seed.len() == 32772
+
+expect encode_frame(Camera.start, {a: 255, b: 255, reusable: 3, staging: 1}) ==
+  Ok([0,1,8,0,0,0,2,'U',1,2,'D',2,0])
+expect encode_frame(Camera.start, {a: 0, b: 255, reusable: 2, staging: 0}) ==
+  Ok([0,1,8,0,255,255,1,'D',2,0])
+expect encode_frame(Camera.start.move('R'), {a: 0, b: 1, reusable: 0, staging: 1}) ==
+  Ok([1,2,8,1,255,255,1,'D',4,0])
+expect encode_frame(Camera.start.move('R'), {a: 255, b: 1, reusable: 1, staging: 1}) ==
+  Ok([1,2,8,0,0,2,2,'U',1,2,'D',6,0])
+
+pick = {x: 4, y: 5, a: 0, b: 1, free: 1, ticket: 7}
+expect pick_plan(Camera.start, pick) == Ok([1,0,0,180,0,1,0,0,0,7,2,'C',2,8,3,1,1,'R',8,128])
+expect pick_plan(Camera.start, {x: 4, y: 5, a: 0, b: 1, free: 0, ticket: 7}) == Ok([0])
+expect accept_pick(Camera.start.move('R').move('L'), 1, 42) == [0,0]
+expect accept_pick(Camera.start.move('R'), 2, 42) == [1,42]
+
+expect pick_plan(Camera({position: 8, revision: 256}), pick) ==
+  Ok([1,0,0,180,0,0,1,0,0,7,2,'C',2,8,3,1,1,'R',8,128])
+expect accept_pick(Camera({position: 8, revision: 256}), 0, 42) == [0,0]
+expect Camera({position: 111, revision: 9}).move('r').revision() == 9

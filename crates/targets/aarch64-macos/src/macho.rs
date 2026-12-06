@@ -1,4 +1,5 @@
-//! A dyld-loaded Mach-O with a libSystem load command and no imported symbols.
+//! A dyld-loaded Mach-O. Ordinary images load libSystem without importing
+//! symbols; the `NoGFX` spike adds one eagerly bound pointer in writable data.
 //!
 //! Apple Silicon requires every executable page to be signed. The
 //! signature in `__LINKEDIT` is a minimal ad-hoc SHA-256 code directory,
@@ -30,7 +31,10 @@ const COMMANDS_SIZE: usize = 72 // __PAGEZERO
     + 24 // LC_SYMTAB
     + 80 // LC_DYSYMTAB
     + 16; // LC_CODE_SIGNATURE
-pub(crate) const CODE_OFFSET: usize = HEADER_SIZE + COMMANDS_SIZE;
+const CODE_OFFSET: usize = HEADER_SIZE + COMMANDS_SIZE;
+const NOGFX_PATH: &[u8] = b"@executable_path/libfaun_nogfx.dylib\0";
+const NOGFX_SYMBOL: &[u8] = b"_faun_nogfx_submit_probe\0";
+const NOGFX_COMMAND_SIZE: usize = (24 + NOGFX_PATH.len()).next_multiple_of(8);
 
 const IDENTIFIER: &[u8] = b"faun-aarch64-macos\0";
 const CODE_DIRECTORY_FIXED: usize = 48;
@@ -45,6 +49,8 @@ struct Layout {
     globals: usize,
     globals_size: usize,
     linkedit: usize,
+    import: Option<usize>,
+    bind: Vec<u8>,
     symbols: usize,
     names: usize,
     signature: usize,
@@ -52,22 +58,38 @@ struct Layout {
 
 impl Layout {
     fn new(code: &Code, program: &Program, table: &Symbols) -> Self {
-        let code_end = CODE_OFFSET + code.words.len() * 4;
+        let dynamic = !code.nogfx.is_empty();
+        let code_offset = CODE_OFFSET + if dynamic { 80 + NOGFX_COMMAND_SIZE } else { 0 };
+        let code_end = code_offset + code.words.len() * 4;
         let data = code_end.next_multiple_of(16);
         let text = (data + program.data().len()).next_multiple_of(PAGE);
-        let globals_size = program.globals().len().next_multiple_of(PAGE).max(PAGE);
+        let globals_prefix = if dynamic { 16 } else { 0 };
+        let globals_size = (program.globals().len() + globals_prefix)
+            .next_multiple_of(PAGE)
+            .max(PAGE);
         let linkedit = text + globals_size;
-        let names = linkedit + table.entries.len();
+        let import = dynamic.then_some(text);
+        let bind = if dynamic { bind_nogfx() } else { Vec::new() };
+        let symbols = (linkedit + bind.len()).next_multiple_of(8);
+        let names = symbols + table.entries.len();
         Self {
-            code: CODE_OFFSET,
+            code: code_offset,
             data,
             text,
-            globals: text,
+            globals: text + globals_prefix,
             globals_size,
             linkedit,
-            symbols: linkedit,
+            import,
+            bind,
+            symbols,
             names,
-            signature: (names + table.names.len()).next_multiple_of(16),
+            // The existing signer hashes whole 4 KiB pages. Cover the final
+            // page of dynamic metadata without changing ordinary images.
+            signature: (names + table.names.len()).next_multiple_of(if dynamic {
+                HASH_PAGE
+            } else {
+                16
+            }),
         }
     }
 }
@@ -77,16 +99,39 @@ impl Layout {
 struct Symbols {
     entries: Vec<u8>,
     names: Vec<u8>,
+    locals: u32,
     count: u32,
 }
 
 impl Symbols {
     fn new(code: &Code, program: &Program, requested: SymbolTable) -> Self {
         let mut table = Self::default();
-        if requested == SymbolTable::Omitted {
+        if requested == SymbolTable::Omitted && code.nogfx.is_empty() {
             return table;
         }
         table.names.push(0);
+        if requested != SymbolTable::Omitted {
+            table.add_locals(code, program);
+        }
+        if !code.nogfx.is_empty() {
+            let offset = len32(table.names.len());
+            table.names.extend_from_slice(NOGFX_SYMBOL);
+            table.entries.extend_from_slice(&offset.to_le_bytes());
+            table.entries.extend_from_slice(&[1, 0]); // N_UNDF | N_EXT, NO_SECT
+            table.entries.extend_from_slice(&0x0200u16.to_le_bytes()); // dylib ordinal 2
+            table.entries.extend_from_slice(&0u64.to_le_bytes());
+            table.count += 1;
+        }
+        table
+    }
+
+    fn add_locals(&mut self, code: &Code, program: &Program) {
+        let code_offset = CODE_OFFSET
+            + if code.nogfx.is_empty() {
+                0
+            } else {
+                80 + NOGFX_COMMAND_SIZE
+            };
         let mut starts: Vec<(String, usize)> = Vec::new();
         if code.functions.first().is_none_or(|&(_, at)| at > 0) {
             starts.push(("start".to_owned(), 0));
@@ -97,19 +142,19 @@ impl Symbols {
             }),
         );
         for (name, at) in starts {
-            let offset = u32::try_from(table.names.len()).expect("small");
-            table.names.push(b'_');
-            table.names.extend_from_slice(name.as_bytes());
-            table.names.push(0);
-            table.entries.extend_from_slice(&offset.to_le_bytes());
-            table.entries.push(0x0E); // N_SECT, local
-            table.entries.push(1); // __text
-            table.entries.extend_from_slice(&0u16.to_le_bytes());
-            let address = BASE + u64::try_from(CODE_OFFSET + at * 4).expect("small");
-            table.entries.extend_from_slice(&address.to_le_bytes());
-            table.count += 1;
+            let offset = u32::try_from(self.names.len()).expect("small");
+            self.names.push(b'_');
+            self.names.extend_from_slice(name.as_bytes());
+            self.names.push(0);
+            self.entries.extend_from_slice(&offset.to_le_bytes());
+            self.entries.push(0x0E); // N_SECT, local
+            self.entries.push(1); // __text
+            self.entries.extend_from_slice(&0u16.to_le_bytes());
+            let address = BASE + u64::try_from(code_offset + at * 4).expect("small");
+            self.entries.extend_from_slice(&address.to_le_bytes());
+            self.locals += 1;
+            self.count += 1;
         }
-        table
     }
 }
 
@@ -120,6 +165,28 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
     let mut out = Bytes::default();
     load_commands(&mut out, &layout, code, program, &table, signature_size);
 
+    debug_assert_eq!(out.len(), layout.code);
+    for word in relocated_words(code, program, &layout) {
+        out.le32(word);
+    }
+    let mut bytes = out.finish();
+    bytes.resize(layout.data, 0);
+    bytes.extend_from_slice(program.data());
+    bytes.resize(layout.globals, 0);
+    bytes.extend_from_slice(program.globals());
+    bytes.resize(layout.linkedit, 0);
+    bytes.extend_from_slice(&layout.bind);
+    bytes.resize(layout.symbols, 0);
+    bytes.extend_from_slice(&table.entries);
+    bytes.extend_from_slice(&table.names);
+    bytes.resize(layout.signature, 0);
+    let signature = signature(&bytes);
+    debug_assert_eq!(signature.len(), signature_size);
+    bytes.extend(signature);
+    bytes
+}
+
+fn relocated_words(code: &Code, program: &Program, layout: &Layout) -> Vec<u32> {
     let mut words = code.words.clone();
     for &(at, data) in &code.relocs {
         let from = BASE + u64::try_from(layout.code + at * 4).expect("small");
@@ -134,23 +201,15 @@ pub(crate) fn image(code: &Code, program: &Program, symbols: SymbolTable) -> Vec
         words[at] = adrp;
         words[at + 1] = add;
     }
-    debug_assert_eq!(out.len(), CODE_OFFSET);
-    for word in words {
-        out.le32(word);
+    for &at in &code.nogfx {
+        let from = BASE + u64::try_from(layout.code + 4 * at).expect("small");
+        let to = BASE + u64::try_from(layout.import.expect("slot for an import")).expect("small");
+        let [adrp, _add] = address_pair(16, from, to);
+        words[at] = adrp;
+        let slot = u32::try_from((to & 0xFFF) / 8).expect("page offset");
+        words[at + 1] = 0xF940_0210 | (slot << 10); // ldr x16, [x16, #slot*8]
     }
-    let mut bytes = out.finish();
-    bytes.resize(layout.data, 0);
-    bytes.extend_from_slice(program.data());
-    bytes.resize(layout.text, 0);
-    bytes.extend_from_slice(program.globals());
-    bytes.resize(layout.linkedit, 0);
-    bytes.extend_from_slice(&table.entries);
-    bytes.extend_from_slice(&table.names);
-    bytes.resize(layout.signature, 0);
-    let signature = signature(&bytes);
-    debug_assert_eq!(signature.len(), signature_size);
-    bytes.extend(signature);
-    bytes
+    words
 }
 
 #[expect(clippy::too_many_lines, reason = "one call per load command")]
@@ -163,7 +222,7 @@ fn load_commands(
     signature_size: usize,
 ) {
     let size = |n: usize| u64::try_from(n).expect("small");
-    header(out);
+    header(out, layout.code);
     segment(out, "__PAGEZERO", 0, BASE, 0, 0, 0, 0, 0);
     segment(
         out,
@@ -178,24 +237,36 @@ fn load_commands(
     );
     section(
         out,
+        "__TEXT",
         "__text",
         layout.code,
         code.words.len() * 4,
         2,
         0x8000_0400,
     );
-    section(out, "__const", layout.data, program.data().len(), 3, 0);
-    segment(
+    section(
         out,
-        "__DATA",
-        BASE + size(layout.globals),
-        size(layout.globals_size),
-        size(layout.globals),
-        size(layout.globals_size),
-        3,
+        "__TEXT",
+        "__const",
+        layout.data,
+        program.data().len(),
         3,
         0,
     );
+    segment(
+        out,
+        "__DATA",
+        BASE + size(layout.text),
+        size(layout.globals_size),
+        size(layout.text),
+        size(layout.globals_size),
+        3,
+        3,
+        u32::from(layout.import.is_some()),
+    );
+    if let Some(slot) = layout.import {
+        section(out, "__DATA", "__faun_import", slot, 8, 3, 0);
+    }
     segment(
         out,
         "__LINKEDIT",
@@ -207,24 +278,27 @@ fn load_commands(
         1,
         0,
     );
-    dyld_info(out);
+    dyld_info(out, layout);
     dylinker(out);
-    libsystem(out);
+    load_dylib(out, b"/usr/lib/libSystem.B.dylib\0");
+    if layout.import.is_some() {
+        load_dylib(out, NOGFX_PATH);
+    }
     build_version(out);
     source_version(out);
-    main_command(out);
+    main_command(out, layout.code);
     symtab(out, layout, table);
-    dysymtab(out, table.count);
+    dysymtab(out, table);
     code_signature_command(out, layout.signature, signature_size);
 }
 
-fn header(out: &mut Bytes) {
+fn header(out: &mut Bytes, code: usize) {
     out.le32(0xFEED_FACF); // MH_MAGIC_64
     out.le32(0x0100_000C); // CPU_TYPE_ARM64
     out.le32(0); // CPU_SUBTYPE_ARM64_ALL
     out.le32(2); // MH_EXECUTE
-    out.le32(COMMANDS);
-    out.le32(u32::try_from(COMMANDS_SIZE).expect("small"));
+    out.le32(COMMANDS + u32::from(code != CODE_OFFSET));
+    out.le32(len32(code - HEADER_SIZE));
     out.le32(0x0020_0085); // NOUNDEFS | DYLDLINK | TWOLEVEL | PIE
     out.le32(0);
 }
@@ -257,9 +331,17 @@ fn segment(
     out.le32(0);
 }
 
-fn section(out: &mut Bytes, name: &str, address: usize, size: usize, alignment: u32, flags: u32) {
+fn section(
+    out: &mut Bytes,
+    segment: &str,
+    name: &str,
+    address: usize,
+    size: usize,
+    alignment: u32,
+    flags: u32,
+) {
     fixed_name(out, name);
-    fixed_name(out, "__TEXT");
+    fixed_name(out, segment);
     out.le64(BASE + u64::try_from(address).expect("small"));
     out.le64(u64::try_from(size).expect("small"));
     out.le32(u32::try_from(address).expect("small"));
@@ -272,10 +354,28 @@ fn section(out: &mut Bytes, name: &str, address: usize, size: usize, alignment: 
     out.le32(0);
 }
 
-fn dyld_info(out: &mut Bytes) {
+fn dyld_info(out: &mut Bytes, layout: &Layout) {
     out.le32(0x8000_0022); // LC_DYLD_INFO_ONLY
     out.le32(48);
-    out.bytes(&[0; 40]); // no rebases, binds, lazy binds, or exports
+    out.bytes(&[0; 8]); // no rebases
+    out.le32(if layout.bind.is_empty() {
+        0
+    } else {
+        len32(layout.linkedit)
+    });
+    out.le32(len32(layout.bind.len()));
+    out.bytes(&[0; 24]); // no weak binds, lazy binds, or exports
+}
+
+/// Regular binds are applied before `LC_MAIN`. Ordinals are one-based over
+/// `LC_LOAD_DYLIB`; segment indices are zero-based and include __PAGEZERO.
+fn bind_nogfx() -> Vec<u8> {
+    let mut bind = vec![0x12, 0x40]; // SET_DYLIB_ORDINAL_IMM 2; SET_SYMBOL_TRAILING_FLAGS_IMM 0
+    bind.extend_from_slice(NOGFX_SYMBOL);
+    // Bind a pointer at the first eight bytes of __DATA (segment 2, offset 0).
+    bind.extend([0x51, 0x72, 0x00, 0x90, 0x00]);
+    bind.resize(bind.len().next_multiple_of(8), 0);
+    bind
 }
 
 fn dylinker(out: &mut Bytes) {
@@ -286,15 +386,16 @@ fn dylinker(out: &mut Bytes) {
     out.bytes(&[0; 6]);
 }
 
-fn libsystem(out: &mut Bytes) {
+fn load_dylib(out: &mut Bytes, path: &[u8]) {
     out.le32(0xC); // LC_LOAD_DYLIB
-    out.le32(56);
+    let command_size = (24 + path.len()).next_multiple_of(8);
+    out.le32(len32(command_size));
     out.le32(24);
     out.le32(0);
     out.le32(1 << 16);
     out.le32(1 << 16);
-    out.bytes(b"/usr/lib/libSystem.B.dylib\0");
-    out.bytes(&[0; 5]);
+    out.bytes(path);
+    out.bytes(&[0; 7][..command_size - 24 - path.len()]);
 }
 
 fn build_version(out: &mut Bytes) {
@@ -312,10 +413,10 @@ fn source_version(out: &mut Bytes) {
     out.le64(0);
 }
 
-fn main_command(out: &mut Bytes) {
+fn main_command(out: &mut Bytes, code: usize) {
     out.le32(0x8000_0028); // LC_MAIN
     out.le32(24);
-    out.le64(u64::try_from(CODE_OFFSET).expect("small"));
+    out.le64(u64::try_from(code).expect("small"));
     out.le64(0); // default stack
 }
 
@@ -329,8 +430,8 @@ fn symtab(out: &mut Bytes, layout: &Layout, table: &Symbols) {
     out.le32(len32(table.names.len()));
 }
 
-/// Every symbol is local: nothing is exported, and nothing undefined.
-fn dysymtab(out: &mut Bytes, locals: u32) {
+fn dysymtab(out: &mut Bytes, table: &Symbols) {
+    let locals = table.locals;
     out.le32(0xB); // LC_DYSYMTAB
     out.le32(80);
     out.le32(0); // ilocalsym
@@ -338,7 +439,7 @@ fn dysymtab(out: &mut Bytes, locals: u32) {
     out.le32(locals); // iextdefsym
     out.le32(0);
     out.le32(locals); // iundefsym
-    out.le32(0);
+    out.le32(table.count - locals);
     out.bytes(&[0; 48]);
 }
 

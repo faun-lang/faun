@@ -455,6 +455,7 @@ fn execute(program: &Allocated) -> Vec<u8> {
         &crate::encode::encode(program),
         &Program::default(),
         faun_core::targets::SymbolTable::Omitted,
+        None,
     );
     write_image(&path, "", &image, true).unwrap();
     let mut command = std::process::Command::new(&path);

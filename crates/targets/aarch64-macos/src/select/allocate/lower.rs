@@ -1360,6 +1360,7 @@ impl<'a> Lowering<'a> {
                     .ok_or_else(|| format!("aarch64 call has no body for {function:?}"))?;
                 self.asm.push(Inst::Call { target });
             }
+            (Opcode::Nogfx, _) => self.asm.push(Inst::Nogfx),
             (Opcode::Write, _) => {
                 self.asm.mov_imm(Reg::x(0), 1);
                 self.syscall(SYS_WRITE);

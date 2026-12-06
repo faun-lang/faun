@@ -536,7 +536,8 @@ fn test_host() -> PathBuf {
 /// Every routine a compiler knows, by name, as the frontend's tests read
 /// the x86-64 Linux target.
 #[cfg(test)]
-const TEST_ROUTINES: [&str; 30] = [
+const TEST_ROUTINES: [&str; 31] = [
+    "nogfx_probe!",
     "fd_put!",
     "fd_read!",
     "fd_open!",

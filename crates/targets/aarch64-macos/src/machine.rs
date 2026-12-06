@@ -332,6 +332,8 @@ pub(crate) enum Inst {
     Call {
         target: Label,
     },
+    /// The native call saves x29 and x30 in its own aligned frame record.
+    Nogfx,
     Return,
     Jump {
         target: Label,

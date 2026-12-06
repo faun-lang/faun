@@ -1,0 +1,27 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(set = 1, binding = 0, std430) writeonly buffer Tree { uvec4 nodes[]; } tree;
+layout(set = 2, binding = 0) uniform Build { uint scene; } build;
+shared uvec4 bounds[128];
+
+void main() {
+    uint id = gl_LocalInvocationIndex;
+    uint cell = id / 2;
+    uint layer = id % 2;
+    uvec2 base = uvec2(3 + (cell % 8) * 16, 8 + (cell / 8) * 30);
+    base += uvec2(3 * layer, 2 * layer + 3 * (build.scene % 2));
+    bounds[64 + id] = uvec4(base, base + uvec2(9, 12));
+    tree.nodes[64 + id] = bounds[64 + id];
+    barrier();
+    for (uint width = 32; width > 0; width >>= 1) {
+        if (id < width) {
+            uint node = width + id;
+            uvec4 left = bounds[node * 2];
+            uvec4 right = bounds[node * 2 + 1];
+            bounds[node] = uvec4(min(left.xy, right.xy), max(left.zw, right.zw));
+            tree.nodes[node] = bounds[node];
+        }
+        barrier();
+    }
+}
